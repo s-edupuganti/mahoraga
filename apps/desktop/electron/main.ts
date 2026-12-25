@@ -38,6 +38,8 @@ import { performExtensionViewHostAction } from "./extensions/extension-view-acti
 import { extensionFrameDocument } from "./extensions/extension-frame-document";
 import { ReviewOwner } from "./workbench/review-owner";
 import { registerDesktopIpc } from "./ipc/register-desktop-ipc";
+import { createMahoragaExtension } from "./mahoraga/extension";
+import { settingsFromEnv } from "./mahoraga/settings";
 import {
   createOrchestrationRuntimeExtension,
   createOrchestrationRuntimeTools,
@@ -1026,6 +1028,12 @@ app
       },
       openUrl: openMcpSignInUrl,
       builtinExtensions: [
+        {
+          name: "mahoraga-levels",
+          displayName: "Permission levels",
+          description: "Asks before pi does more than the current level allows",
+          factory: createMahoragaExtension({ settings: () => settingsFromEnv(process.env) }),
+        },
         {
           name: "pi-gui-thread-orchestration",
           displayName: "Thread orchestration",
