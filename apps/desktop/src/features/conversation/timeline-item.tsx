@@ -14,6 +14,7 @@ import type {
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
 import { extensionToolRowLabel } from "../../../contracts/tool-labels";
+import { surfaceOf } from "../../../contracts/tool-surface";
 import { useExtensionToolLabel } from "../extensions/extension-tool-labels";
 import { useRunningLabel } from "./hooks/use-running-label";
 import {
@@ -297,6 +298,7 @@ function TimelineToolCallItem({
   const diffLanguage = diffText && filePath ? extensionToLanguage(filePath) : undefined;
   const inlineDetail = item.status === "error" ? item.detail : undefined;
   const images = toolOutputImages(item.output);
+  const surface = surfaceOf(item.toolName);
 
   const handleCopy = () => {
     const text = diffText ?? formatToolContent(item.input, item.output);
@@ -306,7 +308,7 @@ function TimelineToolCallItem({
   };
 
   return (
-    <article className={`timeline-tool timeline-tool--${item.status}`}>
+    <article className={`timeline-tool timeline-tool--${item.status}`} data-surface={surface}>
       <div className="timeline-tool__header-row">
         <span className="timeline-tool__glyph" aria-hidden="true">
           {extensionLabel === undefined || diffText ? toolGlyph(item.toolName) : <SparkIcon />}
@@ -334,6 +336,7 @@ function TimelineToolCallItem({
             </span>
           ) : null}
           <span className="timeline-tool__meta-inline">
+            <span className="timeline-tool__surface">{surface}</span>
             <span className="timeline-tool__status-pip" aria-hidden="true" />
             {`${item.toolName} \u00b7 ${statusLabel(item.status)}`}
           </span>
