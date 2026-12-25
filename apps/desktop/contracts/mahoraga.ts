@@ -8,6 +8,8 @@ export type LevelDecision = "allow" | "ask" | "block";
 
 export type ScreenPermission = "screen-recording" | "accessibility" | "microphone";
 
+export const SCREEN_MCP_SERVER_NAME = "freefall";
+
 export interface ScreenMcpServer {
   readonly command: string;
   readonly args: readonly string[];
