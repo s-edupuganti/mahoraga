@@ -1,11 +1,24 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { MahoragaSettings } from "../../contracts/mahoraga";
 import { decide, requiredLevel, type ActionKind } from "./levels";
-import { classifyToolCall } from "./surface";
+import { classifyToolCall, screenModeFromResult, screenToolName, type ScreenMode } from "./surface";
 
 function describeCall(toolName: string, input: Readonly<Record<string, unknown>>): string {
   if (toolName === "bash" && typeof input.command === "string") {
     return input.command;
+  }
+  const screenTool = screenToolName(toolName);
+  if (screenTool === "run_task" && typeof input.text === "string") {
+    return input.text;
+  }
+  if (screenTool === "point" && typeof input.instruction === "string") {
+    return input.instruction;
+  }
+  if (screenTool === "act" && Array.isArray(input.lines)) {
+    return input.lines.filter((line): line is string => typeof line === "string").join("; ");
+  }
+  if (screenTool === "set_mode" && typeof input.mode === "string") {
+    return `Switch the screen to ${input.mode} mode`;
   }
   return typeof input.path === "string" ? `${toolName} ${input.path}` : toolName;
 }
@@ -13,14 +26,21 @@ function describeCall(toolName: string, input: Readonly<Record<string, unknown>>
 export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
 }): ExtensionFactory {
+  let screenMode: ScreenMode | undefined;
   return (pi) => {
     const granted = new Set<ActionKind>();
+    pi.on("tool_result", (event) => {
+      const screenTool = screenToolName(event.toolName);
+      if (screenTool === "set_mode" || (screenTool === "observe" && !event.isError)) {
+        screenMode = event.isError ? undefined : screenModeFromResult(event.content);
+      }
+    });
     pi.on("agent_start", () => {
       granted.clear();
     });
     pi.on("tool_call", async (event, ctx) => {
       const level = options.settings().defaultLevel;
-      const call = classifyToolCall(event.toolName, event.input);
+      const call = classifyToolCall(event.toolName, event.input, screenMode);
       const decision = decide(level, call.kind, granted);
       if (decision === "allow") {
         return undefined;
