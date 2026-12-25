@@ -5,8 +5,9 @@ import { fileURLToPath } from "node:url";
 export const ownedPaths = {
   shell: ["apps/desktop/electron/freefall/", "apps/desktop/src/features/setup/"],
   core: ["apps/desktop/electron/mahoraga/"],
-  shared: ["apps/desktop/contracts/mahoraga.ts"],
 };
+
+export const contractFile = "apps/desktop/contracts/mahoraga.ts";
 
 export function branchOwner(branch) {
   const slash = branch.indexOf("/");
@@ -22,6 +23,11 @@ export function ownershipErrors(branch, changedFiles) {
   const owner = branchOwner(branch);
   const errors = [];
   for (const file of changedFiles) {
+    if (file === contractFile && !owner) {
+      errors.push(
+        `${file}: only a shell/ or core/ branch may change the contract, and this branch is ${branch}.`,
+      );
+    }
     for (const [pathOwner, paths] of Object.entries(ownedPaths)) {
       if (pathOwner !== owner && paths.some((owned) => owns(owned, file))) {
         errors.push(
@@ -49,5 +55,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exitCode = 1;
   } else {
     console.log(`Branch ownership passed for ${branch} (${changedFiles.length} changed files).`);
+    if (changedFiles.includes(contractFile)) {
+      console.log(
+        `${contractFile} changed: start the pull request title with "contract:" and request the other person's review.`,
+      );
+    }
   }
 }

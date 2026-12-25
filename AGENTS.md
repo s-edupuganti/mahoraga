@@ -32,15 +32,16 @@ These rules apply for the full session.
 
 ## Two-person workflow
 
-- Two people run agents on this repo at once. One task, one branch, one pull request into `main`, merged with a merge commit (never squash: it cuts the link to pi-gui's history).
-- The branch prefix says which folders the branch may change. `scripts/check-branch-ownership.mjs` enforces it in CI and runs locally with `node scripts/check-branch-ownership.mjs`.
+- Two people run agents on this repo at once. One task, one short-lived branch from the latest `main`, one pull request, squash-merged, then delete the branch.
+- The branch prefix says which folders it may change. `node scripts/check-branch-ownership.mjs` checks this locally and in CI.
   - `shell/…`: `apps/desktop/electron/freefall/`, `apps/desktop/src/features/setup/`
   - `core/…`: `apps/desktop/electron/mahoraga/`
-  - `shared/…`: `apps/desktop/contracts/mahoraga.ts`, the types both sides build against. Change it alone, in its own pull request, before the work that needs it.
-  - A branch with any other prefix may not change those paths.
+  - Any other prefix (`fix/…`, `ci/…`, `docs/…`): neither side's folders, nor the contract.
+- `apps/desktop/contracts/mahoraga.ts` is the contract both sides build against. A `shell/` or `core/` branch may change it together with the work that needs it. Start the pull request title with `contract:` and request the other person's review. Agree with them before renaming or removing anything in it.
+- Do not stack branches: put dependent work in one pull request, or wait for the first to merge. Merge `main` into your branch only to fix a conflict or after a `contract:` change lands.
 - `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig.base.json` and `apps/desktop/src/features/conversation/conversation-timeline.tsx` have one editor at a time: say so before changing them. Fix a lockfile conflict by re-running `pnpm install`, never by hand.
-- Run `pnpm check` before pushing. CI runs the same command in `.github/workflows/check.yml`. The full Electron suite in `ci.yml` is manual-only, to save Actions minutes.
-- Upstream is `github.com/minghinmatthewlam/pi-gui`, kept as the fetch-only remote `upstream` (`git remote add upstream https://github.com/minghinmatthewlam/pi-gui.git` in a fresh clone). To bring in its later commits, `git fetch upstream` and merge `upstream/main` on a branch.
+- Run `pnpm check` before pushing; CI runs the same command. The full Electron suite in `ci.yml` is manual-only, to save Actions minutes.
+- Upstream is `github.com/minghinmatthewlam/pi-gui`, the fetch-only remote `upstream` (`git remote add upstream https://github.com/minghinmatthewlam/pi-gui.git` in a fresh clone). To import its later commits, `git fetch upstream` and merge `upstream/main` on a `sync/…` branch. Merge that pull request with a merge commit, never squash or rebase, or the next import will conflict.
 
 ## Source Of Truth
 
