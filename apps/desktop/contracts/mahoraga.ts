@@ -32,6 +32,6 @@ export interface MahoragaSettings {
 }
 
 export const DEFAULT_MAHORAGA_SETTINGS: MahoragaSettings = {
-  defaultLevel: "look",
+  defaultLevel: "write",
   shellFirst: true,
 };
