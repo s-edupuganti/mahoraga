@@ -1,0 +1,44 @@
+name: Check
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Branch ownership
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          OWNERSHIP_BRANCH: ${{ github.head_ref }}
+          OWNERSHIP_BASE: origin/${{ github.base_ref }}
+        run: node scripts/check-branch-ownership.mjs
+
+      - name: Baseline checks (same command as local development)
+        run: pnpm check

@@ -6,8 +6,7 @@ name: Claude Code Review
 # Ask for a fresh review later with an `@claude` comment (see claude.yml).
 
 on:
-  pull_request:
-    types: [opened, ready_for_review, reopened]
+  workflow_dispatch:
 
 concurrency:
   group: claude-review-${{ github.event.pull_request.number }}
