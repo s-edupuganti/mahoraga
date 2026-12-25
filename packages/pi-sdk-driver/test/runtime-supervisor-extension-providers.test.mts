@@ -339,3 +339,43 @@ await test("extension providers survive a runtime refresh", async () => {
     "extension-registered provider should still be listed after refreshRuntime",
   );
 });
+
+await test("every provider that offers API-key setup saves a single pasted key", async () => {
+  const { agentDir, workspacePath } = await createAgentDir();
+  const supervisor = new RuntimeSupervisor({ agentDir });
+  const workspace = { workspaceId: "workspace-1", path: workspacePath };
+
+  const before = await supervisor.getRuntimeSnapshot(workspace);
+  const offered = before.providers.filter((provider) => provider.apiKeySetupSupported);
+  const offeredIds = offered.map((provider) => provider.id);
+  for (const id of ["anthropic", "openai", "openrouter", "google", "deepseek", "together"]) {
+    assert.ok(offeredIds.includes(id), `${id} should offer API-key setup`);
+  }
+  for (const id of ["amazon-bedrock", "google-vertex", "cloudflare-workers-ai", "openai-codex"]) {
+    assert.ok(!offeredIds.includes(id), `${id} needs more than a pasted key`);
+  }
+  for (const provider of offered) {
+    await assert.doesNotReject(
+      supervisor.setProviderApiKey(workspace, provider.id, "test-key"),
+      `${provider.id} offers API-key setup, so one pasted key must be enough`,
+    );
+  }
+  const after = await supervisor.getRuntimeSnapshot(workspace);
+  for (const provider of offered) {
+    assert.equal(
+      after.providers.find((entry) => entry.id === provider.id)?.authType,
+      "api_key",
+      `${provider.id} should hold the saved key`,
+    );
+  }
+});
+
+await test("a provider that needs more than a key refuses a pasted key", async () => {
+  const { agentDir, workspacePath } = await createAgentDir();
+  const supervisor = new RuntimeSupervisor({ agentDir });
+  const workspace = { workspaceId: "workspace-1", path: workspacePath };
+  await assert.rejects(
+    supervisor.setProviderApiKey(workspace, "cloudflare-workers-ai", "test-key"),
+    /not supported/,
+  );
+});
