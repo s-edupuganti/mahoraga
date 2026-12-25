@@ -192,14 +192,21 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     if (!normalized) {
       throw new Error("API key is required.");
     }
-    if (!providerSupportsDesktopApiKeySetup(providerId)) {
+    if (!providerSupportsDesktopApiKeySetup(context.modelRuntime.getProvider(providerId))) {
       throw new Error(`API key setup is not supported for ${providerId}.`);
     }
     // Persist through login, not setRuntimeApiKey: the latter is an in-memory
     // overlay, and reloadResources builds a fresh ModelRuntime from auth.json.
+    let asked = false;
     try {
       await context.modelRuntime.login(providerId, "api_key", {
-        prompt: async () => normalized,
+        prompt: (prompt) => {
+          if (prompt.type !== "secret" || asked) {
+            throw new Error(`${providerId} needs more than an API key.`);
+          }
+          asked = true;
+          return Promise.resolve(normalized);
+        },
         notify: () => undefined,
       });
     } catch (error) {
@@ -795,7 +802,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       .map((providerId) => {
         const storedType = credentialByProvider.get(providerId);
         const oauthProvider = oauthProviders.get(providerId);
-        const apiKeySetupSupported = providerSupportsDesktopApiKeySetup(providerId);
+        const apiKeySetupSupported = providerSupportsDesktopApiKeySetup(
+          runtime.getProvider(providerId),
+        );
         const providerAuthStatus = runtime.getProviderAuthStatus(providerId);
         const hasAuth = providerAuthStatus.configured || storedType !== undefined;
         return {
@@ -1257,27 +1266,19 @@ async function readPackageMetadata(packageRoot: string): Promise<PackageMetadata
   };
 }
 
-const DESKTOP_API_KEY_PROVIDER_IDS = new Set([
-  "azure",
-  "cerebras",
-  "google",
-  "groq",
-  "huggingface",
-  "kimi-coding",
-  "minimax",
-  "minimax-cn",
-  "mistral",
-  "openai",
-  "opencode",
-  "opencode-go",
-  "openrouter",
-  "vercel-ai-gateway",
-  "xai",
-  "zai",
+const MULTI_FIELD_API_KEY_PROVIDER_IDS = new Set([
+  "amazon-bedrock",
+  "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
+  "google-vertex",
 ]);
 
-function providerSupportsDesktopApiKeySetup(providerId: string): boolean {
-  return DESKTOP_API_KEY_PROVIDER_IDS.has(providerId);
+function providerSupportsDesktopApiKeySetup(
+  provider: ReturnType<ModelRuntime["getProvider"]>,
+): boolean {
+  return Boolean(
+    provider?.auth.apiKey?.login && !MULTI_FIELD_API_KEY_PROVIDER_IDS.has(provider.id),
+  );
 }
 
 /** The option id pi's sign-in choices use for browser login (Anthropic, OpenAI Codex, Radius). */

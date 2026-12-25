@@ -293,3 +293,45 @@ test("providers flags the default model's provider when it is not connected", as
     await harness.close();
   }
 });
+
+test("settings takes an API key for a provider that used to offer sign-in only", async () => {
+  test.setTimeout(60_000);
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspacePath = await makeWorkspace("provider-settings-anthropic-key-workspace");
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+
+  const harness = await launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [workspacePath],
+    scrubProviderEnv: true,
+    testMode: "background",
+  });
+
+  try {
+    const window = await harness.firstWindow();
+    await window.keyboard.press(desktopShortcut(","));
+    await expect(window.getByTestId("settings-surface")).toBeVisible();
+    await window.getByRole("button", { name: "Providers", exact: true }).click();
+
+    const availableProviders = window.getByTestId("settings-available-providers");
+    await window.getByLabel("Search providers").fill("anthropic");
+    const row = availableProviders.locator(".settings-row", {
+      has: window.locator(".settings-row__title", { hasText: /^Anthropic$/ }),
+    });
+    await expect(row).toContainText("OAuth or API key");
+    await row.getByRole("button", { name: "Set API key" }).click();
+
+    const dialog = window.getByTestId("provider-api-key-dialog");
+    await dialog.getByLabel("Anthropic API key").fill("test-anthropic-key");
+    await dialog.getByRole("button", { name: "Set API key" }).click();
+    await expect(dialog).toHaveCount(0);
+
+    const connectedProviders = window.locator(".settings-section", {
+      has: window.locator(".settings-section__title", { hasText: "Connected" }),
+    });
+    await expect(connectedProviders).toContainText("Anthropic");
+  } finally {
+    await harness.close();
+  }
+});
