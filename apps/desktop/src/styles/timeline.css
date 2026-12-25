@@ -445,6 +445,28 @@
   overflow-wrap: anywhere;
 }
 
+.timeline-tool[data-surface="chat"] {
+  --surface-mark: var(--surface-chat);
+}
+
+.timeline-tool[data-surface="shell"] {
+  --surface-mark: var(--surface-shell);
+}
+
+.timeline-tool[data-surface="screen"] {
+  --surface-mark: var(--surface-screen);
+}
+
+.timeline-tool__surface {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  color: var(--surface-mark);
+  background: color-mix(in srgb, var(--surface-mark) 14%, transparent);
+  font-size: 11px;
+  line-height: 16px;
+  flex-shrink: 0;
+}
+
 .timeline-tool__status-pip {
   width: 6px;
   height: 6px;

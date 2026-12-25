@@ -1,4 +1,5 @@
 import { SCREEN_MCP_SERVER_NAME, type Surface } from "../../contracts/mahoraga";
+import { surfaceOf } from "../../contracts/tool-surface";
 import type { ActionKind } from "./levels";
 
 export interface ToolCallClass {
@@ -7,14 +8,12 @@ export interface ToolCallClass {
 }
 
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
-const SHELL_WRITE_TOOLS = new Set(["bash", "powershell", "edit", "write"]);
 const CHAT_READ_TOOLS = new Set(["codemode", "tool_search"]);
 
 export const SCREEN_MODES = ["dry-run", "guide", "background", "drive"] as const;
 export type ScreenMode = (typeof SCREEN_MODES)[number];
 
 const SCREEN_TOOL_PREFIX = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_`;
-const SCREEN_SERVER_PREFIX = `mcp__${SCREEN_MCP_SERVER_NAME}__`;
 const SCREEN_LOOK_TOOLS = new Set(["observe", "decide", "task_status", "tasks", "stop"]);
 const SCREEN_ACT_TOOLS = new Set(["act", "point"]);
 const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
@@ -155,20 +154,21 @@ export function classifyToolCall(
   input: Readonly<Record<string, unknown>>,
   screenMode?: ScreenMode,
 ): ToolCallClass {
-  if (toolName.startsWith(SCREEN_SERVER_PREFIX)) {
-    return {
-      surface: "screen",
-      kind: classifyScreenTool(screenToolName(toolName), input, screenMode),
-    };
+  const surface = surfaceOf(toolName);
+  if (surface === "screen") {
+    return { surface, kind: classifyScreenTool(screenToolName(toolName), input, screenMode) };
+  }
+  if (surface === "chat") {
+    return { surface, kind: CHAT_READ_TOOLS.has(toolName) ? "read" : "write" };
   }
   if (READ_TOOLS.has(toolName)) {
-    return { surface: "shell", kind: "read" };
+    return { surface, kind: "read" };
   }
-  if (toolName === "bash" && typeof input.command === "string") {
-    return { surface: "shell", kind: classifyBash(input.command) };
-  }
-  if (SHELL_WRITE_TOOLS.has(toolName)) {
-    return { surface: "shell", kind: "write" };
-  }
-  return { surface: "chat", kind: CHAT_READ_TOOLS.has(toolName) ? "read" : "write" };
+  return {
+    surface,
+    kind:
+      toolName === "bash" && typeof input.command === "string"
+        ? classifyBash(input.command)
+        : "write",
+  };
 }

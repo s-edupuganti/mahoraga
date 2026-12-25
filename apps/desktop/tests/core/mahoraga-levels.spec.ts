@@ -89,6 +89,9 @@ test("at the look level a shell write asks first, and the yes ends with the task
       await dialog.getByTestId("extension-dialog-confirm").click();
       await expect(dialog).toHaveCount(0);
       await expect(transcript).toContainText("Created.");
+      await expect(transcript.locator('.timeline-tool[data-surface="shell"]')).toContainText(
+        "shell",
+      );
       expect(existsSync(join(workspace, "first.txt"))).toBe(true);
     });
 
