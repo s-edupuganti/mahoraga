@@ -51,6 +51,7 @@
 .pnpm-store/
 .worktrees/
 .claude/worktrees/
+.delta/
 .codex/worktrees/
 plans/
 pnpm-lock.yaml

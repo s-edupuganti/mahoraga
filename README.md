@@ -1,3 +1,11 @@
+# mahoraga
+
+One Mac app for chat, a terminal and screen control, sharing one session.
+
+Built on [pi-gui](https://github.com/minghinmatthewlam/pi-gui) by Matthew Lam (MIT), imported at upstream commit `faf8edd6d7a7e3bf3c508d6f600a22d3821ac108`. Everything below is pi-gui's own README, kept as it was until Mahoraga differs from it.
+
+---
+
 # pi-gui
 
 The desktop app for the [pi](https://github.com/earendil-works/pi) coding agent.
