@@ -34,7 +34,7 @@ export function createMahoragaExtension(options: {
       }
       const yes = await ctx.ui.confirm(
         `Allow this ${call.surface} step?`,
-        `${describeCall(event.toolName, event.input)}\n\nIt needs the ${needed} level and you are at ${level}. Yes covers steps of this kind until this task ends.`,
+        `“${describeCall(event.toolName, event.input)}” needs the ${needed} level and you are at ${level}. Confirm covers steps of this kind until this task ends.`,
       );
       if (yes) {
         granted.add(call.kind);

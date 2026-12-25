@@ -82,8 +82,9 @@ test("at the look level a shell write asks first, and the yes ends with the task
       await composer.fill(FIRST_ASK);
       await composer.press("Enter");
       await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
-      await expect(dialog).toContainText("touch first.txt");
-      await expect(dialog).toContainText("It needs the write level and you are at look.");
+      await expect(dialog).toContainText(
+        "“touch first.txt” needs the write level and you are at look.",
+      );
       expect(existsSync(join(workspace, "first.txt"))).toBe(false);
       await dialog.getByTestId("extension-dialog-confirm").click();
       await expect(dialog).toHaveCount(0);
