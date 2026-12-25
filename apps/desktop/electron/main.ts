@@ -38,6 +38,8 @@ import { performExtensionViewHostAction } from "./extensions/extension-view-acti
 import { extensionFrameDocument } from "./extensions/extension-frame-document";
 import { ReviewOwner } from "./workbench/review-owner";
 import { registerDesktopIpc } from "./ipc/register-desktop-ipc";
+import { createFreefallCompanion, type FreefallCompanion } from "./freefall/companion";
+import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { settingsFromEnv } from "./mahoraga/settings";
 import {
@@ -111,6 +113,7 @@ let mainWindow: BrowserWindow | null = null;
 let notificationManager: NotificationManager | undefined;
 let notificationPermissionService: NotificationPermissionService | undefined;
 let terminalService: TerminalService | undefined;
+let freefallCompanion: FreefallCompanion | undefined;
 let integratedTerminalShell = "";
 let applicationRelaunchRequested = false;
 
@@ -1014,6 +1017,12 @@ app
     protocol.handle(DESKTOP_EXTENSION_SCHEME, (request) =>
       extensionViews.assetResponse(request.url),
     );
+    const screenCompanion = createFreefallCompanion({
+      env: process.env,
+      automated: appTestMode !== undefined,
+    });
+    freefallCompanion = screenCompanion;
+    screenCompanion.start();
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
     > = {
@@ -1033,6 +1042,12 @@ app
           displayName: "Permission levels",
           description: "Asks before pi does more than the current level allows",
           factory: createMahoragaExtension({ settings: () => settingsFromEnv(process.env) }),
+        },
+        {
+          name: "mahoraga-screen",
+          displayName: "Screen control",
+          description: "Gives pi Freefall's screen tools while Freefall is open and allowed",
+          factory: createFreefallExtension(screenCompanion),
         },
         {
           name: "pi-gui-thread-orchestration",
@@ -1296,6 +1311,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
+  freefallCompanion?.stop();
   stopNotifications?.();
   stopNotifications = undefined;
   notificationManager = undefined;

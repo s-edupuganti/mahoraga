@@ -102,6 +102,7 @@ apps/desktop/
     scheduled-tasks/     local schedules, fire, and agent tools
     workbench/           immutable reviews, reviewed marks, turn checkpoint store
     extensions/          registered view hosts, contained assets, narrow host actions
+    freefall/            opens and watches Freefall, offers its screen tools to sessions
     persistence/         validated UI-state, attachment, and scheduled-task storage
     platform/            main-only platform adapters
   src/
