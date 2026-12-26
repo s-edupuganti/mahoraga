@@ -106,6 +106,7 @@ test("an extension tool's row shows the label it registered, live and after rest
       initialWorkspaces: [workspacePath],
       scrubProviderEnv: true,
       testMode: "background",
+      envOverrides: { MAHORAGA_LEVEL: "write" },
     });
 
   const firstRun = await launch();

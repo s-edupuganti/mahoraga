@@ -13,12 +13,14 @@ import type {
   CustomProviderConfig,
   DesktopNotificationPermissionStatus,
 } from "../../../contracts/ipc";
+import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
 import { SettingsAppearanceSection } from "./settings-appearance-section";
 import { SettingsGeneralSection } from "./settings-general-section";
 import { type McpSettingsActions, SettingsMcpSection } from "./settings-mcp-section";
 import { SettingsModelsSection } from "./settings-models-section";
 import { SettingsNotificationsSection } from "./settings-notifications-section";
+import type { PermissionLevelState } from "./permission-level-picker";
 import { SettingsProvidersSection } from "./settings-providers-section";
 import { type SettingsSection, settingsSectionDefinition } from "./settings-sections";
 import { SettingsShortcutsSection } from "./settings-shortcuts-section";
@@ -41,6 +43,7 @@ interface SettingsViewProps {
   readonly themeMode: "system" | "light" | "dark";
   readonly themePresetId: ThemePresetId;
   readonly enableTransparency: boolean;
+  readonly permissionLevelState: PermissionLevelState;
   readonly onSetModelSettingsScopeMode: (mode: ModelSettingsScopeMode) => void;
   readonly onSetDefaultModel: (provider: string, modelId: string) => void;
   readonly onSetThinkingLevel: (
@@ -61,6 +64,7 @@ interface SettingsViewProps {
   readonly onSetThemeMode: (mode: "system" | "light" | "dark") => void;
   readonly onSetThemePresetId: (presetId: ThemePresetId) => void;
   readonly onSetEnableTransparency: (enabled: boolean) => void;
+  readonly onSetPermissionLevel: (level: PermissionLevel) => void;
   readonly mcpActions: McpSettingsActions;
 }
 
@@ -79,6 +83,7 @@ export function SettingsView({
   themeMode,
   themePresetId,
   enableTransparency,
+  permissionLevelState,
   onSetModelSettingsScopeMode,
   onSetDefaultModel,
   onSetThinkingLevel,
@@ -97,6 +102,7 @@ export function SettingsView({
   onSetThemeMode,
   onSetThemePresetId,
   onSetEnableTransparency,
+  onSetPermissionLevel,
   mcpActions,
 }: SettingsViewProps) {
   const { t } = useTranslation();
@@ -157,9 +163,11 @@ export function SettingsView({
               runtime={runtime}
               modelSettingsScopeMode={modelSettingsScopeMode}
               integratedTerminalShell={integratedTerminalShell}
+              permissionLevelState={permissionLevelState}
               onSetModelSettingsScopeMode={onSetModelSettingsScopeMode}
               onSetIntegratedTerminalShell={onSetIntegratedTerminalShell}
               onToggleSkillCommands={onToggleSkillCommands}
+              onSetPermissionLevel={onSetPermissionLevel}
             />
           ) : null}
 

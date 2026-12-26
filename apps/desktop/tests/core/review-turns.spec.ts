@@ -117,6 +117,7 @@ test("Last turn captures actual tool edits and a response pins its own saved com
     initialWorkspaces: [workspacePath],
     scrubProviderEnv: true,
     testMode: "background" as const,
+    envOverrides: { MAHORAGA_LEVEL: "write" },
   };
   let harness = await launchDesktop(userDataDir, options);
   try {

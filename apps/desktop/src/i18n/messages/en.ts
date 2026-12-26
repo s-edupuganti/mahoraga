@@ -290,7 +290,7 @@ export const en = {
   "settings.common.edit": "Edit",
   "settings.common.cancel": "Cancel",
   "setup.title": "Set up Mahoraga",
-  "setup.intro": "Two short steps, and you can start chatting.",
+  "setup.intro": "A few short steps, and you can start chatting.",
   "setup.folder.title": "Choose a folder to work in",
   "setup.folder.body": "The agent reads and changes files only where you point it.",
   "setup.folder.choose": "Choose folder",
@@ -325,6 +325,28 @@ export const en = {
   "setup.settings": "Open full settings",
   "setup.skip": "Skip for now",
   "setup.start": "Start chatting",
+  "permissionLevel.title": "Permission level",
+  "permissionLevel.body":
+    "How much the agent may do before it has to ask you. A change applies from its next step, in every chat.",
+  "permissionLevel.locked":
+    "MAHORAGA_LEVEL sets this to {level}. To choose here, restart Mahoraga without it.",
+  "permissionLevel.talk": "Talk",
+  "permissionLevel.talk.description":
+    "Only chats: files, commands, your screen and every other tool are blocked.",
+  "permissionLevel.look": "Look",
+  "permissionLevel.look.description":
+    "Reads files, runs commands that only read, and sees your screen; asks before anything else.",
+  "permissionLevel.point": "Point",
+  "permissionLevel.point.description":
+    "Also points things out on your screen; asks before anything else.",
+  "permissionLevel.write": "Write",
+  "permissionLevel.write.description":
+    "Also changes files, runs any command and uses other tools; asks before it clicks or types on your screen.",
+  "permissionLevel.act": "Act",
+  "permissionLevel.act.description":
+    "Also clicks and types in apps in the background; asks before it takes over your mouse and keyboard.",
+  "permissionLevel.drive": "Drive",
+  "permissionLevel.drive.description": "Also takes over your mouse and keyboard; never asks first.",
 } as const;
 
 export type MessageKey = keyof typeof en;

@@ -48,6 +48,7 @@ import {
   type ExtensionCommandCompatibilityRecord,
   type ModelSettingsScopeMode,
   createEmptyDesktopAppState,
+  effectivePermissionLevel,
   type CreateSessionInput,
   type CreateWorktreeInput,
   type DesktopAppState,
@@ -76,6 +77,7 @@ import {
   type ScheduledTaskRecord,
   type UpdateScheduledTaskInput,
 } from "../../contracts/desktop-state";
+import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
   applyTimelineEvent,
   appendAssistantDelta,
@@ -184,6 +186,7 @@ type ExtensionUiDialogRequest = Extract<
 export interface DesktopAppStoreOptions {
   readonly userDataDir: string;
   readonly initialWorkspacePaths: readonly string[];
+  readonly permissionLevelOverride?: PermissionLevel;
   readonly getWindow?: () => BrowserWindow | null;
   readonly shouldKeepSessionDialogs?: (sessionRef: SessionRef) => boolean;
   readonly driverOptions?: Pick<
@@ -325,6 +328,7 @@ export class DesktopAppStore {
     this.scheduledTasksFilePath = join(options.userDataDir, "scheduled-tasks.json");
     this.attachmentStore = new AttachmentStore(options.userDataDir);
     this.initialWorkspacePaths = options.initialWorkspacePaths;
+    this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
     this.getWindow = options.getWindow ?? (() => null);
     this.shouldKeepSessionDialogs = options.shouldKeepSessionDialogs ?? (() => false);
 
@@ -1468,6 +1472,25 @@ export class DesktopAppStore {
     return this.emit();
   }
 
+  permissionLevel(): PermissionLevel {
+    return effectivePermissionLevel(this.state);
+  }
+
+  async setPermissionLevel(permissionLevel: PermissionLevel): Promise<DesktopAppState> {
+    await this.initialize();
+    if (this.state.permissionLevel === permissionLevel) {
+      return structuredClone(this.state);
+    }
+    this.state = {
+      ...this.state,
+      permissionLevel,
+      lastError: undefined,
+      revision: this.state.revision + 1,
+    };
+    await this.persistUiState();
+    return this.emit();
+  }
+
   async setThemeMode(themeMode: ThemeMode): Promise<DesktopAppState> {
     await this.initialize();
     if (!isThemeMode(themeMode)) {
@@ -2312,6 +2335,7 @@ export class DesktopAppStore {
       threadGrouping: persisted.threadGrouping ?? "time",
       collapsedWorkspaceIds: persisted.collapsedWorkspaceIds ?? [],
       enableTransparency: persisted.enableTransparency ?? this.state.enableTransparency,
+      permissionLevel: persisted.permissionLevel ?? this.state.permissionLevel,
       ...this.orchestrationChildrenState(persisted.orchestrationChildren ?? []),
     };
 
@@ -4175,6 +4199,7 @@ export class DesktopAppStore {
       collapsedWorkspaceIds:
         this.state.collapsedWorkspaceIds.length > 0 ? this.state.collapsedWorkspaceIds : undefined,
       enableTransparency: this.state.enableTransparency,
+      permissionLevel: this.state.permissionLevel,
       orchestrationChildren: orchestration.toPersistedOrchestrationChildren(
         this.state.orchestrationChildren,
       ),

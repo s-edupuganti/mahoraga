@@ -51,7 +51,11 @@ test("a real provider records PR findings through the installed extension and pr
     agentDir,
     initialWorkspaces: [workspacePath],
     scrubProviderEnv: true,
-    envOverrides: { ...fixture.envOverrides, PI_APP_TEST_MODE: undefined },
+    envOverrides: {
+      ...fixture.envOverrides,
+      PI_APP_TEST_MODE: undefined,
+      MAHORAGA_LEVEL: "write",
+    },
   });
   const pid = harness.electronApp.process().pid;
   let tracing = false;

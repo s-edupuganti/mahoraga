@@ -77,7 +77,7 @@ test("maintenance: skills, pin, thread list, worktree, queued follow-ups", async
       agentDir,
       initialWorkspaces,
       scrubProviderEnv: true,
-      envOverrides: { PI_APP_TEST_MODE: undefined },
+      envOverrides: { PI_APP_TEST_MODE: undefined, MAHORAGA_LEVEL: "write" },
     });
     runs.push({ pid: harness.electronApp.process().pid!, closed: false });
     await harness.focusWindow();

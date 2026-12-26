@@ -31,6 +31,7 @@ test("queues follow-ups with Enter and steers the current run with Cmd+Enter", a
     initialWorkspaces: [workspacePath],
     testMode: "background",
     realAuthSourceDir: realAuth.sourceDir,
+    envOverrides: { MAHORAGA_LEVEL: "write" },
   });
 
   try {

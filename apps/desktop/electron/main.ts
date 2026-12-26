@@ -25,6 +25,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { augmentPosixPath } from "../scripts/augment-path.cjs";
 import { DesktopAppStore } from "./application/app-store";
+import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
@@ -42,7 +43,7 @@ import { createFreefallCompanion, type FreefallCompanion } from "./freefall/comp
 import { createScreenSetup } from "./freefall/setup";
 import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
-import { settingsFromEnv } from "./mahoraga/settings";
+import { permissionLevelFromEnv } from "./application/permission-level";
 import {
   createOrchestrationRuntimeExtension,
   createOrchestrationRuntimeTools,
@@ -1042,7 +1043,12 @@ app
           name: "mahoraga-levels",
           displayName: "Permission levels",
           description: "Asks before pi does more than the current level allows",
-          factory: createMahoragaExtension({ settings: () => settingsFromEnv(process.env) }),
+          factory: createMahoragaExtension({
+            settings: () => ({
+              ...DEFAULT_MAHORAGA_SETTINGS,
+              defaultLevel: store.permissionLevel(),
+            }),
+          }),
         },
         {
           name: "mahoraga-screen",
@@ -1073,6 +1079,7 @@ app
     store = new DesktopAppStore({
       userDataDir: configuredUserDataDir,
       initialWorkspacePaths: resolveInitialWorkspacePaths(),
+      permissionLevelOverride: permissionLevelFromEnv(process.env),
       getWindow: () => mainWindow,
       shouldKeepSessionDialogs: (sessionRef) =>
         windowOwner?.isSessionVisibleInAnotherWindow(sessionRef) ?? false,

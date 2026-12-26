@@ -1,4 +1,4 @@
-import type { ScreenPermission } from "../contracts/mahoraga";
+import type { PermissionLevel, ScreenPermission } from "../contracts/mahoraga";
 import type { ScreenSetup } from "../contracts/setup";
 import type {
   ExtensionViewOpenFile,
@@ -475,6 +475,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   setEnableTransparency: (enabled: boolean) =>
     ipcRenderer.invoke(desktopIpc.setEnableTransparency, enabled) as Promise<DesktopAppState>,
+  setPermissionLevel: (level: PermissionLevel) =>
+    ipcRenderer.invoke(desktopIpc.setPermissionLevel, level) as Promise<DesktopAppState>,
   setThemePresetId: (presetId: ThemePresetId) =>
     ipcRenderer.invoke(desktopIpc.setThemePresetId, presetId) as Promise<DesktopAppState>,
   ensureTerminalPanel: (

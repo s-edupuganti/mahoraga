@@ -2128,6 +2128,40 @@
   cursor: default;
 }
 
+.permission-levels__locked {
+  margin: 6px 0 8px;
+  color: var(--text-strong);
+  font-size: 12px;
+}
+
+.permission-level {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+
+.permission-level:has(input:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.permission-level input {
+  flex-shrink: 0;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.permission-level > span {
+  display: grid;
+  gap: 2px;
+}
+
+.settings-group > .permission-levels {
+  padding: 8px 18px;
+}
+
 .settings-segmented {
   display: inline-flex;
   gap: 2px;
