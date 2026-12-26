@@ -433,6 +433,8 @@ function buildDesktopLaunchEnv(
       ? { PI_APP_NOTIFICATION_LOG_PATH: options.notificationLogPath }
       : {}),
     PI_APP_OPEN_DEVTOOLS: "0",
+    // Never the Freefall a shell names: a test that needs one passes its own stand-in.
+    MAHORAGA_FREEFALL_APP: "",
     ...(options.envOverrides ?? {}),
   };
   for (const [key, value] of Object.entries(options.envOverrides ?? {})) {
