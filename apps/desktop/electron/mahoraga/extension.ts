@@ -34,19 +34,17 @@ function describeCall(toolName: string, input: Readonly<Record<string, unknown>>
 export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
 }): ExtensionFactory {
+  // Unknown from the moment a call may change it until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
-  // The mode a step can be said to run in: unlike `screenMode`, unknown from the moment a call
-  // may change it until Freefall next reports one.
-  let settledMode: ScreenMode | undefined;
   return (pi) => {
     const granted = new Set<ActionKind>();
     const stepModes = new Map<string, ScreenMode>();
     const letRun = ({ toolCallId, toolName, input }: ToolCallEvent) => {
       const screenTool = screenToolName(toolName);
       if (changesScreenMode(screenTool, input)) {
-        settledMode = undefined;
-      } else if (settledMode && screenTool && SCREEN_ACT_TOOLS.has(screenTool)) {
-        stepModes.set(toolCallId, settledMode);
+        screenMode = undefined;
+      } else if (screenMode && screenTool && SCREEN_ACT_TOOLS.has(screenTool)) {
+        stepModes.set(toolCallId, screenMode);
       }
       return undefined;
     };
@@ -54,13 +52,12 @@ export function createMahoragaExtension(options: {
       const screenTool = screenToolName(event.toolName);
       if (screenTool === "set_mode" || (screenTool === "observe" && !event.isError)) {
         screenMode = event.isError ? undefined : screenModeFromResult(event.content);
-        settledMode = screenMode;
       } else if (changesScreenMode(screenTool, event.input)) {
-        settledMode = undefined;
+        screenMode = undefined;
       }
       const stepMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
-      return stepMode && stepMode === settledMode
+      return stepMode && stepMode === screenMode
         ? { details: withScreenMode(event.details, stepMode) }
         : undefined;
     });
