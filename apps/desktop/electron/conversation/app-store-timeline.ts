@@ -62,6 +62,7 @@ export function timelineFromDriverTranscript(
           ? toolLabel(item.toolName, item.input)
           : extensionToolRowLabel(extensionLabel, item.input),
         {
+          ...(item.parentCallId !== undefined ? { parentCallId: item.parentCallId } : {}),
           ...(detail !== undefined ? { detail } : {}),
           ...(item.input !== undefined ? { input: item.input } : {}),
           ...(item.output !== undefined ? { output: item.output } : {}),
@@ -250,6 +251,8 @@ export function applyTimelineEvent(
           : extensionToolRowLabel(extensionLabel, event.input),
         undefined,
         event.input,
+        undefined,
+        event.parentCallId,
       );
       break;
     }
@@ -394,16 +397,19 @@ function upsertToolRow(
   detail?: string,
   input?: unknown,
   output?: unknown,
+  parentCallId?: string,
 ) {
   const index = transcript.findIndex((item) => item.kind === "tool" && item.callId === callId);
   const existing = index >= 0 ? transcript[index] : undefined;
   const existingTool = existing?.kind === "tool" ? existing : undefined;
+  const parent = parentCallId ?? existingTool?.parentCallId;
   const next = makeToolItem(
     callId,
     toolName ?? existingTool?.toolName ?? "tool",
     status ?? existingTool?.status ?? "running",
     label ?? existingTool?.label ?? "Working",
     {
+      ...(parent !== undefined ? { parentCallId: parent } : {}),
       detail: detail ?? existingTool?.detail,
       metadata: existingTool?.metadata,
       input: input ?? existingTool?.input,
@@ -419,7 +425,23 @@ function upsertToolRow(
     return;
   }
 
-  transcript.push(next);
+  transcript.splice(newToolRowIndex(transcript, parentCallId), 0, next);
+}
+
+/** A nested call goes below its parent's earlier nested calls, where a reload places it. */
+function newToolRowIndex(
+  transcript: readonly TranscriptMessage[],
+  parentCallId: string | undefined,
+): number {
+  const parentIndex =
+    parentCallId === undefined
+      ? -1
+      : transcript.findIndex((item) => item.kind === "tool" && item.callId === parentCallId);
+  if (parentIndex < 0) return transcript.length;
+  const end = transcript.findIndex(
+    (item, index) => index > parentIndex && !(item.kind === "tool" && item.parentCallId),
+  );
+  return end < 0 ? transcript.length : end;
 }
 
 function clearRunState(key: string, sessionRef: SessionRef, state: TimelineRuntimeState): void {

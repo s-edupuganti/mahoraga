@@ -26,6 +26,7 @@ export interface TimelineToolCall {
   readonly kind: "tool";
   readonly id: string;
   readonly callId: string;
+  readonly parentCallId?: string;
   readonly toolName: string;
   readonly status: TimelineToolStatus;
   readonly label: string;
