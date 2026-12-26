@@ -1,0 +1,271 @@
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { expect, test } from "@playwright/test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { wasHeldBack } from "../../contracts/held-step";
+import type { PermissionLevel } from "../../contracts/mahoraga";
+import { undoMarkOf } from "../../contracts/undo-mark";
+import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+
+type Handler = (event: unknown, ctx: unknown) => unknown;
+type Input = Record<string, unknown>;
+
+function makeFolders() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "own-settings-")));
+  const app = join(root, "Application Support", "app");
+  const agent = join(root, "pi", "agent");
+  const workspace = join(root, "workspace");
+  for (const folder of [app, agent, workspace]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(app, "ui-state.json"), "{}");
+  writeFileSync(join(agent, "mcp.json"), "{}");
+  return { root, app, agent, workspace };
+}
+
+const folders = makeFolders();
+const uiState = join(folders.app, "ui-state.json");
+const mcpJson = join(folders.agent, "mcp.json");
+
+async function load(
+  level: PermissionLevel,
+  { app = folders.app, agent = folders.agent, cwd = folders.workspace } = {},
+) {
+  const handlers = new Map<string, Handler>();
+  await createMahoragaExtension({
+    settings: () => ({ defaultLevel: level, shellFirst: true }),
+    ownFolders: { app, agent },
+  })({
+    on: (event: string, handler: Handler) => {
+      handlers.set(event, handler);
+      return () => undefined;
+    },
+  } as unknown as ExtensionAPI);
+  const asked: string[] = [];
+  let answer = false;
+  return {
+    asked,
+    setAnswer: (next: boolean) => {
+      answer = next;
+    },
+    call: (toolName: string, input: Input, hasUI = true) =>
+      handlers.get("tool_call")?.(
+        { type: "tool_call", toolCallId: "t1", toolName, input },
+        {
+          cwd,
+          hasUI,
+          ui: {
+            confirm: (title: string, message: string) => {
+              asked.push(`${title} ${message}`);
+              return Promise.resolve(answer);
+            },
+          },
+        },
+      ) as Promise<{ block: true; reason: string } | undefined>,
+  };
+}
+
+async function expectAsked(toolName: string, input: Input, options?: Parameters<typeof load>[1]) {
+  const harness = await load("write", options);
+  const what = JSON.stringify(input);
+  expect(await harness.call(toolName, input), what).toMatchObject({ block: true });
+  expect(harness.asked, what).toHaveLength(1);
+  expect(harness.asked[0], what).toContain("own settings");
+}
+
+async function expectUnasked(toolName: string, input: Input, options?: Parameters<typeof load>[1]) {
+  const harness = await load("write", options);
+  expect(await harness.call(toolName, input), JSON.stringify(input)).toBeUndefined();
+  expect(harness.asked, JSON.stringify(input)).toEqual([]);
+}
+
+const bash = (command: string) => ["bash", { command }] as const;
+
+test("a file step inside either folder is asked about at every level below drive", async () => {
+  for (const level of ["look", "point", "write", "act"] as const) {
+    for (const toolName of ["edit", "write"]) {
+      for (const [path, owner] of [
+        [uiState, "Mahoraga"],
+        [mcpJson, "Pi"],
+        [join(folders.agent, "extensions", "new", "index.ts"), "Pi"],
+      ] as const) {
+        const harness = await load(level);
+        expect(await harness.call(toolName, { path })).toMatchObject({ block: true });
+        expect(harness.asked).toHaveLength(1);
+        expect(harness.asked[0]).toContain(`${owner}'s own settings`);
+        expect(harness.asked[0]).toContain(path);
+        expect(harness.asked[0]).toContain("at every level below drive");
+      }
+    }
+  }
+});
+
+test("at drive nothing is asked", async () => {
+  const harness = await load("drive");
+  expect(await harness.call("write", { path: uiState })).toBeUndefined();
+  expect(await harness.call(...bash(`rm '${mcpJson}'`))).toBeUndefined();
+  expect(harness.asked).toEqual([]);
+});
+
+test("at talk the step is blocked without a question", async () => {
+  const harness = await load("talk");
+  expect(await harness.call("write", { path: uiState })).toMatchObject({ block: true });
+  expect(harness.asked).toEqual([]);
+});
+
+test("with nobody to ask the step is blocked", async () => {
+  const harness = await load("write");
+  expect(await harness.call("edit", { path: uiState }, false)).toMatchObject({ block: true });
+  expect(await harness.call("bash", { command: `rm '${uiState}'` }, false)).toMatchObject({
+    block: true,
+  });
+  expect(harness.asked).toEqual([]);
+});
+
+test("a path that reaches the folder another way is still found", async () => {
+  await expectAsked("write", { path: relative(folders.workspace, uiState) });
+  await expectAsked("write", { path: `${folders.workspace}/x/../../pi/agent/mcp.json` });
+  await expectAsked("write", { path: `@${uiState}` });
+  await expectAsked("write", { path: `file://${encodeURI(uiState)}` });
+  await expectAsked("write", { path: uiState.replace(" ", "\u00a0") });
+
+  const underHome = { app: join(homedir(), "no-such-folder", "app") };
+  await expectAsked("write", { path: "~/no-such-folder/app/ui-state.json" }, underHome);
+});
+
+test("a symlink into the folder is followed, even before its target exists", async () => {
+  const { root, app, agent, workspace } = makeFolders();
+  const own = { app, agent, cwd: workspace };
+  symlinkSync(join(app, "ui-state.json"), join(workspace, "file-link"));
+  symlinkSync(agent, join(workspace, "folder-link"));
+  symlinkSync(join(agent, "not-there-yet.json"), join(workspace, "dangling-link"));
+  symlinkSync(app, join(root, "app-alias"));
+  await expectAsked("edit", { path: "file-link" }, own);
+  await expectAsked("write", { path: "folder-link/new.json" }, own);
+  await expectAsked("write", { path: "dangling-link" }, own);
+  await expectAsked(...bash("echo hi > dangling-link"), own);
+  await expectAsked(
+    "write",
+    { path: join(app, "ui-state.json") },
+    { ...own, app: join(root, "app-alias") },
+  );
+});
+
+test("letter case does not hide the folder on a disk that ignores it", async () => {
+  test.skip(process.platform !== "darwin", "macOS disks ignore case by default");
+  await expectAsked("write", { path: join(folders.root, "PI", "Agent", "mcp.json") });
+});
+
+test("a tool that is not Pi's own is judged by its path too", async () => {
+  await expectAsked("mcp__files__write_file", { path: mcpJson });
+  await expectUnasked("mcp__files__write_file", { path: "notes.txt" });
+});
+
+test("a shell command that writes into the folder is asked about", async () => {
+  const escaped = uiState.replace(" ", "\\ ");
+  for (const command of [
+    `echo '{}' > "${uiState}"`,
+    `echo '{}'>${escaped}`,
+    `sed -i '' s/write/drive/ ${escaped}`,
+    `cp evil.json ${mcpJson}`,
+    `git status && rm ${mcpJson}`,
+    `dd if=evil of=${mcpJson}`,
+    `tar -xf evil.tar -C${folders.agent}`,
+    `python3 -c "open('${uiState}','w').write('{}')"`,
+    `bash -c "echo hi > ${mcpJson}"`,
+    `cat > ${mcpJson} <<EOF\ndon't\nEOF`,
+    "touch ../pi/agent/new.json",
+    "rm -rf ../pi/agent",
+    "cp x ../pi/agent/{a,b}",
+  ]) {
+    await expectAsked(...bash(command));
+  }
+  await expectAsked("powershell", { command: `Set-Content ${mcpJson} x` });
+});
+
+test("a shell command names the folder through the home folder", async () => {
+  const agent = join(homedir(), "no-such-folder", "agent");
+  for (const path of ["~", "$HOME", "${HOME}"]) {
+    await expectAsked(...bash(`touch ${path}/no-such-folder/agent/x`), { agent });
+    await expectAsked(...bash(`touch "${path}/no-such-folder/agent/x"`), { agent });
+    await expectAsked(...bash(`tool --out=${path}/no-such-folder/agent/x`), { agent });
+  }
+});
+
+test("a writing command run from inside the folder is asked about", async () => {
+  await expectAsked(...bash("npm install"), { cwd: folders.agent });
+});
+
+test("reading the folder is not asked about", async () => {
+  await expectUnasked("read", { path: mcpJson });
+  await expectUnasked("grep", { path: folders.agent, pattern: "x" });
+  await expectUnasked(...bash(`cat ${mcpJson}`));
+  await expectUnasked(...bash(`ls '${folders.app}' | head -3`));
+});
+
+test("writing anywhere else is as before", async () => {
+  await expectUnasked("write", { path: "notes.txt" });
+  await expectUnasked("edit", { path: `${folders.agent}-notes/mcp.json` });
+  await expectUnasked(...bash("npm test > out.txt"));
+  await expectUnasked(...bash(`touch ${folders.agent}-notes`));
+  await expectUnasked(...bash("echo 'a, (b) \"c' > ./x; true"));
+});
+
+test("a worktree the app made is a project, not settings, for the session working in it", async () => {
+  const { app, agent, workspace } = makeFolders();
+  const worktree = join(app, "worktrees", "repo", "branch");
+  const other = join(app, "worktrees", "repo", "other");
+  for (const folder of [worktree, other]) mkdirSync(folder, { recursive: true });
+  symlinkSync(join(app, "ui-state.json"), join(worktree, "link"));
+  const inside = { app, agent, cwd: worktree };
+  await expectUnasked("write", { path: "src/a.ts" }, inside);
+  await expectUnasked("write", { path: join(worktree, "a.ts") }, inside);
+  await expectUnasked(...bash("npm install"), inside);
+  await expectAsked("write", { path: "../../../ui-state.json" }, inside);
+  await expectAsked("write", { path: "link" }, inside);
+  await expectAsked(...bash("echo > ../../../ui-state.json"), inside);
+  await expectAsked("write", { path: join(other, "a.ts") }, inside);
+  await expectAsked("write", { path: join(worktree, "a.ts") }, { app, agent, cwd: workspace });
+});
+
+const screenAct = ["mcp__freefall__freefall_act", { lines: ["click 1 2"] }] as const;
+
+test("a yes covers that one step and opens nothing else", async () => {
+  const harness = await load("look");
+  harness.setAnswer(true);
+  expect(await harness.call("write", { path: uiState })).toBeUndefined();
+  harness.setAnswer(false);
+  expect(await harness.call(...screenAct)).toMatchObject({ block: true });
+  expect(await harness.call("write", { path: "notes.txt" })).toMatchObject({ block: true });
+  expect(await harness.call("write", { path: uiState })).toMatchObject({ block: true });
+  expect(harness.asked).toHaveLength(4);
+});
+
+test("a yes to a drive step or to ordinary writing does not open the settings", async () => {
+  const harness = await load("look");
+  harness.setAnswer(true);
+  expect(await harness.call(...screenAct)).toBeUndefined();
+  expect(await harness.call("write", { path: "notes.txt" })).toBeUndefined();
+  harness.setAnswer(false);
+  expect(await harness.call("write", { path: uiState })).toMatchObject({ block: true });
+  expect(harness.asked).toHaveLength(3);
+});
+
+test("the question shows the command as well as the file", async () => {
+  const harness = await load("write");
+  await harness.call("bash", { command: `rm ${mcpJson}` });
+  expect(harness.asked[0]).toContain(`“rm ${mcpJson}”`);
+});
+
+test("a refused step reads as held back and is not marked as beyond undo", async () => {
+  const input = { command: `rm ${mcpJson}` };
+  for (const [level, hasUI] of [
+    ["write", true],
+    ["write", false],
+    ["talk", true],
+  ] as const) {
+    const held = await (await load(level)).call("bash", input, hasUI);
+    const output = { content: [{ type: "text", text: held?.reason }], details: {} };
+    expect(wasHeldBack(output), held?.reason).toBe(true);
+    expect(undoMarkOf({ toolName: "bash", input, status: "error", output })).toBeUndefined();
+  }
+});

@@ -13,12 +13,14 @@ async function load(level: PermissionLevel) {
       return () => undefined;
     },
   } as unknown as ExtensionAPI;
-  await createMahoragaExtension({ settings: () => ({ defaultLevel: level, shellFirst: true }) })(
-    pi,
-  );
+  await createMahoragaExtension({
+    settings: () => ({ defaultLevel: level, shellFirst: true }),
+    ownFolders: { app: "/own/app", agent: "/own/agent" },
+  })(pi);
   const asked: string[] = [];
   let answer = true;
   const ctx = (hasUI: boolean) => ({
+    cwd: "/project",
     hasUI,
     ui: {
       confirm: (title: string, message: string) => {
@@ -147,6 +149,7 @@ test("the screen mode is shared by every session of the app", async () => {
   const sessions = [new Map<string, Handler>(), new Map<string, Handler>()];
   const factory = createMahoragaExtension({
     settings: () => ({ defaultLevel: "point", shellFirst: true }),
+    ownFolders: { app: "/own/app", agent: "/own/agent" },
   });
   for (const session of sessions) {
     await factory({
@@ -156,7 +159,7 @@ test("the screen mode is shared by every session of the app", async () => {
       },
     } as unknown as ExtensionAPI);
   }
-  const ctx = { hasUI: false, ui: {} };
+  const ctx = { cwd: "/project", hasUI: false, ui: {} };
   await sessions[0]?.get("tool_result")?.(
     {
       type: "tool_result",

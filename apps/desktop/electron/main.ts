@@ -1025,6 +1025,7 @@ app
     });
     freefallCompanion = screenCompanion;
     screenCompanion.start();
+    const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
     > = {
@@ -1048,6 +1049,7 @@ app
               ...DEFAULT_MAHORAGA_SETTINGS,
               defaultLevel: store.permissionLevel(),
             }),
+            ownFolders: { app: configuredUserDataDir, agent: path.resolve(getAgentDir()) },
           }),
         },
         {

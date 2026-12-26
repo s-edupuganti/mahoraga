@@ -5,6 +5,7 @@ import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contract
 import { screenRequestWords } from "../../contracts/screen-words";
 import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { decide, requiredLevel, type ActionKind } from "./levels";
+import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import {
   changesScreenMode,
   classifyToolCall,
@@ -22,8 +23,20 @@ function describeCall(toolName: string, input: Readonly<Record<string, unknown>>
   );
 }
 
+function ownSettingsQuestion(
+  { owner, path }: OwnSettingsHit,
+  { command }: Readonly<Record<string, unknown>>,
+): readonly [title: string, message: string] {
+  const keeper = owner === "Pi" ? "Pi, the agent inside Mahoraga," : "Mahoraga";
+  return [
+    `Allow a change to ${owner}'s own settings?`,
+    `This step may change ${path}. It is in the folder where ${keeper} keeps its own settings, including what the agent is allowed to do. You are asked at every level below drive, and a yes covers this one step only.${typeof command === "string" ? ` The command is “${command}”.` : ""}`,
+  ];
+}
+
 export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
+  readonly ownFolders: OwnFolders;
 }): ExtensionFactory {
   // Unknown from the moment a call may change it until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
@@ -71,23 +84,30 @@ export function createMahoragaExtension(options: {
     pi.on("tool_call", async (event, ctx) => {
       const level = options.settings().defaultLevel;
       const call = classifyToolCall(event.toolName, event.input, screenMode);
-      const decision = decide(level, call.kind, granted);
+      const ownSettings =
+        level === "drive" || call.surface === "screen" || call.kind === "read"
+          ? undefined
+          : ownSettingsHit(event.input, ctx.cwd, options.ownFolders);
+      // Never remembered: a yes to one settings change must not open the next, or the screen.
+      const decision = ownSettings ? decide(level, "drive") : decide(level, call.kind, granted);
       if (decision === "allow") {
         return letRun(event);
       }
-      const needed = requiredLevel(call.kind);
+      const needed = requiredLevel(ownSettings ? "drive" : call.kind);
       if (decision === "block" || !ctx.hasUI) {
         return {
           block: true,
           reason: levelTooLowReason(call.surface, needed, level),
         };
       }
-      const yes = await ctx.ui.confirm(
-        `Allow this ${call.surface} step?`,
-        `“${describeCall(event.toolName, event.input)}” needs the ${needed} level and you are at ${level}. Confirm covers steps of this kind until this task ends.`,
-      );
-      if (yes) {
-        granted.add(call.kind);
+      const [title, message] = ownSettings
+        ? ownSettingsQuestion(ownSettings, event.input)
+        : [
+            `Allow this ${call.surface} step?`,
+            `“${describeCall(event.toolName, event.input)}” needs the ${needed} level and you are at ${level}. Confirm covers steps of this kind until this task ends.`,
+          ];
+      if (await ctx.ui.confirm(title, message)) {
+        if (!ownSettings) granted.add(call.kind);
         return letRun(event);
       }
       return {

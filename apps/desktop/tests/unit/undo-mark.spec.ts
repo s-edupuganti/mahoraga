@@ -257,12 +257,13 @@ async function heldReason(level: PermissionLevel, hasUI: boolean): Promise<strin
       if (event === "tool_call") onCall = handler;
     },
   } as unknown as ExtensionAPI;
-  await createMahoragaExtension({ settings: () => ({ defaultLevel: level, shellFirst: true }) })(
-    pi,
-  );
+  await createMahoragaExtension({
+    settings: () => ({ defaultLevel: level, shellFirst: true }),
+    ownFolders: { app: "/own/app", agent: "/own/agent" },
+  })(pi);
   const held = await onCall?.(
     { toolName: "bash", input: { command: "rm x" } },
-    { hasUI, ui: { confirm: () => Promise.resolve(false) } },
+    { cwd: "/project", hasUI, ui: { confirm: () => Promise.resolve(false) } },
   );
   return held?.reason ?? "";
 }

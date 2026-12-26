@@ -1,0 +1,115 @@
+import { readlinkSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The folders whose files decide what the agent may do. */
+export interface OwnFolders {
+  readonly app: string;
+  readonly agent: string;
+}
+
+export interface OwnSettingsHit {
+  readonly owner: "Mahoraga" | "Pi";
+  readonly path: string;
+}
+
+const MAX_LINKS = 40;
+const MAX_PATH_LENGTH = 4096;
+
+/** The path a write would land on: links followed, also where the file does not exist yet. */
+function writeTarget(path: string, links = 0): string {
+  try {
+    return realpathSync.native(path).replace(/^\/System\/Volumes\/Data(?=\/)/, "");
+  } catch {
+    const parent = dirname(path);
+    if (parent === path) return path;
+    const realParent = writeTarget(parent, links);
+    try {
+      if (links < MAX_LINKS) {
+        return writeTarget(resolve(realParent, readlinkSync(path)), links + 1);
+      }
+    } catch {
+      // Not a link, so the file itself is new.
+    }
+    return join(realParent, basename(path));
+  }
+}
+
+function isInside(path: string, folder: string): boolean {
+  const rest = relative(folder, path);
+  return rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
+}
+
+/** Reads a path argument the way Pi's file tools do. */
+function toolPath(path: string): string {
+  const plain = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
+  if (!plain.startsWith("file://")) return plain;
+  try {
+    return fileURLToPath(plain);
+  } catch {
+    return plain;
+  }
+}
+
+const SHELL_WORD = /(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\;|&<>(),`]+)+/g;
+const SHELL_BREAK = /[\s'"\\;|&<>(),`]/;
+
+function unquote(word: string): string {
+  return word.replace(
+    /'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g,
+    (_, single?: string, double?: string, escaped?: string) =>
+      single ?? double?.replace(/\\([\s\S])/g, "$1") ?? escaped ?? "",
+  );
+}
+
+/**
+ * The words of a shell command that may be paths, with quoted scripts opened up.
+ *
+ * This is a tripwire, not a wall. It sees paths written out in the command; it does not see one
+ * built from a variable, a glob or a substitution, reached by an earlier `cd`, or used inside a
+ * script or program the command runs.
+ */
+function pathWords(command: string, found = new Set<string>()): ReadonlySet<string> {
+  for (const [quoted] of command.replace(/\\\n/g, "").matchAll(SHELL_WORD)) {
+    const word = unquote(quoted);
+    if (SHELL_BREAK.test(word)) pathWords(word, found);
+    for (const path of [word, word.replace(/^[^=]*=/, ""), word.replace(/^-+\w+/, "")]) {
+      if (path && path.length <= MAX_PATH_LENGTH) {
+        found.add(path.replace(/^\$(?:HOME\b|\{HOME\})/, "~"));
+      }
+    }
+  }
+  return found;
+}
+
+/** The file inside Mahoraga's or Pi's own folder that a writing step names, if it names one. */
+export function ownSettingsHit(
+  input: Readonly<Record<string, unknown>>,
+  cwd: string,
+  folders: OwnFolders,
+): OwnSettingsHit | undefined {
+  const agent = writeTarget(folders.agent);
+  const app = writeTarget(folders.app);
+  const workingFolder = writeTarget(cwd);
+  // The app keeps the worktrees it makes in its own folder; the session's one is a project.
+  const worktree = isInside(workingFolder, join(app, "worktrees")) ? workingFolder : undefined;
+
+  const hit = (path: string): OwnSettingsHit | undefined => {
+    const target = writeTarget(resolve(workingFolder, path.replace(/^~(?=\/|$)/, homedir())));
+    if (isInside(target, agent)) return { owner: "Pi", path: target };
+    if (worktree && isInside(target, worktree)) return undefined;
+    return isInside(target, app) ? { owner: "Mahoraga", path: target } : undefined;
+  };
+
+  if (typeof input.command === "string") {
+    const fromInside = hit(".");
+    if (fromInside) return fromInside;
+    for (const word of pathWords(input.command)) {
+      const found = hit(word);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  return typeof input.path === "string" ? hit(toolPath(input.path)) : undefined;
+}
