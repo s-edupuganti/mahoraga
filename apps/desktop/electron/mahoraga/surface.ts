@@ -1,4 +1,5 @@
-import { SCREEN_MCP_SERVER_NAME, type Surface } from "../../contracts/mahoraga";
+import type { Surface } from "../../contracts/mahoraga";
+import { SCREEN_LOOK_TOOLS, screenToolName } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import type { ActionKind } from "./levels";
 
@@ -13,8 +14,6 @@ const CHAT_READ_TOOLS = new Set(["codemode", "tool_search"]);
 export const SCREEN_MODES = ["dry-run", "guide", "background", "drive"] as const;
 export type ScreenMode = (typeof SCREEN_MODES)[number];
 
-const SCREEN_TOOL_PREFIX = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_`;
-const SCREEN_LOOK_TOOLS = new Set(["observe", "decide", "task_status", "tasks", "stop"]);
 const SCREEN_ACT_TOOLS = new Set(["act", "point"]);
 const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
   "dry-run": "point",
@@ -29,12 +28,6 @@ function asScreenMode(value: unknown): ScreenMode | undefined {
 
 function modeKind(mode: ScreenMode | undefined): ActionKind {
   return mode ? MODE_KIND[mode] : "drive";
-}
-
-export function screenToolName(toolName: string): string | undefined {
-  return toolName.startsWith(SCREEN_TOOL_PREFIX)
-    ? toolName.slice(SCREEN_TOOL_PREFIX.length)
-    : undefined;
 }
 
 export function screenModeFromResult(

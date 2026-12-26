@@ -467,6 +467,17 @@
   flex-shrink: 0;
 }
 
+.timeline-tool__undo-mark {
+  position: relative;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  color: var(--error-ink);
+  background: var(--danger-tint-bg);
+  font-size: 11px;
+  line-height: 16px;
+  flex-shrink: 0;
+}
+
 .timeline-tool__status-pip {
   width: 6px;
   height: 6px;

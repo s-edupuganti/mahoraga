@@ -1,0 +1,284 @@
+import { wasHeldBack } from "./held-step";
+import { SCREEN_LOOK_TOOLS, screenToolName } from "./screen-tools";
+import { shellCommands } from "./shell-commands";
+import type { TimelineToolCall } from "./timeline-types";
+import { surfaceOf } from "./tool-surface";
+
+type Args = readonly string[];
+type Step = Pick<TimelineToolCall, "toolName" | "input"> &
+  Partial<Pick<TimelineToolCall, "output" | "status">>;
+
+const DELETES_FILES = "Deletes files";
+const DISCARDS_CHANGES = "Discards uncommitted changes";
+const MAY_OVERWRITE = "May overwrite files";
+const SENDS_DATA = "Sends data to a server";
+const STOPS_PROGRAMS = "Stops running programs";
+const ANOTHER_COMPUTER = "Acts on another computer";
+
+const SHELL_KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
+
+/** Commands that run the command after them, with their options that take a value. */
+const WRAPPERS: Readonly<Record<string, Args>> = {
+  sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T"],
+  env: ["-u", "-C"],
+  xargs: ["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a", "-J", "-R"],
+  timeout: ["-s", "-k"],
+  nice: ["-n"],
+  exec: ["-a"],
+  command: [],
+  nohup: [],
+  time: [],
+};
+
+const GIT_VALUE_OPTIONS = ["-C", "-c", "--git-dir", "--work-tree"];
+const GH_VALUE_OPTIONS = ["-R", "--repo"];
+const PACKAGE_VALUE_OPTIONS = ["-F", "--filter", "-C", "--dir", "--prefix"];
+const GH_CHANGES = new Set([
+  "create",
+  "merge",
+  "comment",
+  "review",
+  "edit",
+  "close",
+  "reopen",
+  "delete",
+  "upload",
+  "run",
+]);
+
+const CURL_VALUE_LETTERS = "AbcCdDeEFhHKmoPQrtTuUwxXyYz";
+const CURL_DATA_LETTERS = "dFT";
+const CURL_DATA_OPTION =
+  /^--(?:data(?:-raw|-binary|-urlencode|-ascii)?|json|form(?:-string)?|upload-file)(?:=|$)/;
+const WGET_DATA_OPTION = /^--(?:post|body)-(?:data|file)(?:=|$)/;
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function hasFlag(args: Args, letters: string, ...names: Args): boolean {
+  const end = args.indexOf("--");
+  return (end === -1 ? args : args.slice(0, end)).some(
+    (arg) =>
+      names.some((name) => arg === name || arg.startsWith(`${name}=`)) ||
+      (/^-[A-Za-z]/.test(arg) && [...letters].some((letter) => arg.includes(letter))),
+  );
+}
+
+function skipOptions(args: Args, valueOptions: Args): Args {
+  let index = 0;
+  while (args[index]?.startsWith("-")) {
+    if (args[index] === "--") return args.slice(index + 1);
+    index += valueOptions.includes(args[index] ?? "") ? 2 : 1;
+  }
+  return args.slice(index);
+}
+
+function positionals(args: Args, valueOptions: Args): Args {
+  const found: string[] = [];
+  let rest = skipOptions(args, valueOptions);
+  while (rest[0] !== undefined) {
+    found.push(rest[0]);
+    rest = skipOptions(rest.slice(1), valueOptions);
+  }
+  return found;
+}
+
+function optionValue(args: Args, ...names: Args): string | undefined {
+  for (const [index, arg] of args.entries()) {
+    if (names.includes(arg)) return args[index + 1];
+    const name = names.find((candidate) => arg.startsWith(`${candidate}=`));
+    if (name) return arg.slice(name.length + 1);
+  }
+  return undefined;
+}
+
+function gitPushReason(args: Args): string | undefined {
+  if (hasFlag(args, "n", "--dry-run")) return undefined;
+  if (
+    hasFlag(args, "f", "--force", "--force-with-lease", "--mirror") ||
+    args.some((arg) => arg.startsWith("+"))
+  ) {
+    return "Rewrites pushed history";
+  }
+  if (hasFlag(args, "d", "--delete") || args.some((arg) => /^:./.test(arg))) {
+    return "Deletes a pushed branch";
+  }
+  return "Publishes commits";
+}
+
+function gitReason(words: Args): string | undefined {
+  const [subcommand, ...args] = skipOptions(words, GIT_VALUE_OPTIONS);
+  switch (subcommand) {
+    case "push":
+      return gitPushReason(args);
+    case "clean":
+      return hasFlag(args, "n", "--dry-run") ? undefined : DELETES_FILES;
+    case "reset":
+      return hasFlag(args, "", "--hard") ? DISCARDS_CHANGES : undefined;
+    case "checkout":
+      return args.includes("--") || args.includes(".") || hasFlag(args, "f", "--force")
+        ? DISCARDS_CHANGES
+        : undefined;
+    case "switch":
+      return hasFlag(args, "f", "--force", "--discard-changes") ? DISCARDS_CHANGES : undefined;
+    case "restore":
+      return hasFlag(args, "S", "--staged") && !hasFlag(args, "W", "--worktree")
+        ? undefined
+        : DISCARDS_CHANGES;
+    case "stash":
+      return args[0] === "drop" || args[0] === "clear" ? "Deletes stashed changes" : undefined;
+    case "branch":
+      return hasFlag(args, "D") || (hasFlag(args, "d", "--delete") && hasFlag(args, "f", "--force"))
+        ? "Deletes a branch"
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function findReason(args: Args): string | undefined {
+  if (args.includes("-delete")) return DELETES_FILES;
+  const exec = args.findIndex((arg) => /^-(?:exec|ok)(?:dir)?$/.test(arg));
+  return exec === -1 ? undefined : commandReason(args.slice(exec + 1));
+}
+
+function curlReason(args: Args): string | undefined {
+  let method = optionValue(args, "--request");
+  let sendsBody = args.some((arg) => CURL_DATA_OPTION.test(arg));
+  let queryOnly = args.includes("--get");
+  for (const [index, arg] of args.entries()) {
+    if (!/^-[A-Za-z]/.test(arg)) continue;
+    const letters = [...arg.slice(1)];
+    const valueAt = letters.findIndex((letter) => CURL_VALUE_LETTERS.includes(letter));
+    queryOnly ||= letters.slice(0, valueAt === -1 ? undefined : valueAt).includes("G");
+    const option = letters[valueAt];
+    if (option === undefined) continue;
+    sendsBody ||= CURL_DATA_LETTERS.includes(option);
+    if (option === "X") method = arg.slice(valueAt + 2) || args[index + 1];
+  }
+  const writes = method ? !READ_METHODS.has(method.toUpperCase()) : sendsBody && !queryOnly;
+  return writes ? SENDS_DATA : undefined;
+}
+
+function wgetReason(args: Args): string | undefined {
+  const method = optionValue(args, "--method")?.toUpperCase();
+  return args.some((arg) => WGET_DATA_OPTION.test(arg)) || (method && !READ_METHODS.has(method))
+    ? SENDS_DATA
+    : undefined;
+}
+
+function ghReason(args: Args): string | undefined {
+  const [group, verb] = positionals(args, GH_VALUE_OPTIONS);
+  if (group === "api") {
+    const attached = args.find((arg) => /^-X./.test(arg))?.slice(2);
+    const method = attached ?? optionValue(args, "-X", "--method");
+    const writes = method
+      ? !READ_METHODS.has(method.toUpperCase())
+      : hasFlag(args, "fF", "--field", "--raw-field", "--input");
+    return writes ? "Changes something on GitHub" : undefined;
+  }
+  return verb !== undefined && GH_CHANGES.has(verb) ? "Changes something on GitHub" : undefined;
+}
+
+function wrappedReason(name: string, args: Args): string | undefined {
+  if (name === "command" && hasFlag(args, "vV")) return undefined;
+  const rest = skipOptions(args, WRAPPERS[name] ?? []);
+  const reason = commandReason(name === "timeout" ? rest.slice(1) : rest);
+  return reason ?? (name === "sudo" ? "Runs as administrator" : undefined);
+}
+
+function commandReason(words: Args): string | undefined {
+  const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word) && !/^\w+\+?=/.test(word));
+  if (start === -1) return undefined;
+  const name = (words[start] ?? "").replace(/^.*\//, "");
+  const args = words.slice(start + 1);
+  if (Object.hasOwn(WRAPPERS, name)) return wrappedReason(name, args);
+  if (SHELLS.has(name)) {
+    const script = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
+    return script === -1 ? undefined : bashReason(args[script + 1] ?? "");
+  }
+  if (name === "mkfs" || name.startsWith("mkfs.")) return "Overwrites a disk or file";
+  switch (name) {
+    case "rm":
+    case "rmdir":
+    case "unlink":
+    case "shred":
+      return DELETES_FILES;
+    case "eval":
+      return bashReason(args.join(" "));
+    case "git":
+      return gitReason(args);
+    case "find":
+      return findReason(args);
+    case "mv":
+    case "cp":
+      return hasFlag(args, "f", "--force") ? MAY_OVERWRITE : undefined;
+    case "truncate":
+      return MAY_OVERWRITE;
+    case "rsync":
+      if (hasFlag(args, "n", "--dry-run")) return undefined;
+      return args.some((arg) => arg.startsWith("--del")) ? DELETES_FILES : MAY_OVERWRITE;
+    case "ssh":
+    case "scp":
+    case "sftp":
+      return ANOTHER_COMPUTER;
+    case "curl":
+      return curlReason(args);
+    case "wget":
+      return wgetReason(args);
+    case "gh":
+      return ghReason(args);
+    case "npm":
+    case "pnpm":
+    case "yarn":
+    case "bun": {
+      const action = positionals(args, PACKAGE_VALUE_OPTIONS)[0];
+      return (action === "publish" || action === "unpublish") && !args.includes("--dry-run")
+        ? "Publishes a package"
+        : undefined;
+    }
+    case "dd":
+      return "Overwrites a disk or file";
+    case "kill":
+      return args[0] === "-0" || args[0] === "-l" ? undefined : STOPS_PROGRAMS;
+    case "pkill":
+    case "killall":
+      return STOPS_PROGRAMS;
+    default:
+      return undefined;
+  }
+}
+
+function bashReason(command: string): string | undefined {
+  const reasons = new Set(
+    shellCommands(command)
+      .map(commandReason)
+      .filter((reason) => reason !== undefined),
+  );
+  return reasons.size > 0 ? [...reasons].join("; ") : undefined;
+}
+
+function inputField(input: unknown, field: string): unknown {
+  return typeof input === "object" && input !== null
+    ? (input as Readonly<Record<string, unknown>>)[field]
+    : undefined;
+}
+
+function screenReason(toolName: string, input: unknown): string | undefined {
+  const tool = screenToolName(toolName);
+  if (tool !== undefined && (SCREEN_LOOK_TOOLS.has(tool) || tool === "set_mode")) {
+    return undefined;
+  }
+  const mode = tool === "run_task" ? inputField(input, "mode") : undefined;
+  if (mode === "dry-run" || mode === "guide") return undefined;
+  return mode === "background" || mode === "drive"
+    ? "Acts in a live app"
+    : "May have acted in a live app";
+}
+
+/** Why rewinding the thread cannot undo this step, in a few words; undefined for any other step. */
+export function undoMarkOf(step: Step): string | undefined {
+  if (step.status === "error" && wasHeldBack(step.output)) return undefined;
+  if (surfaceOf(step.toolName) === "screen") return screenReason(step.toolName, step.input);
+  const command = step.toolName === "bash" ? inputField(step.input, "command") : undefined;
+  return typeof command === "string" ? bashReason(command) : undefined;
+}

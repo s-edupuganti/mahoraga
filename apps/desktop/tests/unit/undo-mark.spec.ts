@@ -1,0 +1,257 @@
+import { expect, test } from "@playwright/test";
+import { undoMarkOf } from "../../contracts/undo-mark";
+import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { PermissionLevel } from "../../contracts/mahoraga";
+
+const bash = (command: string) => undoMarkOf({ toolName: "bash", input: { command } });
+const screen = (tool: string, input: unknown = {}) =>
+  undoMarkOf({ toolName: `mcp__freefall__freefall_${tool}`, input });
+
+const MARKED: Readonly<Record<string, readonly string[]>> = {
+  "Deletes files": [
+    "rm notes.txt",
+    "rm -rf build",
+    "/bin/rm x",
+    "\\rm x",
+    "rmdir old",
+    "unlink x",
+    "git clean -fd",
+    "git -C repo clean -fdx",
+    "find . -name '*.log' -delete",
+    "find . -name '*.log' -exec rm {} +",
+    "find . -type f -exec rm {} \\;",
+    "ls *.log | xargs rm",
+    "ls | xargs -n 1 -I {} rm {}",
+    "rsync -a --delete a/ b/",
+  ],
+  "Discards uncommitted changes": [
+    "git reset --hard",
+    "git reset --hard HEAD~1",
+    "git checkout -- src/a.ts",
+    "git checkout HEAD -- src/a.ts",
+    "git checkout .",
+    "git checkout -f main",
+    "git switch --discard-changes main",
+    "git restore src/a.ts",
+    "git restore --staged --worktree a.ts",
+    "git -c core.pager=cat reset --hard",
+  ],
+  "Deletes stashed changes": ["git stash drop", "git stash clear"],
+  "Deletes a branch": ["git branch -D old", "git branch --delete --force old"],
+  "Rewrites pushed history": [
+    "git push --force",
+    "git push -f origin main",
+    "git push -uf origin main",
+    "git push --force-with-lease=main origin main",
+    "git push origin +main",
+  ],
+  "Deletes a pushed branch": ["git push origin --delete old", "git push origin :old"],
+  "Publishes commits": ["git push", "git push -u origin feature"],
+  "May overwrite files": ["mv -f a b", "cp -rf a b", "rsync -a a/ b/", "truncate -s 0 a.log"],
+  "Sends data to a server": [
+    "curl -X POST https://example.com",
+    "curl -sXDELETE https://example.com/1",
+    "curl --request PUT https://example.com",
+    "curl -s -d a=1 https://example.com",
+    "curl --json '{}' https://example.com",
+    "curl -F file=@a.png https://example.com",
+    "curl -T a.png https://example.com",
+    "wget --post-data=a=1 https://example.com",
+    "wget --method=DELETE https://example.com",
+  ],
+  "Changes something on GitHub": [
+    "gh pr merge 3 --squash",
+    "gh release create v1",
+    "gh pr -R owner/repo merge 3",
+    "gh issue comment 3 --body hi",
+    "gh api -X DELETE repos/o/r",
+    "gh api repos/o/r/issues -f title=hi",
+  ],
+  "Publishes a package": ["npm publish", "pnpm -r publish", "npm unpublish pkg"],
+  "Acts on another computer": ["ssh host uptime", "scp a host:b", "sftp host"],
+  "Runs as administrator": ["sudo ls", "sudo -u root systemctl restart x"],
+  "Overwrites a disk or file": [
+    "dd if=/dev/zero of=disk.img",
+    "mkfs /dev/sda1",
+    "mkfs.ext4 /dev/sda1",
+  ],
+  "Stops running programs": ["kill 123", "kill -9 123", "pkill node", "killall Finder"],
+};
+
+for (const [reason, commands] of Object.entries(MARKED)) {
+  test(`marked as "${reason}"`, () => {
+    for (const command of commands) expect(bash(command), command).toBe(reason);
+  });
+}
+
+test("a deleting command is found wherever it runs", () => {
+  for (const command of [
+    "cd build && rm x",
+    "true; rm x",
+    "ls\nrm x",
+    "false || rm x",
+    "sleep 1 & rm x",
+    "(cd build; rm x)",
+    "sudo rm x",
+    "sudo -u root rm x",
+    "env -i FOO=1 rm x",
+    "FOO=1 rm x",
+    "timeout 5 rm x",
+    "nohup rm x",
+    "if [ -f x ]; then rm x; fi",
+    "for f in *.log; do rm $f; done",
+    "echo $(rm x)",
+    'echo "$(rm x)"',
+    "echo `rm x`",
+    "bash -c 'cd build && rm x'",
+    "sh -ec 'rm x'",
+    "eval 'rm x'",
+    ">log rm x",
+    "ls 2>&1 | xargs rm",
+    "cat > a.txt <<'EOF'\nit's text\nEOF\nrm x",
+    "ls \\\n  && rm x",
+  ]) {
+    expect(bash(command), command).toBe("Deletes files");
+  }
+});
+
+test("every distinct reason in a chain is given once", () => {
+  expect(bash("rm a && rm b && git push")).toBe("Deletes files; Publishes commits");
+});
+
+test("a command that only mentions a deleting command is not marked", () => {
+  for (const command of [
+    "echo 'rm -rf build'",
+    'echo "run rm x; then git push"',
+    "echo rm x",
+    "grep -rn 'git push' docs",
+    "git commit -m 'rm old files && git push'",
+    "ls # rm x",
+    "cat > run.sh <<'EOF'\nrm -rf build\ngit push\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nDon't rm x\nrm y\nEOF\n)\"",
+    "cat <<EOF\nEOF",
+    "command -v rm",
+    "man rm",
+    "ls rm",
+    "echo \\; rm",
+  ]) {
+    expect(bash(command), command).toBeUndefined();
+  }
+});
+
+test("a command that loses nothing is not marked", () => {
+  for (const command of [
+    "",
+    "touch a.txt",
+    "mkdir -p a/b",
+    "ls -la | head",
+    "npm install",
+    "npm run publish",
+    "npm publish --dry-run",
+    "git status",
+    "git add . && git commit -m x",
+    "git clean -n",
+    "git reset HEAD~1",
+    "git checkout main",
+    "git checkout -b feature",
+    "git restore --staged a.ts",
+    "git stash",
+    "git stash pop",
+    "git branch -d merged",
+    "git push --dry-run",
+    "find . -name '*.ts'",
+    "mv a b",
+    "cp a b",
+    "rsync -an a/ b/",
+    "curl https://example.com",
+    "curl -s -o/dev/null https://example.com",
+    "curl -X GET https://example.com",
+    "curl -G -d q=1 https://example.com",
+    "wget https://example.com/a.zip",
+    "gh pr view 3",
+    "gh pr list",
+    "gh api repos/o/r",
+    "gh api -X GET search/issues -f q=x",
+    "kill -0 123",
+    "kill -l",
+  ]) {
+    expect(bash(command), command).toBeUndefined();
+  }
+});
+
+test("pi's own file tools and chat tools are not marked", () => {
+  for (const toolName of ["read", "grep", "find", "ls", "edit", "write", "codemode"]) {
+    expect(undoMarkOf({ toolName, input: { path: "rm", command: "rm x" } }), toolName).toBe(
+      undefined,
+    );
+  }
+});
+
+test("a row without a readable command is not marked", () => {
+  for (const input of [undefined, null, "rm x", {}, { command: 3 }]) {
+    expect(undoMarkOf({ toolName: "bash", input })).toBeUndefined();
+  }
+});
+
+test("a screen task that names an acting mode acts in a live app", () => {
+  expect(screen("run_task", { text: "Send it", mode: "drive" })).toBe("Acts in a live app");
+  expect(screen("run_task", { text: "Send it", mode: "background" })).toBe("Acts in a live app");
+});
+
+test("a screen action whose mode the row does not say is marked as a maybe", () => {
+  const maybe = "May have acted in a live app";
+  expect(screen("run_task", { text: "Send it" })).toBe(maybe);
+  expect(screen("run_task", { text: "Send it", mode: null })).toBe(maybe);
+  expect(screen("act", { lines: ["click 1 2"] })).toBe(maybe);
+  expect(screen("point", { instruction: "Click Send" })).toBe(maybe);
+  expect(screen("something_new")).toBe(maybe);
+  expect(undoMarkOf({ toolName: "mcp__freefall__other", input: {} })).toBe(maybe);
+});
+
+test("looking, switching modes and pretend tasks are not marked", () => {
+  for (const tool of ["observe", "decide", "task_status", "tasks", "stop"]) {
+    expect(screen(tool), tool).toBeUndefined();
+  }
+  expect(screen("set_mode", { mode: "drive" })).toBeUndefined();
+  expect(screen("run_task", { text: "x", mode: "dry-run" })).toBeUndefined();
+  expect(screen("run_task", { text: "x", mode: "guide" })).toBeUndefined();
+});
+
+async function heldReason(level: PermissionLevel, hasUI: boolean): Promise<string> {
+  let onCall: ((event: unknown, ctx: unknown) => Promise<{ reason: string }>) | undefined;
+  const pi = {
+    on: (event: string, handler: typeof onCall) => {
+      if (event === "tool_call") onCall = handler;
+    },
+  } as unknown as ExtensionAPI;
+  await createMahoragaExtension({ settings: () => ({ defaultLevel: level, shellFirst: true }) })(
+    pi,
+  );
+  const held = await onCall?.(
+    { toolName: "bash", input: { command: "rm x" } },
+    { hasUI, ui: { confirm: () => Promise.resolve(false) } },
+  );
+  return held?.reason ?? "";
+}
+
+test("a step the level check held back never ran, so it is not marked", async () => {
+  for (const reason of [
+    await heldReason("talk", true),
+    await heldReason("look", false),
+    await heldReason("look", true),
+  ]) {
+    expect(reason).not.toBe("");
+    const row = { toolName: "bash", input: { command: "rm x" } };
+    const output = { content: [{ type: "text", text: reason }], details: {} };
+    expect(undoMarkOf({ ...row, status: "error", output }), reason).toBeUndefined();
+    expect(undoMarkOf({ ...row, status: "success", output })).toBe("Deletes files");
+  }
+});
+
+test("a step that ran and failed stays marked", () => {
+  const output = { content: [{ type: "text", text: "rm: b: No such file or directory" }] };
+  expect(
+    undoMarkOf({ toolName: "bash", status: "error", input: { command: "rm a b" }, output }),
+  ).toBe("Deletes files");
+});
