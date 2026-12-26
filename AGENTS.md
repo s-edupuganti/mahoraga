@@ -38,6 +38,8 @@ These rules apply for the full session.
   - `core/…`: `apps/desktop/electron/mahoraga/`
   - Any other prefix (`fix/…`, `ci/…`, `docs/…`): neither side's folders, nor the contract.
 - `apps/desktop/contracts/mahoraga.ts` is the contract both sides build against. A `shell/` or `core/` branch may change it together with the work that needs it. Start the pull request title with `contract:` and request the other person's review. Agree with them before renaming or removing anything in it.
+- A fresh checkout or Delta worktree has no dependencies. Run `npx --yes pnpm@10.25.0 install --frozen-lockfile`, then `node scripts/ensure-electron.mjs`, which unpacks Electron when the install skipped it (it does on Node 24 and later).
+- Open tasks are GitHub issues. Before starting one, comment on it that you have taken it, and name the issue in the pull request. CI fails a pull request whose changes conflict with another open pull request (`scripts/check-open-pr-conflicts.mjs`).
 - Do not stack branches: put dependent work in one pull request, or wait for the first to merge. Merge `main` into your branch only to fix a conflict or after a `contract:` change lands.
 - `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig.base.json` and `apps/desktop/src/features/conversation/conversation-timeline.tsx` have one editor at a time: say so before changing them. Fix a lockfile conflict by re-running `pnpm install`, never by hand.
 - Run `pnpm check` before pushing; CI runs the same command. The full Electron suite in `ci.yml` is manual-only, to save Actions minutes.

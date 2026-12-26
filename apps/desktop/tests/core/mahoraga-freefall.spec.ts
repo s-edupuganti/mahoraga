@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,6 +18,9 @@ import {
 } from "../helpers/scripted-openai-server";
 
 const FREEFALL_PYTHON = "/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3";
+const FREEFALL_OPEN =
+  spawnSync("/usr/bin/pgrep", ["-f", "^/Applications/Freefall.app/Contents/MacOS/Freefall"])
+    .status === 0;
 const OBSERVE = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_observe`;
 const SET_MODE = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_set_mode`;
 const LOOK_ASK = "Look at the screen.";
@@ -39,6 +43,7 @@ function scriptAgent(request: ScriptedChatRequest): ScriptedReply {
 
 test("with Freefall installed, looking passes at the look level and driving asks first", async () => {
   test.skip(!existsSync(FREEFALL_PYTHON), "Freefall is not installed in /Applications");
+  test.skip(!FREEFALL_OPEN, "Freefall is not open, so it has no screen to show");
   test.setTimeout(120_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");

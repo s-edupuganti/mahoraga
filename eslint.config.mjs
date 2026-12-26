@@ -24,6 +24,7 @@ export default [
   {
     ignores: [
       "**/node_modules/**",
+      ".delta/**",
       "examples/desktop-extensions/*/dist/**",
       // Generated output lives at repository/workspace roots, never anywhere
       // named "release" or "build" inside product source.
