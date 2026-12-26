@@ -6,6 +6,7 @@ import {
   createEmptyDesktopAppState,
   effectivePermissionLevel,
 } from "../../contracts/desktop-state";
+import { DEFAULT_MAHORAGA_SETTINGS } from "../../contracts/mahoraga";
 import { permissionLevelFromEnv } from "../../electron/application/permission-level";
 import {
   readPersistedUiState,
@@ -14,6 +15,10 @@ import {
 
 test("a new install starts at look", () => {
   expect(effectivePermissionLevel(createEmptyDesktopAppState())).toBe("look");
+});
+
+test("the contract's default level is the one a new install starts at", () => {
+  expect(DEFAULT_MAHORAGA_SETTINGS.defaultLevel).toBe(createEmptyDesktopAppState().permissionLevel);
 });
 
 test("the chosen level applies until MAHORAGA_LEVEL names one", () => {
