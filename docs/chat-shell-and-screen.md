@@ -98,6 +98,8 @@ Two things are added to a step's saved result, because they could not be worked 
 - **"Cannot be undone" is a list of known cases.** For the shell it knows commands such as `rm` and `git push`. A step without the mark may still be hard to undo.
 - **It trusts the name `freefall`.** An MCP server the person adds under that name is treated as the screen.
 - **One level covers every thread.** It is an app setting, not a thread setting.
+- **Mahoraga's and Pi's settings have a tripwire, not a wall.** The extra question comes only when a step names the path plainly. A command that builds the path from a variable, or a script that writes there, is not caught. A project's own `.pi/settings.json` is not covered.
+- **Lowering the level does not take back a yes.** A yes given earlier in a task still covers that kind of step until the task ends, unless the level is lowered to Talk, which refuses everything.
 
 ## Changing it
 
