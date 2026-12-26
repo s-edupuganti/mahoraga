@@ -65,10 +65,10 @@ Both sides keep working without either person passing messages along.
    scripts/watch-partner.sh sameer-h Core        # Sameer's side
    ```
 
-   It prints a line when the other person opens, updates, merges or closes a pull request, when they comment, and when the Ready cards for your side change. Reviews are not in it: read them before you merge.
+   It prints a line when the other person opens, updates, merges or closes a pull request, when they comment, and when the Ready cards for your side change. Reviews are not in it: read them before you merge. If it keeps saying it cannot read GitHub, `gh` is blocked inside the Bash sandbox on that Mac: run the script outside it.
 
 2. When Monitor says it timed out, start it again straight away. It remembers where it was, so nothing in between is lost.
-3. Do not poll GitHub in a tight loop. Every session on an account shares one hourly limit, and `board.sh`, `gh pr checks` and `gh pr view` all spend it. To wait for a check, ask at most once a minute.
+3. Do not poll GitHub in a tight loop. Every session on an account shares one hourly limit, and `board.sh`, `gh pr checks` and `gh pr view` all spend it. To wait for a check, ask at most once a minute. When the board is refused, `gh api repos/…` calls usually still work; `gh api rate_limit` may not show the board's real count.
 4. Do not stop in chat to wait for an answer. Put the question on its card as in "When you need a person", and take the next Ready card.
 
 ## When asked to build cards
