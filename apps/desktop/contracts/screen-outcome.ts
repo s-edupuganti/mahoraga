@@ -72,7 +72,6 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
     if (outcome === undefined) return "unclear";
     if (outcome.startsWith("pointer ")) pointerEnds.push(outcome);
     else if (/^ok(?:,|$)/.test(outcome)) {
-      // Through its app, Freefall answers a dry-run line with a plain `(ok)`.
       if (/^ok, simulated\b/.test(outcome) || (dryRun && !DRAWS.test(line))) practised = true;
       else acted ||= !CHANGES_NOTHING.test(line);
     } else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
@@ -87,7 +86,6 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
   return acted ? "partly" : "stopped";
 }
 
-/** Freefall's own reason for not running a failed step; undefined for any other failure. */
 export function screenRefusalOf(step: Step): string | undefined {
   if (step.status !== "error" || screenToolName(step.toolName) === undefined) return undefined;
   const text = replyLines(step.output).join("\n");

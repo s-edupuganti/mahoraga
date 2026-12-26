@@ -64,7 +64,6 @@ function actionVerb(step: Step, commands: readonly string[]): string {
   return commands.every((command) => CLICK.test(command.trim())) ? "Clicked" : "Acted";
 }
 
-/** Freefall's reason for refusing a failed screen step, as its row shows it. */
 export function screenRefusalWords(step: Step): string | undefined {
   const reason = screenRefusalOf(step);
   return reason === undefined ? undefined : `Freefall said: ${reason}`;
