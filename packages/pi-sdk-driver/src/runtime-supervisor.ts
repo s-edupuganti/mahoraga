@@ -15,6 +15,7 @@ import {
   type ResolvedResource,
 } from "@earendil-works/pi-coding-agent";
 import type {
+  RuntimeAuthType,
   RuntimeLoginCallbacks,
   RuntimeExtensionDiagnostic,
   RuntimeExtensionFlag,
@@ -34,6 +35,7 @@ import {
   createSettingsManagerWithoutNpmPackages,
   isGlobalNpmLookupError,
 } from "./npm-package-fallback.js";
+import { ACCOUNT_LIST_PROVIDER, AccountModelStore, listAccountModels } from "./account-models.js";
 import { RECOMMENDED_MODELS } from "./recommended-models.js";
 import { resolveModelScopes } from "./model-scope.js";
 import { skillSlashCommand } from "./runtime-command-utils.js";
@@ -128,6 +130,7 @@ export interface RuntimeSupervisorOptions {
   readonly isBuiltinExtensionEnabled?: BuiltinExtensionEnabled;
   readonly customProviderStore?: CustomProviderStore;
   readonly agentName?: string;
+  readonly accountModelsPath?: string;
 }
 
 type ResourceScope = "user" | "project";
@@ -146,6 +149,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   private readonly isBuiltinExtensionEnabled: BuiltinExtensionEnabled;
   private readonly customProviderStore: CustomProviderStore;
   private readonly agentName: string | undefined;
+  private readonly accountModels: AccountModelStore;
   private readonly contexts = new Map<string, RuntimeContext>();
 
   constructor(options: RuntimeSupervisorOptions = {}) {
@@ -157,6 +161,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     this.isBuiltinExtensionEnabled = options.isBuiltinExtensionEnabled ?? (() => true);
     this.customProviderStore = deps.customProviderStore;
     this.agentName = options.agentName;
+    this.accountModels = new AccountModelStore(options.accountModelsPath);
   }
 
   async getRuntimeSnapshot(workspace: WorkspaceRef): Promise<RuntimeSnapshot> {
@@ -200,7 +205,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     } finally {
       ended.abort();
     }
+    await this.accountModels.forget(providerId);
     await this.reloadResources(context);
+    if (providerId === ACCOUNT_LIST_PROVIDER) await this.updateAccountModels(context);
     await this.autoEnableModelsForAuthenticatedProviders(context, [providerId]);
     return this.buildSnapshot(context);
   }
@@ -208,6 +215,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   async logout(workspace: WorkspaceRef, providerId: string): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
     await context.modelRuntime.logout(providerId);
+    await this.accountModels.forget(providerId);
     await this.reloadResources(context);
     return this.buildSnapshot(context);
   }
@@ -285,9 +293,45 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
         throw error;
       }
     }
+    await this.accountModels.forget(providerId);
     await this.reloadResources(context);
     await this.autoEnableModelsForAuthenticatedProviders(context, [providerId]);
     return this.buildSnapshot(context);
+  }
+
+  async refreshAccountModels(workspace: WorkspaceRef): Promise<boolean> {
+    return this.updateAccountModels(await this.ensureContext(workspace));
+  }
+
+  async recordRefusedModel(
+    workspace: WorkspaceRef,
+    model: { readonly providerId: string; readonly modelId: string },
+  ): Promise<RuntimeSnapshot> {
+    const context = await this.ensureContext(workspace);
+    const authType = await this.storedAuthType(context, model.providerId);
+    await this.accountModels.addRefused(model.providerId, authType, model.modelId);
+    return this.buildSnapshot(context);
+  }
+
+  private async updateAccountModels(context: RuntimeContext): Promise<boolean> {
+    if ((await this.storedAuthType(context, ACCOUNT_LIST_PROVIDER)) !== "oauth") return false;
+    try {
+      const offered = await listAccountModels(context.modelRuntime);
+      return offered
+        ? await this.accountModels.setOffered(ACCOUNT_LIST_PROVIDER, "oauth", offered)
+        : false;
+    } catch (error) {
+      console.warn("[pi-gui] Could not read which models the ChatGPT account offers", error);
+      return false;
+    }
+  }
+
+  private async storedAuthType(
+    context: RuntimeContext,
+    providerId: string,
+  ): Promise<RuntimeAuthType> {
+    const credentials = await context.modelRuntime.listCredentials();
+    return credentials.find((credential) => credential.providerId === providerId)?.type ?? "none";
   }
 
   async listCustomProviders(): Promise<readonly CustomProviderEntry[]> {
@@ -902,18 +946,23 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       context.settingsManager.getEnabledModels() ?? [],
       runtime,
     );
+    const isExcluded = await this.accountModels.excludes();
 
     return runtime
       .getModels()
       .map<RuntimeModelRecord>((model) => {
         const provider = providers.get(model.provider);
+        const authType = provider?.authType ?? "none";
+        const connected = availableKeys.has(`${model.provider}:${model.id}`);
+        const excluded = connected && isExcluded(model.provider, authType, model.id);
         return {
           providerId: model.provider,
           providerName: provider?.name ?? model.provider,
           modelId: model.id,
           label: model.name,
-          available: availableKeys.has(`${model.provider}:${model.id}`),
-          authType: provider?.authType ?? "none",
+          available: connected && !excluded,
+          ...(excluded ? { notOffered: true } : {}),
+          authType,
           reasoning: Boolean(model.reasoning),
           supportsImages: model.input.includes("image"),
           scope: scopeOf({ providerId: model.provider, modelId: model.id }),
