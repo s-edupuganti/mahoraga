@@ -1,0 +1,63 @@
+# How Mahoraga works
+
+This covers what Mahoraga adds. The desktop app underneath is pi-gui's, described in [architecture.md](architecture.md).
+
+## The three parts
+
+```text
+Mahoraga.app (Electron, from pi-gui)
+  ├─ Pi, the agent           a package, run in the app's main process
+  │    └─ Mahoraga extension checks every tool call before it runs
+  └─ Freefall (separate app) sees and acts on the screen, over MCP
+```
+
+Pi runs the agent. We do not fork it: our code joins through Pi's own extension hooks. Freefall is its own Mac app with its own macOS permissions. Mahoraga opens it and offers its tools to every session while it is ready.
+
+## Where our code is
+
+| Path                                                             | What it does                                                           |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `apps/desktop/contracts/mahoraga.ts`                             | The types both sides build against: levels, surfaces, Freefall's state |
+| `apps/desktop/electron/mahoraga/`                                | The level check, screen modes, saved screen pictures                   |
+| `apps/desktop/electron/freefall/`                                | Finds, opens and watches Freefall, and registers its tools             |
+| `apps/desktop/src/features/setup/`                               | First-launch setup                                                     |
+| `apps/desktop/src/features/settings/permission-level-picker.tsx` | The level picker, used in setup and Settings                           |
+| `apps/desktop/contracts/tool-surface.ts`                         | Whether a tool counts as chat, shell or screen                         |
+
+## What happens on each step
+
+1. Pi is about to run a tool, and the extension's `tool_call` hook runs first (`electron/mahoraga/extension.ts`).
+2. `classifyToolCall` gives the call a surface (chat, shell or screen) and a kind: read, observe, point, write, act or drive.
+3. If it may change Mahoraga's or Pi's own settings, it is treated as needing Drive.
+4. `decide` compares the kind with the current level and answers allow, ask or block.
+5. For ask, the person sees one question. A yes is remembered for that kind until the task ends, except for settings changes.
+
+Two rules keep this on the safe side:
+
+- **Unknown means more permission, not less.** A bash command counts as a read only if every part of it is on a short list of reading commands. An unknown tool counts as a write, and an unknown screen tool as Drive.
+- **Freefall's mode decides what a screen action is.** The same tool points in guide mode (where Freefall refuses clicks), acts in background mode, or drives the real mouse in drive mode. When a step may have changed the mode, it counts as unknown, so as Drive, until Freefall reports it again.
+
+## Freefall
+
+`freefall mcp` passes calls on to the running Freefall app. Without that app it would capture the screen itself, under Mahoraga's macOS permissions. So the tools are offered only while Freefall is connected.
+
+The tools are registered in memory. The person's own `mcp.json` is never written, and a server named `freefall` there wins over ours.
+
+## Screen pictures
+
+Only the newest screen picture goes to the model. Older ones are saved beside the session file, and a line of text with the path takes their place. That keeps long threads from filling the model's context.
+
+## Settings for development and tests
+
+| Variable                | Effect                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------- |
+| `MAHORAGA_LEVEL`        | Sets the level and locks the picker                                          |
+| `MAHORAGA_SETUP=1`      | Shows setup in automated runs, which skip it otherwise                       |
+| `MAHORAGA_FREEFALL_APP` | The Freefall app to use. Automated runs ignore the real one unless it is set |
+| `PI_APP_USER_DATA_DIR`  | Uses another data folder, so a test leaves your own alone                    |
+
+`apps/desktop/tests/core/mahoraga-mvp-walkthrough.spec.ts` walks through the whole product in one thread, with a stand-in model and a stand-in Freefall. It is the best place to see the parts working together.
+
+## Bringing in pi-gui's changes
+
+Our history contains pi-gui's, so its later commits can be merged. `AGENTS.md` has the steps. This is why pi-gui's package names, folders and docs stay where they are: renaming them would make every import a conflict.
