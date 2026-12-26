@@ -184,6 +184,11 @@ export const en = {
   "settings.general.shell.description":
     "The shell the integrated terminal starts. Leave blank to use your login shell.",
   "settings.general.shell.label": "Shell of integrated terminal",
+  "settings.general.setup.group": "Setup",
+  "settings.general.setup.title": "First-launch setup",
+  "settings.general.setup.description":
+    "Connect a model, turn on screen control and choose a permission level, in one place.",
+  "settings.general.setup.open": "Open setup",
   "settings.appearance.groupTheme": "Theme",
   "settings.appearance.themeLabel": "Theme",
   "settings.appearance.mode.system": "System",

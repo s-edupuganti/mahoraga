@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  desktopShortcut,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -115,7 +116,7 @@ test("a first launch goes from no model to a working chat", async () => {
   }
 });
 
-test("setup can be skipped, and stays skipped", async () => {
+test("setup can be skipped, stays skipped, and opens again from Settings", async () => {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("first-launch-skip");
@@ -136,6 +137,19 @@ test("setup can be skipped, and stays skipped", async () => {
     await window.reload();
     await expect(window.getByTestId("sidebar-toggle")).toBeVisible();
     await expect(setup).toHaveCount(0);
+
+    const settings = window.getByTestId("settings-surface");
+    for (let visit = 0; visit < 2; visit += 1) {
+      await window.keyboard.press(desktopShortcut(","));
+      await settings.getByRole("button", { name: "General", exact: true }).click();
+      await settings.getByRole("button", { name: "Open setup" }).click();
+      await expect(setup.getByText("Connect a model")).toBeVisible();
+      await setup.getByRole("button", { name: "Skip for now" }).click();
+      await expect(setup).toHaveCount(0);
+      await expect(settings).toBeVisible();
+      await window.keyboard.press("Escape");
+      await expect(settings).toHaveCount(0);
+    }
   } finally {
     await harness.close();
   }

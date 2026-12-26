@@ -137,6 +137,9 @@ export function ProviderRow({
       <div className="settings-row__label">
         <div className="settings-row__title">{provider.name}</div>
         <div className="settings-row__description">{describeProviderStatus(provider, t)}</div>
+        {provider.id === "anthropic" && !provider.hasAuth ? (
+          <div className="settings-row__description">{t("providers.anthropicKeyBilling")}</div>
+        ) : null}
       </div>
       {actions.length > 0 ? (
         <div className="settings-row__actions">

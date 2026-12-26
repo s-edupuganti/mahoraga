@@ -311,9 +311,11 @@ function ProviderApiKeyDialog({
               })
             }
           >
-            {provider.authSource === "auth_file"
-              ? t("ui.saveKey")
-              : t("settings.provider.action.setApiKey")}
+            {pending && draft.trim()
+              ? t("setup.model.connecting")
+              : provider.authSource === "auth_file"
+                ? t("ui.saveKey")
+                : t("settings.provider.action.setApiKey")}
           </button>
         </div>
       </div>

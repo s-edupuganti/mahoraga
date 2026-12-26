@@ -3,6 +3,7 @@ import type { RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
 import type { ModelSettingsScopeMode } from "../../../contracts/desktop-state";
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
+import { openSetup } from "../setup/open-setup";
 import { PermissionLevelPicker, type PermissionLevelState } from "./permission-level-picker";
 import { SettingsSegmented, SettingsSwitch } from "./settings-controls";
 import { SettingsGroup, SettingsRow } from "./settings-utils";
@@ -94,6 +95,17 @@ export function SettingsGeneralSection({
               }
             }}
           />
+        </SettingsRow>
+      </SettingsGroup>
+
+      <SettingsGroup title={t("settings.general.setup.group")}>
+        <SettingsRow
+          title={t("settings.general.setup.title")}
+          description={t("settings.general.setup.description")}
+        >
+          <button className="button button--secondary" type="button" onClick={openSetup}>
+            {t("settings.general.setup.open")}
+          </button>
         </SettingsRow>
       </SettingsGroup>
     </>
