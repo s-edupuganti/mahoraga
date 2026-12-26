@@ -6,7 +6,7 @@ number=3
 repo="$owner/mahoraga"
 
 usage() {
-  echo "usage: board.sh list | add <issue> <column> <Shell|Core|Either> | move <issue> <column>" >&2
+  echo "usage: board.sh list | next <Shell|Core> | add <issue> <column> <Shell|Core|Either> | move <issue> <column> | claim <issue> <branch>" >&2
   exit 2
 }
 
@@ -33,10 +33,11 @@ command=${1:-}
 case "$command" in
   list) [ $# -eq 1 ] || usage ;;
   add) [ $# -eq 4 ] || usage ;;
-  move) [ $# -eq 3 ] || usage ;;
+  move | claim) [ $# -eq 3 ] || usage ;;
+  next) [ $# -eq 2 ] && { [ "$2" = Shell ] || [ "$2" = Core ]; } || usage ;;
   *) usage ;;
 esac
-if [ "$command" != list ]; then
+if [ "$command" != list ] && [ "$command" != next ]; then
   [[ "$2" =~ ^[0-9]+$ ]] || usage
 fi
 
@@ -48,6 +49,22 @@ case "$command" in
       jq -r --arg column "$column" '.items[] | select(.status == $column)
         | "#\(.content.number) [\(.side // "?")] \(.content.title)"' <<<"$items"
     done
+    ;;
+  next)
+    gh project item-list "$number" --owner "$owner" --limit 500 --format json |
+      jq -r --arg side "$2" '.items[]
+        | select(.status == "Ready" and (.side == $side or .side == "Either"))
+        | "#\(.content.number) [\(.side)] \(.content.title)"'
+    ;;
+  claim)
+    status=$(gh project item-list "$number" --owner "$owner" --limit 500 --format json \
+      --jq ".items[] | select(.content.number == $2 and .content.repository == \"$repo\") | .status")
+    [ "$status" = Ready ] || { echo "#$2 is ${status:-not on the board}, not Ready." >&2; exit 1; }
+    item=$(item_id "$2")
+    gh issue comment "$2" --repo "$repo" --body "Taken, on branch $3." >/dev/null
+    gh issue edit "$2" --repo "$repo" --add-assignee @me >/dev/null
+    set_field "$item" Status "In progress"
+    echo "#$2 claimed on $3"
     ;;
   add)
     item=$(gh project item-add "$number" --owner "$owner" \
