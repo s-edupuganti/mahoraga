@@ -177,15 +177,14 @@ export function SecondarySurfaces({
     );
   };
 
-  const handleLoginProvider = (providerId: string) => {
+  const handleLoginProvider = async (providerId: string): Promise<string | undefined> => {
     if (!settingsWorkspace) {
-      return;
+      return t("settings.selectWorkspaceFirst");
     }
-    void updateSnapshot(setSnapshot, () =>
+    const state = await updateSnapshot(setSnapshot, () =>
       api.loginProvider(settingsWorkspace.id, providerId),
-    ).catch((error: unknown) => {
-      console.error("[renderer] loginProvider failed", error);
-    });
+    );
+    return state.lastError;
   };
 
   const handleLogoutProvider = (providerId: string) => {
