@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { withScreenMode } from "../../contracts/screen-tools";
-import { screenRowWords } from "../../contracts/screen-words";
+import { screenRefusalWords, screenRowWords } from "../../contracts/screen-words";
 import type { TimelineToolStatus } from "../../contracts/timeline-types";
 
 const CLICK = { lines: ["click 10 20"] };
@@ -118,9 +118,6 @@ function replied(tool: string, input: unknown, mode: string | undefined, ...repl
 
 test("a click Freefall ran reads as clicked, whatever its text looks like", () => {
   expect(replied("act", CLICK, "drive", "click 10 20 (ok)")).toBe("Clicked: click 10 20");
-  expect(replied("act", CLICK, "dry-run", "click 10 20 (ok, would ask user)")).toBe(
-    "Pointed: click 10 20",
-  );
   const typed = 'type "(denied: no)"';
   expect(replied("act", { lines: [typed] }, "drive", `${typed} (ok)`)).toBe(`Acted: ${typed}`);
 });
@@ -154,7 +151,10 @@ test("a step Freefall ran only part of says so", () => {
   );
   expect(replied("act", two, "drive", "click 1 2 (ok)")).toBe(words);
   const half = ["click 1 2 (ok)", "click 3 4 (denied: risk 1.00)"];
-  expect(replied("act", two, "dry-run", ...half)).toBe("Partly pointed: click 1 2; click 3 4");
+  const shown = { lines: ["point 1 2", "click 3 4"] };
+  expect(
+    replied("act", shown, "guide", "point 1 2 (ok)", "click 3 4 (refused: guide mode never acts)"),
+  ).toBe("Partly pointed: point 1 2; click 3 4");
   expect(replied("act", two, undefined, ...half)).toBe("Screen step: click 1 2; click 3 4");
   expect(replied("act", two, "drive", "click 1 2 (denied: risk 1.00)")).toBe(
     "Not done: click 1 2; click 3 4",
@@ -194,4 +194,87 @@ test("a reply that does not say whether the step ran makes no claim", () => {
   ]) {
     expect(replied("act", CLICK, "drive", reply), reply).toBe("Screen step: click 10 20");
   }
+});
+
+test("a step Freefall only simulated reads as practised", () => {
+  const words = "Only practised: click 10 20";
+  for (const mode of ["dry-run", undefined]) {
+    expect(replied("act", CLICK, mode, "click 10 20 (ok, simulated)")).toBe(words);
+    expect(replied("act", CLICK, mode, "click 10 20 (ok, simulated, would ask user)")).toBe(words);
+  }
+  const input = { instruction: "Click the Apply button" };
+  expect(
+    replied(
+      "point",
+      input,
+      "dry-run",
+      "click 1 2 (ok, simulated)",
+      'point "Click the Apply button" (pointer pressed, 1 steps, setup 9 ms)',
+    ),
+  ).toBe("Only practised: Click the Apply button");
+});
+
+test("in dry-run a plain ok is practice too, except for a drawing", () => {
+  expect(replied("act", CLICK, "dry-run", "click 10 20 (ok)")).toBe("Only practised: click 10 20");
+  expect(replied("act", CLICK, "dry-run", "click 10 20 (ok, would ask user)")).toBe(
+    "Only practised: click 10 20",
+  );
+  const open = 'open "Calculator"';
+  expect(replied("act", { lines: [open] }, "dry-run", `${open} (ok)`)).toBe(
+    `Only practised: ${open}`,
+  );
+  const drawing = { lines: ['point 10 20 "Here"'] };
+  expect(replied("act", drawing, "dry-run", 'point 10 20 "Here" (ok)')).toBe(
+    'Pointed: point 10 20 "Here"',
+  );
+});
+
+test("a batch that was practised and then stopped did nothing", () => {
+  expect(
+    replied(
+      "act",
+      { lines: ["click 1 2", "click 3 4"] },
+      "dry-run",
+      "click 1 2 (ok, simulated)",
+      "click 3 4 (denied: risk 1.00)",
+    ),
+  ).toBe("Not done: click 1 2; click 3 4");
+});
+
+function refused(tool: string, input: unknown, text: string) {
+  return {
+    toolName: `mcp__freefall__freefall_${tool}`,
+    input,
+    status: "error" as const,
+    output: { content: [{ type: "text", text }], details: { server: "freefall" } },
+  };
+}
+
+test("a mode switch Freefall refused reads as not done, with Freefall's reason", () => {
+  for (const reason of [
+    "mode unavailable on this client",
+    "drive requires explicit app consent",
+    "busy, stop the active task first",
+  ]) {
+    const step = refused(
+      "set_mode",
+      { mode: "drive" },
+      `Error executing tool freefall_set_mode: ${reason}`,
+    );
+    expect(screenRowWords(step)).toBe("Not done: switch the screen to drive mode");
+    expect(screenRefusalWords(step)).toBe(`Freefall said: ${reason}`);
+  }
+});
+
+test("a failure that is not Freefall's own refusal gives no reason of its", () => {
+  const lost = refused("set_mode", { mode: "drive" }, "MCP server freefall disconnected");
+  expect(screenRowWords(lost)).toBe("Switch the screen to drive mode");
+  expect(screenRefusalWords(lost)).toBeUndefined();
+  const text = "Error executing tool freefall_set_mode: no";
+  expect(
+    screenRefusalWords({ ...refused("set_mode", {}, text), toolName: "bash" }),
+  ).toBeUndefined();
+  expect(
+    screenRefusalWords({ ...refused("set_mode", {}, text), status: "success" }),
+  ).toBeUndefined();
 });

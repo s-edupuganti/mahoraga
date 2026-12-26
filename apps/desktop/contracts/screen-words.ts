@@ -1,5 +1,5 @@
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
-import { screenOutcomeOf } from "./screen-outcome";
+import { screenOutcomeOf, screenRefusalOf } from "./screen-outcome";
 import { screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
 import type { TimelineToolCall } from "./timeline-types";
 import { truncate } from "./tool-labels";
@@ -16,7 +16,7 @@ function field(input: unknown, name: string): unknown {
     : undefined;
 }
 
-function modeChange(verb: "Switch" | "Switched", input: unknown): string | undefined {
+function modeChange(verb: "Switch" | "Switched" | "switch", input: unknown): string | undefined {
   const mode = field(input, "mode");
   return typeof mode === "string" ? `${verb} the screen to ${mode} mode` : undefined;
 }
@@ -54,6 +54,7 @@ function readableName(toolName: string): string {
 function actionVerb(step: Step, commands: readonly string[]): string {
   const outcome = screenOutcomeOf(step);
   if (outcome === "stopped") return "Not done";
+  if (outcome === "practised") return "Only practised";
   if (outcome === "unclear") return "Screen step";
   const effect =
     step.status === "success" ? screenModeEffect(screenModeOf(step.output)) : undefined;
@@ -61,6 +62,12 @@ function actionVerb(step: Step, commands: readonly string[]): string {
   if (outcome === "partly") return effect === "points" ? "Partly pointed" : "Partly done";
   if (effect === "points") return "Pointed";
   return commands.every((command) => CLICK.test(command.trim())) ? "Clicked" : "Acted";
+}
+
+/** Freefall's reason for refusing a failed screen step, as its row shows it. */
+export function screenRefusalWords(step: Step): string | undefined {
+  const reason = screenRefusalOf(step);
+  return reason === undefined ? undefined : `Freefall said: ${reason}`;
 }
 
 /** A screen step's row text, in the past tense only once it succeeded; undefined for other tools. */
@@ -83,8 +90,10 @@ export function screenRowWords(step: Step): string | undefined {
     case "stop":
       return done ? "Stopped the screen work" : "Stop the screen work";
     case "set_mode": {
-      const verb = done ? "Switched" : "Switch";
-      return modeChange(verb, input) ?? `${verb} the screen mode`;
+      const refused = screenRefusalOf(step) !== undefined;
+      const verb = refused ? "switch" : done ? "Switched" : "Switch";
+      const words = modeChange(verb, input) ?? `${verb} the screen mode`;
+      return refused ? `Not done: ${words}` : words;
     }
     case "run_task":
       return withDetail(

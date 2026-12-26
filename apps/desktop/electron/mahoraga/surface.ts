@@ -14,7 +14,7 @@ const CHAT_READ_TOOLS = new Set(["codemode", "tool_search"]);
 export const SCREEN_MODES = ["dry-run", "guide", "background", "drive"] as const;
 export type ScreenMode = (typeof SCREEN_MODES)[number];
 
-const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
+export const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
   "dry-run": "point",
   guide: "point",
   background: "act",
