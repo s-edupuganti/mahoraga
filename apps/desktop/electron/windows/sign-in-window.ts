@@ -12,13 +12,11 @@ interface SignInPageContent {
   readonly paste?: { readonly label: string; readonly placeholder: string };
 }
 
-/** The one window a browser sign-in shows while it waits. Make a new one for each sign-in. */
 export class SignInWindow {
   private readonly cancellation = new AbortController();
   private window: BrowserWindow | undefined;
   private loaded: Promise<void> = Promise.resolve();
 
-  /** Aborts when the person cancels the sign-in. */
   readonly signal = this.cancellation.signal;
 
   constructor(
@@ -26,7 +24,6 @@ export class SignInWindow {
     private readonly visible: boolean,
   ) {}
 
-  /** The open window, so another question in the same sign-in can appear above it. */
   current(): BrowserWindow | undefined {
     return this.window;
   }
@@ -110,7 +107,6 @@ export class SignInWindow {
       },
     });
     this.window = window;
-    // Only "Cancel sign-in" ends the wait: the browser still has to reach this sign-in.
     window.on("close", (event) => event.preventDefault());
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));

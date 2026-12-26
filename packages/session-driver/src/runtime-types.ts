@@ -143,7 +143,6 @@ export interface RuntimeSnapshot {
 export interface RuntimeLoginAuthInfo {
   readonly url: string;
   readonly instructions?: string;
-  /** Aborts when the sign-in ends, whether it worked or not. */
   readonly signal?: AbortSignal;
 }
 
@@ -156,7 +155,6 @@ export interface RuntimeLoginPrompt {
 export interface RuntimeLoginManualCodePrompt {
   readonly message: string;
   readonly placeholder?: string;
-  /** Aborts when the answer is no longer needed, for example because the browser came back. */
   readonly signal?: AbortSignal;
 }
 

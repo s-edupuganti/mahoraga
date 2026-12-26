@@ -127,7 +127,6 @@ export interface RuntimeSupervisorOptions {
   readonly builtinExtensions?: readonly BuiltinExtension[];
   readonly isBuiltinExtensionEnabled?: BuiltinExtensionEnabled;
   readonly customProviderStore?: CustomProviderStore;
-  /** The name providers show on their sign-in pages. */
   readonly agentName?: string;
 }
 
