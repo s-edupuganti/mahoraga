@@ -169,6 +169,11 @@ export const zhCN: Partial<Messages> = {
   "settings.general.setup.title": "首次启动设置",
   "settings.general.setup.description": "在一处连接模型、开启屏幕控制并选择权限级别。",
   "settings.general.setup.open": "打开设置向导",
+  "settings.general.logs.group": "日志",
+  "settings.general.logs.title": "每次运行的日志",
+  "settings.general.logs.description":
+    "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
+  "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":

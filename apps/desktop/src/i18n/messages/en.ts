@@ -189,6 +189,11 @@ export const en = {
   "settings.general.setup.description":
     "Connect a model, turn on screen control and choose a permission level, in one place.",
   "settings.general.setup.open": "Open setup",
+  "settings.general.logs.group": "Logs",
+  "settings.general.logs.title": "Log of each run",
+  "settings.general.logs.description":
+    "What the app did, for finding out what went wrong. No keys and no message text. Kept on this Mac for two weeks.",
+  "settings.general.logs.open": "Open log folder",
   "settings.appearance.groupTheme": "Theme",
   "settings.appearance.themeLabel": "Theme",
   "settings.appearance.mode.system": "System",

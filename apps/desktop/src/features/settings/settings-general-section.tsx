@@ -17,6 +17,7 @@ interface SettingsGeneralSectionProps {
   readonly onSetIntegratedTerminalShell: (shellPath: string) => void;
   readonly onToggleSkillCommands: (enabled: boolean) => void;
   readonly onSetPermissionLevel: (level: PermissionLevel) => void;
+  readonly onOpenLogFolder: () => void;
 }
 
 export function SettingsGeneralSection({
@@ -28,6 +29,7 @@ export function SettingsGeneralSection({
   onSetIntegratedTerminalShell,
   onToggleSkillCommands,
   onSetPermissionLevel,
+  onOpenLogFolder,
 }: SettingsGeneralSectionProps) {
   const { t } = useTranslation();
   const [terminalShellDraft, setTerminalShellDraft] = useState(integratedTerminalShell);
@@ -105,6 +107,17 @@ export function SettingsGeneralSection({
         >
           <button className="button button--secondary" type="button" onClick={openSetup}>
             {t("settings.general.setup.open")}
+          </button>
+        </SettingsRow>
+      </SettingsGroup>
+
+      <SettingsGroup title={t("settings.general.logs.group")}>
+        <SettingsRow
+          title={t("settings.general.logs.title")}
+          description={t("settings.general.logs.description")}
+        >
+          <button className="button button--secondary" type="button" onClick={onOpenLogFolder}>
+            {t("settings.general.logs.open")}
           </button>
         </SettingsRow>
       </SettingsGroup>
