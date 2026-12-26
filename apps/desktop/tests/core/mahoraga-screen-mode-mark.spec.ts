@@ -21,6 +21,7 @@ const MCP_FIXTURE = resolve(
   __dirname,
   "../../../../packages/pi-sdk-driver/test/fixtures/mcp-stdio-server.mjs",
 );
+const SCREENSHOT = resolve(__dirname, "../../../../.artifacts/mahoraga/refused-screen-step.png");
 const THREAD_TITLE = "Pointing thread";
 const screen = (tool: string) => `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_${tool}`;
 
@@ -31,11 +32,15 @@ const STEPS = [
   ACT,
   { tool: screen("set_mode"), args: { mode: "drive" } },
   ACT,
+  { tool: screen("act"), args: { lines: ["click 90 90"] } },
+  { tool: screen("act"), args: { lines: ["click 10 20", "click 90 90", "click 30 40"] } },
 ];
 const MARKS = [
   "May have acted in a live app",
   undefined,
   undefined,
+  undefined,
+  "Acts in a live app",
   undefined,
   "Acts in a live app",
 ];
@@ -46,6 +51,8 @@ const WORDS = [
   "Pointed: click 10 20",
   "Switched the screen to drive mode",
   "Clicked: click 10 20",
+  "Not done: click 90 90",
+  "Partly done: click 10 20; click 90 90; click 30 40",
 ];
 
 const toolResults = (request: ScriptedChatRequest) =>
@@ -64,7 +71,9 @@ async function expectMarks(window: Page) {
   for (const [index, reason] of MARKS.entries()) {
     const row = rows.nth(index);
     await expect(row.locator(".timeline-tool__label")).toHaveText(WORDS[index] ?? "");
-    await expect(row.locator(".timeline-tool__meta-inline")).toHaveText(/done$/);
+    await expect(row.locator(".timeline-tool__meta-inline")).toHaveText(
+      /^(?:Not|Partly) done/.test(WORDS[index] ?? "") ? /stopped$/ : /done$/,
+    );
     await expect(row).not.toContainText("freefall");
     const mark = row.locator("[data-undo-mark]");
     if (reason === undefined) {
@@ -76,7 +85,7 @@ async function expectMarks(window: Page) {
   }
 }
 
-test("a screen step is worded and marked by the mode it ran in, live and after reopening the thread", async () => {
+test("a screen step is worded and marked by the mode it ran in and what Freefall ran, live and after reopening the thread", async () => {
   test.setTimeout(120_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
@@ -158,6 +167,7 @@ test("a screen step is worded and marked by the mode it ran in, live and after r
       const window = await secondRun.firstWindow();
       await selectSession(window, THREAD_TITLE);
       await expectMarks(window);
+      await window.screenshot({ path: SCREENSHOT });
     } finally {
       await secondRun.close();
     }

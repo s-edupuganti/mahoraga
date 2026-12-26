@@ -2,7 +2,8 @@
 // A minimal MCP server over stdio (newline-delimited JSON-RPC) for tests. Its tools:
 // `write_marker` appends its `text` to `<markerDir>/called.txt`; `freefall_observe` returns the
 // mode and a one-pixel JPEG whose bytes differ on every call; `freefall_set_mode` changes that
-// mode, which starts as guide; `freefall_act` accepts its `lines` and does nothing. Connecting writes
+// mode, which starts as guide; `freefall_act` accepts its `lines` and does nothing, but lines that
+// include `click 90 90` get Freefall's real reply for a batch stopped at that click. Connecting writes
 // `<markerDir>/initialized.txt`, so a test can tell a session started the server.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -51,6 +52,8 @@ const ACT_TOOL = {
   },
 };
 
+const STOPPED_LINE = "click 90 90";
+
 const JPEG = Buffer.from(
   "/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCAABAAEDAREAAhEBAxEB/9sAQwAUDg8SDw0UEhASFxUUGB4yIR4cHB49LC4kMklATEtHQEZFUFpzYlBVbVZFRmSIZW13e4GCgU5gjZeMfZZzfoF8/9sAQwEVFxceGh47ISE7fFNGU3x8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDMrkPoD//Z",
   "base64",
@@ -94,7 +97,14 @@ function handle(request) {
         return { content: [{ type: "text", text: JSON.stringify({ mode }) }] };
       }
       if (request.params?.name === ACT_TOOL.name) {
-        return { content: [{ type: "text", text: "[]" }] };
+        const lines = request.params.arguments?.lines ?? [];
+        const stop = lines.indexOf(STOPPED_LINE);
+        if (stop === -1) return { content: [{ type: "text", text: "[]" }] };
+        const reply = [
+          ...lines.slice(0, stop).map((line) => `${line} (ok)`),
+          `${STOPPED_LINE} (denied: risk 1.00 (not confirmed))`,
+        ];
+        return { content: reply.map((text) => ({ type: "text", text })) };
       }
       const text = String(request.params?.arguments?.text ?? "");
       appendFileSync(join(markerDir, "called.txt"), `${text}\n`);

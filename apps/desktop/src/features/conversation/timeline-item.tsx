@@ -13,6 +13,7 @@ import type {
 } from "../../../contracts/timeline-types";
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
+import { screenOutcomeOf } from "../../../contracts/screen-outcome";
 import { screenRowWords } from "../../../contracts/screen-words";
 import { extensionToolRowLabel } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
@@ -293,6 +294,8 @@ function TimelineToolCallItem({
   const diffText = writeTool ? extractDiffFromOutput(item.output) : undefined;
   const diffStats = diffText ? countDiffStats(diffText) : undefined;
   const screenWords = screenRowWords(item);
+  const screenOutcome = screenOutcomeOf(item);
+  const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
   const compactLabel =
     screenWords ??
     (extensionLabel === undefined
@@ -347,8 +350,10 @@ function TimelineToolCallItem({
                 cannot be undone<span className="sr-only">({undoMark})</span>
               </span>
             ) : null}
-            <span className="timeline-tool__status-pip" aria-hidden="true" />
-            {`${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${statusLabel(item.status)}`}
+            {stoppedShort ? null : (
+              <span className="timeline-tool__status-pip" aria-hidden="true" />
+            )}
+            {`${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${stoppedShort ? "stopped" : statusLabel(item.status)}`}
           </span>
         </button>
         {filePath && onViewFileInDiff ? (
