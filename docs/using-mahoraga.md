@@ -1,0 +1,80 @@
+# Using Mahoraga
+
+## First launch
+
+Setup has four short parts. You can skip it, and open it again from **Settings > General > Open setup**.
+
+1. **Choose a folder.** This is where the agent starts working. It is a starting point, not a fence: the permission level decides what the agent may change.
+2. **Connect a model.** Paste an API key from your AI provider. Mahoraga tries the key before saving it. Some providers also offer a sign-in.
+3. **Choose a permission level.** You can change it later.
+4. **Let it use your screen (optional).** This needs [Freefall](https://github.com/walidboulanouar/freefall/releases), a separate free app. Setup shows whether macOS has allowed it Screen Recording and Accessibility, and opens the right settings page.
+
+### Claude
+
+Mahoraga needs an Anthropic API key to use Claude. Keys are billed separately from a Claude plan. Anthropic does not let other apps offer Claude sign-in without its approval, so there is no such button.
+
+## Permission levels
+
+Choose the level in setup or in **Settings > General**. A change applies from the agent's next step, in every chat. New installs start at **Look**.
+
+| Level | Adds                                                                    |
+| ----- | ----------------------------------------------------------------------- |
+| Talk  | Chat only. Files, commands, the screen and every other tool are blocked |
+| Look  | Reading files, commands that only read, and seeing your screen          |
+| Point | Pointing things out on your screen                                      |
+| Write | Changing files, running any command, and other tools                    |
+| Act   | Clicking and typing in apps in the background                           |
+| Drive | Taking over your mouse and keyboard. The agent never asks               |
+
+When a step needs more than your level, the agent stops and asks. The question names the step and the level it needs.
+
+- **Yes** covers steps of that kind until the current task ends. The next task starts fresh.
+- **No** stops that step. The agent is told, and carries on without it.
+- At **Talk** there is no question. The step is blocked.
+
+A step that may change Mahoraga's or Pi's own settings is asked about each time at every level from Look to Act, and a yes covers only that one step.
+
+### What the levels do not do
+
+- They are a check on each step, not a sandbox. A command you allow can do anything your Mac account can do.
+- The check on Mahoraga's own settings sees a path written in a command. It does not see one that a script builds or reaches by itself.
+- A scheduled task that needs more than your level waits in its thread until you answer.
+
+## Reading a thread
+
+- **chat, shell, screen** say what kind of step it was. The thread header counts the shell and screen steps.
+- **cannot be undone** marks steps such as deleting a file or clicking something live. It is a warning, not a promise that every other step can be reversed.
+- A screen step that Freefall refused reads **Not done**.
+
+## Where your data is
+
+| What                                      | Where                                      |
+| ----------------------------------------- | ------------------------------------------ |
+| App settings, your level, scheduled tasks | `~/Library/Application Support/Mahoraga`   |
+| Threads                                   | `~/.pi/agent/sessions`                     |
+| Screen pictures the agent took            | Beside the thread, in a `.captures` folder |
+| API keys and sign-ins                     | `~/.pi/agent/auth.json`                    |
+
+- Threads, keys and skills are shared with the `pi` command-line tool if you use it.
+- Keys are saved in a plain file for now, not in the Mac keychain.
+- What you type, and what the agent reads or sees, is sent to the AI provider you chose. That includes pictures of your screen when it looks.
+
+## Shortcuts
+
+| Shortcut                                                 | Does                              |
+| -------------------------------------------------------- | --------------------------------- |
+| <kbd>⌘</kbd> <kbd>K</kbd>                                | Search chats, folders and actions |
+| <kbd>⌘</kbd> <kbd>P</kbd>                                | Open a file in the current folder |
+| <kbd>Ctrl</kbd> <kbd>Tab</kbd>                           | Switch between recent threads     |
+| <kbd>⌘</kbd> <kbd>1</kbd> to <kbd>9</kbd>                | Jump to a thread in the sidebar   |
+| <kbd>⌘</kbd> <kbd>J</kbd>                                | Show or hide the terminal         |
+| <kbd>⌘</kbd> <kbd>R</kbd>                                | Show or hide the Review tab       |
+| <kbd>⌘</kbd> <kbd>⌥</kbd> <kbd>B</kbd>                   | Show or hide the workbench        |
+| <kbd>Enter</kbd> while the agent is working              | Queue a follow-up                 |
+| <kbd>⌘</kbd> <kbd>Enter</kbd> while the agent is working | Steer the current run             |
+
+## If something is wrong
+
+- **The agent cannot use the screen.** Open setup again and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
+- **The level cannot be changed.** Mahoraga was started with `MAHORAGA_LEVEL` set. Restart it without that.
+- **It opened with empty settings.** Builds from before the rename kept settings in `~/Library/Application Support/pi`. That folder is still there and untouched, and your threads are not affected.

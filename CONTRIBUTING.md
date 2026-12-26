@@ -1,71 +1,45 @@
-# Contributing to pi-gui
+# Contributing to Mahoraga
 
-Thanks for your interest in improving pi-gui. This guide covers local setup, the
-test lanes, and what "done" means for a change.
+This is how we make a change. [`AGENTS.md`](AGENTS.md) has the full rules, for people and agents.
 
-## Prerequisites
+Something that belongs in the desktop app underneath may fit better in [pi-gui](https://github.com/minghinmatthewlam/pi-gui) itself. We can then bring it in from there.
 
-- Node 20+
-- [pnpm](https://pnpm.io), managed through `corepack`; `pnpm-lock.yaml` is the
-  authoritative lockfile
+## Set up
+
+You need Node 22.19 or newer and [pnpm](https://pnpm.io) through `corepack`.
 
 ```bash
 corepack enable
 pnpm install
+pnpm dev
 ```
 
-## Development loop
+If Electron is missing afterwards, run `node scripts/ensure-electron.mjs`.
+
+## Make a change
+
+1. **Find or add a card** on the [board](https://github.com/users/s-edupuganti/projects/3), bugs and small fixes included, and claim it.
+2. **Make one branch** from the latest `main`. Its prefix says which folders it may change:
+   - `shell/…`: the Freefall connection and setup
+   - `core/…`: the permission levels
+   - anything else, such as `fix/…` or `docs/…`: neither of those
+3. **Write the test first** where you can.
+4. **Run `pnpm check`.** CI runs the same command.
+5. **Look at it in the real app.** Unit tests alone are not enough for desktop work.
+6. **Open one pull request** that names the card. Say what changed for a person using the app, and how you checked it. We squash-merge.
+
+A change to `apps/desktop/contracts/mahoraga.ts` needs the other person's review, with `contract:` at the start of the title.
+
+## Tests
 
 ```bash
-pnpm dev         # run the desktop app (electron-vite, hot reload)
-pnpm typecheck   # type-check all workspaces
-pnpm lint        # lint all workspaces
-pnpm build       # build all workspaces
+pnpm check                                       # format, lint, types, guards and unit tests
+pnpm test                                        # each workspace's tests, with the core app tests
+pnpm --filter @pi-gui/desktop run test:e2e:all   # core, live and native app tests
 ```
 
-`pnpm dev` rebuilds the shared workspace packages up front and keeps them in watch
-mode, so Node-side package changes are picked up without a manual rebuild.
+`live` tests need a real model and `native` tests take over the foreground. See the [desktop README](apps/desktop/README.md).
 
-## Testing
+## Licence
 
-Desktop end-to-end tests run against a real Electron build using a Playwright +
-Electron harness, split into lanes:
-
-- `core` — the default lane, runs on `pnpm test`.
-- `live` — exercises live agent runs; needs working `pi` provider auth locally.
-- `native` — foreground/OS-integration behaviors (open folder, paste, attachments).
-
-```bash
-pnpm test                                        # each workspace's tests (desktop: core lane)
-pnpm --filter @pi-gui/desktop run test:e2e:all   # core + live + native
-```
-
-macOS is the source of truth for desktop UI verification. Linux is supported for
-packaging and manual validation. See [`apps/desktop/README.md`](./apps/desktop/README.md)
-for the full lane list and platform-specific packaging notes.
-
-## Expectations for a change
-
-- **Verify on the real surface.** Desktop changes should be confirmed on the actual
-  Electron app, not only via unit tests. Transcript/timeline behavior, session
-  correctness, and Codex-style UX are treated as product features.
-- **Keep the renderer/main/preload boundary tight.** Don't widen the renderer's Node
-  access; route through the typed IPC surface.
-- **Keep `pi-sdk-driver` thin.** Prefer adapting upstream `pi` behavior over forking
-  or reimplementing it.
-- **Make focused commits.** One logical change per commit so the diff is easy to
-  review.
-
-Repo-wide conventions live in [`AGENTS.md`](./AGENTS.md) (the root `CLAUDE.md` is a
-symlink to it). Path-scoped guidance lives in nested `AGENTS.md` files.
-
-## Pull requests
-
-- Describe what changed and how you verified it.
-- Make sure `pnpm typecheck`, `pnpm lint`, and the relevant test lane pass.
-- Keep unrelated changes out of the PR.
-
-## License
-
-By contributing, you agree that your contributions are licensed under the
-[MIT License](./LICENSE).
+Contributions are under the [MIT licence](LICENSE).
