@@ -1,5 +1,6 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { MahoragaSettings } from "../../contracts/mahoraga";
+import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { decide, requiredLevel, type ActionKind } from "./levels";
 import { classifyToolCall, screenModeFromResult, screenToolName, type ScreenMode } from "./surface";
 
@@ -34,6 +35,18 @@ export function createMahoragaExtension(options: {
       if (screenTool === "set_mode" || (screenTool === "observe" && !event.isError)) {
         screenMode = event.isError ? undefined : screenModeFromResult(event.content);
       }
+    });
+    pi.on("message_end", async ({ message }, ctx) => {
+      const sessionFile = ctx.sessionManager.getSessionFile();
+      if (sessionFile && isScreenCapture(message)) {
+        await saveCapture(sessionFile, message);
+      }
+    });
+    pi.on("context", async ({ messages }, ctx) => {
+      const sessionFile = ctx.sessionManager.getSessionFile();
+      return sessionFile
+        ? { messages: await shortenOlderCaptures(sessionFile, messages) }
+        : undefined;
     });
     pi.on("agent_start", () => {
       granted.clear();
