@@ -81,6 +81,24 @@ test("next lists the Ready cards for a side, with Either, in board order", () =>
   assert.equal(result.stdout, "#14 [Either] Card 14\n#27 [Core] Card 27\n");
 });
 
+test("no command asks GitHub for more than 100 cards at once", () => {
+  const calls = [
+    ...run(["list"], [card(14, "Ready", "Either")]).calls,
+    ...run(["next", "Core"], [card(14, "Ready", "Either")]).calls,
+    ...run(["move", "14", "Done"], [card(14, "Ready", "Either")]).calls,
+    ...run(["claim", "14", "fix/x"], [card(14, "Ready", "Either")]).calls,
+  ];
+  const sizes = calls.flatMap((call) => {
+    const match = /^project item-list .*--limit (\d+)/.exec(call);
+    return match ? [Number(match[1])] : [];
+  });
+  assert.ok(sizes.length >= 4, `expected item-list calls, saw ${calls.join(" | ")}`);
+  assert.deepEqual(
+    sizes.filter((size) => size > 100),
+    [],
+  );
+});
+
 test("next refuses a side that is not Shell or Core", () => {
   assert.equal(run(["next", "Either"], []).status, 2);
   assert.equal(run(["next"], []).status, 2);

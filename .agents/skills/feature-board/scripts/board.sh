@@ -12,7 +12,7 @@ usage() {
 
 item_id() {
   local id
-  id=$(gh project item-list "$number" --owner "$owner" --limit 500 --format json \
+  id=$(gh project item-list "$number" --owner "$owner" --limit 100 --format json \
     --jq ".items[] | select(.content.number == $1 and .content.repository == \"$repo\") | .id")
   [ -n "$id" ] || { echo "Issue $1 is not on the board; use add." >&2; exit 1; }
   echo "$id"
@@ -43,7 +43,7 @@ fi
 
 case "$command" in
   list)
-    items=$(gh project item-list "$number" --owner "$owner" --limit 500 --format json)
+    items=$(gh project item-list "$number" --owner "$owner" --limit 100 --format json)
     for column in Ideas Ready "In progress" "In review" Done; do
       echo "## $column"
       jq -r --arg column "$column" '.items[] | select(.status == $column)
@@ -51,13 +51,13 @@ case "$command" in
     done
     ;;
   next)
-    gh project item-list "$number" --owner "$owner" --limit 500 --format json |
+    gh project item-list "$number" --owner "$owner" --limit 100 --format json |
       jq -r --arg side "$2" '.items[]
         | select(.status == "Ready" and (.side == $side or .side == "Either"))
         | "#\(.content.number) [\(.side)] \(.content.title)"'
     ;;
   claim)
-    status=$(gh project item-list "$number" --owner "$owner" --limit 500 --format json \
+    status=$(gh project item-list "$number" --owner "$owner" --limit 100 --format json \
       --jq ".items[] | select(.content.number == $2 and .content.repository == \"$repo\") | .status")
     [ "$status" = Ready ] || { echo "#$2 is ${status:-not on the board}, not Ready." >&2; exit 1; }
     item=$(item_id "$2")
