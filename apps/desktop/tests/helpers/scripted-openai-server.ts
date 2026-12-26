@@ -40,7 +40,11 @@ export async function startScriptedOpenAiServer(
       body += chunk.toString();
     });
     request.on("end", () => {
-      if (options.apiKey && request.headers.authorization !== `Bearer ${options.apiKey}`) {
+      if (
+        options.apiKey &&
+        (request.headers["x-api-key"] ?? request.headers.authorization?.replace(/^Bearer /, "")) !==
+          options.apiKey
+      ) {
         response.writeHead(401, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ error: { message: "No auth credentials found" } }));
         return;

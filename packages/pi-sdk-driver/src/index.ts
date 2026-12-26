@@ -15,6 +15,7 @@ export {
   CUSTOM_PROVIDER_ID_PATTERN,
   isValidHttpBaseUrl,
   OPENAI_COMPLETIONS_API,
+  ProviderKeyRejectedError,
   RuntimeSupervisor,
 } from "./runtime-supervisor.js";
 export type { PiSdkDriverOptions, SyncWorkspaceResult } from "./session-supervisor.js";

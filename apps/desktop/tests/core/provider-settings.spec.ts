@@ -9,9 +9,19 @@ import {
   seedAgentDir,
   stubNextOpenDialog,
 } from "../helpers/electron-app";
+import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
 /** 0.85.1 Settings rows use the catalog display name, not the provider id. */
 const OPENAI_CATALOG_TITLE = /^OpenAI$/;
+
+async function serveProvider(agentDir: string, providerId: string, apiKey: string) {
+  const server = await startScriptedOpenAiServer(() => ({ text: "OK" }), { apiKey });
+  await writeFile(
+    join(agentDir, "models.json"),
+    JSON.stringify({ providers: { [providerId]: { baseUrl: server.baseUrl } } }),
+  );
+  return server;
+}
 
 test("settings lets the user save an API key for a built-in provider", async () => {
   test.setTimeout(60_000);
@@ -23,6 +33,7 @@ test("settings lets the user save an API key for a built-in provider", async () 
     withDefaultModel: false,
     enabledModels: ["openai/gpt-5", "openai/gpt-4o"],
   });
+  const server = await serveProvider(agentDir, "openai", "test-openai-key");
 
   const harness = await launchDesktop(userDataDir, {
     agentDir,
@@ -50,6 +61,10 @@ test("settings lets the user save an API key for a built-in provider", async () 
 
     const dialog = window.getByTestId("provider-api-key-dialog");
     await expect(dialog).toBeVisible();
+    await dialog.getByLabel("OpenAI API key").fill("wrong-key");
+    await dialog.getByRole("button", { name: "Set API key" }).click();
+    await expect(dialog).toContainText("OpenAI did not accept this key");
+    await expect(openAiRow).toHaveCount(1);
     await dialog.getByLabel("OpenAI API key").fill("test-openai-key");
     await dialog.getByRole("button", { name: "Set API key" }).click();
     await expect(dialog).toHaveCount(0);
@@ -73,6 +88,7 @@ test("settings lets the user save an API key for a built-in provider", async () 
     ).toBeChecked();
   } finally {
     await harness.close();
+    await server.close();
   }
 });
 
@@ -294,12 +310,13 @@ test("providers flags the default model's provider when it is not connected", as
   }
 });
 
-test("settings takes an API key for a provider that used to offer sign-in only", async () => {
+test("settings takes an Anthropic key, says how it is billed, and offers no Claude sign-in", async () => {
   test.setTimeout(60_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspacePath = await makeWorkspace("provider-settings-anthropic-key-workspace");
   await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  const server = await serveProvider(agentDir, "anthropic", "test-anthropic-key");
 
   const harness = await launchDesktop(userDataDir, {
     agentDir,
@@ -319,10 +336,11 @@ test("settings takes an API key for a provider that used to offer sign-in only",
     const row = availableProviders.locator(".settings-row", {
       has: window.locator(".settings-row__title", { hasText: /^Anthropic$/ }),
     });
-    await expect(row).toContainText("OAuth or API key");
+    await expect(row.getByRole("button", { name: "Login" })).toHaveCount(0);
     await row.getByRole("button", { name: "Set API key" }).click();
 
     const dialog = window.getByTestId("provider-api-key-dialog");
+    await expect(dialog).toContainText("billed separately from a Claude plan");
     await dialog.getByLabel("Anthropic API key").fill("test-anthropic-key");
     await dialog.getByRole("button", { name: "Set API key" }).click();
     await expect(dialog).toHaveCount(0);
@@ -333,5 +351,6 @@ test("settings takes an API key for a provider that used to offer sign-in only",
     await expect(connectedProviders).toContainText("Anthropic");
   } finally {
     await harness.close();
+    await server.close();
   }
 });

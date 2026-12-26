@@ -11,6 +11,7 @@ import {
   type GenerateThreadTitleOptions,
   isExtensionUiDialogRequest,
   PiSdkDriver,
+  ProviderKeyRejectedError,
   recommendedModel,
   type PiSdkDriverConfig,
   SessionLeasedError,
@@ -1647,9 +1648,16 @@ export class DesktopAppStore {
     providerId: string,
     apiKey: string,
   ): Promise<DesktopAppState> {
-    return this.withRuntimeUpdate(workspaceId, (ws) =>
-      this.driver.runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey),
-    );
+    return this.withRuntimeUpdate(workspaceId, async (ws) => {
+      const { runtimeSupervisor } = this.driver;
+      try {
+        await runtimeSupervisor.testProviderApiKey(ws, providerId, apiKey);
+      } catch (error) {
+        // A model this key cannot use, or no connection, says nothing about the key.
+        if (error instanceof ProviderKeyRejectedError) throw error;
+      }
+      return runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey);
+    });
   }
 
   /** Tries the key, then saves it and makes the provider's recommended model the default. */

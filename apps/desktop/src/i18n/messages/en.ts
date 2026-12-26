@@ -14,6 +14,8 @@ export const en = {
   "providers.manageKey": "Manage API key",
   "providers.replaceKey": "Replace or remove the saved API key for {name}.",
   "providers.saveKey": "Save an API key locally for {name}.",
+  "providers.anthropicKeyBilling":
+    "An Anthropic API key is billed separately from a Claude plan. Using your Claude plan here is not available yet.",
   "providers.bridgeUnavailable": "Desktop bridge is not available.",
   "providers.invalidUrl": "Base URL must start with http:// or https://",
   "providers.selectModel": "Select at least one model.",

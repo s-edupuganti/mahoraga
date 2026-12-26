@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { RECOMMENDED_MODELS, recommendedModel } from "../dist/recommended-models.js";
-import { RuntimeSupervisor } from "../dist/runtime-supervisor.js";
+import { ProviderKeyRejectedError, RuntimeSupervisor } from "../dist/runtime-supervisor.js";
 
 await test("the recommended models are the ones Pi itself starts with", async () => {
   const entry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
@@ -63,7 +63,9 @@ await test("a pasted key is tried with a real request, and nothing is saved by t
     const workspace = { workspaceId: "w", path: agentDir };
     await assert.rejects(
       supervisor.testProviderApiKey(workspace, "openrouter", "bad-key"),
-      /OpenRouter did not accept this key/,
+      (error: Error) =>
+        error instanceof ProviderKeyRejectedError &&
+        /OpenRouter did not accept this key/.test(error.message),
     );
     await supervisor.testProviderApiKey(workspace, "openrouter", " good-key ");
     assert.deepEqual(keys, ["Bearer bad-key", "Bearer good-key"]);
@@ -73,4 +75,23 @@ await test("a pasted key is tried with a real request, and nothing is saved by t
     server.closeAllConnections();
     server.close();
   }
+});
+
+await test("Claude plan sign-in and plan tokens are refused, as Anthropic requires", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-claude-plan-"));
+  const supervisor = new RuntimeSupervisor({ agentDir });
+  const workspace = { workspaceId: "w", path: agentDir };
+  const callbacks = {
+    onAuth: () => assert.fail("no sign-in page may open"),
+    onPrompt: () => assert.fail("no code may be asked for"),
+  };
+  await assert.rejects(supervisor.login(workspace, "anthropic", callbacks), /does not allow/);
+  await assert.rejects(
+    supervisor.testProviderApiKey(workspace, "anthropic", "sk-ant-oat01-example"),
+    ProviderKeyRejectedError,
+  );
+  const { providers } = await supervisor.getRuntimeSnapshot(workspace);
+  const offered = (id: string) => providers.find((provider) => provider.id === id)?.oauthSupported;
+  assert.equal(offered("anthropic"), false);
+  assert.equal(offered("openrouter"), true);
 });
