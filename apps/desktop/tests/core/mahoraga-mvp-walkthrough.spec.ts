@@ -26,6 +26,7 @@ const MCP_FIXTURE = resolve(
 const SCREENSHOT = resolve(__dirname, "../../../../.artifacts/mahoraga/mvp-walkthrough.png");
 const THREAD_TITLE = "MVP walkthrough";
 const screen = (tool: string) => `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_${tool}`;
+const POINT = { tool: screen("act"), args: { lines: ["point 10 20"] } };
 const CLICK = { tool: screen("act"), args: { lines: ["click 10 20"] } };
 
 interface Task {
@@ -46,7 +47,7 @@ const COMMAND: Task = {
 };
 const GUIDE: Task = {
   ask: "Show me where to click.",
-  calls: [{ tool: screen("observe"), args: {} }, CLICK],
+  calls: [{ tool: screen("observe"), args: {} }, POINT],
   answer: "I pointed at the button.",
 };
 const TAKE_OVER: Task = {
@@ -64,7 +65,7 @@ const TASKS = [QUESTION, COMMAND, GUIDE, TAKE_OVER, DRIVE];
 const ROWS = [
   { words: "Ran bash: touch notes.txt", tail: "bash · done", surface: "shell", mark: null },
   { words: "Looked at the screen", tail: "done", surface: "screen", mark: null },
-  { words: "Pointed: click 10 20", tail: "done", surface: "screen", mark: null },
+  { words: "Pointed: point 10 20", tail: "done", surface: "screen", mark: null },
   { words: "Switched the screen to drive mode", tail: "done", surface: "screen", mark: null },
   { words: "Clicked: click 10 20", tail: "done", surface: "screen", mark: "Acts in a live app" },
 ] as const;
