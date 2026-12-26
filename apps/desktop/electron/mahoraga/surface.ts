@@ -1,5 +1,5 @@
 import type { Surface } from "../../contracts/mahoraga";
-import { SCREEN_LOOK_TOOLS, screenToolName } from "../../contracts/screen-tools";
+import { SCREEN_ACT_TOOLS, SCREEN_LOOK_TOOLS, screenToolName } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import type { ActionKind } from "./levels";
 
@@ -14,7 +14,6 @@ const CHAT_READ_TOOLS = new Set(["codemode", "tool_search"]);
 export const SCREEN_MODES = ["dry-run", "guide", "background", "drive"] as const;
 export type ScreenMode = (typeof SCREEN_MODES)[number];
 
-const SCREEN_ACT_TOOLS = new Set(["act", "point"]);
 const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
   "dry-run": "point",
   guide: "point",
@@ -47,6 +46,16 @@ export function screenModeFromResult(
     }
   }
   return undefined;
+}
+
+/** Whether a call puts Freefall in a mode of its own; a task's `mode` stays set after the task. */
+export function changesScreenMode(
+  tool: string | undefined,
+  input: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    tool === "set_mode" || (tool === "run_task" && input.mode !== undefined && input.mode !== null)
+  );
 }
 
 function classifyScreenTool(

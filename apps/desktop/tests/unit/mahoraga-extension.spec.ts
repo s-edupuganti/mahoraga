@@ -33,19 +33,23 @@ async function load(level: PermissionLevel) {
       answer = next;
     },
     startTask: () => handlers.get("agent_start")?.({ type: "agent_start" }, ctx(true)),
-    call: (toolName: string, input: Record<string, unknown>, hasUI = true) =>
-      handlers.get("tool_call")?.(
-        { type: "tool_call", toolCallId: "t1", toolName, input },
-        ctx(hasUI),
-      ),
-    result: (toolName: string, input: Record<string, unknown>, text: string, isError = false) =>
+    call: (toolName: string, input: Record<string, unknown>, hasUI = true, toolCallId = "t1") =>
+      handlers.get("tool_call")?.({ type: "tool_call", toolCallId, toolName, input }, ctx(hasUI)),
+    result: (
+      toolName: string,
+      input: Record<string, unknown>,
+      text: string,
+      isError = false,
+      toolCallId = "t1",
+    ) =>
       handlers.get("tool_result")?.(
         {
           type: "tool_result",
-          toolCallId: "t1",
+          toolCallId,
           toolName,
           input,
           content: [{ type: "text", text }],
+          details: { server: "freefall" },
           isError,
         },
         ctx(true),
@@ -178,4 +182,73 @@ test("the question names a screen step and what it would do", async () => {
   expect(harness.asked[0]).toContain("Allow this screen step?");
   expect(harness.asked[0]).toContain("Export the chart");
   expect(harness.asked[0]).toContain("act level");
+});
+
+type Harness = Awaited<ReturnType<typeof load>>;
+
+async function runStep(harness: Harness, tool: string, input: Record<string, unknown> = {}) {
+  await harness.call(screen(tool), input);
+  return harness.result(screen(tool), input, "[]");
+}
+
+const stamped = (screenMode: string) => ({ details: { server: "freefall", screenMode } });
+
+test("a finished screen step carries the mode it ran in, and only its details change", async () => {
+  const harness = await load("drive");
+  for (const mode of ["dry-run", "guide", "background", "drive"]) {
+    await harness.result(screen("observe"), {}, JSON.stringify({ mode }));
+    for (const tool of ["act", "point", "run_task"]) {
+      expect(await runStep(harness, tool), `${tool} in ${mode}`).toEqual(stamped(mode));
+    }
+  }
+});
+
+test("a step whose mode is not known, and any other tool, is left as it was", async () => {
+  const harness = await load("drive");
+  expect(await runStep(harness, "act")).toBeUndefined();
+  await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+  expect(await runStep(harness, "something_new")).toBeUndefined();
+  expect(await runStep(harness, "observe")).toBeUndefined();
+  await harness.call("bash", { command: "ls" });
+  expect(await harness.result("bash", { command: "ls" }, "a.txt")).toBeUndefined();
+});
+
+test("a task that names its own mode leaves later steps unknown until the next look", async () => {
+  const harness = await load("drive");
+  await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+  expect(await runStep(harness, "run_task", { text: "x", mode: "drive" })).toBeUndefined();
+  expect(await runStep(harness, "act")).toBeUndefined();
+  await harness.result(screen("observe"), {}, '{"mode": "drive"}');
+  expect(await runStep(harness, "act")).toEqual(stamped("drive"));
+});
+
+test("a step sent together with a mode change does not claim either mode", async () => {
+  const harness = await load("drive");
+  const act = { lines: ["click 1 2"] };
+  const change = { mode: "drive" };
+  const finish = {
+    act: () => harness.result(screen("act"), act, "[]", false, "act"),
+    change: () => harness.result(screen("set_mode"), change, '{"mode": "drive"}', false, "change"),
+  };
+  await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+  await harness.call(screen("set_mode"), change, true, "change");
+  await harness.call(screen("act"), act, true, "act");
+  expect(await finish.act()).toBeUndefined();
+  await finish.change();
+
+  await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+  await harness.call(screen("act"), act, true, "act");
+  await harness.call(screen("set_mode"), change, true, "change");
+  await finish.change();
+  expect(await finish.act()).toBeUndefined();
+});
+
+test("a look sent together with a task that names its own mode does not settle the mode", async () => {
+  const harness = await load("drive");
+  const task = { text: "x", mode: "drive" };
+  await harness.call(screen("observe"), {}, true, "look");
+  await harness.call(screen("run_task"), task, true, "task");
+  await harness.result(screen("observe"), {}, '{"mode": "guide"}', false, "look");
+  await harness.result(screen("run_task"), task, "{}", false, "task");
+  expect(await runStep(harness, "act")).toBeUndefined();
 });

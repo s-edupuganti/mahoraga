@@ -1,5 +1,5 @@
 import { wasHeldBack } from "./held-step";
-import { SCREEN_LOOK_TOOLS, screenToolName } from "./screen-tools";
+import { SCREEN_LOOK_TOOLS, screenModeOf, screenToolName } from "./screen-tools";
 import { shellCommands } from "./shell-commands";
 import type { TimelineToolCall } from "./timeline-types";
 import { surfaceOf } from "./tool-surface";
@@ -263,22 +263,23 @@ function inputField(input: unknown, field: string): unknown {
     : undefined;
 }
 
-function screenReason(toolName: string, input: unknown): string | undefined {
-  const tool = screenToolName(toolName);
+function screenReason(step: Step): string | undefined {
+  const tool = screenToolName(step.toolName);
   if (tool !== undefined && (SCREEN_LOOK_TOOLS.has(tool) || tool === "set_mode")) {
     return undefined;
   }
-  const mode = tool === "run_task" ? inputField(input, "mode") : undefined;
+  const ownMode = tool === "run_task" ? inputField(step.input, "mode") : undefined;
+  const mode = ownMode ?? screenModeOf(step.output);
   if (mode === "dry-run" || mode === "guide") return undefined;
-  return mode === "background" || mode === "drive"
-    ? "Acts in a live app"
-    : "May have acted in a live app";
+  if (mode === "background" || mode === "drive") return "Acts in a live app";
+  // The mode arrives with the result, so a running step is not marked on a guess.
+  return step.status === "running" ? undefined : "May have acted in a live app";
 }
 
 /** Why rewinding the thread cannot undo this step, in a few words; undefined for any other step. */
 export function undoMarkOf(step: Step): string | undefined {
   if (step.status === "error" && wasHeldBack(step.output)) return undefined;
-  if (surfaceOf(step.toolName) === "screen") return screenReason(step.toolName, step.input);
+  if (surfaceOf(step.toolName) === "screen") return screenReason(step);
   const command = step.toolName === "bash" ? inputField(step.input, "command") : undefined;
   return typeof command === "string" ? bashReason(command) : undefined;
 }

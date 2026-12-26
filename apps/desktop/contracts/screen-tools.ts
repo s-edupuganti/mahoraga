@@ -10,8 +10,27 @@ export const SCREEN_LOOK_TOOLS: ReadonlySet<string> = new Set([
   "stop",
 ]);
 
+/** Tools that act, or only point, depending on the mode Freefall is in. */
+export const SCREEN_ACT_TOOLS: ReadonlySet<string> = new Set(["act", "point", "run_task"]);
+
 export function screenToolName(toolName: string): string | undefined {
   return toolName.startsWith(SCREEN_TOOL_PREFIX)
     ? toolName.slice(SCREEN_TOOL_PREFIX.length)
+    : undefined;
+}
+
+/** A screen step's result details with the mode the step ran in; read back by `screenModeOf`. */
+export function withScreenMode(details: unknown, screenMode: string): Record<string, unknown> {
+  return { ...(typeof details === "object" ? details : undefined), screenMode };
+}
+
+/** The mode a saved or live tool row says its screen step ran in. */
+export function screenModeOf(output: unknown): unknown {
+  if (typeof output !== "object" || output === null || !("details" in output)) {
+    return undefined;
+  }
+  const { details } = output;
+  return typeof details === "object" && details !== null && "screenMode" in details
+    ? details.screenMode
     : undefined;
 }
