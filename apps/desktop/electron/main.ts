@@ -29,6 +29,7 @@ import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
+import { SignInWindow } from "./windows/sign-in-window";
 import { windowChromeArguments, windowChromeOptions } from "./windows/window-chrome";
 import { TurnCheckpointStore } from "./workbench/checkpoint-store";
 import {
@@ -97,6 +98,7 @@ import type {
 import type { SessionDriverEvent } from "@pi-gui/session-driver";
 import type { GenerateThreadTitleOptions } from "@pi-gui/pi-sdk-driver";
 import type { SessionRef, WorkspaceRef } from "@pi-gui/session-driver";
+import type { RuntimeLoginCallbacks } from "@pi-gui/session-driver/runtime-types";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -1045,6 +1047,7 @@ app
           extensionViews.invalidateRuntime(target, generation),
       },
       openUrl: openMcpSignInUrl,
+      agentName: app.getName(),
       builtinExtensions: [
         {
           name: "mahoraga-levels",
@@ -1493,43 +1496,21 @@ function validateComposerAttachmentPayload(attachment: ComposerAttachment): Comp
   return [normalized];
 }
 
-function createRuntimeLoginCallbacks(window?: BrowserWindow | null) {
+function createRuntimeLoginCallbacks(window?: BrowserWindow | null): RuntimeLoginCallbacks {
+  const signIn = new SignInWindow(
+    () => resolveDialogWindow(window),
+    windowTestMode !== "background",
+  );
   return {
-    onAuth: async ({
-      url,
-      instructions,
-    }: {
-      readonly url: string;
-      readonly instructions?: string;
-    }) => {
+    signal: signIn.signal,
+    onAuth: async ({ url, instructions, signal }) => {
+      await signIn.wait({ instructions, signal });
       await shell.openExternal(url);
-      if (instructions?.trim()) {
-        await showLoginInstructions(window, instructions.trim());
-      }
     },
-    onPrompt: async ({
-      message,
-      placeholder,
-      allowEmpty,
-    }: {
-      readonly message: string;
-      readonly placeholder?: string;
-      readonly allowEmpty?: boolean;
-    }) => promptForText(window, message, placeholder, allowEmpty ?? false),
+    onManualCodeInput: (prompt) => signIn.askForPaste(prompt),
+    onPrompt: ({ message, placeholder, allowEmpty }) =>
+      promptForText(signIn.current() ?? window, message, placeholder, allowEmpty ?? false),
   };
-}
-
-async function showLoginInstructions(
-  parentWindow: BrowserWindow | null | undefined,
-  message: string,
-): Promise<void> {
-  const window = resolveDialogWindow(parentWindow);
-  if (!window) {
-    throw new Error("Main window is not available for login instructions.");
-  }
-  window.show();
-  window.focus();
-  await window.webContents.executeJavaScript(`window.alert(${JSON.stringify(message)})`, true);
 }
 
 // Electron does not implement window.prompt(), so provider-login text prompts

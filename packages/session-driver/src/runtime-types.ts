@@ -143,6 +143,7 @@ export interface RuntimeSnapshot {
 export interface RuntimeLoginAuthInfo {
   readonly url: string;
   readonly instructions?: string;
+  readonly signal?: AbortSignal;
 }
 
 export interface RuntimeLoginPrompt {
@@ -151,11 +152,17 @@ export interface RuntimeLoginPrompt {
   readonly allowEmpty?: boolean;
 }
 
+export interface RuntimeLoginManualCodePrompt {
+  readonly message: string;
+  readonly placeholder?: string;
+  readonly signal?: AbortSignal;
+}
+
 export interface RuntimeLoginCallbacks {
   readonly onAuth: (info: RuntimeLoginAuthInfo) => void | Promise<void>;
   readonly onPrompt: (prompt: RuntimeLoginPrompt) => Promise<string>;
   readonly onProgress?: (message: string) => void | Promise<void>;
-  readonly onManualCodeInput?: () => Promise<string>;
+  readonly onManualCodeInput?: (prompt: RuntimeLoginManualCodePrompt) => Promise<string>;
   readonly signal?: AbortSignal;
 }
 
