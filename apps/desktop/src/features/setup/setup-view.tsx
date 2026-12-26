@@ -47,7 +47,6 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
         if (!workspace || !chosenId || chosenId === workspace.id) return picked;
         if (!isUnused(picked, workspace.id)) return picked;
         const removed = await api.removeWorkspace(workspace.id);
-        // Removing a folder selects the first one left, which may not be the one just chosen.
         return removed.selectedWorkspaceId === chosenId ? removed : api.selectWorkspace(chosenId);
       })
       .then(onState, (error: unknown) => {
