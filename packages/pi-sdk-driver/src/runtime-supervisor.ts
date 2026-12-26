@@ -127,6 +127,8 @@ export interface RuntimeSupervisorOptions {
   readonly builtinExtensions?: readonly BuiltinExtension[];
   readonly isBuiltinExtensionEnabled?: BuiltinExtensionEnabled;
   readonly customProviderStore?: CustomProviderStore;
+  /** The name providers show on their sign-in pages. */
+  readonly agentName?: string;
 }
 
 type ResourceScope = "user" | "project";
@@ -144,6 +146,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   private readonly builtinExtensions: readonly BuiltinExtension[];
   private readonly isBuiltinExtensionEnabled: BuiltinExtensionEnabled;
   private readonly customProviderStore: CustomProviderStore;
+  private readonly agentName: string | undefined;
   private readonly contexts = new Map<string, RuntimeContext>();
 
   constructor(options: RuntimeSupervisorOptions = {}) {
@@ -154,6 +157,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     this.builtinExtensions = options.builtinExtensions ?? [];
     this.isBuiltinExtensionEnabled = options.isBuiltinExtensionEnabled ?? (() => true);
     this.customProviderStore = deps.customProviderStore;
+    this.agentName = options.agentName;
   }
 
   async getRuntimeSnapshot(workspace: WorkspaceRef): Promise<RuntimeSnapshot> {
@@ -180,12 +184,23 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     const context = await this.ensureContext(workspace);
     const provider = context.modelRuntime.getProvider(providerId);
     const authType: LoginAuthType = provider?.auth.oauth ? "oauth" : "api_key";
-    // Sign in with ChatGPT identifies the installation; share the id Pi's CLI stores. A fresh
-    // manager, because the npm-lookup fallback manager never writes settings to disk.
-    await context.modelRuntime.login(providerId, authType, toAuthInteraction(callbacks), {
-      getDeviceId: () =>
-        SettingsManager.create(workspace.path, this.agentDir).getOrCreateDeviceId(),
-    });
+    const ended = new AbortController();
+    try {
+      // Sign in with ChatGPT identifies the installation; share the id Pi's CLI stores. A fresh
+      // manager, because the npm-lookup fallback manager never writes settings to disk.
+      await context.modelRuntime.login(
+        providerId,
+        authType,
+        toAuthInteraction(callbacks, ended.signal),
+        {
+          getDeviceId: () =>
+            SettingsManager.create(workspace.path, this.agentDir).getOrCreateDeviceId(),
+          ...(this.agentName ? { agentName: this.agentName } : {}),
+        },
+      );
+    } finally {
+      ended.abort();
+    }
     await this.reloadResources(context);
     await this.autoEnableModelsForAuthenticatedProviders(context, [providerId]);
     return this.buildSnapshot(context);
@@ -1341,7 +1356,7 @@ function providerSupportsDesktopApiKeySetup(
 /** The option id pi's sign-in choices use for browser login (Anthropic, OpenAI Codex, Radius). */
 const BROWSER_LOGIN_METHOD = "browser";
 
-function toAuthInteraction(callbacks: RuntimeLoginCallbacks): LoginInteraction {
+function toAuthInteraction(callbacks: RuntimeLoginCallbacks, ended: AbortSignal): LoginInteraction {
   return {
     ...(callbacks.signal ? { signal: callbacks.signal } : {}),
     prompt: async (prompt) => {
@@ -1376,7 +1391,11 @@ function toAuthInteraction(callbacks: RuntimeLoginCallbacks): LoginInteraction {
         );
       }
       if (prompt.type === "manual_code" && callbacks.onManualCodeInput) {
-        return callbacks.onManualCodeInput();
+        return callbacks.onManualCodeInput({
+          message: prompt.message,
+          signal: prompt.signal ? AbortSignal.any([prompt.signal, ended]) : ended,
+          ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}),
+        });
       }
       return callbacks.onPrompt({
         message: prompt.message,
@@ -1389,6 +1408,7 @@ function toAuthInteraction(callbacks: RuntimeLoginCallbacks): LoginInteraction {
         Promise.resolve(
           callbacks.onAuth({
             url: event.url,
+            signal: ended,
             ...(event.instructions ? { instructions: event.instructions } : {}),
           }),
         ).catch((error: unknown) => {
@@ -1400,6 +1420,7 @@ function toAuthInteraction(callbacks: RuntimeLoginCallbacks): LoginInteraction {
         Promise.resolve(
           callbacks.onAuth({
             url: event.verificationUri,
+            signal: ended,
             instructions: [
               `Enter code: ${event.userCode}`,
               event.expiresInSeconds ? `Expires in ${event.expiresInSeconds} seconds.` : undefined,

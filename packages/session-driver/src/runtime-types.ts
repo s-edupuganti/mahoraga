@@ -143,6 +143,8 @@ export interface RuntimeSnapshot {
 export interface RuntimeLoginAuthInfo {
   readonly url: string;
   readonly instructions?: string;
+  /** Aborts when the sign-in ends, whether it worked or not. */
+  readonly signal?: AbortSignal;
 }
 
 export interface RuntimeLoginPrompt {
@@ -151,11 +153,18 @@ export interface RuntimeLoginPrompt {
   readonly allowEmpty?: boolean;
 }
 
+export interface RuntimeLoginManualCodePrompt {
+  readonly message: string;
+  readonly placeholder?: string;
+  /** Aborts when the answer is no longer needed, for example because the browser came back. */
+  readonly signal?: AbortSignal;
+}
+
 export interface RuntimeLoginCallbacks {
   readonly onAuth: (info: RuntimeLoginAuthInfo) => void | Promise<void>;
   readonly onPrompt: (prompt: RuntimeLoginPrompt) => Promise<string>;
   readonly onProgress?: (message: string) => void | Promise<void>;
-  readonly onManualCodeInput?: () => Promise<string>;
+  readonly onManualCodeInput?: (prompt: RuntimeLoginManualCodePrompt) => Promise<string>;
   readonly signal?: AbortSignal;
 }
 
