@@ -1898,7 +1898,7 @@ export class DesktopAppStore {
       return reloaded
         ? state
         : this.withError(
-            "Some open threads could not reload; they pick up the pi-gui tools change when reopened.",
+            "Some open threads could not reload; they pick up the Mahoraga tools change when reopened.",
           );
     });
   }
@@ -3291,7 +3291,7 @@ export class DesktopAppStore {
     const key = sessionKey(sessionRef);
     const pending = this.pendingRuntimeCommandsBySession.get(key);
     if (pending) {
-      const message = `/${pending.command.name} requires terminal-only ${formatCapabilityLabel(issue.capability)} and is not supported in pi-gui yet. Use pi in the terminal for this command.`;
+      const message = `/${pending.command.name} requires terminal-only ${formatCapabilityLabel(issue.capability)} and is not supported in Mahoraga yet. Use pi in the terminal for this command.`;
       pending.blockedMessage = message;
       recordLearnedCommandCompatibility(
         this.extensionCommandCompatibilityByWorkspace,

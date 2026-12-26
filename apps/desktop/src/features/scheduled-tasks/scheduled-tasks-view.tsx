@@ -53,7 +53,7 @@ export function ScheduledTasksView({
         <div>
           <h1 className="view-header__title">Scheduled tasks</h1>
           <p className="view-header__body">
-            Ask pi to schedule tasks, set reminders, or monitor for updates.
+            Ask Mahoraga to schedule tasks, set reminders, or monitor for updates.
           </p>
         </div>
         <div className="view-header__actions">
@@ -79,7 +79,7 @@ export function ScheduledTasksView({
                     onCreateWithPi();
                   }}
                 >
-                  Create with pi
+                  Create with Mahoraga
                 </button>
                 <button
                   className="workspace-menu__item"
@@ -131,8 +131,8 @@ export function ScheduledTasksView({
           <h2>{filter === "active" ? "No active scheduled tasks" : "No scheduled tasks"}</h2>
           <p>
             {filter === "active"
-              ? "Scheduled tasks run on this device while pi-gui is open. They do not run in the cloud or after you quit."
-              : "Create a task manually or ask pi to set one up."}
+              ? "Scheduled tasks run on this device while Mahoraga is open. They do not run in the cloud or after you quit."
+              : "Create a task manually or ask Mahoraga to set one up."}
           </p>
         </div>
       ) : (
