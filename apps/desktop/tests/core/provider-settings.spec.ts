@@ -337,6 +337,7 @@ test("settings takes an Anthropic key, says how it is billed, and offers no Clau
       has: window.locator(".settings-row__title", { hasText: /^Anthropic$/ }),
     });
     await expect(row.getByRole("button", { name: "Login" })).toHaveCount(0);
+    await expect(row).toContainText("billed separately from a Claude plan");
     await row.getByRole("button", { name: "Set API key" }).click();
 
     const dialog = window.getByTestId("provider-api-key-dialog");

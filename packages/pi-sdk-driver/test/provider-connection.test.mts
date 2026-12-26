@@ -39,6 +39,11 @@ await test("a pasted key is tried with a real request, and nothing is saved by t
   const keys: (string | undefined)[] = [];
   const server = createServer((request, response) => {
     keys.push(request.headers.authorization);
+    if (request.headers.authorization === "Bearer limited-key") {
+      response.writeHead(403, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "This model is not open to you" } }));
+      return;
+    }
     if (request.headers.authorization !== "Bearer good-key") {
       response.writeHead(401, { "Content-Type": "application/json" });
       response.end(JSON.stringify({ error: { message: "No auth credentials found" } }));
@@ -67,8 +72,14 @@ await test("a pasted key is tried with a real request, and nothing is saved by t
         error instanceof ProviderKeyRejectedError &&
         /OpenRouter did not accept this key/.test(error.message),
     );
+    // A good key gets a 403 for a model it may not use, so that must not count as a wrong key.
+    await assert.rejects(
+      supervisor.testProviderApiKey(workspace, "openrouter", "limited-key"),
+      (error: Error) =>
+        !(error instanceof ProviderKeyRejectedError) && /could not be used/.test(error.message),
+    );
     await supervisor.testProviderApiKey(workspace, "openrouter", " good-key ");
-    assert.deepEqual(keys, ["Bearer bad-key", "Bearer good-key"]);
+    assert.deepEqual(keys, ["Bearer bad-key", "Bearer limited-key", "Bearer good-key"]);
     const auth = await readFile(join(agentDir, "auth.json"), "utf8").catch(() => "{}");
     assert.ok(!auth.includes("key"), auth);
   } finally {

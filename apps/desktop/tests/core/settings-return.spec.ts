@@ -31,7 +31,10 @@ test("leaving Settings returns to the view it was opened from", async () => {
     const back = window.locator(".secondary-surface__back");
 
     await test.step("a new thread, with its draft", async () => {
-      await show("new-thread");
+      await window
+        .locator(".sidebar")
+        .getByRole("button", { name: "New thread", exact: true })
+        .click();
       const composer = window.getByTestId("new-thread-composer");
       await composer.fill("Half a thought");
       await window.keyboard.press(desktopShortcut(","));
@@ -45,7 +48,7 @@ test("leaving Settings returns to the view it was opened from", async () => {
       await show("scheduled");
       await window.keyboard.press(desktopShortcut(","));
       await expect(settings).toBeVisible();
-      await show("skills");
+      await settings.getByRole("button", { name: "Skills and extensions", exact: true }).click();
       await expect(window.getByTestId("skills-surface")).toBeVisible();
       await window.keyboard.press("Escape");
       await expect.poll(async () => (await getDesktopState(window)).activeView).toBe("scheduled");

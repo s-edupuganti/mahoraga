@@ -3,19 +3,24 @@ import type { DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { ScreenSetup } from "../../../contracts/setup";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
+import { onOpenSetup } from "./open-setup";
 import { SetupView } from "./setup-view";
 
 const DONE_KEY = "mahoraga.setup.done";
 const SCREEN_REFRESH_MS = 1_000;
 
-/** Shows setup over the app on a first launch, when no model can be used yet. */
+/** Shows setup over the app on a first launch with no usable model, or when it is asked for. */
 export function SetupGate({ api }: { readonly api: PiDesktopApi | undefined }) {
-  if (!api || window.localStorage.getItem(DONE_KEY)) return null;
-  return <FirstLaunch api={api} />;
+  const [timesAskedFor, setTimesAskedFor] = useState(0);
+  useEffect(() => onOpenSetup(() => setTimesAskedFor((times) => times + 1)), []);
+  if (!api || (timesAskedFor === 0 && window.localStorage.getItem(DONE_KEY))) return null;
+  return <Setup key={timesAskedFor} api={api} askedFor={timesAskedFor > 0} />;
 }
 
-function FirstLaunch({ api }: { readonly api: PiDesktopApi }) {
-  const [phase, setPhase] = useState<"deciding" | "open" | "closed">("deciding");
+function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFor: boolean }) {
+  const [phase, setPhase] = useState<"deciding" | "open" | "closed">(
+    askedFor ? "open" : "deciding",
+  );
   const [state, setState] = useState<DesktopAppState | null>(null);
   const [screen, setScreen] = useState<ScreenSetup | null>(null);
 
