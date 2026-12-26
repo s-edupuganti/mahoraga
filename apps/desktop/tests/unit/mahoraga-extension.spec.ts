@@ -186,6 +186,24 @@ test("the question names a screen step and what it would do", async () => {
 
 type Harness = Awaited<ReturnType<typeof load>>;
 
+test("after a task that names its own mode, the next task's screen step is asked about", async () => {
+  const harness = await load("point");
+  await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+  const task = { text: "Fill the form", mode: "drive" };
+  expect(await harness.call(screen("run_task"), task)).toBeUndefined();
+  await harness.result(screen("run_task"), task, "{}");
+  expect(harness.asked).toHaveLength(1);
+
+  await harness.startTask();
+  harness.setAnswer(false);
+  expect(await harness.call(screen("act"), { lines: ["click #3"] })).toMatchObject({ block: true });
+  expect(harness.asked[1]).toContain("drive level");
+
+  await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+  expect(await harness.call(screen("act"), { lines: ["point #3"] })).toBeUndefined();
+  expect(harness.asked).toHaveLength(2);
+});
+
 async function runStep(harness: Harness, tool: string, input: Record<string, unknown> = {}) {
   await harness.call(screen(tool), input);
   return harness.result(screen(tool), input, "[]");
