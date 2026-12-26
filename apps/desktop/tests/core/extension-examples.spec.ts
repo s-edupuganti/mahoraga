@@ -199,7 +199,7 @@ test("the actual PR Review example records a Pi review, opens files, prepares a 
     initialWorkspaces: [workspace],
     scrubProviderEnv: true,
     testMode: "background",
-    envOverrides: fixture.envOverrides,
+    envOverrides: { ...fixture.envOverrides, MAHORAGA_LEVEL: "write" },
   });
   try {
     const window = await harness.firstWindow();

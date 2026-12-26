@@ -93,6 +93,7 @@ test("a turn that edits files gets a changes card whose rows open that file's di
     initialWorkspaces: [workspacePath],
     scrubProviderEnv: true,
     testMode: "background",
+    envOverrides: { MAHORAGA_LEVEL: "write" },
   });
   try {
     const window = await harness.firstWindow();

@@ -165,6 +165,25 @@ export const zhCN: Partial<Messages> = {
   "settings.general.shell.title": "Shell",
   "settings.general.shell.description": "内置终端启动所用的 shell。留空则使用登录 shell。",
   "settings.general.shell.label": "内置终端的 shell",
+  "permissionLevel.title": "权限级别",
+  "permissionLevel.body":
+    "智能体在必须询问你之前可以做多少事。更改会从它的下一步起在所有对话中生效。",
+  "permissionLevel.locked":
+    "MAHORAGA_LEVEL 已将其设为 {level}。要在此处选择，请在不设置它的情况下重启 Mahoraga。",
+  "permissionLevel.talk": "Talk（对话）",
+  "permissionLevel.talk.description": "只聊天：文件、命令、屏幕和其他所有工具都被禁止。",
+  "permissionLevel.look": "Look（查看）",
+  "permissionLevel.look.description":
+    "可读取文件、运行只读命令并查看你的屏幕；做其他任何事之前都会询问。",
+  "permissionLevel.point": "Point（指示）",
+  "permissionLevel.point.description": "还可在屏幕上为你指出位置；做其他任何事之前都会询问。",
+  "permissionLevel.write": "Write（写入）",
+  "permissionLevel.write.description":
+    "还可更改文件、运行任何命令并使用其他工具；在屏幕上点击或输入之前会询问。",
+  "permissionLevel.act": "Act（操作）",
+  "permissionLevel.act.description": "还可在后台的应用中点击和输入；接管你的鼠标和键盘之前会询问。",
+  "permissionLevel.drive": "Drive（接管）",
+  "permissionLevel.drive.description": "还可接管你的鼠标和键盘；不会事先询问。",
   "settings.appearance.groupTheme": "主题",
   "settings.appearance.themeLabel": "主题",
   "settings.appearance.mode.system": "跟随系统",

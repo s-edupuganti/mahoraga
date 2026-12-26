@@ -101,6 +101,7 @@ test("an agent messages a thread in another project, which shows where it came f
     initialWorkspaces: [alpha, beta],
     scrubProviderEnv: true,
     testMode: "background",
+    envOverrides: { MAHORAGA_LEVEL: "write" },
   });
 
   try {

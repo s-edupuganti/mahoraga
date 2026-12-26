@@ -1,4 +1,4 @@
-import type { ScreenPermission } from "./mahoraga";
+import type { PermissionLevel, ScreenPermission } from "./mahoraga";
 import type { ScreenSetup } from "./setup";
 import type {
   ExtensionViewOpenFile,
@@ -196,6 +196,7 @@ export const desktopIpc = {
   setNotificationPreferences: "pi-gui:set-notification-preferences",
   setIntegratedTerminalShell: "pi-gui:set-integrated-terminal-shell",
   setEnableTransparency: "pi-gui:set-enable-transparency",
+  setPermissionLevel: "pi-gui:set-permission-level",
   terminalEnsurePanel: "pi-gui:terminal-ensure-panel",
   terminalCreateSession: "pi-gui:terminal-create-session",
   terminalSetActiveSession: "pi-gui:terminal-set-active-session",
@@ -859,6 +860,7 @@ export interface PiDesktopApi {
   ): Promise<DesktopAppState>;
   setIntegratedTerminalShell(shell: string): Promise<DesktopAppState>;
   setEnableTransparency(enabled: boolean): Promise<DesktopAppState>;
+  setPermissionLevel(level: PermissionLevel): Promise<DesktopAppState>;
   setThemePresetId(presetId: ThemePresetId): Promise<DesktopAppState>;
   ensureTerminalPanel(
     workspaceId: string,

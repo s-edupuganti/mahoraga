@@ -62,6 +62,7 @@ import {
   expectString,
   expectStringArray,
   expectTerminalSize,
+  expectPermissionLevel,
   expectThemeMode,
   expectThemePresetId,
   expectThreadGrouping,
@@ -168,6 +169,7 @@ type SettingsOwner = Pick<
   | "setNotificationPreferences"
   | "setIntegratedTerminalShell"
   | "setEnableTransparency"
+  | "setPermissionLevel"
   | "getSkillFilePath"
   | "getExtensionFilePath"
 >;
@@ -721,6 +723,10 @@ export function registerDesktopIpc({
       return state;
     });
   });
+
+  ipcMain.handle(desktopIpc.setPermissionLevel, (event, rawLevel: unknown) =>
+    run(event, () => owners.settings.setPermissionLevel(expectPermissionLevel(rawLevel))),
+  );
 
   registerTerminalIpc(windows, capabilities);
 

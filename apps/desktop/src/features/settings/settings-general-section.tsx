@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import type { RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
 import type { ModelSettingsScopeMode } from "../../../contracts/desktop-state";
+import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
+import { PermissionLevelPicker, type PermissionLevelState } from "./permission-level-picker";
 import { SettingsSegmented, SettingsSwitch } from "./settings-controls";
 import { SettingsGroup, SettingsRow } from "./settings-utils";
 
@@ -9,18 +11,22 @@ interface SettingsGeneralSectionProps {
   readonly runtime?: RuntimeSnapshot;
   readonly modelSettingsScopeMode: ModelSettingsScopeMode;
   readonly integratedTerminalShell: string;
+  readonly permissionLevelState: PermissionLevelState;
   readonly onSetModelSettingsScopeMode: (mode: ModelSettingsScopeMode) => void;
   readonly onSetIntegratedTerminalShell: (shellPath: string) => void;
   readonly onToggleSkillCommands: (enabled: boolean) => void;
+  readonly onSetPermissionLevel: (level: PermissionLevel) => void;
 }
 
 export function SettingsGeneralSection({
   runtime,
   modelSettingsScopeMode,
   integratedTerminalShell,
+  permissionLevelState,
   onSetModelSettingsScopeMode,
   onSetIntegratedTerminalShell,
   onToggleSkillCommands,
+  onSetPermissionLevel,
 }: SettingsGeneralSectionProps) {
   const { t } = useTranslation();
   const [terminalShellDraft, setTerminalShellDraft] = useState(integratedTerminalShell);
@@ -37,6 +43,10 @@ export function SettingsGeneralSection({
 
   return (
     <>
+      <SettingsGroup title={t("permissionLevel.title")} description={t("permissionLevel.body")}>
+        <PermissionLevelPicker state={permissionLevelState} onChange={onSetPermissionLevel} />
+      </SettingsGroup>
+
       <SettingsGroup title={t("settings.general.groupAgent")}>
         <SettingsRow
           title={t("settings.general.modelScope.title")}

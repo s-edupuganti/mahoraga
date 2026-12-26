@@ -4,9 +4,11 @@ import {
   type HostUiResponse,
 } from "@pi-gui/session-driver";
 import type { ExtensionActionRequest } from "../../contracts/extension-actions";
+import type { PermissionLevel } from "../../contracts/mahoraga";
 import type { NavigateSessionTreeOptions } from "@pi-gui/session-driver/types";
 import type { RuntimeSettingsSnapshot } from "@pi-gui/session-driver/runtime-types";
 import {
+  isPermissionLevel,
   isThemeMode,
   isThemePresetId,
   type AppView,
@@ -156,6 +158,13 @@ export function expectThreadGrouping(value: unknown, name = "grouping"): ThreadG
 export function expectThemeMode(value: unknown, name = "mode"): ThemeMode {
   if (!isThemeMode(value)) {
     throw new TypeError(`${name} must be system, light, or dark`);
+  }
+  return value;
+}
+
+export function expectPermissionLevel(value: unknown, name = "level"): PermissionLevel {
+  if (!isPermissionLevel(value)) {
+    throw new TypeError(`${name} must be a supported permission level`);
   }
   return value;
 }

@@ -1,0 +1,176 @@
+import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import {
+  createNamedThread,
+  desktopShortcut,
+  launchDesktop,
+  makeUserDataDir,
+  makeWorkspace,
+  seedAgentDir,
+} from "../helpers/electron-app";
+import {
+  startScriptedOpenAiServer,
+  type ScriptedChatRequest,
+  type ScriptedReply,
+} from "../helpers/scripted-openai-server";
+
+function scriptAgent(request: ScriptedChatRequest): ScriptedReply {
+  if (!request.toolNames.includes("bash")) return { text: "Thread title" };
+  const last = request.messages[request.messages.length - 1];
+  const ask =
+    [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "";
+  const file = /Create (\w+\.txt)/.exec(ask)?.[1];
+  if (last?.role === "tool") {
+    return { text: last.content.includes("said no") ? `Left ${file} alone.` : `Created ${file}.` };
+  }
+  return { tool: "bash", args: { command: `touch ${file}` } };
+}
+
+async function openGeneralSettings(window: Page) {
+  await window.keyboard.press(desktopShortcut(","));
+  const surface = window.getByTestId("settings-surface");
+  await surface.getByRole("button", { name: "General", exact: true }).click();
+  return surface.getByRole("radiogroup", { name: "Permission level" });
+}
+
+async function closeSettings(window: Page) {
+  await window.keyboard.press("Escape");
+  await expect(window.getByTestId("settings-surface")).toHaveCount(0);
+}
+
+test("the level chosen in Settings applies to the next step of an open chat and is kept", async () => {
+  test.setTimeout(120_000);
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspace = await makeWorkspace("permission-level-setting");
+  const server = await startScriptedOpenAiServer(scriptAgent);
+  await seedAgentDir(agentDir, {
+    withOpenAiAuth: false,
+    withDefaultModel: false,
+    enabledModels: ["scripted-test/scripted"],
+  });
+  await writeFile(
+    join(agentDir, "settings.json"),
+    JSON.stringify({
+      defaultProvider: "scripted-test",
+      defaultModel: "scripted",
+      enabledModels: ["scripted-test/scripted"],
+    }),
+  );
+  await writeFile(
+    join(agentDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "scripted-test": {
+          baseUrl: server.baseUrl,
+          api: "openai-completions",
+          apiKey: "unused",
+          models: [{ id: "scripted" }],
+        },
+      },
+    }),
+  );
+  const launch = (level?: string) =>
+    launchDesktop(userDataDir, {
+      agentDir,
+      initialWorkspaces: [workspace],
+      scrubProviderEnv: true,
+      testMode: "background",
+      envOverrides: { MAHORAGA_LEVEL: level },
+    });
+  const ask = async (window: Page, file: string) => {
+    const composer = window.getByTestId("composer");
+    await composer.fill(`Create ${file}`);
+    await composer.press("Enter");
+  };
+  const expectRunsWithoutAsking = async (window: Page, file: string) => {
+    await ask(window, file);
+    // A step that asked would wait for an answer, so the reply only comes if it did not.
+    await expect(window.getByTestId("transcript")).toContainText(`Created ${file}.`);
+    expect(existsSync(join(workspace, file))).toBe(true);
+  };
+  let harness = await launch();
+
+  try {
+    let window = await harness.firstWindow();
+    await createNamedThread(window, "Level thread");
+
+    await test.step("a new install is at look, where a writing command asks", async () => {
+      await ask(window, "first.txt");
+      const dialog = window.getByTestId("extension-dialog");
+      await expect(dialog).toContainText(
+        "“touch first.txt” needs the write level and you are at look.",
+      );
+      await dialog.getByTestId("extension-dialog-cancel").click();
+      await expect(window.getByTestId("transcript")).toContainText("Left first.txt alone.");
+      expect(existsSync(join(workspace, "first.txt"))).toBe(false);
+    });
+
+    await test.step("choosing write lets the next one in the same chat run", async () => {
+      const levels = await openGeneralSettings(window);
+      await expect(levels.getByRole("radio")).toHaveCount(6);
+      await expect(levels.getByRole("radio", { name: "Look" })).toBeChecked();
+      await levels.getByRole("radio", { name: "Write" }).click();
+      await expect(levels.getByRole("radio", { name: "Write" })).toBeChecked();
+      await closeSettings(window);
+      await expectRunsWithoutAsking(window, "second.txt");
+    });
+
+    await test.step("the choice survives a restart", async () => {
+      await harness.close();
+      harness = await launch();
+      window = await harness.firstWindow();
+      await expect(window.getByTestId("transcript")).toContainText("Created second.txt.");
+      await expectRunsWithoutAsking(window, "third.txt");
+      const levels = await openGeneralSettings(window);
+      await expect(levels.getByRole("radio", { name: "Write" })).toBeChecked();
+    });
+
+    await test.step("MAHORAGA_LEVEL wins, locks the picker, and leaves the choice saved", async () => {
+      await harness.close();
+      harness = await launch("talk");
+      window = await harness.firstWindow();
+      const levels = await openGeneralSettings(window);
+      await expect(levels.getByRole("radio", { name: "Talk" })).toBeChecked();
+      for (const level of await levels.getByRole("radio").all()) await expect(level).toBeDisabled();
+      await expect(window.getByRole("note")).toContainText("MAHORAGA_LEVEL sets this to Talk.");
+      await harness.close();
+      const saved = JSON.parse(await readFile(join(userDataDir, "ui-state.json"), "utf8")) as {
+        readonly permissionLevel?: unknown;
+      };
+      expect(saved.permissionLevel).toBe("write");
+    });
+  } finally {
+    await harness.close();
+    await server.close();
+  }
+});
+
+test("first-launch setup shows the level and saves a new choice", async () => {
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspace = await makeWorkspace("permission-level-setup");
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  const harness = await launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [workspace],
+    scrubProviderEnv: true,
+    testMode: "background",
+    envOverrides: { MAHORAGA_SETUP: "1", MAHORAGA_LEVEL: undefined },
+  });
+  try {
+    const window = await harness.firstWindow();
+    const setup = window.getByTestId("setup");
+    const inSetup = setup.getByRole("radiogroup", { name: "Permission level" });
+    await expect(inSetup.getByRole("radio", { name: "Look" })).toBeChecked();
+    await inSetup.getByRole("radio", { name: "Point" }).click();
+    await expect(inSetup.getByRole("radio", { name: "Point" })).toBeChecked();
+    await setup.getByRole("button", { name: "Skip for now" }).click();
+    const inSettings = await openGeneralSettings(window);
+    await expect(inSettings.getByRole("radio", { name: "Point" })).toBeChecked();
+  } finally {
+    await harness.close();
+  }
+});

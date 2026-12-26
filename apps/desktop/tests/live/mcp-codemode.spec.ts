@@ -30,6 +30,7 @@ test("a real model calls an MCP tool added in Settings, through code mode", asyn
     initialWorkspaces: [workspacePath],
     testMode: "background",
     realAuthSourceDir: realAuth.sourceDir,
+    envOverrides: { MAHORAGA_LEVEL: "write" },
     enabledModels: [`${provider}/${model}`],
   });
 

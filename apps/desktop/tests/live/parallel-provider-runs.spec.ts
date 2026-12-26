@@ -20,6 +20,7 @@ test("switches threads promptly while sessions are already running", async () =>
     initialWorkspaces: [workspacePath],
     testMode: "background",
     realAuthSourceDir: realAuth.sourceDir,
+    envOverrides: { MAHORAGA_LEVEL: "write" },
   });
 
   try {

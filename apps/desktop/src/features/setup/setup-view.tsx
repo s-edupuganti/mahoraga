@@ -7,6 +7,7 @@ import { useTranslation } from "../../i18n";
 import { trapDialogFocus } from "../../ui/dialog-focus";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
 import { getEffectiveModelRuntime } from "../settings/model-settings";
+import { PermissionLevelPicker } from "../settings/permission-level-picker";
 
 /** The providers most people have a key for; every other one is in full settings. */
 const PROVIDER_IDS = ["anthropic", "openai", "google", "openrouter"];
@@ -90,6 +91,17 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
         </Step>
 
         <ScreenStep api={api} screen={screen} />
+
+        <Step title={t("permissionLevel.title")} body={t("permissionLevel.body")}>
+          <PermissionLevelPicker
+            state={state}
+            onChange={(level) => {
+              api.setPermissionLevel(level).then(onState, (error: unknown) => {
+                console.error("[setup] setPermissionLevel failed", error);
+              });
+            }}
+          />
+        </Step>
 
         <footer className="setup__footer">
           <button

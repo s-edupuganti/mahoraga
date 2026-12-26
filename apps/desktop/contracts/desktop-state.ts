@@ -15,6 +15,7 @@ export type SessionStatus = "idle" | "running" | "failed";
 export type { SessionRole, TimelineToolCall, TranscriptMessage } from "./timeline-types";
 import type { TranscriptMessage } from "./timeline-types";
 import type { ScheduledTaskRecord } from "./scheduled-tasks";
+import { PERMISSION_LEVELS, type PermissionLevel } from "./mahoraga";
 export type {
   CreateScheduledTaskInput,
   ScheduledTaskFilter,
@@ -50,6 +51,17 @@ export function isThreadGrouping(value: unknown): value is ThreadGrouping {
 
 export function isThemeMode(value: unknown): value is ThemeMode {
   return value === "system" || value === "light" || value === "dark";
+}
+
+export function isPermissionLevel(value: unknown): value is PermissionLevel {
+  return PERMISSION_LEVELS.some((level) => level === value);
+}
+
+/** The level every step is checked against. */
+export function effectivePermissionLevel(
+  state: Pick<DesktopAppState, "permissionLevel" | "permissionLevelOverride">,
+): PermissionLevel {
+  return state.permissionLevelOverride ?? state.permissionLevel;
 }
 
 export function isThemePresetId(value: unknown): value is ThemePresetId {
@@ -514,6 +526,10 @@ export interface DesktopAppState {
   /** Folder groups the user collapsed in the sidebar, by workspace id. */
   readonly collapsedWorkspaceIds: readonly string[];
   readonly enableTransparency: boolean;
+  /** The level the user chose. */
+  readonly permissionLevel: PermissionLevel;
+  /** The level `MAHORAGA_LEVEL` sets for this launch, which wins over the user's choice. */
+  readonly permissionLevelOverride?: PermissionLevel;
   readonly startupDiagnostics: readonly StartupDiagnostic[];
   readonly revision: number;
   readonly lastError?: string;
@@ -572,6 +588,7 @@ export function createEmptyDesktopAppState(): DesktopAppState {
     threadGrouping: "time",
     collapsedWorkspaceIds: [],
     enableTransparency: false,
+    permissionLevel: "look",
     startupDiagnostics: [],
     revision: 0,
   };

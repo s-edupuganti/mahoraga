@@ -15,6 +15,7 @@ import {
   expectStartThreadInput,
   expectStringArray,
   expectTerminalSize,
+  expectPermissionLevel,
   expectThemeMode,
   expectThemePresetId,
   expectThinkingLevel,
@@ -56,11 +57,13 @@ test("IPC request validation rejects unknown enum values", () => {
   expect(expectAppView("new-thread")).toBe("new-thread");
   expect(expectAppView("scheduled")).toBe("scheduled");
   expect(expectThemeMode("dark")).toBe("dark");
+  expect(expectPermissionLevel("act")).toBe("act");
   expect(expectThemePresetId("tokyo-night")).toBe("tokyo-night");
   expect(expectModelSettingsScopeMode("per-repo")).toBe("per-repo");
   expect(expectThinkingLevel("xhigh")).toBe("xhigh");
 
   expect(() => expectAppView("terminal")).toThrow("view must be a supported app view");
+  expect(() => expectPermissionLevel("root")).toThrow("level must be a supported permission level");
   expect(() => expectThemeMode("auto")).toThrow("mode must be system, light, or dark");
   expect(() => expectThemePresetId("solarized")).toThrow(
     "presetId must be a supported theme preset",
