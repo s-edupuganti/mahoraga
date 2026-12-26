@@ -116,6 +116,23 @@
   font-weight: 520;
 }
 
+.chat-header__surface-counts {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-soft);
+  font-size: 13px;
+  font-weight: 520;
+}
+
+.chat-header__surface-counts [data-surface="shell"] {
+  color: var(--surface-shell);
+}
+
+.chat-header__surface-counts [data-surface="screen"] {
+  color: var(--surface-screen);
+}
+
 .empty-panel {
   display: grid;
   gap: 8px;

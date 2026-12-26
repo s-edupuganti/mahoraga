@@ -77,8 +77,10 @@ test("at the look level a shell write asks first, and the yes ends with the task
     const composer = window.getByTestId("composer");
     const transcript = window.getByTestId("transcript");
     const dialog = window.getByTestId("extension-dialog");
+    const surfaceCounts = window.getByTestId("thread-surface-counts");
 
     await test.step("a yes lets the command run", async () => {
+      await expect(surfaceCounts).toHaveCount(0);
       await composer.fill(FIRST_ASK);
       await composer.press("Enter");
       await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
@@ -93,6 +95,7 @@ test("at the look level a shell write asks first, and the yes ends with the task
         "shell",
       );
       expect(existsSync(join(workspace, "first.txt"))).toBe(true);
+      await expect(surfaceCounts).toHaveText("shell 1");
     });
 
     await test.step("the next task asks again, and a no leaves the file uncreated", async () => {

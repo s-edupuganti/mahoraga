@@ -1048,6 +1048,7 @@ export default function App() {
               runningLabel={runningLabel}
               session={selectedSession}
               threadMenu={threadMenu}
+              timeline={pins.timeline}
             />
           ) : null}
         </Topbar>
