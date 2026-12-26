@@ -69,7 +69,7 @@ What we added:
 - first-launch setup, and testing an API key before it is saved
 - Mahoraga's name, icon and own data folder
 
-The repo began at pi-gui commit [`faf8edd`](https://github.com/minghinmatthewlam/pi-gui/commit/faf8edd6d7a7e3bf3c508d6f600a22d3821ac108), with every earlier commit and its author kept. We still bring in pi-gui's later changes, so its internal package names (`@pi-gui/…`) stay as they are. The website, the release workflow and some docs are also still pi-gui's.
+The repo began at pi-gui commit [`faf8edd`](https://github.com/minghinmatthewlam/pi-gui/commit/faf8edd6d7a7e3bf3c508d6f600a22d3821ac108), with every earlier commit and its author kept. We still bring in pi-gui's later changes, so its internal package names (`@pi-gui/…`) stay as they are. Some docs are also still pi-gui's. Its website and release setup are not here.
 
 To see only what changed since then:
 

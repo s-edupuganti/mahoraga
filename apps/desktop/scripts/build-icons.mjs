@@ -1,26 +1,18 @@
 // Makes every icon file from resources/icon.svg. Run it on a Mac after changing
 // that file, then commit the results: node apps/desktop/scripts/build-icons.mjs
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 
 const resources = fileURLToPath(new URL("../resources/", import.meta.url));
-const website = fileURLToPath(new URL("../../website/public/", import.meta.url));
-const source = path.join(resources, "icon.svg");
-const svg = readFileSync(source);
+const svg = readFileSync(path.join(resources, "icon.svg"));
 
 const render = (size) => sharp(svg, { density: 288 }).resize(size, size).png();
 
-copyFileSync(source, path.join(website, "icon.svg"));
 await render(512).toFile(path.join(resources, "icon.png"));
-
-// iOS rounds the corners itself and shows transparent ones as black.
-await render(180)
-  .flatten({ background: "#09090b" })
-  .toFile(path.join(website, "apple-touch-icon.png"));
 
 // macOS icons keep a clear margin: the artwork fills 824 of 1024 pixels.
 const temporary = mkdtempSync(path.join(tmpdir(), "mahoraga-icon-"));

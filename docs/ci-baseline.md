@@ -14,7 +14,7 @@ Run `pnpm check` locally and in the existing CI typecheck job. It runs:
    output, lockfiles, dependencies, and local artifacts are excluded. The
    100-column print width is a wrapping target, not a hard length limit.
 2. `pnpm lint`: builds shared package declarations first so a clean checkout
-   has the same type information as a developer checkout, then runs ESLint correctness checks on app, package, video, test and helper
+   has the same type information as a developer checkout, then runs ESLint correctness checks on app, package, test and helper
    source. It rejects debugger statements, async Promise executors, duplicate
    cases/keys, unreachable code and other configured errors. It does not format
    files or ban explicit `any`. Type-aware rules also reject unhandled/misused
@@ -29,7 +29,7 @@ Run `pnpm check` locally and in the existing CI typecheck job. It runs:
    helpers. It rejects Node, Electron, Pi runtime, and main/preload implementation
    dependencies. Explicit type-only imports and pure shared helpers remain valid.
 4. `pnpm typecheck`: builds shared declarations, then checks every workspace,
-   including the website, video source, and extension helper. It also checks both
+   including the extension helper. It also checks both
    desktop extension examples. First, `check:workspaces` asks pnpm for
    its workspace list and rejects missing or empty typecheck scripts, so a new
    workspace cannot silently skip checking. This checks script presence, not
@@ -65,10 +65,10 @@ local Git worktree contracts, run in the baseline unit lane.
 for every workflow. Guard tests cover that policy. Application Node stays 22;
 action runtimes are a separate pin.
 
-The website build, Linux installation/package and
+The Linux installation/package and
 Windows package jobs remain separate. `pnpm check` alone does not prove these
 surfaces. Real-provider and native desktop verification retain their own lanes.
-The final `CI required` job accepts only success from all five existing jobs.
+The final `CI required` job accepts only success from all four existing jobs.
 See [merge enforcement](merge-enforcement.md) for its contract and remote
 activation status. Repository branch rules must require this result before it
 blocks merges; local tests alone do not establish remote enforcement.
