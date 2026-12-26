@@ -25,7 +25,7 @@
   place-items: center;
 }
 
-.new-thread__logo svg {
+.new-thread__logo img {
   width: 44px;
   height: 44px;
   display: block;
