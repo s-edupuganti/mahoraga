@@ -9,7 +9,7 @@ import { deriveModelOnboardingState } from "../settings/model-onboarding";
 import { getEffectiveModelRuntime } from "../settings/model-settings";
 
 /** The providers most people have a key for; every other one is in full settings. */
-const PROVIDER_IDS = ["anthropic", "openai", "google", "openrouter"];
+const PROVIDER_IDS = ["openai", "google", "openrouter", "anthropic"];
 
 interface SetupViewProps {
   readonly api: PiDesktopApi;
@@ -234,6 +234,9 @@ function ConnectModel(props: {
         <button className="setup__link" disabled={disabled} type="button" onClick={signIn}>
           {pending === "sign-in" ? t("setup.model.signingIn") : t("setup.model.signIn", { name })}
         </button>
+      ) : null}
+      {providerId === "anthropic" ? (
+        <p className="setup__note">{t("providers.anthropicKeyBilling")}</p>
       ) : null}
       {error ? (
         <p className="setup__error" role="alert">

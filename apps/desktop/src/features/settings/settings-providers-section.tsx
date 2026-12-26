@@ -251,6 +251,9 @@ function ProviderApiKeyDialog({
       <div className="extension-dialog" data-testid="provider-api-key-dialog">
         <div className="extension-dialog__title">{title}</div>
         <p className="extension-dialog__body">{body}</p>
+        {provider.id === "anthropic" ? (
+          <p className="extension-dialog__body">{t("providers.anthropicKeyBilling")}</p>
+        ) : null}
         <input
           aria-label={t("ui.valueAPIKey", { name: provider.name })}
           autoFocus

@@ -81,6 +81,16 @@ export type {
 
 const KEY_TEST_TIMEOUT_MS = 20_000;
 
+/**
+ * Anthropic does not let other apps offer Claude.ai login or hold the tokens it issues:
+ * https://code.claude.com/docs/en/legal-and-compliance
+ */
+const NO_SIGN_IN = new Set(["anthropic"]);
+const CLAUDE_PLAN_TOKEN_PREFIX = "sk-ant-oat";
+
+/** The provider said the key itself is wrong, as opposed to a request that failed for another reason. */
+export class ProviderKeyRejectedError extends Error {}
+
 interface ModelSettingsSnapshot {
   readonly defaultProvider?: string;
   readonly defaultModelId?: string;
@@ -164,6 +174,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     providerId: string,
     callbacks: RuntimeLoginCallbacks,
   ): Promise<RuntimeSnapshot> {
+    if (NO_SIGN_IN.has(providerId)) {
+      throw new Error("Anthropic does not allow signing in to Claude from other apps.");
+    }
     const context = await this.ensureContext(workspace);
     const provider = context.modelRuntime.getProvider(providerId);
     const authType: LoginAuthType = provider?.auth.oauth ? "oauth" : "api_key";
@@ -191,6 +204,11 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     providerId: string,
     apiKey: string,
   ): Promise<void> {
+    if (apiKey.trim().startsWith(CLAUDE_PLAN_TOKEN_PREFIX)) {
+      throw new ProviderKeyRejectedError(
+        "This is a Claude plan token, not an API key. Anthropic does not allow other apps to use it.",
+      );
+    }
     const { modelRuntime } = await this.ensureContext(workspace);
     const name = modelRuntime.getProvider(providerId)?.name ?? providerId;
     const model =
@@ -212,11 +230,12 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     }
     if (reply.stopReason === "error") {
       const reason = reply.errorMessage ?? "unknown error";
-      throw new Error(
-        /\b40[13]\b|api[ _-]key[^.]*invalid|invalid[^.]*api[ _-]key/i.test(reason)
-          ? `${name} did not accept this key. Check that you copied all of it.`
-          : `The key could not be used with ${name}: ${reason}`,
-      );
+      if (/\b401\b|api[ _-]key[^.]*invalid|(invalid|incorrect)[^.]*api[ _-]key/i.test(reason)) {
+        throw new ProviderKeyRejectedError(
+          `${name} did not accept this key. Check that you copied all of it.`,
+        );
+      }
+      throw new Error(`The key could not be used with ${name}: ${reason}`);
     }
   }
 
@@ -851,7 +870,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
           hasAuth,
           authType: storedType ?? "none",
           authSource: inferProviderAuthSource(storedType, providerAuthStatus, apiKeySetupSupported),
-          oauthSupported: Boolean(oauthProvider),
+          oauthSupported: Boolean(oauthProvider) && !NO_SIGN_IN.has(providerId),
           apiKeySetupSupported,
         };
       });

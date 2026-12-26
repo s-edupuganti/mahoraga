@@ -90,6 +90,11 @@
   cursor: default;
 }
 
+.setup__note {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+
 .setup__error {
   grid-column: 1 / -1;
   color: var(--error);
