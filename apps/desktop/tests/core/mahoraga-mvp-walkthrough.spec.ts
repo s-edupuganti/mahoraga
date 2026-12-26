@@ -6,6 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import {
   createNamedThread,
+  desktopShortcut,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -130,6 +131,18 @@ async function expectFinishedThread(window: Page) {
   await expect(window.getByTestId("thread-surface-counts")).toHaveText(COUNTS);
 }
 
+async function openLevels(window: Page) {
+  await window.keyboard.press(desktopShortcut(","));
+  const surface = window.getByTestId("settings-surface");
+  await surface.getByRole("button", { name: "General", exact: true }).click();
+  return surface.getByRole("radiogroup", { name: "Permission level" });
+}
+
+async function closeSettings(window: Page) {
+  await window.keyboard.press("Escape");
+  await expect(window.getByTestId("settings-surface")).toHaveCount(0);
+}
+
 test("one thread chats, runs a command, uses the screen, and keeps it all after a restart", async () => {
   test.setTimeout(180_000);
   const userDataDir = await makeUserDataDir();
@@ -184,7 +197,7 @@ test("one thread chats, runs a command, uses the screen, and keeps it all after 
       envOverrides: {
         HOME: home,
         MAHORAGA_FREEFALL_APP: join(home, "Freefall.app"),
-        MAHORAGA_LEVEL: "point",
+        MAHORAGA_LEVEL: undefined,
       },
     });
 
@@ -198,6 +211,14 @@ test("one thread chats, runs a command, uses the screen, and keeps it all after 
       const dialog = window.getByTestId("extension-dialog");
       const counts = window.getByTestId("thread-surface-counts");
       const rows = toolRows(window);
+
+      await test.step("0. they choose the point level in Settings", async () => {
+        const levels = await openLevels(window);
+        await expect(levels.getByRole("radio", { name: "Look" })).toBeChecked();
+        await levels.getByRole("radio", { name: "Point" }).click();
+        await expect(levels.getByRole("radio", { name: "Point" })).toBeChecked();
+        await closeSettings(window);
+      });
 
       await test.step("1. a plain question is answered", async () => {
         await send(window, QUESTION);
@@ -267,6 +288,9 @@ test("one thread chats, runs a command, uses the screen, and keeps it all after 
         await selectSession(window, THREAD_TITLE);
         await expectFinishedThread(window);
         expect(await rowSnapshot(window)).toEqual(beforeQuit);
+        const levels = await openLevels(window);
+        await expect(levels.getByRole("radio", { name: "Point" })).toBeChecked();
+        await closeSettings(window);
         await window.setViewportSize({ width: 1280, height: 1400 });
         await expect(window.getByText(QUESTION.answer)).toBeInViewport();
         await window.screenshot({ path: SCREENSHOT });
