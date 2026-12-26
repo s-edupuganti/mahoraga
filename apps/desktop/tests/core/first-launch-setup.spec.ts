@@ -1,0 +1,160 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import {
+  launchDesktop,
+  makeUserDataDir,
+  makeWorkspace,
+  seedAgentDir,
+  stubNextOpenDialog,
+} from "../helpers/electron-app";
+import { makeFreefall } from "../helpers/freefall";
+import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+
+const RIGHT_KEY = "right-key";
+
+test("a first launch goes from no model to a working chat", async () => {
+  test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
+  test.setTimeout(120_000);
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspace = await makeWorkspace("first-launch-setup");
+  const home = await mkdtemp(join(tmpdir(), "ff-"));
+  const freefall = await makeFreefall(home);
+  const server = await startScriptedOpenAiServer(() => ({ text: "Hello from the model." }), {
+    apiKey: RIGHT_KEY,
+  });
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  await writeFile(
+    join(agentDir, "models.json"),
+    JSON.stringify({ providers: { openrouter: { baseUrl: server.baseUrl } } }),
+  );
+  const launch = () =>
+    launchDesktop(userDataDir, {
+      agentDir,
+      initialWorkspaces: [workspace],
+      scrubProviderEnv: true,
+      testMode: "background",
+      envOverrides: { HOME: home, MAHORAGA_FREEFALL_APP: freefall.appPath, MAHORAGA_SETUP: "1" },
+    });
+  const savedKeys = async () => {
+    const path = join(agentDir, "auth.json");
+    return existsSync(path) ? readFile(path, "utf8") : "";
+  };
+  let harness = await launch();
+
+  try {
+    const window = await harness.firstWindow();
+    const setup = window.getByRole("dialog", { name: "Set up Mahoraga" });
+    await expect(setup).toBeVisible();
+
+    await test.step("the permission ticks follow Freefall", async () => {
+      const accessibility = setup.getByTestId("setup-accessibility");
+      await expect(setup.getByTestId("setup-screen-recording")).toHaveAttribute(
+        "data-allowed",
+        "true",
+      );
+      await expect(accessibility).toHaveAttribute("data-allowed", "false");
+      await freefall.allow();
+      await expect(accessibility).toHaveAttribute("data-allowed", "true", { timeout: 20_000 });
+      await expect(setup.getByText("Ready. Your chats can use the screen.")).toBeVisible();
+    });
+
+    await setup.getByLabel("Provider").selectOption("openrouter");
+    const key = setup.getByLabel("OpenRouter API key");
+
+    await test.step("a wrong key is refused and not saved", async () => {
+      await key.fill("wrong-key");
+      await setup.getByRole("button", { name: "Connect", exact: true }).click();
+      await expect(setup.getByRole("alert")).toContainText("OpenRouter did not accept this key");
+      expect(await savedKeys()).not.toContain("wrong-key");
+    });
+
+    await test.step("a working key connects and picks a model", async () => {
+      await key.fill(RIGHT_KEY);
+      await key.press("Enter");
+      await expect(setup.getByText(/^Connected\. New chats use .+\./)).toBeVisible();
+      expect(await savedKeys()).toContain(RIGHT_KEY);
+      const settings = await readFile(join(agentDir, "settings.json"), "utf8");
+      expect(JSON.parse(settings)).toMatchObject({
+        defaultProvider: "openrouter",
+        defaultModel: "moonshotai/kimi-k2.6",
+      });
+    });
+
+    await test.step("the first chat answers", async () => {
+      await setup.getByRole("button", { name: "Start chatting" }).click();
+      await expect(setup).toBeHidden();
+      const composer = window.getByTestId("new-thread-composer");
+      await composer.fill("Hello");
+      await composer.press("Enter");
+      await expect(window.getByTestId("transcript")).toContainText("Hello from the model.");
+    });
+
+    await test.step("setup does not come back", async () => {
+      await harness.close();
+      harness = await launch();
+      const reopened = await harness.firstWindow();
+      await expect(reopened.getByTestId("composer")).toBeVisible();
+      await expect(reopened.getByTestId("setup")).toHaveCount(0);
+    });
+  } finally {
+    await harness.close();
+    await server.close();
+    await freefall.quit();
+  }
+});
+
+test("setup can be skipped, and stays skipped", async () => {
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspace = await makeWorkspace("first-launch-skip");
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  const harness = await launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [workspace],
+    scrubProviderEnv: true,
+    testMode: "background",
+    envOverrides: { MAHORAGA_SETUP: "1" },
+  });
+  try {
+    const window = await harness.firstWindow();
+    const setup = window.getByTestId("setup");
+    await expect(setup.getByText("Freefall is not installed on this Mac.")).toBeVisible();
+    await setup.getByRole("button", { name: "Skip for now" }).click();
+    await expect(setup).toHaveCount(0);
+    await window.reload();
+    await expect(window.getByTestId("sidebar-toggle")).toBeVisible();
+    await expect(setup).toHaveCount(0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a first launch with no folder starts by choosing one", async () => {
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspace = await makeWorkspace("first-launch-folder");
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  const harness = await launchDesktop(userDataDir, {
+    agentDir,
+    scrubProviderEnv: true,
+    testMode: "background",
+    envOverrides: { MAHORAGA_SETUP: "1" },
+  });
+  try {
+    const window = await harness.firstWindow();
+    const setup = window.getByTestId("setup");
+    const key = setup.locator("input[type=password]");
+    await expect(key).toBeDisabled();
+    await stubNextOpenDialog(harness, [workspace]);
+    await setup.getByRole("button", { name: "Choose folder" }).click();
+    await expect(setup.getByText("Choose a folder to work in")).toHaveCount(0);
+    await expect(setup.getByLabel("Provider").locator("option")).toHaveCount(4);
+    await expect(key).toBeEnabled();
+  } finally {
+    await harness.close();
+  }
+});

@@ -39,6 +39,7 @@ import { extensionFrameDocument } from "./extensions/extension-frame-document";
 import { ReviewOwner } from "./workbench/review-owner";
 import { registerDesktopIpc } from "./ipc/register-desktop-ipc";
 import { createFreefallCompanion, type FreefallCompanion } from "./freefall/companion";
+import { createScreenSetup } from "./freefall/setup";
 import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { settingsFromEnv } from "./mahoraga/settings";
@@ -1210,6 +1211,12 @@ app
         pickWorkspace: (window) => pickWorkspaceViaDialog(window),
         createLoginCallbacks: (window) => createRuntimeLoginCallbacks(window),
         probeCustomProviderModels,
+        screenSetup: createScreenSetup({
+          companion: screenCompanion,
+          // Automated runs start on the app itself unless they are about setup.
+          offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
+          openUrl: (url) => shell.openExternal(url),
+        }),
         notificationPermission: () => notificationPermissionService,
         terminal: getTerminalService,
         optionalTerminal: () => terminalService,

@@ -34,6 +34,7 @@ import {
   createSettingsManagerWithoutNpmPackages,
   isGlobalNpmLookupError,
 } from "./npm-package-fallback.js";
+import { RECOMMENDED_MODELS } from "./recommended-models.js";
 import { resolveModelScopes } from "./model-scope.js";
 import { skillSlashCommand } from "./runtime-command-utils.js";
 import {
@@ -77,6 +78,8 @@ export type {
   CustomProviderInput,
   CustomProviderModelInput,
 } from "./custom-provider-store.js";
+
+const KEY_TEST_TIMEOUT_MS = 20_000;
 
 interface ModelSettingsSnapshot {
   readonly defaultProvider?: string;
@@ -180,6 +183,41 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     await context.modelRuntime.logout(providerId);
     await this.reloadResources(context);
     return this.buildSnapshot(context);
+  }
+
+  /** Sends one tiny request with the key, without saving it; throws when the provider refuses. */
+  async testProviderApiKey(
+    workspace: WorkspaceRef,
+    providerId: string,
+    apiKey: string,
+  ): Promise<void> {
+    const { modelRuntime } = await this.ensureContext(workspace);
+    const name = modelRuntime.getProvider(providerId)?.name ?? providerId;
+    const model =
+      modelRuntime.getModel(providerId, RECOMMENDED_MODELS[providerId] ?? "") ??
+      modelRuntime.getModels(providerId)[0];
+    if (!model) throw new Error(`${name} has no models to try the key with.`);
+    const reply = await modelRuntime.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "Reply with OK.", timestamp: Date.now() }] },
+      {
+        apiKey: apiKey.trim(),
+        maxTokens: 16,
+        maxRetries: 0,
+        signal: AbortSignal.timeout(KEY_TEST_TIMEOUT_MS),
+      },
+    );
+    if (reply.stopReason === "aborted") {
+      throw new Error(`${name} did not answer in time. Check your connection and try again.`);
+    }
+    if (reply.stopReason === "error") {
+      const reason = reply.errorMessage ?? "unknown error";
+      throw new Error(
+        /\b40[13]\b|api[ _-]key[^.]*invalid|invalid[^.]*api[ _-]key/i.test(reason)
+          ? `${name} did not accept this key. Check that you copied all of it.`
+          : `The key could not be used with ${name}: ${reason}`,
+      );
+    }
   }
 
   async setProviderApiKey(

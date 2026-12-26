@@ -50,9 +50,35 @@ export class FreefallCompanion implements ScreenCompanion {
     clearTimeout(this.timer);
   }
 
+  /** Opens Freefall again after it was closed, or brings its own setup forward. */
+  async open(): Promise<void> {
+    const appPath = this.host.findApp();
+    if (!appPath) return;
+    this.launched = true;
+    this.seenRunning = false;
+    this.startingSince = undefined;
+    this.set({ status: "starting" });
+    await this.host.launch(appPath);
+  }
+
+  allowed(): Readonly<Record<ScreenPermission, boolean>> {
+    const readiness = this.host.readReadiness();
+    // Ready proves the first two, though Freefall's file may be old.
+    const ready = this.current.status === "ready";
+    return {
+      "screen-recording": ready || readiness?.screenRecording === true,
+      accessibility: ready || readiness?.accessibility === true,
+      microphone: readiness?.microphone === true,
+    };
+  }
+
   async check(): Promise<void> {
     const next = await this.inspect();
     if (next.status !== "starting") this.startingSince = undefined;
+    this.set(next);
+  }
+
+  private set(next: ScreenCompanionState): void {
     if (isDeepStrictEqual(next, this.current)) return;
     this.current = next;
     for (const listener of [...this.listeners]) listener(next);

@@ -11,6 +11,7 @@ import {
   type GenerateThreadTitleOptions,
   isExtensionUiDialogRequest,
   PiSdkDriver,
+  recommendedModel,
   type PiSdkDriverConfig,
   SessionLeasedError,
 } from "@pi-gui/pi-sdk-driver";
@@ -1649,6 +1650,28 @@ export class DesktopAppStore {
     return this.withRuntimeUpdate(workspaceId, (ws) =>
       this.driver.runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey),
     );
+  }
+
+  /** Tries the key, then saves it and makes the provider's recommended model the default. */
+  async connectProvider(
+    workspaceId: string,
+    providerId: string,
+    apiKey: string,
+  ): Promise<DesktopAppState> {
+    const state = await this.withRuntimeUpdate(workspaceId, async (ws) => {
+      await this.driver.runtimeSupervisor.testProviderApiKey(ws, providerId, apiKey);
+      return this.driver.runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey);
+    });
+    return state.lastError ? state : this.useRecommendedModel(workspaceId, providerId);
+  }
+
+  async useRecommendedModel(workspaceId: string, providerId: string): Promise<DesktopAppState> {
+    await this.initialize();
+    const models = this.runtimeByWorkspace.get(workspaceId)?.models ?? [];
+    const model = recommendedModel(models, providerId);
+    return model
+      ? this.setDefaultModel(workspaceId, model.providerId, model.modelId)
+      : this.withError("This provider is connected but offers no models.");
   }
 
   async listCustomProviders(): Promise<readonly CustomProviderConfig[]> {

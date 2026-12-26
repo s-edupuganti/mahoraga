@@ -107,7 +107,7 @@ apps/desktop/
     platform/            main-only platform adapters
   src/
     app/                 screen composition
-    features/            conversation, threads, scheduled-tasks, workbench, settings, extensions
+    features/            conversation, threads, scheduled-tasks, workbench, settings, setup, extensions
     ui/                  shared visual primitives
     lib/                 general renderer helpers
     styles/              global tokens and base styles

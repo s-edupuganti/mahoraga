@@ -16,7 +16,8 @@ function setUp() {
   const mac = {
     app: APP as string | undefined,
     running: false,
-    readiness: { screenRecording: true, accessibility: true } as FreefallReadiness | undefined,
+    readiness: { screenRecording: true, accessibility: true, microphone: false } as
+      FreefallReadiness | undefined,
     tasks: { kind: "no-brain" } as BrainReply,
     observe: { kind: "error", message: "held" } as BrainReply,
     launches: 0,
@@ -79,14 +80,14 @@ test("a Freefall that is already open is not opened again", async () => {
 test("missing permissions are named, even before Freefall connects", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
-  mac.readiness = { screenRecording: false, accessibility: false };
+  mac.readiness = { screenRecording: false, accessibility: false, microphone: false };
   await companion.check();
   expect(companion.state()).toEqual({
     status: "needs-permission",
     missing: ["screen-recording", "accessibility"],
   });
   mac.tasks = { kind: "value" };
-  mac.readiness = { screenRecording: true, accessibility: false };
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
   await companion.check();
   expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
 });
@@ -95,7 +96,7 @@ test("a grant counts as soon as a screen frame proves it, though Freefall's file
   const { mac, companion } = setUp();
   mac.running = true;
   mac.tasks = { kind: "value" };
-  mac.readiness = { screenRecording: true, accessibility: false };
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
   mac.observe = { kind: "value" };
   await companion.check();
   expect(companion.state()).toEqual(READY);
@@ -151,4 +152,36 @@ test("a listener that left hears nothing more", async () => {
   companion.subscribe((state) => seen.push(state))();
   await companion.check();
   expect(seen).toEqual([]);
+});
+
+test("opening Freefall again after it was closed starts it once more", async () => {
+  const { mac, companion } = setUp();
+  mac.running = true;
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  mac.running = false;
+  mac.tasks = { kind: "no-brain" };
+  await companion.check();
+  await companion.open();
+  await companion.check();
+  expect(mac.launches).toBe(1);
+  expect(companion.state()).toEqual({ status: "starting" });
+});
+
+test("ready ticks the permissions it proves, and the microphone only when allowed", async () => {
+  const { mac, companion } = setUp();
+  mac.readiness = { screenRecording: false, accessibility: false, microphone: false };
+  expect(companion.allowed()).toEqual({
+    "screen-recording": false,
+    accessibility: false,
+    microphone: false,
+  });
+  mac.tasks = { kind: "value" };
+  mac.observe = { kind: "value" };
+  await companion.check();
+  expect(companion.allowed()).toEqual({
+    "screen-recording": true,
+    accessibility: true,
+    microphone: false,
+  });
 });

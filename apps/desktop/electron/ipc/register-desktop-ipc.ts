@@ -17,6 +17,8 @@ import {
   type CustomProviderProbeResult,
 } from "../../contracts/ipc";
 import type { DesktopAppStore } from "../application/app-store";
+import type { ScreenSetupCapability } from "../freefall/setup";
+import { SCREEN_PERMISSIONS } from "../../contracts/setup";
 import type { NotificationPermissionService } from "../platform/notification-permission";
 import type { EditorService } from "../platform/editors/editor-service";
 import type { TerminalService } from "../platform/terminal-service";
@@ -149,6 +151,8 @@ type SettingsOwner = Pick<
   | "loginProvider"
   | "logoutProvider"
   | "setProviderApiKey"
+  | "connectProvider"
+  | "useRecommendedModel"
   | "setEnableSkillCommands"
   | "listCustomProviders"
   | "setCustomProvider"
@@ -193,6 +197,7 @@ export interface DesktopIpcCapabilities {
   readonly probeCustomProviderModels: (
     input: CustomProviderProbeInput,
   ) => Promise<CustomProviderProbeResult>;
+  readonly screenSetup: ScreenSetupCapability;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
   readonly terminal: () => TerminalService;
   readonly optionalTerminal: () => TerminalService | undefined;
@@ -526,6 +531,41 @@ export function registerDesktopIpc({
         ),
       ),
   );
+  ipcMain.handle(
+    desktopIpc.connectProvider,
+    (event, rawWorkspaceId: unknown, rawProviderId: unknown, rawApiKey: unknown) =>
+      run(event, () =>
+        owners.settings.connectProvider(
+          expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+          expectNonEmptyString(rawProviderId, "providerId"),
+          expectNonEmptyString(rawApiKey, "apiKey"),
+        ),
+      ),
+  );
+  ipcMain.handle(
+    desktopIpc.useRecommendedModel,
+    (event, rawWorkspaceId: unknown, rawProviderId: unknown) =>
+      run(event, () =>
+        owners.settings.useRecommendedModel(
+          expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+          expectNonEmptyString(rawProviderId, "providerId"),
+        ),
+      ),
+  );
+  ipcMain.handle(desktopIpc.getScreenSetup, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.screenSetup.read();
+  });
+  ipcMain.handle(desktopIpc.openScreenApp, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.screenSetup.openApp();
+  });
+  ipcMain.handle(desktopIpc.openScreenPermission, (event, rawPermission: unknown) => {
+    windows.windowForSender(event.sender);
+    const permission = SCREEN_PERMISSIONS.find((known) => known === rawPermission);
+    if (!permission) throw new Error("Unknown screen permission");
+    return capabilities.screenSetup.openPermission(permission);
+  });
   ipcMain.handle(
     desktopIpc.setProviderApiKey,
     (event, rawWorkspaceId: unknown, rawProviderId: unknown, rawApiKey: unknown) =>

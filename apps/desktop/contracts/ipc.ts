@@ -1,3 +1,5 @@
+import type { ScreenPermission } from "./mahoraga";
+import type { ScreenSetup } from "./setup";
 import type {
   ExtensionViewOpenFile,
   DesktopExtensionViewInfo,
@@ -172,6 +174,11 @@ export const desktopIpc = {
   loginProvider: "pi-gui:login-provider",
   logoutProvider: "pi-gui:logout-provider",
   setProviderApiKey: "pi-gui:set-provider-api-key",
+  connectProvider: "pi-gui:connect-provider",
+  useRecommendedModel: "pi-gui:use-recommended-model",
+  getScreenSetup: "pi-gui:get-screen-setup",
+  openScreenApp: "pi-gui:open-screen-app",
+  openScreenPermission: "pi-gui:open-screen-permission",
   listCustomProviders: "pi-gui:list-custom-providers",
   setCustomProvider: "pi-gui:set-custom-provider",
   deleteCustomProvider: "pi-gui:delete-custom-provider",
@@ -799,6 +806,17 @@ export interface PiDesktopApi {
     providerId: string,
     apiKey: string,
   ): Promise<DesktopAppState>;
+  /** Saves the key only if the provider accepts it, and sets a default model. */
+  connectProvider(
+    workspaceId: string,
+    providerId: string,
+    apiKey: string,
+  ): Promise<DesktopAppState>;
+  useRecommendedModel(workspaceId: string, providerId: string): Promise<DesktopAppState>;
+  /** Null when this launch does not offer first-launch setup. */
+  getScreenSetup(): Promise<ScreenSetup | null>;
+  openScreenApp(): Promise<void>;
+  openScreenPermission(permission: ScreenPermission): Promise<void>;
   listCustomProviders(): Promise<readonly CustomProviderConfig[]>;
   setCustomProvider(workspaceId: string, config: CustomProviderConfig): Promise<DesktopAppState>;
   deleteCustomProvider(workspaceId: string, providerId: string): Promise<DesktopAppState>;

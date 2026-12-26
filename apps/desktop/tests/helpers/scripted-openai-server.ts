@@ -28,6 +28,7 @@ export interface ScriptedOpenAiServer {
  */
 export async function startScriptedOpenAiServer(
   reply: (request: ScriptedChatRequest) => ScriptedReply,
+  options: { /** The only key accepted; any key is when omitted. */ readonly apiKey?: string } = {},
 ): Promise<ScriptedOpenAiServer> {
   const requests: ScriptedChatRequest[] = [];
   let calls = 0;
@@ -37,6 +38,11 @@ export async function startScriptedOpenAiServer(
       body += chunk.toString();
     });
     request.on("end", () => {
+      if (options.apiKey && request.headers.authorization !== `Bearer ${options.apiKey}`) {
+        response.writeHead(401, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "No auth credentials found" } }));
+        return;
+      }
       const payload = JSON.parse(body) as {
         messages?: { role: string; content: unknown }[];
         tools?: { function?: { name?: string } }[];
