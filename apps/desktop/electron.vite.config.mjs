@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "electron-vite";
@@ -8,11 +9,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = __dirname;
 const pathsProject = path.resolve(projectRoot, "tsconfig.paths.json");
 const devPort = Number(process.env.PI_APP_DEV_PORT ?? "5173");
+
+function builtFrom() {
+  try {
+    return execFileSync("git", ["describe", "--always", "--dirty", "--exclude", "*"], {
+      cwd: projectRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "unknown";
+  }
+}
+
 export default defineConfig(({ command }) => {
   const cleanOutputs = command === "build";
 
   return {
     main: {
+      define: { __MAHORAGA_BUILD__: JSON.stringify(builtFrom()) },
       plugins: [tsconfigPaths({ projects: [pathsProject] })],
       build: {
         outDir: "out/main",

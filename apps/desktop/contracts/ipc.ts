@@ -178,6 +178,7 @@ export const desktopIpc = {
   useRecommendedModel: "pi-gui:use-recommended-model",
   getScreenSetup: "pi-gui:get-screen-setup",
   openScreenApp: "pi-gui:open-screen-app",
+  openLogFolder: "pi-gui:open-log-folder",
   openScreenPermission: "pi-gui:open-screen-permission",
   listCustomProviders: "pi-gui:list-custom-providers",
   setCustomProvider: "pi-gui:set-custom-provider",
@@ -817,6 +818,7 @@ export interface PiDesktopApi {
   /** Null when this launch does not offer first-launch setup. */
   getScreenSetup(): Promise<ScreenSetup | null>;
   openScreenApp(): Promise<void>;
+  openLogFolder(): Promise<void>;
   openScreenPermission(permission: ScreenPermission): Promise<void>;
   listCustomProviders(): Promise<readonly CustomProviderConfig[]>;
   setCustomProvider(workspaceId: string, config: CustomProviderConfig): Promise<DesktopAppState>;
