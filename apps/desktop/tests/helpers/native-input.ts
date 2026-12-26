@@ -178,8 +178,15 @@ export async function stubNextOpenDialogResult(
     (globalThis as { __PI_TEST_OPEN_DIALOG_COUNT?: number }).__PI_TEST_OPEN_DIALOG_COUNT = 0;
     dialog.showOpenDialog = async (...args: Parameters<typeof dialog.showOpenDialog>) => {
       dialog.showOpenDialog = original;
-      const globals = globalThis as { __PI_TEST_OPEN_DIALOG_COUNT?: number };
+      const globals = globalThis as {
+        __PI_TEST_OPEN_DIALOG_COUNT?: number;
+        __PI_TEST_OPEN_DIALOG_PROPERTIES?: readonly string[];
+      };
       globals.__PI_TEST_OPEN_DIALOG_COUNT = (globals.__PI_TEST_OPEN_DIALOG_COUNT ?? 0) + 1;
+      const options = args.find(
+        (arg): arg is Electron.OpenDialogOptions => typeof arg === "object" && "properties" in arg,
+      );
+      globals.__PI_TEST_OPEN_DIALOG_PROPERTIES = options?.properties ?? [];
       return { canceled: nextResult.canceled, filePaths: [...nextResult.filePaths] };
     };
   }, result);
@@ -195,6 +202,14 @@ export async function stubNextOpenDialog(
 export async function getOpenDialogInvocationCount(harness: DesktopHarness): Promise<number> {
   return harness.electronApp.evaluate(
     () => (globalThis as { __PI_TEST_OPEN_DIALOG_COUNT?: number }).__PI_TEST_OPEN_DIALOG_COUNT ?? 0,
+  );
+}
+
+export async function getOpenDialogProperties(harness: DesktopHarness): Promise<readonly string[]> {
+  return harness.electronApp.evaluate(
+    () =>
+      (globalThis as { __PI_TEST_OPEN_DIALOG_PROPERTIES?: readonly string[] })
+        .__PI_TEST_OPEN_DIALOG_PROPERTIES ?? [],
   );
 }
 

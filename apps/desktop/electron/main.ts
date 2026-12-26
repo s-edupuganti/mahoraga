@@ -747,11 +747,11 @@ async function pickWorkspacePathViaDialog(
   const window = resolveDialogWindow(parentWindow);
   const result = window
     ? await dialog.showOpenDialog(window, {
-        properties: ["openDirectory"],
+        properties: ["openDirectory", "createDirectory"],
         title: "Open workspace folder",
       })
     : await dialog.showOpenDialog({
-        properties: ["openDirectory"],
+        properties: ["openDirectory", "createDirectory"],
         title: "Open workspace folder",
       });
   if (result.canceled || result.filePaths.length === 0) {
