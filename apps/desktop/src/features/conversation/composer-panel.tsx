@@ -32,6 +32,7 @@ import type {
   ModelOnboardingSettingsSection,
 } from "../settings/model-onboarding";
 import { ContextMeter } from "./context-meter";
+import { findRefusedModel, ModelRefusedNotice } from "./model-refused-notice";
 import { ModelSelector } from "./model-selector";
 import { ExtensionNotices } from "../extensions/extension-notices";
 import { ExtensionFlagsBadge } from "../threads/extension-flags-selector";
@@ -76,6 +77,7 @@ interface ComposerPanelProps {
   readonly onSelectSlashCommand: (command: ComposerSlashCommand) => void;
   readonly onSelectSlashOption: (option: ComposerSlashOption) => void;
   readonly onSetModel: (provider: string, modelId: string) => void;
+  readonly onResendWithModel: (provider: string, modelId: string) => void;
   readonly onSetThinking: (level: string) => void;
   readonly modelOnboarding: ModelOnboardingState;
   readonly onOpenModelSettings: (section: ModelOnboardingSettingsSection) => void;
@@ -135,6 +137,7 @@ export function ComposerPanel({
   onSelectSlashCommand,
   onSelectSlashOption,
   onSetModel,
+  onResendWithModel,
   onSetThinking,
   modelOnboarding,
   onOpenModelSettings,
@@ -157,19 +160,31 @@ export function ComposerPanel({
     composerDraft.trim().length > 0 || attachments.length > 0 || annotations.list.length > 0;
   const primaryActionIsStop = selectedSession.status === "running" && !hasComposerInput;
 
+  const refusedModel =
+    selectedSession.status === "running" ? undefined : findRefusedModel(runtime, provider, modelId);
+  const canResend = selectedSession.status === "failed";
+
   return (
     <footer className="composer" aria-busy={preparingTaskDraft}>
       <div className="conversation conversation--composer" inert={preparingTaskDraft}>
         <ExtensionNotices notices={extensionNotices} />
         <ComposerSurface
-          lastError={lastError}
+          lastError={refusedModel && lastError === selectedSession.preview ? undefined : lastError}
           activeSlashCommand={activeSlashCommand}
           activeSlashCommandMeta={activeSlashCommandMeta}
           topNotice={
-            <ModelOnboardingNoticeBanner
-              notice={modelOnboarding.notice}
-              onOpenSettings={onOpenModelSettings}
-            />
+            refusedModel ? (
+              <ModelRefusedNotice
+                refused={refusedModel}
+                canResend={canResend}
+                onSwitch={canResend ? onResendWithModel : onSetModel}
+              />
+            ) : (
+              <ModelOnboardingNoticeBanner
+                notice={modelOnboarding.notice}
+                onOpenSettings={onOpenModelSettings}
+              />
+            )
           }
           composerDraft={composerDraft}
           setComposerDraft={setComposerDraft}

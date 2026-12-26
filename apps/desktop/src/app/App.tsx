@@ -799,6 +799,17 @@ export default function App() {
     });
   };
 
+  const handleResendWithModel = (provider: string, modelId: string) => {
+    if (!selectedWorkspace || !selectedSession) {
+      return;
+    }
+    void updateSnapshot(setSnapshot, () =>
+      api.resendWithModel(selectedWorkspace.id, selectedSession.id, provider, modelId),
+    ).catch((error: unknown) => {
+      console.error("[renderer] updateSnapshot failed", error);
+    });
+  };
+
   const handleSetSessionThinking = (level: string) => {
     if (!selectedWorkspace || !selectedSession) {
       return;
@@ -1235,6 +1246,7 @@ export default function App() {
                   slashMenu.applySlashOptionSelection(option);
                 }}
                 onSetModel={handleSetSessionModel}
+                onResendWithModel={handleResendWithModel}
                 onSetThinking={handleSetSessionThinking}
                 modelOnboarding={selectedSessionModelOnboarding}
                 onOpenModelSettings={(section) =>

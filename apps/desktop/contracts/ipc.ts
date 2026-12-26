@@ -170,6 +170,7 @@ export const desktopIpc = {
   setDefaultModel: "pi-gui:set-default-model",
   setDefaultThinkingLevel: "pi-gui:set-default-thinking-level",
   setSessionModel: "pi-gui:set-session-model",
+  resendWithModel: "pi-gui:resend-with-model",
   setSessionThinkingLevel: "pi-gui:set-session-thinking-level",
   loginProvider: "pi-gui:login-provider",
   logoutProvider: "pi-gui:logout-provider",
@@ -790,6 +791,12 @@ export interface PiDesktopApi {
     thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"],
   ): Promise<DesktopAppState>;
   setSessionModel(
+    workspaceId: string,
+    sessionId: string,
+    provider: string,
+    modelId: string,
+  ): Promise<DesktopAppState>;
+  resendWithModel(
     workspaceId: string,
     sessionId: string,
     provider: string,

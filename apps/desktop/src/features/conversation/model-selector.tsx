@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
 import {
   buildModelOptions,
+  modelOptionLabel,
   MODEL_OPTIONS_EMPTY_TITLE,
   THINKING_OPTIONS,
   type ComposerModelOption,
@@ -58,9 +59,14 @@ export function ModelSelector({
   const hasAvailableModelOptions = modelOptions.length > 0;
   const hasModelControl = Boolean(provider && modelId) || hasAvailableModelOptions;
   const shouldRenderModelControl = hasModelControl || showEmptyModelControl;
+  const selectedModel = runtime?.models.find(
+    (model) => model.providerId === provider && model.modelId === modelId,
+  );
   const modelBadgeLabel =
     provider && modelId
-      ? `${provider}:${modelId}`
+      ? selectedModel
+        ? modelOptionLabel(selectedModel)
+        : `${provider}:${modelId}`
       : hasAvailableModelOptions
         ? unselectedModelLabel
         : emptyModelLabel;

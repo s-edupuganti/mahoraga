@@ -47,7 +47,8 @@ export function SettingsModelsSection({
 
   const models = runtime?.models ?? [];
   const availableModels = models.filter((model) => model.available);
-  const unconnectedModels = models.filter((model) => !model.available);
+  const unconnectedModels = models.filter((model) => !model.available && !model.notOffered);
+  const notOfferedModels = models.filter((model) => model.notOffered);
 
   // No saved patterns means pi enables every available model.
   const savedPatterns = runtime?.settings.enabledModelPatterns ?? [];
@@ -66,6 +67,7 @@ export function SettingsModelsSection({
   const searching = query.trim().length > 0;
   const visibleAvailable = filterModels(availableModels, query);
   const visibleUnconnected = filterModels(unconnectedModels, query);
+  const visibleNotOffered = filterModels(notOfferedModels, query);
 
   const setEnabled = (pattern: string, enabled: boolean) => {
     const next = enabled
@@ -173,6 +175,23 @@ export function SettingsModelsSection({
           )}
         </div>
       </section>
+
+      {visibleNotOffered.length > 0 ? (
+        <section className="settings-section">
+          <div className="settings-section__header">
+            <h3 className="settings-section__title">
+              {t("models.notOffered.title")}{" "}
+              <span className="resource-list__count">{visibleNotOffered.length}</span>
+            </h3>
+          </div>
+          <p className="settings-section__description">{t("models.notOffered.description")}</p>
+          <div className="settings-group" data-testid="settings-not-offered-model-list">
+            {visibleNotOffered.map((model) => (
+              <ModelRow isDefault={false} key={modelPattern(model)} model={model} />
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {unconnectedModels.length > 0 && (!searching || visibleUnconnected.length > 0) ? (
         <section className="settings-section">

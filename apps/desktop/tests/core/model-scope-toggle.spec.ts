@@ -115,7 +115,9 @@ test("switches between app-global and per-repo model scope while worktrees inher
     await expect(window.getByTestId("new-thread-composer")).toHaveCount(0);
 
     await selectComposerModel(window, "GPT-4 Turbo");
-    await expect(window.getByRole("button", { name: "openai:gpt-4-turbo" }).first()).toBeVisible();
+    await expect(
+      window.getByRole("button", { name: "OpenAI · GPT-4 Turbo" }).first(),
+    ).toBeVisible();
 
     await openSettings(window);
     await openSettingsSection(window, "Models");
@@ -130,7 +132,9 @@ test("switches between app-global and per-repo model scope while worktrees inher
     await expect(window.getByLabel("Default model", { exact: true })).toHaveValue("openai:gpt-5");
 
     await window.getByRole("button", { name: "Back to app", exact: true }).click();
-    await expect(window.getByRole("button", { name: "openai:gpt-4-turbo" }).first()).toBeVisible();
+    await expect(
+      window.getByRole("button", { name: "OpenAI · GPT-4 Turbo" }).first(),
+    ).toBeVisible();
     await expectComposerModelOptions(window, {
       visibleModelLabels: ["GPT-5", "GPT-4 Turbo"],
       hiddenModelLabels: ["GPT-4o"],
