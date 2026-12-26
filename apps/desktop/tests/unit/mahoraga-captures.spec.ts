@@ -41,7 +41,10 @@ const user = (text: string): Message => ({ role: "user", content: text, timestam
 
 async function load(sessionFile: string | undefined) {
   const handlers = new Map<string, Handler>();
-  await createMahoragaExtension({ settings: () => ({ defaultLevel: "look", shellFirst: true }) })({
+  await createMahoragaExtension({
+    settings: () => ({ defaultLevel: "look", shellFirst: true }),
+    ownFolders: { app: "/own/app", agent: "/own/agent" },
+  })({
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);
       return () => undefined;
