@@ -25,18 +25,21 @@ const SCREENSHOT = resolve(__dirname, "../../../../.artifacts/mahoraga/refused-s
 const THREAD_TITLE = "Pointing thread";
 const screen = (tool: string) => `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_${tool}`;
 
-const ACT = { tool: screen("act"), args: { lines: ["click 10 20"] } };
+const POINT = { tool: screen("act"), args: { lines: ["point 10 20"] } };
+const CLICK = { tool: screen("act"), args: { lines: ["click 10 20"] } };
 const STEPS = [
-  ACT,
+  POINT,
   { tool: screen("observe"), args: {} },
-  ACT,
+  POINT,
+  CLICK,
   { tool: screen("set_mode"), args: { mode: "drive" } },
-  ACT,
+  CLICK,
   { tool: screen("act"), args: { lines: ["click 90 90"] } },
   { tool: screen("act"), args: { lines: ["click 10 20", "click 90 90", "click 30 40"] } },
 ];
 const MARKS = [
   "May have acted in a live app",
+  undefined,
   undefined,
   undefined,
   undefined,
@@ -46,9 +49,11 @@ const MARKS = [
 ];
 
 const WORDS = [
-  "Screen step: click 10 20",
+  "Screen step: point 10 20",
   "Looked at the screen",
-  "Pointed: click 10 20",
+  "Pointed: point 10 20",
+  // Freefall never clicks in guide mode: it refuses the line.
+  "Not done: click 10 20",
   "Switched the screen to drive mode",
   "Clicked: click 10 20",
   "Not done: click 90 90",
@@ -159,8 +164,15 @@ test("a screen step is worded and marked by the mode it ran in and what Freefall
     const sentToModel = server.requests
       .map(toolResults)
       .find((results) => results.length === STEPS.length);
-    const actResults = sentToModel?.filter((_message, index) => STEPS[index] === ACT);
-    expect(actResults?.map((message) => message.content)).toEqual(["[]", "[]", "[]"]);
+    const actResults = sentToModel?.filter(
+      (_message, index) => STEPS[index] === POINT || STEPS[index] === CLICK,
+    );
+    expect(actResults?.map((message) => message.content)).toEqual([
+      "point 10 20 (ok)",
+      "point 10 20 (ok)",
+      "click 10 20 (refused: guide mode never acts)",
+      "click 10 20 (ok)",
+    ]);
 
     const secondRun = await launch();
     try {

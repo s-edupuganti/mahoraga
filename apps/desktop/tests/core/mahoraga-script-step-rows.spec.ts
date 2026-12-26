@@ -26,14 +26,14 @@ const THREAD_TITLE = "Script thread";
 const ACT = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_act`;
 const SCRIPT = `
 await tools.bash({ command: "touch from-script.txt" });
-await tools.${ACT}({ lines: ["click 10 20"] });
+await tools.${ACT}({ lines: ["point 10 20"] });
 try { await tools.bash({ command: "cat missing.txt" }); } catch {}
 return "script finished";
 `;
 const ROWS = [
   { surface: "chat", text: "codemode · done" },
   { surface: "shell", text: "bash · done" },
-  { surface: "screen", text: "Screen step: click 10 20" },
+  { surface: "screen", text: "Screen step: point 10 20" },
   { surface: "shell", text: "bash · failed" },
 ];
 
