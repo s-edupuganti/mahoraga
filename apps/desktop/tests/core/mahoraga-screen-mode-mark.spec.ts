@@ -40,6 +40,14 @@ const MARKS = [
   "Acts in a live app",
 ];
 
+const WORDS = [
+  "Screen step: click 10 20",
+  "Looked at the screen",
+  "Pointed: click 10 20",
+  "Switched the screen to drive mode",
+  "Clicked: click 10 20",
+];
+
 const toolResults = (request: ScriptedChatRequest) =>
   request.messages.filter((message) => message.role === "tool");
 
@@ -55,7 +63,9 @@ async function expectMarks(window: Page) {
   await expect(rows).toHaveCount(STEPS.length);
   for (const [index, reason] of MARKS.entries()) {
     const row = rows.nth(index);
-    await expect(row).toContainText(`${STEPS[index]?.tool ?? ""} · done`);
+    await expect(row.locator(".timeline-tool__label")).toHaveText(WORDS[index] ?? "");
+    await expect(row.locator(".timeline-tool__meta-inline")).toHaveText(/done$/);
+    await expect(row).not.toContainText("freefall");
     const mark = row.locator("[data-undo-mark]");
     if (reason === undefined) {
       await expect(mark).toHaveCount(0);
@@ -66,7 +76,7 @@ async function expectMarks(window: Page) {
   }
 }
 
-test("a screen step is marked by the mode it ran in, live and after reopening the thread", async () => {
+test("a screen step is worded and marked by the mode it ran in, live and after reopening the thread", async () => {
   test.setTimeout(120_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");

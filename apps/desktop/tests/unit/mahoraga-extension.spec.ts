@@ -184,6 +184,23 @@ test("the question names a screen step and what it would do", async () => {
   expect(harness.asked[0]).toContain("act level");
 });
 
+test("the question words each step as it always has", async () => {
+  const asks: [string, Record<string, unknown>, string][] = [
+    [screen("set_mode"), { mode: "drive" }, "Switch the screen to drive mode"],
+    [screen("act"), { lines: ["click 10 20", 'type "hi"'] }, 'click 10 20; type "hi"'],
+    [screen("point"), { instruction: "Click Export" }, "Click Export"],
+    [screen("run_task"), { text: "Export the chart" }, "Export the chart"],
+    [screen("something_new"), {}, screen("something_new")],
+    ["bash", { command: "npm install" }, "npm install"],
+    ["write", { path: "a.txt" }, "write a.txt"],
+  ];
+  for (const [toolName, input, words] of asks) {
+    const harness = await load("look");
+    await harness.call(toolName, input);
+    expect(harness.asked[0]).toContain(`“${words}” needs the `);
+  }
+});
+
 type Harness = Awaited<ReturnType<typeof load>>;
 
 test("after a task that names its own mode, the next task's screen step is asked about", async () => {

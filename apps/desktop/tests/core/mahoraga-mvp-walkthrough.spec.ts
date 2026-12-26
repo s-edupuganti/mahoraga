@@ -61,11 +61,11 @@ const DRIVE: Task = {
 const TASKS = [QUESTION, COMMAND, GUIDE, TAKE_OVER, DRIVE];
 
 const ROWS = [
-  { tool: "bash", surface: "shell", mark: null },
-  { tool: screen("observe"), surface: "screen", mark: null },
-  { tool: screen("act"), surface: "screen", mark: null },
-  { tool: screen("set_mode"), surface: "screen", mark: null },
-  { tool: screen("act"), surface: "screen", mark: "Acts in a live app" },
+  { words: "Ran bash: touch notes.txt", tail: "bash · done", surface: "shell", mark: null },
+  { words: "Looked at the screen", tail: "done", surface: "screen", mark: null },
+  { words: "Pointed: click 10 20", tail: "done", surface: "screen", mark: null },
+  { words: "Switched the screen to drive mode", tail: "done", surface: "screen", mark: null },
+  { words: "Clicked: click 10 20", tail: "done", surface: "screen", mark: "Acts in a live app" },
 ] as const;
 const COUNTS = "shell 1 · screen 4";
 
@@ -114,8 +114,10 @@ async function expectFinishedThread(window: Page) {
   await expect(rows).toHaveCount(ROWS.length);
   for (const [index, expected] of ROWS.entries()) {
     const row = rows.nth(index);
-    await expect(row).toContainText(`${expected.tool}`);
-    await expect(row).toContainText("done");
+    await expect(row.locator(".timeline-tool__label")).toHaveText(expected.words);
+    await expect(row.locator(".timeline-tool__meta-inline")).toHaveText(
+      `${expected.surface}${expected.mark ? `cannot be undone(${expected.mark})` : ""}${expected.tail}`,
+    );
     await expect(row).toHaveAttribute("data-surface", expected.surface);
     const mark = row.locator("[data-undo-mark]");
     if (expected.mark === null) {

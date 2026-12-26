@@ -1,0 +1,96 @@
+import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
+import { screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
+import type { TimelineToolCall } from "./timeline-types";
+import { truncate } from "./tool-labels";
+import { surfaceOf } from "./tool-surface";
+
+type Step = Pick<TimelineToolCall, "toolName" | "input" | "status"> &
+  Partial<Pick<TimelineToolCall, "output">>;
+
+const CLICK = /^(?:(?:double|left|right)[-_ ]?)?click\b|^double\b/i;
+
+function field(input: unknown, name: string): unknown {
+  return typeof input === "object" && input !== null
+    ? (input as Readonly<Record<string, unknown>>)[name]
+    : undefined;
+}
+
+function modeChange(verb: "Switch" | "Switched", input: unknown): string | undefined {
+  const mode = field(input, "mode");
+  return typeof mode === "string" ? `${verb} the screen to ${mode} mode` : undefined;
+}
+
+function screenCommands(tool: string | undefined, input: unknown): readonly string[] | undefined {
+  if (tool === "act") {
+    const lines = field(input, "lines");
+    return Array.isArray(lines)
+      ? lines.filter((line): line is string => typeof line === "string")
+      : undefined;
+  }
+  const instruction = tool === "point" ? field(input, "instruction") : undefined;
+  return typeof instruction === "string" ? [instruction] : undefined;
+}
+
+/** What a screen step was asked to do, in the words the permission question quotes. */
+export function screenRequestWords(toolName: string, input: unknown): string | undefined {
+  const tool = screenToolName(toolName);
+  if (tool === "set_mode") return modeChange("Switch", input);
+  if (tool === "run_task") {
+    const text = field(input, "text");
+    return typeof text === "string" ? text : undefined;
+  }
+  return screenCommands(tool, input)?.join("; ");
+}
+
+function readableName(toolName: string): string {
+  return toolName
+    .slice(`mcp__${SCREEN_MCP_SERVER_NAME}__`.length)
+    .replace(/^freefall_/, "")
+    .replaceAll("_", " ")
+    .trim();
+}
+
+function actionVerb(step: Step, commands: readonly string[]): string {
+  const effect =
+    step.status === "success" ? screenModeEffect(screenModeOf(step.output)) : undefined;
+  if (effect === undefined) return "Screen step";
+  if (effect === "points") return "Pointed";
+  return commands.every((command) => CLICK.test(command.trim())) ? "Clicked" : "Acted";
+}
+
+/** A screen step's row text, in the past tense only once it succeeded; undefined for other tools. */
+export function screenRowWords(step: Step): string | undefined {
+  const { toolName, input } = step;
+  if (surfaceOf(toolName) !== "screen") return undefined;
+  const done = step.status === "success";
+  const withDetail = (words: string, detail: string | undefined) =>
+    detail?.trim() ? `${words}: ${truncate(detail, 80)}` : words;
+  const tool = screenToolName(toolName);
+  switch (tool) {
+    case "observe":
+      return done ? "Looked at the screen" : "Look at the screen";
+    case "decide":
+      return done ? "Asked about the screen" : "Ask about the screen";
+    case "task_status":
+      return done ? "Checked on a screen task" : "Check on a screen task";
+    case "tasks":
+      return done ? "Listed the screen tasks" : "List the screen tasks";
+    case "stop":
+      return done ? "Stopped the screen work" : "Stop the screen work";
+    case "set_mode": {
+      const verb = done ? "Switched" : "Switch";
+      return modeChange(verb, input) ?? `${verb} the screen mode`;
+    }
+    case "run_task":
+      return withDetail(
+        done ? "Started a screen task" : "Start a screen task",
+        screenRequestWords(toolName, input),
+      );
+    default: {
+      const request = screenRequestWords(toolName, input);
+      return request?.trim()
+        ? withDetail(actionVerb(step, screenCommands(tool, input) ?? []), request)
+        : withDetail("Screen step", readableName(toolName));
+    }
+  }
+}
