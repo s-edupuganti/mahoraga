@@ -217,3 +217,18 @@ test("requested live runs fail before build when auth configuration is missing",
     assert.match(result.stderr, /No provider tests ran/);
   }
 });
+
+test("no test that opens the app names the real Freefall, which can see and control the screen", async () => {
+  const testRoot = path.join(root, "apps/desktop/tests");
+  const entries = await readdir(testRoot, { recursive: true, withFileTypes: true });
+  const named = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const relative = path.relative(testRoot, file);
+    // Unit tests open no app; they check the path as text.
+    if (relative.startsWith(`unit${path.sep}`)) continue;
+    if ((await readFile(file, "utf8")).includes("Applications/Freefall.app")) named.push(relative);
+  }
+  assert.deepEqual(named, []);
+});

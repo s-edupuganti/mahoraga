@@ -1,7 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import {
@@ -17,10 +15,11 @@ import {
   type ScriptedReply,
 } from "../helpers/scripted-openai-server";
 
-const FREEFALL_PYTHON = "/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3";
-const FREEFALL_OPEN =
-  spawnSync("/usr/bin/pgrep", ["-f", "^/Applications/Freefall.app/Contents/MacOS/Freefall"])
-    .status === 0;
+/** Stands in for Freefall: the real one would show and control this Mac's screen. */
+const MCP_FIXTURE = resolve(
+  __dirname,
+  "../../../../packages/pi-sdk-driver/test/fixtures/mcp-stdio-server.mjs",
+);
 const OBSERVE = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_observe`;
 const SET_MODE = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_set_mode`;
 const LOOK_ASK = "Look at the screen.";
@@ -41,9 +40,7 @@ function scriptAgent(request: ScriptedChatRequest): ScriptedReply {
   return { text: "ok" };
 }
 
-test("with Freefall installed, looking passes at the look level and driving asks first", async () => {
-  test.skip(!existsSync(FREEFALL_PYTHON), "Freefall is not installed in /Applications");
-  test.skip(!FREEFALL_OPEN, "Freefall is not open, so it has no screen to show");
+test("looking passes at the look level and driving asks first", async () => {
   test.setTimeout(120_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
@@ -80,8 +77,8 @@ test("with Freefall installed, looking passes at the look level and driving asks
     JSON.stringify({
       mcpServers: {
         [SCREEN_MCP_SERVER_NAME]: {
-          command: FREEFALL_PYTHON,
-          args: ["-m", "freefall", "mcp"],
+          command: process.execPath,
+          args: [MCP_FIXTURE, join(userDataDir, "markers")],
           exposure: "direct",
         },
       },
