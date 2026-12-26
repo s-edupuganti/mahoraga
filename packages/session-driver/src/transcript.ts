@@ -45,6 +45,17 @@ export interface SessionTranscriptToolCall {
   readonly createdAt: string;
 }
 
+export interface NestedOutput {
+  readonly content?: readonly { readonly type: string; readonly text: string }[];
+  readonly details?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Written by an extension's `tool_result` handler as `details.nestedOutputs` of the call that made
+ * the nested ones. Keyed by the nested call's id without the `<that call's id>/` before it.
+ */
+export type NestedOutputs = Readonly<Record<string, NestedOutput>>;
+
 /**
  * An extension's `pi.sendMessage({ customType, content, display: true })`, drawn the way
  * terminal pi draws it: the customType as a label over the markdown text.
