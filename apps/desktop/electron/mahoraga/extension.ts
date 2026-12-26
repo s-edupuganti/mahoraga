@@ -1,8 +1,10 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { levelTooLowReason, userSaidNoReason } from "../../contracts/held-step";
 import type { MahoragaSettings } from "../../contracts/mahoraga";
+import { screenToolName } from "../../contracts/screen-tools";
 import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { decide, requiredLevel, type ActionKind } from "./levels";
-import { classifyToolCall, screenModeFromResult, screenToolName, type ScreenMode } from "./surface";
+import { classifyToolCall, screenModeFromResult, type ScreenMode } from "./surface";
 
 function describeCall(toolName: string, input: Readonly<Record<string, unknown>>): string {
   if (toolName === "bash" && typeof input.command === "string") {
@@ -62,7 +64,7 @@ export function createMahoragaExtension(options: {
       if (decision === "block" || !ctx.hasUI) {
         return {
           block: true,
-          reason: `This ${call.surface} step needs the ${needed} level and the current level is ${level}. Do not try another way to do it; tell the user what you wanted to do.`,
+          reason: levelTooLowReason(call.surface, needed, level),
         };
       }
       const yes = await ctx.ui.confirm(
@@ -75,7 +77,7 @@ export function createMahoragaExtension(options: {
       }
       return {
         block: true,
-        reason: `The user said no to this ${call.surface} step. Do not try another way to do it; ask what they would like instead.`,
+        reason: userSaidNoReason(call.surface),
       };
     });
   };

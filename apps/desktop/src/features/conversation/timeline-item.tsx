@@ -15,6 +15,7 @@ import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
 import { extensionToolRowLabel } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
+import { undoMarkOf } from "../../../contracts/undo-mark";
 import { useExtensionToolLabel } from "../extensions/extension-tool-labels";
 import { useRunningLabel } from "./hooks/use-running-label";
 import {
@@ -299,6 +300,7 @@ function TimelineToolCallItem({
   const inlineDetail = item.status === "error" ? item.detail : undefined;
   const images = toolOutputImages(item.output);
   const surface = surfaceOf(item.toolName);
+  const undoMark = useMemo(() => undoMarkOf(item), [item]);
 
   const handleCopy = () => {
     const text = diffText ?? formatToolContent(item.input, item.output);
@@ -337,6 +339,11 @@ function TimelineToolCallItem({
           ) : null}
           <span className="timeline-tool__meta-inline">
             <span className="timeline-tool__surface">{surface}</span>
+            {undoMark ? (
+              <span className="timeline-tool__undo-mark" data-undo-mark={undoMark} title={undoMark}>
+                cannot be undone<span className="sr-only">({undoMark})</span>
+              </span>
+            ) : null}
             <span className="timeline-tool__status-pip" aria-hidden="true" />
             {`${item.toolName} \u00b7 ${statusLabel(item.status)}`}
           </span>
