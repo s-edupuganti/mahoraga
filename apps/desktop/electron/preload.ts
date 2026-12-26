@@ -391,6 +391,7 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   getScreenSetup: () =>
     ipcRenderer.invoke(desktopIpc.getScreenSetup) as Promise<ScreenSetup | null>,
+  openLogFolder: () => ipcRenderer.invoke(desktopIpc.openLogFolder) as Promise<void>,
   openScreenApp: () => ipcRenderer.invoke(desktopIpc.openScreenApp) as Promise<void>,
   openScreenPermission: (permission: ScreenPermission) =>
     ipcRenderer.invoke(desktopIpc.openScreenPermission, permission) as Promise<void>,

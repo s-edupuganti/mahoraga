@@ -292,12 +292,13 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
     });
   };
   const installed = screen.status !== "not-installed";
-  const canOpen = !installed || screen.status === "stopped" || screen.status === "failed";
+  const canOpen =
+    !installed || screen.status === "stopped" || screen.status === "failed" || screen.practising;
   return (
     <Step
       title={t("setup.screen.title")}
       body={t("setup.screen.body")}
-      done={screen.status === "ready"}
+      done={screen.status === "ready" && !screen.practising}
     >
       <ul className="setup__permissions">
         {SCREEN_PERMISSIONS.map((permission) => {
@@ -329,7 +330,11 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
       </ul>
       <div className="setup__status">
         <span role="status">
-          {screen.status === "failed" ? screen.message : t(`setup.screen.status.${screen.status}`)}
+          {screen.status === "failed"
+            ? screen.message
+            : screen.practising
+              ? t("setup.screen.practising")
+              : t(`setup.screen.status.${screen.status}`)}
         </span>
         {canOpen ? (
           <button

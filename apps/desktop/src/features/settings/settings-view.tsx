@@ -65,6 +65,7 @@ interface SettingsViewProps {
   readonly onSetThemePresetId: (presetId: ThemePresetId) => void;
   readonly onSetEnableTransparency: (enabled: boolean) => void;
   readonly onSetPermissionLevel: (level: PermissionLevel) => void;
+  readonly onOpenLogFolder: () => void;
   readonly mcpActions: McpSettingsActions;
 }
 
@@ -103,6 +104,7 @@ export function SettingsView({
   onSetThemePresetId,
   onSetEnableTransparency,
   onSetPermissionLevel,
+  onOpenLogFolder,
   mcpActions,
 }: SettingsViewProps) {
   const { t } = useTranslation();
@@ -168,6 +170,7 @@ export function SettingsView({
               onSetIntegratedTerminalShell={onSetIntegratedTerminalShell}
               onToggleSkillCommands={onToggleSkillCommands}
               onSetPermissionLevel={onSetPermissionLevel}
+              onOpenLogFolder={onOpenLogFolder}
             />
           ) : null}
 

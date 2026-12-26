@@ -6,13 +6,16 @@
 // Freefall does: `(ok)`, or a batch stopped at `click 90 90` (denied) or, in guide mode, at the first
 // line that is not a drawing (refused). Connecting writes
 // `<markerDir>/initialized.txt`, so a test can tell a session started the server.
+// With `practice-only` as the second argument it is Freefall on its Demo model: the mode starts and
+// stays dry-run, every act line is simulated, and `freefall_point` has no pointer lane.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const markerDir = process.argv[2];
+const practiceOnly = process.argv[3] === "practice-only";
 if (!markerDir) {
-  process.stderr.write("usage: mcp-stdio-server.mjs <markerDir>\n");
+  process.stderr.write("usage: mcp-stdio-server.mjs <markerDir> [practice-only]\n");
   process.exit(2);
 }
 mkdirSync(markerDir, { recursive: true });
@@ -53,6 +56,16 @@ const ACT_TOOL = {
   },
 };
 
+const POINT_TOOL = {
+  name: "freefall_point",
+  description: "Hands one short mouse step to the pointer lane.",
+  inputSchema: {
+    type: "object",
+    properties: { instruction: { type: "string" } },
+    required: ["instruction"],
+  },
+};
+
 const STOPPED_LINE = "click 90 90";
 const DRAWS = /^(?:point|circle|arrow|box|highlight|ellipse|line|label|clear)\b/;
 
@@ -67,7 +80,7 @@ function act(lines) {
       reply.push(`${line} (refused: guide mode never acts)`);
       break;
     }
-    reply.push(`${line} (ok)`);
+    reply.push(`${line} (${practiceOnly ? "ok, simulated" : "ok"})`);
   }
   return { content: (reply.length ? reply : ["[]"]).map((text) => ({ type: "text", text })) };
 }
@@ -77,7 +90,16 @@ const JPEG = Buffer.from(
   "base64",
 );
 let looks = 0;
-let mode = "guide";
+let mode = practiceOnly ? "dry-run" : "guide";
+
+function setMode(next) {
+  if (practiceOnly && next !== "dry-run") {
+    const text = `Error executing tool ${SET_MODE_TOOL.name}: mode unavailable on this client`;
+    return { content: [{ type: "text", text }], isError: true };
+  }
+  mode = next;
+  return { content: [{ type: "text", text: JSON.stringify({ mode }) }] };
+}
 
 function observe() {
   looks += 1;
@@ -107,15 +129,20 @@ function handle(request) {
     case "ping":
       return {};
     case "tools/list":
-      return { tools: [TOOL, OBSERVE_TOOL, SET_MODE_TOOL, ACT_TOOL] };
+      return {
+        tools: [TOOL, OBSERVE_TOOL, SET_MODE_TOOL, ACT_TOOL, ...(practiceOnly ? [POINT_TOOL] : [])],
+      };
     case "tools/call": {
       if (request.params?.name === OBSERVE_TOOL.name) return observe();
       if (request.params?.name === SET_MODE_TOOL.name) {
-        mode = String(request.params.arguments?.mode ?? "");
-        return { content: [{ type: "text", text: JSON.stringify({ mode }) }] };
+        return setMode(String(request.params.arguments?.mode ?? ""));
       }
       if (request.params?.name === ACT_TOOL.name) {
         return act(request.params.arguments?.lines ?? []);
+      }
+      if (practiceOnly && request.params?.name === POINT_TOOL.name) {
+        const text = `point "${request.params.arguments?.instruction}" (error: no pointer lane)`;
+        return { content: [{ type: "text", text }] };
       }
       const text = String(request.params?.arguments?.text ?? "");
       appendFileSync(join(markerDir, "called.txt"), `${text}\n`);

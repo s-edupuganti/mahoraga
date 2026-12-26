@@ -7,6 +7,7 @@ import {
   createNamedThread,
   desktopShortcut,
   getOpenDialogInvocationCount,
+  getOpenDialogProperties,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -177,6 +178,7 @@ test("a first launch with no folder starts by choosing one", async () => {
     await stubNextOpenDialog(harness, [workspace]);
     await setup.getByRole("button", { name: "Choose folder" }).click();
     await expect(setup.getByText(workspace, { exact: true })).toBeVisible();
+    expect(await getOpenDialogProperties(harness)).toEqual(["openDirectory", "createDirectory"]);
     await expect(setup.getByLabel("Provider").locator("option")).toHaveCount(4);
     await expect(key).toBeEnabled();
   } finally {

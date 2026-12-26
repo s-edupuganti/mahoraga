@@ -16,13 +16,13 @@ export interface FreefallReadiness {
 }
 
 /**
- * How Freefall's brain answered. `offline` is a brain with no Freefall app connected to it; the
- * content of a `value` is dropped, since only getting one matters here.
+ * How Freefall's brain answered. `offline` is a brain with no Freefall app connected to it. Of a
+ * `value` only the mode is kept, so the picture `observe` sends goes no further.
  */
 export type BrainReply =
   | { readonly kind: "no-brain" }
   | { readonly kind: "offline" }
-  | { readonly kind: "value" }
+  | { readonly kind: "value"; readonly mode?: string }
   | { readonly kind: "error"; readonly message: string };
 
 export interface FreefallHost {
@@ -128,7 +128,12 @@ function parseReply(text: string): BrainReply {
   if (isRecord(reply)) {
     if (typeof reply.error === "string") return { kind: "error", message: reply.error };
     if (reply.offline === true) return { kind: "offline" };
-    if ("value" in reply) return { kind: "value" };
+    if ("value" in reply) {
+      const { value } = reply;
+      return isRecord(value) && typeof value.mode === "string"
+        ? { kind: "value", mode: value.mode }
+        : { kind: "value" };
+    }
   }
   return { kind: "error", message: "Freefall sent an unreadable answer" };
 }

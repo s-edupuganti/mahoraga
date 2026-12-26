@@ -1,0 +1,228 @@
+/**
+ * Turns what the app already reports into log lines. It names steps, decisions and outcomes; what
+ * people and agents wrote, and what a step read or changed, stays out.
+ */
+import type { HostUiResponse, SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
+import type { DesktopAppState } from "../../contracts/desktop-state";
+import { wasHeldBack } from "../../contracts/held-step";
+import type { ScreenCompanionState } from "../../contracts/mahoraga";
+import { screenModeOf, screenToolName } from "../../contracts/screen-tools";
+import { classifyToolCall, SCREEN_MODES } from "../mahoraga/surface";
+import type { LogValue, WriteLog } from "../platform/run-log";
+
+type Fields = Record<string, LogValue>;
+
+interface RunningStep {
+  readonly toolName: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly startedAt: number;
+}
+
+/** The level check's own questions; any other extension's title may quote what someone wrote. */
+const PERMISSION_TITLE =
+  /^Allow (?:this (?:chat|shell|screen) step|a change to (?:Mahoraga|Pi)'s own settings)\?$/;
+const OUTCOME_WORDS = /^(?:ok|simulated|refused|denied|skipped|not drawn|pointer|error)\b/;
+
+export interface ActivityLog {
+  sessionEvent(event: SessionDriverEvent): void;
+  questionAnswered(sessionRef: SessionRef, response: HostUiResponse): void;
+  settings(now: { readonly level: string; readonly defaultModel: string | undefined }): void;
+  screen(state: ScreenCompanionState): void;
+  /** Notes how a provider was connected and how that ended, around the action itself. */
+  connecting(
+    how: "key" | "sign-in",
+    provider: string,
+    action: () => Promise<DesktopAppState>,
+  ): Promise<DesktopAppState>;
+  /** Notes who picked the next default model. */
+  choosingModel(
+    by: "person" | "recommended",
+    action: () => Promise<DesktopAppState>,
+  ): Promise<DesktopAppState>;
+}
+
+export function createActivityLog(
+  write: WriteLog,
+  sessionFileOf?: (sessionRef: SessionRef) => Promise<string | undefined>,
+): ActivityLog {
+  const steps = new Map<string, RunningStep>();
+  const questions = new Map<string, string>();
+  const filed = new Set<string>();
+  const running = new Set<string>();
+  let level: string | undefined;
+  let defaultModel: string | undefined;
+  let modelBy: "person" | "recommended" | undefined;
+
+  const noteFile = (sessionRef: SessionRef) => {
+    const thread = sessionRef.sessionId;
+    if (!sessionFileOf || filed.has(thread)) return;
+    filed.add(thread);
+    sessionFileOf(sessionRef).then(
+      (file) => {
+        if (file) write("thread.file", { thread, file });
+        else filed.delete(thread);
+      },
+      () => filed.delete(thread),
+    );
+  };
+
+  const choosingModel: ActivityLog["choosingModel"] = async (by, action) => {
+    modelBy = by;
+    try {
+      return await action();
+    } finally {
+      modelBy = undefined;
+    }
+  };
+
+  return {
+    choosingModel,
+    sessionEvent: (event) => {
+      const thread = event.sessionRef.sessionId;
+      switch (event.type) {
+        case "sessionUpdated": {
+          const { status, config } = event.snapshot;
+          if (status !== "running") running.delete(thread);
+          else if (!running.has(thread)) {
+            running.add(thread);
+            write("run.started", {
+              thread,
+              model: config?.modelId && `${config.provider ?? "?"}:${config.modelId}`,
+            });
+          }
+          break;
+        }
+        case "toolStarted":
+          steps.set(`${thread}/${event.callId}`, {
+            toolName: event.toolName,
+            input: isRecord(event.input) ? event.input : {},
+            startedAt: Date.parse(event.timestamp),
+          });
+          write("step.started", { thread, call: event.callId, tool: event.toolName });
+          noteFile(event.sessionRef);
+          break;
+        case "toolFinished": {
+          const key = `${thread}/${event.callId}`;
+          const step = steps.get(key);
+          steps.delete(key);
+          if (!step) break;
+          write("step.finished", {
+            thread,
+            call: event.callId,
+            ...finishedStep(step, event.success, event.output),
+            ms: Date.parse(event.timestamp) - step.startedAt,
+          });
+          break;
+        }
+        case "hostUiRequest":
+          if (event.request.kind === "confirm" && PERMISSION_TITLE.test(event.request.title)) {
+            questions.set(event.request.requestId, event.request.title);
+            write("permission.asked", { thread, question: event.request.title });
+          }
+          break;
+        case "runCompleted":
+          running.delete(thread);
+          write("run.finished", { thread });
+          noteFile(event.sessionRef);
+          break;
+        case "runFailed":
+          running.delete(thread);
+          write("run.failed", { thread, error: event.error.message });
+          noteFile(event.sessionRef);
+          break;
+        default:
+          break;
+      }
+    },
+    questionAnswered: ({ sessionId }, response) => {
+      const question = questions.get(response.requestId);
+      if (question === undefined) return;
+      questions.delete(response.requestId);
+      const yes = "confirmed" in response && response.confirmed;
+      write("permission.answered", { thread: sessionId, question, answer: yes ? "yes" : "no" });
+    },
+    settings: (now) => {
+      if (now.level !== level) write("level.set", { level: now.level });
+      if (now.defaultModel !== undefined && now.defaultModel !== defaultModel) {
+        write("model.default", { model: now.defaultModel, by: modelBy });
+      }
+      level = now.level;
+      defaultModel = now.defaultModel ?? defaultModel;
+    },
+    screen: (state) =>
+      write("freefall.state", {
+        status: state.status,
+        ...(state.status === "needs-permission" ? { missing: state.missing.join(",") } : {}),
+        ...(state.status === "failed" ? { reason: state.message } : {}),
+      }),
+    connecting: async (how, provider, action) => {
+      write("provider.connecting", { provider, how });
+      const state = await (how === "key" ? choosingModel("recommended", action) : action());
+      write(state.lastError ? "provider.failed" : "provider.connected", {
+        provider,
+        how,
+        error: state.lastError,
+      });
+      return state;
+    },
+  };
+}
+
+function finishedStep({ toolName, input }: RunningStep, success: boolean, output: unknown): Fields {
+  const screenTool = screenToolName(toolName);
+  const texts = textsOf(output);
+  const seen = screenTool === "observe" || screenTool === "set_mode" ? parsed(texts) : {};
+  const mode = SCREEN_MODES.find((known) => known === (screenModeOf(output) ?? seen.mode));
+  const { surface, kind } = classifyToolCall(toolName, input, mode);
+  const held = !success && wasHeldBack(output);
+  const acted = success && (screenTool === "act" || screenTool === "point");
+  const refusedMode = screenTool === "set_mode" && !success && !held;
+  return {
+    tool: toolName,
+    surface,
+    kind,
+    decision: !held
+      ? "allowed"
+      : texts.some((text) => text.startsWith("The user said no"))
+        ? "refused"
+        : "blocked",
+    ok: success,
+    mode,
+    label:
+      typeof seen.label === "string" && /^[A-Za-z]{1,20}$/.test(seen.label)
+        ? seen.label
+        : undefined,
+    outcome: acted ? texts.map(outcomeWord).join(",") : undefined,
+    asked: refusedMode && typeof input.mode === "string" ? input.mode : undefined,
+    reason: refusedMode ? texts.join(" ") : undefined,
+  };
+}
+
+/** Freefall's word for a line, as in `click 1 2 (ok)`; the line itself may hold typed text. */
+function outcomeWord(line: string): string {
+  const ending = /\(([^()]*)\)$/.exec(line.trim())?.[1] ?? "";
+  const word = OUTCOME_WORDS.exec(ending)?.[0];
+  if (word === undefined) return "unknown";
+  const code = /^error: ([a-z]+(?:_[a-z]+)+|no pointer lane)(?::|$)/.exec(ending)?.[1];
+  return (code ? `${word}:${code}` : word).replaceAll(" ", "-");
+}
+
+function textsOf(output: unknown): readonly string[] {
+  if (!isRecord(output) || !Array.isArray(output.content)) return [];
+  return output.content.flatMap((part: unknown) =>
+    isRecord(part) && typeof part.text === "string" ? [part.text] : [],
+  );
+}
+
+function parsed(texts: readonly string[]): Readonly<Record<string, unknown>> {
+  try {
+    const value: unknown = JSON.parse(texts[0] ?? "");
+    return isRecord(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

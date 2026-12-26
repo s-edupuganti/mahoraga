@@ -17,6 +17,7 @@ import {
   type CustomProviderProbeResult,
 } from "../../contracts/ipc";
 import type { DesktopAppStore } from "../application/app-store";
+import type { ActivityLog } from "../application/activity-log";
 import type { ScreenSetupCapability } from "../freefall/setup";
 import { SCREEN_PERMISSIONS } from "../../contracts/setup";
 import type { NotificationPermissionService } from "../platform/notification-permission";
@@ -201,6 +202,8 @@ export interface DesktopIpcCapabilities {
     input: CustomProviderProbeInput,
   ) => Promise<CustomProviderProbeResult>;
   readonly screenSetup: ScreenSetupCapability;
+  readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
+  readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
   readonly terminal: () => TerminalService;
   readonly optionalTerminal: () => TerminalService | undefined;
@@ -501,10 +504,12 @@ export function registerDesktopIpc({
     desktopIpc.setDefaultModel,
     (event, rawWorkspaceId: unknown, rawProvider: unknown, rawModel: unknown) =>
       run(event, () =>
-        owners.settings.setDefaultModel(
-          expectNonEmptyString(rawWorkspaceId, "workspaceId"),
-          expectNonEmptyString(rawProvider, "provider"),
-          expectNonEmptyString(rawModel, "modelId"),
+        capabilities.activity.choosingModel("person", () =>
+          owners.settings.setDefaultModel(
+            expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+            expectNonEmptyString(rawProvider, "provider"),
+            expectNonEmptyString(rawModel, "modelId"),
+          ),
         ),
       ),
   );
@@ -535,11 +540,14 @@ export function registerDesktopIpc({
     desktopIpc.loginProvider,
     (event, rawWorkspaceId: unknown, rawProviderId: unknown) => {
       const window = senderWindow(windows, event);
+      const providerId = expectNonEmptyString(rawProviderId, "providerId");
       return windows.runUnscopedStateAction(window, () =>
-        owners.settings.loginProvider(
-          expectNonEmptyString(rawWorkspaceId, "workspaceId"),
-          expectNonEmptyString(rawProviderId, "providerId"),
-          capabilities.createLoginCallbacks(window),
+        capabilities.activity.connecting("sign-in", providerId, () =>
+          owners.settings.loginProvider(
+            expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+            providerId,
+            capabilities.createLoginCallbacks(window),
+          ),
         ),
       );
     },
@@ -557,21 +565,26 @@ export function registerDesktopIpc({
   ipcMain.handle(
     desktopIpc.connectProvider,
     (event, rawWorkspaceId: unknown, rawProviderId: unknown, rawApiKey: unknown) =>
-      run(event, () =>
-        owners.settings.connectProvider(
-          expectNonEmptyString(rawWorkspaceId, "workspaceId"),
-          expectNonEmptyString(rawProviderId, "providerId"),
-          expectNonEmptyString(rawApiKey, "apiKey"),
-        ),
-      ),
+      run(event, () => {
+        const providerId = expectNonEmptyString(rawProviderId, "providerId");
+        return capabilities.activity.connecting("key", providerId, () =>
+          owners.settings.connectProvider(
+            expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+            providerId,
+            expectNonEmptyString(rawApiKey, "apiKey"),
+          ),
+        );
+      }),
   );
   ipcMain.handle(
     desktopIpc.useRecommendedModel,
     (event, rawWorkspaceId: unknown, rawProviderId: unknown) =>
       run(event, () =>
-        owners.settings.useRecommendedModel(
-          expectNonEmptyString(rawWorkspaceId, "workspaceId"),
-          expectNonEmptyString(rawProviderId, "providerId"),
+        capabilities.activity.choosingModel("recommended", () =>
+          owners.settings.useRecommendedModel(
+            expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+            expectNonEmptyString(rawProviderId, "providerId"),
+          ),
         ),
       ),
   );
@@ -583,6 +596,10 @@ export function registerDesktopIpc({
     windows.windowForSender(event.sender);
     return capabilities.screenSetup.openApp();
   });
+  ipcMain.handle(desktopIpc.openLogFolder, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.openLogFolder();
+  });
   ipcMain.handle(desktopIpc.openScreenPermission, (event, rawPermission: unknown) => {
     windows.windowForSender(event.sender);
     const permission = SCREEN_PERMISSIONS.find((known) => known === rawPermission);
@@ -592,13 +609,16 @@ export function registerDesktopIpc({
   ipcMain.handle(
     desktopIpc.setProviderApiKey,
     (event, rawWorkspaceId: unknown, rawProviderId: unknown, rawApiKey: unknown) =>
-      run(event, () =>
-        owners.settings.setProviderApiKey(
-          expectNonEmptyString(rawWorkspaceId, "workspaceId"),
-          expectNonEmptyString(rawProviderId, "providerId"),
-          expectString(rawApiKey, "apiKey"),
-        ),
-      ),
+      run(event, () => {
+        const providerId = expectNonEmptyString(rawProviderId, "providerId");
+        return capabilities.activity.connecting("key", providerId, () =>
+          owners.settings.setProviderApiKey(
+            expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+            providerId,
+            expectString(rawApiKey, "apiKey"),
+          ),
+        );
+      }),
   );
   ipcMain.handle(
     desktopIpc.setEnableSkillCommands,

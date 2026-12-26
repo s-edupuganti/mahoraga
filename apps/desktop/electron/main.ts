@@ -42,6 +42,8 @@ import { ReviewOwner } from "./workbench/review-owner";
 import { registerDesktopIpc } from "./ipc/register-desktop-ipc";
 import { createFreefallCompanion, type FreefallCompanion } from "./freefall/companion";
 import { createScreenSetup } from "./freefall/setup";
+import { createActivityLog } from "./application/activity-log";
+import { openRunLog } from "./platform/run-log";
 import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { permissionLevelFromEnv } from "./application/permission-level";
@@ -747,11 +749,11 @@ async function pickWorkspacePathViaDialog(
   const window = resolveDialogWindow(parentWindow);
   const result = window
     ? await dialog.showOpenDialog(window, {
-        properties: ["openDirectory"],
+        properties: ["openDirectory", "createDirectory"],
         title: "Open workspace folder",
       })
     : await dialog.showOpenDialog({
-        properties: ["openDirectory"],
+        properties: ["openDirectory", "createDirectory"],
         title: "Open workspace folder",
       });
   if (result.canceled || result.filePaths.length === 0) {
@@ -945,10 +947,21 @@ if (augmentedPath.changed && !(appTestMode && process.env.PI_APP_TEST_EXACT_PATH
   process.env.PATH = augmentedPath.path;
 }
 
+/** The commit this build came from, put in by electron.vite.config.mjs. */
+declare const __MAHORAGA_BUILD__: string;
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+}
+
 app.setName("Mahoraga");
 
 const configuredUserDataDir = process.env.PI_APP_USER_DATA_DIR?.trim() || app.getPath("userData");
 app.setPath("userData", configuredUserDataDir);
+// A run with its own data folder, as every test has, keeps its log there too.
+const logFolder = process.env.PI_APP_USER_DATA_DIR?.trim()
+  ? path.join(configuredUserDataDir, "logs")
+  : app.getPath("logs");
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
@@ -956,6 +969,26 @@ if (!hasSingleInstanceLock) {
   // Duplicate instances have no store or windows, so exit immediately.
   app.exit(0);
 }
+
+const { write: writeLog } = openRunLog({ dir: logFolder });
+// The monitor only watches: what happens after an uncaught error stays as it was.
+process.on("uncaughtExceptionMonitor", (error, origin) => {
+  writeLog("app.error", { from: "main", origin, error: describeError(error) });
+});
+process.on("unhandledRejection", (reason) => {
+  writeLog("app.error", { from: "main", origin: "promise", error: describeError(reason) });
+  console.error("[main] unhandled rejection", reason);
+});
+app.on("web-contents-created", (_event, contents) => {
+  contents.on("console-message", ({ level, message }) => {
+    if (level === "error" && message.startsWith("Uncaught")) {
+      writeLog("app.error", { from: "window", error: message });
+    }
+  });
+  contents.on("render-process-gone", (_gone, { reason, exitCode }) => {
+    writeLog("window.gone", { reason, exitCode });
+  });
+});
 
 app.on("second-instance", () => {
   const window = windowOwner.foreground();
@@ -1032,6 +1065,8 @@ app
       automated: appTestMode !== undefined,
     });
     freefallCompanion = screenCompanion;
+    const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
+    screenCompanion.subscribe(activity.screen);
     screenCompanion.start();
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
@@ -1094,6 +1129,7 @@ app
       getWindow: () => mainWindow,
       shouldKeepSessionDialogs: (sessionRef) =>
         windowOwner?.isSessionVisibleInAnotherWindow(sessionRef) ?? false,
+      activity,
       driverOptions,
       generateThreadTitleOverride: async (workspace, options) =>
         generateThreadTitleOverride?.(workspace, options),
@@ -1106,7 +1142,24 @@ app
         notificationPermissionService?.trackWindow(window);
       },
     });
+    writeLog("app.started", {
+      version: app.getVersion(),
+      build: __MAHORAGA_BUILD__,
+      packaged: app.isPackaged,
+      system: `${process.platform} ${process.getSystemVersion()}`,
+    });
     await store.initialize();
+    const logSettings = (state: DesktopAppState) => {
+      const workspaceId = state.selectedWorkspaceId || state.workspaces[0]?.id;
+      const { defaultProvider, defaultModelId } =
+        (workspaceId && state.runtimeByWorkspace[workspaceId]?.settings) || {};
+      activity.settings({
+        level: store.permissionLevel(),
+        defaultModel: defaultModelId && `${defaultProvider ?? "?"}:${defaultModelId}`,
+      });
+    };
+    logSettings(store.snapshot());
+    store.subscribe(logSettings);
     themeManager.setMode(store.snapshot().themeMode);
     integratedTerminalShell = (await store.getState()).integratedTerminalShell;
     nativeTheme.on("updated", refreshWindowBackgrounds);
@@ -1235,6 +1288,11 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
+        activity,
+        openLogFolder: async () => {
+          const problem = await shell.openPath(logFolder);
+          if (problem) throw new Error(problem);
+        },
         notificationPermission: () => notificationPermissionService,
         terminal: getTerminalService,
         optionalTerminal: () => terminalService,
@@ -1312,6 +1370,7 @@ app
   })
   .catch((error: unknown) => {
     console.error("[main] Application startup failed", error);
+    writeLog("app.error", { from: "main", origin: "startup", error: describeError(error) });
     app.exit(1);
   });
 
@@ -1334,6 +1393,8 @@ app.on("window-all-closed", () => {
     app.quit();
   }
 });
+
+app.on("will-quit", () => writeLog("app.quit"));
 
 app.on("before-quit", (event) => {
   freefallCompanion?.stop();

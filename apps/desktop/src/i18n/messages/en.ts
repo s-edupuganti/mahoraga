@@ -189,6 +189,11 @@ export const en = {
   "settings.general.setup.description":
     "Connect a model, turn on screen control and choose a permission level, in one place.",
   "settings.general.setup.open": "Open setup",
+  "settings.general.logs.group": "Logs",
+  "settings.general.logs.title": "Log of each run",
+  "settings.general.logs.description":
+    "What the app did, for finding out what went wrong. No keys and no message text. Kept on this Mac for two weeks.",
+  "settings.general.logs.open": "Open log folder",
   "settings.appearance.groupTheme": "Theme",
   "settings.appearance.themeLabel": "Theme",
   "settings.appearance.mode.system": "System",
@@ -328,6 +333,8 @@ export const en = {
   "setup.screen.status.starting": "Starting Freefall…",
   "setup.screen.status.needs-permission": "Freefall is waiting for permission.",
   "setup.screen.status.ready": "Ready. Your chats can use the screen.",
+  "setup.screen.practising":
+    "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, open Freefall and choose a real model.",
   "setup.settings": "Open full settings",
   "setup.skip": "Skip for now",
   "setup.start": "Start chatting",

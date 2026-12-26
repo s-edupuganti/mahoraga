@@ -14,7 +14,7 @@ import type {
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
 import { screenOutcomeOf } from "../../../contracts/screen-outcome";
-import { screenRowWords } from "../../../contracts/screen-words";
+import { screenRefusalWords, screenRowWords } from "../../../contracts/screen-words";
 import { extensionToolRowLabel } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
 import { undoMarkOf } from "../../../contracts/undo-mark";
@@ -303,7 +303,9 @@ function TimelineToolCallItem({
       : extensionToolRowLabel(extensionLabel, item.input));
   const filePath = writeTool ? extractFilename(item.input) || undefined : undefined;
   const diffLanguage = diffText && filePath ? extensionToLanguage(filePath) : undefined;
-  const inlineDetail = item.status === "error" ? item.detail : undefined;
+  const practised = screenOutcome === "practised";
+  const inlineDetail =
+    item.status === "error" ? (screenRefusalWords(item) ?? item.detail) : undefined;
   const images = toolOutputImages(item.output);
   const surface = surfaceOf(item.toolName);
   const undoMark = useMemo(() => undoMarkOf(item), [item]);
@@ -350,10 +352,12 @@ function TimelineToolCallItem({
                 cannot be undone<span className="sr-only">({undoMark})</span>
               </span>
             ) : null}
-            {stoppedShort ? null : (
+            {stoppedShort || practised ? null : (
               <span className="timeline-tool__status-pip" aria-hidden="true" />
             )}
-            {`${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${stoppedShort ? "stopped" : statusLabel(item.status)}`}
+            {practised
+              ? null
+              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${stoppedShort ? "stopped" : statusLabel(item.status)}`}
           </span>
         </button>
         {filePath && onViewFileInDiff ? (

@@ -73,6 +73,12 @@ A step that may change Mahoraga's or Pi's own settings is asked about each time 
 | <kbd>Enter</kbd> while the agent is working              | Queue a follow-up                 |
 | <kbd>⌘</kbd> <kbd>Enter</kbd> while the agent is working | Steer the current run             |
 
+## Logs
+
+Each run of the app writes a log to `~/Library/Logs/Mahoraga/`. Settings > General > **Open log folder** takes you there. The newest file is the run you have open now, and files older than two weeks are removed.
+
+It has one line per event: the version, the level, how a model was connected, each step's name, decision and outcome, Freefall's state, and errors in the provider's own words. It leaves out your messages, the commands and files in a step, and keys. Read it before you send it to someone: it has your folder names, and an error can quote more than we expect.
+
 ## If something is wrong
 
 - **The agent cannot use the screen.** Open setup again and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.

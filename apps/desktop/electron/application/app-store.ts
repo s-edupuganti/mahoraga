@@ -119,6 +119,7 @@ import {
   transcriptForWindow,
   transcriptImageResponse,
 } from "./app-store-utils";
+import type { ActivityLog } from "./activity-log";
 import type {
   CustomProviderConfig,
   McpServerScope,
@@ -189,6 +190,7 @@ export interface DesktopAppStoreOptions {
   readonly permissionLevelOverride?: PermissionLevel;
   readonly getWindow?: () => BrowserWindow | null;
   readonly shouldKeepSessionDialogs?: (sessionRef: SessionRef) => boolean;
+  readonly activity?: Pick<ActivityLog, "sessionEvent" | "questionAnswered">;
   readonly driverOptions?: Pick<
     PiSdkDriverConfig,
     | "agentName"
@@ -282,6 +284,7 @@ export class DesktopAppStore {
   private readonly initialWorkspacePaths: readonly string[];
   private readonly getWindow: () => BrowserWindow | null;
   private readonly shouldKeepSessionDialogs: (sessionRef: SessionRef) => boolean;
+  private readonly activity: DesktopAppStoreOptions["activity"];
   private composerDraftSyncTarget: SessionRef | undefined;
   private composerDraftProjectionNonce = 0;
   private persistUiStateTimer: NodeJS.Timeout | undefined;
@@ -333,6 +336,7 @@ export class DesktopAppStore {
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
     this.getWindow = options.getWindow ?? (() => null);
     this.shouldKeepSessionDialogs = options.shouldKeepSessionDialogs ?? (() => false);
+    this.activity = options.activity;
 
     this.conversationOwner = createConversationOwner({
       driver: this.driver,
@@ -2968,6 +2972,10 @@ export class DesktopAppStore {
     await this.reloadTranscriptFromDriver(selected);
   }
 
+  sessionFilePath(sessionRef: SessionRef): Promise<string | undefined> {
+    return this.driver.getSessionFilePath(sessionRef);
+  }
+
   private async statSelectedTranscriptFile(
     sessionRef: SessionRef,
   ): Promise<{ readonly mtimeMs: number; readonly size: number } | undefined> {
@@ -3165,6 +3173,10 @@ export class DesktopAppStore {
     const pendingDialogs = [...uiState.pendingDialogs];
     uiState.pendingDialogs = [];
     for (const dialog of pendingDialogs) {
+      this.activity?.questionAnswered(sessionRef, {
+        requestId: dialog.requestId,
+        cancelled: true,
+      });
       this.clearExtensionDialogTimeout(sessionRef, dialog.requestId);
     }
     this.state = this.syncDerivedSessionState(
@@ -3211,6 +3223,7 @@ export class DesktopAppStore {
     sessionRef: SessionRef,
     response: HostUiResponse,
   ): Promise<DesktopAppState> {
+    this.activity?.questionAnswered(sessionRef, response);
     this.removePendingExtensionDialog(sessionRef, response.requestId);
     this.clearExtensionDialogTimeout(sessionRef, response.requestId);
 
@@ -3556,6 +3569,7 @@ export class DesktopAppStore {
     event: SessionDriverEvent,
     subscriptionKey = sessionKey(event.sessionRef),
   ): Promise<void> {
+    this.activity?.sessionEvent(event);
     const key = sessionKey(event.sessionRef);
     if (subscriptionKey !== key) {
       this.migrateSessionSubscriptionKey(subscriptionKey, key);
