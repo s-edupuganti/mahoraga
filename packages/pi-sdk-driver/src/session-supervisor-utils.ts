@@ -6,6 +6,7 @@ import {
   type SessionInfo,
   type SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import type { NestedToolCallRecord } from "@earendil-works/pi-ai";
 import type {
   ExtensionAction,
   ExtensionCard,
@@ -21,6 +22,7 @@ import type {
   SessionTranscriptCustomMessage,
   SessionTranscriptItem,
   SessionTranscriptPin,
+  SessionTranscriptToolCall,
   SessionRunOutcome,
   SessionUsageSnapshot,
   WorkspaceRef,
@@ -380,6 +382,7 @@ function transcriptFromSources(
   const transcript: SessionTranscriptItem[] = [];
   const toolIndexByCallId = new Map<string, number>();
   const cardIndexById = new Map<string, number>();
+  const nestedCallsByCallId = new Map<string, readonly NestedToolCallRecord[]>();
 
   for (const [index, source] of sources.entries()) {
     if (source.kind === "card") {
@@ -404,6 +407,9 @@ function transcriptFromSources(
 
     if (role === "toolResult") {
       applyToolResult(transcript, toolIndexByCallId, message, createdAt);
+      if (typeof message.toolCallId === "string") {
+        nestedCallsByCallId.set(message.toolCallId, nestedCallsOf(message));
+      }
       continue;
     }
 
@@ -445,7 +451,44 @@ function transcriptFromSources(
     }
   }
 
-  return transcript;
+  return transcript.flatMap((item): SessionTranscriptItem[] =>
+    item.kind === "tool"
+      ? [
+          item,
+          ...(nestedCallsByCallId.get(item.callId) ?? []).map((call) =>
+            transcriptItemFromNestedCall(call, item.createdAt),
+          ),
+        ]
+      : [item],
+  );
+}
+
+function nestedCallsOf(message: Record<string, unknown>): readonly NestedToolCallRecord[] {
+  const { nestedCalls } = message;
+  if (!isRecord(nestedCalls) || !Array.isArray(nestedCalls.calls)) return [];
+  return nestedCalls.calls.filter(
+    (call): call is NestedToolCallRecord =>
+      isRecord(call) && typeof call.id === "string" && typeof call.name === "string",
+  );
+}
+
+/** Pi keeps a nested call's arguments, status and error text, never its result. */
+function transcriptItemFromNestedCall(
+  call: NestedToolCallRecord,
+  createdAt: string,
+): SessionTranscriptToolCall {
+  return {
+    kind: "tool",
+    id: call.id,
+    callId: call.id,
+    // Pi names a nested call `<parent id>/<n>`.
+    parentCallId: call.id.slice(0, call.id.lastIndexOf("/")),
+    toolName: call.name,
+    status: call.status === "ok" ? "success" : "error",
+    ...(call.arguments !== undefined ? { input: call.arguments } : {}),
+    ...(call.error ? { output: { content: [{ type: "text", text: call.error }] } } : {}),
+    createdAt,
+  };
 }
 
 /**
