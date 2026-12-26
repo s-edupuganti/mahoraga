@@ -4,12 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  createNamedThread,
   desktopShortcut,
+  getOpenDialogInvocationCount,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
   stubNextOpenDialog,
+  stubNextOpenDialogResult,
 } from "../helpers/electron-app";
 import { makeFreefall } from "../helpers/freefall";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
@@ -173,9 +176,80 @@ test("a first launch with no folder starts by choosing one", async () => {
     await expect(key).toBeDisabled();
     await stubNextOpenDialog(harness, [workspace]);
     await setup.getByRole("button", { name: "Choose folder" }).click();
-    await expect(setup.getByText("Choose a folder to work in")).toHaveCount(0);
+    await expect(setup.getByText(workspace, { exact: true })).toBeVisible();
     await expect(setup.getByLabel("Provider").locator("option")).toHaveCount(4);
     await expect(key).toBeEnabled();
+  } finally {
+    await harness.close();
+  }
+});
+
+test("the folder chosen in setup can be changed for another", async () => {
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const mistaken = await makeWorkspace("setup-folder-mistaken");
+  const used = await makeWorkspace("setup-folder-used");
+  const passing = await makeWorkspace("setup-folder-passing");
+  const last = await makeWorkspace("setup-folder-last");
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  const harness = await launchDesktop(userDataDir, {
+    agentDir,
+    scrubProviderEnv: true,
+    testMode: "background",
+    envOverrides: { MAHORAGA_SETUP: "1" },
+  });
+  try {
+    const window = await harness.firstWindow();
+    const setup = window.getByTestId("setup");
+    const folders = window.getByTestId("workspace-list");
+    const shown = (path: string) => setup.getByText(path, { exact: true });
+    const change = setup.getByRole("button", { name: "Choose a different folder" });
+    const choose = async (path: string) => {
+      await stubNextOpenDialog(harness, [path]);
+      await change.click();
+      await expect(shown(path)).toBeVisible();
+    };
+
+    await stubNextOpenDialog(harness, [mistaken]);
+    await setup.getByRole("button", { name: "Choose folder" }).click();
+    await expect(shown(mistaken)).toBeVisible();
+
+    await test.step("cancelling the picker changes nothing", async () => {
+      await stubNextOpenDialogResult(harness, { canceled: true, filePaths: [] });
+      await change.click();
+      await expect.poll(() => getOpenDialogInvocationCount(harness)).toBe(1);
+      await expect(shown(mistaken)).toBeVisible();
+      await expect(folders).toContainText("setup-folder-mistaken");
+    });
+
+    await test.step("a folder with no threads is replaced", async () => {
+      await choose(used);
+      await expect(shown(mistaken)).toHaveCount(0);
+      await expect(folders).not.toContainText("setup-folder-mistaken");
+      await expect(setup.getByLabel("Provider").locator("option")).toHaveCount(4);
+      await expect(setup.locator("input[type=password]")).toBeEnabled();
+      expect(existsSync(join(mistaken, "README.md"))).toBe(true);
+    });
+
+    await test.step("setup opened from Settings shows the folder and keeps one with threads", async () => {
+      await setup.getByRole("button", { name: "Skip for now" }).click();
+      await createNamedThread(window, "Work worth keeping");
+      await window.keyboard.press(desktopShortcut(","));
+      const settings = window.getByTestId("settings-surface");
+      await settings.getByRole("button", { name: "General", exact: true }).click();
+      await settings.getByRole("button", { name: "Open setup" }).click();
+      await expect(shown(used)).toBeVisible();
+      await choose(passing);
+      await expect(folders).toContainText("setup-folder-used");
+    });
+
+    await test.step("the newest choice stays selected when an earlier folder is kept", async () => {
+      await choose(last);
+      await expect(folders).not.toContainText("setup-folder-passing");
+      await expect(folders).toContainText("setup-folder-used");
+      await expect(shown(last)).toBeVisible();
+      await expect(setup.locator("input[type=password]")).toBeEnabled();
+    });
   } finally {
     await harness.close();
   }

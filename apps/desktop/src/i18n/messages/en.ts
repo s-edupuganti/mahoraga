@@ -299,6 +299,7 @@ export const en = {
   "setup.folder.title": "Choose a folder to work in",
   "setup.folder.body": "The agent reads and changes files only where you point it.",
   "setup.folder.choose": "Choose folder",
+  "setup.folder.change": "Choose a different folder",
   "setup.model.title": "Connect a model",
   "setup.model.body": "Paste a key from your AI provider. We try it before saving it.",
   "setup.model.provider": "Provider",

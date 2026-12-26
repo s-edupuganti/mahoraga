@@ -39,6 +39,22 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
 
   useEffect(() => dialogRef.current?.focus(), []);
 
+  const chooseFolder = () => {
+    api
+      .pickWorkspace()
+      .then(async (picked) => {
+        const chosenId = picked.selectedWorkspaceId;
+        if (!workspace || !chosenId || chosenId === workspace.id) return picked;
+        if (!isUnused(picked, workspace.id)) return picked;
+        const removed = await api.removeWorkspace(workspace.id);
+        // Removing a folder selects the first one left, which may not be the one just chosen.
+        return removed.selectedWorkspaceId === chosenId ? removed : api.selectWorkspace(chosenId);
+      })
+      .then(onState, (error: unknown) => {
+        console.error("[setup] choosing a folder failed", error);
+      });
+  };
+
   return (
     <div
       aria-labelledby="setup-title"
@@ -61,21 +77,20 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
           <p className="setup__muted">{t("setup.intro")}</p>
         </header>
 
-        {workspace ? null : (
-          <Step title={t("setup.folder.title")} body={t("setup.folder.body")}>
-            <button
-              className="button button--primary"
-              type="button"
-              onClick={() => {
-                api.pickWorkspace().then(onState, (error: unknown) => {
-                  console.error("[setup] pickWorkspace failed", error);
-                });
-              }}
-            >
-              {t("setup.folder.choose")}
-            </button>
-          </Step>
-        )}
+        <Step
+          title={t("setup.folder.title")}
+          body={t("setup.folder.body")}
+          done={Boolean(workspace)}
+        >
+          {workspace ? <p className="setup__path">{workspace.path}</p> : null}
+          <button
+            className={`button ${workspace ? "button--ghost" : "button--primary"} setup__choose`}
+            type="button"
+            onClick={chooseFolder}
+          >
+            {workspace ? t("setup.folder.change") : t("setup.folder.choose")}
+          </button>
+        </Step>
 
         <Step title={t("setup.model.title")} body={t("setup.model.body")} done={connected}>
           {connected ? (
@@ -127,6 +142,17 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
         </footer>
       </div>
     </div>
+  );
+}
+
+function isUnused(state: DesktopAppState, workspaceId: string): boolean {
+  const folder = state.workspaces.find((entry) => entry.id === workspaceId);
+  return (
+    folder?.kind === "primary" &&
+    folder.sessions.length === 0 &&
+    !state.workspaces.some(
+      (entry) => entry.id !== workspaceId && entry.rootWorkspaceId === workspaceId,
+    )
   );
 }
 

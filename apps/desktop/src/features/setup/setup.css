@@ -58,6 +58,14 @@
   font-weight: var(--font-semibold);
 }
 
+.setup__path {
+  overflow-wrap: anywhere;
+}
+
+.setup__choose {
+  justify-self: start;
+}
+
 .setup__tick {
   color: var(--success);
   font-weight: var(--font-bold);
