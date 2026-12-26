@@ -43,7 +43,7 @@ test("switches between app-global and per-repo model scope while worktrees inher
     });
     await expect(window.locator(".chat-header__title")).toHaveText("Repo A global session");
     await expectComposerModelState(window, {
-      activeModel: "openai:gpt-5",
+      activeModel: "OpenAI · GPT-5",
       visibleModelLabels: ["GPT-5", "GPT-4o"],
       hiddenModelLabels: ["GPT-4 Turbo"],
     });
@@ -53,7 +53,7 @@ test("switches between app-global and per-repo model scope while worktrees inher
     });
     await expect(window.locator(".chat-header__title")).toHaveText("Repo B global session");
     await expectComposerModelState(window, {
-      activeModel: "openai:gpt-5",
+      activeModel: "OpenAI · GPT-5",
       visibleModelLabels: ["GPT-5", "GPT-4o"],
       hiddenModelLabels: ["GPT-4 Turbo"],
     });
@@ -85,7 +85,7 @@ test("switches between app-global and per-repo model scope while worktrees inher
     await window.getByRole("button", { name: "Back to app", exact: true }).click();
     await selectSession(window, "Repo B global session");
     await expectComposerModelState(window, {
-      activeModel: "openai:gpt-5",
+      activeModel: "OpenAI · GPT-5",
       visibleModelLabels: ["GPT-5", "GPT-4o"],
       hiddenModelLabels: ["GPT-4 Turbo"],
     });
@@ -99,7 +99,7 @@ test("switches between app-global and per-repo model scope while worktrees inher
     });
     await expect(window.locator(".chat-header__title")).toHaveText("New thread");
     await expectComposerModelState(window, {
-      activeModel: "openai:gpt-4o",
+      activeModel: "OpenAI · GPT-4o",
       visibleModelLabels: ["GPT-4o", "GPT-4 Turbo"],
       hiddenModelLabels: ["GPT-5"],
     });
@@ -107,7 +107,7 @@ test("switches between app-global and per-repo model scope while worktrees inher
     await openNewThread(window);
     await expect(window.locator(".new-thread__workspace")).toHaveValue(rootWorkspaceA.id);
     await expectNewThreadModelState(window, {
-      activeModel: "openai:gpt-4o",
+      activeModel: "OpenAI · GPT-4o",
       visibleModelLabels: ["GPT-4o", "GPT-4 Turbo"],
       hiddenModelLabels: ["GPT-5"],
     });

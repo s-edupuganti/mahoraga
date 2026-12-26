@@ -76,8 +76,7 @@ interface ComposerPanelProps {
   readonly onSteerQueuedMessage: (messageId: string) => void;
   readonly onSelectSlashCommand: (command: ComposerSlashCommand) => void;
   readonly onSelectSlashOption: (option: ComposerSlashOption) => void;
-  readonly onSetModel: (provider: string, modelId: string) => void;
-  readonly onResendWithModel: (provider: string, modelId: string) => void;
+  readonly onSetModel: (provider: string, modelId: string, resend?: boolean) => void;
   readonly onSetThinking: (level: string) => void;
   readonly modelOnboarding: ModelOnboardingState;
   readonly onOpenModelSettings: (section: ModelOnboardingSettingsSection) => void;
@@ -137,7 +136,6 @@ export function ComposerPanel({
   onSelectSlashCommand,
   onSelectSlashOption,
   onSetModel,
-  onResendWithModel,
   onSetThinking,
   modelOnboarding,
   onOpenModelSettings,
@@ -177,7 +175,9 @@ export function ComposerPanel({
               <ModelRefusedNotice
                 refused={refusedModel}
                 canResend={canResend}
-                onSwitch={canResend ? onResendWithModel : onSetModel}
+                onSwitch={(nextProvider, nextModelId) =>
+                  onSetModel(nextProvider, nextModelId, canResend)
+                }
               />
             ) : (
               <ModelOnboardingNoticeBanner

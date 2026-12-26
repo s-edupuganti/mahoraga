@@ -788,23 +788,17 @@ export default function App() {
   ]
     .filter(Boolean)
     .join(" ");
-  const handleSetSessionModel = (provider: string, modelId: string) => {
+  const handleSetSessionModel = (provider: string, modelId: string, resend = false) => {
     if (!selectedWorkspace || !selectedSession) {
       return;
     }
     void updateSnapshot(setSnapshot, () =>
-      api.setSessionModel(selectedWorkspace.id, selectedSession.id, provider, modelId),
-    ).catch((error: unknown) => {
-      console.error("[renderer] updateSnapshot failed", error);
-    });
-  };
-
-  const handleResendWithModel = (provider: string, modelId: string) => {
-    if (!selectedWorkspace || !selectedSession) {
-      return;
-    }
-    void updateSnapshot(setSnapshot, () =>
-      api.resendWithModel(selectedWorkspace.id, selectedSession.id, provider, modelId),
+      api[resend ? "resendWithModel" : "setSessionModel"](
+        selectedWorkspace.id,
+        selectedSession.id,
+        provider,
+        modelId,
+      ),
     ).catch((error: unknown) => {
       console.error("[renderer] updateSnapshot failed", error);
     });
@@ -1246,7 +1240,6 @@ export default function App() {
                   slashMenu.applySlashOptionSelection(option);
                 }}
                 onSetModel={handleSetSessionModel}
-                onResendWithModel={handleResendWithModel}
                 onSetThinking={handleSetSessionThinking}
                 modelOnboarding={selectedSessionModelOnboarding}
                 onOpenModelSettings={(section) =>
