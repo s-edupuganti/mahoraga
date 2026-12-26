@@ -243,6 +243,31 @@ test("a finished screen step is judged by the mode it ran in", () => {
   expect(ranIn("set_mode", "drive")).toBeUndefined();
 });
 
+test("a screen step is marked only when Freefall may have run some of it", () => {
+  const marked = (lines: string[], mode: string | undefined, ...reply: string[]) =>
+    undoMarkOf({
+      toolName: "mcp__freefall__freefall_act",
+      input: { lines },
+      output: {
+        content: reply.map((text) => ({ type: "text", text })),
+        details: { screenMode: mode },
+      },
+      status: "success",
+    });
+  const acts = "Acts in a live app";
+  const click = ["click 10 20"];
+  const denied = "click 10 20 (denied: risk 1.00 (not confirmed))";
+  expect(marked(click, "drive", "click 10 20 (ok)")).toBe(acts);
+  expect(marked(click, "guide", "click 10 20 (ok)")).toBeUndefined();
+  expect(marked(click, "drive", denied)).toBeUndefined();
+  expect(marked(click, undefined, denied)).toBeUndefined();
+  expect(marked(["click 1 2", ...click], "drive", "click 1 2 (ok)", denied)).toBe(acts);
+  expect(marked(["move 1 2", ...click], "drive", "move 1 2 (ok)", denied)).toBeUndefined();
+  expect(marked(click, "drive", "something unexpected")).toBe(acts);
+  expect(marked(click, "drive", "click 10 20 (error: no acknowledgement)")).toBe(acts);
+  expect(marked(click, undefined, "something unexpected")).toBe("May have acted in a live app");
+});
+
 test("a screen step still running is not marked until its mode is known", () => {
   const running = (input: unknown) =>
     undoMarkOf({ toolName: "mcp__freefall__freefall_run_task", input, status: "running" });

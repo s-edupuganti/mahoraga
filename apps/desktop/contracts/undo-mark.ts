@@ -1,4 +1,5 @@
 import { wasHeldBack } from "./held-step";
+import { screenOutcomeOf } from "./screen-outcome";
 import { SCREEN_LOOK_TOOLS, screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
 import { shellCommands } from "./shell-commands";
 import type { TimelineToolCall } from "./timeline-types";
@@ -268,6 +269,7 @@ function screenReason(step: Step): string | undefined {
   if (tool !== undefined && (SCREEN_LOOK_TOOLS.has(tool) || tool === "set_mode")) {
     return undefined;
   }
+  if (screenOutcomeOf(step) === "stopped") return undefined;
   const ownMode = tool === "run_task" ? inputField(step.input, "mode") : undefined;
   const effect = screenModeEffect(ownMode ?? screenModeOf(step.output));
   if (effect === "points") return undefined;

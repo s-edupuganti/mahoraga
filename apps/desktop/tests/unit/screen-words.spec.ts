@@ -103,3 +103,95 @@ test("other tools keep their own wording", () => {
     expect(screenRowWords({ toolName, input: {}, status: "success" }), toolName).toBeUndefined();
   }
 });
+
+function replied(tool: string, input: unknown, mode: string | undefined, ...reply: string[]) {
+  return screenRowWords({
+    toolName: `mcp__freefall__freefall_${tool}`,
+    input,
+    status: "success",
+    output: {
+      content: reply.map((text) => ({ type: "text", text })),
+      details: mode === undefined ? {} : withScreenMode({ server: "freefall" }, mode),
+    },
+  });
+}
+
+test("a click Freefall ran reads as clicked, whatever its text looks like", () => {
+  expect(replied("act", CLICK, "drive", "click 10 20 (ok)")).toBe("Clicked: click 10 20");
+  expect(replied("act", CLICK, "dry-run", "click 10 20 (ok, would ask user)")).toBe(
+    "Pointed: click 10 20",
+  );
+  const typed = 'type "(denied: no)"';
+  expect(replied("act", { lines: [typed] }, "drive", `${typed} (ok)`)).toBe(`Acted: ${typed}`);
+});
+
+test("a step Freefall stopped reads as not done", () => {
+  for (const outcome of [
+    "denied: risk 1.00 (not confirmed)",
+    'denied: risky element button "Send (ok)" (not confirmed)',
+    "refused: background mode",
+    "skipped: interrupted",
+    "error: stale_target",
+    "error: off_target_window: blocked by another app's window",
+  ]) {
+    expect(replied("act", CLICK, "drive", `click 10 20 (${outcome})`), outcome).toBe(
+      "Not done: click 10 20",
+    );
+  }
+  expect(replied("act", CLICK, "guide", "click 10 20 (refused: guide mode never acts)")).toBe(
+    "Not done: click 10 20",
+  );
+  expect(replied("act", CLICK, undefined, "click 10 20 (denied: risk 1.00)")).toBe(
+    "Not done: click 10 20",
+  );
+});
+
+test("a step Freefall ran only part of says so", () => {
+  const two = { lines: ["click 1 2", "click 3 4"] };
+  const words = "Partly done: click 1 2; click 3 4";
+  expect(replied("act", two, "drive", "click 1 2 (ok)", "click 3 4 (denied: risk 1.00)")).toBe(
+    words,
+  );
+  expect(replied("act", two, "drive", "click 1 2 (ok)")).toBe(words);
+  const half = ["click 1 2 (ok)", "click 3 4 (denied: risk 1.00)"];
+  expect(replied("act", two, "dry-run", ...half)).toBe("Partly pointed: click 1 2; click 3 4");
+  expect(replied("act", two, undefined, ...half)).toBe("Screen step: click 1 2; click 3 4");
+  expect(replied("act", two, "drive", "click 1 2 (denied: risk 1.00)")).toBe(
+    "Not done: click 1 2; click 3 4",
+  );
+});
+
+test("a pointer step is judged by the lines it ran", () => {
+  const input = { instruction: "Click the Apply button" };
+  const ended = (summary: string) => `point "Click the Apply button" (${summary})`;
+  expect(
+    replied("point", input, "drive", "click 1 2 (ok)", ended("pointer done, 1 steps, setup 9 ms")),
+  ).toBe("Clicked: Click the Apply button");
+  expect(
+    replied(
+      "point",
+      input,
+      "drive",
+      "move 1 2 (ok)",
+      "click 1 2 (denied: risk 1.00 (not confirmed))",
+      ended("pointer stopped (command not run: click 1 2), setup 9 ms"),
+    ),
+  ).toBe("Not done: Click the Apply button");
+  expect(replied("point", input, "drive", ended("error: no pointer lane"))).toBe(
+    "Not done: Click the Apply button",
+  );
+  expect(replied("point", input, "drive", ended("pointer done, 1 steps, setup 9 ms"))).toBe(
+    "Screen step: Click the Apply button",
+  );
+});
+
+test("a reply that does not say whether the step ran makes no claim", () => {
+  for (const reply of [
+    "something unexpected",
+    "click 10 20 (error: no acknowledgement)",
+    "click 10 20 (error: target_changed)",
+    "click 10 20 (maybe)",
+  ]) {
+    expect(replied("act", CLICK, "drive", reply), reply).toBe("Screen step: click 10 20");
+  }
+});

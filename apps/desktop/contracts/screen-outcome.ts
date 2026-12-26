@@ -1,0 +1,80 @@
+import { screenToolName } from "./screen-tools";
+import type { TimelineToolCall } from "./timeline-types";
+
+type Step = Pick<TimelineToolCall, "toolName" | "input"> &
+  Partial<Pick<TimelineToolCall, "output" | "status">>;
+
+export type ScreenOutcome = "ran" | "partly" | "stopped" | "unclear";
+
+const NOT_RUN = /^(?:denied|refused|skipped|not drawn):/;
+// Other errors, such as a lost acknowledgement, can follow input that was already sent.
+const NOTHING_SENT =
+  /^error: (?:stale_target|no_target_app|off_target_\w+|element_disabled|background_focus|open_not_found|secure_field|guide_mode|no pointer lane|held|denied)(?::|$)/;
+const CHANGES_NOTHING = /^(?:move|hover|wait|inspect|say|note|task|done)\b/i;
+
+/** The outcome Freefall appends to a line, as in `click 1 2 (ok)`; quoted text may hold brackets. */
+function outcomeOf(line: string): string | undefined {
+  if (!line.endsWith(")")) return undefined;
+  let depth = 0;
+  let quoted = false;
+  for (let index = line.length - 1; index >= 0; index -= 1) {
+    const char = line[index];
+    if (char === '"' && (/\\*$/.exec(line.slice(0, index))?.[0].length ?? 0) % 2 === 0) {
+      quoted = !quoted;
+    } else if (!quoted && char === ")") {
+      depth += 1;
+    } else if (!quoted && char === "(") {
+      depth -= 1;
+      if (depth === 0) return line.slice(index + 1, -1);
+    }
+  }
+  return undefined;
+}
+
+function replyLines(output: unknown): readonly string[] {
+  if (typeof output !== "object" || output === null || !("content" in output)) return [];
+  const { content } = output;
+  if (!Array.isArray(content)) return [];
+  const lines = content.map((part: unknown) =>
+    typeof part === "object" && part !== null && "text" in part && typeof part.text === "string"
+      ? part.text.trim()
+      : "",
+  );
+  return lines.length === 1 && lines[0] === "[]" ? [] : lines;
+}
+
+function askedLineCount(input: unknown): number {
+  return typeof input === "object" &&
+    input !== null &&
+    "lines" in input &&
+    Array.isArray(input.lines)
+    ? input.lines.length
+    : 0;
+}
+
+/** What Freefall's reply says became of an `act` or `point` step; undefined when it lists nothing. */
+export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
+  const tool = screenToolName(step.toolName);
+  if (step.status !== "success" || (tool !== "act" && tool !== "point")) return undefined;
+  const lines = replyLines(step.output);
+  if (lines.length === 0) return undefined;
+
+  let acted = false;
+  let stopped = tool === "act" && lines.length < askedLineCount(step.input);
+  const pointerEnds: string[] = [];
+  for (const line of lines) {
+    const outcome = outcomeOf(line);
+    if (outcome === undefined) return "unclear";
+    if (outcome.startsWith("pointer ")) pointerEnds.push(outcome);
+    else if (/^ok(?:,|$)/.test(outcome)) acted ||= !CHANGES_NOTHING.test(line);
+    else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
+    else return "unclear";
+  }
+  // The pointer's own summary does not say what it sent; only the lines before it do.
+  const explained = pointerEnds.every((end) =>
+    /^pointer (?:done|pressed)\b/.test(end) ? acted || stopped : stopped,
+  );
+  if (!explained) return "unclear";
+  if (!stopped) return "ran";
+  return acted ? "partly" : "stopped";
+}

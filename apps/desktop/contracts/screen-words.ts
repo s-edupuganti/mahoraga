@@ -1,4 +1,5 @@
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
+import { screenOutcomeOf } from "./screen-outcome";
 import { screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
 import type { TimelineToolCall } from "./timeline-types";
 import { truncate } from "./tool-labels";
@@ -51,9 +52,13 @@ function readableName(toolName: string): string {
 }
 
 function actionVerb(step: Step, commands: readonly string[]): string {
+  const outcome = screenOutcomeOf(step);
+  if (outcome === "stopped") return "Not done";
+  if (outcome === "unclear") return "Screen step";
   const effect =
     step.status === "success" ? screenModeEffect(screenModeOf(step.output)) : undefined;
   if (effect === undefined) return "Screen step";
+  if (outcome === "partly") return effect === "points" ? "Partly pointed" : "Partly done";
   if (effect === "points") return "Pointed";
   return commands.every((command) => CLICK.test(command.trim())) ? "Clicked" : "Acted";
 }
