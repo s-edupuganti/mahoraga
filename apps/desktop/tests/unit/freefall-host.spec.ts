@@ -108,3 +108,9 @@ for (const [reply, expected] of [
     expect(await createFreefallHost({ home }).ask("tasks")).toEqual(expected);
   });
 }
+
+test("an answer keeps Freefall's mode and drops the picture", async () => {
+  const host = createFreefallHost({ home });
+  await answer(JSON.stringify({ value: { jpeg: "abc", mode: "dry-run", tasks: [] } }));
+  expect(await host.ask("observe")).toEqual({ kind: "value", mode: "dry-run" });
+});

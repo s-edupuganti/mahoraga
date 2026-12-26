@@ -185,3 +185,52 @@ test("ready ticks the permissions it proves, and the microphone only when allowe
     microphone: false,
   });
 });
+
+test("the mode is looked up only when asked, and says when Freefall can only practise", async () => {
+  const { mac, companion } = setUp();
+  mac.tasks = { kind: "value" };
+  mac.observe = { kind: "value", mode: "dry-run" };
+  await companion.refreshMode();
+  expect(mac.observed).toBe(0);
+  await companion.check();
+  await companion.check();
+  expect(mac.observed).toBe(0);
+  expect(companion.practising()).toBe(false);
+
+  await companion.refreshMode();
+  expect(companion.practising()).toBe(true);
+  mac.observe = { kind: "error", message: "busy" };
+  mac.now += 60_000;
+  await companion.refreshMode();
+  expect(companion.practising()).toBe(true);
+
+  mac.observe = { kind: "value", mode: "background" };
+  mac.now += 60_000;
+  await companion.refreshMode();
+  expect(companion.practising()).toBe(false);
+});
+
+test("asking for the mode often takes few pictures", async () => {
+  const { mac, companion } = setUp();
+  mac.tasks = { kind: "value" };
+  mac.observe = { kind: "value", mode: "background" };
+  await companion.check();
+  await Promise.all([companion.refreshMode(), companion.refreshMode()]);
+  mac.now += 1_000;
+  await companion.refreshMode();
+  expect(mac.observed).toBe(1);
+  mac.now += 5_000;
+  await companion.refreshMode();
+  expect(mac.observed).toBe(2);
+});
+
+test("a Freefall that was closed is not said to be practising", async () => {
+  const { mac, companion } = setUp();
+  mac.tasks = { kind: "value" };
+  mac.observe = { kind: "value", mode: "dry-run" };
+  await companion.check();
+  await companion.refreshMode();
+  mac.tasks = { kind: "no-brain" };
+  await companion.check();
+  expect(companion.practising()).toBe(false);
+});
