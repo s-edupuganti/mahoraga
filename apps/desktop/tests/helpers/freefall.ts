@@ -24,6 +24,7 @@ export async function makeFreefall(home: string) {
   await mkdir(support, { recursive: true });
   await mkdir(join(home, ".freefall"), { mode: 0o700 });
   let accessibility = false;
+  let mode = "background";
   const record = () =>
     writeFile(
       join(support, "readiness.json"),
@@ -34,7 +35,8 @@ export async function makeFreefall(home: string) {
     socket.once("data", (chunk: Buffer) => {
       const { op } = JSON.parse(chunk.toString()) as { op: string };
       const held = op === "observe" && !accessibility;
-      socket.end(`${JSON.stringify(held ? { error: "held" } : { value: [] })}\n`);
+      const value = op === "observe" ? { mode } : [];
+      socket.end(`${JSON.stringify(held ? { error: "held" } : { value })}\n`);
     });
   });
   await new Promise<void>((done) =>
@@ -46,6 +48,9 @@ export async function makeFreefall(home: string) {
     allow: async () => {
       accessibility = true;
       await record();
+    },
+    setMode: (next: string) => {
+      mode = next;
     },
     quit: () => new Promise<void>((done) => brain.close(() => done())),
   };

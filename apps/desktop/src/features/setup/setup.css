@@ -134,3 +134,7 @@
   align-items: center;
   justify-content: space-between;
 }
+
+.setup__status .button {
+  flex-shrink: 0;
+}

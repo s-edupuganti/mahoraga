@@ -17,7 +17,10 @@ const SETTINGS_PANES: Readonly<Record<ScreenPermission, string>> = {
 };
 
 export function createScreenSetup(options: {
-  readonly companion: Pick<FreefallCompanion, "state" | "allowed" | "open">;
+  readonly companion: Pick<
+    FreefallCompanion,
+    "state" | "allowed" | "open" | "practising" | "refreshMode"
+  >;
   readonly offered: boolean;
   readonly openUrl: (url: string) => Promise<void>;
 }): ScreenSetupCapability {
@@ -26,10 +29,14 @@ export function createScreenSetup(options: {
     read: () => {
       if (!options.offered) return null;
       const state = companion.state();
+      companion.refreshMode().catch((error: unknown) => {
+        console.error("[freefall] asking for the mode failed", error);
+      });
       return {
         status: state.status,
         ...(state.status === "failed" ? { message: state.message } : {}),
         allowed: companion.allowed(),
+        practising: companion.practising(),
       };
     },
     openApp: () =>
