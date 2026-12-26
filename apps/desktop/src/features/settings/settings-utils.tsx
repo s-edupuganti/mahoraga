@@ -32,6 +32,13 @@ export function labelForThinking(
   return t(THINKING_LABEL_KEYS[level]);
 }
 
+const PROVIDER_PRODUCT_NAMES: Readonly<Record<string, readonly string[]>> = {
+  anthropic: ["claude"],
+  google: ["gemini"],
+  openai: ["chatgpt", "gpt"],
+  xai: ["grok"],
+};
+
 export function filterProviders(
   providers: readonly RuntimeSnapshot["providers"][number][],
   query: string,
@@ -40,10 +47,11 @@ export function filterProviders(
   if (!normalized) {
     return providers;
   }
-  return providers.filter((provider) =>
-    [provider.id, provider.name, provider.authType].some((value) =>
-      value.toLowerCase().includes(normalized),
-    ),
+  return providers.filter(
+    (provider) =>
+      [provider.id, provider.name, provider.authType].some((value) =>
+        value.toLowerCase().includes(normalized),
+      ) || PROVIDER_PRODUCT_NAMES[provider.id]?.some((name) => name.startsWith(normalized)),
   );
 }
 
