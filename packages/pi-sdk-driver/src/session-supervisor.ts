@@ -54,6 +54,7 @@ import type { RuntimeCommandRecord } from "@pi-gui/session-driver/runtime-types"
 import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { sessionKey } from "@pi-gui/session-driver";
+import { describeModelRefusal } from "./account-models.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
   gatedBuiltinExtensions,
@@ -2901,10 +2902,18 @@ export class SessionSupervisor {
       case "agent_end": {
         // Pi can retry or continue from agent_before_settle after agent_end.
         // Keep one desktop run alive until Pi publishes its settled boundary.
-        record.pendingRunOutcome = determineRunOutcome(
-          event.messages,
-          record.cancellationRequested,
-        );
+        const outcome = determineRunOutcome(event.messages, record.cancellationRequested);
+        record.pendingRunOutcome =
+          outcome.status === "failed" && record.session
+            ? {
+                status: "failed",
+                error: describeModelRefusal(
+                  outcome.error,
+                  record.session.model,
+                  record.session.modelRuntime,
+                ),
+              }
+            : outcome;
         return [sessionUpdatedEvent(record)];
       }
       case "agent_settled": {

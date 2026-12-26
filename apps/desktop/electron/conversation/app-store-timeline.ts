@@ -304,7 +304,7 @@ export function applyTimelineEvent(
         ? latestErrorToolDetail(transcript, metrics.startedAt)
         : undefined;
       const failureLabel = clearerRunFailureLabel(event.error.message, latestToolError);
-      const failureDetail = event.error.code;
+      const failureDetail = event.error.refusedModel ? undefined : event.error.code;
       clearRunState(key, event.sessionRef, state);
       transcript.push(
         makeActivityItem(failureLabel, {

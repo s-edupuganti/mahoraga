@@ -181,6 +181,11 @@ export interface ConversationOwner {
     provider: string,
     modelId: string,
   ): Promise<DesktopAppState>;
+  resendWithModel(
+    target: WorkspaceSessionTarget,
+    provider: string,
+    modelId: string,
+  ): Promise<DesktopAppState>;
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<DesktopAppState>;
   cancelCurrentRun(sessionRef: SessionRef | undefined): Promise<DesktopAppState>;
   sendMessageToSession(
@@ -224,6 +229,8 @@ export function createConversationOwner(store: ConversationOwnerHost): Conversat
       submitComposerToSession(store, sessionRef, text, attachments, options),
     setSessionModel: (target, provider, modelId) =>
       setSessionModel(store, target, provider, modelId),
+    resendWithModel: (target, provider, modelId) =>
+      resendWithModel(store, target, provider, modelId),
     setSessionThinkingLevel: (sessionRef, thinkingLevel) =>
       setSessionThinkingLevel(store, sessionRef, thinkingLevel),
     cancelCurrentRun: (sessionRef) => cancelCurrentRun(store, sessionRef),
@@ -690,6 +697,40 @@ async function setSessionModel(
   });
 }
 
+async function resendWithModel(
+  store: ComposerStore,
+  target: WorkspaceSessionTarget,
+  provider: string,
+  modelId: string,
+): Promise<DesktopAppState> {
+  await store.initialize();
+  const sessionRef = toSessionRef(target);
+  const key = sessionKey(sessionRef);
+  try {
+    await store.driver.setSessionModel(sessionRef, { provider, modelId });
+    syncSessionConfig(store, key, { provider, modelId });
+    const state = await finishSessionChange(
+      store,
+      sessionRef,
+      key,
+      `Model set to ${provider}:${modelId}`,
+    );
+    const message = [...(store.conversationState.transcriptCache.get(key) ?? [])]
+      .reverse()
+      .find((item) => item.kind === "message" && item.role === "user");
+    if (message?.kind !== "message") return state;
+    const attachments = (message.attachments ?? []).map((attachment) => ({
+      ...attachment,
+      id: randomUUID(),
+      name: attachment.name ?? "image",
+    }));
+    await sendMessageToSession(store, sessionRef, message.text, attachments, { keepDraft: true });
+    return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
+  } catch (error) {
+    return store.withSessionError(sessionRef, error);
+  }
+}
+
 async function setSessionThinkingLevel(
   store: ComposerStore,
   sessionRef: SessionRef,
@@ -803,6 +844,7 @@ async function sendMessageToSession(
   attachments: readonly ComposerAttachment[],
   options: {
     readonly rollbackOptimisticMessageOnError?: boolean;
+    readonly keepDraft?: boolean;
   } = {},
 ): Promise<void> {
   const key = sessionKey(sessionRef);
@@ -823,9 +865,11 @@ async function sendMessageToSession(
   store.publishSelectedTranscriptFor(sessionRef);
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
-  store.conversationState.composerDraftsBySession.delete(key);
-  store.conversationState.composerAttachmentsBySession.delete(key);
-  await store.persistComposerAttachments(key, []);
+  if (!options.keepDraft) {
+    store.conversationState.composerDraftsBySession.delete(key);
+    store.conversationState.composerAttachmentsBySession.delete(key);
+    await store.persistComposerAttachments(key, []);
+  }
   try {
     await store.driver.sendUserMessage(sessionRef, {
       text,

@@ -303,6 +303,10 @@ export function buildProviderOptions(
     }));
 }
 
+export function modelOptionLabel(model: RuntimeSnapshot["models"][number]): string {
+  return `${model.providerName} · ${model.label}`;
+}
+
 export function buildModelOptions(
   runtime: RuntimeSnapshot | undefined,
 ): readonly ComposerModelOption[] {
@@ -325,7 +329,7 @@ export function buildModelOptions(
     })
     .map((model: RuntimeSnapshot["models"][number]) => ({
       value: model.modelId,
-      label: `${model.providerName} · ${model.label}`,
+      label: modelOptionLabel(model),
       description: model.modelId,
       providerId: model.providerId,
       modelId: model.modelId,

@@ -360,6 +360,15 @@ export const en = {
     "Also clicks and types in apps in the background; asks before it takes over your mouse and keyboard.",
   "permissionLevel.drive": "Drive",
   "permissionLevel.drive.description": "Also takes over your mouse and keyboard; never asks first.",
+  "modelRefused.signIn": "{provider} says your sign-in cannot use {model}.",
+  "modelRefused.chatGptSignIn": "{provider} says your ChatGPT sign-in cannot use {model}.",
+  "modelRefused.apiKey": "{provider} says your API key cannot use {model}.",
+  "modelRefused.pickAnother": "Choose another model below.",
+  "modelRefused.switch": "Switch to {model}",
+  "modelRefused.switchAndResend": "Switch to {model} and send again",
+  "models.notOffered.title": "Not available to you",
+  "models.notOffered.description":
+    "The provider does not let your current sign-in or key use these. Connect it again to check afresh.",
 } as const;
 
 export type MessageKey = keyof typeof en;

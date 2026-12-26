@@ -101,6 +101,9 @@ export const zhCN: Partial<Messages> = {
   "ui.notConnected": "未连接",
   "ui.connectAProvider": "连接提供方",
   "ui.modelsFromProvidersYouHaveNotSignedInTo": "来自尚未登录的提供方的模型。",
+  "models.notOffered.title": "对你不可用",
+  "models.notOffered.description":
+    "提供方不允许你当前的登录或密钥使用这些模型。重新连接后会再次检查。",
   "ui.showValueModels": "显示 {length} 个模型",
   "ui.default": "默认",
   "ui.images": "图片",
