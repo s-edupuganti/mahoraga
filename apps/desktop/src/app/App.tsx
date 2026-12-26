@@ -43,6 +43,7 @@ import { getDesktopShortcutLabel } from "../../contracts/ipc";
 import { CommandPaletteSurface } from "../features/command-palette/command-palette-surface";
 import { deriveModelOnboardingState } from "../features/settings/model-onboarding";
 import type { SettingsSection } from "../features/settings/settings-view";
+import { useSecondaryView } from "./use-secondary-view";
 import { SecondarySurfaces } from "./secondary-surfaces";
 import { NewThreadView } from "../features/threads/new-thread-view";
 import {
@@ -101,6 +102,7 @@ export default function App() {
   const workbenchWidth = useWorkbenchWidth();
   const snapshot = desktop.snapshot;
   const setSnapshot = desktop.setSnapshot;
+  const { secondarySurfaceView, returnView } = useSecondaryView(snapshot?.activeView);
   const selectedTranscript = desktop.selectedTranscript;
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [settingsWorkspaceId, setSettingsWorkspaceId] = useState("");
@@ -773,12 +775,6 @@ export default function App() {
     );
   }
 
-  const secondarySurfaceView =
-    snapshot.activeView === "settings" ||
-    snapshot.activeView === "skills" ||
-    snapshot.activeView === "extensions"
-      ? snapshot.activeView
-      : null;
   const filesWorkspace = snapshot.workspaces.find(
     (workspace) => workspace.id === workbench.view.files.workspaceId,
   );
@@ -966,7 +962,7 @@ export default function App() {
           onSelectSkillsWorkspace={setSkillsWorkspaceId}
           extensionsWorkspaceId={extensionsWorkspaceId}
           onSelectExtensionsWorkspace={setExtensionsWorkspaceId}
-          onBack={() => setActiveView("threads")}
+          onBack={() => setActiveView(returnView.current)}
           onSelectView={setActiveView}
           onTrySkill={handleTrySkill}
         />
