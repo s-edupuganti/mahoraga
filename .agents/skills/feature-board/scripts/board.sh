@@ -61,7 +61,24 @@ case "$command" in
       --jq ".items[] | select(.content.number == $2 and .content.repository == \"$repo\") | .status")
     [ "$status" = Ready ] || { echo "#$2 is ${status:-not on the board}, not Ready." >&2; exit 1; }
     item=$(item_id "$2")
-    gh issue comment "$2" --repo "$repo" --body "Taken, on branch $3." >/dev/null
+    # Two sessions can both see Ready, so the first "Taken" comment of the last minute decides.
+    comments="repos/$repo/issues/$2/comments"
+    mine=$(gh api "$comments" -f body="Taken, on branch $3." \
+      --jq '"\(.id) \(.created_at | fromdateiso8601 - 60 | todate)"')
+    read -r id since <<<"$mine"
+    withdraw() { gh api -X DELETE "repos/$repo/issues/comments/$id" >/dev/null; }
+    first=$(gh api "$comments?since=$since&per_page=100" \
+      --jq "[.[] | select((.body | startswith(\"Taken, on branch\"))
+        and .created_at >= \"$since\" and .id < $id) | .user.login][0] // empty") || {
+      withdraw
+      echo "Could not check whether someone else took #$2, so it is not claimed." >&2
+      exit 1
+    }
+    if [ -n "$first" ]; then
+      withdraw
+      echo "#$2 was just taken by $first." >&2
+      exit 1
+    fi
     gh issue edit "$2" --repo "$repo" --add-assignee @me >/dev/null
     set_field "$item" Status "In progress"
     echo "#$2 claimed on $3"
