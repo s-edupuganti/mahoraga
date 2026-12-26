@@ -6,6 +6,7 @@ Mahoraga is built on [pi-gui](https://github.com/minghinmatthewlam/pi-gui), so s
 
 - [Using Mahoraga](using-mahoraga.md): for anyone using the app
 - [How Mahoraga works](how-mahoraga-works.md): what we added and where it lives
+- [One layer over chat, the terminal and the screen](chat-shell-and-screen.md): how the three become one kind of step
 - [Contributing](../CONTRIBUTING.md): how to make a change
 - [Repo guidelines](../AGENTS.md): the full rules, for people and agents
 
