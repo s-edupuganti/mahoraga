@@ -1,5 +1,5 @@
 import { wasHeldBack } from "./held-step";
-import { SCREEN_LOOK_TOOLS, screenModeOf, screenToolName } from "./screen-tools";
+import { SCREEN_LOOK_TOOLS, screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
 import { shellCommands } from "./shell-commands";
 import type { TimelineToolCall } from "./timeline-types";
 import { surfaceOf } from "./tool-surface";
@@ -269,9 +269,9 @@ function screenReason(step: Step): string | undefined {
     return undefined;
   }
   const ownMode = tool === "run_task" ? inputField(step.input, "mode") : undefined;
-  const mode = ownMode ?? screenModeOf(step.output);
-  if (mode === "dry-run" || mode === "guide") return undefined;
-  if (mode === "background" || mode === "drive") return "Acts in a live app";
+  const effect = screenModeEffect(ownMode ?? screenModeOf(step.output));
+  if (effect === "points") return undefined;
+  if (effect === "acts") return "Acts in a live app";
   // The mode arrives with the result, so a running step is not marked on a guess.
   return step.status === "running" ? undefined : "May have acted in a live app";
 }

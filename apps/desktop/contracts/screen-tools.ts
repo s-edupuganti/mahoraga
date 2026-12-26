@@ -34,3 +34,9 @@ export function screenModeOf(output: unknown): unknown {
     ? details.screenMode
     : undefined;
 }
+
+/** Whether a mode only shows where to act or really acts; undefined when the mode is not known. */
+export function screenModeEffect(mode: unknown): "points" | "acts" | undefined {
+  if (mode === "dry-run" || mode === "guide") return "points";
+  return mode === "background" || mode === "drive" ? "acts" : undefined;
+}

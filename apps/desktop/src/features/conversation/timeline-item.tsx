@@ -13,6 +13,7 @@ import type {
 } from "../../../contracts/timeline-types";
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
+import { screenRowWords } from "../../../contracts/screen-words";
 import { extensionToolRowLabel } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
 import { undoMarkOf } from "../../../contracts/undo-mark";
@@ -291,10 +292,12 @@ function TimelineToolCallItem({
   const writeTool = isWriteTool(item.toolName);
   const diffText = writeTool ? extractDiffFromOutput(item.output) : undefined;
   const diffStats = diffText ? countDiffStats(diffText) : undefined;
+  const screenWords = screenRowWords(item);
   const compactLabel =
-    extensionLabel === undefined
+    screenWords ??
+    (extensionLabel === undefined
       ? buildCompactLabel(item, diffStats)
-      : extensionToolRowLabel(extensionLabel, item.input);
+      : extensionToolRowLabel(extensionLabel, item.input));
   const filePath = writeTool ? extractFilename(item.input) || undefined : undefined;
   const diffLanguage = diffText && filePath ? extensionToLanguage(filePath) : undefined;
   const inlineDetail = item.status === "error" ? item.detail : undefined;
@@ -345,7 +348,7 @@ function TimelineToolCallItem({
               </span>
             ) : null}
             <span className="timeline-tool__status-pip" aria-hidden="true" />
-            {`${item.toolName} \u00b7 ${statusLabel(item.status)}`}
+            {`${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${statusLabel(item.status)}`}
           </span>
         </button>
         {filePath && onViewFileInDiff ? (
@@ -370,7 +373,7 @@ function TimelineToolCallItem({
             <ImageAttachmentThumb
               className="timeline-tool__image"
               key={`${item.callId}:${index}`}
-              name={`${item.toolName} image ${index + 1}`}
+              name={`${screenWords === undefined ? item.toolName : surface} image ${index + 1}`}
               src={image.src}
             />
           ))}

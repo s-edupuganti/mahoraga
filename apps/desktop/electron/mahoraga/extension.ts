@@ -2,6 +2,7 @@ import type { ExtensionFactory, ToolCallEvent } from "@earendil-works/pi-coding-
 import { levelTooLowReason, userSaidNoReason } from "../../contracts/held-step";
 import type { MahoragaSettings } from "../../contracts/mahoraga";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
+import { screenRequestWords } from "../../contracts/screen-words";
 import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { decide, requiredLevel, type ActionKind } from "./levels";
 import {
@@ -15,20 +16,10 @@ function describeCall(toolName: string, input: Readonly<Record<string, unknown>>
   if (toolName === "bash" && typeof input.command === "string") {
     return input.command;
   }
-  const screenTool = screenToolName(toolName);
-  if (screenTool === "run_task" && typeof input.text === "string") {
-    return input.text;
-  }
-  if (screenTool === "point" && typeof input.instruction === "string") {
-    return input.instruction;
-  }
-  if (screenTool === "act" && Array.isArray(input.lines)) {
-    return input.lines.filter((line): line is string => typeof line === "string").join("; ");
-  }
-  if (screenTool === "set_mode" && typeof input.mode === "string") {
-    return `Switch the screen to ${input.mode} mode`;
-  }
-  return typeof input.path === "string" ? `${toolName} ${input.path}` : toolName;
+  return (
+    screenRequestWords(toolName, input) ??
+    (typeof input.path === "string" ? `${toolName} ${input.path}` : toolName)
+  );
 }
 
 export function createMahoragaExtension(options: {
