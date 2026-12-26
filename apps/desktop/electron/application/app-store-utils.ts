@@ -591,7 +591,7 @@ export function makeToolItem(
   label: string,
   options: Pick<
     Extract<TranscriptMessage, { kind: "tool" }>,
-    "detail" | "metadata" | "input" | "output"
+    "parentCallId" | "detail" | "metadata" | "input" | "output"
   > = {},
 ): TranscriptMessage {
   return {

@@ -234,6 +234,8 @@ export interface ToolStartedEvent extends SessionEventBase {
   readonly type: "toolStarted";
   readonly toolName: string;
   readonly callId: string;
+  /** The call whose tool made this one, as a codemode script does. */
+  readonly parentCallId?: string;
   readonly input?: unknown;
 }
 
