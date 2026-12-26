@@ -8,6 +8,7 @@ const RELEASES_PAGE = "https://github.com/minghinmatthewlam/pi-gui/releases";
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const INITIAL_DELAY_MS = 15_000; // 15 seconds after launch
 const FETCH_TIMEOUT_MS = 10_000; // give up on a hung request
+export const UPDATE_CHECKS_ENABLED: boolean = false;
 
 export type UpdateCheckResult =
   | { status: "up-to-date"; currentVersion: string; latestVersion: string }
@@ -120,6 +121,9 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
 }
 
 export function initUpdateChecker(): () => void {
+  if (!UPDATE_CHECKS_ENABLED) {
+    return () => {};
+  }
   // Dedupe notifications per version so a still-unactioned update doesn't
   // re-notify on every 4-hour poll.
   let lastNotifiedVersion: string | undefined;

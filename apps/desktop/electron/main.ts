@@ -60,7 +60,12 @@ import { resolveExistingWorkspacePath } from "./platform/files/workspace-paths";
 import { MAIN_DEV_RELOAD_MARKER } from "./dev-reload-main-probe";
 import { NotificationManager } from "./platform/notification-manager";
 import { NotificationPermissionService } from "./platform/notification-permission";
-import { checkForUpdate, initUpdateChecker, openReleasesPage } from "./platform/update-checker";
+import {
+  checkForUpdate,
+  initUpdateChecker,
+  openReleasesPage,
+  UPDATE_CHECKS_ENABLED,
+} from "./platform/update-checker";
 import { ThemeManager } from "./platform/theme-manager";
 import { EditorService } from "./platform/editors/editor-service";
 import { windowBackgroundFor } from "../contracts/theme";
@@ -849,13 +854,14 @@ function installApplicationMenu(): void {
         {
           id: CHECK_FOR_UPDATES_MENU_ITEM_ID,
           label: "Check for Updates…",
+          visible: UPDATE_CHECKS_ENABLED,
           click: () => {
             void runManualUpdateCheck().catch((error: unknown) => {
               console.error("[main] runManualUpdateCheck failed", error);
             });
           },
         },
-        { type: "separator" },
+        { type: "separator", visible: UPDATE_CHECKS_ENABLED },
         { role: "services" },
         { type: "separator" },
         { role: "hide" },
