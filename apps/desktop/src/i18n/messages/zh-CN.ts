@@ -169,6 +169,7 @@ export const zhCN: Partial<Messages> = {
   "settings.general.setup.title": "首次启动设置",
   "settings.general.setup.description": "在一处连接模型、开启屏幕控制并选择权限级别。",
   "settings.general.setup.open": "打开设置向导",
+  "setup.folder.change": "选择其他文件夹",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":
     "智能体在必须询问你之前可以做多少事。更改会从它的下一步起在所有对话中生效。",
