@@ -26,6 +26,8 @@ Pi runs the agent. We do not fork it: our code joins through Pi's own extension 
 
 ## What happens on each step
 
+This is the short version. [One layer over chat, the terminal and the screen](chat-shell-and-screen.md) covers how the three are joined, and how to add another.
+
 1. Pi is about to run a tool, and the extension's `tool_call` hook runs first (`electron/mahoraga/extension.ts`).
 2. `classifyToolCall` gives the call a surface (chat, shell or screen) and a kind: read, observe, point, write, act or drive.
 3. If it may change Mahoraga's or Pi's own settings, it is treated as needing Drive.

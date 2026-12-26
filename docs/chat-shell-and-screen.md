@@ -1,0 +1,125 @@
+# One layer over chat, the terminal and the screen
+
+An agent in Mahoraga can talk, run commands and act on the screen in one thread. This page explains how those three are made to look the same to the rest of the app: to the permission check, the thread, the counts and the saved history.
+
+## The idea
+
+**Every action the agent takes is a Pi tool call.** Running `ls`, editing a file and clicking a button through Freefall all arrive as the same thing: a tool name, an input, and later a status and an output. We call one of these a **step**.
+
+So the layer is not a framework with an adapter for each world. It is a few small functions that take a step and answer a question about it. The permission check, the thread and the counts all ask the same functions, so they cannot disagree about a step.
+
+```mermaid
+flowchart TD
+  A[Agent asks to run a tool] --> B[Which surface? What kind of action?]
+  B --> C{Is the level high enough?}
+  C -- no, and the level is Talk or the person says no --> H[Held back, with a reason]
+  C -- yes, or the person says yes --> D[Tool runs]
+  D --> E[Files and commands: Pi's own tools]
+  D --> F[Screen: Freefall, over MCP]
+  D --> G[Everything else: extensions, other MCP servers]
+  E --> R[One row in the thread]
+  F --> R
+  G --> R
+  H --> R
+```
+
+## The three surfaces
+
+A step's **surface** is chat, shell or screen. `surfaceOf` in `apps/desktop/contracts/tool-surface.ts` decides from the tool's name alone:
+
+| Surface | Which tools                                                               | Who runs them               |
+| ------- | ------------------------------------------------------------------------- | --------------------------- |
+| shell   | `read`, `grep`, `find`, `ls`, `bash`, `powershell`, `edit`, `write`       | Pi, on this Mac             |
+| screen  | Any tool of the MCP server named `freefall` (`mcp__freefall__…`)          | The Freefall app            |
+| chat    | Every other tool: extensions, other MCP servers, threads that run threads | Whoever registered the tool |
+
+The agent's plain replies are messages, not steps. They have no surface and are never checked.
+
+## The questions the layer answers
+
+| Question                         | Function                                                              | Used by                          |
+| -------------------------------- | --------------------------------------------------------------------- | -------------------------------- |
+| Which surface is this?           | `surfaceOf` in `contracts/tool-surface.ts`                            | The check, the row, the count    |
+| What kind of action is it?       | `classifyToolCall` in `electron/mahoraga/surface.ts`                  | The check                        |
+| May it run?                      | `decide` in `electron/mahoraga/levels.ts`                             | The check                        |
+| Was it held back?                | `wasHeldBack` in `contracts/held-step.ts`                             | The undo mark                    |
+| Can it be undone?                | `undoMarkOf` in `contracts/undo-mark.ts`                              | The row                          |
+| What do we call a screen step?   | `screenRowWords`, `screenRequestWords` in `contracts/screen-words.ts` | The row, the permission question |
+| Did a screen step really happen? | `screenOutcomeOf` in `contracts/screen-outcome.ts`                    | The row, the undo mark           |
+| How many so far?                 | `countSurfaces` in `src/features/threads/count-surfaces.ts`           | The thread header                |
+
+Paths are inside `apps/desktop`. The functions in `contracts/` are plain and need neither Electron nor Node, so the main process and the window share one answer.
+
+## From action to permission
+
+The six kinds of action line up with the permission levels, whatever the surface:
+
+| Kind    | Level it needs | Shell                       | Screen                                            | Chat                      |
+| ------- | -------------- | --------------------------- | ------------------------------------------------- | ------------------------- |
+| read    | Look           | Reading files, `git status` |                                                   | `codemode`, `tool_search` |
+| observe | Look           |                             | Looking at the screen, asking about it, stopping  |                           |
+| point   | Point          |                             | Acting while Freefall is in dry-run or guide mode |                           |
+| write   | Write          | Any other command or edit   |                                                   | Every other tool          |
+| act     | Act            |                             | Acting in background mode                         |                           |
+| drive   | Drive          |                             | Acting in drive mode, or in an unknown mode       |                           |
+
+Below the level a step needs, the person is asked. A yes covers that kind of action until the task ends. Two exceptions:
+
+- At Talk, nothing is asked: every step is refused.
+- A shell or chat step that may change Mahoraga's or Pi's own settings counts as Drive, and a yes covers that one step only.
+
+Switching Freefall's mode needs the level of the mode it switches to.
+
+In code mode, the agent writes a script that calls other tools. Those inner steps go through the same check and get their own rows. A bash script does not work this way: it is one step, whatever it runs.
+
+## Where the three really differ
+
+The layer does not hide these, because hiding them would be wrong:
+
+- **Freefall has a mode, and it changes what a step means.** The same `act` tool may only point or may take the mouse. The extension remembers the last mode Freefall reported. When a step may have changed it, the mode is unknown and the next action counts as Drive.
+- **A screen step's name is not enough afterwards.** The mode it ran in is saved with its result as `screenMode`, so the row still tells pointing from clicking after a restart.
+- **Freefall can answer "success" for something it refused.** `screenOutcomeOf` reads its reply line by line, so a refused click says "Not done" instead of "Clicked".
+- **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match. Shell tools are always there.
+- **Screen steps carry pictures.** Only the newest goes to the model (`electron/mahoraga/captures.ts`).
+
+## What is saved
+
+Pi saves each step in the thread's session file: tool name, input, status and output. Surfaces, marks, words and counts are **not** saved. They are worked out again each time from the step, so live and reopened threads agree, and a better rule also improves old threads.
+
+Two things are added to a step's saved result, because they could not be worked out later:
+
+- `screenMode`, as above
+- `nestedOutputs`: the replies of screen steps that ran inside a script, up to 32 KB, since Pi keeps only their input, status and error
+
+## What the layer does not cover
+
+- **The Terminal panel is yours, not the agent's.** Commands you type there are not steps. They are not checked, marked or counted.
+- **It is a check, not a sandbox.** Once a command runs, the layer does not see what it does.
+- **"Cannot be undone" is a list of known cases.** For the shell it knows commands such as `rm` and `git push`. A step without the mark may still be hard to undo.
+- **It trusts the name `freefall`.** An MCP server the person adds under that name is treated as the screen.
+- **One level covers every thread.** It is an app setting, not a thread setting.
+- **Mahoraga's and Pi's settings have a tripwire, not a wall.** The extra question comes only when a step names the path plainly. A command that builds the path from a variable, or a script that writes there, is not caught. A project's own `.pi/settings.json` is not covered.
+- **Lowering the level does not take back a yes.** A yes given earlier in a task still covers that kind of step until the task ends, unless the level is lowered to Talk, which refuses everything.
+
+## Changing it
+
+**A new Freefall tool:** add it to `SCREEN_LOOK_TOOLS` or `SCREEN_ACT_TOOLS` in `contracts/screen-tools.ts` and give it words in `screen-words.ts`. Until then it needs Drive, and its row says "Screen step".
+
+**A new surface,** for example a browser:
+
+1. Add it to `SURFACES` in `contracts/mahoraga.ts`. That is a `contract:` change, so the other person reviews it.
+2. Teach `surfaceOf` its tool names.
+3. Give its tools a kind in `classifyToolCall`. Treat anything unknown as needing more permission.
+4. Say what cannot be undone in `undoMarkOf`. To show a count in the thread header, add it to `countSurfaces` and to the list in `src/features/threads/chat-header-actions.tsx`.
+5. If its tools can come and go, register and unregister them the way `electron/freefall/extension.ts` does.
+
+The permission question, the thread row and the saved history then work without changes.
+
+## Tests to read
+
+In `apps/desktop/tests`:
+
+- `unit/tool-surface.spec.ts`, `unit/mahoraga-surface.spec.ts` and `unit/mahoraga-levels.spec.ts`: the rules
+- `unit/mahoraga-extension.spec.ts`: the check on each step
+- `unit/undo-mark.spec.ts` and `unit/screen-words.spec.ts`: marks and words
+- `core/mahoraga-mvp-walkthrough.spec.ts`: all three surfaces in one thread, then again after a restart
