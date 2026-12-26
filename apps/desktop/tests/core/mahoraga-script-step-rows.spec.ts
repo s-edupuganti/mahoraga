@@ -33,7 +33,7 @@ return "script finished";
 const ROWS = [
   { surface: "chat", text: "codemode · done" },
   { surface: "shell", text: "bash · done" },
-  { surface: "screen", text: `${ACT} · done` },
+  { surface: "screen", text: "Screen step: click 10 20" },
   { surface: "shell", text: "bash · failed" },
 ];
 
@@ -56,6 +56,7 @@ async function expectRows(window: Page) {
     await expect(row).toContainText(text);
   }
   await expect(rows.nth(1)).toContainText("touch from-script.txt");
+  await expect(rows.nth(2).locator(".timeline-tool__meta-inline")).toHaveText(/done$/);
   await expect(window.getByTestId("thread-surface-counts")).toHaveText(/^shell 2\W*screen 1$/);
 }
 
