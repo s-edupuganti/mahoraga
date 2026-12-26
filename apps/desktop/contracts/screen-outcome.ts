@@ -1,15 +1,18 @@
-import { screenToolName } from "./screen-tools";
+import { screenModeOf, screenToolName } from "./screen-tools";
 import type { TimelineToolCall } from "./timeline-types";
 
 type Step = Pick<TimelineToolCall, "toolName" | "input"> &
   Partial<Pick<TimelineToolCall, "output" | "status">>;
 
-export type ScreenOutcome = "ran" | "partly" | "stopped" | "unclear";
+export type ScreenOutcome = "ran" | "practised" | "partly" | "stopped" | "unclear";
 
 const NOT_RUN = /^(?:denied|refused|skipped|not drawn):/;
 // Other errors, such as a lost acknowledgement, can follow input that was already sent.
 const NOTHING_SENT =
   /^error: (?:stale_target|no_target_app|off_target_\w+|element_disabled|background_focus|open_not_found|secure_field|guide_mode|no pointer lane|held|denied)(?::|$)/;
+const FREEFALL_ERROR = /^Error executing tool freefall_\w+: /;
+const DRAWS =
+  /^(?:ink|point(?!\s*")|circle|arrow|highlight|box|clear|ellipse|line|stroke|step|label|card|text|pen|marker|erase|answer)\b/i;
 const CHANGES_NOTHING = /^(?:move|hover|wait|inspect|say|note|task|done)\b/i;
 
 /** The outcome Freefall appends to a line, as in `click 1 2 (ok)`; quoted text may hold brackets. */
@@ -59,22 +62,32 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
   const lines = replyLines(step.output);
   if (lines.length === 0) return undefined;
 
+  const dryRun = screenModeOf(step.output) === "dry-run";
   let acted = false;
+  let practised = false;
   let stopped = tool === "act" && lines.length < askedLineCount(step.input);
   const pointerEnds: string[] = [];
   for (const line of lines) {
     const outcome = outcomeOf(line);
     if (outcome === undefined) return "unclear";
     if (outcome.startsWith("pointer ")) pointerEnds.push(outcome);
-    else if (/^ok(?:,|$)/.test(outcome)) acted ||= !CHANGES_NOTHING.test(line);
-    else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
+    else if (/^ok(?:,|$)/.test(outcome)) {
+      if (/^ok, simulated\b/.test(outcome) || (dryRun && !DRAWS.test(line))) practised = true;
+      else acted ||= !CHANGES_NOTHING.test(line);
+    } else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
     else return "unclear";
   }
   // The pointer's own summary does not say what it sent; only the lines before it do.
   const explained = pointerEnds.every((end) =>
-    /^pointer (?:done|pressed)\b/.test(end) ? acted || stopped : stopped,
+    /^pointer (?:done|pressed)\b/.test(end) ? acted || practised || stopped : stopped,
   );
   if (!explained) return "unclear";
-  if (!stopped) return "ran";
+  if (!stopped) return practised ? "practised" : "ran";
   return acted ? "partly" : "stopped";
+}
+
+export function screenRefusalOf(step: Step): string | undefined {
+  if (step.status !== "error" || screenToolName(step.toolName) === undefined) return undefined;
+  const text = replyLines(step.output).join("\n");
+  return FREEFALL_ERROR.test(text) ? text.replace(FREEFALL_ERROR, "") : undefined;
 }

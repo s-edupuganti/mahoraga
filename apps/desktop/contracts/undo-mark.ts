@@ -269,7 +269,8 @@ function screenReason(step: Step): string | undefined {
   if (tool !== undefined && (SCREEN_LOOK_TOOLS.has(tool) || tool === "set_mode")) {
     return undefined;
   }
-  if (screenOutcomeOf(step) === "stopped") return undefined;
+  const outcome = screenOutcomeOf(step);
+  if (outcome === "stopped" || outcome === "practised") return undefined;
   const ownMode = tool === "run_task" ? inputField(step.input, "mode") : undefined;
   const effect = screenModeEffect(ownMode ?? screenModeOf(step.output));
   if (effect === "points") return undefined;
