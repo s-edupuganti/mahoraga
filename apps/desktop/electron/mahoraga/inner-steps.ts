@@ -1,0 +1,48 @@
+import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import type { NestedOutput, NestedOutputs } from "@pi-gui/session-driver";
+import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
+import type { ScreenMode } from "./surface";
+
+const MAX_SAVED_BYTES = 32 * 1024;
+
+export function innerStepOutput(
+  { toolName, content, isError }: ToolResultEvent,
+  mode: ScreenMode | undefined,
+): NestedOutput | undefined {
+  const tool = screenToolName(toolName);
+  if (tool === undefined || !SCREEN_ACT_TOOLS.has(tool)) return undefined;
+  const replies = !isError && tool !== "run_task";
+  if (!replies && mode === undefined) return undefined;
+  return {
+    ...(replies
+      ? {
+          content: content.map((part) => ({
+            type: "text",
+            text: part.type === "text" ? part.text : "[image]",
+          })),
+        }
+      : {}),
+    ...(mode ? { details: withScreenMode(undefined, mode) } : {}),
+  };
+}
+
+/**
+ * The outputs of the steps `callId` made, keyed as the driver reads them. One that does not fit is
+ * left out whole: a mode saved without its reply would show a stopped step as done.
+ */
+export function nestedOutputsOf(
+  callId: string,
+  outputs: ReadonlyMap<string, NestedOutput>,
+): NestedOutputs | undefined {
+  const saved: Record<string, NestedOutput> = {};
+  let bytes = 0;
+  for (const [id, output] of outputs) {
+    if (!id.startsWith(`${callId}/`)) continue;
+    const key = id.slice(callId.length + 1);
+    const size = Buffer.byteLength(JSON.stringify({ [key]: output }));
+    if (bytes + size > MAX_SAVED_BYTES) continue;
+    bytes += size;
+    saved[key] = output;
+  }
+  return bytes > 0 ? saved : undefined;
+}

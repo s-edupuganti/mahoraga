@@ -75,6 +75,8 @@ export type {
   ExtensionCard,
   ExtensionCardRow,
   ExtensionCardTone,
+  NestedOutput,
+  NestedOutputs,
   SessionTranscriptCard,
   SessionTranscriptCustomMessage,
   SessionTranscriptImageAttachment,

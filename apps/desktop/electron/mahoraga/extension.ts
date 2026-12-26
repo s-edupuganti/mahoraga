@@ -1,9 +1,11 @@
 import type { ExtensionFactory, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import type { NestedOutput } from "@pi-gui/session-driver";
 import { levelTooLowReason, userSaidNoReason } from "../../contracts/held-step";
 import type { MahoragaSettings } from "../../contracts/mahoraga";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
 import { screenRequestWords } from "../../contracts/screen-words";
 import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
+import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel, type ActionKind } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import {
@@ -43,6 +45,7 @@ export function createMahoragaExtension(options: {
   return (pi) => {
     const granted = new Set<ActionKind>();
     const stepModes = new Map<string, ScreenMode>();
+    const innerOutputs = new Map<string, NestedOutput>();
     const letRun = ({ toolCallId, toolName, input }: ToolCallEvent) => {
       const screenTool = screenToolName(toolName);
       if (changesScreenMode(screenTool, input)) {
@@ -59,11 +62,19 @@ export function createMahoragaExtension(options: {
       } else if (changesScreenMode(screenTool, event.input)) {
         screenMode = undefined;
       }
-      const stepMode = stepModes.get(event.toolCallId);
+      const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
-      return stepMode && stepMode === screenMode
-        ? { details: withScreenMode(event.details, stepMode) }
-        : undefined;
+      const stepMode = startMode === screenMode ? startMode : undefined;
+      if (event.parentToolCallId !== undefined) {
+        const output = innerStepOutput(event, stepMode);
+        if (output) innerOutputs.set(event.toolCallId, output);
+      } else {
+        const nestedOutputs = nestedOutputsOf(event.toolCallId, innerOutputs);
+        if (nestedOutputs) {
+          return { details: { ...(event.details as object | undefined), nestedOutputs } };
+        }
+      }
+      return stepMode ? { details: withScreenMode(event.details, stepMode) } : undefined;
     });
     pi.on("message_end", async ({ message }, ctx) => {
       const sessionFile = ctx.sessionManager.getSessionFile();
@@ -80,6 +91,7 @@ export function createMahoragaExtension(options: {
     pi.on("agent_start", () => {
       granted.clear();
       stepModes.clear();
+      innerOutputs.clear();
     });
     pi.on("tool_call", async (event, ctx) => {
       const level = options.settings().defaultLevel;

@@ -214,3 +214,47 @@ await test("saved nested calls follow the call that made them, with what Pi kept
     ["a", "a/1", "a/2", "a/1/1", "b"],
   );
 });
+
+await test("an output an extension kept for a nested call is read back onto that call's row", () => {
+  const details = { screenMode: "guide" };
+  const content = [{ type: "text", text: "point 1 2 (ok)" }];
+  const transcript = transcriptFromMessages([
+    {
+      role: "assistant",
+      id: "reply",
+      content: [{ type: "toolCall", id: "a", name: "codemode", arguments: {} }],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "a",
+      toolName: "codemode",
+      content: [],
+      details: {
+        nestedOutputs: { "1": { content, details }, "2": { details }, "3/1": { details }, "4": 7 },
+      },
+      isError: false,
+      nestedCalls: {
+        calls: [
+          { id: "a/1", name: "act", status: "ok" },
+          { id: "a/2", name: "act", status: "error", error: "Lost" },
+          { id: "a/3/1", name: "act", status: "ok" },
+          { id: "a/4", name: "act", status: "ok" },
+          { id: "a/5", name: "act", status: "ok" },
+        ],
+        complete: true,
+      },
+    },
+  ]);
+  assert.deepEqual(
+    transcript.flatMap((item) =>
+      item.kind === "tool" && item.parentCallId !== undefined ? [[item.callId, item.output]] : [],
+    ),
+    [
+      ["a/1", { content, details }],
+      ["a/2", { content: [{ type: "text", text: "Lost" }], details }],
+      ["a/3/1", { details }],
+      ["a/4", undefined],
+      ["a/5", undefined],
+    ],
+  );
+});

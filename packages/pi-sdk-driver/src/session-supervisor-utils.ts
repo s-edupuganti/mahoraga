@@ -382,7 +382,7 @@ function transcriptFromSources(
   const transcript: SessionTranscriptItem[] = [];
   const toolIndexByCallId = new Map<string, number>();
   const cardIndexById = new Map<string, number>();
-  const nestedCallsByCallId = new Map<string, readonly NestedToolCallRecord[]>();
+  const nestedCallsByCallId = new Map<string, readonly NestedCall[]>();
 
   for (const [index, source] of sources.entries()) {
     if (source.kind === "card") {
@@ -408,7 +408,7 @@ function transcriptFromSources(
     if (role === "toolResult") {
       applyToolResult(transcript, toolIndexByCallId, message, createdAt);
       if (typeof message.toolCallId === "string") {
-        nestedCallsByCallId.set(message.toolCallId, nestedCallsOf(message));
+        nestedCallsByCallId.set(message.toolCallId, nestedCallsOf(message, message.toolCallId));
       }
       continue;
     }
@@ -463,20 +463,34 @@ function transcriptFromSources(
   );
 }
 
-function nestedCallsOf(message: Record<string, unknown>): readonly NestedToolCallRecord[] {
-  const { nestedCalls } = message;
-  if (!isRecord(nestedCalls) || !Array.isArray(nestedCalls.calls)) return [];
-  return nestedCalls.calls.filter(
-    (call): call is NestedToolCallRecord =>
-      isRecord(call) && typeof call.id === "string" && typeof call.name === "string",
-  );
+interface NestedCall extends NestedToolCallRecord {
+  readonly keptOutput?: Readonly<Record<string, unknown>>;
 }
 
-/** Pi keeps a nested call's arguments, status and error text, never its result. */
+function nestedCallsOf(message: Record<string, unknown>, callId: string): readonly NestedCall[] {
+  const { nestedCalls, details } = message;
+  if (!isRecord(nestedCalls) || !Array.isArray(nestedCalls.calls)) return [];
+  const outputs = isRecord(details) && isRecord(details.nestedOutputs) ? details.nestedOutputs : {};
+  return nestedCalls.calls
+    .filter(
+      (call): call is NestedToolCallRecord =>
+        isRecord(call) && typeof call.id === "string" && typeof call.name === "string",
+    )
+    .map((call) => {
+      const keptOutput = outputs[call.id.slice(callId.length + 1)];
+      return isRecord(keptOutput) ? { ...call, keptOutput } : call;
+    });
+}
+
+/** Pi keeps a nested call's arguments, status and error text; an extension may keep its output. */
 function transcriptItemFromNestedCall(
-  call: NestedToolCallRecord,
+  call: NestedCall,
   createdAt: string,
 ): SessionTranscriptToolCall {
+  const output = {
+    ...(call.error ? { content: [{ type: "text", text: call.error }] } : {}),
+    ...call.keptOutput,
+  };
   return {
     kind: "tool",
     id: call.id,
@@ -486,7 +500,7 @@ function transcriptItemFromNestedCall(
     toolName: call.name,
     status: call.status === "ok" ? "success" : "error",
     ...(call.arguments !== undefined ? { input: call.arguments } : {}),
-    ...(call.error ? { output: { content: [{ type: "text", text: call.error }] } } : {}),
+    ...(Object.keys(output).length > 0 ? { output } : {}),
     createdAt,
   };
 }
