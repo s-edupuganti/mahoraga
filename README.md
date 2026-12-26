@@ -1,3 +1,5 @@
+<img src="./apps/desktop/resources/icon.svg" alt="" width="96" height="96">
+
 # mahoraga
 
 One Mac app for chat, a terminal and screen control, sharing one session.
