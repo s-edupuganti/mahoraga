@@ -1,0 +1,310 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { DesktopAppState } from "../../../contracts/desktop-state";
+import type { PiDesktopApi } from "../../../contracts/ipc";
+import type { ScreenPermission } from "../../../contracts/mahoraga";
+import { SCREEN_PERMISSIONS, type ScreenSetup } from "../../../contracts/setup";
+import { useTranslation } from "../../i18n";
+import { trapDialogFocus } from "../../ui/dialog-focus";
+import { deriveModelOnboardingState } from "../settings/model-onboarding";
+import { getEffectiveModelRuntime } from "../settings/model-settings";
+
+/** The providers most people have a key for; every other one is in full settings. */
+const PROVIDER_IDS = ["anthropic", "openai", "google", "openrouter"];
+
+interface SetupViewProps {
+  readonly api: PiDesktopApi;
+  readonly state: DesktopAppState;
+  readonly screen: ScreenSetup;
+  readonly onState: (state: DesktopAppState) => void;
+  /** Leaves setup for a view of the app, or for the one underneath. */
+  readonly onClose: (view?: "new-thread" | "settings") => void;
+}
+
+export function SetupView({ api, state, screen, onState, onClose }: SetupViewProps) {
+  const { t } = useTranslation();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const workspace =
+    state.workspaces.find((entry) => entry.id === state.selectedWorkspaceId) ?? state.workspaces[0];
+  const runtime = getEffectiveModelRuntime(state, workspace);
+  const { defaultProvider, defaultModelId } = runtime?.settings ?? {};
+  const connected = !deriveModelOnboardingState(runtime, {
+    provider: defaultProvider,
+    modelId: defaultModelId,
+  }).requiresModelSelection;
+  const modelLabel =
+    runtime?.models.find(
+      (model) => model.providerId === defaultProvider && model.modelId === defaultModelId,
+    )?.label ?? defaultModelId;
+
+  useEffect(() => dialogRef.current?.focus(), []);
+
+  return (
+    <div
+      aria-labelledby="setup-title"
+      aria-modal="true"
+      className="setup"
+      data-testid="setup"
+      ref={dialogRef}
+      role="dialog"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === "Tab") trapDialogFocus(event, dialogRef.current);
+      }}
+    >
+      <div className="setup__drag" />
+      <div className="setup__content">
+        <header>
+          <h1 className="setup__title" id="setup-title">
+            {t("setup.title")}
+          </h1>
+          <p className="setup__muted">{t("setup.intro")}</p>
+        </header>
+
+        {workspace ? null : (
+          <Step title={t("setup.folder.title")} body={t("setup.folder.body")}>
+            <button
+              className="button button--primary"
+              type="button"
+              onClick={() => {
+                api.pickWorkspace().then(onState, (error: unknown) => {
+                  console.error("[setup] pickWorkspace failed", error);
+                });
+              }}
+            >
+              {t("setup.folder.choose")}
+            </button>
+          </Step>
+        )}
+
+        <Step title={t("setup.model.title")} body={t("setup.model.body")} done={connected}>
+          {connected ? (
+            <p role="status">{t("setup.model.connected", { name: modelLabel ?? "" })}</p>
+          ) : (
+            <ConnectModel
+              api={api}
+              providers={runtime?.providers ?? []}
+              workspaceId={workspace?.id}
+              onState={onState}
+            />
+          )}
+        </Step>
+
+        <ScreenStep api={api} screen={screen} />
+
+        <footer className="setup__footer">
+          <button
+            className="button button--ghost"
+            type="button"
+            onClick={() => onClose("settings")}
+          >
+            {t("setup.settings")}
+          </button>
+          {connected ? (
+            <button
+              className="button button--primary"
+              type="button"
+              onClick={() => onClose("new-thread")}
+            >
+              {t("setup.start")}
+            </button>
+          ) : (
+            <button className="button button--ghost" type="button" onClick={() => onClose()}>
+              {t("setup.skip")}
+            </button>
+          )}
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function Step(props: {
+  readonly title: string;
+  readonly body: string;
+  readonly done?: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section className="setup__step">
+      <h2 className="setup__step-title">
+        {props.title}
+        {props.done ? <Tick /> : null}
+      </h2>
+      <p className="setup__muted">{props.body}</p>
+      {props.children}
+    </section>
+  );
+}
+
+function Tick() {
+  return (
+    <span aria-hidden="true" className="setup__tick">
+      ✓
+    </span>
+  );
+}
+
+function ConnectModel(props: {
+  readonly api: PiDesktopApi;
+  readonly providers: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly oauthSupported: boolean;
+  }[];
+  readonly workspaceId: string | undefined;
+  readonly onState: (state: DesktopAppState) => void;
+}) {
+  const { api, workspaceId, onState } = props;
+  const { t } = useTranslation();
+  const [providerId, setProviderId] = useState(PROVIDER_IDS[0]!);
+  const [apiKey, setApiKey] = useState("");
+  const [pending, setPending] = useState<"key" | "sign-in" | null>(null);
+  const [error, setError] = useState<string>();
+  const providers = PROVIDER_IDS.flatMap(
+    (id) => props.providers.find((provider) => provider.id === id) ?? [],
+  );
+  const provider = providers.find((entry) => entry.id === providerId);
+  const name = provider?.name ?? "";
+
+  const run = (kind: "key" | "sign-in", action: () => Promise<DesktopAppState>) => {
+    setPending(kind);
+    setError(undefined);
+    action()
+      .then((next) => {
+        setError(next.lastError);
+        onState(next);
+      })
+      .catch((failure: unknown) => {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      })
+      .finally(() => setPending(null));
+  };
+
+  const connect = (event: FormEvent) => {
+    event.preventDefault();
+    if (!workspaceId || !apiKey.trim()) return;
+    run("key", () => api.connectProvider(workspaceId, providerId, apiKey.trim()));
+  };
+
+  const signIn = () => {
+    if (!workspaceId) return;
+    run("sign-in", async () => {
+      const next = await api.loginProvider(workspaceId, providerId);
+      return next.lastError ? next : api.useRecommendedModel(workspaceId, providerId);
+    });
+  };
+
+  const disabled = !workspaceId || pending !== null;
+  return (
+    <form className="setup__form" onSubmit={connect}>
+      <select
+        aria-label={t("setup.model.provider")}
+        className="settings-search"
+        disabled={disabled}
+        value={providerId}
+        onChange={(event) => {
+          setProviderId(event.target.value);
+          setError(undefined);
+        }}
+      >
+        {providers.map((entry) => (
+          <option key={entry.id} value={entry.id}>
+            {entry.name}
+          </option>
+        ))}
+      </select>
+      <input
+        aria-label={t("setup.model.key", { name })}
+        autoComplete="off"
+        className="settings-search"
+        disabled={disabled}
+        placeholder={t("setup.model.key", { name })}
+        type="password"
+        value={apiKey}
+        onChange={(event) => setApiKey(event.target.value)}
+      />
+      <button
+        className="button button--primary"
+        disabled={disabled || !apiKey.trim()}
+        type="submit"
+      >
+        {pending === "key" ? t("setup.model.connecting") : t("setup.model.connect")}
+      </button>
+      {provider?.oauthSupported ? (
+        <button className="setup__link" disabled={disabled} type="button" onClick={signIn}>
+          {pending === "sign-in" ? t("setup.model.signingIn") : t("setup.model.signIn", { name })}
+        </button>
+      ) : null}
+      {error ? (
+        <p className="setup__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
+function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly screen: ScreenSetup }) {
+  const { t } = useTranslation();
+  const openPermission = (permission: ScreenPermission) => {
+    api.openScreenPermission(permission).catch((error: unknown) => {
+      console.error("[setup] openScreenPermission failed", error);
+    });
+  };
+  const installed = screen.status !== "not-installed";
+  const canOpen = !installed || screen.status === "stopped" || screen.status === "failed";
+  return (
+    <Step
+      title={t("setup.screen.title")}
+      body={t("setup.screen.body")}
+      done={screen.status === "ready"}
+    >
+      <ul className="setup__permissions">
+        {SCREEN_PERMISSIONS.map((permission) => {
+          const name = t(`setup.screen.${permission}`);
+          const allowed = screen.allowed[permission];
+          return (
+            <li key={permission} data-allowed={allowed} data-testid={`setup-${permission}`}>
+              <span className="setup__mark">{allowed ? <Tick /> : null}</span>
+              <span>
+                {name}
+                <span className="setup__muted">{t(`setup.screen.${permission}.why`)}</span>
+              </span>
+              {allowed || !installed ? (
+                <span className="setup__muted">
+                  {allowed ? t("setup.screen.allowed") : t("setup.screen.notAllowed")}
+                </span>
+              ) : (
+                <button
+                  className="button button--ghost"
+                  type="button"
+                  onClick={() => openPermission(permission)}
+                >
+                  {t("setup.screen.allow", { name })}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="setup__status">
+        <span role="status">
+          {screen.status === "failed" ? screen.message : t(`setup.screen.status.${screen.status}`)}
+        </span>
+        {canOpen ? (
+          <button
+            className="button button--ghost"
+            type="button"
+            onClick={() => {
+              api.openScreenApp().catch((error: unknown) => {
+                console.error("[setup] openScreenApp failed", error);
+              });
+            }}
+          >
+            {installed ? t("setup.screen.open") : t("setup.screen.download")}
+          </button>
+        ) : null}
+      </div>
+    </Step>
+  );
+}

@@ -1,3 +1,5 @@
+import type { ScreenPermission } from "../contracts/mahoraga";
+import type { ScreenSetup } from "../contracts/setup";
 import type {
   ExtensionViewOpenFile,
   DesktopExtensionViewInfo,
@@ -366,6 +368,24 @@ contextBridge.exposeInMainWorld("piApp", {
       providerId,
       apiKey,
     ) as Promise<DesktopAppState>,
+  connectProvider: (workspaceId: string, providerId: string, apiKey: string) =>
+    ipcRenderer.invoke(
+      desktopIpc.connectProvider,
+      workspaceId,
+      providerId,
+      apiKey,
+    ) as Promise<DesktopAppState>,
+  useRecommendedModel: (workspaceId: string, providerId: string) =>
+    ipcRenderer.invoke(
+      desktopIpc.useRecommendedModel,
+      workspaceId,
+      providerId,
+    ) as Promise<DesktopAppState>,
+  getScreenSetup: () =>
+    ipcRenderer.invoke(desktopIpc.getScreenSetup) as Promise<ScreenSetup | null>,
+  openScreenApp: () => ipcRenderer.invoke(desktopIpc.openScreenApp) as Promise<void>,
+  openScreenPermission: (permission: ScreenPermission) =>
+    ipcRenderer.invoke(desktopIpc.openScreenPermission, permission) as Promise<void>,
   listCustomProviders: () =>
     ipcRenderer.invoke(desktopIpc.listCustomProviders) as Promise<readonly CustomProviderConfig[]>,
   setCustomProvider: (workspaceId: string, config: CustomProviderConfig) =>

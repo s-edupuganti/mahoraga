@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { earlyModifierChords, getSidePanelTabCommand } from "../contracts/ipc";
 import App from "./app/App";
 import { RendererErrorBoundary } from "./app/desktop-recovery";
+import { SetupGate } from "./features/setup/setup-gate";
 import { WindowFrame } from "./app/window-titlebar";
 import { I18nProvider } from "./i18n";
 import { applyLastTheme } from "./ui/active-theme";
@@ -47,6 +48,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
           }}
         >
           <App />
+          <SetupGate api={window.piApp} />
         </RendererErrorBoundary>
       </WindowFrame>
     </I18nProvider>

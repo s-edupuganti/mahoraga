@@ -61,6 +61,10 @@ test("visible app navigation and settings persistence without test hooks", async
         .context()
         .tracing.start({ screenshots: true, snapshots: true, sources: true });
       tracing = true;
+      if (phase === "change") {
+        // No provider is connected, so the first launch starts on setup.
+        await page.getByRole("button", { name: "Skip for now", exact: true }).click();
+      }
       if (await page.getByRole("button", { name: "Settings", exact: true }).isVisible()) {
         await page.getByRole("button", { name: "Settings", exact: true }).click();
       }

@@ -1,0 +1,123 @@
+.setup {
+  position: fixed;
+  inset: var(--window-titlebar-height) 0 0;
+  /* Over every layer of the app, under the window's own title bar. */
+  z-index: 120;
+  overflow-y: auto;
+  background: var(--main);
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  outline: none;
+}
+
+.setup__drag {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 40px;
+  -webkit-app-region: drag;
+}
+
+.setup__content {
+  display: grid;
+  gap: var(--space-4);
+  width: min(600px, 100%);
+  margin: 0 auto;
+  padding: 64px var(--space-6) var(--space-8);
+}
+
+.setup p,
+.setup h1,
+.setup h2,
+.setup ul {
+  margin: 0;
+}
+
+.setup__title {
+  font-size: var(--text-2xl);
+  font-weight: var(--font-semibold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.setup__muted {
+  color: var(--muted);
+}
+
+.setup__step {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+
+.setup__step-title {
+  display: flex;
+  gap: var(--space-2);
+  font-size: var(--text-lg);
+  font-weight: var(--font-semibold);
+}
+
+.setup__tick {
+  color: var(--success);
+  font-weight: var(--font-bold);
+}
+
+.setup__form {
+  display: grid;
+  grid-template-columns: 150px 1fr auto;
+  gap: var(--space-2);
+}
+
+.setup__form .settings-search {
+  width: 100%;
+  min-width: 0;
+}
+
+.setup__link {
+  grid-column: 1 / -1;
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.setup__link:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.setup__error {
+  grid-column: 1 / -1;
+  color: var(--error);
+  overflow-wrap: anywhere;
+}
+
+.setup__permissions {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  list-style: none;
+}
+
+.setup__permissions li {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.setup__permissions li > span:nth-child(2) {
+  display: grid;
+}
+
+.setup__status,
+.setup__footer {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}

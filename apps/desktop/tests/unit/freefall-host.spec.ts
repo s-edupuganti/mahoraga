@@ -57,15 +57,29 @@ test("an app path that does not hold Freefall's brain is not Freefall", async ()
 test("readiness is read from Freefall's file, and a frame proves screen recording", async () => {
   const host = createFreefallHost({ home });
   expect(host.readReadiness()).toBeUndefined();
-  await writeReadiness({ version: 1, screen_recording: false, accessibility: true });
-  expect(host.readReadiness()).toEqual({ screenRecording: false, accessibility: true });
+  await writeReadiness({
+    version: 1,
+    screen_recording: false,
+    accessibility: true,
+    microphone: "not-asked",
+  });
+  expect(host.readReadiness()).toEqual({
+    screenRecording: false,
+    accessibility: true,
+    microphone: false,
+  });
   await writeReadiness({
     version: 1,
     screen_recording: false,
     screen_frames_seen: true,
     accessibility: true,
+    microphone: "allowed",
   });
-  expect(host.readReadiness()).toEqual({ screenRecording: true, accessibility: true });
+  expect(host.readReadiness()).toEqual({
+    screenRecording: true,
+    accessibility: true,
+    microphone: true,
+  });
 });
 
 test("a readiness file that is damaged or from another version is no answer", async () => {

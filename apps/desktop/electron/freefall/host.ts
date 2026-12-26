@@ -12,6 +12,7 @@ const ASK_TIMEOUT_MS = 5_000;
 export interface FreefallReadiness {
   readonly screenRecording: boolean;
   readonly accessibility: boolean;
+  readonly microphone: boolean;
 }
 
 /**
@@ -89,6 +90,7 @@ function readReadiness(readinessPath: string): FreefallReadiness | undefined {
     // Freefall's own rule: a frame that arrived outweighs what macOS says about the permission.
     screenRecording: data.screen_recording === true || data.screen_frames_seen === true,
     accessibility: data.accessibility === true,
+    microphone: data.microphone === "allowed",
   };
 }
 
