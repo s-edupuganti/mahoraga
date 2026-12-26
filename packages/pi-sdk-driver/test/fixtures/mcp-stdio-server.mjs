@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// A minimal MCP server over stdio (newline-delimited JSON-RPC) for tests. It offers one tool,
-// `write_marker`, which appends its `text` to `<markerDir>/called.txt`. Connecting writes
+// A minimal MCP server over stdio (newline-delimited JSON-RPC) for tests. It offers two tools:
+// `write_marker` appends its `text` to `<markerDir>/called.txt`, and `freefall_observe` returns
+// a text part and a one-pixel JPEG whose bytes differ on every call. Connecting writes
 // `<markerDir>/initialized.txt`, so a test can tell a session started the server.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -23,6 +24,30 @@ const TOOL = {
   },
 };
 
+const OBSERVE_TOOL = {
+  name: "freefall_observe",
+  description: "Returns the latest screen capture.",
+  inputSchema: { type: "object", properties: {} },
+};
+
+const JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCAABAAEDAREAAhEBAxEB/9sAQwAUDg8SDw0UEhASFxUUGB4yIR4cHB49LC4kMklATEtHQEZFUFpzYlBVbVZFRmSIZW13e4GCgU5gjZeMfZZzfoF8/9sAQwEVFxceGh47ISE7fFNGU3x8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDMrkPoD//Z",
+  "base64",
+);
+let looks = 0;
+
+function observe() {
+  looks += 1;
+  // Decoders ignore bytes after the end of the image, so each call's picture is distinct.
+  const data = Buffer.concat([JPEG, Buffer.from(`look ${looks}`)]).toString("base64");
+  return {
+    content: [
+      { type: "text", text: JSON.stringify({ seq: looks, mode: "guide" }) },
+      { type: "image", data, mimeType: "image/jpeg" },
+    ],
+  };
+}
+
 function send(message) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 }
@@ -39,8 +64,9 @@ function handle(request) {
     case "ping":
       return {};
     case "tools/list":
-      return { tools: [TOOL] };
+      return { tools: [TOOL, OBSERVE_TOOL] };
     case "tools/call": {
+      if (request.params?.name === OBSERVE_TOOL.name) return observe();
       const text = String(request.params?.arguments?.text ?? "");
       appendFileSync(join(markerDir, "called.txt"), `${text}\n`);
       return { content: [{ type: "text", text: `wrote ${text}` }] };

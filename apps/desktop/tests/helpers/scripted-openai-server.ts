@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 export interface ScriptedChatMessage {
   readonly role: string;
   readonly content: string;
+  /** Data URLs of the pictures in the message. */
+  readonly images: readonly string[];
 }
 
 export interface ScriptedChatRequest {
@@ -51,6 +53,7 @@ export async function startScriptedOpenAiServer(
         messages: (payload.messages ?? []).map((message) => ({
           role: message.role,
           content: contentText(message.content),
+          images: contentImages(message.content),
         })),
         toolNames: (payload.tools ?? []).flatMap((tool) =>
           tool.function?.name ? [tool.function.name] : [],
@@ -114,4 +117,12 @@ function contentText(content: unknown): string {
       .join("");
   }
   return "";
+}
+
+function contentImages(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((part: unknown) => {
+    const image = (part as { image_url?: { url?: unknown } } | null)?.image_url;
+    return typeof image?.url === "string" ? [image.url] : [];
+  });
 }
