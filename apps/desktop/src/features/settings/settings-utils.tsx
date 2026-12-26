@@ -115,11 +115,13 @@ export function SettingsRow({
 
 export function ProviderRow({
   provider,
+  signInError,
   onLoginProvider,
   onLogoutProvider,
   onConfigureApiKey,
 }: {
   readonly provider: RuntimeSnapshot["providers"][number];
+  readonly signInError?: { readonly providerId: string; readonly message: string };
   readonly onLoginProvider: (providerId: string) => void;
   readonly onLogoutProvider: (providerId: string) => void;
   readonly onConfigureApiKey: (provider: RuntimeSnapshot["providers"][number]) => void;
@@ -139,6 +141,11 @@ export function ProviderRow({
         <div className="settings-row__description">{describeProviderStatus(provider, t)}</div>
         {provider.id === "anthropic" && !provider.hasAuth ? (
           <div className="settings-row__description">{t("providers.anthropicKeyBilling")}</div>
+        ) : null}
+        {signInError?.providerId === provider.id ? (
+          <div className="settings-warning" role="alert">
+            {signInError.message}
+          </div>
         ) : null}
       </div>
       {actions.length > 0 ? (

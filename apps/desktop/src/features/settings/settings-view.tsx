@@ -51,7 +51,7 @@ interface SettingsViewProps {
   ) => void;
   readonly onToggleSkillCommands: (enabled: boolean) => void;
   readonly onSetScopedModelPatterns: (patterns: readonly string[]) => void;
-  readonly onLoginProvider: (providerId: string) => void;
+  readonly onLoginProvider: (providerId: string) => Promise<string | undefined>;
   readonly onLogoutProvider: (providerId: string) => void;
   readonly onSetProviderApiKey: (providerId: string, apiKey: string) => Promise<string | undefined>;
   readonly onRemoveProviderApiKey: (providerId: string) => Promise<string | undefined>;

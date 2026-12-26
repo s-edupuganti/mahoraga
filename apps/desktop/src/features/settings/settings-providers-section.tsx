@@ -8,7 +8,7 @@ import { filterProviders, ProviderRow, SettingsGroup } from "./settings-utils";
 
 interface SettingsProvidersSectionProps {
   readonly runtime?: RuntimeSnapshot;
-  readonly onLoginProvider: (providerId: string) => void;
+  readonly onLoginProvider: (providerId: string) => Promise<string | undefined>;
   readonly onLogoutProvider: (providerId: string) => void;
   readonly onSetProviderApiKey: (providerId: string, apiKey: string) => Promise<string | undefined>;
   readonly onRemoveProviderApiKey: (providerId: string) => Promise<string | undefined>;
@@ -42,6 +42,7 @@ export function SettingsProvidersSection({
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [apiKeyError, setApiKeyError] = useState<string | undefined>();
   const [apiKeyPending, setApiKeyPending] = useState(false);
+  const [signInError, setSignInError] = useState<{ providerId: string; message: string }>();
 
   const providers = runtime?.providers ?? [];
   const connectedProviders = providers.filter((provider) => provider.hasAuth);
@@ -58,8 +59,18 @@ export function SettingsProvidersSection({
     ? filteredAvailable
     : filteredAvailable.slice(0, COLLAPSED_AVAILABLE_COUNT);
   const hiddenAvailableCount = filteredAvailable.length - shownAvailable.length;
-  const rowHandlers = {
-    onLoginProvider,
+  const handleLogin = (providerId: string) => {
+    setSignInError(undefined);
+    onLoginProvider(providerId)
+      .then((message) => setSignInError(message ? { providerId, message } : undefined))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        setSignInError({ providerId, message });
+      });
+  };
+  const rowProps = {
+    signInError,
+    onLoginProvider: handleLogin,
     onLogoutProvider,
     onConfigureApiKey: (entry: RuntimeProviderRecord) => setApiKeyProviderId(entry.id),
   };
@@ -119,7 +130,7 @@ export function SettingsProvidersSection({
           description={t("ui.yourDefaultModelUsesThisProviderButItIsNotConnected")}
         >
           {attentionProviders.map((provider) => (
-            <ProviderRow key={provider.id} provider={provider} {...rowHandlers} />
+            <ProviderRow key={provider.id} provider={provider} {...rowProps} />
           ))}
         </SettingsGroup>
       ) : null}
@@ -135,7 +146,7 @@ export function SettingsProvidersSection({
         <div className="settings-group">
           {connectedProviders.length > 0 ? (
             connectedProviders.map((provider) => (
-              <ProviderRow key={provider.id} provider={provider} {...rowHandlers} />
+              <ProviderRow key={provider.id} provider={provider} {...rowProps} />
             ))
           ) : (
             <div className="settings-row">
@@ -177,7 +188,7 @@ export function SettingsProvidersSection({
         <div className="settings-group" data-testid="settings-available-providers">
           {shownAvailable.length > 0 ? (
             shownAvailable.map((provider) => (
-              <ProviderRow key={provider.id} provider={provider} {...rowHandlers} />
+              <ProviderRow key={provider.id} provider={provider} {...rowProps} />
             ))
           ) : (
             <div className="settings-row">
