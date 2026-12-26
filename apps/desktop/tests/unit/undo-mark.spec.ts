@@ -218,6 +218,38 @@ test("looking, switching modes and pretend tasks are not marked", () => {
   expect(screen("run_task", { text: "x", mode: "guide" })).toBeUndefined();
 });
 
+const ranIn = (tool: string, screenMode: unknown, input: unknown = {}) =>
+  undoMarkOf({
+    toolName: `mcp__freefall__freefall_${tool}`,
+    input,
+    output: {
+      content: [{ type: "text", text: "[]" }],
+      details: { server: "freefall", screenMode },
+    },
+    status: "success",
+  });
+
+test("a finished screen step is judged by the mode it ran in", () => {
+  for (const tool of ["act", "point", "run_task"]) {
+    expect(ranIn(tool, "dry-run"), tool).toBeUndefined();
+    expect(ranIn(tool, "guide"), tool).toBeUndefined();
+    expect(ranIn(tool, "background"), tool).toBe("Acts in a live app");
+    expect(ranIn(tool, "drive"), tool).toBe("Acts in a live app");
+    expect(ranIn(tool, undefined), tool).toBe("May have acted in a live app");
+    expect(ranIn(tool, "something new"), tool).toBe("May have acted in a live app");
+  }
+  expect(ranIn("run_task", "guide", { mode: null })).toBeUndefined();
+  expect(ranIn("run_task", "guide", { mode: "drive" })).toBe("Acts in a live app");
+  expect(ranIn("set_mode", "drive")).toBeUndefined();
+});
+
+test("a screen step still running is not marked until its mode is known", () => {
+  const running = (input: unknown) =>
+    undoMarkOf({ toolName: "mcp__freefall__freefall_run_task", input, status: "running" });
+  expect(running({ text: "Send it" })).toBeUndefined();
+  expect(running({ text: "Send it", mode: "drive" })).toBe("Acts in a live app");
+});
+
 async function heldReason(level: PermissionLevel, hasUI: boolean): Promise<string> {
   let onCall: ((event: unknown, ctx: unknown) => Promise<{ reason: string }>) | undefined;
   const pi = {
