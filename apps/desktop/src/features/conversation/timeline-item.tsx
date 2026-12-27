@@ -19,6 +19,7 @@ import { extensionToolRowLabel } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
 import { undoMarkOf } from "../../../contracts/undo-mark";
 import { useExtensionToolLabel } from "../extensions/extension-tool-labels";
+import { LoadingWheel } from "../../ui/loading-wheel";
 import { useRunningLabel } from "./hooks/use-running-label";
 import {
   AnnotationMarkers,
@@ -527,6 +528,7 @@ function TimelineWorkingItem({ item }: { readonly item: TimelineWorkingIndicator
   const label = useRunningLabel(item.startedAt);
   return (
     <div className="timeline-working" data-testid="timeline-working">
+      <LoadingWheel />
       <span className="timeline-working__label">{label}</span>
     </div>
   );
