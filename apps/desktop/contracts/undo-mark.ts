@@ -7,7 +7,8 @@ import {
   screenModeOf,
   screenToolName,
 } from "./screen-tools";
-import { shellCommands } from "./shell-commands";
+import { shellCommands, shellTexts } from "./shell-commands";
+import { commandScreenUse } from "./shell-screen";
 import type { TimelineToolCall } from "./timeline-types";
 import { surfaceOf } from "./tool-surface";
 
@@ -22,9 +23,18 @@ const SENDS_DATA = "Sends data to a server";
 const STOPS_PROGRAMS = "Stops running programs";
 const ANOTHER_COMPUTER = "Acts on another computer";
 const AS_ADMINISTRATOR = "Runs as administrator";
+const ACTS_IN_APP = "Acts in a live app";
+/** Found on the same walk through a command, but nothing that needs undoing. */
+const CAPTURES_SCREEN = "Captures the screen";
 
 /** Reasons that alone neither delete, publish nor send, so they do not ask every time. */
-const ASKED_ONCE: ReadonlySet<string> = new Set([MAY_OVERWRITE, STOPS_PROGRAMS, AS_ADMINISTRATOR]);
+const ASKED_ONCE: ReadonlySet<string> = new Set([
+  MAY_OVERWRITE,
+  STOPS_PROGRAMS,
+  AS_ADMINISTRATOR,
+  ACTS_IN_APP,
+  CAPTURES_SCREEN,
+]);
 
 const SHELL_KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
@@ -146,10 +156,10 @@ function gitReason(words: Args): string | undefined {
   }
 }
 
-function findReason(args: Args): string | undefined {
+function findReason(args: Args, line: string): string | undefined {
   if (args.includes("-delete")) return DELETES_FILES;
   const exec = args.findIndex((arg) => /^-(?:exec|ok)(?:dir)?$/.test(arg));
-  return exec === -1 ? undefined : commandReason(args.slice(exec + 1));
+  return exec === -1 ? undefined : commandReason(args.slice(exec + 1), line);
 }
 
 function curlReason(args: Args): string | undefined {
@@ -190,22 +200,28 @@ function ghReason(args: Args): string | undefined {
   return verb !== undefined && GH_CHANGES.has(verb) ? "Changes something on GitHub" : undefined;
 }
 
-function wrappedReason(name: string, args: Args): string | undefined {
+function wrappedReason(name: string, args: Args, line: string): string | undefined {
   if (name === "command" && hasFlag(args, "vV")) return undefined;
   const rest = skipOptions(args, WRAPPERS[name] ?? []);
-  const reason = commandReason(name === "timeout" ? rest.slice(1) : rest);
+  const reason = commandReason(name === "timeout" ? rest.slice(1) : rest, line);
   return reason ?? (name === "sudo" ? AS_ADMINISTRATOR : undefined);
 }
 
-function commandReason(words: Args): string | undefined {
+function screenUseReason(name: string, args: Args, line: string): string | undefined {
+  const use = commandScreenUse(name, args, () => shellTexts(line));
+  return use && (use === "acts" ? ACTS_IN_APP : CAPTURES_SCREEN);
+}
+
+/** `line` is the whole shell line the command is in. */
+function commandReason(words: Args, line: string): string | undefined {
   const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word) && !/^\w+\+?=/.test(word));
   if (start === -1) return undefined;
   const name = (words[start] ?? "").replace(/^.*\//, "");
   const args = words.slice(start + 1);
-  if (Object.hasOwn(WRAPPERS, name)) return wrappedReason(name, args);
+  if (Object.hasOwn(WRAPPERS, name)) return wrappedReason(name, args, line);
   if (SHELLS.has(name)) {
     const script = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
-    return script === -1 ? undefined : bashReason(args[script + 1] ?? "");
+    return script === -1 ? undefined : joined(bashReasons(args[script + 1] ?? ""));
   }
   if (name === "mkfs" || name.startsWith("mkfs.")) return "Overwrites a disk or file";
   switch (name) {
@@ -215,11 +231,11 @@ function commandReason(words: Args): string | undefined {
     case "shred":
       return DELETES_FILES;
     case "eval":
-      return bashReason(args.join(" "));
+      return joined(bashReasons(args.join(" ")));
     case "git":
       return gitReason(args);
     case "find":
-      return findReason(args);
+      return findReason(args, line);
     case "mv":
     case "cp":
       return hasFlag(args, "f", "--force") ? MAY_OVERWRITE : undefined;
@@ -255,23 +271,31 @@ function commandReason(words: Args): string | undefined {
     case "killall":
       return STOPS_PROGRAMS;
     default:
-      return undefined;
+      return screenUseReason(name, args, line);
   }
 }
 
-function bashReason(command: string): string | undefined {
-  const reasons = new Set(
-    shellCommands(command)
-      .map(commandReason)
-      .filter((reason) => reason !== undefined),
+function joined(reasons: Args): string | undefined {
+  return reasons.length > 0 ? reasons.join("; ") : undefined;
+}
+
+function bashReasons(command: string): Args {
+  const reasons = shellCommands(command).flatMap(
+    (words) => commandReason(words, command)?.split("; ") ?? [],
   );
-  return reasons.size > 0 ? [...reasons].join("; ") : undefined;
+  return [...new Set(reasons)];
 }
 
 /** What a shell command deletes, publishes, sends or wipes; such a command asks every time. */
 export function everyTimeReasons(command: string): readonly string[] {
-  const reasons = new Set(bashReason(command)?.split("; "));
-  return [...reasons].filter((reason) => !ASKED_ONCE.has(reason));
+  return bashReasons(command).filter((reason) => !ASKED_ONCE.has(reason));
+}
+
+/** What a shell command does with the screen by itself, without Freefall, as far as can be told. */
+export function shellScreenKind(command: string): "drive" | "capture" | undefined {
+  const reasons = bashReasons(command);
+  if (reasons.includes(ACTS_IN_APP)) return "drive";
+  return reasons.includes(CAPTURES_SCREEN) ? "capture" : undefined;
 }
 
 function inputField(input: unknown, field: string): unknown {
@@ -302,5 +326,7 @@ export function undoMarkOf(asked: Step): string | undefined {
   if (step.status === "error" && wasHeldBack(step.output)) return undefined;
   if (surfaceOf(step.toolName) === "screen") return screenReason(step);
   const command = step.toolName === "bash" ? inputField(step.input, "command") : undefined;
-  return typeof command === "string" ? bashReason(command) : undefined;
+  return typeof command === "string"
+    ? joined(bashReasons(command).filter((reason) => reason !== CAPTURES_SCREEN))
+    : undefined;
 }

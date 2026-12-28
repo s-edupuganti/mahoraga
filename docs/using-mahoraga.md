@@ -32,6 +32,12 @@ When a step needs more than your level, the agent stops and asks. The question n
 - **No** stops that step. The agent is told, and carries on without it.
 - At **Talk** there is no question. The step is blocked, and the agent is not offered the screen at all.
 
+### Commands that use the screen
+
+A command can also click, type or take a picture of the screen, without Freefall. macOS may then ask you to give Mahoraga new permissions, which it does not need. The agent is told not to do this. If the screen is not connected, it should do the rest of the job and tell you what it left out.
+
+If it tries anyway, a command known to click, type or change something in another app needs **Drive**, and one that captures the screen needs **Write**. At those levels it runs without a question. This goes by known commands, so it can miss one.
+
 ### Steps that always ask
 
 A step that deletes, publishes or sends something asks **every time, at every level from Look to Drive**. A yes covers only that one step. Examples are `rm`, `git push`, throwing away uncommitted changes, posting to GitHub, and an email tool. The question says what the step does.
@@ -99,7 +105,7 @@ It has one line per event: the version, the level, how a model was connected, ea
 
 ## If something is wrong
 
-- **The agent cannot use the screen.** Open setup again and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
+- **The agent cannot use the screen.** Go to **Settings > General > Open setup** and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
 - **It says Freefall is in practice mode.** Go to **Settings > General > Open setup** and choose **Turn on Drive**.
 - **The level cannot be changed.** Mahoraga was started with `MAHORAGA_LEVEL` set. Restart it without that.
 - **It opened with empty settings.** Builds from before the rename kept settings in `~/Library/Application Support/pi`. That folder is still there and untouched, and your threads are not affected.

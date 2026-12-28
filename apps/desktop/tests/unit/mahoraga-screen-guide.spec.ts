@@ -7,12 +7,24 @@ import { screenGuide } from "../../electron/mahoraga/screen-guide";
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
 const TOOLS = ["bash", ...["observe", "act", "point", "set_mode"].map(screen)];
 
-test("without the screen tools nothing is added at any level", () => {
-  for (const level of PERMISSION_LEVELS) {
-    expect(screenGuide(level, ["bash", "read", "mcp__github__create_issue"]), level).toBe(
-      undefined,
-    );
+test("without the screen tools it says not to replace them with scripts, and how to connect", () => {
+  const without = ["bash", "read", "mcp__github__create_issue"];
+  for (const level of PERMISSION_LEVELS.filter((name) => name !== "talk")) {
+    const guide = screenGuide(level, without) ?? "";
+    for (const part of [
+      "This Mac's screen is not connected",
+      "click, type, control other apps' windows or capture the screen",
+      "do the parts that do not",
+      "what was not done",
+      "Settings > General > Open setup",
+      "Otherwise do not mention the screen",
+    ]) {
+      expect(guide, level).toContain(part);
+    }
+    expect(guide, level).not.toMatch(/freefall/i);
+    expect(guide.length, level).toBeLessThan(500);
   }
+  expect(screenGuide("talk", without)).toBeUndefined();
 });
 
 test("at the talk level it says only that the screen is off", () => {
@@ -63,12 +75,13 @@ test("above talk it says how to look, what each mode can do, and to do the work 
       "drive requires explicit app consent",
       "Settings > General > Open setup > Turn on Drive",
       "Never send the person to Freefall's own settings",
+      "never scripts or commands such as osascript, cliclick or screencapture",
     ]) {
       expect(guide, level).toContain(part);
     }
     expect(guide, level).not.toContain("Demo model");
     expect(guide, level).not.toContain("freefall_point");
-    expect(guide.length, level).toBeLessThan(2_400);
+    expect(guide.length, level).toBeLessThan(2_600);
   }
 });
 
@@ -97,5 +110,5 @@ test("each task is told the level it starts at, and only while the screen tools 
   level = "drive";
   expect(await startTask()).toStrictEqual({ screen: screenGuide("drive", TOOLS) });
   exposure = "hidden";
-  expect(await startTask()).toStrictEqual({});
+  expect(await startTask()).toStrictEqual({ screen: screenGuide("drive", []) });
 });

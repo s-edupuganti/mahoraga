@@ -57,16 +57,17 @@ Paths are inside `apps/desktop`. The functions in `contracts/` are plain and nee
 
 ## From action to permission
 
-The six kinds of action line up with the permission levels, whatever the surface:
+The seven kinds of action line up with the permission levels, whatever the surface:
 
-| Kind    | Level it needs | Shell                       | Screen                                                                                     | Chat                      |
-| ------- | -------------- | --------------------------- | ------------------------------------------------------------------------------------------ | ------------------------- |
-| read    | Look           | Reading files, `git status` |                                                                                            | `codemode`, `tool_search` |
-| observe | Look           |                             | Looking at the screen, asking about it, stopping                                           |                           |
-| point   | Point          |                             | Only drawing or pointing, in any mode; anything while Freefall is in dry-run or guide mode |                           |
-| write   | Write          | Any other command or edit   |                                                                                            | Every other tool          |
-| act     | Act            |                             | Acting in background mode                                                                  |                           |
-| drive   | Drive          |                             | Acting in drive mode, or in an unknown mode                                                |                           |
+| Kind    | Level it needs | Shell                                                            | Screen                                                                                     | Chat                      |
+| ------- | -------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------- |
+| read    | Look           | Reading files, `git status`                                      |                                                                                            | `codemode`, `tool_search` |
+| observe | Look           |                                                                  | Looking at the screen, asking about it, stopping                                           |                           |
+| point   | Point          |                                                                  | Only drawing or pointing, in any mode; anything while Freefall is in dry-run or guide mode |                           |
+| write   | Write          | Any other command or edit                                        |                                                                                            | Every other tool          |
+| capture | Write          | A command that captures the screen                               |                                                                                            |                           |
+| act     | Act            |                                                                  | Acting in background mode                                                                  |                           |
+| drive   | Drive          | A command that clicks, types or changes something in another app | Acting in drive mode, or in an unknown mode                                                |                           |
 
 Below the level a step needs, the person is asked. A yes covers that kind of action on that surface until the person's next message: a yes to a command also covers `edit`, but not an MCP tool. Exceptions:
 
@@ -105,6 +106,20 @@ A question in a run that a schedule started waits 10 minutes (`SCHEDULED_ANSWER_
 | screen  | Not asked by us. Freefall has its own question before it sends, deletes or pays on the screen           | Ordinary clicks and typing                                                                                      |
 
 The chat row is a tripwire, not a wall. A tool with a harmless name can still send, and `get_post` asks though it only reads. A maker's hint can add a question but never take one away, because nothing checks it. With nobody to ask, such a step is held back at every level.
+
+### Commands that reach the screen
+
+Some shell commands use the screen without Freefall, and macOS then asks the person to give Mahoraga itself new permissions. `commandScreenUse` in `contracts/shell-screen.ts` names the known ones, on the same walk through a command that finds the undo marks:
+
+- **Drive:** `cliclick` when it clicks, moves or types, and an `osascript` script that names an app and clicks, types, selects, makes or closes something, or sets something in it. The script is read from `-e`, a heredoc, a pipe, or anywhere else on the same line.
+- **Capture:** `screencapture`. It looks at the screen, but it also saves the picture, so it still needs Write, as before. A yes to ordinary commands does not cover it.
+- **Neither:** a script that only reads or shows a notification, `open -a`, and `activate`, which does the same. Deleting and sending through a script are issue #152.
+
+These steps still ran in the terminal, so the row, the count and the run log say shell. The log's `kind` says `drive` or `capture`, and a step that drives is marked "Acts in a live app".
+
+The agent is also told not to do this (`electron/mahoraga/screen-guide.ts`): with the screen tools, to use those; without them, to do the rest of the job, say what was not done and name **Settings > General > Open setup**.
+
+**This is an instruction and a level rule, not a sandbox.** At Drive such a command runs without a question. What a script does cannot always be known. These stay ordinary writes: a script in a file of its own, one built from pieces, a `do shell script` inside AppleScript, a JavaScript one that only sets a property, a shortcut, and Python or another program that moves the mouse or captures the screen.
 
 ## Which screen tools the agent is offered
 
@@ -180,5 +195,5 @@ In `apps/desktop/tests`:
 - `core/mahoraga-scheduled-yes.spec.ts`: a scheduled run that nobody answers, and one that gets its yes
 - `unit/freefall-extension.spec.ts` and `core/freefall-offered-tools.spec.ts`: which screen tools the model is offered
 - `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app
-- `unit/undo-mark.spec.ts` and `unit/screen-words.spec.ts`: marks and words
+- `unit/undo-mark.spec.ts`, `unit/screen-words.spec.ts` and `core/mahoraga-undo-mark.spec.ts`: marks and words, and a script that clicks while the screen is not connected
 - `core/mahoraga-mvp-walkthrough.spec.ts`: all three surfaces in one thread, then again after a restart

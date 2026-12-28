@@ -10,6 +10,7 @@ import {
 } from "../../contracts/screen-tools";
 import { plainShellCommands } from "../../contracts/shell-commands";
 import { shellStepKind, surfaceOf } from "../../contracts/tool-surface";
+import { shellScreenKind } from "../../contracts/undo-mark";
 import type { ActionKind } from "./levels";
 
 export { SCREEN_MODES, type ScreenMode, screenModeFromResult } from "../../contracts/screen-tools";
@@ -125,18 +126,25 @@ function commandOnlyReads([command = "", ...args]: readonly string[]): boolean {
   return !readArgument || args.every((arg) => readArgument.test(arg));
 }
 
-/** Whether a shell command only reads. Anything that cannot be proved to counts as a write. */
-export function classifyBash(command: string): "read" | "write" {
+function onlyReads(command: string): boolean {
   const commands = plainShellCommands(command);
   if (!commands || commands.length === 0) {
-    return "write";
+    return false;
   }
   const names = new Set(commands.map(([name]) => name));
   // Git obeys the settings of the folder it runs in, and those can start programs.
   if (names.has("cd") && names.has("git")) {
-    return "write";
+    return false;
   }
-  return commands.every(commandOnlyReads) ? "read" : "write";
+  return commands.every(commandOnlyReads);
+}
+
+/**
+ * A read only when that can be proved. Any other command is a write, or more when it is known to
+ * click, type or capture the screen by itself.
+ */
+export function classifyBash(command: string): "read" | "write" | "capture" | "drive" {
+  return onlyReads(command) ? "read" : (shellScreenKind(command) ?? "write");
 }
 
 export function classifyToolCall(

@@ -115,6 +115,13 @@ test("a step says its kind, decision, outcome and time, and never its content", 
   expect(read).toBe(
     "step.finished thread=s-1 call=c1 tool=bash surface=shell kind=read decision=allowed ok=true ms=1500",
   );
+  const keys = `osascript -e 'tell application "System Events" to keystroke "the plan"'`;
+  expect(step("bash", { command: keys }, true, text(""))).toBe(
+    "step.finished thread=s-1 call=c1 tool=bash surface=shell kind=drive decision=allowed ok=true ms=1500",
+  );
+  expect(step("bash", { command: "screencapture plan.png" }, true, text(""))).toMatch(
+    /surface=shell kind=capture decision=allowed/,
+  );
   expect(step("write", { path: "a", content: "b" }, false, text("disk full: b"))).toMatch(
     /kind=write decision=allowed ok=false/,
   );
