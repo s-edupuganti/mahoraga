@@ -36,7 +36,8 @@ function onlyShowsScreen({ nestedCalls }: ScreenCapture): boolean {
   return (
     nestedCalls?.complete === true &&
     nestedCalls.calls.some(
-      ({ name, status }) => screenToolName(name) === "observe" && status === "ok",
+      ({ name, status }) =>
+        (screenToolName(name) === "observe" || isFastScreenTool(name)) && status === "ok",
     ) &&
     nestedCalls.calls.every(({ name, arguments: input }) =>
       name === "read" ? readsCapture(name, input) : surfaceOf(name) !== "chat",

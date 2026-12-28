@@ -13,7 +13,9 @@ import { Type } from "typebox";
 import { notRunReason } from "../../contracts/held-step";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
+  foundFreefallStopped,
   FREEFALL_STOPPED_NOTE,
+  freefallStepOf,
   type ScreenOutcome,
   screenOutcomeOf,
   type ScreenWorkDetails,
@@ -249,16 +251,16 @@ export function createScreenWork(
         executeTool: (tool, args) =>
           ctx.executeTool(tool, args, stepSignal ? { signal: stepSignal } : {}),
       });
-      const outcome = screenOutcomeOf({
+      const made = {
         toolName: SCREEN_DO,
         input: params,
         status: "success",
         output: done,
-      });
+      } as const;
+      const outcome = screenOutcomeOf(made);
       if (outcome) count.outcomes.set(outcome, (count.outcomes.get(outcome) ?? 0) + 1);
-      count.freefallStopped = done.content.some(
-        (part) => part.type === "text" && part.text === FREEFALL_STOPPED_NOTE,
-      );
+      // A look or a wait works in a stopped Freefall too, so it does not tell.
+      count.freefallStopped = foundFreefallStopped(freefallStepOf(made)) ?? count.freefallStopped;
       const file = ctx.sessionManager.getSessionFile();
       if (file) {
         await saveCapture(file, { content: done.content, timestamp: Date.now() }).catch(

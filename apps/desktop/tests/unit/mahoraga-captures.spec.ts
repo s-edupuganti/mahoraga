@@ -128,6 +128,15 @@ test("a script counts as a capture only when its pictures can only be of the scr
   const act = "mcp__freefall__freefall_act";
   const saved = { path: "/s/thread.captures/a.jpg" };
   expect(isScreenCapture(script([[OBSERVE], [act], ["bash"], ["read", saved]], ["a"]))).toBe(true);
+  for (const tool of ["screen_do", "screen_task"]) {
+    expect(isScreenCapture(script([[tool]], ["a"]))).toBe(true);
+    expect(isScreenCapture(script([[tool], ["mcp__maps__draw"]], ["a"]))).toBe(false);
+    const failed = script([[tool]], ["a"]);
+    const calls = failed.nestedCalls?.calls.map((call) => ({ ...call, status: "error" as const }));
+    expect(
+      isScreenCapture({ ...failed, nestedCalls: { calls: calls ?? [], complete: true } }),
+    ).toBe(false);
+  }
   expect(isScreenCapture(script([[OBSERVE]], []))).toBe(false);
   expect(isScreenCapture(script([[act]], ["a"]))).toBe(false);
   expect(isScreenCapture(script([["bash"]], ["a"]))).toBe(false);
@@ -218,6 +227,29 @@ test("the screen pictures of a script are saved, and leave with the others", asy
     content: [{ type: "text", text: "done" }, line("s1"), line("s2")],
   });
   expect(sent[1]).toEqual(photo);
+});
+
+test("four turns of scripts leave every earlier byte alone, and the fifth clears the oldest three", async () => {
+  const session = await makeSession();
+  const harness = await load(session.file);
+  const tools = ["screen_do", "screen_task", OBSERVE, "screen_do", "screen_do"];
+  const all = tools.map((tool, i) => script([[tool]], [`s${i}`], i));
+  const sent: Message[][] = [];
+  for (const [i, result] of all.entries()) {
+    await harness.end(result);
+    expect(await readdir(session.captures)).toHaveLength(i + 1);
+    sent.push(await harness.sent(all.slice(0, i + 1)));
+  }
+  const bytes = (messages: readonly Message[] | undefined) =>
+    messages?.map((message) => JSON.stringify(message));
+  for (const turn of [1, 2, 3]) {
+    expect(bytes(sent[turn]?.slice(0, turn))).toEqual(bytes(sent[turn - 1]));
+  }
+  const withPicture = (messages: readonly Message[] | undefined) =>
+    bytes(messages)?.map((text) => text.includes('"type":"image"'));
+  expect(withPicture(sent[3])).toEqual([true, true, true, true]);
+  expect(withPicture(sent[4])).toEqual([false, false, false, true, true]);
+  expect(bytes(sent[4]?.slice(3))).toEqual(bytes(all.slice(3)));
 });
 
 test("an older picture that was never saved is saved before it is left out", async () => {
