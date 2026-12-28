@@ -1,5 +1,5 @@
 const HEREDOC =
-  /(?<!<)<<-?[ \t]*(["']?)\\?([\w.-]+)\1([^\n]*)\n(?:[\s\S]*?\n)?[ \t]*\2(?=[ \t]*(?:\n|\)|$))/g;
+  /(?<!<)<<-?[ \t]*(["']?)\\?([\w.-]+)\1([^\n]*)\n((?:[\s\S]*?\n)?)[ \t]*\2(?=[ \t]*(?:\n|\)|$))/g;
 const REDIRECT = /&>>?|\d*(?:<<<|<<-?|<>|<&|<|>>|>&|>\||>)/y;
 /** Unquoted text that bash turns into other words, or that starts a nested shell. */
 const EXPANSION = /[`$()]|\{(?![\w-]*\}[^\s,'"\\]*(?:\s|$))|[^\S \t\n]/y;
@@ -27,9 +27,21 @@ export function plainShellCommands(source: string): Commands | undefined {
   return isPlain ? commands : undefined;
 }
 
-function readShell(source: string): { readonly commands: Commands; readonly isPlain: boolean } {
+/** All text a shell line holds, each piece without its quotes: words, redirect targets, heredocs. */
+export function shellTexts(source: string): readonly string[] {
+  const { commands, redirectTargets } = readShell(source);
+  const heredocs = [...source.matchAll(HEREDOC)].map((match) => match[4] ?? "");
+  return [...commands.flat(), ...redirectTargets, ...heredocs];
+}
+
+function readShell(source: string): {
+  readonly commands: Commands;
+  readonly redirectTargets: readonly string[];
+  readonly isPlain: boolean;
+} {
   const text = source.replace(HEREDOC, "$3");
   const commands: (readonly string[])[] = [];
+  const redirectTargets: string[] = [];
   let isPlain = text === source;
   let at = 0;
 
@@ -79,8 +91,8 @@ function readShell(source: string): { readonly commands: Commands; readonly isPl
     let isRedirectTarget = false;
     const endWord = () => {
       if (word === undefined) return;
-      if (!isRedirectTarget) words.push(word);
-      else if (word !== "/dev/null") isPlain = false;
+      (isRedirectTarget ? redirectTargets : words).push(word);
+      if (isRedirectTarget && word !== "/dev/null") isPlain = false;
       isRedirectTarget = false;
       word = undefined;
     };
@@ -147,5 +159,5 @@ function readShell(source: string): { readonly commands: Commands; readonly isPl
   };
 
   while (at < text.length) readCommands(false);
-  return { commands, isPlain };
+  return { commands, redirectTargets, isPlain };
 }

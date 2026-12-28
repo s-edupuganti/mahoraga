@@ -131,6 +131,22 @@ test("the yes ends with the person's next message, and no other", async () => {
   expect(harness.asked).toHaveLength(2);
 });
 
+test("a yes to an ordinary command does not cover one that captures or drives the screen", async () => {
+  const click = `osascript -e 'tell application "System Events" to click button 1 of window 1'`;
+  const harness = await load("look");
+  await harness.call("bash", { command: "npm install" });
+  await harness.call("bash", { command: "screencapture a.png" });
+  await harness.call("bash", { command: click });
+  expect(harness.asked).toHaveLength(3);
+  expect(harness.asked[1]).toContain("needs the write level and you are at look");
+  expect(harness.asked[2]).toContain("Allow this shell step?");
+  expect(harness.asked[2]).toContain("needs the drive level and you are at look");
+
+  const driver = await load("drive");
+  await driver.call("bash", { command: click });
+  expect(driver.asked).toEqual([]);
+});
+
 test("a no blocks the call and tells the model why", async () => {
   const harness = await load("look");
   harness.setAnswer(false);

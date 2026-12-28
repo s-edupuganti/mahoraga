@@ -4,7 +4,15 @@ import {
   type PermissionLevel,
 } from "../../contracts/mahoraga";
 
-export const ACTION_KINDS = ["read", "observe", "point", "write", "act", "drive"] as const;
+export const ACTION_KINDS = [
+  "read",
+  "observe",
+  "point",
+  "write",
+  "capture",
+  "act",
+  "drive",
+] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
 const REQUIRED_LEVEL: Record<ActionKind, PermissionLevel> = {
@@ -12,6 +20,8 @@ const REQUIRED_LEVEL: Record<ActionKind, PermissionLevel> = {
   observe: "look",
   point: "point",
   write: "write",
+  // A look at the screen that a command also saves somewhere.
+  capture: "write",
   act: "act",
   drive: "drive",
 };

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { undoMarkOf } from "../../contracts/undo-mark";
+import { everyTimeReasons, undoMarkOf } from "../../contracts/undo-mark";
+import { requiredLevel } from "../../electron/mahoraga/levels";
 import {
   classifyBash,
   classifyToolCall,
@@ -215,6 +216,103 @@ test("a command classed as a read has no undo mark", () => {
   expect(reads).toEqual(READS);
   for (const command of reads) {
     expect(undoMarkOf({ toolName: "bash", input: { command } }), command).toBeUndefined();
+  }
+});
+
+const CLICK = 'tell application "System Events" to tell process "Calculator" to click button 1';
+
+const DRIVES_THE_SCREEN = [
+  `osascript -e '${CLICK}'`,
+  `open -a Calculator; sleep 1; osascript -e 'tell application "System Events"' -e 'tell process "Calculator" to click button "7" of group 1 of window 1' -e 'end tell'`,
+  'osascript -e "tell application \\"System Events\\" to keystroke \\"hi\\""',
+  `osascript -e 'tell app "System Events" to key code 36'`,
+  `osascript -e 'tell application "System Events" to perform action "AXPress" of button 1 of window 1 of process "Notes"'`,
+  `osascript -e 'tell application "System Events" to set frontmost of process "Notes" to true'`,
+  `osascript -e 'tell application "Notes" to set bounds of front window to {0, 0, 500, 500}'`,
+  `osascript -e 'if true then tell application "System Events" to keystroke return'`,
+  'osascript <<EOF\ntell application "TextEdit"\n  activate\n  make new document\n  set text of front document to "Hello"\nend tell\nEOF',
+  'osascript <<\'APPLESCRIPT\' && echo done\ntell application "System Events"\n\tkeystroke "n" using command down\nend tell\nAPPLESCRIPT',
+  'osascript - <<EOF\ntell application "System Events"\n  tell process "TextEdit"\n    set value of text area 1 of scroll area 1 of window 1 to "Hi"\n  end tell\nend tell\nEOF',
+  `osascript <<< '${CLICK}'`,
+  `echo '${CLICK}' | osascript`,
+  `cat > /tmp/a.scpt <<EOF\n${CLICK}\nEOF\nosascript /tmp/a.scpt`,
+  `osascript -l JavaScript -e 'Application("System Events").processes["Notes"].windows[0].buttons[0].click()'`,
+  `osascript -l JavaScript -e 'Application("System Events").keyCode(36)'`,
+  `bash -c "osascript -e 'tell application \\"System Events\\" to keystroke tab'"`,
+  `if true; then /usr/bin/osascript -e '${CLICK}'; fi`,
+  `timeout 5 osascript -e '${CLICK}'`,
+  `osascript -e '${CLICK}' && touch x`,
+  `osascript -e "$(cat <<'EOF'\n${CLICK}\nEOF\n)"`,
+  `SCRIPT='${CLICK}'; osascript -e "$SCRIPT"`,
+  "cliclick c:100,200",
+  "/opt/homebrew/bin/cliclick -r m:10,20 w:100 t:'hello'",
+  "sleep 1 && cliclick kp:return",
+  "cliclick -f steps.txt",
+  `screencapture -x a.png; osascript -e '${CLICK}'`,
+];
+
+test("a command that clicks, types or controls another app is a shell step that drives", () => {
+  for (const command of DRIVES_THE_SCREEN) {
+    const input = { command };
+    expect(classifyToolCall("bash", input), command).toEqual({ surface: "shell", kind: "drive" });
+    expect(undoMarkOf({ toolName: "bash", input }), command).toBe("Acts in a live app");
+    expect(everyTimeReasons(command), command).toEqual([]);
+  }
+});
+
+const CAPTURES_THE_SCREEN = [
+  "screencapture -x /tmp/screen.png",
+  "/usr/sbin/screencapture -c",
+  "sudo screencapture a.png",
+  "sh -c 'screencapture a.png'",
+  `osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true'; screencapture -x a.png`,
+];
+
+test("a command that captures the screen is told apart, and still needs the write level", () => {
+  for (const command of CAPTURES_THE_SCREEN) {
+    const { surface, kind } = classifyToolCall("bash", { command });
+    expect({ surface, kind }, command).toEqual({ surface: "shell", kind: "capture" });
+    expect(requiredLevel(kind)).toBe("write");
+    expect(everyTimeReasons(command), command).toEqual([]);
+  }
+  const input = { command: "screencapture -x a.png" };
+  expect(undoMarkOf({ toolName: "bash", input })).toBeUndefined();
+  expect(
+    undoMarkOf({ toolName: "bash", input: { command: "screencapture a.png; rm b.png" } }),
+  ).toBe("Deletes files");
+});
+
+const LEAVES_THE_SCREEN_ALONE = [
+  `osascript -e 'display notification "Click here to keystroke" with title "Build"'`,
+  `osascript -e 'tell application "System Events" to display dialog "Click OK, then set text of it to x"'`,
+  `osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true'`,
+  `osascript -e 'tell application "System Events"' -e 'set frontApp to name of first application process whose frontmost is true' -e 'end tell' -e 'return frontApp'`,
+  'osascript <<EOF\nset found to {}\ntell application "Safari"\n  repeat with w in windows\n    set end of found to name of w\n  end repeat\nend tell\nreturn found\nEOF',
+  'osascript <<EOF\n-- click button 1\n(* keystroke "x"\nclick button 2 *)\ntell application "Music" to get player state\nEOF',
+  `osascript -e 'tell application "Calculator" to activate'`,
+  "osascript -e 'set volume output volume 20'",
+  "osascript -e 'click'",
+  "osascript steps.scpt",
+  "make app && osascript steps.scpt",
+  `osascript -e 'tell application "Notes" to get name of note 1' && git commit -m 'Tell the app to click'`,
+  "open -a Calculator",
+  "cliclick p",
+  "cliclick -V",
+  "man cliclick > notes.txt",
+  "which screencapture > x",
+  `echo '${CLICK}' > click.applescript`,
+  `cat > click.applescript <<EOF\n${CLICK}\nEOF`,
+  `git commit -m 'Use osascript, cliclick c:1,2 and screencapture'`,
+  "npm install # then screencapture a.png",
+];
+
+test("a command that only names these, notifies or reads stays an ordinary write", () => {
+  for (const command of LEAVES_THE_SCREEN_ALONE) {
+    expect(classifyBash(command), command).toBe("write");
+    expect(undoMarkOf({ toolName: "bash", input: { command } }), command).toBeUndefined();
+  }
+  for (const command of [`grep -rn '${CLICK}' .`, "which cliclick", "echo screencapture"]) {
+    expect(classifyBash(command), command).toBe("read");
   }
 });
 
