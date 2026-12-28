@@ -16,7 +16,7 @@ async function load(initial: FreefallState) {
   const handlers = new Map<string, (event?: unknown, ctx?: unknown) => void>();
   const notices: string[] = [];
   const servers = new Map<string, unknown>();
-  const now = { level: "drive" as PermissionLevel, runsTasks: true };
+  const now = { level: "drive" as PermissionLevel, runsTasks: true, lookups: 0 };
   // Pi's registry: what each tool's exposure is, and which tools the model is told about.
   const tools = new Map<string, string>([["bash", "direct"]]);
   let active = ["bash"];
@@ -40,7 +40,10 @@ async function load(initial: FreefallState) {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      runsTasks: () => Promise.resolve(now.runsTasks),
+      runsTasks: () => {
+        now.lookups += 1;
+        return Promise.resolve(now.runsTasks);
+      },
     },
     () => now.level,
   )(pi);
@@ -201,6 +204,28 @@ test("whole tasks are offered only while Freefall has a model for them", async (
   session.now.runsTasks = true;
   await session.step();
   expect(session.offered()).toEqual(["bash", ...SCREEN]);
+});
+
+test("a thread without screen tools does not look up what Freefall can do", async () => {
+  const session = await load({ status: "stopped" });
+  await session.message();
+  await session.step();
+  expect(session.now.lookups).toBe(0);
+  // Left out after the thread began, so by someone else: that stays when the tools come.
+  session.connect(SCREEN);
+  session.drop(screen("observe"));
+  await session.message();
+  expect(session.now.lookups).toBe(1);
+  expect(session.offered()).not.toContain(screen("observe"));
+});
+
+test("a tool that comes while Freefall is asked is not lost", async () => {
+  const session = await connected();
+  session.now.runsTasks = false;
+  const message = session.message();
+  session.connect(["late"]);
+  await message;
+  expect(session.offered()).toEqual(["bash", ...LOOK_AND_ACT, "late"]);
 });
 
 test("a thread reopened after Talk gets its screen tools back", async () => {

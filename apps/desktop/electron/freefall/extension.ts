@@ -61,8 +61,6 @@ export function createFreefallExtension(
     // The server stays connected, so a change counts from the very next request.
     const offer = async () => {
       const talk = level() === "talk";
-      const runsTasks = !talk && (await companion.runsTasks());
-      const active = new Set(pi.getActiveTools());
       const tools = pi
         .getAllTools()
         .filter(
@@ -70,7 +68,14 @@ export function createFreefallExtension(
             surfaceOf(name) === "screen" && (exposure === "direct" || exposure === "model-only"),
         )
         .map(({ name }) => name);
-      taken ??= new Set(tools.filter((name) => !active.has(name)));
+      if (!taken) {
+        const offered = new Set(pi.getActiveTools());
+        taken = new Set(tools.filter((name) => !offered.has(name)));
+      }
+      if (tools.length === 0) return;
+      const runsTasks = !talk && (await companion.runsTasks());
+      // Read after the wait, so nothing that changed meanwhile is undone.
+      const active = new Set(pi.getActiveTools());
       let changed = false;
       for (const name of tools) {
         if (!talk && (runsTasks || !WHOLE_TASKS.has(name))) {

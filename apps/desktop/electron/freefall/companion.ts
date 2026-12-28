@@ -8,7 +8,8 @@ import type { ScreenSetupMode } from "../../contracts/setup";
 import { createFreefallHost, freefallPython, type FreefallHost } from "./host";
 
 const CHECK_INTERVAL_MS = 2_000;
-const MODE_INTERVAL_MS = 5_000;
+const MODE_INTERVAL_MS = 15_000;
+const RUNS_TASKS_TTL_MS = 20_000;
 /** Freefall allows its own brain 25 seconds to start. */
 const START_GRACE_MS = 40_000;
 
@@ -34,6 +35,9 @@ export class FreefallCompanion implements ScreenCompanion {
   private choicesMade: boolean | undefined;
   private lastMode: string | undefined;
   private modeAskedAt: number | undefined;
+  private tasksAsked: { readonly at: number; readonly answer: Promise<boolean> } | undefined;
+  /** Goes up when Freefall is opened, so an answer about the one before it can be told apart. */
+  private generation = 0;
 
   constructor(private readonly host: FreefallHost) {}
 
@@ -65,6 +69,7 @@ export class FreefallCompanion implements ScreenCompanion {
    * first: it does not always try again by itself. Only for the person's own click.
    */
   async open(): Promise<void> {
+    this.generation += 1;
     const appPath = this.host.findApp();
     if (!appPath) return;
     this.launched = true;
@@ -72,6 +77,8 @@ export class FreefallCompanion implements ScreenCompanion {
       this.set({ status: "starting" });
       await this.host.quit(appPath);
     }
+    // Again, for a check that began while the old one was closing.
+    this.generation += 1;
     this.seenRunning = false;
     this.startingSince = undefined;
     this.set({ status: "starting" });
@@ -91,6 +98,8 @@ export class FreefallCompanion implements ScreenCompanion {
 
   /** Puts Freefall in a mode the person agreed to. It reads its settings only when it opens. */
   async use(mode: ScreenSetupMode): Promise<void> {
+    this.generation += 1;
+    this.tasksAsked = undefined;
     const appPath = this.host.findApp();
     if (!appPath) return;
     this.launched = true;
@@ -111,9 +120,21 @@ export class FreefallCompanion implements ScreenCompanion {
     };
   }
 
-  /** Whether a ready Freefall can do whole tasks; false only when its local model is missing. */
+  /**
+   * Whether a ready Freefall can do whole tasks; false only when its local model is missing. Asked
+   * around every message, so the answer is kept for a short while.
+   */
   async runsTasks(): Promise<boolean> {
-    return this.current.status !== "ready" || this.host.choices.runsTasks();
+    if (this.current.status !== "ready") return true;
+    const now = this.host.now();
+    if (!this.tasksAsked || now - this.tasksAsked.at >= RUNS_TASKS_TTL_MS) {
+      const asked = { at: now, answer: this.host.choices.runsTasks() };
+      this.tasksAsked = asked;
+      asked.answer.catch(() => {
+        if (this.tasksAsked === asked) this.tasksAsked = undefined;
+      });
+    }
+    return this.tasksAsked.answer;
   }
 
   /** The mode Freefall last said it is in. */
@@ -122,26 +143,34 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   /**
-   * Asks Freefall for its mode, at most every few seconds. Freefall takes a picture to answer, so
-   * this is for while someone is looking at the answer, not for the regular check.
+   * Asks Freefall for its mode, at most every 15 seconds unless forced. Freefall takes a picture to
+   * answer, so this is for while someone is looking at the answer, not for the regular check.
    */
-  async refreshMode(): Promise<void> {
+  async refreshMode(options?: { readonly force?: boolean }): Promise<void> {
     const now = this.host.now();
     if (this.current.status !== "ready") return;
-    if (this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS) return;
+    const recent = this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS;
+    if (recent && !options?.force) return;
     this.modeAskedAt = now;
+    const generation = this.generation;
     const reply = await this.host.ask("observe");
+    if (generation !== this.generation) return;
     if (reply.kind === "value" && reply.mode !== undefined) this.lastMode = reply.mode;
   }
 
   async check(): Promise<void> {
-    const next = await this.inspect();
+    const generation = this.generation;
+    const next = await this.inspect(() => generation !== this.generation);
+    // Freefall was opened meanwhile, so this is about the one before it.
+    if (!next || generation !== this.generation) return;
     if (next.status !== "starting") this.startingSince = undefined;
     this.set(next);
   }
 
   private set(next: FreefallState): void {
     if (isDeepStrictEqual(next, this.current)) return;
+    if (next.status === "starting") this.generation += 1;
+    this.tasksAsked = undefined;
     if (next.status !== "ready") {
       this.lastMode = undefined;
       this.modeAskedAt = undefined;
@@ -158,14 +187,20 @@ export class FreefallCompanion implements ScreenCompanion {
       .catch((error: unknown) => console.error("[freefall] checking Freefall failed", error));
   }
 
-  private async inspect(): Promise<FreefallState> {
+  /** Undefined once outdated, and then it also leaves what the companion remembers alone. */
+  private async inspect(outdated: () => boolean): Promise<FreefallState | undefined> {
     const appPath = this.host.findApp();
     if (!appPath) return { status: "not-installed" };
 
     const brain = await this.host.ask("tasks");
+    if (outdated()) return undefined;
     // One that answers is set up. Another would open with its own welcome, so it is not opened.
     if (brain.kind === "value") this.choicesMade = true;
-    else if (!this.choicesMade) this.choicesMade = await this.host.choices.made();
+    else if (!this.choicesMade) {
+      const made = await this.host.choices.made();
+      if (outdated()) return undefined;
+      this.choicesMade = made;
+    }
     if (!this.choicesMade) return { status: "stopped" };
 
     if (brain.kind === "value") {
@@ -183,7 +218,9 @@ export class FreefallCompanion implements ScreenCompanion {
       };
     }
 
-    if (await this.host.isRunning(appPath)) {
+    const running = await this.host.isRunning(appPath);
+    if (outdated()) return undefined;
+    if (running) {
       this.seenRunning = true;
       const missing = this.missingPermissions();
       if (missing.length > 0) return { status: "needs-permission", missing };
@@ -203,6 +240,7 @@ export class FreefallCompanion implements ScreenCompanion {
         const reason = error instanceof Error ? error.message : String(error);
         return { status: "failed", message: `Freefall could not be opened: ${reason}` };
       }
+      if (outdated()) return undefined;
     }
     return this.startingUntil("Freefall did not open. Try to start it again.");
   }
