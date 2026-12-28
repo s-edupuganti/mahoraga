@@ -48,6 +48,7 @@ import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
 import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
+import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
 import {
   createOrchestrationRuntimeExtension,
@@ -1076,6 +1077,7 @@ app
       window: () => mainWindow,
       workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
     });
+    const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
@@ -1103,6 +1105,8 @@ app
             }),
             ownFolders: { app: configuredUserDataDir, agent: path.resolve(getAgentDir()) },
             screen: screenCompanion,
+            answerLimitMs: (sessionId) =>
+              store.scheduledTaskBehind(sessionId) === undefined ? undefined : scheduledAnswerMs,
           }),
         },
         {
@@ -1250,7 +1254,8 @@ app
       () => mainWindow,
       notificationPermissionService,
       async (sessionRef) => {
-        const window = windowOwner.foreground();
+        // On a Mac a scheduled run can ask while every window is closed.
+        const window = windowOwner.foreground() ?? createAppWindow();
         await runWindowScopedForWindow(window, () => store.selectSession(sessionRef), {
           forceActiveWindow: true,
         });

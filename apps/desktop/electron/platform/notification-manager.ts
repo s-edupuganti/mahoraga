@@ -171,7 +171,7 @@ export class NotificationManager {
       await this.showNotification(
         event.sessionRef,
         this.titleForSession(event.sessionRef),
-        hostUiBody(event),
+        hostUiBody(event, this.store.scheduledTaskBehind(event.sessionRef.sessionId)),
       );
     }
   }
@@ -437,7 +437,10 @@ function requiresAttention(event: Extract<SessionDriverEvent, { type: "hostUiReq
   );
 }
 
-function hostUiBody(event: Extract<SessionDriverEvent, { type: "hostUiRequest" }>): string {
+function hostUiBody(
+  event: Extract<SessionDriverEvent, { type: "hostUiRequest" }>,
+  scheduledTask: string | undefined,
+): string {
   if (event.request.kind === "notify") {
     return `${event.request.level === "error" ? "Error" : "Warning"}: ${event.request.message}`;
   }
@@ -446,7 +449,10 @@ function hostUiBody(event: Extract<SessionDriverEvent, { type: "hostUiRequest" }
     event.request.kind === "input" ||
     event.request.kind === "select"
   ) {
-    return event.request.title;
+    const question = event.request.title;
+    return scheduledTask === undefined
+      ? question
+      : `Scheduled task “${scheduledTask}” is waiting for your answer: ${question}`;
   }
   return "Needs your input";
 }

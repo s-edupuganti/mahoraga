@@ -1343,6 +1343,10 @@ export class DesktopAppStore {
     return state;
   }
 
+  scheduledTaskBehind(sessionId: string): string | undefined {
+    return this.scheduledTaskOwner.scheduledTaskBehind(sessionId);
+  }
+
   async createScheduledTaskToolResult(parentRef: SessionRef, input: CreateScheduledTaskInput) {
     const result = await this.scheduledTaskOwner.createScheduledTaskToolResult(parentRef, input);
     this.scheduleScheduledTasks();
