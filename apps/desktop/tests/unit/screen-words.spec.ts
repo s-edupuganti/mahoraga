@@ -129,6 +129,7 @@ test("a step Freefall stopped reads as not done", () => {
     "refused: background mode",
     "skipped: interrupted",
     "error: stale_target",
+    "error: mode_unavailable",
     "error: off_target_window: blocked by another app's window",
   ]) {
     expect(replied("act", CLICK, "drive", `click 10 20 (${outcome})`), outcome).toBe(
@@ -149,6 +150,9 @@ test("a step Freefall ran only part of says so", () => {
   expect(replied("act", two, "drive", "click 1 2 (ok)", "click 3 4 (denied: risk 1.00)")).toBe(
     words,
   );
+  expect(
+    replied("act", two, "drive", "click 1 2 (ok)", "click 3 4 (error: mode_unavailable)"),
+  ).toBe(words);
   expect(replied("act", two, "drive", "click 1 2 (ok)")).toBe(words);
   const half = ["click 1 2 (ok)", "click 3 4 (denied: risk 1.00)"];
   const shown = { lines: ["point 1 2", "click 3 4"] };
