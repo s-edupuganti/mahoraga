@@ -69,15 +69,20 @@ The seven kinds of action line up with the permission levels, whatever the surfa
 | act     | Act            |                                                                  | Acting in background mode                                                                  |                           |
 | drive   | Drive          | A command that clicks, types or changes something in another app | Acting in drive mode, or in an unknown mode                                                |                           |
 
-Below the level a step needs, the person is asked. A yes covers that kind of action on that surface until the person's next message: a yes to a command also covers `edit`, but not an MCP tool. Exceptions:
+Below the level a step needs, the person is asked. A yes lasts until the person's next message, and covers what its question said:
+
+- **Screen:** every screen step up to the level the question named. A yes to a click in drive mode also covers acting in background mode and pointing.
+- **Shell and chat:** that kind of action only. A yes to a command also covers `edit`, but not an MCP tool. A yes to a command that clicks or captures the screen covers no ordinary command, though that needs the same level or less: someone who allows a click has not agreed to changed files.
+
+Exceptions:
 
 - At Talk, nothing is asked: every step is refused.
 - A step that deletes, publishes or sends is asked about every time, at every level. See below.
-- A shell or chat step that may change Mahoraga's or Pi's own settings counts as Drive, and a yes covers that one step only. If it also deletes something, there is still one question.
+- A shell or chat step that may change Mahoraga's or Pi's own settings is asked about every time too, at every level, Drive included. If it also deletes something, there is still one question. With nobody to ask, it is held back.
 
 "The person's next message" is Pi's `message_start` event for a user message. Pi sends it when the agent takes a message up: a prompt, a queued follow-up, a steering message, or a message from another thread. A retry or a compaction restarts the agent without one, so a yes lasts through those. `unit/mahoraga-yes-lasts.spec.ts` runs the real Pi to check this.
 
-A yes is for the level the question named. Freefall's mode can change while the question waits or is open, so the step is judged again after the yes. If it now needs a higher level, it does not run: the person is asked once more, for that level.
+A yes is for the level the question named. Freefall's mode and the person's level can change while a question waits or is open, so each step is judged when its turn comes and again after the yes. If it now needs a higher level than the yes was for, it does not run: the person is asked once more, for that level. If the level is Talk by then, it is refused, a yes does not run it and is not remembered.
 
 A screen task handed to Freefall (`run_task`, also through `screen_task`) is one step, however long the job. The question says that one yes covers the whole job.
 
@@ -213,7 +218,7 @@ Two things are added to a step's saved result, because they could not be worked 
 - **Git's own settings are trusted in the thread's folder.** `git diff` or `git status` there counts as a read, though that project's Git settings can name a program for Git to start.
 - **It trusts the name `freefall`.** An MCP server the person adds under that name is treated as the screen.
 - **One level covers every thread.** It is an app setting, not a thread setting.
-- **Mahoraga's and Pi's settings have a tripwire, not a wall.** The extra question comes only when a step names the path plainly. A command that builds the path from a variable, or a script that writes there, is not caught. A project's own `.pi/settings.json` is not covered.
+- **Mahoraga's and Pi's settings have a tripwire, not a wall.** The extra question comes only when a step names the path plainly: in a command, or in one of the arguments in `PATH_KEYS` (`own-settings.ts`), such as `path`, `destination` and `source`. A command that builds the path from a variable, a script that writes there, or a tool that calls its argument something else, is not caught. It also asks when nothing would change, as when an MCP tool only reads a file there or a command runs a script kept there. A project's own `.pi/settings.json` is not covered.
 - **Lowering the level does not take back a yes.** A yes given earlier still covers that kind of step until the person's next message, unless the level is lowered to Talk, which refuses everything.
 
 ## Changing it

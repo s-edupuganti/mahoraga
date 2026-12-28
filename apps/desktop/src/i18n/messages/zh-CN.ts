@@ -246,7 +246,8 @@ export const zhCN: Partial<Messages> = {
   "permissionLevel.act": "Act（操作）",
   "permissionLevel.act.description": "还可在后台的应用中点击和输入；接管你的鼠标和键盘之前会询问。",
   "permissionLevel.drive": "Drive（接管）",
-  "permissionLevel.drive.description": "还可接管你的鼠标和键盘；只在删除、发布或发送内容之前询问。",
+  "permissionLevel.drive.description":
+    "还可接管你的鼠标和键盘；只在删除、发布或发送内容，或更改自身设置之前询问。",
   "settings.appearance.groupTheme": "主题",
   "settings.appearance.themeLabel": "主题",
   "settings.appearance.mode.system": "跟随系统",

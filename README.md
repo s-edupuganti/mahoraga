@@ -30,7 +30,7 @@ Each level can do everything the one before it can. New installs start at **Driv
 | Act       | Click and type in apps in the background                |
 | **Drive** | Take over your mouse and keyboard                       |
 
-At every level above Talk, the agent asks each time before a step that deletes, publishes or sends something.
+At every level above Talk, the agent asks each time before a step that deletes, publishes or sends something, or that may change its own settings.
 
 The levels are a check on each step, not a sandbox. [Using Mahoraga](docs/using-mahoraga.md#what-the-levels-do-not-do) explains the limits.
 

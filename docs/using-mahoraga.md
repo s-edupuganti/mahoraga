@@ -28,9 +28,10 @@ Choose the level in setup or in **Settings > General**. A change applies from th
 
 When a step needs more than your level, the agent stops and asks. The question names the step and the level it needs.
 
-- **Yes** covers steps of that kind until your next message, also one you queued or one from another thread. Files and commands are one kind of step; the screen and other tools need their own yes. When you hand Freefall a whole screen task, one yes covers the whole job.
+- **Yes** covers steps of that kind until your next message, also one you queued or one from another thread. Files and commands are one kind of step; other tools need their own yes. A command that takes a picture of the screen, or clicks in another app, is a kind of its own.
+- **Yes to a screen step** also covers screen steps that need less: after a yes to a click, pointing does not ask. It covers no files, commands or other tools. When you hand Freefall a whole screen task, one yes covers the whole job.
 - **No** stops that step. The agent is told, and carries on without it.
-- At **Talk** there is no question. The step is blocked, and the agent is not offered the screen at all.
+- At **Talk** there is no question. The step is blocked, and the agent is not offered the screen at all. If you go down to Talk while a question is open, the question stays, but a yes no longer runs the step, and the steps waiting behind it are blocked.
 
 ### Commands that use the screen
 
@@ -46,7 +47,7 @@ A step that deletes, publishes or sends something asks **every time, at every le
 - Changing a file does not count as deleting it.
 - Clicking and typing on the screen do not ask at Drive. Freefall has its own question before it sends, deletes or pays there.
 
-A step that may change Mahoraga's or Pi's own settings is asked about each time at every level from Look to Act, and a yes covers only that one step.
+A step that may change Mahoraga's or Pi's own settings also asks **every time, at every level from Look to Drive**, and a yes covers only that one step. It goes by the folder, `~/.pi/agent` or Mahoraga's own: any command that names a file there asks, unless it is known to only read. So running a script of a skill you keep there asks too.
 
 ### Scheduled tasks
 
@@ -61,7 +62,7 @@ After one question goes unanswered, the rest of that run does not ask again: eve
 ### What the levels do not do
 
 - They are a check on each step, not a sandbox. A command you allow can do anything your Mac account can do.
-- The check on Mahoraga's own settings sees a path written in a command. It does not see one that a script builds or reaches by itself.
+- The check on Mahoraga's own settings sees a path written in a command, or given to another tool under a usual name such as `path` or `destination`. It does not see one that a script builds or reaches by itself.
 - The 10 minutes are for the scheduled run itself. A question in another thread that it started waits until you answer.
 
 ## Another model for the screen

@@ -70,7 +70,8 @@ export class StoppedScreen {
       const timer = setTimeout(() => finish(false), REOPEN_LIMIT_MS);
       const settle = ({ status }: ScreenCompanionState) => {
         if (status === "ready") finish(true);
-        else if (status === "failed" || status === "needs-permission") finish(false);
+        // `use` has opened it by now, so "stopped" is no longer the old one closing.
+        else if (status !== "starting") finish(false);
       };
       unsubscribe = this.companion.subscribe(settle);
       settle(this.companion.state());

@@ -52,7 +52,7 @@ function ownSettingsQuestion(
   const keeper = owner === "Pi" ? "Pi, the agent inside Mahoraga," : "Mahoraga";
   return [
     `Allow a change to ${owner}'s own settings?`,
-    `This step may change ${path}. It is in the folder where ${keeper} keeps its own settings, including what the agent is allowed to do. You are asked at every level below drive, and a yes covers this one step only.${typeof command === "string" ? ` The command is “${command}”.` : ""}`,
+    `This step may change ${path}. It is in the folder where ${keeper} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.${typeof command === "string" ? ` The command is “${command}”.` : ""}`,
   ];
 }
 
@@ -66,11 +66,15 @@ function stepQuestion(
   const words = `“${describeCall(toolName, input)}”`;
   const covers =
     screenToolName(toolName) === "run_task" ? "One yes covers this whole job, and" : "A yes covers";
+  const steps =
+    surface === "screen"
+      ? `screen steps up to the ${needed} level`
+      : `${surface} steps of this kind`;
   return [
     `Allow this ${surface} step?`,
     everyTime
       ? `This ${everyTime}, and Mahoraga cannot undo it: ${words}. You are asked every time, and a yes covers this one step.`
-      : `${words} needs the ${needed} level and you are at ${level}. ${covers} ${surface} steps of this kind until your next message.`,
+      : `${words} needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`,
   ];
 }
 
@@ -116,8 +120,9 @@ export function createMahoragaExtension(options: {
       offeredFor = screenWork?.other(ctx);
       return { names: reachable.map(({ name }) => name), otherModel };
     };
-    // The surface and kind of each step a yes still covers.
-    const granted = new Set<string>();
+    // The level each yes was for. One for the screen covers its lesser steps too. Elsewhere it covers
+    // its own kind only: a yes to a command that clicks says nothing about changing files.
+    const granted = new Map<string, PermissionLevel>();
     let lastQuestion: Promise<unknown> = Promise.resolve();
     // Nobody is there, so the rest of the run is not asked about: each question would wait again.
     let unanswered = false;
@@ -219,34 +224,45 @@ export function createMahoragaExtension(options: {
       const refusal = screenWork?.refusal(event, ctx);
       if (refusal) return { block: true, reason: refusal };
       const work = screenWork?.of(event);
-      const level = options.settings().defaultLevel;
       const { surface, kind } = classifyToolCall(event.toolName, event.input, screenMode);
+      const yesFor = surface === "screen" ? surface : `${surface} ${kind}`;
       const ownSettings =
-        level === "drive" || surface === "screen" || kind === "read"
+        surface === "screen" || kind === "read"
           ? undefined
           : ownSettingsHit(event.input, ctx.cwd, options.ownFolders);
       const everyTime = everyTimeReason(event.toolName, event.input, () => pi.getAllTools());
       // Never remembered: a yes to one settings change or delete must not open the next.
       const remembered = !ownSettings && !everyTime;
-      // Judged afresh each time: the screen's mode can change while a question waits or is open.
-      const judge = () => {
-        const now = classifyToolCall(event.toolName, event.input, screenMode).kind;
-        const needs = ownSettings ? "drive" : now;
-        const step = `${surface} ${now}`;
-        return { needs, step, decision: decide(level, needs, remembered && granted.has(step)) };
+      // Judged afresh each time: the level and the screen's mode can change while a question waits or
+      // is open.
+      const judge = (saidYes = remembered ? granted.get(yesFor) : undefined) => {
+        const level = options.settings().defaultLevel;
+        const needs = ownSettings
+          ? "drive"
+          : classifyToolCall(event.toolName, event.input, screenMode).kind;
+        const covered = saidYes !== undefined && decide(saidYes, needs) === "allow";
+        const decision = decide(level, needs, covered);
+        return {
+          level,
+          needed: requiredLevel(needs),
+          decision: decision === "allow" && !remembered && !covered ? "ask" : decision,
+        };
       };
-      const { needs, decision } = judge();
-      if (decision === "allow" && !everyTime) {
+      const first = judge();
+      if (first.decision === "allow") {
         letRun(event);
         return undefined;
       }
-      if (decision === "block" || !ctx.hasUI) {
+      if (first.decision === "block" || !ctx.hasUI) {
         return {
           block: true,
           reason:
-            everyTime && decision !== "block"
-              ? nobodyToAskReason(surface)
-              : levelTooLowReason(surface, requiredLevel(needs), level),
+            first.decision !== "block" && !remembered
+              ? nobodyToAskReason(
+                  surface,
+                  ownSettings && "may change Mahoraga's or Pi's own settings",
+                )
+              : levelTooLowReason(surface, first.needed, first.level),
         };
       }
       // Read now: once this run is stopped, ctx no longer has the signal that says so.
@@ -271,23 +287,21 @@ export function createMahoragaExtension(options: {
       };
       /** Why the step may not run, or undefined once it may. */
       const askUntilCovered = async (agreed?: PermissionLevel): Promise<string | undefined> => {
-        const { needs, step, decision } = judge();
-        const covered = agreed
-          ? decide(agreed, needs) === "allow"
-          : remembered && decision === "allow";
-        if (covered) {
+        const { level, needed, decision } = judge(agreed);
+        // Lowered to Talk meanwhile, which a yes does not lift.
+        if (decision === "block") return levelTooLowReason(surface, needed, level);
+        if (agreed && remembered) granted.set(yesFor, agreed);
+        if (decision === "allow") {
           letRun(event);
           return undefined;
         }
         if (unanswered) return nobodyAnsweredReason(surface);
-        const needed = requiredLevel(needs);
         const [title, message] = ownSettings
           ? ownSettingsQuestion(ownSettings, event.input)
           : stepQuestion(event, surface, needed, level, everyTime);
         if (!(await confirm(title, message))) {
           return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
         }
-        if (remembered) granted.add(step);
         return askUntilCovered(needed);
       };
       // One question at a time, so a yes also answers a step of its kind that a script asked with it.

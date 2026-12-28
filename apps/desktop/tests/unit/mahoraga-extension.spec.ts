@@ -12,7 +12,8 @@ import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
 /** Mahoraga itself, which every thread shares. */
-function startApp(level: PermissionLevel, answerLimitMs?: () => number | undefined) {
+function startApp(firstLevel: PermissionLevel, answerLimitMs?: () => number | undefined) {
+  let level = firstLevel;
   let screenIs: (state: ScreenCompanionState) => void = () => undefined;
   const stops: string[] = [];
   const extension = createMahoragaExtension({
@@ -30,7 +31,14 @@ function startApp(level: PermissionLevel, answerLimitMs?: () => number | undefin
       },
     },
   });
-  return { extension, stops, screenIs: (state: ScreenCompanionState) => screenIs(state) };
+  return {
+    extension,
+    stops,
+    screenIs: (state: ScreenCompanionState) => screenIs(state),
+    setLevel: (next: PermissionLevel) => {
+      level = next;
+    },
+  };
 }
 
 async function load(
@@ -73,6 +81,7 @@ async function load(
   return {
     asked,
     screenIs: app.screenIs,
+    setLevel: app.setLevel,
     stops: app.stops,
     otherThread: () => load(level, tools, app),
     setAnswer: (next: boolean | Promise<boolean>) => {
@@ -193,6 +202,115 @@ test("a yes to an ordinary command does not cover one that captures or drives th
   const driver = await load("drive");
   await driver.call("bash", { command: click });
   expect(driver.asked).toEqual([]);
+});
+
+test("a yes to a command that captures or drives the screen covers no ordinary command", async () => {
+  const click = `osascript -e 'tell application "System Events" to click button 1 of window 1'`;
+  for (const first of ["screencapture a.png", click]) {
+    const harness = await load("look");
+    await harness.call("bash", { command: first });
+    await harness.call("bash", { command: first });
+    expect(harness.asked).toHaveLength(1);
+    await harness.call("bash", { command: "npm install" });
+    expect(harness.asked, first).toHaveLength(2);
+  }
+});
+
+test("a yes to a screen step covers those that need less, until the next message", async () => {
+  const click = [screen("act"), { lines: ["click 1 2"] }] as const;
+  const point = [screen("act"), { lines: ["point 1 2"] }] as const;
+  const inBackground = [screen("set_mode"), { mode: "background" }] as const;
+  const harness = await load("look");
+  expect(await harness.call(...click)).toBeUndefined();
+  expect(harness.asked).toEqual([
+    "Allow this screen step?: “click 1 2” needs the drive level and you are at look. A yes covers screen steps up to the drive level until your next message.",
+  ]);
+  expect(await harness.call(...point)).toBeUndefined();
+  expect(await harness.call(...inBackground)).toBeUndefined();
+  expect(harness.asked).toHaveLength(1);
+
+  await harness.call("bash", { command: "npm install" });
+  await harness.call("mcp__crm__update_contact", {});
+  await harness.call("bash", { command: "rm x" });
+  await harness.call("write", { path: "/own/agent/mcp.json" });
+  expect(harness.asked).toHaveLength(5);
+
+  await harness.say();
+  await harness.call(...point);
+  expect(harness.asked).toHaveLength(6);
+  await harness.call(...inBackground);
+  expect(harness.asked).toHaveLength(7);
+  await harness.call(...point);
+  expect(harness.asked).toHaveLength(7);
+  await harness.call(...click);
+  expect(harness.asked).toHaveLength(8);
+});
+
+/** A question that stays open until it is answered. */
+function openAnswer(harness: Pick<Harness, "setAnswer">) {
+  let answer: (yes: boolean) => void = () => undefined;
+  harness.setAnswer(new Promise((resolve) => (answer = resolve)));
+  return (yes: boolean) => answer(yes);
+}
+
+test("after the level drops to talk nothing that waited is asked about or runs", async () => {
+  for (const [first, second] of [
+    ["mkdir a", "mkdir b"],
+    ["rm a", "rm b"],
+    ["touch /own/agent/a", "touch /own/agent/b"],
+  ] as const) {
+    for (const yes of [true, false]) {
+      const harness = await load("look");
+      const answer = openAnswer(harness);
+      const steps = [
+        harness.call("bash", { command: first }, true, "t1"),
+        harness.call("bash", { command: second }, true, "t2"),
+      ];
+      await expect.poll(() => harness.asked).toHaveLength(1);
+      harness.setLevel("talk");
+      answer(yes);
+      const tooLow = {
+        block: true,
+        reason: expect.stringContaining("the current level is talk") as string,
+      };
+      const saidNo = { block: true, reason: expect.stringContaining("said no") as string };
+      expect(await Promise.all(steps), first).toEqual([yes ? tooLow : saidNo, tooLow]);
+      expect(harness.asked, first).toHaveLength(1);
+    }
+  }
+});
+
+test("a yes given after the level dropped to talk is not remembered", async () => {
+  const harness = await load("look");
+  const answer = openAnswer(harness);
+  const step = harness.call("bash", { command: "mkdir a" });
+  await expect.poll(() => harness.asked).toHaveLength(1);
+  harness.setLevel("talk");
+  answer(true);
+  expect(await step).toMatchObject({ block: true });
+  harness.setLevel("look");
+  await harness.call("bash", { command: "mkdir b" });
+  expect(harness.asked).toHaveLength(2);
+});
+
+test("a step that waited is judged by the level of its turn", async () => {
+  for (const [level, asked] of [
+    ["write", 1],
+    ["point", 2],
+  ] as const) {
+    const harness = await load("look");
+    const answer = openAnswer(harness);
+    const steps = [
+      harness.call("bash", { command: "rm a" }, true, "t1"),
+      harness.call("bash", { command: "mkdir b" }, true, "t2"),
+    ];
+    await expect.poll(() => harness.asked).toHaveLength(1);
+    harness.setLevel(level);
+    answer(true);
+    expect(await Promise.all(steps)).toEqual([undefined, undefined]);
+    expect(harness.asked, level).toHaveLength(asked);
+    if (asked === 2) expect(harness.asked[1]).toContain("you are at point");
+  }
 });
 
 test("a no blocks the call and tells the model why", async () => {

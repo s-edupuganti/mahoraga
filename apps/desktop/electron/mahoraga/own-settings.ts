@@ -16,6 +16,11 @@ export interface OwnSettingsHit {
 
 const MAX_LINKS = 40;
 const MAX_PATH_LENGTH = 4096;
+/** Where tools name a file they change. The source counts because a move takes it away. */
+const PATH_KEYS = [
+  ...["path", "paths", "file_path", "filePath", "filename", "dir", "directory"],
+  ...["target", "destination", "dest", "source", "src"],
+];
 
 /** The path a write would land on: links followed, also where the file does not exist yet. */
 function writeTarget(path: string, links = 0): string {
@@ -96,7 +101,10 @@ export function ownSettingsHit(
   const worktree = isInside(workingFolder, join(app, "worktrees")) ? workingFolder : undefined;
 
   const hit = (path: string): OwnSettingsHit | undefined => {
-    const target = writeTarget(resolve(workingFolder, path.replace(/^~(?=\/|$)/, homedir())));
+    const full = resolve(workingFolder, path.replace(/^~(?=\/|$)/, homedir()));
+    // No file has such a path, so this is some other text.
+    if (full.length > MAX_PATH_LENGTH) return undefined;
+    const target = writeTarget(full);
     if (isInside(target, agent)) return { owner: "Pi", path: target };
     if (worktree && isInside(target, worktree)) return undefined;
     return isInside(target, app) ? { owner: "Mahoraga", path: target } : undefined;
@@ -109,7 +117,10 @@ export function ownSettingsHit(
       const found = hit(word);
       if (found) return found;
     }
-    return undefined;
   }
-  return typeof input.path === "string" ? hit(toolPath(input.path)) : undefined;
+  for (const value of PATH_KEYS.flatMap((key) => input[key])) {
+    const found = typeof value === "string" ? hit(toolPath(value)) : undefined;
+    if (found) return found;
+  }
+  return undefined;
 }
