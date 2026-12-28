@@ -797,15 +797,13 @@
   height: 40px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-pill);
-  background: var(--accent-tint-bg);
-  color: var(--accent);
+  color: var(--text-strong);
   margin-bottom: 8px;
 }
 
 .transcript-empty__glyph svg {
-  width: 20px;
-  height: 20px;
+  width: 40px;
+  height: 40px;
 }
 
 .transcript-empty__title {
