@@ -42,7 +42,7 @@ Two rules keep this on the safe side:
 
 ## Freefall
 
-`freefall mcp` passes calls on to the running Freefall app. Without that app it would capture the screen itself, under Mahoraga's macOS permissions. So the tools are offered only while Freefall is connected.
+`freefall mcp` passes calls on to the running Freefall app. Without that app it would capture the screen itself, under Mahoraga's macOS permissions. So the tools are offered only while Freefall is connected. Some are left out when they could not work: see [which screen tools the agent is offered](chat-shell-and-screen.md#which-screen-tools-the-agent-is-offered).
 
 The tools are registered in memory. The person's own `mcp.json` is never written, and a server named `freefall` there wins over ours.
 
