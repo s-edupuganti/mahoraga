@@ -162,7 +162,9 @@ test("a Freefall that moved to another port is found there, with that port's tok
   await writeToken(`${"a1".repeat(32)}\n`, 8765);
   await writeToken(`${"b2".repeat(32)}\n`, 8766);
   expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8766 });
-  expect(asked.map((line) => JSON.parse(line))).toEqual([{ op: "tasks", token: "b2".repeat(32) }]);
+  expect(asked.map((line) => JSON.parse(line) as unknown)).toEqual([
+    { op: "tasks", token: "b2".repeat(32) },
+  ]);
   expect(await host.ask("observe")).toEqual({ kind: "value", port: 8766 });
 });
 
