@@ -30,6 +30,7 @@ function setUp() {
   };
   const host: FreefallHost = {
     findApp: () => mac.app,
+    version: () => "0.3.2",
     readReadiness: () => mac.readiness,
     isRunning: () => Promise.resolve(mac.running),
     launch: () => {

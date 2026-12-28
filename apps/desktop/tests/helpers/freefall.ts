@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -19,7 +19,12 @@ const MCP_FIXTURE = resolve(
  */
 export async function makeFreefall(
   home: string,
-  { needsToken = false, mcp = [] as readonly string[], localModels = "http://127.0.0.1:9/v1" } = {},
+  {
+    needsToken = false,
+    version = "0.3.2",
+    mcp = [] as readonly string[],
+    localModels = "http://127.0.0.1:9/v1",
+  } = {},
 ) {
   const appPath = join(home, "Freefall.app");
   const markerDir = join(home, "markers");
@@ -46,6 +51,7 @@ export async function makeFreefall(
     `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>test.mahoraga.freefall</string>
 <key>CFBundleExecutable</key><string>Freefall</string>
+<key>CFBundleShortVersionString</key><string>${version}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSBackgroundOnly</key><true/></dict></plist>`,
   );
@@ -109,4 +115,21 @@ export async function makeFreefall(
     },
     quit: () => new Promise<void>((done) => brain.close(() => done())),
   };
+}
+
+/**
+ * Moves the stand-in into a disk image, as a release holds it, so nothing is installed. Returns the
+ * image and what a release says about it.
+ */
+export async function packFreefall(home: string, appPath: string) {
+  const folder = join(home, "release");
+  await mkdir(folder);
+  await rename(appPath, join(folder, "Freefall.app"));
+  const image = join(home, "Freefall-macOS.dmg");
+  await promisify(execFile)("/usr/bin/hdiutil", [
+    ...["create", "-quiet", "-volname", "Freefall", "-srcfolder", folder, image],
+  ]);
+  const bytes = await readFile(image);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return { bytes, release: { bytes: bytes.byteLength, sha256 } };
 }

@@ -145,6 +145,15 @@
   gap: var(--space-1);
 }
 
+.setup__install {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.setup__install .setup__modes {
+  align-items: center;
+}
+
 .setup__status,
 .setup__footer {
   display: flex;
