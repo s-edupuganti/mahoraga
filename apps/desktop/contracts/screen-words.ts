@@ -1,5 +1,5 @@
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
-import { freefallStepOf, screenOutcomeOf, screenRefusalOf } from "./screen-outcome";
+import { freefallStepOf, onlyPointed, screenOutcomeOf, screenRefusalOf } from "./screen-outcome";
 import {
   isFastScreenTool,
   SCREEN_TASK,
@@ -62,8 +62,8 @@ function actionVerb(step: Step, commands: readonly string[]): string {
   if (outcome === "stopped") return "Not done";
   if (outcome === "practised") return "Only practised";
   if (outcome === "unclear") return "Screen step";
-  const effect =
-    step.status === "success" ? screenModeEffect(screenModeOf(step.output)) : undefined;
+  const mode = step.status === "success" ? screenModeOf(step.output) : undefined;
+  const effect = onlyPointed(step) ? "points" : screenModeEffect(mode);
   if (effect === undefined) return "Screen step";
   if (outcome === "partly") return effect === "points" ? "Partly pointed" : "Partly done";
   if (effect === "points") return "Pointed";

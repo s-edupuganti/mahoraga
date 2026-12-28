@@ -311,3 +311,49 @@ test("at the look level a refused inner step reads as not done, and the look sti
     await app.server.close();
   }
 });
+
+test("at the point level pointing asks nothing in drive mode, and the click after it asks", async () => {
+  test.setTimeout(120_000);
+  const show = ['point 10 20 "Apple menu"', "circle 10 20 30"];
+  const app = await setUp(["picked=drive"], () => [
+    { tool: screen("observe"), args: {} },
+    { tool: screen("act"), args: { lines: show } },
+    { tool: "screen_do", args: { lines: show } },
+    { tool: screen("act"), args: { lines: ["click 10 20"] } },
+  ]);
+  const harness = await app.launch("point");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Pointing thread");
+    await send(window, "Show me");
+    const dialog = window.getByTestId("extension-dialog");
+    await expect(window.getByRole("dialog", { name: "Allow this screen step?" })).toBeVisible();
+    await expect(dialog).toContainText("“click 10 20” needs the drive level and you are at point.");
+    const pointed = `Pointed: ${show.join("; ")}`;
+    await expect(labels(window).locator(".timeline-tool__label")).toHaveText([
+      "Looked at the screen",
+      pointed,
+      pointed,
+      pointed,
+      "Looked at the screen",
+      "Screen step: click 10 20",
+    ]);
+    await window.getByTestId("extension-dialog-cancel").click();
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Show me");
+    await expect(dialog).toHaveCount(0);
+    await expectRows(window, [
+      ["Looked at the screen", "done"],
+      [pointed, "done"],
+      [pointed, "done"],
+      [pointed, "done"],
+      ["Looked at the screen", "done"],
+      ["Screen step: click 10 20", "failed"],
+    ]);
+    await expect(labels(window).locator("[data-undo-mark]")).toHaveCount(0);
+    await window.screenshot({ path: join(ARTIFACTS, "pointing.png") });
+    expect((await app.log()).match(/ permission\.asked /g)).toHaveLength(1);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});

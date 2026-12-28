@@ -33,7 +33,7 @@ return "script finished";
 const ROWS = [
   { surface: "chat", text: "codemode · done" },
   { surface: "shell", text: "bash · done" },
-  { surface: "screen", text: "Screen step: point 10 20" },
+  { surface: "screen", text: "Pointed: point 10 20" },
   { surface: "shell", text: "bash · failed" },
 ];
 

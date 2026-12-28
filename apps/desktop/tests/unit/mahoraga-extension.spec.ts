@@ -138,11 +138,11 @@ test("a mode change that fails or reports nothing readable forgets the mode", as
   harness.setAnswer(false);
   await harness.result(screen("observe"), {}, '{"mode": "guide"}');
   await harness.result(screen("set_mode"), { mode: "guide" }, "busy", true);
-  expect(await harness.call(screen("act"), { lines: ["point #1"] })).toMatchObject({ block: true });
+  expect(await harness.call(screen("act"), { lines: ["click #1"] })).toMatchObject({ block: true });
 
   await harness.result(screen("observe"), {}, '{"mode": "guide"}');
   await harness.result(screen("set_mode"), { mode: "guide" }, "ok");
-  expect(await harness.call(screen("act"), { lines: ["point #1"] })).toMatchObject({ block: true });
+  expect(await harness.call(screen("act"), { lines: ["click #1"] })).toMatchObject({ block: true });
 });
 
 test("the screen mode is shared by every session of the app", async () => {

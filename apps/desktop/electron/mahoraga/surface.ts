@@ -2,6 +2,7 @@ import type { Surface } from "../../contracts/mahoraga";
 import {
   asScreenMode,
   isFastScreenTool,
+  onlyPoints,
   SCREEN_ACT_TOOLS,
   SCREEN_LOOK_TOOLS,
   type ScreenMode,
@@ -57,6 +58,9 @@ function classifyScreenTool(
   }
   if (tool === "run_task") {
     return modeKind(input.mode === undefined ? screenMode : asScreenMode(input.mode));
+  }
+  if (tool === "act" && onlyPoints(input)) {
+    return "point";
   }
   return SCREEN_ACT_TOOLS.has(tool) ? modeKind(screenMode) : "drive";
 }

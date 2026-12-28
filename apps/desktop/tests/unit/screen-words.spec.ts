@@ -161,6 +161,34 @@ test("a step Freefall ran only part of says so", () => {
   );
 });
 
+test("a step that only drew or pointed reads as pointed, whatever the mode", () => {
+  const drawing = { lines: ['point 10 20 "Here"', "badge 1 30 40", "wait 5"] };
+  const reply = ['point 10 20 "Here" (ok)', "badge 1 30 40 (ok)", "wait 5 (ok)"];
+  const asked = drawing.lines.join("; ");
+  for (const mode of ["guide", "background", "drive", undefined]) {
+    expect(replied("act", drawing, mode, ...reply), mode).toBe(`Pointed: ${asked}`);
+    expect(
+      replied("act", drawing, mode, reply[0] ?? "", "badge 1 30 40 (not drawn: too many)"),
+      mode,
+    ).toBe(`Partly pointed: ${asked}`);
+    expect(replied("act", drawing, mode, "something unexpected"), mode).toBe(
+      `Screen step: ${asked}`,
+    );
+  }
+  expect(replied("act", { lines: ["badge 1 30 40"] }, "dry-run", "badge 1 30 40 (ok)")).toBe(
+    "Pointed: badge 1 30 40",
+  );
+  expect(
+    replied(
+      "act",
+      { lines: ["point 1 2", "click 3 4"] },
+      "drive",
+      "point 1 2 (ok)",
+      "click 3 4 (ok)",
+    ),
+  ).toBe("Acted: point 1 2; click 3 4");
+});
+
 test("a pointer step is judged by the lines it ran", () => {
   const input = { instruction: "Click the Apply button" };
   const ended = (summary: string) => `point "Click the Apply button" (${summary})`;

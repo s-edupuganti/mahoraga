@@ -228,6 +228,22 @@ test("at the look level the inner step asks once, exactly as a direct call would
   ]);
 });
 
+test("at the point level screen_do points without asking, and asks for a click", async () => {
+  const point = 'point 10 20 "Here"';
+  const pointing = await load("point", "drive", acting("drive", [`${point} (ok)`]));
+  expect(await pointing.run("screen_do", { lines: [point] })).toMatchObject({
+    words: `Pointed: ${point}`,
+    outcome: "ran",
+    mark: undefined,
+  });
+  expect(pointing.asked).toEqual([]);
+
+  const clicking = await load("point", "drive", acting("drive", CLICKED));
+  await clicking.run("screen_do", { lines: [point, ...CLICKS.lines] });
+  expect(clicking.asked).toHaveLength(1);
+  expect(clicking.asked[0]).toContain("needs the drive level and you are at point");
+});
+
 test("an inner step the person refuses comes back as not done, still with a look", async () => {
   for (const [name, input] of [
     ["screen_do", CLICKS],
