@@ -211,6 +211,9 @@ export function deriveThemeTokens(seedValue: ThemeSeed, variant: ResolvedTheme):
   const mutedSoft = fade(0.41, 0.42, 4);
   const shadow = light ? ink : "#000000";
   const warningInk = mix(warning, ink, pick(0.3, 0.35));
+  // Small text on a tint of itself, which is never further from the page than a tint of the ink.
+  const labelTint = mix(light ? main : elevated, ink, 0.14);
+  const labelInk = (color: string): string => deepenForContrast(color, ink, labelTint, 4.5);
 
   return {
     "--window": window,
@@ -236,15 +239,16 @@ export function deriveThemeTokens(seedValue: ThemeSeed, variant: ResolvedTheme):
     "--muted-icon": fade(0.38, 0.42, 3.5),
     "--muted-path": mutedSoft,
     "--muted-settings": muted,
+    "--muted-ink-strong": labelInk(mutedSoft),
     "--accent": accent,
+    "--accent-ink-strong": labelInk(accent),
     "--error": removed,
     "--error-ink": mix(removed, ink, pick(0.35, 0.3)),
     "--success": added,
     "--success-ink": mix(added, ink, pick(0.4, 0.35)),
     "--warning": warning,
     "--warning-ink": warningInk,
-    // Small text on a tint of itself, which is never further from the page than a tint of the ink.
-    "--warning-ink-strong": deepenForContrast(warningInk, ink, mix(main, ink, 0.14), 4.5),
+    "--warning-ink-strong": labelInk(warningInk),
     "--surface-overlay": alpha(ink, pick(0.025, 0.04)),
     "--surface-overlay-hover": alpha(ink, pick(0.05, 0.07)),
     "--surface-overlay-border": alpha(ink, 0.12),

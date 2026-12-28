@@ -45,21 +45,25 @@ test("every preset keeps text readable in both variants", () => {
   }
 });
 
-test("the screen label is readable on its own tint in every theme", () => {
+test("the chat, shell and screen labels are readable on their own tint in every theme", () => {
   const css = ["tokens.css", "timeline.css"]
     .map((name) => readFileSync(join(stylesDir, name), "utf8"))
     .join("");
-  const token = /--surface-screen: var\((--[a-z-]+)\)/.exec(css)?.[1] as `--${string}`;
   const tint = Number(/color-mix\(in srgb, var\(--surface-mark\) (\d+)%/.exec(css)?.[1]) / 100;
   expect(tint).toBeGreaterThan(0);
-  for (const preset of themePresets) {
-    for (const variant of variants) {
-      const tokens = themeTokensFor(preset.id, variant);
-      const label = `${preset.id} ${variant}`;
-      const ink = tokens[token]!;
-      const pill = mix(tokens["--main"], ink, tint);
-      expect(contrastRatio(ink, pill), label).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(ink, tokens["--main"]), label).toBeGreaterThanOrEqual(4.5);
+  for (const surface of ["chat", "shell", "screen"]) {
+    const token = new RegExp(`--surface-${surface}: var\\((--[a-z-]+)\\)`).exec(css)?.[1];
+    for (const preset of themePresets) {
+      for (const variant of variants) {
+        const tokens = themeTokensFor(preset.id, variant);
+        const ink = tokens[token as `--${string}`]!;
+        for (const behind of ["--main", "--surface"] as const) {
+          const label = `${surface} on ${behind}, ${preset.id} ${variant}`;
+          const pill = mix(tokens[behind], ink, tint);
+          expect.soft(contrastRatio(ink, pill), label).toBeGreaterThanOrEqual(4.5);
+          expect.soft(contrastRatio(ink, tokens[behind]), label).toBeGreaterThanOrEqual(4.5);
+        }
+      }
     }
   }
 });
