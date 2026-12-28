@@ -323,6 +323,7 @@ export const en = {
   "setup.folder.change": "Choose a different folder",
   "setup.model.title": "Connect a model",
   "setup.model.body": "Paste a key from your AI provider. We try it before saving it.",
+  "setup.model.needsFolder": "Choose a folder in the step above first.",
   "setup.model.provider": "Provider",
   "setup.model.key": "{name} API key",
   "setup.model.connect": "Connect",

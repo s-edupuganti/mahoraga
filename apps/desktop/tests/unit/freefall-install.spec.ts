@@ -24,12 +24,22 @@ async function setUp() {
   let asked = 0;
   const installer = (
     answer: () => Response | Promise<Response> = () => new Response(new Uint8Array(bytes)),
-    change: { darwin?: number; sha256?: string; bytes?: number } = {},
+    {
+      exec,
+      darwin = 24,
+      ...change
+    }: {
+      darwin?: number;
+      sha256?: string;
+      bytes?: number;
+      exec?: (file: string, args: readonly string[]) => Promise<unknown>;
+    } = {},
   ) =>
     createFreefallInstaller({
       release: { url: "https://example.test/Freefall.dmg", ...release, ...change },
       destination,
-      darwin: change.darwin ?? 24,
+      darwin,
+      ...(exec ? { exec } : {}),
       fetch: () => {
         asked += 1;
         return Promise.resolve(answer());
@@ -98,6 +108,33 @@ test("a failed download says so, and can be tried again", async () => {
   broken = false;
   await installer.install();
   expect(existsSync(mac.destination)).toBe(true);
+});
+
+test("a failed copy is what the person reads, even when the image does not unmount either", async () => {
+  const mac = await setUp();
+  const logged: unknown[][] = [];
+  const { error } = console;
+  console.error = (...words: unknown[]) => logged.push(words);
+  try {
+    // Nothing is really mounted here.
+    const failing = (...broken: string[]) =>
+      mac.installer(undefined, {
+        exec: (file, args) => {
+          const step = file.endsWith("ditto") ? "copy" : (args[0] ?? "");
+          return broken.includes(step)
+            ? Promise.reject(new Error(`${step} failed`))
+            : Promise.resolve();
+        },
+      });
+    await expect(failing("copy", "detach").install()).rejects.toThrow("copy failed");
+    expect(logged).toEqual([[expect.any(String), new Error("detach failed")]]);
+    await expect(failing("copy").install()).rejects.toThrow("copy failed");
+    await expect(failing("detach").install()).rejects.toThrow("detach failed");
+    expect(logged).toHaveLength(1);
+  } finally {
+    console.error = error;
+  }
+  expect(await readdir(mac.applications)).toEqual([]);
 });
 
 test("a Mac too old for Freefall downloads nothing", async () => {

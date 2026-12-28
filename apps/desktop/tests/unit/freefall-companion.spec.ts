@@ -29,11 +29,24 @@ function setUp() {
     runsTasks: true,
     now: 0,
   };
+  const held = new Map<string, Promise<void>>();
+  /** Holds back the next answer to one question, already given, until it is let go. */
+  const hold = (question: "tasks" | "observe" | "isRunning" | "made") => {
+    let letGo = () => {};
+    held.set(question, new Promise((resolve) => (letGo = resolve)));
+    return () => letGo();
+  };
+  const answer = async <T>(question: string, value: T): Promise<T> => {
+    const wait = held.get(question);
+    held.delete(question);
+    await wait;
+    return value;
+  };
   const host: FreefallHost = {
     findApp: () => mac.app,
     version: () => "0.3.2",
     readReadiness: () => mac.readiness,
-    isRunning: () => Promise.resolve(mac.running),
+    isRunning: () => answer("isRunning", mac.running),
     launch: () => {
       mac.launches += 1;
       mac.did.push("open");
@@ -46,7 +59,7 @@ function setUp() {
       return Promise.resolve();
     },
     choices: {
-      made: () => Promise.resolve(mac.choicesMade),
+      made: () => answer("made", mac.choicesMade),
       save: (mode) => {
         mac.choicesMade = true;
         mac.did.push(`save ${mode}`);
@@ -59,14 +72,14 @@ function setUp() {
     },
     ask: (request) => {
       if (request === "observe") mac.observed += 1;
-      return Promise.resolve(mac[request]);
+      return answer(request, mac[request]);
     },
     now: () => mac.now,
   };
   const companion = new FreefallCompanion(host);
   const seen: FreefallState[] = [];
   companion.subscribe((state) => seen.push(state));
-  return { mac, companion, seen };
+  return { mac, companion, seen, hold };
 }
 
 test("without Freefall on the Mac it says so and launches nothing", async () => {
@@ -267,9 +280,23 @@ test("asking for the mode often takes few pictures", async () => {
   mac.now += 1_000;
   await companion.refreshMode();
   expect(mac.observed).toBe(1);
-  mac.now += 5_000;
+  mac.now += 13_999;
+  await companion.refreshMode();
+  expect(mac.observed).toBe(1);
+  await companion.refreshMode({ force: true });
+  expect(mac.observed).toBe(2);
+  mac.now += 14_999;
   await companion.refreshMode();
   expect(mac.observed).toBe(2);
+  mac.now += 1;
+  await companion.refreshMode();
+  expect(mac.observed).toBe(3);
+});
+
+test("the mode of a Freefall that is not ready is not asked for, even when forced", async () => {
+  const { mac, companion } = setUp();
+  await companion.refreshMode({ force: true });
+  expect(mac.observed).toBe(0);
 });
 
 test("a Freefall that was closed has no mode, and is asked again once it is back", async () => {
@@ -380,4 +407,98 @@ test("a failed Freefall stays failed until the person acts", async () => {
   mac.now += 600_000;
   await companion.check();
   expect(mac.did).toEqual([]);
+});
+
+async function ready() {
+  const all = setUp();
+  all.mac.running = true;
+  all.mac.tasks = { kind: "value", port: 8765 };
+  await all.companion.check();
+  expect(all.companion.state()).toEqual(READY);
+  return all;
+}
+
+const lookups = (did: readonly string[]) => did.filter((it) => it === "ask for a model").length;
+
+test("whether Freefall runs whole tasks is remembered for 20 seconds", async () => {
+  const { mac, companion } = await ready();
+  mac.runsTasks = false;
+  expect(await Promise.all([companion.runsTasks(), companion.runsTasks()])).toEqual([false, false]);
+  mac.runsTasks = true;
+  mac.now += 19_999;
+  expect(await companion.runsTasks()).toBe(false);
+  expect(lookups(mac.did)).toBe(1);
+  mac.now += 1;
+  expect(await companion.runsTasks()).toBe(true);
+  expect(lookups(mac.did)).toBe(2);
+});
+
+test("it is looked up again after a new mode, and after Freefall went away and came back", async () => {
+  const { mac, companion } = await ready();
+  await companion.runsTasks();
+  await companion.use("drive");
+  mac.running = true;
+  await companion.check();
+  mac.runsTasks = false;
+  expect(await companion.runsTasks()).toBe(false);
+
+  mac.tasks = { kind: "no-brain" };
+  await companion.check();
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  mac.runsTasks = true;
+  expect(await companion.runsTasks()).toBe(true);
+});
+
+/** Lets everything that is not held back run. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+for (const reopen of ["open", "use"] as const) {
+  for (const question of ["tasks", "isRunning"] as const) {
+    test(`a check held up at "${question}" does not undo ${reopen}`, async () => {
+      const { mac, companion, hold } = await ready();
+      if (question === "isRunning") mac.tasks = { kind: "no-brain" };
+      const letGo = hold(question);
+      const old = companion.check();
+      await settle();
+      await (reopen === "open" ? companion.open() : companion.use("drive"));
+      expect(companion.state()).toEqual({ status: "starting" });
+      letGo();
+      await old;
+      expect(companion.state()).toEqual({ status: "starting" });
+
+      // Freefall has not appeared yet, which must not read as closed by the person.
+      mac.running = false;
+      mac.tasks = { kind: "no-brain" };
+      await companion.check();
+      expect(companion.state()).toEqual({ status: "starting" });
+    });
+  }
+}
+
+test("a check from before the first mode was picked does not ask for one again", async () => {
+  const { mac, companion, hold } = setUp();
+  mac.choicesMade = false;
+  const letGo = hold("made");
+  const old = companion.check();
+  await settle();
+  await companion.use("drive");
+  letGo();
+  await old;
+  expect(companion.needsChoice()).toBe(false);
+  expect(companion.state()).toEqual({ status: "starting" });
+});
+
+test("a mode asked for before Freefall was put in another one is not kept", async () => {
+  const { mac, companion, hold } = await ready();
+  mac.observe = { kind: "value", port: 8765, mode: "background" };
+  const letGo = hold("observe");
+  const asking = companion.refreshMode();
+  await companion.use("drive");
+  mac.running = true;
+  await companion.check();
+  letGo();
+  await asking;
+  expect(companion.state()).toEqual(READY);
+  expect(companion.mode()).toBeUndefined();
 });

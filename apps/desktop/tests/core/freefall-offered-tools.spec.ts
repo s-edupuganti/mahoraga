@@ -169,8 +169,11 @@ test("the model is offered only the screen tools that can work", async () => {
 
       await test.step("they are back once the model is on this Mac", async () => {
         local.models.push(MODEL);
-        const [offered] = await (await send(window, "Local model")).offered();
-        expectOnly(offered, [...LOOK_AND_ACT, ...WHOLE_TASKS], [screen("point")]);
+        // The answer from before is kept for 20 seconds.
+        await expect(async () => {
+          const [offered] = await (await send(window, `Local model ${(tries += 1)}.`)).offered();
+          expectOnly(offered, [...LOOK_AND_ACT, ...WHOLE_TASKS], [screen("point")]);
+        }).toPass({ timeout: 40_000, intervals: [2_000] });
       });
 
       await test.step("Talk, picked in Settings, takes every screen tool away", async () => {

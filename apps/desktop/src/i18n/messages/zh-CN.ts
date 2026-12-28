@@ -178,6 +178,7 @@ export const zhCN: Partial<Messages> = {
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
+  "setup.model.needsFolder": "请先在上一步中选择文件夹。",
   "setup.screen.open": "打开 Freefall",
   "setup.screen.restart": "重新启动 Freefall",
   "setup.screen.status.starting": "正在启动 Freefall…",

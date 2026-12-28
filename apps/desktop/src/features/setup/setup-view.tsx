@@ -254,6 +254,7 @@ function ConnectModel(props: {
   const disabled = !workspaceId || pending !== null;
   return (
     <form className="setup__form" onSubmit={connect}>
+      {workspaceId ? null : <p className="setup__note">{t("setup.model.needsFolder")}</p>}
       <select
         aria-label={t("setup.model.provider")}
         className="settings-search"

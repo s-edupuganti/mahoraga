@@ -175,12 +175,15 @@ test("a first launch with no folder starts by choosing one", async () => {
     const setup = window.getByTestId("setup");
     const key = setup.locator("input[type=password]");
     await expect(key).toBeDisabled();
+    const needsFolder = setup.getByText("Choose a folder in the step above first.");
+    await expect(needsFolder).toBeVisible();
     await stubNextOpenDialog(harness, [workspace]);
     await setup.getByRole("button", { name: "Choose folder" }).click();
     await expect(setup.getByText(workspace, { exact: true })).toBeVisible();
     expect(await getOpenDialogProperties(harness)).toEqual(["openDirectory", "createDirectory"]);
     await expect(setup.getByLabel("Provider").locator("option")).toHaveCount(4);
     await expect(key).toBeEnabled();
+    await expect(needsFolder).toHaveCount(0);
   } finally {
     await harness.close();
   }
