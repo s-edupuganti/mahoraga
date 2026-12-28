@@ -1,12 +1,13 @@
 import type { ExtensionFactory, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { NestedOutput } from "@pi-gui/session-driver";
-import { levelTooLowReason, userSaidNoReason } from "../../contracts/held-step";
-import type { MahoragaSettings } from "../../contracts/mahoraga";
+import { levelTooLowReason, nobodyToAskReason, userSaidNoReason } from "../../contracts/held-step";
+import type { MahoragaSettings, PermissionLevel, Surface } from "../../contracts/mahoraga";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
 import { screenRequestWords } from "../../contracts/screen-words";
 import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
+import { everyTimeReason } from "./every-time";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
-import { decide, requiredLevel, type ActionKind } from "./levels";
+import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import { fastScreenTools } from "./screen-fast-tools";
 import { screenGuide } from "./screen-guide";
@@ -38,6 +39,24 @@ function ownSettingsQuestion(
   ];
 }
 
+function stepQuestion(
+  { toolName, input }: ToolCallEvent,
+  surface: Surface,
+  needed: PermissionLevel,
+  level: PermissionLevel,
+  everyTime: string | undefined,
+): readonly [title: string, message: string] {
+  const words = `“${describeCall(toolName, input)}”`;
+  const covers =
+    screenToolName(toolName) === "run_task" ? "One yes covers this whole job, and" : "A yes covers";
+  return [
+    `Allow this ${surface} step?`,
+    everyTime
+      ? `This ${everyTime}, and Mahoraga cannot undo it: ${words}. You are asked every time, and a yes covers this one step.`
+      : `${words} needs the ${needed} level and you are at ${level}. ${covers} ${surface} steps of this kind until your next message.`,
+  ];
+}
+
 export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
   readonly ownFolders: OwnFolders;
@@ -46,7 +65,9 @@ export function createMahoragaExtension(options: {
   let screenMode: ScreenMode | undefined;
   return (pi) => {
     const offerFastTools = fastScreenTools(pi);
-    const granted = new Set<ActionKind>();
+    // The surface and kind of each step a yes still covers.
+    const granted = new Set<string>();
+    let lastQuestion: Promise<unknown> = Promise.resolve();
     const stepModes = new Map<string, ScreenMode>();
     const innerOutputs = new Map<string, NestedOutput>();
     const letRun = ({ toolCallId, toolName, input }: ToolCallEvent) => {
@@ -100,8 +121,12 @@ export function createMahoragaExtension(options: {
       );
       if (guide) systemPromptOptions.sections.screen = guide;
     });
+    // Pi reports a user message when the agent takes it up: a prompt, a queued or steering message,
+    // or one from another thread. A retry or a compaction starts the agent again without one.
+    pi.on("message_start", ({ message }) => {
+      if (message.role === "user") granted.clear();
+    });
     pi.on("agent_start", () => {
-      granted.clear();
       stepModes.clear();
       innerOutputs.clear();
     });
@@ -112,28 +137,39 @@ export function createMahoragaExtension(options: {
         level === "drive" || call.surface === "screen" || call.kind === "read"
           ? undefined
           : ownSettingsHit(event.input, ctx.cwd, options.ownFolders);
-      // Never remembered: a yes to one settings change must not open the next, or the screen.
-      const decision = ownSettings ? decide(level, "drive") : decide(level, call.kind, granted);
-      if (decision === "allow") {
+      const everyTime = everyTimeReason(event.toolName, event.input, () => pi.getAllTools());
+      const step = `${call.surface} ${call.kind}`;
+      const decision = ownSettings
+        ? decide(level, "drive")
+        : decide(level, call.kind, granted.has(step));
+      if (decision === "allow" && !everyTime) {
         return letRun(event);
       }
       const needed = requiredLevel(ownSettings ? "drive" : call.kind);
       if (decision === "block" || !ctx.hasUI) {
         return {
           block: true,
-          reason: levelTooLowReason(call.surface, needed, level),
+          reason:
+            everyTime && decision !== "block"
+              ? nobodyToAskReason(call.surface)
+              : levelTooLowReason(call.surface, needed, level),
         };
       }
+      // Never remembered: a yes to one settings change or delete must not open the next.
+      const remembered = !ownSettings && !everyTime;
       const [title, message] = ownSettings
         ? ownSettingsQuestion(ownSettings, event.input)
-        : [
-            `Allow this ${call.surface} step?`,
-            `“${describeCall(event.toolName, event.input)}” needs the ${needed} level and you are at ${level}. Confirm covers steps of this kind until this task ends.`,
-          ];
-      if (await ctx.ui.confirm(title, message)) {
-        if (!ownSettings) granted.add(call.kind);
-        return letRun(event);
-      }
+        : stepQuestion(event, call.surface, needed, level, everyTime);
+      const { signal } = ctx;
+      // One question at a time, so a yes also answers a step of its kind that a script asked with it.
+      const answer = lastQuestion.then(async () => {
+        if (remembered && granted.has(step)) return true;
+        const saidYes = await ctx.ui.confirm(title, message, { signal });
+        if (saidYes && remembered) granted.add(step);
+        return saidYes;
+      });
+      lastQuestion = answer.catch(() => undefined);
+      if (await answer) return letRun(event);
       return {
         block: true,
         reason: userSaidNoReason(call.surface),

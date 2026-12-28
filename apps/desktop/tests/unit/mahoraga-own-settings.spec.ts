@@ -39,6 +39,7 @@ async function load(
       handlers.set(event, handler);
       return () => undefined;
     },
+    getAllTools: () => [],
   } as unknown as ExtensionAPI);
   const asked: string[] = [];
   let answer = false;
@@ -99,11 +100,19 @@ test("a file step inside either folder is asked about at every level below drive
   }
 });
 
-test("at drive nothing is asked", async () => {
+test("at drive nothing is asked about these folders", async () => {
   const harness = await load("drive");
   expect(await harness.call("write", { path: uiState })).toBeUndefined();
-  expect(await harness.call(...bash(`rm '${mcpJson}'`))).toBeUndefined();
+  expect(await harness.call(...bash(`touch '${mcpJson}'`))).toBeUndefined();
   expect(harness.asked).toEqual([]);
+});
+
+test("a step that also deletes is asked about once, in the words about settings", async () => {
+  const harness = await load("write");
+  harness.setAnswer(true);
+  expect(await harness.call(...bash(`rm '${mcpJson}'`))).toBeUndefined();
+  expect(harness.asked).toHaveLength(1);
+  expect(harness.asked[0]).toContain("Pi's own settings");
 });
 
 test("at talk the step is blocked without a question", async () => {

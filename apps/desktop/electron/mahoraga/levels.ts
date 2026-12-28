@@ -20,16 +20,12 @@ export function requiredLevel(kind: ActionKind): PermissionLevel {
   return REQUIRED_LEVEL[kind];
 }
 
-export function decide(
-  level: PermissionLevel,
-  kind: ActionKind,
-  granted: ReadonlySet<ActionKind> = new Set(),
-): LevelDecision {
+export function decide(level: PermissionLevel, kind: ActionKind, saidYes = false): LevelDecision {
   if (PERMISSION_LEVELS.indexOf(level) >= PERMISSION_LEVELS.indexOf(REQUIRED_LEVEL[kind])) {
     return "allow";
   }
   if (level === "talk") {
     return "block";
   }
-  return granted.has(kind) ? "allow" : "ask";
+  return saidYes ? "allow" : "ask";
 }

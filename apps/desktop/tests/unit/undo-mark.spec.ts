@@ -299,6 +299,8 @@ test("a step the level check held back never ran, so it is not marked", async ()
     await heldReason("talk", true),
     await heldReason("look", false),
     await heldReason("look", true),
+    await heldReason("drive", false),
+    await heldReason("drive", true),
   ]) {
     expect(reason).not.toBe("");
     const row = { toolName: "bash", input: { command: "rm x" } };
