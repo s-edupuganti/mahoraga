@@ -296,6 +296,7 @@ function TimelineToolCallItem({
   const diffStats = diffText ? countDiffStats(diffText) : undefined;
   const screenWords = screenRowWords(item);
   const screenOutcome = screenOutcomeOf(item);
+  const status = screenOutcome === "failed" ? "error" : item.status;
   const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
   const compactLabel =
     screenWords ??
@@ -306,7 +307,9 @@ function TimelineToolCallItem({
   const diffLanguage = diffText && filePath ? extensionToLanguage(filePath) : undefined;
   const practised = screenOutcome === "practised";
   const inlineDetail =
-    item.status === "error" ? (screenRefusalWords(item) ?? item.detail) : undefined;
+    status === "error"
+      ? (screenRefusalWords(item) ?? (item.status === "error" ? item.detail : undefined))
+      : undefined;
   const images = toolOutputImages(item.output);
   const surface = surfaceOf(item.toolName);
   const undoMark = useMemo(() => undoMarkOf(item), [item]);
@@ -319,7 +322,7 @@ function TimelineToolCallItem({
   };
 
   return (
-    <article className={`timeline-tool timeline-tool--${item.status}`} data-surface={surface}>
+    <article className={`timeline-tool timeline-tool--${status}`} data-surface={surface}>
       <div className="timeline-tool__header-row">
         <span className="timeline-tool__glyph" aria-hidden="true">
           {extensionLabel === undefined || diffText ? toolGlyph(item.toolName) : <SparkIcon />}
@@ -358,7 +361,7 @@ function TimelineToolCallItem({
             )}
             {practised
               ? null
-              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${stoppedShort ? "stopped" : statusLabel(item.status)}`}
+              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${stoppedShort ? "stopped" : statusLabel(status)}`}
           </span>
         </button>
         {filePath && onViewFileInDiff ? (

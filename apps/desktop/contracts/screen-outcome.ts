@@ -1,10 +1,23 @@
-import { screenModeOf, screenToolName } from "./screen-tools";
+import { wasHeldBack } from "./held-step";
+import {
+  freefallToolName,
+  isFastScreenTool,
+  SCREEN_TASK,
+  screenModeOf,
+  screenToolName,
+} from "./screen-tools";
 import type { TimelineToolCall } from "./timeline-types";
 
 type Step = Pick<TimelineToolCall, "toolName" | "input"> &
   Partial<Pick<TimelineToolCall, "output" | "status">>;
 
-export type ScreenOutcome = "ran" | "practised" | "partly" | "stopped" | "unclear";
+export type ScreenOutcome = "ran" | "practised" | "partly" | "stopped" | "failed" | "unclear";
+
+export interface FastScreenDetails {
+  readonly step: { readonly status: "success" | "error"; readonly replies: number };
+  readonly screenMode?: string;
+  readonly outcome?: string;
+}
 
 const NOT_RUN = /^(?:denied|refused|skipped|not drawn):/;
 // Other errors, such as a lost acknowledgement, can follow input that was already sent.
@@ -55,8 +68,46 @@ function askedLineCount(input: unknown): number {
     : 0;
 }
 
+function fastDetailsOf(output: unknown): FastScreenDetails | undefined {
+  if (typeof output !== "object" || output === null || !("details" in output)) return undefined;
+  const { details } = output;
+  return typeof details === "object" && details !== null && "step" in details
+    ? (details as FastScreenDetails)
+    : undefined;
+}
+
+export function freefallStepOf(step: Step): Step {
+  if (!isFastScreenTool(step.toolName)) return step;
+  const tool =
+    step.toolName === SCREEN_TASK ? "run_task" : askedLineCount(step.input) > 0 ? "act" : "observe";
+  const inner = { ...step, toolName: freefallToolName(tool) };
+  const details = fastDetailsOf(step.output);
+  if (step.status !== "success" || details === undefined) return inner;
+  const { content } = step.output as { readonly content?: unknown };
+  return {
+    ...inner,
+    status: details.step.status,
+    output: {
+      content: Array.isArray(content) ? content.slice(0, details.step.replies) : [],
+      details,
+    },
+  };
+}
+
+function fastOutcomeOf(step: Step): ScreenOutcome | undefined {
+  if (step.status !== "success") return undefined;
+  const inner = freefallStepOf(step);
+  if (inner.status === "error") return wasHeldBack(inner.output) ? "stopped" : "failed";
+  if (step.toolName !== SCREEN_TASK) return screenOutcomeOf(inner);
+  const outcome = fastDetailsOf(step.output)?.outcome;
+  if (outcome === undefined) return "unclear";
+  if (outcome !== "completed") return "partly";
+  return screenModeOf(step.output) === "dry-run" ? "practised" : "ran";
+}
+
 /** What Freefall's reply says became of an `act` or `point` step; undefined when it lists nothing. */
 export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
+  if (isFastScreenTool(step.toolName)) return fastOutcomeOf(step);
   const tool = screenToolName(step.toolName);
   if (step.status !== "success" || (tool !== "act" && tool !== "point")) return undefined;
   const lines = replyLines(step.output);
@@ -86,7 +137,8 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
   return acted ? "partly" : "stopped";
 }
 
-export function screenRefusalOf(step: Step): string | undefined {
+export function screenRefusalOf(asked: Step): string | undefined {
+  const step = freefallStepOf(asked);
   if (step.status !== "error" || screenToolName(step.toolName) === undefined) return undefined;
   const text = replyLines(step.output).join("\n");
   return FREEFALL_ERROR.test(text) ? text.replace(FREEFALL_ERROR, "") : undefined;

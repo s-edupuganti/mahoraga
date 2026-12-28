@@ -73,6 +73,9 @@ async function makeSession() {
 
 test("only a screen look that carries a picture is a screen capture", () => {
   expect(isScreenCapture(look("a"))).toBe(true);
+  for (const toolName of ["screen_do", "screen_task"]) {
+    expect(isScreenCapture({ ...look("a"), toolName })).toBe(true);
+  }
   expect(isScreenCapture({ ...look("a"), toolName: "read" })).toBe(false);
   expect(isScreenCapture({ ...look("a"), toolName: "mcp__freefall__freefall_act" })).toBe(false);
   expect(isScreenCapture({ ...look("a"), content: [{ type: "text", text: "busy" }] })).toBe(false);
@@ -84,6 +87,8 @@ test("every capture but the last is older, even when a later look brought no pic
   const failed = { ...look("d", 3), content: [{ type: "text" as const, text: "busy" }] };
   expect(olderCaptures([user("go"), first, second, third, failed])).toEqual([first, second]);
   expect(olderCaptures([first, user("go")])).toEqual([]);
+  const did = { ...second, toolName: "screen_do" };
+  expect(olderCaptures([first, did, third])).toEqual([first, did]);
 });
 
 test("a capture sits beside its session file, named by its time and its picture", () => {

@@ -8,6 +8,7 @@ import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel, type ActionKind } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
+import { fastScreenTools } from "./screen-fast-tools";
 import { screenGuide } from "./screen-guide";
 import {
   changesScreenMode,
@@ -44,6 +45,7 @@ export function createMahoragaExtension(options: {
   // Unknown from the moment a call may change it until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
   return (pi) => {
+    const offerFastTools = fastScreenTools(pi);
     const granted = new Set<ActionKind>();
     const stepModes = new Map<string, ScreenMode>();
     const innerOutputs = new Map<string, NestedOutput>();
@@ -91,6 +93,7 @@ export function createMahoragaExtension(options: {
     });
     pi.on("before_agent_start", ({ systemPromptOptions }) => {
       const reachable = pi.getAllTools().filter(({ exposure }) => exposure !== "hidden");
+      offerFastTools(reachable.some(({ name }) => screenToolName(name) !== undefined));
       const guide = screenGuide(
         options.settings().defaultLevel,
         reachable.map(({ name }) => name),

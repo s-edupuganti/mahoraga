@@ -159,3 +159,14 @@ test("the screen mode is read from what Freefall reports", () => {
   expect(screenModeFromResult([{ type: "text", text: '"guide"' }])).toBeUndefined();
   expect(screenModeFromResult([])).toBeUndefined();
 });
+
+test("the fast screen tools start as a look; their inner Freefall calls carry the real decision", () => {
+  for (const toolName of ["screen_do", "screen_task"]) {
+    for (const mode of [undefined, "drive"] as const) {
+      expect(classifyToolCall(toolName, { lines: ["click 1 2"] }, mode)).toEqual({
+        surface: "screen",
+        kind: "observe",
+      });
+    }
+  }
+});

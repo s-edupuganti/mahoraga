@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, stat, utimes, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { SessionDriverEvent } from "@pi-gui/session-driver";
+import type { SessionDriverEvent, SessionSnapshot } from "@pi-gui/session-driver";
 import { createEmptyDesktopAppState } from "../../contracts/desktop-state";
 import { levelTooLowReason, userSaidNoReason } from "../../contracts/held-step";
 import { openRunLog, redact } from "../../electron/platform/run-log";
@@ -178,6 +178,41 @@ test("a provider's refusal is kept word for word, and messages are not", () => {
   ];
   for (const event of events) activity.sessionEvent(event);
   expect(lines).toEqual(["run.failed thread=s-1 error=OpenAI API error (400): model_not_found"]);
+});
+
+test("a finished run says how often the model was asked and how long it took", () => {
+  const { activity, lines } = setUp();
+  const at = (second: number) => ({
+    sessionRef,
+    timestamp: `2026-12-26T00:00:0${second}.000Z`,
+  });
+  const run = (status: "running" | "idle") => ({ status }) as SessionSnapshot;
+  const events: SessionDriverEvent[] = [
+    { ...at(0), type: "sessionUpdated", snapshot: run("running") },
+    { ...at(1), type: "assistantMessageEnded" },
+    { ...at(3), type: "assistantMessageEnded" },
+    { ...at(4), type: "runCompleted", snapshot: run("idle") },
+    { ...at(5), type: "sessionUpdated", snapshot: run("running") },
+    { ...at(6), type: "assistantMessageEnded" },
+    { ...at(7), type: "runFailed", error: { message: "no" } },
+  ];
+  for (const event of events) activity.sessionEvent(event);
+  expect(lines).toEqual([
+    "run.started thread=s-1",
+    "run.finished thread=s-1 roundTrips=2 ms=4000",
+    "run.started thread=s-1",
+    "run.failed thread=s-1 error=no roundTrips=1 ms=2000",
+  ]);
+});
+
+test("a fast screen step says what became of it, without its text", () => {
+  const { step } = setUp();
+  const line = step("screen_do", { lines: ['type "hunter2"'] }, true, {
+    content: [{ type: "text", text: 'type "hunter2" (denied: risk 1.00)' }],
+    details: { step: { status: "success", replies: 1 }, screenMode: "drive" },
+  });
+  expect(line).toMatch(/tool=screen_do surface=screen kind=observe .*mode=drive outcome=stopped/);
+  expect(line).not.toContain("hunter2");
 });
 
 test("the level, the default model and Freefall's state are written when they change", () => {

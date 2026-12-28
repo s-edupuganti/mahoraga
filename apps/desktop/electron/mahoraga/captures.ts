@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { ContextEvent } from "@earendil-works/pi-coding-agent";
-import { screenToolName } from "../../contracts/screen-tools";
+import { isFastScreenTool, screenToolName } from "../../contracts/screen-tools";
 
 export type Message = ContextEvent["messages"][number];
 export type ScreenCapture = Extract<Message, { role: "toolResult" }>;
@@ -19,7 +19,7 @@ const PICTURE_EXTENSIONS: Readonly<Record<string, string>> = {
 export function isScreenCapture(message: Message): message is ScreenCapture {
   return (
     message.role === "toolResult" &&
-    screenToolName(message.toolName) === "observe" &&
+    (screenToolName(message.toolName) === "observe" || isFastScreenTool(message.toolName)) &&
     message.content.some((part) => part.type === "image")
   );
 }
