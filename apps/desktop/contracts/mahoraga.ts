@@ -34,6 +34,6 @@ export interface MahoragaSettings {
 }
 
 export const DEFAULT_MAHORAGA_SETTINGS: MahoragaSettings = {
-  defaultLevel: "write",
+  defaultLevel: "drive",
   shellFirst: true,
 };

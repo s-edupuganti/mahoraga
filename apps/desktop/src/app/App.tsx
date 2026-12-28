@@ -1119,7 +1119,8 @@ export default function App() {
                 onSetThinking={newThread.setThinkingLevel}
                 extensionFlags={newThread.extensionFlags}
                 onSetExtensionFlag={newThread.setExtensionFlag}
-                onOpenModelSettings={(section) => openSettings(newThread.workspace?.id, section)}
+                levelState={snapshot}
+                onOpenSettings={(section) => openSettings(newThread.workspace?.id, section)}
                 onComposerKeyDown={newThread.handleComposerKeyDown}
                 onComposerPaste={newThread.handleComposerPaste}
                 onComposerDrop={newThread.handleComposerDrop}
@@ -1239,7 +1240,8 @@ export default function App() {
                 onSetModel={handleSetSessionModel}
                 onSetThinking={handleSetSessionThinking}
                 modelOnboarding={selectedSessionModelOnboarding}
-                onOpenModelSettings={(section) =>
+                levelState={snapshot}
+                onOpenSettings={(section) =>
                   openSettings(selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id, section)
                 }
                 onSubmit={submitComposerDraft}

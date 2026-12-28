@@ -19,7 +19,7 @@ One Mac app where an AI agent can chat, run terminal commands and act on your sc
 
 ## Permission levels
 
-Each level can do everything the one before it can. New installs start at **Look**.
+Each level can do everything the one before it can. New installs start at **Drive**, which still asks every time before steps it recognises as deleting, publishing or sending something. It cannot recognise them all, such as a delete inside a script.
 
 | Level    | What the agent may do without asking                    |
 | -------- | ------------------------------------------------------- |

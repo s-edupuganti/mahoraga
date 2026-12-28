@@ -58,6 +58,7 @@ test("a run leaves a log of what the app did, without what was said", async () =
     agentDir,
     initialWorkspaces: [workspace],
     scrubProviderEnv: true,
+    envOverrides: { MAHORAGA_LEVEL: "look" },
     testMode: "background",
   });
   const logs = join(userDataDir, "logs");

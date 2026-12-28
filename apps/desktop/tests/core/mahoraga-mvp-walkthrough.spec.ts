@@ -215,7 +215,7 @@ test("one thread chats, runs a command, uses the screen, and keeps it all after 
 
       await test.step("0. they choose the point level in Settings", async () => {
         const levels = await openLevels(window);
-        await expect(levels.getByRole("radio", { name: "Look" })).toBeChecked();
+        await expect(levels.getByRole("radio", { name: "Drive" })).toBeChecked();
         await levels.getByRole("radio", { name: "Point" }).click();
         await expect(levels.getByRole("radio", { name: "Point" })).toBeChecked();
         await closeSettings(window);

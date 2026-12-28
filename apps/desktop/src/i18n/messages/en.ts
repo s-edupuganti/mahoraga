@@ -312,7 +312,8 @@ export const en = {
   "setup.title": "Set up Mahoraga",
   "setup.intro": "A few short steps, and you can start chatting.",
   "setup.folder.title": "Choose a folder to work in",
-  "setup.folder.body": "The agent reads and changes files only where you point it.",
+  "setup.folder.body":
+    "The agent starts here. It can work in other folders too, as far as your permission level allows.",
   "setup.folder.choose": "Choose folder",
   "setup.folder.change": "Choose a different folder",
   "setup.model.title": "Connect a model",
@@ -370,12 +371,22 @@ export const en = {
   "setup.screen.mode.drive": "Drive is on.",
   "setup.screen.mode.background": "Background is on.",
   "setup.screen.mode.guide": "Guide is on: it points at things, but never clicks or types.",
+  "setup.level.drive":
+    "You are at Drive: the agent runs commands, changes files, and clicks and types without asking. It still asks every time before steps it recognises as deleting, publishing or sending something, but it cannot recognise them all. Pick a lower level if you want it to ask more.",
+  "setup.level.start":
+    "The agent starts at “{level}”. You can change this any time beside the message box.",
   "setup.settings": "Open full settings",
   "setup.skip": "Skip for now",
   "setup.start": "Start chatting",
   "permissionLevel.title": "Permission level",
   "permissionLevel.body":
     "How much the agent may do before it has to ask you. A change applies from its next step, in every chat.",
+  "permissionLevel.talk.short": "Talk: only chats",
+  "permissionLevel.look.short": "Look: asks before any change",
+  "permissionLevel.point.short": "Point: asks before any change",
+  "permissionLevel.write.short": "Write: asks before it clicks",
+  "permissionLevel.act.short": "Act: asks before it takes your mouse",
+  "permissionLevel.drive.short": "Drive: acts on its own",
   "permissionLevel.locked":
     "MAHORAGA_LEVEL sets this to {level}. To choose here, restart Mahoraga without it.",
   "permissionLevel.talk": "Talk",

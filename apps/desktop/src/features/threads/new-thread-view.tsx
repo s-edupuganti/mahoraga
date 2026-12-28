@@ -24,6 +24,8 @@ import {
   type ComposerSlashOptionEmptyState,
 } from "../conversation/composer-commands";
 import { ComposerSurface } from "../conversation/composer-surface";
+import { LevelButton } from "../settings/level-button";
+import type { PermissionLevelState } from "../settings/permission-level-picker";
 import { ModelOnboardingNoticeBanner } from "../settings/model-onboarding-notice";
 import type {
   ModelOnboardingState,
@@ -64,7 +66,8 @@ interface NewThreadViewProps {
   readonly onSetThinking: (level: string) => void;
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
-  readonly onOpenModelSettings: (section: ModelOnboardingSettingsSection) => void;
+  readonly levelState: PermissionLevelState;
+  readonly onOpenSettings: (section: ModelOnboardingSettingsSection | "general") => void;
   readonly onComposerKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onComposerPaste: (event: ClipboardEvent<HTMLDivElement>) => void;
   readonly onComposerDrop: (event: DragEvent<HTMLDivElement>) => void;
@@ -112,7 +115,8 @@ export function NewThreadView({
   onSetThinking,
   extensionFlags,
   onSetExtensionFlag,
-  onOpenModelSettings,
+  levelState,
+  onOpenSettings,
   onComposerKeyDown,
   onComposerPaste,
   onComposerDrop,
@@ -191,7 +195,7 @@ export function NewThreadView({
               topNotice={
                 <ModelOnboardingNoticeBanner
                   notice={modelOnboarding.notice}
-                  onOpenSettings={onOpenModelSettings}
+                  onOpenSettings={onOpenSettings}
                 />
               }
               queuedMessages={[]}
@@ -234,6 +238,8 @@ export function NewThreadView({
                   modelId={modelId}
                   thinkingLevel={thinkingLevel}
                   modelOnboarding={modelOnboarding}
+                  levelState={levelState}
+                  onOpenLevel={() => onOpenSettings("general")}
                   hasContent={Boolean(prompt.trim() || attachments.length > 0)}
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
@@ -260,6 +266,8 @@ interface NewThreadComposerFooterProps {
   readonly modelId: string | undefined;
   readonly thinkingLevel: string | undefined;
   readonly modelOnboarding: ModelOnboardingState;
+  readonly levelState: PermissionLevelState;
+  readonly onOpenLevel: () => void;
   readonly hasContent: boolean;
   readonly fileInputRef: RefObject<HTMLInputElement | null>;
   readonly onSelectEnvironment: (environment: NewThreadEnvironment) => void;
@@ -278,6 +286,8 @@ function NewThreadComposerFooter({
   modelId,
   thinkingLevel,
   modelOnboarding,
+  levelState,
+  onOpenLevel,
   hasContent,
   fileInputRef,
   onSelectEnvironment,
@@ -323,6 +333,7 @@ function NewThreadComposerFooter({
               onSetModel={onSetModel}
               onSetThinking={onSetThinking}
             />
+            <LevelButton state={levelState} onOpen={onOpenLevel} />
             <ExtensionFlagsSelector
               runtime={runtime}
               values={extensionFlags}
