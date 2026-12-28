@@ -34,30 +34,35 @@ test("each level names itself and the modes it allows", () => {
     const guide = screenGuide(level as PermissionLevel, TOOLS);
     expect(guide).toContain(`permission level is ${level}.`);
     expect(guide).toContain(words);
-    expect(guide?.includes("switch mode yourself")).toBe(level !== "look");
+    expect(guide).not.toContain("switch mode yourself");
     expect(guide).toContain("Mahoraga asks the person");
   }
 });
 
-test("above talk it says how to look, point, act and read a refusal", () => {
+test("above talk it says how to look, what each mode can do, and to do the work itself", () => {
   for (const level of PERMISSION_LEVELS.filter((name) => name !== "talk")) {
     const guide = screenGuide(level, TOOLS) ?? "";
     for (const part of [
       "freefall_observe",
-      "freefall_set_mode",
-      'point X Y "label"',
-      'open "Calculator"',
-      "click X Y",
-      "separate pointing model",
+      "The person picks that mode in Freefall's own menu",
+      "Do not call freefall_set_mode to choose another",
       "mode unavailable on this client",
-      "Demo model",
-      "menu-bar icon",
+      'guide: you can only draw. Call freefall_act with the line `point X Y "label"`',
+      'background: freefall_act lines such as `open "Calculator"` and `click X Y` act inside windows you can see',
+      "stays behind the window in front",
+      'drive: the same lines use the real pointer and keyboard, and `open "Name"` brings that app to the front',
+      "dry-run: nothing really happens",
+      "several lines in one freefall_act call",
+      "Never wait with sleep in the shell",
+      "Never ask the person to click, open or bring something forward for you",
       "drive requires explicit app consent",
-      "In dry-run nothing really happens",
+      "Allow Drive mode is turned on in Freefall's Settings",
+      "separate pointing model",
     ]) {
       expect(guide, level).toContain(part);
     }
-    expect(guide.length, level).toBeLessThan(2_000);
+    expect(guide, level).not.toContain("Demo model");
+    expect(guide.length, level).toBeLessThan(2_200);
   }
 });
 
