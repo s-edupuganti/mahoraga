@@ -24,7 +24,7 @@ const MCP_FIXTURE = resolve(
 );
 const SCREENSHOT = resolve(__dirname, "../../../../.artifacts/mahoraga/screen-practice-only.png");
 const THREAD_TITLE = "Practice thread";
-const ANSWER = "Freefall can only practise. Choose a real model from its menu-bar icon.";
+const ANSWER = "Freefall can only practise. Turn on Drive in Settings > General > Open setup.";
 const REASON = "Freefall said: mode unavailable on this client";
 const screen = (tool: string) => `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_${tool}`;
 
