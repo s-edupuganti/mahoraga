@@ -22,6 +22,8 @@ for (const invalid of [
   { version: 19, extensionFlagsBySession: { "ws:sess": ["plan"] } },
   { version: 19, collapsedWorkspaceIds: ["alpha", 42] },
   { version: 19, permissionLevel: "root" },
+  { version: 19, screenModel: { provider: "eyes" } },
+  { version: 19, screenModel: { provider: "eyes", modelId: "eyes-1", key: "x" } },
   [],
 ]) {
   test(`preserves invalid UI state ${JSON.stringify(invalid)}`, async () => {
@@ -163,4 +165,11 @@ test("unknown attachment fields survive rejected replacement and pruning", async
   await expect(store.write("session", [])).rejects.toThrow(/unsupported field/);
   await expect(store.remove("session")).rejects.toThrow(/unsupported field/);
   expect(await readFile(path, "utf8")).toBe(original);
+});
+
+test("the model chosen for the screen is kept", async () => {
+  const path = join(await mkdtemp(join(tmpdir(), "ui-state-screen-model-")), "ui-state.json");
+  const screenModel = { provider: "eyes", modelId: "eyes-1" };
+  await writePersistedUiState(path, { screenModel });
+  expect((await readPersistedUiState(path)).screenModel).toEqual(screenModel);
 });

@@ -2,6 +2,7 @@ import type {
   ExtensionFlagValues,
   HostUiRequest,
   SessionConfig,
+  SessionModelSelection,
   SessionUsageSnapshot,
 } from "@pi-gui/session-driver";
 import type {
@@ -55,6 +56,12 @@ export function isThemeMode(value: unknown): value is ThemeMode {
 
 export function isPermissionLevel(value: unknown): value is PermissionLevel {
   return PERMISSION_LEVELS.some((level) => level === value);
+}
+
+export function isModelSelection(value: unknown): value is SessionModelSelection {
+  if (typeof value !== "object" || value === null) return false;
+  const { provider, modelId } = value as Record<string, unknown>;
+  return [provider, modelId].every((part) => typeof part === "string" && part.trim() !== "");
 }
 
 /** The level every step is checked against. */
@@ -526,6 +533,8 @@ export interface DesktopAppState {
   /** Folder groups the user collapsed in the sidebar, by workspace id. */
   readonly collapsedWorkspaceIds: readonly string[];
   readonly enableTransparency: boolean;
+  /** The model that works the screen; undefined while each chat's own model does. */
+  readonly screenModel?: SessionModelSelection;
   /** The level the user chose. */
   readonly permissionLevel: PermissionLevel;
   /** The level `MAHORAGA_LEVEL` sets for this launch, which wins over the user's choice. */

@@ -27,7 +27,12 @@ const OUTCOME_WORDS = /^(?:ok|simulated|refused|denied|skipped|not drawn|pointer
 export interface ActivityLog {
   sessionEvent(event: SessionDriverEvent): void;
   questionAnswered(sessionRef: SessionRef, response: HostUiResponse): void;
-  settings(now: { readonly level: string; readonly defaultModel: string | undefined }): void;
+  settings(now: {
+    readonly level: string;
+    readonly defaultModel: string | undefined;
+    /** Undefined while each chat's own model works the screen. */
+    readonly screenModel?: string | undefined;
+  }): void;
   screen(state: ScreenCompanionState): void;
   /** Notes how a provider was connected and how that ended, around the action itself. */
   connecting(
@@ -52,6 +57,7 @@ export function createActivityLog(
   const runs = new Map<string, { readonly startedAt: number; roundTrips: number }>();
   let level: string | undefined;
   let defaultModel: string | undefined;
+  let screenModel: string | undefined;
   let modelBy: "person" | "recommended" | undefined;
 
   const endRun = (thread: string, timestamp: string): Fields => {
@@ -160,7 +166,11 @@ export function createActivityLog(
       if (now.defaultModel !== undefined && now.defaultModel !== defaultModel) {
         write("model.default", { model: now.defaultModel, by: modelBy });
       }
+      if (now.screenModel !== screenModel) {
+        write("screen.model", { model: now.screenModel ?? "same-as-chat" });
+      }
       level = now.level;
+      screenModel = now.screenModel;
       defaultModel = now.defaultModel ?? defaultModel;
     },
     screen: (state) =>

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import type { SessionModelSelection } from "@pi-gui/session-driver";
 import type {
   RuntimeModelRecord,
   RuntimeSettingsSnapshot,
@@ -6,6 +7,7 @@ import type {
 } from "@pi-gui/session-driver/runtime-types";
 import { useTranslation, type Translate } from "../../i18n";
 import { SearchIcon } from "../../ui/icons";
+import { ScreenModelRow } from "./screen-model-row";
 import { SettingsSelect, SettingsSwitch } from "./settings-controls";
 import {
   filterModels,
@@ -17,6 +19,8 @@ import {
 
 interface SettingsModelsSectionProps {
   readonly runtime?: RuntimeSnapshot;
+  readonly screenModel: SessionModelSelection | undefined;
+  readonly onSetScreenModel: (model: SessionModelSelection | null) => void;
   readonly onSetDefaultModel: (provider: string, modelId: string) => void;
   readonly onSetThinkingLevel: (
     thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"],
@@ -36,6 +40,8 @@ function modelPattern(model: RuntimeModelRecord): string {
 /** Cursor's Models page: defaults on top, then one searchable list with a switch per model. */
 export function SettingsModelsSection({
   runtime,
+  screenModel,
+  onSetScreenModel,
   onSetDefaultModel,
   onSetThinkingLevel,
   onSetScopedModelPatterns,
@@ -104,6 +110,7 @@ export function SettingsModelsSection({
             onChange={onSetThinkingLevel}
           />
         </SettingsRow>
+        <ScreenModelRow models={runtime?.models} choice={screenModel} onChange={onSetScreenModel} />
         {defaultValue && !defaultIsEnabled ? (
           <div className="settings-row">
             <span className="settings-warning">

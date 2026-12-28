@@ -389,7 +389,3 @@ export function createScreenWork(
     },
   };
 }
-
-export type ScreenWork = ReturnType<typeof createScreenWork>;
-export const endedStepReason = (): string =>
-  notRunReason("screen", "the screen work it belongs to was ended first.");

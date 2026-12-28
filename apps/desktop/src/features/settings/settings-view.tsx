@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { SessionModelSelection } from "@pi-gui/session-driver";
 import type {
   RuntimeSettingsSnapshot,
   RuntimeSnapshot,
@@ -44,6 +45,7 @@ interface SettingsViewProps {
   readonly themePresetId: ThemePresetId;
   readonly enableTransparency: boolean;
   readonly permissionLevelState: PermissionLevelState;
+  readonly screenModel: SessionModelSelection | undefined;
   readonly onSetModelSettingsScopeMode: (mode: ModelSettingsScopeMode) => void;
   readonly onSetDefaultModel: (provider: string, modelId: string) => void;
   readonly onSetThinkingLevel: (
@@ -65,6 +67,7 @@ interface SettingsViewProps {
   readonly onSetThemePresetId: (presetId: ThemePresetId) => void;
   readonly onSetEnableTransparency: (enabled: boolean) => void;
   readonly onSetPermissionLevel: (level: PermissionLevel) => void;
+  readonly onSetScreenModel: (model: SessionModelSelection | null) => void;
   readonly onOpenLogFolder: () => void;
   readonly mcpActions: McpSettingsActions;
 }
@@ -85,6 +88,7 @@ export function SettingsView({
   themePresetId,
   enableTransparency,
   permissionLevelState,
+  screenModel,
   onSetModelSettingsScopeMode,
   onSetDefaultModel,
   onSetThinkingLevel,
@@ -104,6 +108,7 @@ export function SettingsView({
   onSetThemePresetId,
   onSetEnableTransparency,
   onSetPermissionLevel,
+  onSetScreenModel,
   onOpenLogFolder,
   mcpActions,
 }: SettingsViewProps) {
@@ -191,6 +196,8 @@ export function SettingsView({
           {section === "models" ? (
             <SettingsModelsSection
               runtime={runtime}
+              screenModel={screenModel}
+              onSetScreenModel={onSetScreenModel}
               onOpenProviders={() => onSelectSection("providers")}
               onSetDefaultModel={onSetDefaultModel}
               onSetScopedModelPatterns={onSetScopedModelPatterns}

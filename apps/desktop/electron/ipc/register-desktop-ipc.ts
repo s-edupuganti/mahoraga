@@ -66,6 +66,7 @@ import {
   expectStringArray,
   expectTerminalSize,
   expectPermissionLevel,
+  expectScreenModel,
   expectThemeMode,
   expectThemePresetId,
   expectThreadGrouping,
@@ -174,6 +175,7 @@ type SettingsOwner = Pick<
   | "setIntegratedTerminalShell"
   | "setEnableTransparency"
   | "setPermissionLevel"
+  | "setScreenModel"
   | "getSkillFilePath"
   | "getExtensionFilePath"
 >;
@@ -785,6 +787,10 @@ export function registerDesktopIpc({
 
   ipcMain.handle(desktopIpc.setPermissionLevel, (event, rawLevel: unknown) =>
     run(event, () => owners.settings.setPermissionLevel(expectPermissionLevel(rawLevel))),
+  );
+
+  ipcMain.handle(desktopIpc.setScreenModel, (event, rawModel: unknown) =>
+    run(event, () => owners.settings.setScreenModel(expectScreenModel(rawModel))),
   );
 
   registerTerminalIpc(windows, capabilities);

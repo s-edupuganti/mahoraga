@@ -2,12 +2,14 @@ import {
   parseExtensionAction,
   type ExtensionFlagValues,
   type HostUiResponse,
+  type SessionModelSelection,
 } from "@pi-gui/session-driver";
 import type { ExtensionActionRequest } from "../../contracts/extension-actions";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import type { NavigateSessionTreeOptions } from "@pi-gui/session-driver/types";
 import type { RuntimeSettingsSnapshot } from "@pi-gui/session-driver/runtime-types";
 import {
+  isModelSelection,
   isPermissionLevel,
   isThemeMode,
   isThemePresetId,
@@ -167,6 +169,18 @@ export function expectPermissionLevel(value: unknown, name = "level"): Permissio
     throw new TypeError(`${name} must be a supported permission level`);
   }
   return value;
+}
+
+/** Undefined for null: each chat's own model works the screen. */
+export function expectScreenModel(
+  value: unknown,
+  name = "model",
+): SessionModelSelection | undefined {
+  if (value === null) return undefined;
+  if (!isModelSelection(value)) {
+    throw new TypeError(`${name} must name a provider and a model`);
+  }
+  return { provider: value.provider, modelId: value.modelId };
 }
 
 export function expectThemePresetId(value: unknown, name = "presetId"): ThemePresetId {

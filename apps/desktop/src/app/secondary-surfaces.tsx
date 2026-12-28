@@ -462,6 +462,7 @@ export function SecondarySurfaces({
           themePresetId={snapshot.themePresetId}
           enableTransparency={snapshot.enableTransparency}
           permissionLevelState={snapshot}
+          screenModel={snapshot.screenModel}
           onLoginProvider={handleLoginProvider}
           onSelectSection={onSelectSettingsSection}
           onLogoutProvider={handleLogoutProvider}
@@ -490,6 +491,13 @@ export function SecondarySurfaces({
             void updateSnapshot(setSnapshot, () => api.setPermissionLevel(level)).catch(
               (error: unknown) => {
                 console.error("[renderer] setPermissionLevel failed", error);
+              },
+            );
+          }}
+          onSetScreenModel={(model) => {
+            void updateSnapshot(setSnapshot, () => api.setScreenModel(model)).catch(
+              (error: unknown) => {
+                console.error("[renderer] setScreenModel failed", error);
               },
             );
           }}

@@ -26,7 +26,7 @@ import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import { fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
-import { createScreenWork, endedStepReason, type ScreenModel } from "./screen-work";
+import { createScreenWork, type ScreenModel } from "./screen-work";
 import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
@@ -274,14 +274,12 @@ export function createMahoragaExtension(options: {
           letRun(event);
           return undefined;
         }
-        if (work?.ended.signal.aborted) return endedStepReason();
         if (unanswered) return nobodyAnsweredReason(surface);
         const needed = requiredLevel(needs);
         const [title, message] = ownSettings
           ? ownSettingsQuestion(ownSettings, event.input)
           : stepQuestion(event, surface, needed, level, everyTime);
         if (!(await confirm(title, message))) {
-          if (work?.ended.signal.aborted) return endedStepReason();
           return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
         }
         if (remembered) granted.add(step);
