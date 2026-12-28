@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { ScreenCompanionState } from "../../contracts/mahoraga";
+import type { PermissionLevel, ScreenCompanionState } from "../../contracts/mahoraga";
 import { createFreefallExtension } from "../../electron/freefall/extension";
 
 const READY: ScreenCompanionState = {
@@ -14,7 +14,16 @@ async function load(initial: ScreenCompanionState) {
   const handlers = new Map<string, (event?: unknown, ctx?: unknown) => void>();
   const notices: string[] = [];
   const servers = new Map<string, unknown>();
+  const now = { level: "drive" as PermissionLevel, runsTasks: true };
+  // Pi's registry: what each tool's exposure is, and which tools the model is told about.
+  const tools = new Map<string, string>([["bash", "direct"]]);
+  let active = ["bash"];
   const pi = {
+    getAllTools: () => [...tools].map(([name, exposure]) => ({ name, exposure })),
+    getActiveTools: () => [...active],
+    setActiveTools: (names: string[]) => {
+      active = names;
+    },
     on: (event: string, handler: (event?: unknown, ctx?: unknown) => void) => {
       handlers.set(event, handler);
       return () => undefined;
@@ -22,14 +31,31 @@ async function load(initial: ScreenCompanionState) {
     registerMcpServer: (name: string, config: unknown) => servers.set(name, config),
     unregisterMcpServer: (name: string) => servers.delete(name),
   } as unknown as ExtensionAPI;
-  await createFreefallExtension({
-    state: () => state,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+  await createFreefallExtension(
+    {
+      state: () => state,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      runsTasks: () => Promise.resolve(now.runsTasks),
     },
-  })(pi);
+    () => now.level,
+  )(pi);
   return {
+    now,
+    /** Registers tools as Pi does, which tells the model about them. */
+    connect: (names: readonly string[], exposure = "direct") => {
+      for (const name of names) tools.set(name, exposure);
+      active = [...new Set([...active, ...names])];
+    },
+    drop: (...names: string[]) => {
+      active = active.filter((name) => !names.includes(name));
+    },
+    offered: () => active,
+    message: () => handlers.get("before_agent_start")?.(),
+    step: () => handlers.get("turn_end")?.(),
+    moveInTree: () => handlers.get("session_tree")?.(),
     servers,
     listeners,
     set: (next: ScreenCompanionState) => {
@@ -60,6 +86,7 @@ test("a session that starts with Freefall ready has its server, declared to the 
         command: "/ff/python3",
         args: ["-m", "freefall", "mcp"],
         exposure: "direct",
+        toolExposure: { freefall_point: "hidden" },
       }),
     ],
   ]);
@@ -122,4 +149,77 @@ test("one refused mode says nothing while Freefall can act in another", async ()
   session.finish("observe", JSON.stringify({ mode: "background" }));
   session.finish("set_mode", "mode unavailable on this client", true);
   expect(session.notices).toEqual([]);
+});
+
+const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
+const LOOK_AND_ACT = [screen("observe"), screen("act"), "screen_do"];
+const WHOLE_TASKS = [screen("run_task"), "screen_task"];
+const SCREEN = [...LOOK_AND_ACT, ...WHOLE_TASKS];
+
+async function connected() {
+  const session = await load(READY);
+  session.connect(SCREEN);
+  return session;
+}
+
+test("at Talk no screen tool is offered, and the level's next change brings them back", async () => {
+  const session = await connected();
+  await session.message();
+  expect(session.offered()).toEqual(["bash", ...SCREEN]);
+  session.now.level = "talk";
+  await session.step();
+  expect(session.offered()).toEqual(["bash"]);
+  session.now.level = "look";
+  await session.step();
+  expect(session.offered()).toEqual(["bash", ...SCREEN]);
+  session.now.level = "talk";
+  await session.message();
+  expect(session.offered()).toEqual(["bash"]);
+});
+
+test("whole tasks are offered only while Freefall has a model for them", async () => {
+  const session = await connected();
+  session.now.runsTasks = false;
+  await session.message();
+  expect(session.offered()).toEqual(["bash", ...LOOK_AND_ACT]);
+  await session.step();
+  expect(session.offered()).toEqual(["bash", ...LOOK_AND_ACT]);
+  session.now.runsTasks = true;
+  await session.step();
+  expect(session.offered()).toEqual(["bash", ...SCREEN]);
+});
+
+test("a thread reopened after Talk gets its screen tools back", async () => {
+  const session = await connected();
+  // Pi restores what the thread last offered.
+  session.drop(...SCREEN);
+  session.now.level = "talk";
+  await session.message();
+  session.now.level = "look";
+  await session.message();
+  expect(session.offered()).toEqual(["bash", ...SCREEN]);
+  session.drop(...SCREEN);
+  session.moveInTree();
+  await session.message();
+  expect(session.offered()).toEqual(["bash", ...SCREEN]);
+});
+
+test("what another extension or the person's own settings left out stays out", async () => {
+  const session = await connected();
+  session.connect([screen("decide")], "codemode");
+  session.drop(screen("decide"));
+  await session.message();
+  session.drop(screen("observe"));
+  await session.message();
+  expect(session.offered()).not.toContain(screen("observe"));
+  expect(session.offered()).not.toContain(screen("decide"));
+});
+
+test("practice mode sends people to Mahoraga's setup, never to Freefall", async () => {
+  const session = await load(READY);
+  session.finish("observe", JSON.stringify({ mode: "dry-run" }));
+  session.finish("act", "click 1 2 (ok)");
+  expect(session.notices[0]).toContain("Settings > General > Open setup");
+  expect(session.notices[0]).toContain("Turn on Drive");
+  expect(session.notices[0]).not.toContain("in Freefall");
 });

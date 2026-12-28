@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -76,4 +78,77 @@ test("one that can only practise gets a model with which it can act", async () =
 test("a first run left half way is not over", async () => {
   await given({ provider: "OpenAI", model: "gpt-6-luna", onboarded: true });
   expect(await createFreefallChoices(home).made()).toBe(false);
+});
+
+const LOCAL = { provider: "Local", model: "qwen3-vl:4b-instruct" };
+/** Names the address Freefall reaches its local model at, as its own config file does. */
+async function localServerAt(address: string) {
+  const folder = join(home, ".config", "freefall");
+  await mkdir(folder, { recursive: true });
+  const config = `provider = "x"\n\n[base_urls]\nopenai = "https://example.com"\nollama = "${address}"\n`;
+  await writeFile(join(folder, "config.toml"), config);
+}
+/** Stands in for Ollama, which lists the models it has. */
+async function withLocalModels(
+  models: readonly string[],
+  use: (asked: string[]) => Promise<void>,
+  status = 200,
+) {
+  const asked: string[] = [];
+  const server = createServer((request, response) => {
+    asked.push(`${request.method} ${request.url}`);
+    response.writeHead(status, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ object: "list", data: models.map((id) => ({ id })) }));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  await localServerAt(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+  try {
+    await use(asked);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+}
+
+test("a local model runs whole tasks only once it is on this Mac", async () => {
+  await given(LOCAL);
+  const choices = createFreefallChoices(home);
+  await withLocalModels(["gemma3:4b"], async () => {
+    expect(await choices.runsTasks()).toBe(false);
+  });
+  await withLocalModels(["gemma3:4b", LOCAL.model], async (asked) => {
+    expect(await choices.runsTasks()).toBe(true);
+    expect(asked).toEqual(["GET /v1/models"]);
+  });
+});
+
+test("a local model named without a tag is the latest one", async () => {
+  await given({ provider: "Local", model: "llava" });
+  await withLocalModels(["llava:latest"], async () => {
+    expect(await createFreefallChoices(home).runsTasks()).toBe(true);
+  });
+});
+
+test("nothing listening, or an error, is no local model", async () => {
+  await given(LOCAL);
+  await localServerAt("http://127.0.0.1:9/v1");
+  expect(await createFreefallChoices(home).runsTasks()).toBe(false);
+  await withLocalModels(
+    [LOCAL.model],
+    async () => expect(await createFreefallChoices(home).runsTasks()).toBe(false),
+    500,
+  );
+});
+
+test("a server of the person's own on another computer is trusted, not contacted", async () => {
+  await given(LOCAL);
+  await localServerAt("http://models.invalid:11434/v1");
+  expect(await createFreefallChoices(home).runsTasks()).toBe(true);
+});
+
+test("any other model, or none saved, keeps whole tasks", async () => {
+  await localServerAt("http://127.0.0.1:9/v1");
+  const choices = createFreefallChoices(home);
+  expect(await choices.runsTasks()).toBe(true);
+  await given({ provider: "OpenAI", model: "gpt-6-luna" });
+  expect(await choices.runsTasks()).toBe(true);
 });

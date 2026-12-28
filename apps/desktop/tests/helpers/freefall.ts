@@ -13,9 +13,19 @@ const MCP_FIXTURE = resolve(
 
 /**
  * A stand-in for an installed, open Freefall: its bundle, readiness file and control socket.
- * `needsToken` makes it refuse a request without its token, as releases after 0.3.2 do.
+ * `needsToken` makes it refuse a request without its token, as releases after 0.3.2 do. `mcp` are
+ * options of its stand-in MCP server. Its local model's address is `localModels`, by default one
+ * where nothing listens, so a test never asks this Mac's own model server.
  */
-export async function makeFreefall(home: string, { needsToken = false, version = "0.3.2" } = {}) {
+export async function makeFreefall(
+  home: string,
+  {
+    needsToken = false,
+    version = "0.3.2",
+    mcp = [] as readonly string[],
+    localModels = "http://127.0.0.1:9/v1",
+  } = {},
+) {
   const appPath = join(home, "Freefall.app");
   const markerDir = join(home, "markers");
   const bin = join(appPath, "Contents", "Resources", "brain", "python", "bin");
@@ -23,9 +33,12 @@ export async function makeFreefall(home: string, { needsToken = false, version =
   const python = join(bin, "python3");
   await writeFile(
     python,
-    `#!/bin/sh\nexec "${process.execPath}" "${MCP_FIXTURE}" "${markerDir}"\n`,
+    `#!/bin/sh\nexec "${process.execPath}" "${MCP_FIXTURE}" "${markerDir}" ${mcp.join(" ")}\n`,
   );
   await chmod(python, 0o755);
+  const config = join(home, ".config", "freefall");
+  await mkdir(config, { recursive: true });
+  await writeFile(join(config, "config.toml"), `[base_urls]\nollama = "${localModels}"\n`);
 
   // Opening it leaves a mark and nothing else; it has no window and no Dock icon.
   const opened = join(home, "opened");
