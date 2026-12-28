@@ -24,6 +24,7 @@ import type { NotificationPermissionService } from "../platform/notification-per
 import type { EditorService } from "../platform/editors/editor-service";
 import type { TerminalService } from "../platform/terminal-service";
 import type { ThemeManager } from "../platform/theme-manager";
+import type { createLostScreen } from "../application/lost-screen";
 import type { StoppedScreen } from "../mahoraga/stopped-screen";
 import type { ScreenBar } from "../windows/screen-bar";
 import type { WindowOwner } from "../windows/window-owner";
@@ -205,6 +206,7 @@ export interface DesktopIpcCapabilities {
   ) => Promise<CustomProviderProbeResult>;
   readonly screenSetup: ScreenSetupCapability;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
+  readonly lostScreen: ReturnType<typeof createLostScreen>;
   readonly screenBar: Pick<ScreenBar, "leave" | "runIn" | "stateFor">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
@@ -1109,6 +1111,10 @@ export function registerDesktopIpc({
   ipcMain.handle(desktopIpc.reopenStoppedScreen, (event) => {
     windows.windowForSender(event.sender);
     return capabilities.stoppedScreen.reopen();
+  });
+  ipcMain.handle(desktopIpc.getLostScreen, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.lostScreen.current();
   });
 }
 

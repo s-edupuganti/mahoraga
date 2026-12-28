@@ -33,6 +33,7 @@ import {
   type TerminalExitEvent,
   type TerminalPanelSnapshot,
   type TerminalSize,
+  type LostScreen,
   type ScreenBarState,
 } from "../contracts/ipc";
 import type { ExtensionActionEffect, ExtensionActionRequest } from "../contracts/extension-actions";
@@ -672,6 +673,9 @@ contextBridge.exposeInMainWorld("piApp", {
   onStoppedScreenStepChanged: (listener: (callId: string | null) => void) =>
     subscribeIpc(desktopIpc.stoppedScreenStepChanged, listener),
   reopenStoppedScreen: () => ipcRenderer.invoke(desktopIpc.reopenStoppedScreen) as Promise<boolean>,
+  getLostScreen: () => ipcRenderer.invoke(desktopIpc.getLostScreen) as Promise<LostScreen | null>,
+  onLostScreenChanged: (listener: (lost: LostScreen | null) => void) =>
+    subscribeIpc(desktopIpc.lostScreenChanged, listener),
   onThemeChanged: (callback: (theme: "light" | "dark") => void) => {
     const handler = (_event: Electron.IpcRendererEvent, theme: "light" | "dark") => callback(theme);
     ipcRenderer.on(desktopIpc.themeChanged, handler);

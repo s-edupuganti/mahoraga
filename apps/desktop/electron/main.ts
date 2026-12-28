@@ -26,6 +26,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { augmentPosixPath } from "../scripts/augment-path.cjs";
 import { DesktopAppStore } from "./application/app-store";
+import { createLostScreen } from "./application/lost-screen";
 import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
 import { WindowOwner } from "./windows/window-owner";
@@ -1074,11 +1075,15 @@ app
     freefallCompanion = screenCompanion;
     const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
     screenCompanion.subscribe(activity.screen);
-    const stoppedScreen = new StoppedScreen(screenCompanion, (callId) => {
-      for (const window of BrowserWindow.getAllWindows()) {
-        window.webContents.send(desktopIpc.stoppedScreenStepChanged, callId);
-      }
-    });
+    const pushToWindows = (channel: string, value: unknown) => {
+      for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, value);
+    };
+    const stoppedScreen = new StoppedScreen(screenCompanion, (callId) =>
+      pushToWindows(desktopIpc.stoppedScreenStepChanged, callId),
+    );
+    const lostScreen = createLostScreen(screenCompanion, (lost) =>
+      pushToWindows(desktopIpc.lostScreenChanged, lost),
+    );
     screenCompanion.start();
     const screenBar = createScreenBar({
       window: () => mainWindow,
@@ -1324,6 +1329,7 @@ app
         }),
         screenBar,
         stoppedScreen,
+        lostScreen,
         activity,
         openLogFolder: async () => {
           const problem = await shell.openPath(logFolder);
