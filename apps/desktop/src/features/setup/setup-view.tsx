@@ -2,7 +2,11 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import type { DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { ScreenPermission } from "../../../contracts/mahoraga";
-import { SCREEN_PERMISSIONS, type ScreenSetup } from "../../../contracts/setup";
+import {
+  SCREEN_PERMISSIONS,
+  type ScreenSetup,
+  type ScreenSetupMode,
+} from "../../../contracts/setup";
 import { useTranslation, type MessageKey } from "../../i18n";
 import { trapDialogFocus } from "../../ui/dialog-focus";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
@@ -303,11 +307,22 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
       console.error("[setup] openScreenApp failed", error);
     });
   };
-  const installed = screen.status !== "not-installed";
+  const { needsChoice, status } = screen;
+  const installed = status !== "not-installed";
   const practising = screen.mode === "dry-run";
-  const usable = screen.status === "ready" && !practising;
-  const canOpen =
-    !installed || screen.status === "stopped" || screen.status === "failed" || practising;
+  const usable = status === "ready" && !practising;
+  const canOpen = !installed || (status === "stopped" && !needsChoice);
+  const modes =
+    needsChoice || status === "failed" || screen.mode !== undefined ? (
+      <ScreenModes api={api} mode={screen.mode} first={needsChoice} />
+    ) : null;
+  if (needsChoice) {
+    return (
+      <Step title={t("setup.screen.title")} body={t("setup.screen.choose")} done={false}>
+        {modes}
+      </Step>
+    );
+  }
   return (
     <Step title={t("setup.screen.title")} body={t("setup.screen.body")} done={usable}>
       <ul className="setup__permissions">
@@ -352,29 +367,69 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
           </button>
         ) : null}
       </div>
-      {usable ? <DriveMode mode={screen.mode} onOpen={openApp} /> : null}
+      {modes}
     </Step>
   );
 }
 
-function DriveMode(props: { readonly mode: string | undefined; readonly onOpen: () => void }) {
+function ScreenModes(props: {
+  readonly api: PiDesktopApi;
+  readonly mode: string | undefined;
+  /** Freefall was never set up: say where the pictures go instead of that it restarts. */
+  readonly first: boolean;
+}) {
   const { t } = useTranslation();
-  const on = props.mode === "drive";
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const driving = props.mode === "drive";
   const modeText = MODE_TEXT[props.mode ?? ""];
+  const use = (mode: ScreenSetupMode) => {
+    setBusy(true);
+    setError(undefined);
+    props.api
+      .useScreenMode(mode)
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(false));
+  };
   return (
-    <div className="setup__drive" data-allowed={on} data-testid="setup-drive">
-      <span className="setup__mark">{on ? <Tick /> : null}</span>
+    <div className="setup__drive" data-allowed={driving} data-testid="setup-drive">
+      <span className="setup__mark">{driving ? <Tick /> : null}</span>
       <div>
         {t("setup.screen.drive")}
         <p className="setup__muted">{t("setup.screen.drive.why")}</p>
+        <p className="setup__muted">{t("setup.screen.background.why")}</p>
         <p role="status">{modeText ? t(modeText) : null}</p>
-        {on ? null : <p className="setup__muted">{t("setup.screen.drive.how")}</p>}
+        <p className="setup__muted">
+          {props.first ? t("setup.screen.shares") : t("setup.screen.restarts")}
+        </p>
+        <div className="setup__modes">
+          {driving ? null : (
+            <button
+              className="button button--primary"
+              type="button"
+              disabled={busy}
+              onClick={() => use("drive")}
+            >
+              {t("setup.screen.useDrive")}
+            </button>
+          )}
+          {props.mode === "background" ? null : (
+            <button
+              className="button button--ghost"
+              type="button"
+              disabled={busy}
+              onClick={() => use("background")}
+            >
+              {t("setup.screen.useBackground")}
+            </button>
+          )}
+        </div>
+        {error ? (
+          <p className="setup__error" role="alert">
+            {error}
+          </p>
+        ) : null}
       </div>
-      {on ? null : (
-        <button className="button button--ghost" type="button" onClick={props.onOpen}>
-          {t("setup.screen.open")}
-        </button>
-      )}
     </div>
   );
 }

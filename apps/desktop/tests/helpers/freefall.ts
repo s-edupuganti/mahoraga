@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 
 const MCP_FIXTURE = resolve(
   __dirname,
@@ -20,11 +23,29 @@ export async function makeFreefall(home: string) {
   );
   await chmod(python, 0o755);
 
+  // Opening it leaves a mark and nothing else; it has no window and no Dock icon.
+  const opened = join(home, "opened");
+  await mkdir(join(appPath, "Contents", "MacOS"), { recursive: true });
+  const executable = join(appPath, "Contents", "MacOS", "Freefall");
+  await writeFile(executable, `#!/bin/sh\necho opened >> "${opened}"\n`);
+  await chmod(executable, 0o755);
+  await writeFile(
+    join(appPath, "Contents", "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.mahoraga.freefall</string>
+<key>CFBundleExecutable</key><string>Freefall</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSBackgroundOnly</key><true/></dict></plist>`,
+  );
+  const preferences = join(home, "Library", "Preferences");
+  await mkdir(preferences, { recursive: true });
+
   const support = join(home, "Library", "Application Support", "Freefall");
   await mkdir(support, { recursive: true });
   await mkdir(join(home, ".freefall"), { mode: 0o700 });
   let accessibility = false;
   let mode = "background";
+  let answering = true;
   const record = () =>
     writeFile(
       join(support, "readiness.json"),
@@ -33,6 +54,7 @@ export async function makeFreefall(home: string) {
   await record();
   const brain: Server = createServer((socket) => {
     socket.once("data", (chunk: Buffer) => {
+      if (!answering) return void socket.destroy();
       const { op } = JSON.parse(chunk.toString()) as { op: string };
       const held = op === "observe" && !accessibility;
       const value = op === "observe" ? { mode } : [];
@@ -51,6 +73,19 @@ export async function makeFreefall(home: string) {
     },
     setMode: (next: string) => {
       mode = next;
+    },
+    /** Whether its brain answers, as only an open and set up Freefall's does. */
+    answer: (next: boolean) => {
+      answering = next;
+    },
+    opened,
+    /** The settings Mahoraga saved for it; none before it saved any. */
+    settings: async (): Promise<Record<string, unknown>> => {
+      const file = join(preferences, "ai.freefall.app.plist");
+      if (!existsSync(file)) return {};
+      const args = ["-convert", "json", "-o", "-", file];
+      const { stdout } = await promisify(execFile)("/usr/bin/plutil", args);
+      return JSON.parse(stdout) as Record<string, unknown>;
     },
     quit: () => new Promise<void>((done) => brain.close(() => done())),
   };

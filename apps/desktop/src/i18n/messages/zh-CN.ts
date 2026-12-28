@@ -180,13 +180,17 @@ export const zhCN: Partial<Messages> = {
   "setup.folder.change": "选择其他文件夹",
   "setup.screen.drive": "Drive（接管）模式（推荐）",
   "setup.screen.drive.why": "工作时会使用你真实的鼠标和键盘。连按两次 Esc 即可停止。",
-  "setup.screen.drive.how":
-    "要开启它，请打开 Freefall 的 Settings，启用“Allow Drive mode”，然后从其菜单栏图标中选择 Drive。如果 Freefall 显示“Use Drive”按钮，直接点按它即可。",
-  "setup.screen.mode.drive": "Freefall 当前处于 Drive 模式。你可以在 Freefall 中更改。",
-  "setup.screen.mode.background":
-    "Freefall 当前处于 Background（后台）模式。可以完成一部分任务，但不是全部。",
-  "setup.screen.mode.guide":
-    "Freefall 当前处于 Guide（指引）模式。它会指出位置，但不会点击或输入。",
+  "setup.screen.choose":
+    "可选。Mahoraga 通过 Freefall 使用屏幕。选择工作方式，Mahoraga 会为你完成设置。",
+  "setup.screen.background.why":
+    "Background（后台）模式不占用你的鼠标和键盘，但并非在所有应用中都有效。",
+  "setup.screen.shares": "屏幕图像只会发送给你在这里连接的模型。Freefall 本身不发送任何内容。",
+  "setup.screen.restarts": "更改此项会重新启动 Freefall。",
+  "setup.screen.useDrive": "开启 Drive",
+  "setup.screen.useBackground": "使用 Background",
+  "setup.screen.mode.drive": "Drive 已开启。",
+  "setup.screen.mode.background": "Background 已开启。",
+  "setup.screen.mode.guide": "Guide 已开启：它会指出位置，但不会点击或输入。",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":
     "智能体在必须询问你之前可以做多少事。更改会从它的下一步起在所有对话中生效。",

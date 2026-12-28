@@ -22,6 +22,8 @@ function setUp() {
     observe: { kind: "error", message: "held" } as BrainReply,
     launches: 0,
     launchError: undefined as Error | undefined,
+    choicesMade: true,
+    did: [] as string[],
     observed: 0,
     now: 0,
   };
@@ -31,7 +33,21 @@ function setUp() {
     isRunning: () => Promise.resolve(mac.running),
     launch: () => {
       mac.launches += 1;
+      mac.did.push("open");
       return mac.launchError ? Promise.reject(mac.launchError) : Promise.resolve();
+    },
+    quit: () => {
+      mac.running = false;
+      mac.did.push("quit");
+      return Promise.resolve();
+    },
+    choices: {
+      made: () => Promise.resolve(mac.choicesMade),
+      save: (mode) => {
+        mac.choicesMade = true;
+        mac.did.push(`save ${mode}`);
+        return Promise.resolve();
+      },
     },
     ask: (request) => {
       if (request === "observe") mac.observed += 1;
@@ -243,12 +259,29 @@ test("a Freefall that was closed has no mode, and is asked again once it is back
   expect(companion.mode()).toBe("drive");
 });
 
-test("bringing a ready Freefall forward takes no screen tools away from the chats", async () => {
-  const { mac, companion, seen } = setUp();
+test("a Freefall that was never set up stays closed until a mode is picked", async () => {
+  const { mac, companion } = setUp();
+  mac.choicesMade = false;
+  await companion.check();
+  mac.now += 60_000;
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(companion.needsChoice()).toBe(true);
+  expect(mac.did).toEqual([]);
+
+  await companion.use("drive");
+  expect(mac.did).toEqual(["save drive", "open"]);
+  expect(companion.needsChoice()).toBe(false);
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "starting" });
+  expect(mac.launches).toBe(1);
+});
+
+test("an open Freefall is closed before its mode is saved, then opened again", async () => {
+  const { mac, companion } = setUp();
+  mac.running = true;
   mac.tasks = { kind: "value" };
   await companion.check();
-  await companion.open();
-  expect(mac.launches).toBe(1);
-  await companion.check();
-  expect(seen).toEqual([READY]);
+  await companion.use("background");
+  expect(mac.did).toEqual(["quit", "save background", "open"]);
 });
