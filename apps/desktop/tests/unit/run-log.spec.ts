@@ -236,6 +236,222 @@ test("a fast screen step says what became of it, without its text", () => {
   expect(line).not.toContain("hunter2");
 });
 
+/** One run in one thread, fed second by second, and the line it ends with. */
+function screenRuns() {
+  const { activity, lines } = setUp();
+  const at = (second: number, sessionId = "s-1") => ({
+    sessionRef: { workspaceId: "w", sessionId },
+    timestamp: new Date(Date.UTC(2026, 11, 26, 0, 0, 0, second * 1000)).toISOString(),
+  });
+  const snapshot = (status: "running" | "idle", used?: { input: number; cacheRead: number }) =>
+    ({ status, ...(used ? { usage: { totals: used } } : {}) }) as SessionSnapshot;
+  return {
+    start: (second: number, sessionId?: string, used?: { input: number; cacheRead: number }) =>
+      activity.sessionEvent({
+        ...at(second, sessionId),
+        type: "sessionUpdated",
+        snapshot: snapshot("running", used),
+      }),
+    stop: (second: number) =>
+      activity.sessionEvent({
+        ...at(second),
+        type: "sessionUpdated",
+        snapshot: snapshot("idle"),
+      }),
+    begin: (second: number, callId: string, toolName: string, sessionId?: string) =>
+      activity.sessionEvent({
+        ...at(second, sessionId),
+        type: "toolStarted",
+        callId,
+        toolName,
+        input: {},
+        // Pi names a call another tool made `<parent id>/<n>`.
+        ...(callId.includes("/") ? { parentCallId: callId.slice(0, callId.lastIndexOf("/")) } : {}),
+      }),
+    end: (second: number, callId: string, output: unknown, sessionId?: string, success = true) =>
+      activity.sessionEvent({
+        ...at(second, sessionId),
+        type: "toolFinished",
+        callId,
+        success,
+        output,
+      }),
+    finish: (
+      second: number,
+      sessionId?: string,
+      used?: { input: number; cacheRead: number },
+    ): string | undefined => {
+      activity.sessionEvent({
+        ...at(second, sessionId),
+        type: "runCompleted",
+        snapshot: snapshot("idle", used),
+      });
+      return lines.at(-1);
+    },
+    fail: (second: number): string | undefined => {
+      activity.sessionEvent({ ...at(second), type: "runFailed", error: { message: "no" } });
+      return lines.at(-1);
+    },
+  };
+}
+
+const seen = (seq: number) => JSON.stringify({ seq, label: "Listening", mode: "drive", tasks: [] });
+const look = (seq: number) => ({
+  content: [
+    { type: "text", text: seen(seq) },
+    { type: "image", data: "", mimeType: "image/jpeg" },
+  ],
+});
+const did = (line: string, seq?: number) => ({
+  content: [{ type: "text", text: line }, ...(seq === undefined ? [] : look(seq).content)],
+  details: { step: { status: "success", replies: 1 } },
+});
+
+test("a run with screen steps says how many, how long and how often a look was old", () => {
+  const run = screenRuns();
+  run.start(0);
+  for (const [index, seq] of [7, 7, 8, 7].entries()) {
+    run.begin(index * 2, `c${index}`, screen("observe"));
+    run.end(index * 2 + 1, `c${index}`, look(seq));
+  }
+  run.begin(8, "b", "bash");
+  run.end(9, "b", text(seen(7)));
+  expect(run.finish(10)).toBe(
+    "run.finished thread=s-1 roundTrips=0 ms=10000 screenSteps=4 screenMs=4000 staleFrames=1",
+  );
+});
+
+test("a look inside screen_do is found after the replies and compared with the one before", () => {
+  const run = screenRuns();
+  run.start(0);
+  run.begin(0, "c0", screen("observe"));
+  run.end(1, "c0", look(7));
+  run.begin(1, "c1", "screen_do");
+  run.end(2, "c1", did('type "{\\"seq\\":9}" (ok)', 7));
+  run.begin(2, "c2", "screen_do");
+  run.end(3, "c2", did("click 1 2 (ok)", 8));
+  // No look followed this one, so the next is compared with the look before it.
+  run.begin(3, "c3", "screen_do");
+  run.end(4, "c3", did("click 1 2 (error: mode_unavailable)"));
+  run.begin(4, "c4", "screen_do");
+  run.end(5, "c4", did("click 1 2 (ok)", 8));
+  expect(run.finish(6)).toMatch(/ screenSteps=5 screenMs=5000 staleFrames=2$/);
+});
+
+test("the steps screen_do makes are part of it: one step, one look, one stretch of time", () => {
+  const run = screenRuns();
+  run.start(0);
+  for (const [index, seq] of [4, 5].entries()) {
+    const second = index * 4;
+    run.begin(second, `d${index}`, "screen_do");
+    run.begin(second, `d${index}/1`, screen("act"));
+    run.end(second + 1, `d${index}/1`, text("click 1 2 (ok)"));
+    run.begin(second + 2, `d${index}/2`, screen("observe"));
+    run.end(second + 3, `d${index}/2`, look(seq));
+    run.end(second + 3, `d${index}`, did("click 1 2 (ok)", seq));
+  }
+  expect(run.finish(8)).toMatch(/ screenSteps=2 screenMs=6000 staleFrames=0$/);
+});
+
+test("a script and screen_work are no screen steps themselves, but what they do on the screen is", () => {
+  const run = screenRuns();
+  run.start(0);
+  run.begin(0, "s", "codemode");
+  run.begin(1, "s/1", "screen_do");
+  run.begin(1, "s/1/1", screen("observe"));
+  run.end(2, "s/1/1", look(4));
+  run.end(2, "s/1", {
+    content: look(4).content,
+    details: { step: { status: "success", replies: 2 } },
+  });
+  run.end(5, "s", text("done"));
+  run.begin(5, "w", "screen_work");
+  run.begin(6, "w/1", screen("act"));
+  run.end(7, "w/1", text("click 1 2 (ok)"));
+  run.begin(7, "w/2", screen("observe"));
+  run.end(8, "w/2", look(4));
+  run.end(20, "w", text("Done."));
+  expect(run.finish(20)).toMatch(/ screenSteps=3 screenMs=3000 staleFrames=1$/);
+});
+
+test("screen steps side by side do not count the same time twice", () => {
+  const run = screenRuns();
+  run.start(0);
+  run.begin(0, "a", screen("tasks"));
+  run.begin(1, "b", screen("observe"));
+  run.end(3, "b", look(1));
+  run.end(2, "a", text("[]"));
+  expect(run.finish(4)).toMatch(/ screenSteps=2 screenMs=3000 staleFrames=0$/);
+});
+
+test("a failed screen step counts, and one that was held back does not", () => {
+  const held = text(userSaidNoReason("screen"));
+  const run = screenRuns();
+  run.start(0);
+  run.begin(0, "c0", screen("act"));
+  run.end(5, "c0", held, "s-1", false);
+  run.begin(5, "c1", "screen_do");
+  run.begin(5, "c1/1", screen("act"));
+  run.end(7, "c1/1", held, "s-1", false);
+  run.end(7, "c1", {
+    content: [...held.content, { type: "text", text: "There is no fresh picture" }],
+    details: { step: { status: "error", replies: 1 } },
+  });
+  expect(run.finish(8)).toBe("run.finished thread=s-1 roundTrips=0 ms=8000");
+  run.start(10);
+  run.begin(10, "c2", screen("observe"));
+  run.end(12, "c2", text("no screen frame"), "s-1", false);
+  expect(run.fail(13)).toBe(
+    "run.failed thread=s-1 error=no roundTrips=0 ms=3000 screenSteps=1 screenMs=2000 staleFrames=0",
+  );
+});
+
+test("a run without screen steps has no screen numbers", () => {
+  const run = screenRuns();
+  run.start(0, "s-1", { input: 0, cacheRead: 0 });
+  run.begin(0, "c0", "bash");
+  run.end(1, "c0", text("ok"));
+  expect(run.finish(2, "s-1", { input: 10, cacheRead: 30 })).toBe(
+    "run.finished thread=s-1 roundTrips=0 ms=2000",
+  );
+});
+
+test("a stopped run passes nothing on to the next, and threads do not mix", () => {
+  const run = screenRuns();
+  run.start(0);
+  run.begin(0, "c0", screen("observe"));
+  run.end(1, "c0", look(3));
+  run.begin(1, "c1", screen("observe"));
+  run.stop(2);
+  // The stopped run's step ends late, in the next run.
+  run.start(3);
+  run.start(3, "s-2");
+  run.end(4, "c1", look(3));
+  run.begin(4, "c2", screen("observe"));
+  run.begin(4, "c2", screen("observe"), "s-2");
+  run.end(5, "c2", look(3));
+  run.end(6, "c2", look(3), "s-2");
+  expect(run.finish(7)).toMatch(/ screenSteps=1 screenMs=1000 staleFrames=0$/);
+  expect(run.finish(7, "s-2")).toMatch(/^run\.finished thread=s-2 .* screenMs=2000 staleFrames=0$/);
+});
+
+test("a run with screen steps says how much of what it sent was cached", () => {
+  const cached = (before: [number, number] | undefined, after: [number, number] | undefined) => {
+    const used = (pair: [number, number] | undefined) =>
+      pair && { input: pair[0], cacheRead: pair[1] };
+    const run = screenRuns();
+    run.start(0, "s-1", used(before));
+    run.begin(0, "c0", screen("observe"));
+    run.end(1, "c0", look(3));
+    return / cacheHitPct=(\S+)$/.exec(run.finish(2, "s-1", used(after)) ?? "")?.[1];
+  };
+  // The totals are the whole session's, so only what this run added counts.
+  expect(cached([1000, 0], [1100, 200])).toBe("67");
+  expect(cached([5, 5], [5, 5])).toBeUndefined();
+  expect(cached(undefined, [10, 10])).toBeUndefined();
+  expect(cached([0, 0], undefined)).toBeUndefined();
+});
+
 test("the level, the default model and Freefall's state are written when they change", () => {
   const { activity, lines } = setUp();
   activity.settings({ level: "look", defaultModel: undefined });
