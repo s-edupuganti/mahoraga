@@ -75,6 +75,7 @@ import {
   sessionLeasePath,
   SessionLeasedError,
 } from "./session-lease.js";
+import { currentMachineId } from "./machine-id.js";
 import {
   applyHostUiRequestToExtensionUiState,
   createEmptyExtensionUiState,
@@ -172,6 +173,7 @@ export interface PiSdkDriverOptions {
     options?: PiCreateAgentSessionOptions,
   ) => Promise<AgentSessionRuntime>;
   readonly agentDir?: string;
+  readonly readMachineId?: () => Promise<string | undefined>;
   readonly builtinExtensions?: readonly BuiltinExtension[];
   /** Opens MCP sign-in pages; pi opens the platform browser when omitted. */
   readonly openUrl?: (url: string) => void;
@@ -343,7 +345,11 @@ export class SessionSupervisor {
   private readonly ensureRecordInFlight = new Map<string, Promise<ManagedSessionRecord>>();
   /** Preserve invocation order so stale touches cannot undo a later rename or removal. */
   private readonly workspaceMutationQueues = new Map<WorkspaceId, Promise<void>>();
-  private readonly leaseIdentity: LeaseIdentity = currentLeaseIdentity();
+  private readonly readMachineId: () => Promise<string | undefined>;
+  private leaseIdentity: Promise<LeaseIdentity> | undefined;
+  private readonly heldLeasePaths = new Set<string>();
+  private readonly leaseWork = new Set<Promise<unknown>>();
+  private leasesClosed = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
   private readonly isPidAlive = defaultIsPidAlive;
   private leaseHeartbeat: ReturnType<typeof setInterval> | undefined;
@@ -366,6 +372,7 @@ export class SessionSupervisor {
     this.onTurnCaptureBoundary = options.onTurnCaptureBoundary;
     this.turnCaptureTimeoutMs = options.turnCaptureTimeoutMs;
     this.agentDir = options.agentDir;
+    this.readMachineId = options.readMachineId ?? currentMachineId;
   }
 
   /**
@@ -1913,23 +1920,55 @@ export class SessionSupervisor {
     }
   }
 
-  private leaseStaleness(): LeaseStalenessOptions {
+  private getLeaseIdentity(): Promise<LeaseIdentity> {
+    return (this.leaseIdentity ??= this.readMachineId().then(currentLeaseIdentity));
+  }
+
+  private async leaseStaleness(): Promise<LeaseStalenessOptions> {
+    const self = await this.getLeaseIdentity();
     return {
       now: Date.now(),
       ttlMs: this.leaseTtlMs,
-      self: this.leaseIdentity,
+      self,
       isPidAlive: this.isPidAlive,
     };
   }
 
   /** Claim the lease for `sessionFile` or throw. Returns the lease path now held. */
   private async claimSessionLease(sessionFile: string): Promise<string> {
-    const leasePath = sessionLeasePath(sessionFile);
-    const result = await acquireLeaseFile(leasePath, this.leaseStaleness());
-    if (result.status === "held") {
-      throw new SessionLeasedError(sessionFile, result.holder);
+    if (this.leasesClosed) {
+      throw new Error(`Cannot open session file ${sessionFile}: the app is quitting.`);
     }
-    return leasePath;
+    return this.trackLeaseWork(async () => {
+      const leasePath = sessionLeasePath(sessionFile);
+      const staleness = await this.leaseStaleness();
+      const result = await acquireLeaseFile(leasePath, staleness);
+      if (result.status === "held") {
+        throw new SessionLeasedError(sessionFile, result.holder, staleness.self);
+      }
+      this.heldLeasePaths.add(leasePath);
+      return leasePath;
+    });
+  }
+
+  private async trackLeaseWork<T>(run: () => Promise<T>): Promise<T> {
+    const work = run();
+    this.leaseWork.add(work);
+    try {
+      return await work;
+    } finally {
+      this.leaseWork.delete(work);
+    }
+  }
+
+  async releaseSessionLeases(): Promise<void> {
+    this.leasesClosed = true;
+    await Promise.allSettled(this.leaseWork);
+    for (const record of this.records.values()) {
+      record.leasePath = undefined;
+    }
+    this.syncLeaseHeartbeat();
+    await Promise.all([...this.heldLeasePaths].map((path) => this.releaseLeasePath(path)));
   }
 
   /**
@@ -1972,8 +2011,11 @@ export class SessionSupervisor {
   }
 
   private async releaseLeasePath(leasePath: string): Promise<void> {
+    this.heldLeasePaths.delete(leasePath);
     try {
-      await releaseLeaseFile(leasePath, this.leaseIdentity);
+      await this.trackLeaseWork(async () =>
+        releaseLeaseFile(leasePath, await this.getLeaseIdentity()),
+      );
     } catch (error) {
       console.warn(`[pi-sdk-driver] failed to release session lease ${leasePath}:`, error);
     }
@@ -2003,7 +2045,7 @@ export class SessionSupervisor {
         continue;
       }
       try {
-        const result = await refreshLeaseFile(leasePath, this.leaseIdentity, Date.now());
+        const result = await refreshLeaseFile(leasePath, await this.getLeaseIdentity(), Date.now());
         if (result === "lost" && record.leasePath === leasePath) {
           // Only possible if this process stopped refreshing for a whole TTL
           // (e.g. it was suspended) and another writer took the file over.
@@ -2013,6 +2055,7 @@ export class SessionSupervisor {
             `[pi-sdk-driver] lost session lease for ${sessionKey(record.ref)} to another writer; closing it.`,
           );
           record.leasePath = undefined;
+          this.heldLeasePaths.delete(leasePath);
           await this.closeSession(record.ref);
         }
       } catch (error) {

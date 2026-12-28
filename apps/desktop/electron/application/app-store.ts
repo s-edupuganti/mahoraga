@@ -4,7 +4,7 @@ import type { ExtensionFlagValues, SessionSchemaInfo } from "@pi-gui/session-dri
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
   applyHostUiRequestToExtensionUiState,
@@ -794,6 +794,10 @@ export class DesktopAppStore {
 
     await this.persistUiState();
     await this.persistScheduledTasks();
+  }
+
+  releaseSessionLeases(): Promise<void> {
+    return this.driver.releaseSessionLeases();
   }
 
   private scheduleOrchestrationSupervision(): void {
@@ -5063,13 +5067,18 @@ function applyModelSettingsSnapshot(
  */
 function describeStoreError(error: unknown): string {
   if (isSessionLeasedError(error)) {
-    const { holder } = error;
-    const where = holder.surface === "pi-cli" ? "the pi CLI" : "another pi instance";
+    const { holder, holderOnThisMachine } = error;
+    const inPiCli = holder.surface === "pi-cli";
     // A holder on this machine keeps its lease while it runs; one elsewhere
     // may have crashed, and its lease then expires after a few minutes.
-    const next =
-      holder.hostname === hostname() ? "Close it there" : "Close it there or wait a few minutes";
-    return `This session is currently open in ${where} (pid ${holder.pid} on host ${holder.hostname}). ${next} to continue here.`;
+    if (holderOnThisMachine) {
+      const computer = process.platform === "darwin" ? "Mac" : "computer";
+      return inPiCli
+        ? `This thread is open in the pi CLI on this ${computer} (process ${holder.pid}). Close it there to continue here.`
+        : `This thread is open in another copy of the app on this ${computer} (process ${holder.pid}). Close that copy to continue here.`;
+    }
+    const where = inPiCli ? "the pi CLI" : "another pi instance";
+    return `This session is currently open in ${where} (pid ${holder.pid} on host ${holder.hostname}). Close it there or wait a few minutes to continue here.`;
   }
   return error instanceof Error ? error.message : String(error);
 }
