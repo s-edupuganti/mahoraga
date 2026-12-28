@@ -424,7 +424,7 @@ export const en = {
     "Also clicks and types in apps in the background; asks before it takes over your mouse and keyboard.",
   "permissionLevel.drive": "Drive",
   "permissionLevel.drive.description":
-    "Also takes over your mouse and keyboard; asks only before it deletes, publishes or sends something.",
+    "Also takes over your mouse and keyboard; asks only before it deletes, publishes or sends something, or changes its own settings.",
   "modelRefused.signIn": "{provider} says your sign-in cannot use {model}.",
   "modelRefused.chatGptSignIn": "{provider} says your ChatGPT sign-in cannot use {model}.",
   "modelRefused.apiKey": "{provider} says your API key cannot use {model}.",

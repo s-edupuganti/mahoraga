@@ -11,8 +11,13 @@ export function levelTooLowReason(
   return `This ${surface} step needs the ${needed} level and the current level is ${level}. Do not try another way to do it; tell the user what you wanted to do.`;
 }
 
-export function nobodyToAskReason(surface: Surface): string {
-  return `This ${surface} step deletes, publishes or sends something, so the user is asked every time, and nobody can be asked here. Do not try another way to do it; tell the user what you wanted to do.`;
+export function nobodyToAskReason(
+  surface: Surface,
+  because:
+    | "deletes, publishes or sends something"
+    | "may change Mahoraga's or Pi's own settings" = "deletes, publishes or sends something",
+): string {
+  return `This ${surface} step ${because}, so the user is asked every time, and nobody can be asked here. Do not try another way to do it; tell the user what you wanted to do.`;
 }
 
 export function userSaidNoReason(surface: Surface): string {
@@ -30,7 +35,7 @@ export function notRunReason(surface: Surface, because: string): string {
 
 const NOT_RUN_REASON = /^This \w+ step was not run, because [^\n]*$/;
 const HELD_REASON =
-  /^(?:This \w+ step needs the \w+ level and the current level is \w+|This \w+ step deletes, publishes or sends something, so the user is asked every time, and nobody can be asked here|This \w+ step needs the user's yes, but a schedule started this run and nobody answered within \d+ minutes|The user said no to this \w+ step)\. Do not try another way to do it; [^\n]*$/;
+  /^(?:This \w+ step needs the \w+ level and the current level is \w+|This \w+ step (?:deletes, publishes or sends something|may change Mahoraga's or Pi's own settings), so the user is asked every time, and nobody can be asked here|This \w+ step needs the user's yes, but a schedule started this run and nobody answered within \d+ minutes|The user said no to this \w+ step)\. Do not try another way to do it; [^\n]*$/;
 
 /** Whether a failed tool result is one of the reasons above, so the step never ran. */
 export function wasHeldBack(output: unknown): boolean {

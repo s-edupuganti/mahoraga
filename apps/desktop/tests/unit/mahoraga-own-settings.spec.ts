@@ -148,7 +148,10 @@ test("at talk the step is blocked without a question", async () => {
 test("with nobody to ask the step is blocked", async () => {
   for (const level of ASKING_LEVELS) {
     const harness = await load(level);
-    const held = { block: true, reason: nobodyToAskReason("shell") };
+    const reason = nobodyToAskReason("shell", "may change Mahoraga's or Pi's own settings");
+    expect(reason).not.toContain("deletes");
+    expect(wasHeldBack({ content: [{ type: "text", text: reason }] })).toBe(true);
+    const held = { block: true, reason };
     expect(await harness.call("edit", { path: uiState }, false), level).toEqual(held);
     expect(await harness.call(...bash(`rm '${uiState}'`), false), level).toEqual(held);
     expect(harness.asked).toEqual([]);

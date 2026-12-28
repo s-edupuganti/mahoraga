@@ -258,7 +258,10 @@ export function createMahoragaExtension(options: {
           block: true,
           reason:
             first.decision !== "block" && !remembered
-              ? nobodyToAskReason(surface)
+              ? nobodyToAskReason(
+                  surface,
+                  ownSettings && "may change Mahoraga's or Pi's own settings",
+                )
               : levelTooLowReason(surface, first.needed, first.level),
         };
       }
