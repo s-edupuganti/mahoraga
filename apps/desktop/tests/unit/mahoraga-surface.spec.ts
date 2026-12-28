@@ -4,6 +4,7 @@ import {
   classifyBash,
   classifyToolCall,
   screenModeFromResult,
+  type ScreenMode,
 } from "../../electron/mahoraga/surface";
 
 test("file tools are shell steps that read or write", () => {
@@ -267,6 +268,181 @@ test("a screen action counts as what the current mode lets it do", () => {
 test("with the mode unknown, a screen action counts as driving", () => {
   for (const tool of ["act", "point", "run_task"]) {
     expect(classifyToolCall(screen(tool), {}).kind, tool).toBe("drive");
+  }
+});
+
+const act = (lines: unknown, mode?: ScreenMode) =>
+  classifyToolCall(screen("act"), { lines }, mode).kind;
+const MODES = [undefined, "dry-run", "guide", "background", "drive"] as const;
+
+const POINTING_LINES = [
+  "point 10 20",
+  'point 10.5, 20 "Here"',
+  'point #12 "Send"',
+  "  Point\t10 20",
+  "box 1 2 3 4",
+  "rect 1 2 3 4",
+  "rectangle 1 2 3 4",
+  "highlight 1 2 3 4 color=red",
+  "circle #3",
+  "ellipse 1 2 3 4",
+  "oval 1 2 3 4",
+  "line 1 2 3 4",
+  'arrow 1 2 3 4 "click 5 6"',
+  "stroke 1 2 3 4 5 6",
+  "polyline 1 2 3 4",
+  "step 1 10 20",
+  "badge 1 10 20",
+  'label 1 2 "Delete"',
+  'card 1 2 "One\\nTwo"',
+  'callout 1 2 "x"',
+  'text 1 2 "type this"',
+  "pen 1 2 3 4",
+  "marker 1 2 3 4",
+  "highlighter 1 2 3 4",
+  "erase @a",
+  "eraser @a",
+  "CLEAR",
+  'answer "open it"',
+  "ink circle 1 2 3",
+  "wait 500",
+  "sleep 500",
+  "inspect 1 2 3 4",
+  'say "click it"',
+  'note "x"',
+  'done "x"',
+  "finish",
+];
+
+test("lines that only draw, point or do nothing need the point level in every mode", () => {
+  for (const mode of MODES) {
+    for (const line of POINTING_LINES) expect(act([line], mode), `${mode} ${line}`).toBe("point");
+    expect(act(POINTING_LINES, mode)).toBe("point");
+  }
+});
+
+const ACTING_LINES = [
+  "click 10 20",
+  "click #3",
+  "Click 10 20",
+  "click(10, 20)",
+  "rightclick 1 2",
+  "right_click 1 2",
+  "double 1 2",
+  "doubleclick 1 2",
+  "dblclick 1 2",
+  "move 1 2",
+  "hover 1 2",
+  "mouse_move 1 2",
+  "drag 1 2 3 4",
+  "scroll 1 2 0 5",
+  'type "hi"',
+  'type #3 "hi"',
+  'write "hi"',
+  "press enter",
+  "press #3",
+  "key enter",
+  "hotkey cmd+s",
+  "keypress enter",
+  "hold cmd",
+  "hold mouse",
+  "release mouse",
+  "release all",
+  "focus #3",
+  'open "Safari"',
+  "copy 1 2 300 400",
+  'task add "Send it"',
+  "task activate 3",
+  "task done 3",
+];
+
+const UNCLEAR_LINES = [
+  // A phrase goes to Freefall's pointer lane, where another model writes lines that can click.
+  'point "Click the Apply button"',
+  "point 'Apply'",
+  'point"Apply"',
+  "point Click Apply",
+  "point: Apply",
+  "point “10 20”",
+  "point",
+  "point 10",
+  "point 10 down",
+  "point 10 20px",
+  "point #",
+  "point #x",
+  "point\u00a010 20",
+  "ink",
+  'ink point "Apply"',
+  "ink point 1 2",
+  "ink click 1 2",
+  "ink ink circle 1 2 3",
+  "point 1 2\nclick 3 4",
+  "point 1 2\rclick 3 4",
+  "point 1 2\u2028click 3 4",
+  "clear\n",
+  "\nclear",
+  "",
+  " ",
+  "# point 1 2",
+  "// point 1 2",
+  "- point 1 2",
+  "1. point 1 2",
+  "`point 1 2`",
+  "```",
+  "point(1, 2)",
+  "circle(1, 2, 3)",
+  "circle_click 1 2",
+  "circles 1 2 3",
+  "clear; click 1 2",
+  "clear,click 1 2",
+  "wait\u00a0500",
+  "waıt 500",
+  "teleport 1 2",
+  "constructor",
+  "\ufeffclear",
+];
+
+test("every other line keeps the level of the mode, alone or beside a drawing", () => {
+  const today = {
+    "dry-run": "point",
+    guide: "point",
+    background: "act",
+    drive: "drive",
+  } as const;
+  for (const mode of MODES) {
+    const kind = mode ? today[mode] : "drive";
+    for (const line of [...ACTING_LINES, ...UNCLEAR_LINES]) {
+      for (const lines of [
+        [line],
+        ["point 1 2", line],
+        [line, "wait 5"],
+        ["clear", line, "clear"],
+      ]) {
+        expect(act(lines, mode), `${mode} ${JSON.stringify(lines)}`).toBe(kind);
+      }
+    }
+  }
+});
+
+test("lines that are not a list of text keep the level of the mode", () => {
+  for (const lines of [undefined, null, [], "point 1 2", '["point 1 2"]', { 0: "clear" }]) {
+    expect(act(lines, "drive")).toBe("drive");
+    expect(act(lines)).toBe("drive");
+  }
+  for (const line of [7, null, ["clear"], { toString: () => "clear" }]) {
+    expect(act(["clear", line], "background")).toBe("act");
+  }
+});
+
+test("handing work to Freefall's own model is judged by the mode, whatever the words", () => {
+  for (const [tool, input] of [
+    ["point", { instruction: "point 10 20" }],
+    ["point", { instruction: "clear", lines: ["clear"] }],
+    ["run_task", { text: "point 10 20", lines: ["clear"] }],
+    ["something_new", { lines: ["clear"] }],
+  ] as const) {
+    expect(classifyToolCall(screen(tool), input, "drive").kind, tool).toBe("drive");
+    expect(classifyToolCall(screen(tool), input).kind, tool).toBe("drive");
   }
 });
 

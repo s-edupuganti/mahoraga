@@ -13,6 +13,35 @@ export const SCREEN_LOOK_TOOLS: ReadonlySet<string> = new Set([
 /** Tools that act, or only point, depending on the mode Freefall is in. */
 export const SCREEN_ACT_TOOLS: ReadonlySet<string> = new Set(["act", "point", "run_task"]);
 
+/**
+ * Freefall's lines that never touch an app, with its other names for them. `point` shows a place
+ * only with coordinates or an element number: with words, another model takes the step and can click.
+ */
+const DRAWS =
+  /^[ \t]*(?:point[ \t]+(?:#\d+|-?\d+(?:\.\d+)?[ \t,]+-?\d+(?:\.\d+)?)|(?:ink[ \t]+)?(?:circle|arrow|highlight|box|rect|rectangle|clear|ellipse|oval|line|stroke|polyline|step|badge|label|card|callout|text|pen|marker|highlighter|erase|eraser|answer))(?![^ \t]).*$/i;
+const WAITS_OR_TELLS = /^[ \t]*(?:wait|sleep|inspect|say|note|done|finish)(?![^ \t]).*$/i;
+
+export function drawsOnScreen(line: string): boolean {
+  return DRAWS.test(line);
+}
+
+export function waitsOrTells(line: string): boolean {
+  return WAITS_OR_TELLS.test(line);
+}
+
+/** Whether an `act` step can only show something; false for any line that is not certain. */
+export function onlyPoints(input: unknown): boolean {
+  if (typeof input !== "object" || input === null || !("lines" in input)) return false;
+  const { lines } = input;
+  return (
+    Array.isArray(lines) &&
+    lines.length > 0 &&
+    lines.every(
+      (line: unknown) => typeof line === "string" && (drawsOnScreen(line) || waitsOrTells(line)),
+    )
+  );
+}
+
 export const SCREEN_DO = "screen_do";
 export const SCREEN_TASK = "screen_task";
 
