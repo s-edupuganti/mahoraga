@@ -148,7 +148,7 @@ The layer does not hide these, because hiding them would be wrong:
 - **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match, as above. Shell tools are always there.
 - **Freefall can move.** When another program has Freefall's usual port, 8765, it uses the next free one, up to 8775. `electron/freefall/host.ts` asks the port that worked last, and tries the others only when that one stops working, so two that answer do not take turns. The tools are given the same port as `FREEFALL_PORT`, and open threads get new ones when it changes. On a wrong port, `freefall mcp` would not reach the app and would capture the screen itself.
 - **A lost connection is not repaired automatically.** After 40 seconds the state is "failed". Mahoraga keeps checking every 2 seconds, so a Freefall that connects later is used at once, also in open threads. Restarting it is the person's click in setup. The run log has the port of each connection.
-- **Screen steps carry pictures.** Only the newest goes to the model (`electron/mahoraga/captures.ts`).
+- **Screen steps carry pictures.** Only the newest goes to the model (`electron/mahoraga/captures.ts`). When another model works the screen, none goes to the chat's model. See below.
 
 ### When Freefall was stopped
 
@@ -160,6 +160,20 @@ The layer does not hide these, because hiding them would be wrong:
 - **Nothing else lifts the stop.** `StoppedScreen` in `electron/mahoraga/stopped-screen.ts` does the restart, and only the window's button reaches it. The extension, which runs on the agent's side, can only report what a step found. An agent that may run commands could still restart Freefall from the shell; the note tells it not to.
 - **It is remembered only while Mahoraga runs.** It is forgotten when Freefall closes or takes a step again.
 - **A whole task handed to Freefall** (`screen_task`) does not show the reason: Freefall reports only that the task stopped. The next single step does.
+
+### When another model works the screen
+
+The person may choose a screen model in Settings > Models. Without that choice, or when it is the chat's own model, nothing here applies: the tools and the instructions are the same as ever. Otherwise `electron/mahoraga/screen-work.ts` does this:
+
+- **The chat's model gets one screen tool, `screen_work`,** which takes a job in words. Freefall's own tools stay callable but are not declared to it. `screen_do` and `screen_task` are hidden, and a screen step it makes anyway is refused.
+- **The job runs in a small Pi session on the screen model** (`startSideSession` in the driver, which thread titles use too). It lives in memory and has one tool, `screen_do`.
+- **Each of its steps is a step of the person's thread.** That tool calls Freefall's tools through the thread's `executeTool`, as code mode does. So the check, the questions, a yes given earlier, the rows, marks, counts, the screen bar and the log are the ordinary ones.
+- **Pictures go only to the screen model.** The `context` hook takes every screen picture out of what the chat's model gets, those from before the choice too. The thread's folder still keeps them all. Reading one back with `read` is refused, which is a tripwire, not a wall: a shell command can still open the file.
+- **Nothing that uses a model inside Freefall runs:** `freefall_run_task`, and act lines such as `point "Save"` that name a thing instead of a place. Freefall's own safety check is outside Mahoraga's reach, and uses the model set in Freefall, if there is one.
+- **It ends at once** on Stop, on a steering message, and when the person changes the choice. The choice is checked before every step and every request to the model.
+- **Limits:** `LIMITS` in that file, for steps, working time and cost by Pi's prices. They are checked between steps, so a step is never cut in half. At a limit the model may only report. One more try ends the job.
+- **The result does not rest on the model's word.** It has the report, marked as text that may quote the screen, and Mahoraga's own count of what ran. "Done" without one step that ran is shown as "Screen work".
+- **A model that is gone, cannot see pictures or fails is named,** with what the person can do. No other model takes over.
 
 ## What is saved
 
@@ -210,6 +224,7 @@ In `apps/desktop/tests`:
 - `unit/freefall-host.spec.ts` and `core/freefall-reconnect.spec.ts`: Freefall on another port, and connected again after a failure
 - `unit/freefall-extension.spec.ts` and `core/freefall-offered-tools.spec.ts`: which screen tools the model is offered
 - `unit/stopped-screen.spec.ts` and `core/mahoraga-freefall-stopped.spec.ts`: Freefall was stopped, and the person lets it continue
+- `unit/screen-work.spec.ts` and `core/screen-model.spec.ts`: another model works the screen
 - `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app
 - `unit/undo-mark.spec.ts`, `unit/screen-words.spec.ts` and `core/mahoraga-undo-mark.spec.ts`: marks and words, and a script that clicks while the screen is not connected
 - `core/mahoraga-mvp-walkthrough.spec.ts`: all three surfaces in one thread, then again after a restart

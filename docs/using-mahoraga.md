@@ -64,6 +64,18 @@ After one question goes unanswered, the rest of that run does not ask again: eve
 - The check on Mahoraga's own settings sees a path written in a command. It does not see one that a script builds or reaches by itself.
 - The 10 minutes are for the scheduled run itself. A question in another thread that it started waits until you answer.
 
+## Another model for the screen
+
+One model does everything, unless you choose otherwise. To give the screen to another one, go to **Settings > Models > Screen model**. Only connected models that can see pictures are in the list.
+
+- **Who gets the pictures.** Pictures of your screen then go to the company of the screen model. Your chat's model hands over the job in words and gets a short written report back, never a picture.
+- **What stays the same.** Your level, the questions, the rows in the thread, and Stop. A message you send with <kbd>⌘</kbd> <kbd>Enter</kbd> ends the screen work at once.
+- **Limits.** One job ends after 40 steps, 10 minutes of work or $2, whichever comes first. The time you take to answer a question does not count. The agent then tells you what was done.
+- **If that model is not connected,** the screen work does not run and the agent says so. Mahoraga never gives the pictures to another model instead.
+- **To go back,** press **Same as chat**.
+
+If you once gave Freefall an AI company of its own in Freefall's settings, Freefall may still use that one for its own safety check.
+
 ## Reading a thread
 
 - **chat, shell, screen** say what kind of step it was. The thread header counts the shell and screen steps.
@@ -82,7 +94,7 @@ After one question goes unanswered, the rest of that run does not ask again: eve
 
 - Threads, keys and skills are shared with the `pi` command-line tool if you use it.
 - Keys are saved in a plain file for now, not in the Mac keychain.
-- What you type, and what the agent reads or sees, is sent to the AI provider you chose. That includes pictures of your screen when it looks.
+- What you type, and what the agent reads or sees, is sent to the AI provider you chose. That includes pictures of your screen when it looks. If you chose another [screen model](#another-model-for-the-screen), the pictures go to that company.
 
 ## Shortcuts
 
