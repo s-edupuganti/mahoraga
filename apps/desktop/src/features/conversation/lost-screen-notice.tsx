@@ -1,16 +1,17 @@
 import { useState } from "react";
 import { effectivePermissionLevel, type SessionRecord } from "../../../contracts/desktop-state";
-import type { LostScreen, PiDesktopApi } from "../../../contracts/ipc";
+import type { LostScreen } from "../../../contracts/ipc";
 import { useTranslation } from "../../i18n";
-import { usePushed } from "../../lib/use-pushed";
+import { pushedValue, usePushed } from "../../lib/use-pushed";
 import { CloseIcon } from "../../ui/icons";
 import { focusComposerAfter } from "../extensions/focus-composer";
 import type { PermissionLevelState } from "../settings/permission-level-picker";
 import { openSetup } from "../setup/open-setup";
 
-const readLostScreen = (api: PiDesktopApi) => api.getLostScreen();
-const onLostScreen = (api: PiDesktopApi, listener: (lost: LostScreen | null) => void) =>
-  api.onLostScreenChanged(listener);
+const lostScreen = pushedValue<LostScreen>(
+  (api) => api.getLostScreen(),
+  (api, listener) => api.onLostScreenChanged(listener),
+);
 
 /** By chat, the loss whose notice was dismissed there. The next loss is said again. */
 const dismissedIn = new Map<string, string>();
@@ -52,7 +53,7 @@ export function LostScreenNotice({
   readonly levelState: PermissionLevelState;
 }) {
   const { t } = useTranslation();
-  const lost = usePushed(readLostScreen, onLostScreen);
+  const lost = usePushed(lostScreen);
   const [attempt, setAttempt] = useState<Attempt>();
   const [dismissed, setDismissed] = useState(() => dismissedIn.get(session.id));
 
