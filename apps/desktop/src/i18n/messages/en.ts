@@ -146,6 +146,11 @@ export const en = {
   "stoppedScreen.open": "Freefall is open again. Tell the agent to go on.",
   "stoppedScreen.failed": "Freefall could not be reopened from here. Setup shows what it needs.",
   "stoppedScreen.setup": "Open setup",
+  "lostScreen.failed": "Freefall is not connected, so the agent cannot use your screen.",
+  "lostScreen.stopped": "Freefall is closed, so the agent cannot use your screen.",
+  "lostScreen.needs-permission":
+    "Freefall is waiting for a permission from macOS, so the agent cannot use your screen.",
+  "lostScreen.dismiss": "Dismiss",
   "secondarySurface.backToApp": "Back to app",
   "secondarySurface.sectionsLabel": "{title} sections",
   "secondarySurface.searchLabel": "Search {title}",

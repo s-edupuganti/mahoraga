@@ -106,9 +106,10 @@ It has one line per event: the version, the level, how a model was connected, ea
 
 ## If something is wrong
 
-- **The agent cannot use the screen.** Go to **Settings > General > Open setup** and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
+- **The agent cannot use the screen.** If a line above the message box says why, use its button. It goes away when the screen is back, and × hides it in that chat until the screen is lost again. Otherwise go to **Settings > General > Open setup** and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
 - **It says Freefall is in practice mode.** Go to **Settings > General > Open setup** and choose **Turn on Drive**.
 - **Every screen step says Not done.** Freefall was most likely stopped, with Esc twice or its Stop button. It listens for Esc twice within a second in every app, Mahoraga included. When you want it to go on, press **Reopen Freefall to continue** under the newest refused step, then tell the agent to go on. It closes Freefall and opens it again in the same mode. Mahoraga never does this by itself, and the agent is told not to. If the button is not there, for example after restarting Mahoraga, ask the agent to try the step again.
+- **Freefall is closed.** After your next message the chat says so and offers **Open Freefall**. If you closed it on purpose, press ×: everything except the screen still works.
 - **The level cannot be changed.** Mahoraga was started with `MAHORAGA_LEVEL` set. Restart it without that.
-- **Freefall is open but not connected.** Freefall does not always connect again by itself after you quit and reopen it. Go to **Settings > General > Open setup** and press **Restart Freefall**: it closes Freefall and opens it again in the same mode. Mahoraga never restarts it by itself. When it connects, open chats can use the screen again.
+- **Freefall is open but not connected.** Freefall does not always connect again by itself after you quit and reopen it. Press **Restart Freefall** above the message box, or in **Settings > General > Open setup**: it closes Freefall and opens it again in the same mode. Mahoraga never restarts it by itself. When it connects, open chats can use the screen again.
 - **It opened with empty settings.** Builds from before the rename kept settings in `~/Library/Application Support/pi`. That folder is still there and untouched, and your threads are not affected.
