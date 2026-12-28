@@ -124,7 +124,7 @@ function ExtensionDetail({
           title="Source"
           description={
             isPiAddonExtension(selected)
-              ? "Ships with pi; this switch also applies to pi in the terminal"
+              ? "Comes with Mahoraga; this switch also applies to the Pi command-line tool"
               : selected.sourceInfo.origin === "package"
                 ? "Installed as a package"
                 : "Loaded from a file"

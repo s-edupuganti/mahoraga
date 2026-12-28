@@ -15,9 +15,8 @@ import { DesktopStartupSurface, toStartupSurfaceState } from "./desktop-recovery
 import { buildFileWorkbenchContexts } from "./file-workbench-contexts";
 import { canTogglePrimarySidebar } from "./app-shell-utils";
 import { useDesktopCommands } from "./use-desktop-commands";
-import { activeStepWord } from "../features/conversation/working-words";
 import { useTimelineViewport } from "../features/conversation/hooks/use-timeline-viewport";
-import { buildDisplayTimelineItems } from "../features/conversation/timeline-turns";
+import { useTimelineRows } from "../features/conversation/hooks/use-timeline-rows";
 import { useTurnChanges } from "../features/conversation/hooks/use-turn-changes";
 import { restoreTopmostDialogFocus } from "../ui/dialog-focus";
 import { ComposerPanel } from "../features/conversation/composer-panel";
@@ -286,15 +285,7 @@ export default function App() {
     running: selectedSessionRunning,
     workbench,
   });
-  const timelineRows = useMemo(
-    () =>
-      buildDisplayTimelineItems(pins.timeline, {
-        lastTurnRunning: selectedSessionRunning,
-        runningSince: selectedSessionRunning ? selectedSession?.runningSince : undefined,
-        turnChanges: turnChanges.turns,
-      }),
-    [pins.timeline, selectedSessionRunning, selectedSession?.runningSince, turnChanges.turns],
-  );
+  const timelineRows = useTimelineRows(pins.timeline, selectedSession, turnChanges.turns, snapshot);
   const viewport = useTimelineViewport({
     sessionKey: selectedSessionKey,
     rows: timelineRows,
@@ -1044,7 +1035,7 @@ export default function App() {
             <ChatHeaderActions
               actions={selectedThreadActions}
               session={selectedSession}
-              stepWord={selectedSessionRunning ? activeStepWord(pins.timeline) : undefined}
+              levelState={snapshot}
               threadMenu={threadMenu}
               timeline={pins.timeline}
             />

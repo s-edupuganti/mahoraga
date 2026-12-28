@@ -48,7 +48,7 @@ test("the running app calls itself Mahoraga", async () => {
     await createSessionViaIpc(window, workspacePath, "App name thread");
     await expect(window.getByTestId("composer")).toHaveAttribute(
       "placeholder",
-      "Ask Mahoraga to inspect the repo, run a fix, or continue the current thread...",
+      "Ask Mahoraga a question, or tell it what to do...",
     );
     await window.screenshot({
       path: resolve(__dirname, "../../../../.artifacts/mahoraga/app-says-mahoraga.png"),

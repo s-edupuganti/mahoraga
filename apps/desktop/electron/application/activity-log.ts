@@ -53,7 +53,7 @@ export function createActivityLog(
   sessionFileOf?: (sessionRef: SessionRef) => Promise<string | undefined>,
 ): ActivityLog {
   const steps = new Map<string, RunningStep>();
-  const questions = new Map<string, string>();
+  const questions = new Map<string, { readonly thread: string; readonly title: string }>();
   const filed = new Set<string>();
   const runs = new Map<string, { readonly startedAt: number; roundTrips: number }>();
   let level: string | undefined;
@@ -61,9 +61,16 @@ export function createActivityLog(
   let screenModel: string | undefined;
   let modelBy: "person" | "recommended" | undefined;
 
+  /** A stopped run may never report how its steps and questions ended. */
+  const forgetRun = (thread: string) => {
+    runs.delete(thread);
+    for (const key of steps.keys()) if (key.startsWith(`${thread}/`)) steps.delete(key);
+    for (const [id, question] of questions) if (question.thread === thread) questions.delete(id);
+  };
+
   const endRun = (thread: string, timestamp: string): Fields => {
     const run = runs.get(thread);
-    runs.delete(thread);
+    forgetRun(thread);
     return run ? { roundTrips: run.roundTrips, ms: Date.parse(timestamp) - run.startedAt } : {};
   };
 
@@ -96,7 +103,7 @@ export function createActivityLog(
       switch (event.type) {
         case "sessionUpdated": {
           const { status, config } = event.snapshot;
-          if (status !== "running") runs.delete(thread);
+          if (status !== "running") forgetRun(thread);
           else if (!runs.has(thread)) {
             runs.set(thread, { startedAt: Date.parse(event.timestamp), roundTrips: 0 });
             write("run.started", {
@@ -134,8 +141,13 @@ export function createActivityLog(
           break;
         }
         case "hostUiRequest":
-          if (event.request.kind === "confirm" && PERMISSION_TITLE.test(event.request.title)) {
-            questions.set(event.request.requestId, event.request.title);
+          if (event.request.kind === "dismiss") {
+            questions.delete(event.request.requestId);
+          } else if (
+            event.request.kind === "confirm" &&
+            PERMISSION_TITLE.test(event.request.title)
+          ) {
+            questions.set(event.request.requestId, { thread, title: event.request.title });
             write("permission.asked", { thread, question: event.request.title });
           }
           break;
@@ -151,6 +163,9 @@ export function createActivityLog(
           });
           noteFile(event.sessionRef);
           break;
+        case "sessionClosed":
+          forgetRun(thread);
+          break;
         default:
           break;
       }
@@ -160,7 +175,11 @@ export function createActivityLog(
       if (question === undefined) return;
       questions.delete(response.requestId);
       const yes = "confirmed" in response && response.confirmed;
-      write("permission.answered", { thread: sessionId, question, answer: yes ? "yes" : "no" });
+      write("permission.answered", {
+        thread: sessionId,
+        question: question.title,
+        answer: yes ? "yes" : "no",
+      });
     },
     settings: (now) => {
       if (now.level !== level) write("level.set", { level: now.level });

@@ -64,7 +64,7 @@ test("switches between app-global and per-repo model scope while worktrees inher
     await expect(window.getByLabel("Default model", { exact: true })).toHaveValue("openai:gpt-5");
 
     await openSettingsSection(window, "General");
-    await window.getByRole("button", { name: "Per repo" }).click();
+    await window.getByRole("button", { name: "Per folder" }).click();
     await expect
       .poll(async () => (await getDesktopState(window)).modelSettingsScopeMode)
       .toBe("per-repo");

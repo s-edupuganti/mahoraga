@@ -4,7 +4,6 @@ import type {
   TimelineTranscriptItem,
   TimelineTurnMarker,
 } from "../../../contracts/timeline-types";
-import { activeStepWord } from "./working-words";
 
 const MIN_WORKED_DURATION_MS = 1_000;
 
@@ -37,6 +36,8 @@ export function buildDisplayTimelineItems(
     readonly lastTurnRunning?: boolean;
     /** When the running turn started; shown as elapsed time on the "Adapting…" line. */
     readonly runningSince?: string;
+    /** The step under way, in a word. */
+    readonly stepWord?: string;
     readonly turnChanges?: readonly TurnChangeSummary[];
   } = {},
 ): readonly DisplayTimelineItem[] {
@@ -120,7 +121,7 @@ export function buildDisplayTimelineItems(
       kind: "working",
       id: "working-indicator",
       startedAt: options.runningSince,
-      stepWord: activeStepWord(transcript),
+      stepWord: options.stepWord,
     });
   }
   return result;

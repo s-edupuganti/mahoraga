@@ -1,18 +1,18 @@
 import { useRef, useState } from "react";
-import type { PiDesktopApi } from "../../../contracts/ipc";
 import { useTranslation } from "../../i18n";
-import { usePushed } from "../../lib/use-pushed";
+import { pushedValue, usePushed } from "../../lib/use-pushed";
 import { openSetup } from "../setup/open-setup";
 
-// The call id of the step that last found Freefall stopped, while it still is.
-const readStoppedAt = (api: PiDesktopApi) => api.getStoppedScreenStep();
-const onStoppedAt = (api: PiDesktopApi, listener: (callId: string | null) => void) =>
-  api.onStoppedScreenStepChanged(listener);
+/** The call id of the step that last found Freefall stopped, while it still is. */
+export const stoppedStep = pushedValue<string>(
+  (api) => api.getStoppedScreenStep(),
+  (api, listener) => api.onStoppedScreenStepChanged(listener),
+);
 
 /** Under the newest step a stopped Freefall refused: why, and the person's way to let it go on. */
 export function StoppedScreenNotice({ callId }: { readonly callId: string }) {
   const { t } = useTranslation();
-  const stoppedAt = usePushed(readStoppedAt, onStoppedAt);
+  const stoppedAt = usePushed(stoppedStep);
   const [phase, setPhase] = useState<"stopped" | "reopening" | "open" | "failed">("stopped");
   const words = useRef<HTMLParagraphElement>(null);
 

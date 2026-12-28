@@ -37,6 +37,7 @@ export const SETTINGS_SECTIONS = [
     icon: <SettingsIcon />,
     keywords: [
       "model settings scope",
+      "per folder",
       "per repo",
       "skill slash commands",
       "terminal",

@@ -21,14 +21,14 @@ One Mac app where an AI agent can chat, run terminal commands and act on your sc
 
 Each level can do everything the one before it can. New installs start at **Drive**, which still asks every time before steps it recognises as deleting, publishing or sending something. It cannot recognise them all, such as a delete inside a script.
 
-| Level    | What the agent may do without asking                    |
-| -------- | ------------------------------------------------------- |
-| Talk     | Chat only. Everything else is blocked, not asked about  |
-| **Look** | Read files, run commands that only read, see the screen |
-| Point    | Point things out on the screen                          |
-| Write    | Change files, run other commands, use other tools       |
-| Act      | Click and type in apps in the background                |
-| Drive    | Take over your mouse and keyboard                       |
+| Level     | What the agent may do without asking                    |
+| --------- | ------------------------------------------------------- |
+| Talk      | Chat only. Everything else is blocked, not asked about  |
+| Look      | Read files, run commands that only read, see the screen |
+| Point     | Point things out on the screen                          |
+| Write     | Change files, run other commands, use other tools       |
+| Act       | Click and type in apps in the background                |
+| **Drive** | Take over your mouse and keyboard                       |
 
 At every level above Talk, the agent asks each time before a step that deletes, publishes or sends something.
 

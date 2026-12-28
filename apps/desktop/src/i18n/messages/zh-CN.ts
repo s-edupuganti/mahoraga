@@ -17,8 +17,8 @@ export const zhCN: Partial<Messages> = {
   "providers.requiredId": "请填写提供方标识。",
   "providers.idFormat": "请使用小写字母、数字和连字符，最多 64 个字符。",
   "providers.idInUse": "提供方标识“{trimmed}”已被使用。",
-  "mcp.globalConfig": "pi 的全局 mcp.json",
-  "mcp.remove": "确定移除 MCP 服务器“{name}”吗？终端中的 pi 也将停止使用它。",
+  "mcp.globalConfig": "你的全局 mcp.json",
+  "mcp.remove": "确定移除 MCP 服务器“{name}”吗？如果你也使用 Pi 命令行工具，它也会从那里移除。",
   "mcp.removeHidden": "{question}其隐藏配置（环境变量、请求头、登录配置）也将一并删除。",
   "ui.customEndpoints": "自定义端点",
   "ui.addOpenAICompatibleEndpointsOllamaVLLMOrYourOwnServerStoredIn":
@@ -54,13 +54,13 @@ export const zhCN: Partial<Messages> = {
   "ui.add": "添加",
   "ui.servers": "服务器",
   "ui.sharedWithPiInTheTerminalValuePlusThisProjectSPi":
-    "与终端中的 pi 共享配置：{globalConfigPath}，以及本项目的 .pi/mcp.json。",
+    "来自 {globalConfigPath} 和此文件夹的 .pi/mcp.json。Pi 命令行工具使用相同的文件。",
   "ui.noMCPServersYetServersComeFromValueWhichPiInThe":
-    "暂无 MCP 服务器。服务器配置来自 {globalConfigPath}，终端中的 pi 也使用该文件。在会话中输入 /mcp 可查看连接状态和登录。",
+    "暂无 MCP 服务器。服务器配置来自 {globalConfigPath}。在会话中输入 /mcp 可查看连接状态和登录。",
   "ui.codeMode": "代码模式",
   "ui.alwaysOn": "始终开启",
   "ui.letsTheModelRunScriptsThatCallToolsTurningItOnAlso":
-    "允许模型运行调用工具的脚本。开启时也会应用到已打开的会话；关闭时仅影响新会话。关闭后，pi 仍会在 MCP 服务器需要时自动开启。",
+    "允许模型运行调用工具的脚本。开启时也会应用到已打开的会话；关闭时仅影响新会话。关闭后，Mahoraga 仍会在 MCP 服务器需要时自动开启。",
   "ui.codeModeAlwaysOn": "始终开启代码模式",
   "ui.thisProjectValue": "本项目 · {target}",
   "ui.enableValue4": "启用 {name}",
@@ -69,7 +69,7 @@ export const zhCN: Partial<Messages> = {
   "ui.name": "名称",
   "ui.serverName": "服务器名称",
   "ui.whatItDoes": "用途说明",
-  "ui.optionalPiTellsTheModelAboutTheServerWithIt": "可选。pi 会使用此说明向模型介绍服务器。",
+  "ui.optionalPiTellsTheModelAboutTheServerWithIt": "可选。Mahoraga 会使用此说明向模型介绍服务器。",
   "ui.serverDescription": "服务器说明",
   "ui.searchesTheTeamSDocs": "搜索团队文档",
   "ui.type": "类型",
@@ -118,7 +118,7 @@ export const zhCN: Partial<Messages> = {
   "ui.yourDefaultModelUsesThisProviderButItIsNotConnected":
     "默认模型使用此提供方，但目前尚未连接。",
   "ui.connected": "已连接",
-  "ui.piPicksModelsFromConnectedProvidersFirst": "pi 优先选择已连接提供方的模型。",
+  "ui.piPicksModelsFromConnectedProvidersFirst": "Mahoraga 优先选择已连接提供方的模型。",
   "ui.noProvidersConnectedYetSignInOrAddAnAPIKeyBelow":
     "尚未连接提供方，请在下方登录或添加 API 密钥。",
   "ui.available": "可用提供方",
@@ -160,14 +160,14 @@ export const zhCN: Partial<Messages> = {
   "settings.section.shortcuts.description": "应用中可用的快捷键。",
   "settings.section.providers.description": "为 {workspace} 连接提供方并管理认证。",
   "settings.section.models.description": "选择默认模型，以及哪些模型会出现在选择器中。",
-  "settings.section.mcp.description": "添加、移除并切换 pi 在每个会话中连接的 MCP 服务器。",
+  "settings.section.mcp.description": "添加、移除并切换 Mahoraga 在每个会话中连接的 MCP 服务器。",
   "settings.general.groupAgent": "智能体",
   "settings.general.modelScope.title": "模型设置范围",
   "settings.general.modelScope.description":
-    "在所有位置统一应用默认模型与已启用模型，或按仓库分别设置。",
+    "在所有位置统一应用默认模型与已启用模型，或按文件夹分别设置。",
   "settings.general.modelScope.label": "模型设置范围",
   "settings.general.modelScope.appGlobal": "应用全局",
-  "settings.general.modelScope.perRepo": "按仓库",
+  "settings.general.modelScope.perRepo": "按文件夹",
   "settings.general.skillCommands.title": "技能斜杠命令",
   "settings.general.skillCommands.description": "在输入框中把每个技能作为斜杠命令提供。",
   "settings.general.skillCommands.label": "启用技能斜杠命令",

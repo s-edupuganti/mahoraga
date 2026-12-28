@@ -1,7 +1,9 @@
 import { Fragment } from "react";
-import type { SessionRecord } from "../../../contracts/desktop-state";
+import { effectivePermissionLevel, type SessionRecord } from "../../../contracts/desktop-state";
 import type { TimelineTranscriptItem } from "../../../contracts/timeline-types";
 import { RunningLabel } from "../conversation/running-label";
+import { activeStepWord } from "../conversation/working-words";
+import type { PermissionLevelState } from "../settings/permission-level-picker";
 import { countSurfaces } from "./count-surfaces";
 import { ThreadActionsMenu } from "./thread-actions";
 import type { ThreadAction } from "./thread-actions";
@@ -11,7 +13,7 @@ import { formatRelativeTime } from "../../lib/string-utils";
 interface ChatHeaderActionsProps {
   readonly session: SessionRecord;
   readonly timeline: readonly TimelineTranscriptItem[];
-  readonly stepWord: string | undefined;
+  readonly levelState: PermissionLevelState;
   readonly threadMenu: ThreadMenuState;
   readonly actions: readonly ThreadAction[] | undefined;
 }
@@ -24,7 +26,7 @@ interface ChatHeaderActionsProps {
 export function ChatHeaderActions({
   session,
   timeline,
-  stepWord,
+  levelState,
   threadMenu,
   actions,
 }: ChatHeaderActionsProps) {
@@ -46,7 +48,10 @@ export function ChatHeaderActions({
       ) : null}
       <div className="chat-header__status">
         {session.status === "running" ? (
-          <RunningLabel startedAt={session.runningSince} stepWord={stepWord} />
+          <RunningLabel
+            startedAt={session.runningSince}
+            stepWord={activeStepWord(timeline, effectivePermissionLevel(levelState))}
+          />
         ) : (
           formatRelativeTime(session.updatedAt)
         )}

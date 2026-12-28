@@ -22,8 +22,9 @@ export const en = {
   "providers.requiredId": "Provider ID is required.",
   "providers.idFormat": "Use lowercase letters, digits, and dashes (max 64 chars).",
   "providers.idInUse": 'Provider ID "{trimmed}" is already in use.',
-  "mcp.globalConfig": "pi's global mcp.json",
-  "mcp.remove": 'Remove MCP server "{name}"? pi in the terminal stops using it too.',
+  "mcp.globalConfig": "your global mcp.json",
+  "mcp.remove":
+    'Remove MCP server "{name}"? If you also use the Pi command-line tool, it is removed there too.',
   "mcp.removeHidden":
     "{question} Its hidden settings (environment variables, headers, sign-in config) are deleted too.",
   "ui.customEndpoints": "Custom endpoints",
@@ -61,13 +62,13 @@ export const en = {
   "ui.add": "Add",
   "ui.servers": "Servers",
   "ui.sharedWithPiInTheTerminalValuePlusThisProjectSPi":
-    "Shared with pi in the terminal: {globalConfigPath}, plus this project's .pi/mcp.json.",
+    "From {globalConfigPath} and this folder's .pi/mcp.json. The Pi command-line tool uses the same files.",
   "ui.noMCPServersYetServersComeFromValueWhichPiInThe":
-    "No MCP servers yet. Servers come from {globalConfigPath}, which pi in the terminal uses too. Connection status and sign-in show in threads: type /mcp.",
+    "No MCP servers yet. Servers come from {globalConfigPath}. Connection status and sign-in show in threads: type /mcp.",
   "ui.codeMode": "Code mode",
   "ui.alwaysOn": "Always on",
   "ui.letsTheModelRunScriptsThatCallToolsTurningItOnAlso":
-    "Lets the model run scripts that call tools. Turning it on also applies to open threads; turning it off applies to new threads. Off, pi turns it on when an MCP server needs it.",
+    "Lets the model run scripts that call tools. Turning it on also applies to open threads; turning it off applies to new threads. Off, Mahoraga turns it on when an MCP server needs it.",
   "ui.codeModeAlwaysOn": "Code mode always on",
   "ui.thisProjectValue": "This project · {target}",
   "ui.enableValue4": "Enable {name}",
@@ -77,7 +78,7 @@ export const en = {
   "ui.serverName": "Server name",
   "ui.whatItDoes": "What it does",
   "ui.optionalPiTellsTheModelAboutTheServerWithIt":
-    "Optional. pi tells the model about the server with it.",
+    "Optional. Mahoraga tells the model about the server with it.",
   "ui.serverDescription": "Server description",
   "ui.searchesTheTeamSDocs": "Searches the team's docs",
   "ui.type": "Type",
@@ -125,7 +126,8 @@ export const en = {
   "ui.yourDefaultModelUsesThisProviderButItIsNotConnected":
     "Your default model uses this provider, but it is not connected.",
   "ui.connected": "Connected",
-  "ui.piPicksModelsFromConnectedProvidersFirst": "pi picks models from connected providers first.",
+  "ui.piPicksModelsFromConnectedProvidersFirst":
+    "Mahoraga picks models from connected providers first.",
   "ui.noProvidersConnectedYetSignInOrAddAnAPIKeyBelow":
     "No providers connected yet. Sign in or add an API key below.",
   "ui.available": "Available",
@@ -190,14 +192,14 @@ export const en = {
   "settings.section.models.description":
     "Choose the default model and which models appear in pickers.",
   "settings.section.mcp.description":
-    "Add, remove and switch the MCP servers pi connects in each thread.",
+    "Add, remove and switch the MCP servers Mahoraga connects in each thread.",
   "settings.general.groupAgent": "Agent",
   "settings.general.modelScope.title": "Model settings scope",
   "settings.general.modelScope.description":
-    "Apply the default model and enabled models everywhere, or set them per repo.",
+    "Apply the default model and enabled models everywhere, or set them for each folder.",
   "settings.general.modelScope.label": "Model settings scope",
   "settings.general.modelScope.appGlobal": "App global",
-  "settings.general.modelScope.perRepo": "Per repo",
+  "settings.general.modelScope.perRepo": "Per folder",
   "settings.general.skillCommands.title": "Skill slash commands",
   "settings.general.skillCommands.description":
     "Offer each skill as a slash command in the composer.",

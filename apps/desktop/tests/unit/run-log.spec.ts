@@ -295,3 +295,73 @@ test("connecting a model says how, how it ended and who picked the default, neve
     "provider.connected provider=openai how=sign-in",
   ]);
 });
+
+test("a run that ended leaves no step or question behind, however it ended", () => {
+  const timestamp = "2026-12-26T00:00:00.000Z";
+  const other = { workspaceId: "w", sessionId: "s-10" };
+  const snapshot = { ref: sessionRef, status: "idle" } as unknown as SessionSnapshot;
+  const endings: readonly SessionDriverEvent[] = [
+    // Stop: the run only becomes idle.
+    { type: "sessionUpdated", sessionRef, timestamp, snapshot },
+    { type: "runCompleted", sessionRef, timestamp, snapshot },
+    { type: "runFailed", sessionRef, timestamp, error: { message: "lost" } },
+    { type: "sessionClosed", sessionRef, timestamp, reason: "manual" },
+  ];
+  for (const ending of endings) {
+    const { activity, lines } = setUp();
+    for (const [index, ref] of [sessionRef, other].entries()) {
+      activity.sessionEvent({
+        type: "toolStarted",
+        sessionRef: ref,
+        timestamp,
+        callId: "c1",
+        toolName: "bash",
+        input: { command: "ls" },
+      });
+      activity.sessionEvent({
+        type: "hostUiRequest",
+        sessionRef: ref,
+        timestamp,
+        request: {
+          kind: "confirm",
+          requestId: `q${index}`,
+          title: "Allow this shell step?",
+          message: "",
+        },
+      });
+    }
+    activity.sessionEvent(ending);
+    lines.length = 0;
+    for (const [index, ref] of [sessionRef, other].entries()) {
+      activity.questionAnswered(ref, { requestId: `q${index}`, confirmed: true });
+      activity.sessionEvent({
+        type: "toolFinished",
+        sessionRef: ref,
+        timestamp,
+        callId: "c1",
+        success: true,
+        output: text("late"),
+      });
+    }
+    // Only the other thread, which still runs, has something to tell.
+    expect(lines, ending.type).toEqual([
+      expect.stringMatching(/^permission\.answered thread=s-10 /),
+      expect.stringMatching(/^step\.finished thread=s-10 /),
+    ]);
+  }
+});
+
+test("a question Pi closed itself is forgotten", () => {
+  const { activity, lines } = setUp();
+  const request = (request: Extract<SessionDriverEvent, { type: "hostUiRequest" }>["request"]) =>
+    activity.sessionEvent({
+      type: "hostUiRequest",
+      sessionRef,
+      timestamp: "2026-12-26T00:00:00.000Z",
+      request,
+    });
+  request({ kind: "confirm", requestId: "q1", title: "Allow this shell step?", message: "" });
+  request({ kind: "dismiss", requestId: "q1" });
+  activity.questionAnswered(sessionRef, { requestId: "q1", confirmed: true });
+  expect(lines).toEqual(["permission.asked thread=s-1 question=Allow this shell step?"]);
+});

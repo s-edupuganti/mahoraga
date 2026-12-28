@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { PermissionLevel } from "../../contracts/mahoraga";
 import type { TimelineTranscriptItem } from "../../contracts/timeline-types";
 import { freefallToolName, SCREEN_DO, withScreenMode } from "../../contracts/screen-tools";
 import { activeStepWord, thinkingWord } from "../../src/features/conversation/working-words";
@@ -30,7 +31,7 @@ function step(
     ...rest,
   };
 }
-const word = (...items: TimelineTranscriptItem[]) => activeStepWord([prompt, ...items]);
+const word = (...items: TimelineTranscriptItem[]) => activeStepWord([prompt, ...items], "drive");
 
 test("a run starts at Adapting and moves on every three and a half seconds", () => {
   expect(thinkingWord(0)).toBe("Adapting…");
@@ -62,11 +63,25 @@ test("a screen step says how it uses the screen, by the mode Freefall last gave"
     expect(word(acted, step(act))).toBe(expected);
     expect(word(step(freefallToolName("run_task"), { input: { text: "x", mode } }))).toBe(expected);
   }
-  expect(word(step(act))).toBe("Acting…");
   expect(word(step(SCREEN_DO, { input: { lines: [] } }))).toBe("Observing…");
   expect(word(looked("drive"), step(SCREEN_DO, { input: { lines: ["click 1 2"] } }))).toBe(
     "Driving…",
   );
+});
+
+test("before Freefall gave its mode, a screen step goes by the person's level", () => {
+  const first = (level: PermissionLevel, ...items: TimelineTranscriptItem[]) =>
+    activeStepWord([prompt, ...items], level);
+  for (const tool of [freefallToolName("act"), SCREEN_DO]) {
+    const click = step(tool, { input: { lines: ["click 1 2"] } });
+    expect(first("drive", click)).toBe("Driving…");
+    expect(first("act", click)).toBe("Acting…");
+    expect(first("look", click)).toBe("Acting…");
+  }
+  const background = step(freefallToolName("act"), {
+    output: { content: [], details: withScreenMode({}, "background") },
+  });
+  expect(first("drive", background, step(freefallToolName("act")))).toBe("Acting…");
 });
 
 test("a step that only draws is guiding in every mode", () => {
@@ -87,5 +102,5 @@ test("the step inside a script gives the word, and no step gives none", () => {
   expect(word(step("codemode"))).toBeUndefined();
   expect(word(step("bash", { done: true }))).toBeUndefined();
   expect(word(step("mcp__mail__search"))).toBeUndefined();
-  expect(activeStepWord([step("bash"), prompt])).toBeUndefined();
+  expect(activeStepWord([step("bash"), prompt], "drive")).toBeUndefined();
 });
