@@ -70,7 +70,7 @@ function findMarks({ width, height, data }) {
 
 const middleOf = ({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 });
 
-/** Where in the picture the middle of a rectangle of the page is. */
+/** Where in the picture a place on the page is. */
 function mapPage(picture, report) {
   const found = findMarks(picture);
   if (found.length !== 4) {
@@ -96,8 +96,8 @@ function mapPage(picture, report) {
   if (!fits || Math.abs(scaleX / scaleY - 1) > 0.03) {
     throw new LabError("The page in Freefall's picture does not have the shape the page reports.");
   }
-  return (rect) => {
-    const { x, y } = toPicture(middleOf(rect));
+  return (at) => {
+    const { x, y } = toPicture(at);
     return { x: Math.floor(x), y: Math.floor(y) };
   };
 }
@@ -109,15 +109,20 @@ function hasColor({ width, data }, { x, y }, color) {
 
 /** The picture's pixel in the middle of the page's `target`, which is "button" or "input". */
 export function aimAt(picture, report, target) {
-  const point = mapPage(picture, report)(report[target]);
-  if (!hasColor(picture, point, COLORS[target])) {
-    throw new LabError(`Something covers the page's ${target} in Freefall's picture.`);
-  }
-  return point;
+  const at = mapPage(picture, report);
+  const { x, y, width, height } = report[target];
+  // Freefall's picture shows the mouse pointer, which rests in the middle after a click.
+  const clear = [0.25, 0.75].every((right) =>
+    [0.25, 0.75].every((down) =>
+      hasColor(picture, at({ x: x + width * right, y: y + height * down }), COLORS[target]),
+    ),
+  );
+  if (!clear) throw new LabError(`Something covers the page's ${target} in Freefall's picture.`);
+  return at(middleOf(report[target]));
 }
 
 /** Whether the picture is from after the newest click in `report`, by the page's black or white square. */
 export function showsNewestClick(picture, report) {
-  const point = mapPage(picture, report)(report.parity);
+  const point = mapPage(picture, report)(middleOf(report.parity));
   return hasColor(picture, point, report.clicks % 2 === 1 ? [0, 0, 0] : [255, 255, 255]);
 }

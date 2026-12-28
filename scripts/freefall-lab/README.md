@@ -21,7 +21,8 @@ It opens a page of its own in your default browser, on the display Freefall sees
 in front, with nothing over it.
 
 - **Drive**: it takes your mouse and keyboard. It clicks the page's button four times and its text
-  field twice, then types there. **Keep your hands off until the table is there**, about ten seconds.
+  field twice, then types there. **Keep your hands off until the table is there**: about ten seconds,
+  or up to half a minute when a model judges each step (see below).
 - **Background**: the same steps, and your mouse stays where it is. Keep the page in view, and do not
   use that browser meanwhile.
 - **Guide and Dry-run**: it only looks and points. Steps that act are skipped, and the lab checks

@@ -220,6 +220,9 @@ async function fakeMac(t, { mode = "drive", ...faults } = {}) {
     fill(page.parity, parity);
     fill(page.button, COLORS.button);
     fill(page.input, COLORS.input);
+    // The mouse pointer is in the picture, right where a click was.
+    for (const { x, y } of [page.button, page.input])
+      fill(rect(x + 198, y + 38, 14, 20), [0, 0, 0]);
     if (faults.covered) fill(rect(300, 150, 300, 200), [90, 90, 90]);
     return jpegjs.encode({ width, height, data }, 80).data.toString("base64");
   };
