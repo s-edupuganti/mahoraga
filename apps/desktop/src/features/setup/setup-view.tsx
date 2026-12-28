@@ -4,6 +4,7 @@ import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { ScreenPermission } from "../../../contracts/mahoraga";
 import {
   SCREEN_PERMISSIONS,
+  FREEFALL_VERSION,
   type ScreenSetup,
   type ScreenSetupMode,
 } from "../../../contracts/setup";
@@ -308,17 +309,25 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
     });
   };
   const { needsChoice, status } = screen;
-  const installed = status !== "not-installed";
   const practising = screen.mode === "dry-run";
   const usable = status === "ready" && !practising;
-  const canOpen = !installed || (status === "stopped" && !needsChoice);
+  const canOpen = status === "stopped" && !needsChoice;
   const modes =
     needsChoice || status === "failed" || screen.mode !== undefined ? (
       <ScreenModes api={api} mode={screen.mode} first={needsChoice} />
     ) : null;
+  if (status === "not-installed") {
+    return (
+      <Step title={t("setup.screen.title")} body={t("setup.screen.install.body")} done={false}>
+        <InstallScreenApp api={api} percent={screen.installing} />
+      </Step>
+    );
+  }
+  const update = screen.outdated ? <UpdateScreenApp api={api} version={screen.outdated} /> : null;
   if (needsChoice) {
     return (
       <Step title={t("setup.screen.title")} body={t("setup.screen.choose")} done={false}>
+        {update}
         {modes}
       </Step>
     );
@@ -336,10 +345,8 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
                 {name}
                 <span className="setup__muted">{t(`setup.screen.${permission}.why`)}</span>
               </span>
-              {allowed || !installed ? (
-                <span className="setup__muted">
-                  {allowed ? t("setup.screen.allowed") : t("setup.screen.notAllowed")}
-                </span>
+              {allowed ? (
+                <span className="setup__muted">{t("setup.screen.allowed")}</span>
               ) : (
                 <button
                   className="button button--ghost"
@@ -363,12 +370,89 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
         </span>
         {canOpen ? (
           <button className="button button--ghost" type="button" onClick={openApp}>
-            {installed ? t("setup.screen.open") : t("setup.screen.download")}
+            {t("setup.screen.open")}
           </button>
         ) : null}
       </div>
+      {update}
       {modes}
     </Step>
+  );
+}
+
+/** What the main process said, without the words Electron puts before it. */
+function ipcErrorText(cause: unknown): string {
+  const text = cause instanceof Error ? cause.message : String(cause);
+  return text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
+}
+
+function openDownload(api: PiDesktopApi) {
+  api.openScreenDownload().catch((error: unknown) => {
+    console.error("[setup] openScreenDownload failed", error);
+  });
+}
+
+function InstallScreenApp(props: {
+  readonly api: PiDesktopApi;
+  /** How much is downloaded, while an install runs. */
+  readonly percent: number | undefined;
+}) {
+  const { api, percent } = props;
+  const { t } = useTranslation();
+  const [asked, setAsked] = useState(false);
+  const [error, setError] = useState<string>();
+  const busy = asked || percent !== undefined;
+  const install = () => {
+    setAsked(true);
+    setError(undefined);
+    api
+      .installScreenApp()
+      .catch((cause: unknown) => setError(ipcErrorText(cause)))
+      .finally(() => setAsked(false));
+  };
+  return (
+    <div className="setup__install" data-testid="setup-install">
+      <p>{t("setup.screen.install.what", { version: FREEFALL_VERSION })}</p>
+      <p className="setup__muted">{t("setup.screen.install.unsigned")}</p>
+      <p className="setup__muted">{t("setup.screen.shares")}</p>
+      <p role="status">
+        {!busy
+          ? t("setup.screen.status.not-installed")
+          : percent === 100
+            ? t("setup.screen.install.checking")
+            : t("setup.screen.install.downloading", { percent: percent ?? 0 })}
+      </p>
+      {error ? (
+        <p className="setup__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="setup__modes">
+        <button className="button button--primary" type="button" disabled={busy} onClick={install}>
+          {t("setup.screen.install")}
+        </button>
+        <button className="setup__link" type="button" onClick={() => openDownload(api)}>
+          {t("setup.screen.install.yourself")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function UpdateScreenApp(props: { readonly api: PiDesktopApi; readonly version: string }) {
+  const { t } = useTranslation();
+  const wanted = FREEFALL_VERSION;
+  return (
+    <div className="setup__status" data-testid="setup-outdated">
+      <span>{t("setup.screen.outdated", { version: props.version, wanted })}</span>
+      <button
+        className="button button--ghost"
+        type="button"
+        onClick={() => openDownload(props.api)}
+      >
+        {t("setup.screen.update", { wanted })}
+      </button>
+    </div>
   );
 }
 
@@ -388,7 +472,7 @@ function ScreenModes(props: {
     setError(undefined);
     props.api
       .useScreenMode(mode)
-      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .catch((cause: unknown) => setError(ipcErrorText(cause)))
       .finally(() => setBusy(false));
   };
   return (

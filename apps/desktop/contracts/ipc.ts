@@ -179,6 +179,8 @@ export const desktopIpc = {
   useRecommendedModel: "pi-gui:use-recommended-model",
   getScreenSetup: "pi-gui:get-screen-setup",
   openScreenApp: "pi-gui:open-screen-app",
+  installScreenApp: "pi-gui:install-screen-app",
+  openScreenDownload: "pi-gui:open-screen-download",
   useScreenMode: "pi-gui:use-screen-mode",
   openLogFolder: "pi-gui:open-log-folder",
   openScreenPermission: "pi-gui:open-screen-permission",
@@ -835,6 +837,9 @@ export interface PiDesktopApi {
   /** Null when this launch does not offer first-launch setup. */
   getScreenSetup(): Promise<ScreenSetup | null>;
   openScreenApp(): Promise<void>;
+  /** Downloads Freefall and puts it in Applications. Only after the person asked for it. */
+  installScreenApp(): Promise<void>;
+  openScreenDownload(): Promise<void>;
   /** Sets Freefall up in this mode and restarts it. Only after the person asked for it. */
   useScreenMode(mode: ScreenSetupMode): Promise<void>;
   openLogFolder(): Promise<void>;
