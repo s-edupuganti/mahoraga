@@ -1,6 +1,11 @@
 import type { ExtensionFactory, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { NestedOutput } from "@pi-gui/session-driver";
-import { levelTooLowReason, nobodyToAskReason, userSaidNoReason } from "../../contracts/held-step";
+import {
+  levelTooLowReason,
+  nobodyAnsweredReason,
+  nobodyToAskReason,
+  userSaidNoReason,
+} from "../../contracts/held-step";
 import type {
   MahoragaSettings,
   PermissionLevel,
@@ -66,6 +71,8 @@ export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
   readonly ownFolders: OwnFolders;
   readonly screen: Pick<ScreenCompanion, "subscribe">;
+  /** How long a question may wait in this thread now; without one it waits for the person. */
+  readonly answerLimitMs?: (sessionId: string) => number | undefined;
 }): ExtensionFactory {
   // Unknown from the moment it may have changed until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
@@ -83,6 +90,8 @@ export function createMahoragaExtension(options: {
     // The surface and kind of each step a yes still covers.
     const granted = new Set<string>();
     let lastQuestion: Promise<unknown> = Promise.resolve();
+    // Nobody is there, so the rest of the run is not asked about: each question would wait again.
+    let unanswered = false;
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
@@ -148,7 +157,9 @@ export function createMahoragaExtension(options: {
     // Pi reports a user message when the agent takes it up: a prompt, a queued or steering message,
     // or one from another thread. A retry or a compaction starts the agent again without one.
     pi.on("message_start", ({ message }) => {
-      if (message.role === "user") granted.clear();
+      if (message.role !== "user") return;
+      granted.clear();
+      unanswered = false;
     });
     pi.on("agent_start", () => {
       stepModes.clear();
@@ -185,28 +196,50 @@ export function createMahoragaExtension(options: {
               : levelTooLowReason(surface, requiredLevel(needs), level),
         };
       }
+      // Read now: once this run is stopped, ctx no longer has the signal that says so.
       const { signal } = ctx;
-      const askUntilCovered = async (agreed?: PermissionLevel): Promise<boolean> => {
+      const confirm = async (title: string, message: string): Promise<boolean> => {
+        const limitMs = options.answerLimitMs?.(ctx.sessionManager.getSessionId());
+        if (limitMs === undefined) return ctx.ui.confirm(title, message, { signal });
+        // Pi's own timeout answers with a no, which would look like the person's.
+        const limit = new AbortController();
+        const timer = setTimeout(() => {
+          unanswered = true;
+          limit.abort();
+        }, limitMs);
+        const either = signal ? AbortSignal.any([signal, limit.signal]) : limit.signal;
+        try {
+          return await ctx.ui.confirm(title, message, { signal: either });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      /** Why the step may not run, or undefined once it may. */
+      const askUntilCovered = async (agreed?: PermissionLevel): Promise<string | undefined> => {
         const { needs, step, decision } = judge();
         const covered = agreed
           ? decide(agreed, needs) === "allow"
           : remembered && decision === "allow";
         if (covered) {
           letRun(event);
-          return true;
+          return undefined;
         }
+        if (unanswered) return nobodyAnsweredReason(surface);
         const needed = requiredLevel(needs);
         const [title, message] = ownSettings
           ? ownSettingsQuestion(ownSettings, event.input)
           : stepQuestion(event, surface, needed, level, everyTime);
-        if (!(await ctx.ui.confirm(title, message, { signal }))) return false;
+        if (!(await confirm(title, message))) {
+          return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
+        }
         if (remembered) granted.add(step);
         return askUntilCovered(needed);
       };
       // One question at a time, so a yes also answers a step of its kind that a script asked with it.
       const answer = lastQuestion.then(() => askUntilCovered());
       lastQuestion = answer.catch(() => undefined);
-      return (await answer) ? undefined : { block: true, reason: userSaidNoReason(surface) };
+      const reason = await answer;
+      return reason === undefined ? undefined : { block: true, reason };
     });
   };
 }

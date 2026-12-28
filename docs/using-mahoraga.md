@@ -42,11 +42,21 @@ A step that deletes, publishes or sends something asks **every time, at every le
 
 A step that may change Mahoraga's or Pi's own settings is asked about each time at every level from Look to Act, and a yes covers only that one step.
 
+### Scheduled tasks
+
+A scheduled task may run while you are away. When one of its steps needs a yes:
+
+1. You get a notification that names the task. Click it to open the thread and answer. It follows your settings in **Settings > Notifications**, and does not come when you already have that thread in front of you.
+2. The question waits up to **10 minutes**. A yes or a no in that time works as usual.
+3. With no answer the question closes and the step does not run. Its row says that nobody answered. The agent finishes what it can and tells you what it could not do.
+
+After one question goes unanswered, the rest of that run does not ask again: every later step that needs a yes is skipped for the same reason. The task's next run asks again. When you write in the thread yourself, its questions wait for you without a limit.
+
 ### What the levels do not do
 
 - They are a check on each step, not a sandbox. A command you allow can do anything your Mac account can do.
 - The check on Mahoraga's own settings sees a path written in a command. It does not see one that a script builds or reaches by itself.
-- A scheduled task that needs more than your level, or that deletes, publishes or sends something, waits in its thread until you answer.
+- The 10 minutes are for the scheduled run itself. A question in another thread that it started waits until you answer.
 
 ## Reading a thread
 

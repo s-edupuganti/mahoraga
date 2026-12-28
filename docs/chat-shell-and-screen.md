@@ -14,6 +14,7 @@ flowchart TD
   B --> C{Is the level high enough?}
   C -- no, and the level is Talk or the person says no --> H[Held back, with a reason]
   C -- yes --> K{Does it delete, publish or send?}
+  C -- no, and nobody answers a scheduled run --> H
   C -- no, but the person says yes --> D[Tool runs]
   K -- no, or the person says yes --> D
   K -- yes, and the person says no --> H
@@ -86,6 +87,14 @@ A `freefall_act` step needs only Point when every one of its lines draws, points
 A shell command is a read only when that can be proved. `classifyBash` and the undo mark share one reader, `contracts/shell-commands.ts`, which takes quotes and backslashes away first, so `find . "-delete"` is a write and `grep 'a|b' file` is a read. Every command in the line must be on a short list, with no option that writes or starts another program. A line that cannot be read plainly is a write: one with a variable, a substitution, a word that starts with `*`, an unclosed quote, a background job, or a redirect to anything but `/dev/null`. So is Git in another folder (`git -C x status`, `cd x && git status`), because that folder's Git settings can start programs.
 
 In code mode, the agent writes a script that calls other tools. Those inner steps go through the same check and get their own rows. A bash script does not work this way: it is one step, whatever it runs.
+
+### Questions in a scheduled run
+
+A question in a run that a schedule started waits 10 minutes (`SCHEDULED_ANSWER_MINUTES` in `contracts/held-step.ts`). With no answer it closes and the step is held back, with the reason that nobody answered. In every other run a question waits without a limit.
+
+- **Which runs count.** The scheduler answers this with `scheduledTaskBehind`: the newest user message in the thread is one that a schedule sent. It uses the same matching as the "Sent by scheduled task" label, plus the runs still in flight, so nothing extra is saved. When a person or another thread writes there, the run that follows is an ordinary one.
+- **One unanswered question ends the asking.** Until the next user message, each later step that needs a yes is held back at once with the same reason, also one that was waiting its turn. Otherwise a run with six such steps would wait an hour. Steps that need no yes, or that an earlier yes covers, still run.
+- **The notification** is the one every waiting question sends (`electron/platform/notification-manager.ts`). For a scheduled run it names the task.
 
 ### Steps that ask every time
 
@@ -168,6 +177,7 @@ In `apps/desktop/tests`:
 - `unit/mahoraga-extension.spec.ts`: the check on each step
 - `unit/mahoraga-yes-lasts.spec.ts`: how long a yes lasts, on the real Pi
 - `core/mahoraga-levels.spec.ts`: the questions in the app, at Look and at Drive
+- `core/mahoraga-scheduled-yes.spec.ts`: a scheduled run that nobody answers, and one that gets its yes
 - `unit/freefall-extension.spec.ts` and `core/freefall-offered-tools.spec.ts`: which screen tools the model is offered
 - `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app
 - `unit/undo-mark.spec.ts` and `unit/screen-words.spec.ts`: marks and words

@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { SessionDriverEvent, SessionSnapshot } from "@pi-gui/session-driver";
 import { createEmptyDesktopAppState } from "../../contracts/desktop-state";
-import { levelTooLowReason, userSaidNoReason } from "../../contracts/held-step";
+import {
+  levelTooLowReason,
+  nobodyAnsweredReason,
+  userSaidNoReason,
+} from "../../contracts/held-step";
 import { openRunLog, redact } from "../../electron/platform/run-log";
 import { createActivityLog } from "../../electron/application/activity-log";
 
@@ -119,6 +123,9 @@ test("a step says its kind, decision, outcome and time, and never its content", 
   );
   expect(step("write", {}, false, text(userSaidNoReason("shell")))).toMatch(
     /decision=refused ok=false/,
+  );
+  expect(step("write", {}, false, text(nobodyAnsweredReason("shell")))).toMatch(
+    /decision=blocked ok=false/,
   );
 });
 

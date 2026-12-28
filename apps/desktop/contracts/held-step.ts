@@ -1,5 +1,8 @@
 import type { PermissionLevel, Surface } from "./mahoraga";
 
+/** How long a question waits in a run that a schedule started. */
+export const SCHEDULED_ANSWER_MINUTES = 10;
+
 export function levelTooLowReason(
   surface: Surface,
   needed: PermissionLevel,
@@ -16,8 +19,12 @@ export function userSaidNoReason(surface: Surface): string {
   return `The user said no to this ${surface} step. Do not try another way to do it; ask what they would like instead.`;
 }
 
+export function nobodyAnsweredReason(surface: Surface): string {
+  return `This ${surface} step needs the user's yes, but a schedule started this run and nobody answered within ${SCHEDULED_ANSWER_MINUTES} minutes. Do not try another way to do it; finish what you can and tell the user what you wanted to do.`;
+}
+
 const HELD_REASON =
-  /^(?:This \w+ step needs the \w+ level and the current level is \w+|This \w+ step deletes, publishes or sends something, so the user is asked every time, and nobody can be asked here|The user said no to this \w+ step)\. Do not try another way to do it; [^\n]*$/;
+  /^(?:This \w+ step needs the \w+ level and the current level is \w+|This \w+ step deletes, publishes or sends something, so the user is asked every time, and nobody can be asked here|This \w+ step needs the user's yes, but a schedule started this run and nobody answered within \d+ minutes|The user said no to this \w+ step)\. Do not try another way to do it; [^\n]*$/;
 
 /** Whether a failed tool result is the level check's own reason, so the step never ran. */
 export function wasHeldBack(output: unknown): boolean {

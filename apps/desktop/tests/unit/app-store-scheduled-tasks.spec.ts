@@ -488,3 +488,72 @@ test("update tool infers the schedule kind from the fields it is given", async (
   expect(result.details).toHaveProperty("error");
   expect(interval.tasks[0]?.schedule).toEqual({ kind: "interval", everyMs: 60_000 });
 });
+
+const userMessage = (id: string, text: string, createdAt: string): TranscriptMessage => ({
+  id,
+  kind: "message",
+  role: "user",
+  text,
+  createdAt,
+});
+
+test("a thread is on a scheduled run from delivery until someone else's message", async () => {
+  const seen: (string | undefined)[] = [];
+  const transcript: TranscriptMessage[] = [];
+  const host = createHost({
+    tasks: [dueIntervalTask()],
+    deliver: async (_ref, text) => {
+      transcript.push(userMessage("m-1", text, new Date().toISOString()));
+      seen.push(owner.scheduledTaskBehind(sessionId));
+      transcript.push(userMessage("m-2", "Do it another way.", new Date().toISOString()));
+      seen.push(owner.scheduledTaskBehind(sessionId));
+      return "m-1";
+    },
+  });
+  host.transcripts.set(`${workspaceId}:${sessionId}`, transcript);
+  const owner = createScheduledTaskOwner(host);
+  expect(owner.scheduledTaskBehind(sessionId)).toBeUndefined();
+  await owner.fireDueScheduledTasks(new Date("2026-09-21T12:00:01.000Z"));
+  expect(seen).toEqual(["Ping", undefined]);
+});
+
+test("a run is still scheduled when its task is deleted while it goes on", async () => {
+  const transcript: TranscriptMessage[] = [];
+  let behind: string | undefined;
+  const host = createHost({
+    tasks: [dueIntervalTask()],
+    deliver: async (_ref, text) => {
+      transcript.push(userMessage("m-1", text, new Date().toISOString()));
+      await owner.deleteScheduledTask("task-1");
+      behind = owner.scheduledTaskBehind(sessionId);
+      return "m-1";
+    },
+  });
+  host.transcripts.set(`${workspaceId}:${sessionId}`, transcript);
+  const owner = createScheduledTaskOwner(host);
+  await owner.fireDueScheduledTasks(new Date("2026-09-21T12:00:01.000Z"));
+  expect(behind).toBe("Ping");
+});
+
+test("an instruction queued behind a busy thread is a scheduled run once it is taken up", async () => {
+  const key = `${workspaceId}:${sessionId}`;
+  const host = createHost({
+    tasks: [dueIntervalTask()],
+    sessionStatus: "running",
+    deliver: async () => undefined,
+  });
+  const before = userMessage("m-0", "Tidy up.", "2026-09-21T11:59:00.000Z");
+  host.transcripts.set(key, [before]);
+  const owner = createScheduledTaskOwner(host);
+  await owner.fireDueScheduledTasks(new Date("2026-09-21T12:00:01.000Z"));
+  expect(owner.scheduledTaskBehind(sessionId)).toBeUndefined();
+
+  const taken = userMessage("m-1", "Say ping", new Date().toISOString());
+  host.transcripts.set(key, [before, taken]);
+  expect(owner.scheduledTaskBehind(sessionId)).toBe("Ping");
+
+  // The same words from the person are the person's own.
+  const typed = userMessage("m-2", "Say ping", new Date().toISOString());
+  host.transcripts.set(key, [before, taken, typed]);
+  expect(owner.scheduledTaskBehind(sessionId)).toBeUndefined();
+});
