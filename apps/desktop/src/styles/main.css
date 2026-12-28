@@ -1059,6 +1059,28 @@
   border-radius: var(--radius-xs);
 }
 
+.level-button {
+  flex: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: 4px 8px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.level-button:hover {
+  background: var(--surface-hover, transparent);
+  color: var(--text-strong);
+}
+
+.level-button:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
 .composer__config {
   display: flex;
   align-items: center;

@@ -16,7 +16,7 @@ export type SessionStatus = "idle" | "running" | "failed";
 export type { SessionRole, TimelineToolCall, TranscriptMessage } from "./timeline-types";
 import type { TranscriptMessage } from "./timeline-types";
 import type { ScheduledTaskRecord } from "./scheduled-tasks";
-import { PERMISSION_LEVELS, type PermissionLevel } from "./mahoraga";
+import { DEFAULT_MAHORAGA_SETTINGS, PERMISSION_LEVELS, type PermissionLevel } from "./mahoraga";
 export type {
   CreateScheduledTaskInput,
   ScheduledTaskFilter,
@@ -597,7 +597,7 @@ export function createEmptyDesktopAppState(): DesktopAppState {
     threadGrouping: "time",
     collapsedWorkspaceIds: [],
     enableTransparency: false,
-    permissionLevel: "look",
+    permissionLevel: DEFAULT_MAHORAGA_SETTINGS.defaultLevel,
     startupDiagnostics: [],
     revision: 0,
   };

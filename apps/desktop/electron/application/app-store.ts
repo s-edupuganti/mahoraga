@@ -2425,8 +2425,11 @@ export class DesktopAppStore {
       threadGrouping: persisted.threadGrouping ?? "time",
       collapsedWorkspaceIds: persisted.collapsedWorkspaceIds ?? [],
       enableTransparency: persisted.enableTransparency ?? this.state.enableTransparency,
-      permissionLevel: persisted.permissionLevel ?? this.state.permissionLevel,
       screenModel: persisted.screenModel,
+      // Someone who used the app before never agreed to more than the first default.
+      permissionLevel:
+        persisted.permissionLevel ??
+        (persisted.version === undefined ? this.state.permissionLevel : "look"),
       ...this.orchestrationChildrenState(persisted.orchestrationChildren ?? []),
     };
 

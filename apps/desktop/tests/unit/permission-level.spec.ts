@@ -6,14 +6,16 @@ import {
   createEmptyDesktopAppState,
   effectivePermissionLevel,
 } from "../../contracts/desktop-state";
+import { DEFAULT_MAHORAGA_SETTINGS } from "../../contracts/mahoraga";
 import { permissionLevelFromEnv } from "../../electron/application/permission-level";
 import {
   readPersistedUiState,
   writePersistedUiState,
 } from "../../electron/persistence/app-store-persistence";
 
-test("a new install starts at look", () => {
-  expect(effectivePermissionLevel(createEmptyDesktopAppState())).toBe("look");
+test("a new install starts at drive, as the contract says", () => {
+  expect(effectivePermissionLevel(createEmptyDesktopAppState())).toBe("drive");
+  expect(DEFAULT_MAHORAGA_SETTINGS.defaultLevel).toBe("drive");
 });
 
 test("the chosen level applies until MAHORAGA_LEVEL names one", () => {

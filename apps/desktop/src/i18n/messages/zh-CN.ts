@@ -185,6 +185,7 @@ export const zhCN: Partial<Messages> = {
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
+  "setup.screen.restart": "重新启动 Freefall",
   "setup.screen.install": "安装 Freefall",
   "setup.screen.install.body":
     "可选。Mahoraga 通过 Freefall 使用屏幕，这是一款独立的免费开源应用。",
@@ -211,9 +212,18 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.mode.drive": "Drive 已开启。",
   "setup.screen.mode.background": "Background 已开启。",
   "setup.screen.mode.guide": "Guide 已开启：它会指出位置，但不会点击或输入。",
+  "setup.level.drive":
+    "当前为 Drive：智能体可以运行命令、更改文件、点击和输入，无需询问。对于它能识别为删除、发布或发送内容的步骤，它每次仍会询问，但无法识别所有这类步骤。如果希望它多问一些，请选择较低的级别。",
+  "setup.level.start": "智能体将以“{level}”开始。你可以随时在消息框旁更改。",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":
     "智能体在必须询问你之前可以做多少事。更改会从它的下一步起在所有对话中生效。",
+  "permissionLevel.talk.short": "Talk：只聊天",
+  "permissionLevel.look.short": "Look：任何更改前都询问",
+  "permissionLevel.point.short": "Point：任何更改前都询问",
+  "permissionLevel.write.short": "Write：点击前询问",
+  "permissionLevel.act.short": "Act：接管鼠标前询问",
+  "permissionLevel.drive.short": "Drive：自行操作",
   "permissionLevel.locked":
     "MAHORAGA_LEVEL 已将其设为 {level}。要在此处选择，请在不设置它的情况下重启 Mahoraga。",
   "permissionLevel.talk": "Talk（对话）",

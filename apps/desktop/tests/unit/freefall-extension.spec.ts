@@ -1,16 +1,18 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { PermissionLevel, ScreenCompanionState } from "../../contracts/mahoraga";
+import type { PermissionLevel } from "../../contracts/mahoraga";
+import type { FreefallState } from "../../electron/freefall/companion";
 import { createFreefallExtension } from "../../electron/freefall/extension";
 
-const READY: ScreenCompanionState = {
+const READY: FreefallState = {
   status: "ready",
   mcp: { command: "/ff/python3", args: ["-m", "freefall", "mcp"] },
+  port: 8765,
 };
 
-async function load(initial: ScreenCompanionState) {
+async function load(initial: FreefallState) {
   let state = initial;
-  const listeners = new Set<(state: ScreenCompanionState) => void>();
+  const listeners = new Set<(state: FreefallState) => void>();
   const handlers = new Map<string, (event?: unknown, ctx?: unknown) => void>();
   const notices: string[] = [];
   const servers = new Map<string, unknown>();
@@ -58,7 +60,7 @@ async function load(initial: ScreenCompanionState) {
     moveInTree: () => handlers.get("session_tree")?.(),
     servers,
     listeners,
-    set: (next: ScreenCompanionState) => {
+    set: (next: FreefallState) => {
       state = next;
       for (const listener of listeners) listener(next);
     },
@@ -85,6 +87,7 @@ test("a session that starts with Freefall ready has its server, declared to the 
       expect.objectContaining({
         command: "/ff/python3",
         args: ["-m", "freefall", "mcp"],
+        env: { FREEFALL_PORT: "8765" },
         exposure: "direct",
         toolExposure: { freefall_point: "hidden" },
       }),
@@ -100,6 +103,17 @@ test("an open session gains and loses the server as Freefall comes and goes", as
   expect(session.servers.has("freefall")).toBe(true);
   session.set({ status: "stopped" });
   expect(session.servers.size).toBe(0);
+});
+
+test("an open session follows Freefall to another port", async () => {
+  const session = await load(READY);
+  session.startSession();
+  session.set({ ...READY, port: 8766 });
+  expect(session.servers.get("freefall")).toMatchObject({ env: { FREEFALL_PORT: "8766" } });
+  session.set({ status: "failed", message: "Freefall is open but not connected." });
+  expect(session.servers.size).toBe(0);
+  session.set({ ...READY, port: 8767 });
+  expect(session.servers.get("freefall")).toMatchObject({ env: { FREEFALL_PORT: "8767" } });
 });
 
 test("Freefall becoming ready between load and session start is not missed", async () => {

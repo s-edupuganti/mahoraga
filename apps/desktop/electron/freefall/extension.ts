@@ -1,9 +1,5 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import {
-  type PermissionLevel,
-  SCREEN_MCP_SERVER_NAME,
-  type ScreenCompanionState,
-} from "../../contracts/mahoraga";
+import { type PermissionLevel, SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import {
   freefallToolName,
   SCREEN_ACT_TOOLS,
@@ -12,7 +8,7 @@ import {
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import { screenModeFromResult, type ScreenMode } from "../mahoraga/surface";
-import type { FreefallCompanion } from "./companion";
+import type { FreefallCompanion, FreefallState } from "./companion";
 
 const PRACTISING =
   "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, go to Settings > General > Open setup and choose Turn on Drive.";
@@ -30,22 +26,25 @@ export function createFreefallExtension(
   level: () => PermissionLevel,
 ): ExtensionFactory {
   return (pi) => {
-    let registered = false;
-    const apply = (state: ScreenCompanionState) => {
-      if (state.status === "ready" && !registered) {
+    let registeredPort: number | undefined;
+    const apply = (state: FreefallState) => {
+      if (state.status === "ready" && state.port !== registeredPort) {
+        // Replaces the one for an earlier port.
         pi.registerMcpServer(SCREEN_MCP_SERVER_NAME, {
           command: state.mcp.command,
           args: [...state.mcp.args],
+          // On the wrong port it would not reach Freefall, and capture the screen itself.
+          env: { FREEFALL_PORT: String(state.port) },
           description: "See and act on this Mac's screen through Freefall",
           // Declared like built-in tools: the default would hide them behind code mode.
           exposure: "direct",
           // It needs a separate pointing model, and it can click.
           toolExposure: { freefall_point: "hidden" },
         });
-        registered = true;
-      } else if (state.status !== "ready" && registered) {
+        registeredPort = state.port;
+      } else if (state.status !== "ready" && registeredPort !== undefined) {
         pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
-        registered = false;
+        registeredPort = undefined;
       }
     };
     let unsubscribe: (() => void) | undefined;

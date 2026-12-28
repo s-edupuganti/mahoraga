@@ -26,6 +26,8 @@ import type {
 import { ComposerSurface } from "./composer-surface";
 import { AnnotationChip } from "./annotations/annotation-chip";
 import type { TranscriptAnnotations } from "./annotations/use-transcript-annotations";
+import { LevelButton } from "../settings/level-button";
+import type { PermissionLevelState } from "../settings/permission-level-picker";
 import { ModelOnboardingNoticeBanner } from "../settings/model-onboarding-notice";
 import type {
   ModelOnboardingState,
@@ -79,7 +81,8 @@ interface ComposerPanelProps {
   readonly onSetModel: (provider: string, modelId: string, resend?: boolean) => void;
   readonly onSetThinking: (level: string) => void;
   readonly modelOnboarding: ModelOnboardingState;
-  readonly onOpenModelSettings: (section: ModelOnboardingSettingsSection) => void;
+  readonly levelState: PermissionLevelState;
+  readonly onOpenSettings: (section: ModelOnboardingSettingsSection | "general") => void;
   readonly onSubmit: () => void;
   readonly onStop: () => void;
   readonly showMentionMenu: boolean;
@@ -138,7 +141,8 @@ export function ComposerPanel({
   onSetModel,
   onSetThinking,
   modelOnboarding,
-  onOpenModelSettings,
+  levelState,
+  onOpenSettings,
   onSubmit,
   onStop,
   showMentionMenu,
@@ -182,7 +186,7 @@ export function ComposerPanel({
             ) : (
               <ModelOnboardingNoticeBanner
                 notice={modelOnboarding.notice}
-                onOpenSettings={onOpenModelSettings}
+                onOpenSettings={onOpenSettings}
               />
             )
           }
@@ -241,6 +245,7 @@ export function ComposerPanel({
                     onSetModel={onSetModel}
                     onSetThinking={onSetThinking}
                   />
+                  <LevelButton state={levelState} onOpen={() => onOpenSettings("general")} />
                   <ExtensionFlagsBadge values={extensionFlags} />
                   <ContextMeter usage={usage} />
                 </div>

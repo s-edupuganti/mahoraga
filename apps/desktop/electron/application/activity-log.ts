@@ -33,7 +33,8 @@ export interface ActivityLog {
     /** Undefined while each chat's own model works the screen. */
     readonly screenModel?: string | undefined;
   }): void;
-  screen(state: ScreenCompanionState): void;
+  /** `port` is where a ready Freefall was found; it moves when another program has its usual one. */
+  screen(state: ScreenCompanionState & { readonly port?: number }): void;
   /** Notes how a provider was connected and how that ended, around the action itself. */
   connecting(
     how: "key" | "sign-in",
@@ -176,6 +177,7 @@ export function createActivityLog(
     screen: (state) =>
       write("freefall.state", {
         status: state.status,
+        port: state.port,
         ...(state.status === "needs-permission" ? { missing: state.missing.join(",") } : {}),
         ...(state.status === "failed" ? { reason: state.message } : {}),
       }),
