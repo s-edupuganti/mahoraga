@@ -8,6 +8,7 @@ import {
   nativeTheme,
   net,
   protocol,
+  screen,
   shell,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
@@ -29,6 +30,7 @@ import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
+import { createScreenBar } from "./windows/screen-bar";
 import { SignInWindow } from "./windows/sign-in-window";
 import { windowChromeArguments, windowChromeOptions } from "./windows/window-chrome";
 import { TurnCheckpointStore } from "./workbench/checkpoint-store";
@@ -499,6 +501,7 @@ function createWindow(): BrowserWindow {
     ...windowChromeOptions(process.platform),
     backgroundColor: enableTransparency ? "#00000000" : currentWindowBackground(),
     show: false,
+    acceptFirstMouse: true,
     icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "preload.js"),
@@ -1069,6 +1072,10 @@ app
     const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
     screenCompanion.subscribe(activity.screen);
     screenCompanion.start();
+    const screenBar = createScreenBar({
+      window: () => mainWindow,
+      workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
+    });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
@@ -1130,7 +1137,13 @@ app
       getWindow: () => mainWindow,
       shouldKeepSessionDialogs: (sessionRef) =>
         windowOwner?.isSessionVisibleInAnotherWindow(sessionRef) ?? false,
-      activity,
+      activity: {
+        questionAnswered: activity.questionAnswered,
+        sessionEvent: (event) => {
+          activity.sessionEvent(event);
+          screenBar.sessionEvent(event);
+        },
+      },
       driverOptions,
       generateThreadTitleOverride: async (workspace, options) =>
         generateThreadTitleOverride?.(workspace, options),
@@ -1161,6 +1174,7 @@ app
     };
     logSettings(store.snapshot());
     store.subscribe(logSettings);
+    store.subscribe(screenBar.stateChanged);
     themeManager.setMode(store.snapshot().themeMode);
     integratedTerminalShell = (await store.getState()).integratedTerminalShell;
     nativeTheme.on("updated", refreshWindowBackgrounds);
@@ -1289,6 +1303,7 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
+        screenBar,
         activity,
         openLogFolder: async () => {
           const problem = await shell.openPath(logFolder);

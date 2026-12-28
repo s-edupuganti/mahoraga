@@ -12,9 +12,10 @@
 // and only that mode and dry-run can be set. With `task=<checks>:<outcome>` it also has
 // `freefall_run_task`, `freefall_task_status`, which gives the outcome from that many checks on, and
 // `freefall_stop`, which adds a line to `<markerDir>/stopped.txt`.
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 const markerDir = process.argv[2];
 const options = process.argv.slice(3);
@@ -106,7 +107,8 @@ const STOP_TOOL = {
 const STOPPED_LINE = "click 90 90";
 const DRAWS = /^(?:point|circle|arrow|box|highlight|ellipse|line|label|clear)\b/;
 
-function act(lines) {
+async function act(lines) {
+  while (existsSync(join(markerDir, "hold"))) await delay(20);
   const reply = [];
   for (const line of lines) {
     if (line === STOPPED_LINE) {
@@ -232,7 +234,7 @@ function handle(request) {
   }
 }
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
   let request;
   try {
@@ -243,7 +245,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   // Notifications (no id) need no answer.
   if (request.id === undefined || request.id === null) return;
-  const result = handle(request);
+  const result = await handle(request);
   if (result === undefined) {
     send({ id: request.id, error: { code: -32601, message: `Unknown method ${request.method}` } });
   } else {
