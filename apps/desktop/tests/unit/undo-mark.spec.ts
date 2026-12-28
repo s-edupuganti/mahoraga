@@ -269,6 +269,38 @@ test("a screen step is marked only when Freefall may have run some of it", () =>
   expect(marked(click, undefined, "something unexpected")).toBe("May have acted in a live app");
 });
 
+test("a screen step that only drew or pointed is not marked, whatever the mode", () => {
+  const marked = (lines: string[], mode: string | undefined, ...reply: string[]) =>
+    undoMarkOf({
+      toolName: "mcp__freefall__freefall_act",
+      input: { lines },
+      output: {
+        content: reply.map((text) => ({ type: "text", text })),
+        details: { screenMode: mode },
+      },
+      status: "success",
+    });
+  const point = 'point 10 20 "Here"';
+  for (const mode of ["background", "drive", undefined]) {
+    expect(marked([point], mode, `${point} (ok)`), mode).toBeUndefined();
+    expect(marked(["rect 1 2 3 4", "wait 5"], mode, "rect 1 2 3 4 (ok)", "wait 5 (ok)")).toBe(
+      undefined,
+    );
+    expect(marked([point, "clear"], mode, `${point} (ok)`, "clear (not drawn: paused)")).toBe(
+      undefined,
+    );
+  }
+  const acts = "Acts in a live app";
+  expect(marked([point, "click 1 2"], "drive", `${point} (ok)`, "click 1 2 (ok)")).toBe(acts);
+  // A reply cut short must not hide the click that was asked for.
+  expect(marked([point, "click 1 2"], "drive", `${point} (ok)`)).toBe(acts);
+  expect(marked(['point "Apply"'], "drive", "click 1 2 (ok)", 'point "Apply" (pointer done)')).toBe(
+    acts,
+  );
+  expect(ranIn("act", "drive", { lines: [point] })).toBe(acts);
+  expect(ranIn("point", "drive", { instruction: "point 10 20" })).toBe(acts);
+});
+
 test("a screen step still running is not marked until its mode is known", () => {
   const running = (input: unknown) =>
     undoMarkOf({ toolName: "mcp__freefall__freefall_run_task", input, status: "running" });

@@ -1,10 +1,13 @@
 import { wasHeldBack } from "./held-step";
 import {
+  drawsOnScreen,
   freefallToolName,
   isFastScreenTool,
+  onlyPoints,
   SCREEN_TASK,
   screenModeOf,
   screenToolName,
+  waitsOrTells,
 } from "./screen-tools";
 import type { TimelineToolCall } from "./timeline-types";
 
@@ -24,9 +27,8 @@ const NOT_RUN = /^(?:denied|refused|skipped|not drawn):/;
 const NOTHING_SENT =
   /^error: (?:stale_target|no_target_app|off_target_\w+|element_disabled|background_focus|open_not_found|secure_field|guide_mode|no pointer lane|held|denied)(?::|$)/;
 const FREEFALL_ERROR = /^Error executing tool freefall_\w+: /;
-const DRAWS =
-  /^(?:ink|point(?!\s*")|circle|arrow|highlight|box|clear|ellipse|line|stroke|step|label|card|text|pen|marker|erase|answer)\b/i;
-const CHANGES_NOTHING = /^(?:move|hover|wait|inspect|say|note|task|done)\b/i;
+// These need the level of the mode, but leave the app as it was.
+const MOVES_OR_LISTS = /^(?:move|hover|task)\b/i;
 
 /** The outcome Freefall appends to a line, as in `click 1 2 (ok)`; quoted text may hold brackets. */
 function outcomeOf(line: string): string | undefined {
@@ -123,8 +125,8 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
     if (outcome === undefined) return "unclear";
     if (outcome.startsWith("pointer ")) pointerEnds.push(outcome);
     else if (/^ok(?:,|$)/.test(outcome)) {
-      if (/^ok, simulated\b/.test(outcome) || (dryRun && !DRAWS.test(line))) practised = true;
-      else acted ||= !CHANGES_NOTHING.test(line);
+      if (/^ok, simulated\b/.test(outcome) || (dryRun && !drawsOnScreen(line))) practised = true;
+      else acted ||= !waitsOrTells(line) && !MOVES_OR_LISTS.test(line);
     } else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
     else return "unclear";
   }
@@ -135,6 +137,17 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
   if (!explained) return "unclear";
   if (!stopped) return practised ? "practised" : "ran";
   return acted ? "partly" : "stopped";
+}
+
+/** Whether Freefall ran a step that could only draw or point, in whatever mode. */
+export function onlyPointed(asked: Step): boolean {
+  const step = freefallStepOf(asked);
+  const outcome = screenOutcomeOf(step);
+  return (
+    screenToolName(step.toolName) === "act" &&
+    onlyPoints(step.input) &&
+    (outcome === "ran" || outcome === "partly")
+  );
 }
 
 export function screenRefusalOf(asked: Step): string | undefined {

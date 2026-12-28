@@ -38,7 +38,7 @@ const STEPS = [
   { tool: screen("act"), args: { lines: ["click 10 20", "click 90 90", "click 30 40"] } },
 ];
 const MARKS = [
-  "May have acted in a live app",
+  undefined,
   undefined,
   undefined,
   undefined,
@@ -49,7 +49,7 @@ const MARKS = [
 ];
 
 const WORDS = [
-  "Screen step: point 10 20",
+  "Pointed: point 10 20",
   "Looked at the screen",
   "Pointed: point 10 20",
   // Freefall never clicks in guide mode: it refuses the line.

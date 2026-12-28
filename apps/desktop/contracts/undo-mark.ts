@@ -1,5 +1,5 @@
 import { wasHeldBack } from "./held-step";
-import { freefallStepOf, screenOutcomeOf } from "./screen-outcome";
+import { freefallStepOf, onlyPointed, screenOutcomeOf } from "./screen-outcome";
 import { SCREEN_LOOK_TOOLS, screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
 import { shellCommands } from "./shell-commands";
 import type { TimelineToolCall } from "./timeline-types";
@@ -270,7 +270,7 @@ function screenReason(step: Step): string | undefined {
     return undefined;
   }
   const outcome = screenOutcomeOf(step);
-  if (outcome === "stopped" || outcome === "practised") return undefined;
+  if (outcome === "stopped" || outcome === "practised" || onlyPointed(step)) return undefined;
   const ownMode = tool === "run_task" ? inputField(step.input, "mode") : undefined;
   const effect = screenModeEffect(ownMode ?? screenModeOf(step.output));
   if (effect === "points") return undefined;
