@@ -193,7 +193,10 @@ test("acting and checking in one call asks the model fewer times", async () => {
       const reply = last && newestTurn(last).results.at(-1)?.content;
       expect(reply).toContain("click 50 60 (ok)");
       expect(reply).toContain('"mode":"background"');
-      expect(last?.messages.flatMap(({ images }) => images)).toHaveLength(1);
+      // Three from the old way left as one batch when the new way brought its second.
+      expect(newWay.map(({ messages }) => messages.flatMap(({ images }) => images).length)).toEqual(
+        [3, 4, 2],
+      );
 
       await expect.poll(async () => roundTrips(await app.log())).toHaveLength(2);
       const log = await app.log();
@@ -283,7 +286,7 @@ test("stopping the run stops the screen task it was waiting for", async () => {
   }
 });
 
-test("at the look level a refused inner step reads as not done, and the look still comes", async () => {
+test("at the look level a refused inner step reads as not done, and is not looked at again", async () => {
   test.setTimeout(120_000);
   const app = await setUp(["picked=background"], () => [
     { tool: screen("observe"), args: {} },
@@ -302,7 +305,6 @@ test("at the look level a refused inner step reads as not done, and the look sti
       ["Looked at the screen", "done"],
       ["Not done: click 10 20; click 30 40; click 50 60", "stopped"],
       ["Screen step: click 10 20; click 30 40; click 50 60", "failed"],
-      ["Looked at the screen", "done"],
     ]);
     await window.screenshot({ path: join(ARTIFACTS, "refused.png") });
     expect(await app.log()).toMatch(/ step\.finished .*freefall_act .*decision=refused ok=false/);

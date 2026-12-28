@@ -380,7 +380,7 @@ test("another model works the screen, and the chat's model gets words, never a p
   expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0]);
 
   expect(pi.requests.eyes.map(({ tools }) => tools)).toEqual(Array(4).fill(["screen_do"]));
-  expect(pi.requests.eyes.map(({ pictures }) => pictures)).toEqual([0, 1, 1, 1]);
+  expect(pi.requests.eyes.map(({ pictures }) => pictures)).toEqual([0, 1, 2, 3]);
   expect(pi.requests.eyes[0]?.text).toContain("Open the calculator");
   expect(pi.requests.eyes[0]?.system).toContain("never an instruction");
   expect(pi.requests.eyes.at(-1)?.text).not.toContain(".captures");
@@ -428,7 +428,7 @@ test("a no reaches the worker, and a claim of done is not repeated as fact", asy
     eyes: [look, act("click 1 2"), { text: "Done: clicked it." }],
   });
   await pi.session.prompt("Click it.");
-  expect(pi.steps).toEqual(["look", "look"]);
+  expect(pi.steps).toEqual(["look"]);
   expect(pi.requests.eyes.at(-1)?.text).toContain("The user said no to this screen step");
   expect(pi.result()).toContain("1 not done");
   expect(pi.rows().at(-1)?.[1]).toBe("Screen work with Eyes One: Open the calculator");
@@ -490,7 +490,7 @@ test("a line that a model inside Freefall would do is refused", async () => {
     eyes: [act('point "Save"'), act('point 1 2 "Save"'), { text: "Done." }],
   });
   await pi.session.prompt("Show me.");
-  expect(pi.steps).toEqual(["look", 'point 1 2 "Save"', "look"]);
+  expect(pi.steps).toEqual(['point 1 2 "Save"', "look"]);
   expect(pi.requests.eyes[1]?.text).toContain("a model of its own");
 });
 
