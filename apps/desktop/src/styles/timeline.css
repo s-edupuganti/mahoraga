@@ -1258,16 +1258,52 @@
   object-fit: contain;
 }
 
-.stopped-screen {
+.stopped-screen,
+.lost-screen {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 10px;
-  margin: 4px 0 4px 22px;
   color: var(--muted-strong);
   font-size: 13px;
 }
 
-.stopped-screen p {
+.stopped-screen {
+  margin: 4px 0 4px 22px;
+}
+
+.stopped-screen p,
+.lost-screen p {
   margin: 0;
+}
+
+.lost-screen p {
+  flex: 1 1 260px;
+}
+
+.lost-screen .button {
+  min-height: 28px;
+  font-size: 13px;
+}
+
+/* With nothing to say it takes no room above the message box. */
+.lost-screen:not(:has(button)) {
+  position: absolute;
+}
+
+/* A step's own notice is already dealing with the same loss. */
+.main:has(.stopped-screen:is([data-phase="reopening"], [data-phase="failed"])) .lost-screen {
+  display: none;
+}
+
+.lost-screen__dismiss {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: var(--muted-soft);
+}
+
+.lost-screen__dismiss svg {
+  width: 14px;
+  height: 14px;
 }

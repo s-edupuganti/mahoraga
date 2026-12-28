@@ -185,7 +185,9 @@ export const zhCN: Partial<Messages> = {
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
+  "setup.screen.open": "打开 Freefall",
   "setup.screen.restart": "重新启动 Freefall",
+  "setup.screen.status.starting": "正在启动 Freefall…",
   "setup.screen.install": "安装 Freefall",
   "setup.screen.install.body":
     "可选。Mahoraga 通过 Freefall 使用屏幕，这是一款独立的免费开源应用。",
@@ -348,4 +350,8 @@ export const zhCN: Partial<Messages> = {
   "stoppedScreen.open": "Freefall 已重新打开。请告诉智能体继续。",
   "stoppedScreen.failed": "无法从这里重新打开 Freefall。设置向导会显示它需要什么。",
   "stoppedScreen.setup": "打开设置向导",
+  "lostScreen.failed": "Freefall 未连接，智能体无法使用你的屏幕。",
+  "lostScreen.stopped": "Freefall 已关闭，智能体无法使用你的屏幕。",
+  "lostScreen.needs-permission": "Freefall 正在等待 macOS 授权，智能体无法使用你的屏幕。",
+  "lostScreen.dismiss": "关闭提示",
 };

@@ -261,6 +261,8 @@ export const desktopIpc = {
   getStoppedScreenStep: "pi-gui:get-stopped-screen-step",
   stoppedScreenStepChanged: "pi-gui:stopped-screen-step-changed",
   reopenStoppedScreen: "pi-gui:reopen-stopped-screen",
+  getLostScreen: "pi-gui:get-lost-screen",
+  lostScreenChanged: "pi-gui:lost-screen-changed",
   ping: "app:ping",
   openExternal: "app:open-external",
   relaunchApplication: "pi-gui:relaunch-application",
@@ -746,6 +748,13 @@ export interface ScreenBarState {
   readonly height: number;
 }
 
+/** Freefall is set up, but the agent cannot use the screen. */
+export interface LostScreen {
+  readonly status: "stopped" | "starting" | "needs-permission" | "failed";
+  /** When that began. It stays the same until the screen is back. */
+  readonly since: string;
+}
+
 export interface PiDesktopApi {
   platform: NodeJS.Platform;
   /** True when the window has no native title bar and the app draws its own. */
@@ -1001,5 +1010,7 @@ export interface PiDesktopApi {
    * click. False when it did not come back, or only setup can choose its mode.
    */
   reopenStoppedScreen(): Promise<boolean>;
+  getLostScreen(): Promise<LostScreen | null>;
+  onLostScreenChanged(listener: (lost: LostScreen | null) => void): () => void;
   relaunchApplication(): Promise<void>;
 }

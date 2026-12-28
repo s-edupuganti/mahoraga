@@ -35,6 +35,7 @@ import type {
 } from "../settings/model-onboarding";
 import { ContextMeter } from "./context-meter";
 import { findRefusedModel, ModelRefusedNotice } from "./model-refused-notice";
+import { LostScreenNotice } from "./lost-screen-notice";
 import { ModelSelector } from "./model-selector";
 import { ExtensionNotices } from "../extensions/extension-notices";
 import { ExtensionFlagsBadge } from "../threads/extension-flags-selector";
@@ -175,20 +176,23 @@ export function ComposerPanel({
           activeSlashCommand={activeSlashCommand}
           activeSlashCommandMeta={activeSlashCommandMeta}
           topNotice={
-            refusedModel ? (
-              <ModelRefusedNotice
-                refused={refusedModel}
-                canResend={canResend}
-                onSwitch={(nextProvider, nextModelId) =>
-                  onSetModel(nextProvider, nextModelId, canResend)
-                }
-              />
-            ) : (
-              <ModelOnboardingNoticeBanner
-                notice={modelOnboarding.notice}
-                onOpenSettings={onOpenSettings}
-              />
-            )
+            <>
+              <LostScreenNotice session={selectedSession} levelState={levelState} />
+              {refusedModel ? (
+                <ModelRefusedNotice
+                  refused={refusedModel}
+                  canResend={canResend}
+                  onSwitch={(nextProvider, nextModelId) =>
+                    onSetModel(nextProvider, nextModelId, canResend)
+                  }
+                />
+              ) : (
+                <ModelOnboardingNoticeBanner
+                  notice={modelOnboarding.notice}
+                  onOpenSettings={onOpenSettings}
+                />
+              )}
+            </>
           }
           composerDraft={composerDraft}
           setComposerDraft={setComposerDraft}
