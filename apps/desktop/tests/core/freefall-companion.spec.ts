@@ -35,7 +35,7 @@ test("an open chat gains screen tools when Freefall is allowed, and loses them w
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("freefall-companion");
   const home = await mkdtemp(join(tmpdir(), "ff-"));
-  const freefall = await makeFreefall(home);
+  const freefall = await makeFreefall(home, { needsToken: true });
   const server = await startScriptedOpenAiServer(scriptAgent);
   await seedAgentDir(agentDir, {
     withOpenAiAuth: false,
