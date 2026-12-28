@@ -1,15 +1,15 @@
 import { expect, test } from "@playwright/test";
-import type { ScreenCompanionState } from "../../contracts/mahoraga";
-import { FreefallCompanion } from "../../electron/freefall/companion";
+import { FreefallCompanion, type FreefallState } from "../../electron/freefall/companion";
 import type { BrainReply, FreefallHost, FreefallReadiness } from "../../electron/freefall/host";
 
 const APP = "/Applications/Freefall.app";
-const READY: ScreenCompanionState = {
+const READY: FreefallState = {
   status: "ready",
   mcp: {
     command: `${APP}/Contents/Resources/brain/python/bin/python3`,
     args: ["-m", "freefall", "mcp"],
   },
+  port: 8765,
 };
 
 function setUp() {
@@ -22,6 +22,7 @@ function setUp() {
     observe: { kind: "error", message: "held" } as BrainReply,
     launches: 0,
     launchError: undefined as Error | undefined,
+    quitError: undefined as Error | undefined,
     choicesMade: true,
     did: [] as string[],
     observed: 0,
@@ -39,8 +40,9 @@ function setUp() {
       return mac.launchError ? Promise.reject(mac.launchError) : Promise.resolve();
     },
     quit: () => {
-      mac.running = false;
       mac.did.push("quit");
+      if (mac.quitError) return Promise.reject(mac.quitError);
+      mac.running = false;
       return Promise.resolve();
     },
     choices: {
@@ -62,7 +64,7 @@ function setUp() {
     now: () => mac.now,
   };
   const companion = new FreefallCompanion(host);
-  const seen: ScreenCompanionState[] = [];
+  const seen: FreefallState[] = [];
   companion.subscribe((state) => seen.push(state));
   return { mac, companion, seen };
 }
@@ -82,7 +84,7 @@ test("it opens Freefall once, then reports ready with the MCP command", async ()
   expect(companion.state()).toEqual({ status: "starting" });
   expect(mac.launches).toBe(1);
   mac.running = true;
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   await companion.check();
   expect(companion.state()).toEqual(READY);
@@ -93,7 +95,7 @@ test("it opens Freefall once, then reports ready with the MCP command", async ()
 test("a Freefall that is already open is not opened again", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   expect(companion.state()).toEqual(READY);
   expect(mac.launches).toBe(0);
@@ -108,7 +110,7 @@ test("missing permissions are named, even before Freefall connects", async () =>
     status: "needs-permission",
     missing: ["screen-recording", "accessibility"],
   });
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
   await companion.check();
   expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
@@ -117,9 +119,9 @@ test("missing permissions are named, even before Freefall connects", async () =>
 test("a grant counts as soon as a screen frame proves it, though Freefall's file is old", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
-  mac.observe = { kind: "value" };
+  mac.observe = { kind: "value", port: 8765 };
   await companion.check();
   expect(companion.state()).toEqual(READY);
 });
@@ -127,7 +129,7 @@ test("a grant counts as soon as a screen frame proves it, though Freefall's file
 test("Freefall closed by the user stays closed", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   mac.running = false;
   mac.tasks = { kind: "no-brain" };
@@ -163,7 +165,7 @@ test("a Freefall that is open but not set up fails after a wait, and recovers", 
   mac.now += 60_000;
   await companion.check();
   expect(companion.state()).toMatchObject({ status: "failed" });
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   expect(companion.state()).toEqual(READY);
 });
@@ -171,12 +173,12 @@ test("a Freefall that is open but not set up fails after a wait, and recovers", 
 test("a refused request is put right by the next check that is answered, even after a failure", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   mac.tasks = { kind: "error", message: "unauthorized" };
   await companion.check();
   expect(companion.state()).toEqual({ status: "starting" });
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   expect(companion.state()).toEqual(READY);
 
@@ -185,14 +187,14 @@ test("a refused request is put right by the next check that is answered, even af
   mac.now += 60_000;
   await companion.check();
   expect(companion.state()).toMatchObject({ status: "failed" });
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   expect(companion.state()).toEqual(READY);
 });
 
 test("a listener that left hears nothing more", async () => {
   const { companion } = setUp();
-  const seen: ScreenCompanionState[] = [];
+  const seen: FreefallState[] = [];
   companion.subscribe((state) => seen.push(state))();
   await companion.check();
   expect(seen).toEqual([]);
@@ -201,7 +203,7 @@ test("a listener that left hears nothing more", async () => {
 test("opening Freefall again after it was closed starts it once more", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   mac.running = false;
   mac.tasks = { kind: "no-brain" };
@@ -220,8 +222,8 @@ test("ready ticks the permissions it proves, and the microphone only when allowe
     accessibility: false,
     microphone: false,
   });
-  mac.tasks = { kind: "value" };
-  mac.observe = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
+  mac.observe = { kind: "value", port: 8765 };
   await companion.check();
   expect(companion.allowed()).toEqual({
     "screen-recording": true,
@@ -232,8 +234,8 @@ test("ready ticks the permissions it proves, and the microphone only when allowe
 
 test("the mode is looked up only when asked, and the last one Freefall gave is kept", async () => {
   const { mac, companion } = setUp();
-  mac.tasks = { kind: "value" };
-  mac.observe = { kind: "value", mode: "dry-run" };
+  mac.tasks = { kind: "value", port: 8765 };
+  mac.observe = { kind: "value", port: 8765, mode: "dry-run" };
   await companion.refreshMode();
   expect(mac.observed).toBe(0);
   await companion.check();
@@ -249,7 +251,7 @@ test("the mode is looked up only when asked, and the last one Freefall gave is k
   expect(companion.mode()).toBe("dry-run");
 
   for (const mode of ["background", "drive"]) {
-    mac.observe = { kind: "value", mode };
+    mac.observe = { kind: "value", port: 8765, mode };
     mac.now += 60_000;
     await companion.refreshMode();
     expect(companion.mode()).toBe(mode);
@@ -258,8 +260,8 @@ test("the mode is looked up only when asked, and the last one Freefall gave is k
 
 test("asking for the mode often takes few pictures", async () => {
   const { mac, companion } = setUp();
-  mac.tasks = { kind: "value" };
-  mac.observe = { kind: "value", mode: "background" };
+  mac.tasks = { kind: "value", port: 8765 };
+  mac.observe = { kind: "value", port: 8765, mode: "background" };
   await companion.check();
   await Promise.all([companion.refreshMode(), companion.refreshMode()]);
   mac.now += 1_000;
@@ -272,15 +274,15 @@ test("asking for the mode often takes few pictures", async () => {
 
 test("a Freefall that was closed has no mode, and is asked again once it is back", async () => {
   const { mac, companion } = setUp();
-  mac.tasks = { kind: "value" };
-  mac.observe = { kind: "value", mode: "drive" };
+  mac.tasks = { kind: "value", port: 8765 };
+  mac.observe = { kind: "value", port: 8765, mode: "drive" };
   await companion.check();
   await companion.refreshMode();
   mac.tasks = { kind: "no-brain" };
   await companion.check();
   expect(companion.mode()).toBeUndefined();
 
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   expect(companion.mode()).toBeUndefined();
   await companion.refreshMode();
@@ -308,7 +310,7 @@ test("a Freefall that was never set up stays closed until a mode is picked", asy
 test("an open Freefall is closed before its mode is saved, then opened again", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   await companion.use("background");
   expect(mac.did).toEqual(["quit", "save background", "open"]);
@@ -320,7 +322,62 @@ test("whether Freefall has a model for whole tasks is asked only while it is rea
   expect(await companion.runsTasks()).toBe(true);
   expect(mac.did).toEqual([]);
   mac.running = true;
-  mac.tasks = { kind: "value" };
+  mac.tasks = { kind: "value", port: 8765 };
   await companion.check();
   expect(await companion.runsTasks()).toBe(false);
+});
+
+test("a Freefall that comes back on another port is news", async () => {
+  const { mac, companion, seen } = setUp();
+  mac.running = true;
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  mac.tasks = { kind: "value", port: 8766 };
+  await companion.check();
+  await companion.check();
+  expect(seen).toEqual([READY, { ...READY, port: 8766 }]);
+});
+
+async function failed() {
+  const all = setUp();
+  all.mac.running = true;
+  all.mac.tasks = { kind: "no-brain" };
+  await all.companion.check();
+  all.mac.now += 60_000;
+  await all.companion.check();
+  expect(all.companion.state()).toMatchObject({ status: "failed" });
+  return all;
+}
+
+test("opening a Freefall that did not connect closes it first, and it gets its time again", async () => {
+  const { mac, companion } = await failed();
+  await companion.open();
+  expect(mac.did).toEqual(["quit", "open"]);
+  expect(companion.state()).toEqual({ status: "starting" });
+  mac.running = true;
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "starting" });
+  mac.tasks = { kind: "value", port: 8766 };
+  await companion.check();
+  expect(companion.state()).toEqual({ ...READY, port: 8766 });
+});
+
+test("a Freefall that does not close is not opened a second time", async () => {
+  const { mac, companion } = await failed();
+  mac.quitError = new Error("Freefall did not close");
+  await expect(companion.open()).rejects.toThrow("Freefall did not close");
+  expect(mac.did).toEqual(["quit"]);
+  mac.now += 60_000;
+  await companion.check();
+  await companion.check();
+  mac.now += 60_000;
+  await companion.check();
+  expect(companion.state()).toMatchObject({ status: "failed" });
+});
+
+test("a failed Freefall stays failed until the person acts", async () => {
+  const { mac, companion } = await failed();
+  mac.now += 600_000;
+  await companion.check();
+  expect(mac.did).toEqual([]);
 });

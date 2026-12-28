@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,15 +6,15 @@ import { expect, test } from "@playwright/test";
 import { createFreefallHost } from "../../electron/freefall/host";
 
 let home: string;
-let server: Server | undefined;
+let servers: Server[] = [];
 
 test.beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "ff-"));
 });
 
 test.afterEach(async () => {
-  await new Promise<void>((done) => (server ? server.close(() => done()) : done()));
-  server = undefined;
+  await Promise.all(servers.map(close));
+  servers = [];
   await rm(home, { recursive: true, force: true });
 });
 
@@ -27,7 +27,9 @@ async function writeReadiness(value: unknown) {
   );
 }
 
-async function answer(reply: string) {
+const close = (server: Server) => new Promise<void>((done) => server.close(() => done()));
+
+async function answer(reply: string, port = 8765) {
   const directory = join(home, ".freefall");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const asked: string[] = [];
@@ -39,13 +41,23 @@ async function answer(reply: string) {
       setImmediate(() => socket.end(`${reply.slice(5)}\n`));
     });
   });
-  server = next;
-  await new Promise<void>((done) => next.listen(join(directory, "control-8765.sock"), done));
+  servers.push(next);
+  await new Promise<void>((done) => next.listen(join(directory, `control-${port}.sock`), done));
   return asked;
 }
 
-async function writeToken(text: string) {
-  await writeFile(join(home, ".freefall", "control-8765.token"), text, { mode: 0o600 });
+async function writeToken(text: string, port = 8765) {
+  await writeFile(join(home, ".freefall", `control-${port}.token`), text, { mode: 0o600 });
+}
+
+/** Leaves a socket file nobody listens on, as a program that was killed does. */
+async function leaveStale(port: number) {
+  const directory = join(home, ".freefall");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(join(directory, "gone.sock"), done));
+  await rename(join(directory, "gone.sock"), join(directory, `control-${port}.sock`));
+  await close(server);
 }
 
 test("an app path that does not hold Freefall's brain is not Freefall", async () => {
@@ -98,7 +110,7 @@ test("the brain is asked over its control socket", async () => {
   const host = createFreefallHost({ home });
   expect(await host.ask("tasks")).toEqual({ kind: "no-brain" });
   const asked = await answer('{"value": []}');
-  expect(await host.ask("tasks")).toEqual({ kind: "value" });
+  expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8765 });
   expect(asked).toEqual(['{"op":"tasks"}\n']);
 });
 
@@ -107,7 +119,7 @@ test("each request carries the token Freefall wrote when it last started", async
   const asked = await answer('{"value": []}');
   for (const token of ["a1".repeat(32), "b2".repeat(32)]) {
     await writeToken(`${token}\n`);
-    expect(await host.ask("tasks")).toEqual({ kind: "value" });
+    expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8765 });
     expect(JSON.parse(asked.pop() ?? "")).toEqual({ op: "tasks", token });
   }
 });
@@ -141,5 +153,59 @@ for (const [reply, expected] of [
 test("an answer keeps Freefall's mode and drops the picture", async () => {
   const host = createFreefallHost({ home });
   await answer(JSON.stringify({ value: { jpeg: "abc", mode: "dry-run", tasks: [] } }));
-  expect(await host.ask("observe")).toEqual({ kind: "value", mode: "dry-run" });
+  expect(await host.ask("observe")).toEqual({ kind: "value", port: 8765, mode: "dry-run" });
+});
+
+test("a Freefall that moved to another port is found there, with that port's token", async () => {
+  const host = createFreefallHost({ home });
+  const asked = await answer('{"value": []}', 8766);
+  await writeToken(`${"a1".repeat(32)}\n`, 8765);
+  await writeToken(`${"b2".repeat(32)}\n`, 8766);
+  expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8766 });
+  expect(asked.map((line) => JSON.parse(line))).toEqual([{ op: "tasks", token: "b2".repeat(32) }]);
+  expect(await host.ask("observe")).toEqual({ kind: "value", port: 8766 });
+});
+
+test("a socket file nobody listens on is passed over", async () => {
+  await leaveStale(8765);
+  const host = createFreefallHost({ home });
+  expect(await host.ask("tasks")).toEqual({ kind: "no-brain" });
+  await answer('{"value": []}', 8767);
+  expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8767 });
+});
+
+test("only the ports Freefall can use are tried", async () => {
+  const asked = [await answer('{"value": []}', 8764), await answer('{"value": []}', 8776)];
+  expect(await createFreefallHost({ home }).ask("tasks")).toEqual({ kind: "no-brain" });
+  expect(asked).toEqual([[], []]);
+  await answer('{"value": []}', 8775);
+  expect(await createFreefallHost({ home }).ask("tasks")).toEqual({ kind: "value", port: 8775 });
+});
+
+test("with two that answer it stays with the one it has, and asks no other", async () => {
+  const host = createFreefallHost({ home });
+  await answer('{"value": []}', 8767);
+  expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8767 });
+  const other = await answer('{"value": []}', 8765);
+  expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8767 });
+  expect(other).toEqual([]);
+  await close(servers[0]!);
+  expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8765 });
+});
+
+test("an old helper without its app does not hide the new one", async () => {
+  await answer('{"offline": true}', 8765);
+  const host = createFreefallHost({ home });
+  expect(await host.ask("tasks")).toEqual({ kind: "offline" });
+  await answer('{"value": []}', 8766);
+  expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8766 });
+});
+
+test("when none can be used, what one of them said is the answer", async () => {
+  await leaveStale(8765);
+  await answer('{"error": "unauthorized"}', 8766);
+  expect(await createFreefallHost({ home }).ask("tasks")).toEqual({
+    kind: "error",
+    message: "unauthorized",
+  });
 });

@@ -229,14 +229,14 @@ test("the level, the default model and Freefall's state are written when they ch
   activity.settings({ level: "look", defaultModel: "openai:gpt-5.5" });
   activity.settings({ level: "drive", defaultModel: "openai:gpt-6-astra" });
   activity.screen({ status: "needs-permission", missing: ["accessibility"] });
-  activity.screen({ status: "ready", mcp: { command: "/x", args: [] } });
+  activity.screen({ status: "ready", mcp: { command: "/x", args: [] }, port: 8766 });
   expect(lines).toEqual([
     "level.set level=look",
     "model.default model=openai:gpt-5.5",
     "level.set level=drive",
     "model.default model=openai:gpt-6-astra",
     "freefall.state status=needs-permission missing=accessibility",
-    "freefall.state status=ready",
+    "freefall.state status=ready port=8766",
   ]);
 });
 
