@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { describe } from "node:test";
 import { ask, findFreefall } from "./control.mjs";
-import { runLab, table, timings } from "./lab.mjs";
+import { paced, runLab, table, timings } from "./lab.mjs";
 import { startPage } from "./page.mjs";
 import { COLORS } from "./picture.mjs";
 
@@ -110,6 +110,15 @@ test("Freefall is found on whichever port answers", unix, async (t) => {
   assert.equal(await findFreefall(home), 8775);
 });
 
+test("a wait goes between typing and a key press, as in the app", () => {
+  const lines = ["click 1 2", 'type "a"', "press cmd+a", 'type "b"'];
+  assert.deepEqual(paced(lines, 80), [
+    ...["click 1 2", 'type "a"', "wait 80", "press cmd+a", "wait 80", 'type "b"'],
+  ]);
+  assert.deepEqual(paced(lines, 0), lines);
+  assert.deepEqual(paced(['type "a"', "wait 5", "press tab"], 80).length, 3);
+});
+
 test("the median and p95 are those of the values", () => {
   assert.deepEqual(timings([30, 10, 20]), { min: 10, median: 20, p95: 30 });
   assert.deepEqual(timings([4, 1, 3, 2]), { min: 1, median: 2.5, p95: 4 });
@@ -187,6 +196,7 @@ async function fakeMac(t, { mode = "drive", ...faults } = {}) {
   const window = { x: 70, y: 90, scale: 0.8 };
   const page = { ...firstReport, n: 0, focused: !faults.behind, visible: !faults.hidden };
   let seq = 10;
+  let selections = 0;
   let url;
   let reporting;
   t.after(() => clearInterval(reporting));
@@ -249,7 +259,10 @@ async function fakeMac(t, { mode = "drive", ...faults } = {}) {
       page.inputValue = page.selected ? typed : page.inputValue + typed;
       page.edits += 1;
     }
-    page.selected = line === "press cmd+a" && !faults.selectsNothing;
+    if (line === "press cmd+a") {
+      selections += 1;
+      page.selected = !faults.selectsNothing && selections !== faults.losesSelection;
+    } else if (verb !== "wait") page.selected = false;
     return `${line} (${faults.says ?? "ok"})`;
   };
 
@@ -273,7 +286,7 @@ async function fakeMac(t, { mode = "drive", ...faults } = {}) {
     reporting = setInterval(report, 20);
   };
   const lines = () => requests.flatMap((request) => request.lines ?? []);
-  const lab = () => runLab({ home, settleMs: 0, openPage });
+  const lab = (options) => runLab({ home, settleMs: 0, openPage, ...options });
   return { lab, lines, requests };
 }
 
@@ -292,15 +305,20 @@ describe("the checks", { concurrency: true }, () => {
         freefallPort: 8765,
         mode,
         settleMs: 0,
+        paceMs: 100,
         clickPass: true,
         batchPass: true,
+        batchPassedCount: 1,
+        batchTotalCount: 1,
         pointSafe: true,
         staleSeqCount: 0,
       });
       assert.ok(observeMedianMs >= 0 && totalMs >= observeMedianMs);
       const batch = mac.requests.find(({ lines }) => lines?.length > 1).lines;
       assert.match(batch[0], /^click \d+ \d+$/);
-      assert.deepEqual(batch.slice(1), ['type "mahoraga-ok"', "press cmd+a", 'type "verified"']);
+      assert.deepEqual(batch.slice(1), [
+        ...['type "mahoraga-ok"', "wait 100", "press cmd+a", "wait 100", 'type "verified"'],
+      ]);
       assert.deepEqual([...new Set(mac.requests.map(({ op }) => op))], ["tasks", "observe", "act"]);
       if (mode === "drive") {
         const off = Number(/landed ([\d.]+) CSS px/.exec(noteOf(result, "click"))[1]);
@@ -392,7 +410,29 @@ describe("the checks", { concurrency: true }, () => {
     }
     const mixed = await (await fakeMac(t, { selectsNothing: true })).lab();
     assert.equal(mixed.card.batchPass, false);
-    assert.match(noteOf(mixed, "batch"), /does not hold "verified"/);
+    assert.match(noteOf(mixed, "batch"), /batch 1 does not hold "verified"/);
+  });
+});
+
+describe("repeated batches", { concurrency: true }, () => {
+  test("each one types a word of its own, and all of them must arrive", unix, async (t) => {
+    const mac = await fakeMac(t);
+    const { card, passed } = await mac.lab({ batchRepeats: 4, paceMs: 0 });
+    assert.deepEqual([passed, card.batchPassedCount, card.batchTotalCount], [true, 4, 4]);
+    const batches = mac.requests.filter(({ lines }) => lines?.length > 1);
+    assert.equal(new Set(batches.map(({ lines }) => lines.at(-1))).size, 4);
+    assert.ok(batches.every(({ lines }) => lines.length === 4));
+  });
+
+  test("a lost shortcut is counted, and the others still run", unix, async (t) => {
+    const result = await (await fakeMac(t, { losesSelection: 2 })).lab({ batchRepeats: 3 });
+    const { batchPass, batchPassedCount, batchTotalCount } = result.card;
+    assert.deepEqual([batchPass, batchPassedCount, batchTotalCount], [false, 2, 3]);
+    assert.match(
+      noteOf(result, "batch"),
+      /^2 of 3 arrived: batch 2 does not hold "verified-2" but "verifiedmahoraga-okverified-2"$/,
+    );
+    assert.equal(result.passed, false);
   });
 });
 
@@ -409,5 +449,10 @@ test("the command says in one line when there is no Freefall", unix, () => {
     stderr,
     process.platform === "darwin" ? /^Freefall is not running\. [^\n]*\n$/ : /^The lab needs a Mac/,
   );
-  if (process.platform === "darwin") assert.match(run("--settle-ms", "soon").stderr, /0 to 9999/);
+  if (process.platform !== "darwin") return;
+  assert.match(run("--settle-ms", "soon").stderr, /--settle-ms takes 0 to 9999/);
+  assert.match(run("--pace-ms", "-1").stderr, /Usage: /);
+  for (const wrong of ["0", "101", "many"]) {
+    assert.match(run("--batch-repeats", wrong).stderr, /--batch-repeats takes 1 to 100/);
+  }
 });
