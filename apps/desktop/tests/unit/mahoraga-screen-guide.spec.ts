@@ -23,12 +23,14 @@ test("at the talk level it says only that the screen is off", () => {
 
 test("each level names itself and the modes it allows", () => {
   const allowed: Readonly<Record<Exclude<PermissionLevel, "talk">, string>> = {
-    look: "It allows looking at the screen, but no mode that points or acts.",
-    point: "It allows looking at the screen and these Freefall modes: dry-run, guide.",
-    write: "It allows looking at the screen and these Freefall modes: dry-run, guide.",
-    act: "It allows looking at the screen and these Freefall modes: dry-run, guide, background.",
+    look: "It allows looking at the screen, but not pointing or acting.",
+    point:
+      "It allows looking at the screen, pointing in any mode, and other steps in these Freefall modes: dry-run, guide.",
+    write:
+      "It allows looking at the screen, pointing in any mode, and other steps in these Freefall modes: dry-run, guide.",
+    act: "It allows looking at the screen, pointing in any mode, and other steps in these Freefall modes: dry-run, guide, background.",
     drive:
-      "It allows looking at the screen and these Freefall modes: dry-run, guide, background, drive.",
+      "It allows looking at the screen, pointing in any mode, and other steps in these Freefall modes: dry-run, guide, background, drive.",
   };
   for (const [level, words] of Object.entries(allowed)) {
     const guide = screenGuide(level as PermissionLevel, TOOLS);
@@ -44,26 +46,28 @@ test("above talk it says how to look, what each mode can do, and to do the work 
     const guide = screenGuide(level, TOOLS) ?? "";
     for (const part of [
       "freefall_observe",
-      "The person picks that mode in Freefall's own menu",
+      "The person picks that mode in Mahoraga's setup",
       "Do not call freefall_set_mode to choose another",
       "mode unavailable on this client",
-      'guide: you can only draw. Call freefall_act with the line `point X Y "label"`',
+      'call freefall_act with the line `point X Y "label"`. It only draws, so it works in every mode',
+      "guide: you can only draw. Clicks are refused",
       'background: freefall_act lines such as `open "Calculator"` and `click X Y` act inside windows you can see',
       "stays behind the window in front",
       'drive: the same lines use the real pointer and keyboard, and `open "Name"` brings that app to the front',
       "dry-run: nothing really happens",
       "Prefer screen_do for act then check",
       "Send a whole sequence as several lines in one call",
-      "screen_task",
+      "If you have screen_task",
       "Never poll freefall_task_status and never wait with sleep in the shell",
       "Never ask the person to click, open or bring something forward for you",
       "drive requires explicit app consent",
-      "Allow Drive mode is turned on in Freefall's Settings",
-      "separate pointing model",
+      "Settings > General > Open setup > Turn on Drive",
+      "Never send the person to Freefall's own settings",
     ]) {
       expect(guide, level).toContain(part);
     }
     expect(guide, level).not.toContain("Demo model");
+    expect(guide, level).not.toContain("freefall_point");
     expect(guide.length, level).toBeLessThan(2_400);
   }
 });
