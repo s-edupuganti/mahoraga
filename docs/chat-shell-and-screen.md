@@ -181,7 +181,7 @@ In `apps/desktop/tests`:
 - `unit/mahoraga-yes-lasts.spec.ts`: how long a yes lasts, on the real Pi
 - `core/mahoraga-levels.spec.ts`: the questions in the app, at Look and at Drive
 - `unit/freefall-extension.spec.ts` and `core/freefall-offered-tools.spec.ts`: which screen tools the model is offered
-- `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app
 - `unit/stopped-screen.spec.ts` and `core/mahoraga-freefall-stopped.spec.ts`: Freefall was stopped, and the person lets it continue
+- `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app
 - `unit/undo-mark.spec.ts` and `unit/screen-words.spec.ts`: marks and words
 - `core/mahoraga-mvp-walkthrough.spec.ts`: all three surfaces in one thread, then again after a restart
