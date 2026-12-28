@@ -13,7 +13,7 @@ import type {
 } from "../../../contracts/timeline-types";
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
-import { screenOutcomeOf } from "../../../contracts/screen-outcome";
+import { foundFreefallStopped, screenOutcomeOf } from "../../../contracts/screen-outcome";
 import { screenRefusalWords, screenRowWords } from "../../../contracts/screen-words";
 import { extensionToolRowLabel } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
@@ -31,6 +31,7 @@ import { ExtensionCardItem, type RunExtensionAction } from "./extension-card";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
 import { MessageMarkdown } from "./message-markdown";
 import { RunningLabel } from "./running-label";
+import { StoppedScreenNotice } from "./stopped-screen-notice";
 import { stringifyToolValue, toolOutputImages } from "./tool-output-images";
 import { TurnChangesCard, type OpenTurnChange } from "./turn-changes-card";
 import type { WorkspaceFileLine } from "./workspace-file-line";
@@ -380,6 +381,7 @@ function TimelineToolCallItem({
           </button>
         ) : null}
       </div>
+      {foundFreefallStopped(item) ? <StoppedScreenNotice callId={item.callId} /> : null}
       {images.length > 0 ? (
         // Shown while collapsed too: an image a tool made is a result in itself.
         <div className="timeline-tool__images" data-testid="timeline-tool-images">

@@ -7,6 +7,7 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
+import { FREEFALL_STOPPED_NOTE, foundFreefallStopped } from "../../contracts/screen-outcome";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
 import { screenRequestWords } from "../../contracts/screen-words";
 import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
@@ -16,6 +17,7 @@ import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import { fastScreenTools } from "./screen-fast-tools";
 import { screenGuide } from "./screen-guide";
+import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
   classifyToolCall,
@@ -63,6 +65,8 @@ function stepQuestion(
 }
 
 export function createMahoragaExtension(options: {
+  /** Told what a step found. It has no way to lift a stop from here. */
+  readonly stopped: Pick<StoppedScreen, "found" | "working">;
   readonly settings: () => MahoragaSettings;
   readonly ownFolders: OwnFolders;
   readonly screen: Pick<ScreenCompanion, "subscribe">;
@@ -113,6 +117,14 @@ export function createMahoragaExtension(options: {
         if (start > modeSetAt) setMode(screenModeFromResult(event.content), start);
       }
       lookStarts.delete(event.toolCallId);
+      const stopped = foundFreefallStopped({
+        toolName: event.toolName,
+        input: event.input,
+        output: event,
+        status: event.isError ? "error" : "success",
+      });
+      if (stopped) options.stopped.found(event.toolCallId);
+      else if (stopped === false) options.stopped.working();
       if (event.parentToolCallId !== undefined) {
         const output = innerStepOutput(event, stepMode);
         if (output) innerOutputs.set(event.toolCallId, output);
@@ -122,7 +134,13 @@ export function createMahoragaExtension(options: {
           return { details: { ...(event.details as object | undefined), nestedOutputs } };
         }
       }
-      return stepMode ? { details: withScreenMode(event.details, stepMode) } : undefined;
+      if (!stepMode && !stopped) return undefined;
+      return {
+        ...(stopped
+          ? { content: [...event.content, { type: "text" as const, text: FREEFALL_STOPPED_NOTE }] }
+          : {}),
+        ...(stepMode ? { details: withScreenMode(event.details, stepMode) } : {}),
+      };
     });
     pi.on("message_end", async ({ message }, ctx) => {
       const sessionFile = ctx.sessionManager.getSessionFile();

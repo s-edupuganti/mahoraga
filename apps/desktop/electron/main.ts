@@ -31,6 +31,7 @@ import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
 import { createScreenBar } from "./windows/screen-bar";
+import { StoppedScreen } from "./mahoraga/stopped-screen";
 import { SignInWindow } from "./windows/sign-in-window";
 import { windowChromeArguments, windowChromeOptions } from "./windows/window-chrome";
 import { TurnCheckpointStore } from "./workbench/checkpoint-store";
@@ -1072,6 +1073,11 @@ app
     freefallCompanion = screenCompanion;
     const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
     screenCompanion.subscribe(activity.screen);
+    const stoppedScreen = new StoppedScreen(screenCompanion, (callId) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send(desktopIpc.stoppedScreenStepChanged, callId);
+      }
+    });
     screenCompanion.start();
     const screenBar = createScreenBar({
       window: () => mainWindow,
@@ -1098,6 +1104,7 @@ app
           displayName: "Permission levels",
           description: "Asks before pi does more than the current level allows",
           factory: createMahoragaExtension({
+            stopped: stoppedScreen,
             settings: () => ({
               ...DEFAULT_MAHORAGA_SETTINGS,
               defaultLevel: store.permissionLevel(),
@@ -1311,6 +1318,7 @@ app
           openUrl: (url) => shell.openExternal(url),
         }),
         screenBar,
+        stoppedScreen,
         activity,
         openLogFolder: async () => {
           const problem = await shell.openPath(logFolder);
