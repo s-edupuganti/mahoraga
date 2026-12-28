@@ -186,7 +186,7 @@ test("ready ticks the permissions it proves, and the microphone only when allowe
   });
 });
 
-test("the mode is looked up only when asked, and says when Freefall can only practise", async () => {
+test("the mode is looked up only when asked, and the last one Freefall gave is kept", async () => {
   const { mac, companion } = setUp();
   mac.tasks = { kind: "value" };
   mac.observe = { kind: "value", mode: "dry-run" };
@@ -195,19 +195,21 @@ test("the mode is looked up only when asked, and says when Freefall can only pra
   await companion.check();
   await companion.check();
   expect(mac.observed).toBe(0);
-  expect(companion.practising()).toBe(false);
+  expect(companion.mode()).toBeUndefined();
 
   await companion.refreshMode();
-  expect(companion.practising()).toBe(true);
+  expect(companion.mode()).toBe("dry-run");
   mac.observe = { kind: "error", message: "busy" };
   mac.now += 60_000;
   await companion.refreshMode();
-  expect(companion.practising()).toBe(true);
+  expect(companion.mode()).toBe("dry-run");
 
-  mac.observe = { kind: "value", mode: "background" };
-  mac.now += 60_000;
-  await companion.refreshMode();
-  expect(companion.practising()).toBe(false);
+  for (const mode of ["background", "drive"]) {
+    mac.observe = { kind: "value", mode };
+    mac.now += 60_000;
+    await companion.refreshMode();
+    expect(companion.mode()).toBe(mode);
+  }
 });
 
 test("asking for the mode often takes few pictures", async () => {
@@ -224,15 +226,21 @@ test("asking for the mode often takes few pictures", async () => {
   expect(mac.observed).toBe(2);
 });
 
-test("a Freefall that was closed is not said to be practising", async () => {
+test("a Freefall that was closed has no mode, and is asked again once it is back", async () => {
   const { mac, companion } = setUp();
   mac.tasks = { kind: "value" };
-  mac.observe = { kind: "value", mode: "dry-run" };
+  mac.observe = { kind: "value", mode: "drive" };
   await companion.check();
   await companion.refreshMode();
   mac.tasks = { kind: "no-brain" };
   await companion.check();
-  expect(companion.practising()).toBe(false);
+  expect(companion.mode()).toBeUndefined();
+
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  expect(companion.mode()).toBeUndefined();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("drive");
 });
 
 test("bringing a ready Freefall forward takes no screen tools away from the chats", async () => {

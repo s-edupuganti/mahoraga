@@ -7,7 +7,7 @@ Setup has four short parts. You can skip it, and open it again from **Settings >
 1. **Choose a folder.** This is where the agent starts working. It is a starting point, not a fence: the permission level decides what the agent may change.
 2. **Connect a model.** Paste an API key from your AI provider. Mahoraga tries the key before saving it. Some providers also offer a sign-in.
 3. **Choose a permission level.** You can change it later.
-4. **Let it use your screen (optional).** This needs [Freefall](https://github.com/walidboulanouar/freefall/releases), a separate free app. Setup shows whether macOS has allowed it Screen Recording and Accessibility, and opens the right settings page.
+4. **Let it use your screen (optional).** This needs [Freefall](https://github.com/walidboulanouar/freefall/releases), a separate free app. Setup shows whether macOS has allowed it Screen Recording and Accessibility, and opens the right settings page. It also says which mode Freefall is in. Drive is recommended: it uses your real mouse and keyboard while it works, and Esc twice stops it. You turn it on in Freefall itself: **Allow Drive mode** in its Settings, then **Drive** from its menu-bar icon.
 
 ### Claude
 

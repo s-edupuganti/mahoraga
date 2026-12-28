@@ -25,7 +25,7 @@ export class FreefallCompanion implements ScreenCompanion {
   private launched = false;
   private seenRunning = false;
   private startingSince: number | undefined;
-  private onlyPractises = false;
+  private lastMode: string | undefined;
   private modeAskedAt: number | undefined;
 
   constructor(private readonly host: FreefallHost) {}
@@ -79,9 +79,9 @@ export class FreefallCompanion implements ScreenCompanion {
     };
   }
 
-  /** Whether Freefall last said it only shows what it would do, as its Demo model does. */
-  practising(): boolean {
-    return this.current.status === "ready" && this.onlyPractises;
+  /** The mode Freefall last said it is in. */
+  mode(): string | undefined {
+    return this.current.status === "ready" ? this.lastMode : undefined;
   }
 
   /**
@@ -94,9 +94,7 @@ export class FreefallCompanion implements ScreenCompanion {
     if (this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS) return;
     this.modeAskedAt = now;
     const reply = await this.host.ask("observe");
-    if (reply.kind === "value" && reply.mode !== undefined) {
-      this.onlyPractises = reply.mode === "dry-run";
-    }
+    if (reply.kind === "value" && reply.mode !== undefined) this.lastMode = reply.mode;
   }
 
   async check(): Promise<void> {
@@ -108,7 +106,7 @@ export class FreefallCompanion implements ScreenCompanion {
   private set(next: ScreenCompanionState): void {
     if (isDeepStrictEqual(next, this.current)) return;
     if (next.status !== "ready") {
-      this.onlyPractises = false;
+      this.lastMode = undefined;
       this.modeAskedAt = undefined;
     }
     this.current = next;

@@ -338,6 +338,15 @@ export const en = {
   "setup.screen.status.ready": "Ready. Your chats can use the screen.",
   "setup.screen.practising":
     "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, open Freefall and choose a real model.",
+  "setup.screen.drive": "Drive mode (recommended)",
+  "setup.screen.drive.why": "Uses your real mouse and keyboard while it works. Esc twice stops it.",
+  "setup.screen.drive.how":
+    "To use Drive, turn on “Allow Drive mode” in Freefall's Settings, then pick Drive from its menu-bar icon. If Freefall shows a “Use Drive” button, press that instead.",
+  "setup.screen.mode.drive": "Freefall is in Drive now. You can change this in Freefall.",
+  "setup.screen.mode.background":
+    "Freefall is in Background now. That is enough for some jobs, but not all.",
+  "setup.screen.mode.guide":
+    "Freefall is in Guide now. It points at things, but never clicks or types.",
   "setup.settings": "Open full settings",
   "setup.skip": "Skip for now",
   "setup.start": "Start chatting",

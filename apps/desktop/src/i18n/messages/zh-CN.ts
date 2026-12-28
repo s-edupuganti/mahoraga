@@ -178,6 +178,15 @@ export const zhCN: Partial<Messages> = {
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
+  "setup.screen.drive": "Drive（接管）模式（推荐）",
+  "setup.screen.drive.why": "工作时会使用你真实的鼠标和键盘。连按两次 Esc 即可停止。",
+  "setup.screen.drive.how":
+    "要开启它，请打开 Freefall 的 Settings，启用“Allow Drive mode”，然后从其菜单栏图标中选择 Drive。如果 Freefall 显示“Use Drive”按钮，直接点按它即可。",
+  "setup.screen.mode.drive": "Freefall 当前处于 Drive 模式。你可以在 Freefall 中更改。",
+  "setup.screen.mode.background":
+    "Freefall 当前处于 Background（后台）模式。可以完成一部分任务，但不是全部。",
+  "setup.screen.mode.guide":
+    "Freefall 当前处于 Guide（指引）模式。它会指出位置，但不会点击或输入。",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":
     "智能体在必须询问你之前可以做多少事。更改会从它的下一步起在所有对话中生效。",

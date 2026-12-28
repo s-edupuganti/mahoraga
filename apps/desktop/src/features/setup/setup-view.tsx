@@ -3,7 +3,7 @@ import type { DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { ScreenPermission } from "../../../contracts/mahoraga";
 import { SCREEN_PERMISSIONS, type ScreenSetup } from "../../../contracts/setup";
-import { useTranslation } from "../../i18n";
+import { useTranslation, type MessageKey } from "../../i18n";
 import { trapDialogFocus } from "../../ui/dialog-focus";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
 import { getEffectiveModelRuntime } from "../settings/model-settings";
@@ -11,6 +11,13 @@ import { PermissionLevelPicker } from "../settings/permission-level-picker";
 
 /** The providers most people have a key for; every other one is in full settings. */
 const PROVIDER_IDS = ["openai", "google", "openrouter", "anthropic"];
+
+/** What a person reads for each mode in which Freefall does more than practise. */
+const MODE_TEXT: Readonly<Record<string, MessageKey>> = {
+  drive: "setup.screen.mode.drive",
+  background: "setup.screen.mode.background",
+  guide: "setup.screen.mode.guide",
+};
 
 interface SetupViewProps {
   readonly api: PiDesktopApi;
@@ -291,15 +298,18 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
       console.error("[setup] openScreenPermission failed", error);
     });
   };
+  const openApp = () => {
+    api.openScreenApp().catch((error: unknown) => {
+      console.error("[setup] openScreenApp failed", error);
+    });
+  };
   const installed = screen.status !== "not-installed";
+  const practising = screen.mode === "dry-run";
+  const usable = screen.status === "ready" && !practising;
   const canOpen =
-    !installed || screen.status === "stopped" || screen.status === "failed" || screen.practising;
+    !installed || screen.status === "stopped" || screen.status === "failed" || practising;
   return (
-    <Step
-      title={t("setup.screen.title")}
-      body={t("setup.screen.body")}
-      done={screen.status === "ready" && !screen.practising}
-    >
+    <Step title={t("setup.screen.title")} body={t("setup.screen.body")} done={usable}>
       <ul className="setup__permissions">
         {SCREEN_PERMISSIONS.map((permission) => {
           const name = t(`setup.screen.${permission}`);
@@ -332,24 +342,39 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
         <span role="status">
           {screen.status === "failed"
             ? screen.message
-            : screen.practising
+            : practising
               ? t("setup.screen.practising")
               : t(`setup.screen.status.${screen.status}`)}
         </span>
         {canOpen ? (
-          <button
-            className="button button--ghost"
-            type="button"
-            onClick={() => {
-              api.openScreenApp().catch((error: unknown) => {
-                console.error("[setup] openScreenApp failed", error);
-              });
-            }}
-          >
+          <button className="button button--ghost" type="button" onClick={openApp}>
             {installed ? t("setup.screen.open") : t("setup.screen.download")}
           </button>
         ) : null}
       </div>
+      {usable ? <DriveMode mode={screen.mode} onOpen={openApp} /> : null}
     </Step>
+  );
+}
+
+function DriveMode(props: { readonly mode: string | undefined; readonly onOpen: () => void }) {
+  const { t } = useTranslation();
+  const on = props.mode === "drive";
+  const modeText = MODE_TEXT[props.mode ?? ""];
+  return (
+    <div className="setup__drive" data-allowed={on} data-testid="setup-drive">
+      <span className="setup__mark">{on ? <Tick /> : null}</span>
+      <div>
+        {t("setup.screen.drive")}
+        <p className="setup__muted">{t("setup.screen.drive.why")}</p>
+        <p role="status">{modeText ? t(modeText) : null}</p>
+        {on ? null : <p className="setup__muted">{t("setup.screen.drive.how")}</p>}
+      </div>
+      {on ? null : (
+        <button className="button button--ghost" type="button" onClick={props.onOpen}>
+          {t("setup.screen.open")}
+        </button>
+      )}
+    </div>
   );
 }

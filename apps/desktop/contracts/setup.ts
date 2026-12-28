@@ -6,8 +6,8 @@ export interface ScreenSetup {
   /** Why, when the status is `failed`. */
   readonly message?: string;
   readonly allowed: Readonly<Record<ScreenPermission, boolean>>;
-  /** Freefall is ready but only shows what it would do: it never clicks or types. */
-  readonly practising: boolean;
+  /** The mode a ready Freefall last gave, in its own word: `drive`, `background`, `guide` or `dry-run`. */
+  readonly mode?: string;
 }
 
 export const SCREEN_PERMISSIONS: readonly ScreenPermission[] = [
