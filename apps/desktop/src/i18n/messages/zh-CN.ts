@@ -296,4 +296,7 @@ export const zhCN: Partial<Messages> = {
   "settings.common.remove": "移除",
   "settings.common.edit": "编辑",
   "settings.common.cancel": "取消",
+  "screenBar.working": "正在使用屏幕…",
+  "screenBar.open": "显示 Mahoraga",
+  "screenBar.stop": "停止",
 };

@@ -8,9 +8,10 @@
 // `<markerDir>/initialized.txt`, so a test can tell a session started the server.
 // With `practice-only` as the second argument it is Freefall on its Demo model: the mode starts and
 // stays dry-run, every act line is simulated, and `freefall_point` has no pointer lane.
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 const markerDir = process.argv[2];
 const practiceOnly = process.argv[3] === "practice-only";
@@ -69,7 +70,8 @@ const POINT_TOOL = {
 const STOPPED_LINE = "click 90 90";
 const DRAWS = /^(?:point|circle|arrow|box|highlight|ellipse|line|label|clear)\b/;
 
-function act(lines) {
+async function act(lines) {
+  while (existsSync(join(markerDir, "hold"))) await delay(20);
   const reply = [];
   for (const line of lines) {
     if (line === STOPPED_LINE) {
@@ -153,7 +155,7 @@ function handle(request) {
   }
 }
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
   let request;
   try {
@@ -164,7 +166,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   // Notifications (no id) need no answer.
   if (request.id === undefined || request.id === null) return;
-  const result = handle(request);
+  const result = await handle(request);
   if (result === undefined) {
     send({ id: request.id, error: { code: -32601, message: `Unknown method ${request.method}` } });
   } else {

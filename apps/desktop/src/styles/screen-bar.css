@@ -1,0 +1,62 @@
+.screen-bar-app {
+  display: contents;
+}
+
+.screen-bar-app--covered {
+  position: fixed;
+  top: 0;
+  left: 0;
+  display: block;
+  visibility: hidden;
+}
+
+.screen-bar {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  background: var(--window);
+  color: var(--text-strong);
+}
+
+.screen-bar__open {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 var(--space-3) 0 var(--space-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.screen-bar__words {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.screen-bar__stop {
+  flex: none;
+  height: 32px;
+  margin-right: var(--space-4);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-overlay-muted);
+  color: inherit;
+  font-weight: var(--font-medium);
+  cursor: pointer;
+}
+
+.screen-bar__open:focus-visible,
+.screen-bar__stop:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

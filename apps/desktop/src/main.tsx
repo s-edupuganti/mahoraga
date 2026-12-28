@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { earlyModifierChords, getSidePanelTabCommand } from "../contracts/ipc";
 import App from "./app/App";
 import { RendererErrorBoundary } from "./app/desktop-recovery";
+import { ScreenBarFrame } from "./app/screen-bar";
 import { SetupGate } from "./features/setup/setup-gate";
 import { WindowFrame } from "./app/window-titlebar";
 import { I18nProvider } from "./i18n";
@@ -39,18 +40,20 @@ applyLastTheme();
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <I18nProvider>
-      <WindowFrame api={window.piApp}>
-        <RendererErrorBoundary
-          onRelaunch={() => {
-            window.piApp?.relaunchApplication()?.catch((error: unknown) => {
-              console.error("[renderer] relaunchApplication failed", error);
-            });
-          }}
-        >
-          <App />
-          <SetupGate api={window.piApp} />
-        </RendererErrorBoundary>
-      </WindowFrame>
+      <ScreenBarFrame api={window.piApp}>
+        <WindowFrame api={window.piApp}>
+          <RendererErrorBoundary
+            onRelaunch={() => {
+              window.piApp?.relaunchApplication()?.catch((error: unknown) => {
+                console.error("[renderer] relaunchApplication failed", error);
+              });
+            }}
+          >
+            <App />
+            <SetupGate api={window.piApp} />
+          </RendererErrorBoundary>
+        </WindowFrame>
+      </ScreenBarFrame>
     </I18nProvider>
   </React.StrictMode>,
 );
