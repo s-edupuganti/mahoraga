@@ -57,6 +57,7 @@ export function createFreefallHost(
   );
   // `freefall mcp` reaches the app through this same socket.
   const socketPath = path.join(home, ".freefall", "control-8765.sock");
+  const tokenPath = path.join(home, ".freefall", "control-8765.token");
   return {
     findApp: () => appPaths.find((appPath) => existsSync(freefallPython(appPath))),
     readReadiness: () => readReadiness(readinessPath),
@@ -73,7 +74,7 @@ export function createFreefallHost(
     launch: async (appPath) => {
       await execFileAsync("/usr/bin/open", ["-g", appPath]);
     },
-    ask: (request) => askBrain(socketPath, request),
+    ask: (request) => askBrain(socketPath, tokenPath, request),
     now: () => Date.now(),
   };
 }
@@ -94,7 +95,20 @@ function readReadiness(readinessPath: string): FreefallReadiness | undefined {
   };
 }
 
-function askBrain(socketPath: string, request: string): Promise<BrainReply> {
+/**
+ * What releases after 0.3.2 want in each request, or `undefined` for an older one. The rule for a
+ * valid token is Freefall's own.
+ */
+function readToken(tokenPath: string): string | undefined {
+  try {
+    const token = readFileSync(tokenPath, "utf8").trim();
+    return /^[a-z0-9]{32,}$/i.test(token) ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function askBrain(socketPath: string, tokenPath: string, request: string): Promise<BrainReply> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let connected = false;
@@ -108,7 +122,9 @@ function askBrain(socketPath: string, request: string): Promise<BrainReply> {
     );
     socket.on("connect", () => {
       connected = true;
-      socket.write(`${JSON.stringify({ op: request })}\n`);
+      // Freefall writes a new token at each start, before it opens the socket.
+      const token = readToken(tokenPath);
+      socket.write(`${JSON.stringify({ op: request, token })}\n`);
     });
     socket.on("data", (chunk: Buffer) => chunks.push(chunk));
     socket.on("end", () => finish(parseReply(Buffer.concat(chunks).toString("utf8"))));
