@@ -15,7 +15,7 @@ Mahoraga needs an Anthropic API key to use Claude. Keys are billed separately fr
 
 ## Permission levels
 
-Choose the level in setup or in **Settings > General**. A change applies from the agent's next step, in every chat. New installs start at **Drive**, which still asks every time before it deletes, publishes or sends something. The message box always shows the level, and pressing it opens this setting.
+Choose the level in setup or in **Settings > General**. A change applies from the agent's next step, in every chat. New installs start at **Drive**, which still asks every time before steps it recognises as deleting, publishing or sending something. The message box always shows the level, and pressing it opens this setting.
 
 | Level | Adds                                                                    |
 | ----- | ----------------------------------------------------------------------- |

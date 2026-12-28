@@ -192,7 +192,7 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.mode.background": "Background 已开启。",
   "setup.screen.mode.guide": "Guide 已开启：它会指出位置，但不会点击或输入。",
   "setup.level.drive":
-    "当前为 Drive：智能体可以运行命令、更改文件、点击和输入，无需询问。在删除、发布或发送内容之前，它每次仍会询问。如果希望它多问一些，请选择较低的级别。",
+    "当前为 Drive：智能体可以运行命令、更改文件、点击和输入，无需询问。对于它能识别为删除、发布或发送内容的步骤，它每次仍会询问，但无法识别所有这类步骤。如果希望它多问一些，请选择较低的级别。",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":
     "智能体在必须询问你之前可以做多少事。更改会从它的下一步起在所有对话中生效。",

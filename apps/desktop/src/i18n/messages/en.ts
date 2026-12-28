@@ -354,7 +354,7 @@ export const en = {
   "setup.screen.mode.background": "Background is on.",
   "setup.screen.mode.guide": "Guide is on: it points at things, but never clicks or types.",
   "setup.level.drive":
-    "You are at Drive: the agent runs commands, changes files, and clicks and types without asking. It still asks every time before it deletes, publishes or sends something. Pick a lower level if you want it to ask more.",
+    "You are at Drive: the agent runs commands, changes files, and clicks and types without asking. It still asks every time before steps it recognises as deleting, publishing or sending something, but it cannot recognise them all. Pick a lower level if you want it to ask more.",
   "setup.settings": "Open full settings",
   "setup.skip": "Skip for now",
   "setup.start": "Start chatting",
