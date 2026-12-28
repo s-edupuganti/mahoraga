@@ -105,6 +105,7 @@ export function createMahoragaExtension(options: {
         agentDir: options.ownFolders.agent,
         level: () => options.settings().defaultLevel,
       });
+    let offeredFor: string | undefined;
     /** Offers the screen tools for whoever works the screen now, and says who that is. */
     const offerTools = (ctx: ExtensionContext) => {
       const reachable = pi.getAllTools().filter(({ exposure }) => exposure !== "hidden");
@@ -112,6 +113,7 @@ export function createMahoragaExtension(options: {
       const otherModel = hasScreen ? screenWork?.other(ctx) : undefined;
       offerFastTools(hasScreen && otherModel === undefined);
       screenWork?.offer(otherModel !== undefined);
+      offeredFor = screenWork?.other(ctx);
       return { names: reachable.map(({ name }) => name), otherModel };
     };
     // The surface and kind of each step a yes still covers.
@@ -197,7 +199,11 @@ export function createMahoragaExtension(options: {
       if (guide) systemPromptOptions.sections.screen = guide;
     });
     // A changed choice counts from the very next request.
-    if (screenWork) pi.on("turn_end", (_event, ctx) => void offerTools(ctx));
+    if (screenWork) {
+      pi.on("turn_end", (_event, ctx) => {
+        if (screenWork.other(ctx) !== offeredFor) offerTools(ctx);
+      });
+    }
     // Pi reports a user message when the agent takes it up: a prompt, a queued or steering message,
     // or one from another thread. A retry or a compaction starts the agent again without one.
     pi.on("message_start", ({ message }) => {

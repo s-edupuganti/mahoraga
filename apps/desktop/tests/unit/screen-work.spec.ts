@@ -598,6 +598,21 @@ test("going back to the chat's model ends work that another one had begun", asyn
   expect(pi.result()).toContain("changed the screen model");
 });
 
+test("a choice made while the agent works counts from its next request", async () => {
+  const pi = await startPi({
+    chat: [act("click 1 2"), { text: "Fine." }],
+    freefall: () => {
+      pi.state.choice = EYES;
+      return undefined;
+    },
+  });
+  await pi.session.prompt("Work.");
+  const last = pi.requests.chat.at(-1);
+  expect(last?.pictures).toBe(0);
+  expect(last?.tools).toContain("screen_work");
+  expect(last?.tools).not.toContain("screen_do");
+});
+
 test("one piece of work has a limit of steps and of cost", async () => {
   const clicks = Array.from({ length: 60 }, (_, index) => act(`click ${index} 1`));
   const long = await startPi({ choice: EYES, chat: [handOver], eyes: clicks });
