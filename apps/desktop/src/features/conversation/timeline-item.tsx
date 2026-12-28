@@ -34,6 +34,7 @@ import { MessageMarkdown } from "./message-markdown";
 import { stringifyToolValue, toolOutputImages } from "./tool-output-images";
 import { TurnChangesCard, type OpenTurnChange } from "./turn-changes-card";
 import type { WorkspaceFileLine } from "./workspace-file-line";
+import { editRowLabel, extractFilename, isWriteTool } from "./write-tool";
 import { InlineDiff, extractDiffFromOutput } from "../../ui/diff-inline";
 import {
   ChevronRightIcon,
@@ -301,7 +302,7 @@ function TimelineToolCallItem({
   const compactLabel =
     screenWords ??
     (extensionLabel === undefined
-      ? buildCompactLabel(item, diffStats)
+      ? (editRowLabel(item) ?? item.label)
       : extensionToolRowLabel(extensionLabel, item.input));
   const filePath = writeTool ? extractFilename(item.input) || undefined : undefined;
   const diffLanguage = diffText && filePath ? extensionToLanguage(filePath) : undefined;
@@ -439,10 +440,6 @@ function TimelineToolCallItem({
   );
 }
 
-function isWriteTool(toolName: string): boolean {
-  return /write|edit|patch|apply/i.test(toolName);
-}
-
 function toolGlyph(toolName: string) {
   if (isWriteTool(toolName)) {
     return <DiffIcon />;
@@ -454,39 +451,6 @@ function toolGlyph(toolName: string) {
     return <FileIcon />;
   }
   return <SparkIcon />;
-}
-
-function buildCompactLabel(
-  item: TimelineToolCall,
-  diffStats: { added: number; removed: number } | undefined,
-): string {
-  if (isWriteTool(item.toolName)) {
-    const filename = extractFilename(item.input);
-    if (filename) {
-      return `Edited ${shortenPath(filename)}`;
-    }
-  }
-  return item.label;
-}
-
-function extractFilename(input: unknown): string {
-  if (typeof input === "object" && input !== null) {
-    const record = input as Record<string, unknown>;
-    const path = record.file_path ?? record.filePath ?? record.path ?? record.filename;
-    if (typeof path === "string") {
-      return path;
-    }
-  }
-  return "";
-}
-
-function shortenPath(filePath: string): string {
-  // Show last 2-3 path segments for readability
-  const parts = filePath.split("/");
-  if (parts.length <= 3) {
-    return filePath;
-  }
-  return parts.slice(-3).join("/");
 }
 
 function countDiffStats(diff: string): { added: number; removed: number } {
