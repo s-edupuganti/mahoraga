@@ -192,11 +192,11 @@ export const zhCN: Partial<Messages> = {
   "permissionLevel.point.description": "还可在屏幕上为你指出位置；做其他任何事之前都会询问。",
   "permissionLevel.write": "Write（写入）",
   "permissionLevel.write.description":
-    "还可更改文件、运行任何命令并使用其他工具；在屏幕上点击或输入之前会询问。",
+    "还可更改文件、运行命令并使用其他工具；在删除、发布或发送内容之前，以及在屏幕上点击或输入之前会询问。",
   "permissionLevel.act": "Act（操作）",
   "permissionLevel.act.description": "还可在后台的应用中点击和输入；接管你的鼠标和键盘之前会询问。",
   "permissionLevel.drive": "Drive（接管）",
-  "permissionLevel.drive.description": "还可接管你的鼠标和键盘；不会事先询问。",
+  "permissionLevel.drive.description": "还可接管你的鼠标和键盘；只在删除、发布或发送内容之前询问。",
   "settings.appearance.groupTheme": "主题",
   "settings.appearance.themeLabel": "主题",
   "settings.appearance.mode.system": "跟随系统",

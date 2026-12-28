@@ -99,6 +99,7 @@ test("a deleting command is marked as one that cannot be undone, and a harmless 
 
     await composer.fill(DELETE_ASK);
     await composer.press("Enter");
+    await window.getByTestId("extension-dialog-confirm").click();
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(1)).toContainText("done");
     expect(existsSync(join(workspace, "old-notes.txt"))).toBe(false);

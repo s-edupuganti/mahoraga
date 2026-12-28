@@ -32,7 +32,8 @@ This is the short version. [One layer over chat, the terminal and the screen](ch
 2. `classifyToolCall` gives the call a surface (chat, shell or screen) and a kind: read, observe, point, write, act or drive.
 3. If it may change Mahoraga's or Pi's own settings, it is treated as needing Drive.
 4. `decide` compares the kind with the current level and answers allow, ask or block.
-5. For ask, the person sees one question. A yes is remembered for that kind until the task ends, except for settings changes.
+5. A step that deletes, publishes or sends is asked about even when the level allows it (`electron/mahoraga/every-time.ts`).
+6. For ask, the person sees one question. A yes is remembered for that kind of step on that surface until their next message, except for steps that delete, publish or send and for settings changes.
 
 Two rules keep this on the safe side:
 

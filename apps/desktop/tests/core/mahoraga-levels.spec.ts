@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
+import { SCREEN_MCP_SERVER_NAME, type PermissionLevel } from "../../contracts/mahoraga";
 import {
   createNamedThread,
   launchDesktop,
@@ -14,6 +15,14 @@ import {
   type ScriptedChatRequest,
   type ScriptedReply,
 } from "../helpers/scripted-openai-server";
+
+/** Stands in for Freefall: the real one would show and control this Mac's screen. */
+const MCP_FIXTURE = resolve(
+  __dirname,
+  "../../../../packages/pi-sdk-driver/test/fixtures/mcp-stdio-server.mjs",
+);
+const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/mahoraga-levels");
+const ACT = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_act`;
 
 const FIRST_ASK = "Create the first marker file.";
 const SECOND_ASK = "Create the second marker file.";
@@ -31,12 +40,11 @@ function scriptAgent(request: ScriptedChatRequest): ScriptedReply {
   return { text: "ok" };
 }
 
-test("at the look level a shell write asks first, and the yes ends with the task", async () => {
-  test.setTimeout(120_000);
+async function openApp(level: PermissionLevel, reply: typeof scriptAgent) {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("mahoraga-levels");
-  const server = await startScriptedOpenAiServer(scriptAgent);
+  const server = await startScriptedOpenAiServer(reply);
   await seedAgentDir(agentDir, {
     withOpenAiAuth: false,
     withDefaultModel: false,
@@ -63,13 +71,42 @@ test("at the look level a shell write asks first, and the yes ends with the task
       },
     }),
   );
+  await writeFile(
+    join(agentDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        [SCREEN_MCP_SERVER_NAME]: {
+          command: process.execPath,
+          args: [MCP_FIXTURE, join(userDataDir, "markers"), "picked=drive"],
+          exposure: "direct",
+        },
+      },
+    }),
+  );
   const harness = await launchDesktop(userDataDir, {
     agentDir,
     initialWorkspaces: [workspace],
     scrubProviderEnv: true,
     testMode: "background",
-    envOverrides: { MAHORAGA_LEVEL: "look" },
+    envOverrides: {
+      HOME: userDataDir,
+      MAHORAGA_FREEFALL_APP: join(userDataDir, "Freefall.app"),
+      MAHORAGA_LEVEL: level,
+    },
   });
+  return {
+    harness,
+    workspace,
+    close: async () => {
+      await harness.close();
+      await server.close();
+    },
+  };
+}
+
+test("at the look level a shell write asks first, and the yes ends with the next message", async () => {
+  test.setTimeout(120_000);
+  const { harness, workspace, close } = await openApp("look", scriptAgent);
 
   try {
     const window = await harness.firstWindow();
@@ -85,7 +122,7 @@ test("at the look level a shell write asks first, and the yes ends with the task
       await composer.press("Enter");
       await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
       await expect(dialog).toContainText(
-        "“touch first.txt” needs the write level and you are at look.",
+        "“touch first.txt” needs the write level and you are at look. A yes covers shell steps of this kind until your next message.",
       );
       expect(existsSync(join(workspace, "first.txt"))).toBe(false);
       await dialog.getByTestId("extension-dialog-confirm").click();
@@ -98,7 +135,7 @@ test("at the look level a shell write asks first, and the yes ends with the task
       await expect(surfaceCounts).toHaveText("shell 1");
     });
 
-    await test.step("the next task asks again, and a no leaves the file uncreated", async () => {
+    await test.step("the next message asks again, and a no leaves the file uncreated", async () => {
       await composer.fill(SECOND_ASK);
       await composer.press("Enter");
       await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
@@ -109,7 +146,76 @@ test("at the look level a shell write asks first, and the yes ends with the task
       expect(existsSync(join(workspace, "second.txt"))).toBe(false);
     });
   } finally {
-    await harness.close();
-    await server.close();
+    await close();
+  }
+});
+
+const ORDINARY_ASK = "Make a file, then click the button.";
+const DELETE_ASK = "Delete both old files.";
+const DRIVE_TASKS: Readonly<Record<string, readonly ScriptedReply[]>> = {
+  [ORDINARY_ASK]: [
+    { tool: "bash", args: { command: "touch new.txt" } },
+    { tool: ACT, args: { lines: ["click 10 20"] } },
+    { text: "Made and clicked." },
+  ],
+  [DELETE_ASK]: [
+    { tool: "bash", args: { command: "rm old-1.txt" } },
+    { tool: "bash", args: { command: "rm old-2.txt" } },
+    { text: "Finished deleting." },
+  ],
+};
+
+function scriptDriver({ messages, toolNames }: ScriptedChatRequest): ScriptedReply {
+  if (!toolNames.includes("bash")) return { text: "Thread title" };
+  if (!toolNames.includes(ACT)) return { text: "No screen tools yet." };
+  const asked = messages.map(({ role }) => role).lastIndexOf("user");
+  const done = messages.slice(asked).filter(({ role }) => role === "tool").length;
+  return DRIVE_TASKS[messages[asked]?.content ?? ""]?.[done] ?? { text: "Unscripted ask." };
+}
+
+test("at the drive level each delete asks, and an ordinary command and click do not", async () => {
+  test.setTimeout(120_000);
+  const { harness, workspace, close } = await openApp("drive", scriptDriver);
+  const [firstOld, secondOld] = [join(workspace, "old-1.txt"), join(workspace, "old-2.txt")];
+  await Promise.all([writeFile(firstOld, "old\n"), writeFile(secondOld, "old\n")]);
+
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Drive thread");
+    const composer = window.getByTestId("composer");
+    const transcript = window.getByTestId("transcript");
+    const dialog = window.getByTestId("extension-dialog");
+    const rows = transcript.locator(".timeline-tool");
+
+    await test.step("a command and a click run without a question", async () => {
+      await composer.fill(ORDINARY_ASK);
+      await composer.press("Enter");
+      await expect(transcript).toContainText("Made and clicked.");
+      await expect(dialog).toHaveCount(0);
+      expect(existsSync(join(workspace, "new.txt"))).toBe(true);
+      await expect(rows).toHaveCount(2);
+      await expect(rows.nth(1)).toContainText("click 10 20");
+      await expect(rows.nth(1)).toContainText("done");
+    });
+
+    await test.step("a yes to one delete does not cover the next", async () => {
+      await composer.fill(DELETE_ASK);
+      await composer.press("Enter");
+      await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
+      await expect(dialog).toContainText(
+        "This deletes files, and Mahoraga cannot undo it: “rm old-1.txt”. You are asked every time, and a yes covers this one step.",
+      );
+      expect(existsSync(firstOld)).toBe(true);
+      await window.screenshot({ path: join(ARTIFACTS, "delete-at-drive.png") });
+      await dialog.getByTestId("extension-dialog-confirm").click();
+
+      await expect(dialog).toContainText("“rm old-2.txt”");
+      expect(existsSync(firstOld)).toBe(false);
+      await dialog.getByTestId("extension-dialog-cancel").click();
+      await expect(transcript).toContainText("Finished deleting.");
+      expect(existsSync(secondOld)).toBe(true);
+    });
+  } finally {
+    await close();
   }
 });
