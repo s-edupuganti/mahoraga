@@ -133,13 +133,19 @@ test("the words follow the step: a command, then the screen in each mode", async
   await mkdir(freefall.markerDir, { recursive: true });
   const hold = join(freefall.markerDir, "hold");
   const goOn = join(home, "go-on");
+  const goOnAgain = join(home, "go-on-again");
+  const waitFor = (file: string) => ({
+    tool: "bash",
+    args: { command: `until [ -e '${file}' ]; do sleep 0.1; done` },
+  });
   await writeFile(hold, "");
   const act = { tool: screen("act"), args: { lines: ["open Calculator"] } };
   const steps: readonly ScriptedReply[] = [
-    { tool: "bash", args: { command: `until [ -e '${goOn}' ]; do sleep 0.1; done` } },
+    waitFor(goOn),
     { tool: screen("set_mode"), args: { mode: "background" } },
     { tool: screen("observe"), args: {} },
     act,
+    waitFor(goOnAgain),
     { tool: screen("set_mode"), args: { mode: "drive" } },
     { tool: screen("observe"), args: {} },
     act,
@@ -203,8 +209,9 @@ test("the words follow the step: a command, then the screen in each mode", async
     await writeFile(goOn, "");
     await expect(line).toHaveText(/^Acting… /);
     await rm(hold);
-    await expect(line).not.toHaveText(/^Acting… /);
+    await expect(line).toHaveText(/^Executing… /);
     await writeFile(hold, "");
+    await writeFile(goOnAgain, "");
     await expect(line).toHaveText(/^Driving… /);
     await rm(hold);
     await expect(line).toHaveCount(0);
