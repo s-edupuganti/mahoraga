@@ -13,6 +13,17 @@ export const SCREEN_LOOK_TOOLS: ReadonlySet<string> = new Set([
 /** Tools that act, or only point, depending on the mode Freefall is in. */
 export const SCREEN_ACT_TOOLS: ReadonlySet<string> = new Set(["act", "point", "run_task"]);
 
+export const SCREEN_DO = "screen_do";
+export const SCREEN_TASK = "screen_task";
+
+export function isFastScreenTool(toolName: string): boolean {
+  return toolName === SCREEN_DO || toolName === SCREEN_TASK;
+}
+
+export function freefallToolName(tool: string): string {
+  return `${SCREEN_TOOL_PREFIX}${tool}`;
+}
+
 export function screenToolName(toolName: string): string | undefined {
   return toolName.startsWith(SCREEN_TOOL_PREFIX)
     ? toolName.slice(SCREEN_TOOL_PREFIX.length)

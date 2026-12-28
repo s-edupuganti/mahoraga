@@ -6,7 +6,8 @@ import type { HostUiResponse, SessionDriverEvent, SessionRef } from "@pi-gui/ses
 import type { DesktopAppState } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
-import { screenModeOf, screenToolName } from "../../contracts/screen-tools";
+import { screenOutcomeOf } from "../../contracts/screen-outcome";
+import { isFastScreenTool, screenModeOf, screenToolName } from "../../contracts/screen-tools";
 import { classifyToolCall, SCREEN_MODES } from "../mahoraga/surface";
 import type { LogValue, WriteLog } from "../platform/run-log";
 
@@ -48,10 +49,16 @@ export function createActivityLog(
   const steps = new Map<string, RunningStep>();
   const questions = new Map<string, string>();
   const filed = new Set<string>();
-  const running = new Set<string>();
+  const runs = new Map<string, { readonly startedAt: number; roundTrips: number }>();
   let level: string | undefined;
   let defaultModel: string | undefined;
   let modelBy: "person" | "recommended" | undefined;
+
+  const endRun = (thread: string, timestamp: string): Fields => {
+    const run = runs.get(thread);
+    runs.delete(thread);
+    return run ? { roundTrips: run.roundTrips, ms: Date.parse(timestamp) - run.startedAt } : {};
+  };
 
   const noteFile = (sessionRef: SessionRef) => {
     const thread = sessionRef.sessionId;
@@ -82,14 +89,19 @@ export function createActivityLog(
       switch (event.type) {
         case "sessionUpdated": {
           const { status, config } = event.snapshot;
-          if (status !== "running") running.delete(thread);
-          else if (!running.has(thread)) {
-            running.add(thread);
+          if (status !== "running") runs.delete(thread);
+          else if (!runs.has(thread)) {
+            runs.set(thread, { startedAt: Date.parse(event.timestamp), roundTrips: 0 });
             write("run.started", {
               thread,
               model: config?.modelId && `${config.provider ?? "?"}:${config.modelId}`,
             });
           }
+          break;
+        }
+        case "assistantMessageEnded": {
+          const run = runs.get(thread);
+          if (run) run.roundTrips += 1;
           break;
         }
         case "toolStarted":
@@ -121,13 +133,15 @@ export function createActivityLog(
           }
           break;
         case "runCompleted":
-          running.delete(thread);
-          write("run.finished", { thread });
+          write("run.finished", { thread, ...endRun(thread, event.timestamp) });
           noteFile(event.sessionRef);
           break;
         case "runFailed":
-          running.delete(thread);
-          write("run.failed", { thread, error: event.error.message });
+          write("run.failed", {
+            thread,
+            error: event.error.message,
+            ...endRun(thread, event.timestamp),
+          });
           noteFile(event.sessionRef);
           break;
         default:
@@ -192,7 +206,11 @@ function finishedStep({ toolName, input }: RunningStep, success: boolean, output
       typeof seen.label === "string" && /^[A-Za-z]{1,20}$/.test(seen.label)
         ? seen.label
         : undefined,
-    outcome: acted ? texts.map(outcomeWord).join(",") : undefined,
+    outcome: acted
+      ? texts.map(outcomeWord).join(",")
+      : isFastScreenTool(toolName)
+        ? screenOutcomeOf({ toolName, input, output, status: success ? "success" : "error" })
+        : undefined,
     asked: refusedMode && typeof input.mode === "string" ? input.mode : undefined,
     reason: refusedMode ? texts.join(" ") : undefined,
   };

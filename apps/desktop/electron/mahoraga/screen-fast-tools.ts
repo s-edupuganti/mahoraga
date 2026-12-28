@@ -1,0 +1,203 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type {
+  AgentToolResult,
+  ExtensionAPI,
+  ExtensionToolContext,
+  ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { Type, type Static } from "typebox";
+import { wasHeldBack } from "../../contracts/held-step";
+import type { FastScreenDetails } from "../../contracts/screen-outcome";
+import {
+  freefallToolName,
+  SCREEN_DO,
+  SCREEN_TASK,
+  screenModeOf,
+} from "../../contracts/screen-tools";
+import { screenModeFromResult } from "./surface";
+
+export const POLL_MS = 300;
+const MAX_POLLS = 200;
+const DEFAULT_SECONDS = 60;
+const MAX_SECONDS = 300;
+const STOP_MS = 5_000;
+
+type Outcome = Awaited<ReturnType<ExtensionToolContext["executeTool"]>>;
+type Content = Outcome["result"]["content"];
+type FastResult = AgentToolResult<FastScreenDetails>;
+
+const DO_INPUT = Type.Object({
+  lines: Type.Array(Type.String(), {
+    description: "Freefall command lines, run in order. Leave empty to only look.",
+  }),
+});
+
+const TASK_INPUT = Type.Object({
+  text: Type.String({ description: "The whole job, in plain words." }),
+  seconds: Type.Optional(
+    Type.Number({
+      description: `Time limit. Default ${DEFAULT_SECONDS}, at most ${MAX_SECONDS}. The task is stopped when it passes.`,
+    }),
+  ),
+});
+
+export function pollEvery(seconds: number): number {
+  return Math.max(POLL_MS, (seconds * 1_000) / MAX_POLLS);
+}
+
+const textPart = (text: string): Content[number] => ({ type: "text", text });
+
+function textOf(content: Content): string {
+  return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+}
+
+function replyField(content: Content, name: string): unknown {
+  try {
+    const reply: unknown = JSON.parse(textOf(content));
+    return typeof reply === "object" && reply !== null
+      ? (reply as Readonly<Record<string, unknown>>)[name]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function withLook(
+  step: Outcome,
+  replies: Content,
+  look: Outcome | undefined,
+  outcome?: string,
+): FastResult {
+  const ran = screenModeOf(step.result);
+  const seen = look && !look.isError ? screenModeFromResult(look.result.content) : undefined;
+  const mode = seen === undefined || seen === ran ? ran : undefined;
+  return {
+    content: [
+      ...replies,
+      ...(look?.isError ? [textPart("There is no fresh picture:")] : []),
+      ...(look?.result.content ?? []),
+    ],
+    details: {
+      step: { status: step.isError ? "error" : "success", replies: replies.length },
+      ...(typeof mode === "string" ? { screenMode: mode } : {}),
+      ...(outcome === undefined ? {} : { outcome }),
+    },
+  };
+}
+
+async function runLines(
+  { lines }: Static<typeof DO_INPUT>,
+  signal: AbortSignal | undefined,
+  ctx: ExtensionToolContext,
+): Promise<FastResult> {
+  const look = () => ctx.executeTool(freefallToolName("observe"), {});
+  if (lines.length === 0) {
+    const seen = await look();
+    return withLook(seen, seen.result.content, undefined);
+  }
+  const acted = await ctx.executeTool(freefallToolName("act"), { lines });
+  return withLook(acted, acted.result.content, signal?.aborted ? undefined : await look());
+}
+
+async function followTask(
+  id: unknown,
+  seconds: number,
+  signal: AbortSignal | undefined,
+  ctx: ExtensionToolContext,
+): Promise<{ readonly status?: Content; readonly outcome?: string; readonly problem?: string }> {
+  if (typeof id !== "number") {
+    return { problem: "The task could not be followed: Freefall gave no task id." };
+  }
+  const limit = AbortSignal.timeout(seconds * 1_000);
+  const ended = signal ? AbortSignal.any([signal, limit]) : limit;
+  let status: Content | undefined;
+  while (!ended.aborted) {
+    await delay(pollEvery(seconds), undefined, { signal: ended }).catch(() => undefined);
+    if (ended.aborted) break;
+    const checked = await ctx.executeTool(
+      freefallToolName("task_status"),
+      { id },
+      { signal: ended },
+    );
+    if (checked.isError) {
+      if (ended.aborted) break;
+      const problem = `The task could not be followed: ${textOf(checked.result.content)}.`;
+      return { ...(status ? { status } : {}), problem };
+    }
+    status = checked.result.content;
+    const outcome = replyField(status, "outcome");
+    if (typeof outcome === "string") return { status, outcome };
+  }
+  return {
+    ...(status ? { status } : {}),
+    problem: signal?.aborted
+      ? "This run was stopped before the task finished."
+      : `The task did not finish within ${seconds} s.`,
+  };
+}
+
+async function stopTask(ctx: ExtensionToolContext): Promise<string> {
+  const stopped = await ctx.executeTool(
+    freefallToolName("stop"),
+    {},
+    { signal: AbortSignal.timeout(STOP_MS) },
+  );
+  return stopped.isError
+    ? `Freefall could not be told to stop it: ${textOf(stopped.result.content)}`
+    : "Freefall was told to stop it.";
+}
+
+async function runTask(
+  { text, seconds = DEFAULT_SECONDS }: Static<typeof TASK_INPUT>,
+  signal: AbortSignal | undefined,
+  ctx: ExtensionToolContext,
+): Promise<FastResult> {
+  const look = async () =>
+    signal?.aborted ? undefined : await ctx.executeTool(freefallToolName("observe"), {});
+  const started = await ctx.executeTool(freefallToolName("run_task"), { text });
+  const reply = started.result.content;
+  if (started.isError) {
+    if (signal?.aborted && !wasHeldBack(started.result)) await stopTask(ctx);
+    return withLook(started, reply, await look());
+  }
+  const { status, outcome, problem } = await followTask(
+    replyField(reply, "task_id"),
+    Math.min(MAX_SECONDS, Math.max(1, seconds)),
+    signal,
+    ctx,
+  );
+  const replies = [
+    ...(problem === undefined ? [] : [textPart(`${problem} ${await stopTask(ctx)}`)]),
+    ...(status ?? reply),
+  ];
+  return withLook(started, replies, await look(), outcome ?? "unfinished");
+}
+
+const screenDo: ToolDefinition<typeof DO_INPUT, FastScreenDetails> = {
+  name: SCREEN_DO,
+  label: "Do on screen",
+  description:
+    "Run Freefall command lines on this Mac's screen, then look. Returns Freefall's reply to each line, the mode it is in and a fresh picture, in one result.",
+  parameters: DO_INPUT,
+  execute: (_id, params, signal, _onUpdate, ctx) => runLines(params, signal, ctx),
+};
+
+const screenTask: ToolDefinition<typeof TASK_INPUT, FastScreenDetails> = {
+  name: SCREEN_TASK,
+  label: "Run a screen task",
+  description:
+    "Hand a job of several steps to Freefall and wait for it to end. Returns the task's final state, outcome and notes, and a fresh picture, in one result.",
+  parameters: TASK_INPUT,
+  execute: (_id, params, signal, _onUpdate, ctx) => runTask(params, signal, ctx),
+};
+
+export function fastScreenTools(pi: ExtensionAPI): (reachable: boolean) => void {
+  let offered = false;
+  return (reachable) => {
+    if (reachable === offered) return;
+    offered = reachable;
+    const exposure = reachable ? "model-only" : "hidden";
+    pi.registerTool({ ...screenDo, exposure });
+    pi.registerTool({ ...screenTask, exposure });
+  };
+}

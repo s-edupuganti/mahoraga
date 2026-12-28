@@ -1,0 +1,312 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
+import {
+  createNamedThread,
+  launchDesktop,
+  makeUserDataDir,
+  makeWorkspace,
+  seedAgentDir,
+  selectSession,
+} from "../helpers/electron-app";
+import {
+  startScriptedOpenAiServer,
+  type ScriptedChatRequest,
+  type ScriptedReply,
+} from "../helpers/scripted-openai-server";
+
+const MCP_FIXTURE = resolve(
+  __dirname,
+  "../../../../packages/pi-sdk-driver/test/fixtures/mcp-stdio-server.mjs",
+);
+const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/screen-fast-tools");
+const screen = (tool: string) => `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_${tool}`;
+
+const OPEN = ['open "Calculator"'];
+const SUM = ["click 10 20", "click 30 40", "click 50 60"];
+const OLD_WAY = [
+  { tool: screen("observe"), args: {} },
+  { tool: screen("act"), args: { lines: OPEN } },
+  { tool: screen("observe"), args: {} },
+  { tool: screen("act"), args: { lines: SUM } },
+  { tool: screen("observe"), args: {} },
+];
+const NEW_WAY = [
+  { tool: "screen_do", args: { lines: OPEN } },
+  { tool: "screen_do", args: { lines: SUM } },
+];
+
+function newestTurn({ messages }: ScriptedChatRequest) {
+  const asked = messages
+    .map(({ role, content }) => role === "user" && !content.startsWith("Attached image(s)"))
+    .lastIndexOf(true);
+  return {
+    prompt: messages[asked]?.content ?? "",
+    results: messages.slice(asked).filter(({ role }) => role === "tool"),
+  };
+}
+
+async function setUp(
+  options: readonly string[],
+  steps: (prompt: string) => readonly ScriptedReply[],
+) {
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspace = await makeWorkspace("screen-fast-tools");
+  const home = await mkdtemp(join(tmpdir(), "sf-"));
+  const markers = join(home, "markers");
+  const server = await startScriptedOpenAiServer((request) => {
+    if (!request.toolNames.includes("bash")) return { text: "Thread title" };
+    const { prompt, results } = newestTurn(request);
+    return steps(prompt)[results.length] ?? { text: `Finished: ${prompt}` };
+  });
+  await seedAgentDir(agentDir, {
+    withOpenAiAuth: false,
+    withDefaultModel: false,
+    enabledModels: ["scripted-test/scripted"],
+  });
+  await writeFile(
+    join(agentDir, "settings.json"),
+    JSON.stringify({
+      defaultProvider: "scripted-test",
+      defaultModel: "scripted",
+      enabledModels: ["scripted-test/scripted"],
+    }),
+  );
+  await writeFile(
+    join(agentDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "scripted-test": {
+          baseUrl: server.baseUrl,
+          api: "openai-completions",
+          apiKey: "unused",
+          models: [{ id: "scripted", input: ["text", "image"] }],
+        },
+      },
+    }),
+  );
+  await writeFile(
+    join(agentDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        [SCREEN_MCP_SERVER_NAME]: {
+          command: process.execPath,
+          args: [MCP_FIXTURE, markers, ...options],
+          exposure: "direct",
+        },
+      },
+    }),
+  );
+  return {
+    server,
+    markers,
+    launch: (level: string) =>
+      launchDesktop(userDataDir, {
+        agentDir,
+        initialWorkspaces: [workspace],
+        scrubProviderEnv: true,
+        testMode: "background",
+        envOverrides: {
+          HOME: home,
+          MAHORAGA_FREEFALL_APP: join(home, "Freefall.app"),
+          MAHORAGA_LEVEL: level,
+        },
+      }),
+    requestsFor: (prompt: string) =>
+      server.requests.filter(
+        (request) => request.toolNames.includes("bash") && newestTurn(request).prompt === prompt,
+      ),
+    log: async () => {
+      const logs = join(userDataDir, "logs");
+      const names = (await readdir(logs)).sort();
+      return (await Promise.all(names.map((name) => readFile(join(logs, name), "utf8")))).join("");
+    },
+  };
+}
+
+async function send(window: Page, prompt: string) {
+  const composer = window.getByTestId("composer");
+  await composer.fill(prompt);
+  await composer.press("Enter");
+}
+
+const labels = (window: Page) =>
+  window.getByTestId("transcript").locator('.timeline-tool[data-surface="screen"]');
+
+async function expectRows(window: Page, rows: readonly (readonly [string, string])[]) {
+  await expect(labels(window).locator(".timeline-tool__label")).toHaveText(
+    rows.map(([words]) => words),
+  );
+  for (const [index, [, end]] of rows.entries()) {
+    await expect(labels(window).nth(index).locator(".timeline-tool__meta-inline")).toHaveText(
+      new RegExp(`${end}$`),
+    );
+  }
+}
+
+const roundTrips = (log: string) =>
+  [...log.matchAll(/ run\.finished thread=\S+ roundTrips=(\d+) ms=(\d+)\n/g)].map(
+    ([, trips, ms]) => [Number(trips), Number(ms)] as const,
+  );
+
+test("acting and checking in one call asks the model fewer times", async () => {
+  test.setTimeout(120_000);
+  const app = await setUp(["picked=background"], (prompt) =>
+    prompt === "Old way" ? OLD_WAY : NEW_WAY,
+  );
+  const rows = [
+    ["Looked at the screen", "done"],
+    ['Acted: open "Calculator"', "done"],
+    ["Looked at the screen", "done"],
+    ["Clicked: click 10 20; click 30 40; click 50 60", "done"],
+    ["Looked at the screen", "done"],
+    ['Did on screen: open "Calculator"', "done"],
+    ['Acted: open "Calculator"', "done"],
+    ["Looked at the screen", "done"],
+    ["Did on screen: click 10 20; click 30 40; click 50 60", "done"],
+    ["Clicked: click 10 20; click 30 40; click 50 60", "done"],
+    ["Looked at the screen", "done"],
+  ] as const;
+  try {
+    const firstRun = await app.launch("drive");
+    try {
+      const window = await firstRun.firstWindow();
+      await createNamedThread(window, "Calculator thread");
+      for (const prompt of ["Old way", "New way"]) {
+        await send(window, prompt);
+        await expect(window.getByTestId("transcript")).toContainText(`Finished: ${prompt}`);
+      }
+      await expectRows(window, rows);
+      await expect(window.getByTestId("thread-surface-counts")).toContainText("screen 11");
+      await expect(window.getByTestId("timeline-tool-images")).toHaveCount(5);
+      await window.screenshot({ path: join(ARTIFACTS, "rows.png") });
+
+      const [oldWay, newWay] = [app.requestsFor("Old way"), app.requestsFor("New way")];
+      console.log(`model requests: old way ${oldWay.length}, new way ${newWay.length}`);
+      expect(oldWay).toHaveLength(6);
+      expect(newWay).toHaveLength(3);
+      const last = newWay.at(-1);
+      const reply = last && newestTurn(last).results.at(-1)?.content;
+      expect(reply).toContain("click 50 60 (ok)");
+      expect(reply).toContain('"mode":"background"');
+      expect(last?.messages.flatMap(({ images }) => images)).toHaveLength(1);
+
+      await expect.poll(async () => roundTrips(await app.log())).toHaveLength(2);
+      const log = await app.log();
+      expect(roundTrips(log).map(([trips]) => trips)).toEqual([6, 3]);
+      for (const [, ms] of roundTrips(log)) expect(ms).toBeGreaterThan(0);
+      expect(log).toMatch(/ step\.finished .*tool=screen_do .*mode=background outcome=ran /);
+      expect(log.match(/ step\.finished .*freefall_act .*outcome=ok/g)).toHaveLength(4);
+      expect(log.match(/ step\.started .*freefall_observe/g)).toHaveLength(5);
+      expect(log).not.toContain("Calculator");
+    } finally {
+      await firstRun.close();
+    }
+
+    const secondRun = await app.launch("drive");
+    try {
+      const window = await secondRun.firstWindow();
+      await selectSession(window, "Calculator thread");
+      await expectRows(window, rows);
+      await expect(window.getByTestId("timeline-tool-images")).toHaveCount(5);
+    } finally {
+      await secondRun.close();
+    }
+  } finally {
+    await app.server.close();
+  }
+});
+
+test("a screen task is one call, however often Freefall is checked", async () => {
+  test.setTimeout(120_000);
+  const app = await setUp(["picked=background", "task=4:completed"], () => [
+    { tool: screen("observe"), args: {} },
+    { tool: screen("set_mode"), args: { mode: "drive" } },
+    { tool: screen("observe"), args: {} },
+    { tool: "screen_task", args: { text: "Add 7 and 5" } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Task thread");
+    await send(window, "Add them");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Add them");
+    await expectRows(window, [
+      ["Looked at the screen", "done"],
+      ["Not done: switch the screen to drive mode", "failed"],
+      ["Looked at the screen", "done"],
+      ["Ran a screen task: Add 7 and 5", "done"],
+      ["Started a screen task: Add 7 and 5", "done"],
+      ["Looked at the screen", "done"],
+    ]);
+    await window.screenshot({ path: join(ARTIFACTS, "task.png") });
+    const requests = app.requestsFor("Add them");
+    expect(requests).toHaveLength(5);
+    const results = requests.at(-1)?.messages.filter(({ role }) => role === "tool");
+    expect(results?.at(-1)?.content).toContain('"outcome":"completed"');
+    await expect.poll(async () => roundTrips(await app.log())).toHaveLength(1);
+    const log = await app.log();
+    expect(roundTrips(log)[0]?.[0]).toBe(5);
+    expect(log.match(/ step\.finished .*freefall_task_status/g)).toHaveLength(4);
+    expect(existsSync(join(app.markers, "stopped.txt"))).toBe(false);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
+
+test("stopping the run stops the screen task it was waiting for", async () => {
+  test.setTimeout(120_000);
+  const app = await setUp(["picked=background", "task=9999:completed"], () => [
+    { tool: "screen_task", args: { text: "Never ends", seconds: 300 } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Stopped thread");
+    await send(window, "Wait");
+    await expect.poll(app.log).toMatch(/ step\.finished .*freefall_task_status/);
+    await window.getByRole("button", { name: "Stop run", exact: true }).click();
+    await expect.poll(() => existsSync(join(app.markers, "stopped.txt"))).toBe(true);
+    await expect(labels(window).first().locator(".timeline-tool__meta-inline")).toHaveText(
+      /stopped$/,
+    );
+    await expect(labels(window).first()).toContainText(/^Screen task/);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
+
+test("at the look level a refused inner step reads as not done, and the look still comes", async () => {
+  test.setTimeout(120_000);
+  const app = await setUp(["picked=background"], () => [
+    { tool: screen("observe"), args: {} },
+    { tool: "screen_do", args: { lines: SUM } },
+  ]);
+  const harness = await app.launch("look");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Refused thread");
+    await send(window, "Click it");
+    await expect(window.getByRole("dialog", { name: "Allow this screen step?" })).toBeVisible();
+    await window.getByTestId("extension-dialog-cancel").click();
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Click it");
+    await expect(window.getByTestId("extension-dialog")).toHaveCount(0);
+    await expectRows(window, [
+      ["Looked at the screen", "done"],
+      ["Not done: click 10 20; click 30 40; click 50 60", "stopped"],
+      ["Screen step: click 10 20; click 30 40; click 50 60", "failed"],
+      ["Looked at the screen", "done"],
+    ]);
+    await window.screenshot({ path: join(ARTIFACTS, "refused.png") });
+    expect(await app.log()).toMatch(/ step\.finished .*freefall_act .*decision=refused ok=false/);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});

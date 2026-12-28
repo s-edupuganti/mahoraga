@@ -1,6 +1,12 @@
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
-import { screenOutcomeOf, screenRefusalOf } from "./screen-outcome";
-import { screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
+import { freefallStepOf, screenOutcomeOf, screenRefusalOf } from "./screen-outcome";
+import {
+  isFastScreenTool,
+  SCREEN_TASK,
+  screenModeEffect,
+  screenModeOf,
+  screenToolName,
+} from "./screen-tools";
 import type { TimelineToolCall } from "./timeline-types";
 import { truncate } from "./tool-labels";
 import { surfaceOf } from "./tool-surface";
@@ -34,7 +40,7 @@ function screenCommands(tool: string | undefined, input: unknown): readonly stri
 
 /** What a screen step was asked to do, in the words the permission question quotes. */
 export function screenRequestWords(toolName: string, input: unknown): string | undefined {
-  const tool = screenToolName(toolName);
+  const tool = screenToolName(freefallStepOf({ toolName, input }).toolName);
   if (tool === "set_mode") return modeChange("Switch", input);
   if (tool === "run_task") {
     const text = field(input, "text");
@@ -64,6 +70,24 @@ function actionVerb(step: Step, commands: readonly string[]): string {
   return commands.every((command) => CLICK.test(command.trim())) ? "Clicked" : "Acted";
 }
 
+function fastVerb(step: Step): string {
+  const task = step.toolName === SCREEN_TASK;
+  const outcome = screenOutcomeOf(step);
+  if (step.status !== "success" || outcome === "failed") {
+    return task ? "Run a screen task" : "Do on screen";
+  }
+  if (task) {
+    if (outcome === "partly") return "Screen task not finished";
+    if (outcome === "stopped") return "Not done";
+    if (outcome === "practised") return "Only practised";
+    return outcome === "ran" && screenModeEffect(screenModeOf(step.output))
+      ? "Ran a screen task"
+      : "Screen task";
+  }
+  const verb = actionVerb(step, []);
+  return verb === "Clicked" || verb === "Acted" ? "Did on screen" : verb;
+}
+
 export function screenRefusalWords(step: Step): string | undefined {
   const reason = screenRefusalOf(step);
   return reason === undefined ? undefined : `Freefall said: ${reason}`;
@@ -73,10 +97,13 @@ export function screenRefusalWords(step: Step): string | undefined {
 export function screenRowWords(step: Step): string | undefined {
   const { toolName, input } = step;
   if (surfaceOf(toolName) !== "screen") return undefined;
-  const done = step.status === "success";
+  const done = freefallStepOf(step).status === "success";
   const withDetail = (words: string, detail: string | undefined) =>
     detail?.trim() ? `${words}: ${truncate(detail, 80)}` : words;
-  const tool = screenToolName(toolName);
+  const tool = screenToolName(freefallStepOf(step).toolName);
+  if (isFastScreenTool(toolName) && tool !== "observe") {
+    return withDetail(fastVerb(step), screenRequestWords(toolName, input));
+  }
   switch (tool) {
     case "observe":
       return done ? "Looked at the screen" : "Look at the screen";

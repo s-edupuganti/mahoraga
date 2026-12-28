@@ -52,8 +52,10 @@ test("above talk it says how to look, what each mode can do, and to do the work 
       "stays behind the window in front",
       'drive: the same lines use the real pointer and keyboard, and `open "Name"` brings that app to the front',
       "dry-run: nothing really happens",
-      "several lines in one freefall_act call",
-      "Never wait with sleep in the shell",
+      "Prefer screen_do for act then check",
+      "Send a whole sequence as several lines in one call",
+      "screen_task",
+      "Never poll freefall_task_status and never wait with sleep in the shell",
       "Never ask the person to click, open or bring something forward for you",
       "drive requires explicit app consent",
       "Allow Drive mode is turned on in Freefall's Settings",
@@ -62,7 +64,7 @@ test("above talk it says how to look, what each mode can do, and to do the work 
       expect(guide, level).toContain(part);
     }
     expect(guide, level).not.toContain("Demo model");
-    expect(guide.length, level).toBeLessThan(2_200);
+    expect(guide.length, level).toBeLessThan(2_400);
   }
 });
 
@@ -77,6 +79,7 @@ test("each task is told the level it starts at, and only while the screen tools 
     on: (event: string, handler: typeof start) => {
       if (event === "before_agent_start") start = handler;
     },
+    registerTool: () => undefined,
     getAllTools: () => TOOLS.map((name) => ({ name, exposure })),
   } as unknown as ExtensionAPI);
   const startTask = async () => {
