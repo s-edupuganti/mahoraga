@@ -416,8 +416,8 @@ function isSameDisplayItem(a: DisplayTimelineItem, b: DisplayTimelineItem): bool
     return a.durationMs === b.durationMs;
   }
   if (a.kind === "working" && b.kind === "working") {
-    // The line ticks its own elapsed time, so only a new run start redraws it.
-    return a.startedAt === b.startedAt;
+    // The line ticks its own elapsed time, so only a new run or another step redraws it.
+    return a.startedAt === b.startedAt && a.stepWord === b.stepWord;
   }
   if (a.kind === "turn-changes" && b.kind === "turn-changes") {
     // A card's id is its checkpoint, and a captured turn's files never change.

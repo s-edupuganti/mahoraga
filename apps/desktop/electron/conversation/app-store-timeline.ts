@@ -2,7 +2,9 @@ import { isCardEntryItem, sessionKey } from "@pi-gui/session-driver";
 import type { SessionTranscriptItem, SessionTranscriptPin } from "@pi-gui/session-driver";
 import type { SessionDriverEvent, SessionQueuedMessage, SessionRef } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/desktop-state";
+import { wasHeldBack } from "../../contracts/held-step";
 import { isFastScreenTool, SCREEN_TASK, screenToolName } from "../../contracts/screen-tools";
+import type { TimelineToolCall } from "../../contracts/timeline-types";
 import {
   extensionToolRowLabel,
   toolInputSummary,
@@ -72,7 +74,7 @@ export function timelineFromDriverTranscript(
         item.toolName,
         item.status,
         extensionLabel === undefined
-          ? toolLabel(item.toolName, item.input)
+          ? toolLabel(item.toolName, item.input, !wasHeldBack(item.output))
           : extensionToolRowLabel(extensionLabel, item.input),
         {
           ...(item.parentCallId !== undefined ? { parentCallId: item.parentCallId } : {}),
@@ -262,7 +264,7 @@ export function applyTimelineEvent(
         event.toolName,
         "running",
         extensionLabel === undefined
-          ? toolLabel(event.toolName, event.input)
+          ? toolLabel(event.toolName, event.input, false)
           : extensionToolRowLabel(extensionLabel, event.input),
         undefined,
         event.input,
@@ -282,19 +284,23 @@ export function applyTimelineEvent(
         event.text ?? progressLabel(event.progress),
       );
       break;
-    case "toolFinished":
+    case "toolFinished": {
       if (isTaskCheck(transcript, event.callId)) return;
+      const row = toolRow(transcript, event.callId);
+      const hasOwnWords =
+        !row || state.extensionToolLabels(event.sessionRef).get(row.toolName) !== undefined;
       upsertToolRow(
         transcript,
         event.callId,
         undefined,
         event.success ? "success" : "error",
-        undefined,
+        hasOwnWords ? undefined : toolLabel(row.toolName, row.input, !wasHeldBack(event.output)),
         detailFromOutput(event.output),
         undefined,
         event.success && isFastToolLook(transcript, event.callId) ? undefined : event.output,
       );
       break;
+    }
     case "runCompleted": {
       const metrics = currentMetrics;
       clearRunState(key, event.sessionRef, state);
@@ -445,12 +451,16 @@ function upsertToolRow(
   transcript.splice(newToolRowIndex(transcript, parentCallId), 0, next);
 }
 
+function toolRow(transcript: readonly TranscriptMessage[], callId: string) {
+  return transcript.find((item) => item.kind === "tool" && item.callId === callId) as
+    TimelineToolCall | undefined;
+}
+
 function toolNameOfRow(
   transcript: readonly TranscriptMessage[],
   callId: string,
 ): string | undefined {
-  const row = transcript.find((item) => item.kind === "tool" && item.callId === callId);
-  return row?.kind === "tool" ? row.toolName : undefined;
+  return toolRow(transcript, callId)?.toolName;
 }
 
 const parentCallIdOf = (callId: string) => callId.slice(0, Math.max(0, callId.lastIndexOf("/")));
@@ -496,33 +506,39 @@ function clearRunState(key: string, sessionRef: SessionRef, state: TimelineRunti
   state.runMetricsBySession.delete(key);
 }
 
-function toolLabel(toolName: string, input: unknown): string {
+/** A row's words, in the past tense only for a step that ran. "Read" is the same in both. */
+function toolLabel(toolName: string, input: unknown, ran: boolean): string {
   const detail = toolInputSummary(input);
   if (toolName === createChildThreadToolName) {
-    return detail ? `Started child thread: ${detail}` : "Started child thread";
+    const words = ran ? "Started child thread" : "Start child thread";
+    return detail ? `${words}: ${detail}` : words;
   }
   if (toolName === listThreadsToolName) {
-    return "Listed threads";
+    return ran ? "Listed threads" : "List threads";
   }
   if (toolName === readThreadToolName) {
     return detail ? `Read thread: ${detail}` : "Read thread";
   }
   if (toolName === sendMessageToThreadToolName) {
-    return detail ? `Sent message to thread: ${detail}` : "Sent message to thread";
+    const words = ran ? "Sent message to thread" : "Send message to thread";
+    return detail ? `${words}: ${detail}` : words;
   }
   if (toolName === archiveChildThreadsToolName) {
-    return "Archived child threads";
+    return ran ? "Archived child threads" : "Archive child threads";
   }
   if (looksLikeSearch(toolName, input)) {
-    return detail ? `Searched ${detail}` : `Searched with ${toolName}`;
+    const verb = ran ? "Searched" : "Search";
+    return detail ? `${verb} ${detail}` : `${verb} with ${toolName}`;
   }
   if (looksLikeFileExplore(toolName, input)) {
     if (toolName.toLowerCase() === "read") {
       return detail ? `Read ${detail}` : "Read a file";
     }
-    return detail ? `Explored ${detail}` : `Explored files with ${toolName}`;
+    const verb = ran ? "Explored" : "Explore";
+    return detail ? `${verb} ${detail}` : `${verb} files with ${toolName}`;
   }
-  return detail ? `Ran ${toolName}: ${detail}` : `Ran ${toolName}`;
+  const verb = ran ? "Ran" : "Run";
+  return detail ? `${verb} ${toolName}: ${detail}` : `${verb} ${toolName}`;
 }
 
 function progressLabel(progress: number | undefined): string | undefined {

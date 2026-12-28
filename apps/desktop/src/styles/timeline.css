@@ -628,13 +628,64 @@
   color: var(--text-strong);
   min-height: 20px;
   font-size: 13px;
-  /* Hold the width steady as the elapsed seconds tick, like the header timer. */
-  font-variant-numeric: tabular-nums;
   /* Status, not transcript: a drag past the end of the reply above leaves it out. */
   user-select: none;
 }
 
-.timeline-working__label {
+/* One word fades out under the next. An unseen list of every word keeps the width. */
+.running-label {
+  display: inline-flex;
+  gap: 0.35em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.running-label__words {
+  display: inline-grid;
+}
+
+.running-label__words::before,
+.running-label__word {
+  grid-area: 1 / 1;
+  justify-self: start;
+}
+
+.running-label__words::before {
+  content: attr(data-previous);
+  opacity: 0;
+  animation: running-word-out 0.4s var(--ease-out);
+}
+
+.running-label__words::after {
+  content: attr(data-all);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  white-space: pre;
+}
+
+.running-label__word {
+  animation: running-word-in 0.4s var(--ease-out);
+}
+
+@keyframes running-word-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes running-word-out {
+  from {
+    opacity: 1;
+  }
+}
+
+.timeline-working .running-label__words::before {
+  color: var(--muted-soft);
+}
+
+.timeline-working .running-label__word,
+.timeline-working .running-label__time {
   color: transparent;
   background: linear-gradient(
       90deg,
@@ -648,6 +699,12 @@
   -webkit-background-clip: text;
   background-clip: text;
   animation: working-shimmer 2s linear infinite;
+}
+
+.timeline-working .running-label__word {
+  animation:
+    running-word-in 0.4s var(--ease-out),
+    working-shimmer 2s linear infinite;
 }
 
 .loading-wheel {
@@ -977,8 +1034,14 @@
     animation: none;
   }
 
-  /* The ticking elapsed time still shows the run is alive. */
-  .timeline-working__label {
+  .running-label__words::before,
+  .running-label__word {
+    animation: none;
+  }
+
+  /* The changing words and elapsed time still show the run is alive. */
+  .timeline-working .running-label__word,
+  .timeline-working .running-label__time {
     color: var(--muted-soft);
     background: none;
     animation: none;

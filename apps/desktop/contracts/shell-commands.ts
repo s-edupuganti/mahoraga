@@ -1,16 +1,42 @@
 const HEREDOC =
   /(?<!<)<<-?[ \t]*(["']?)\\?([\w.-]+)\1([^\n]*)\n(?:[\s\S]*?\n)?[ \t]*\2(?=[ \t]*(?:\n|\)|$))/g;
-const REDIRECT = /(?:&>>?|<<<|<<-?|<>|<&|<|>>|>&|>\||>)/y;
+const REDIRECT = /&>>?|\d*(?:<<<|<<-?|<>|<&|<|>>|>&|>\||>)/y;
+/** Unquoted text that bash turns into other words, or that starts a nested shell. */
+const EXPANSION = /[`$()]|\{(?![\w-]*\}[^\s,'"\\]*(?:\s|$))|[^\S \t\n]/y;
+/** Inside double quotes, a `$` before one of these stands for itself. */
+const EXPANSION_IN_QUOTES = /`|\$(?!["\s|)])/y;
+
+type Commands = readonly (readonly string[])[];
 
 /**
  * The simple commands a shell line runs, each as its words without quotes. Commands inside
  * `$(…)`, backticks and `(…)` are included; quoted text, comments, heredoc bodies and redirect
- * targets are not commands.
+ * targets are not commands. A best guess: use it to find a command, never to rule one out.
  */
-export function shellCommands(source: string): readonly (readonly string[])[] {
+export function shellCommands(source: string): Commands {
+  return readShell(source).commands;
+}
+
+/**
+ * The same commands when these are certain to be all that runs, word for word; otherwise
+ * undefined. Expansions, globs that could become an option, unclosed quotes, nested shells,
+ * background jobs and redirects other than to `/dev/null` are not certain.
+ */
+export function plainShellCommands(source: string): Commands | undefined {
+  const { commands, isPlain } = readShell(source);
+  return isPlain ? commands : undefined;
+}
+
+function readShell(source: string): { readonly commands: Commands; readonly isPlain: boolean } {
   const text = source.replace(HEREDOC, "$3");
   const commands: (readonly string[])[] = [];
+  let isPlain = text === source;
   let at = 0;
+
+  const matchHere = (pattern: RegExp): string | undefined => {
+    pattern.lastIndex = at;
+    return pattern.exec(text)?.[0];
+  };
 
   const readBackticks = () => {
     let inner = "";
@@ -26,8 +52,10 @@ export function shellCommands(source: string): readonly (readonly string[])[] {
   const readDoubleQuotes = (): string => {
     let value = "";
     while (at < text.length && text[at] !== '"') {
+      if (matchHere(EXPANSION_IN_QUOTES)) isPlain = false;
       if (text[at] === "\\") {
-        value += text[at + 1] ?? "";
+        const escaped = text[at + 1] ?? "";
+        value += /[$`"\\]/.test(escaped) ? escaped : escaped === "\n" ? "" : `\\${escaped}`;
         at += 2;
       } else if (text.startsWith("$(", at)) {
         at += 2;
@@ -40,6 +68,7 @@ export function shellCommands(source: string): readonly (readonly string[])[] {
         at += 1;
       }
     }
+    if (at >= text.length) isPlain = false;
     at += 1;
     return value;
   };
@@ -51,6 +80,7 @@ export function shellCommands(source: string): readonly (readonly string[])[] {
     const endWord = () => {
       if (word === undefined) return;
       if (!isRedirectTarget) words.push(word);
+      else if (word !== "/dev/null") isPlain = false;
       isRedirectTarget = false;
       word = undefined;
     };
@@ -62,23 +92,25 @@ export function shellCommands(source: string): readonly (readonly string[])[] {
     };
 
     while (at < text.length) {
-      REDIRECT.lastIndex = at;
-      const redirect = REDIRECT.exec(text)?.[0];
-      if (redirect) {
-        if (word !== undefined && /^\d+$/.test(word)) word = undefined;
+      const redirect = matchHere(REDIRECT);
+      if (redirect && (word === undefined || !/^\d/.test(redirect))) {
+        if (redirect.includes("<")) isPlain = false;
         endWord();
         isRedirectTarget = true;
         at += redirect.length;
         continue;
       }
+      if (matchHere(EXPANSION)) isPlain = false;
       const char = text[at] ?? "";
       at += 1;
       if (char === "\\") {
+        if (at === text.length) isPlain = false;
         const escaped = text[at] ?? "";
         at += 1;
         if (escaped !== "\n") word = (word ?? "") + escaped;
       } else if (char === "'") {
         const close = text.indexOf("'", at);
+        if (close === -1) isPlain = false;
         const end = close === -1 ? text.length : close;
         word = (word ?? "") + text.slice(at, end);
         at = end + 1;
@@ -101,10 +133,13 @@ export function shellCommands(source: string): readonly (readonly string[])[] {
         endCommand();
         if (nested) return;
       } else if (/[\n;|&]/.test(char)) {
+        if (char === "&" && text[at] === "&") at += 1;
+        else if (char === "&") isPlain = false;
         endCommand();
       } else if (/\s/.test(char)) {
         endWord();
       } else {
+        if (/[*?[]/.test(char) && (!word || word.startsWith("-"))) isPlain = false;
         word = (word ?? "") + char;
       }
     }
@@ -112,5 +147,5 @@ export function shellCommands(source: string): readonly (readonly string[])[] {
   };
 
   while (at < text.length) readCommands(false);
-  return commands;
+  return { commands, isPlain };
 }

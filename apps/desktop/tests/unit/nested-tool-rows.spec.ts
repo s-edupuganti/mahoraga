@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { sessionKey, type SessionDriverEvent } from "@pi-gui/session-driver";
+import { userSaidNoReason } from "../../contracts/held-step";
 import type { TranscriptMessage } from "../../contracts/timeline-types";
 import {
   applyTimelineEvent,
@@ -20,13 +21,14 @@ function fixture() {
   };
   const send = (event: SessionDriverEvent) => applyTimelineEvent(cache, event, state);
   return {
-    start: (callId: string, toolName: string, parentCallId?: string) =>
+    start: (callId: string, toolName: string, parentCallId?: string, input?: unknown) =>
       send({
         type: "toolStarted",
         sessionRef,
         timestamp,
         callId,
         toolName,
+        ...(input === undefined ? {} : { input }),
         ...(parentCallId ? { parentCallId } : {}),
       }),
     finish: (callId: string, success = true, output: unknown = {}) =>
@@ -136,4 +138,43 @@ test("a saved script step is labelled like any other step", () => {
     new Map(),
   );
   expect(row).toMatchObject({ kind: "tool", parentCallId: "a", label: "Ran bash: ls" });
+});
+
+test("a row uses the past tense only for a step that ran", () => {
+  const held = { content: [{ type: "text", text: userSaidNoReason("shell") }] };
+  const failed = { content: [{ type: "text", text: "exit code 1" }] };
+  const command = { command: "make" };
+  const h = fixture();
+  const label = () => h.items().find((item) => item.kind === "tool")?.label;
+
+  h.start("a", "bash", undefined, command);
+  expect(label()).toBe("Run bash: make");
+  h.finish("a");
+  expect(label()).toBe("Ran bash: make");
+  h.finish("a", false, failed);
+  expect(label()).toBe("Ran bash: make");
+  h.finish("a", false, held);
+  expect(label()).toBe("Run bash: make");
+
+  const reopened = (status: "success" | "error", output: unknown, toolName = "bash") =>
+    timelineFromDriverTranscript(
+      [
+        {
+          kind: "tool",
+          id: "a",
+          callId: "a",
+          toolName,
+          status,
+          input: command,
+          output,
+          createdAt: timestamp,
+        },
+      ],
+      new Map(),
+    )[0];
+  expect(reopened("error", held)).toMatchObject({ label: "Run bash: make" });
+  expect(reopened("error", failed)).toMatchObject({ label: "Ran bash: make" });
+  expect(reopened("error", held, "send_message_to_thread")).toMatchObject({
+    label: "Send message to thread: make",
+  });
 });

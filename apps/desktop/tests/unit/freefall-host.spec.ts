@@ -44,6 +44,10 @@ async function answer(reply: string) {
   return asked;
 }
 
+async function writeToken(text: string) {
+  await writeFile(join(home, ".freefall", "control-8765.token"), text, { mode: 0o600 });
+}
+
 test("an app path that does not hold Freefall's brain is not Freefall", async () => {
   const appPath = join(home, "Freefall.app");
   const host = createFreefallHost({ home, appPath });
@@ -97,6 +101,31 @@ test("the brain is asked over its control socket", async () => {
   expect(await host.ask("tasks")).toEqual({ kind: "value" });
   expect(asked).toEqual(['{"op":"tasks"}\n']);
 });
+
+test("each request carries the token Freefall wrote when it last started", async () => {
+  const host = createFreefallHost({ home });
+  const asked = await answer('{"value": []}');
+  for (const token of ["a1".repeat(32), "b2".repeat(32)]) {
+    await writeToken(`${token}\n`);
+    expect(await host.ask("tasks")).toEqual({ kind: "value" });
+    expect(JSON.parse(asked.pop() ?? "")).toEqual({ op: "tasks", token });
+  }
+});
+
+for (const [name, text] of [
+  ["is empty", ""],
+  ["is too short", "a".repeat(31)],
+  ["has other characters", `${"a".repeat(32)}-`],
+  ["has letters outside ASCII", "é".repeat(32)],
+  ["has two lines", `${"a".repeat(32)}\n${"b".repeat(32)}\n`],
+] as const) {
+  test(`a token file that ${name} is left out of the request`, async () => {
+    const asked = await answer('{"value": []}');
+    await writeToken(text);
+    await createFreefallHost({ home }).ask("tasks");
+    expect(asked).toEqual(['{"op":"tasks"}\n']);
+  });
+}
 
 for (const [reply, expected] of [
   ['{"offline": true}', { kind: "offline" }],

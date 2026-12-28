@@ -90,7 +90,7 @@ test("desktop tests use one public Electron helper entrypoint", async () => {
   assert.match(publicHelper, /from "\.\/packaged-app"/);
 });
 
-test("the public Electron helper loads through Playwright and the marketing script loader", async () => {
+test("the public Electron helper loads through Playwright and jiti", async () => {
   const desktopConfig = path.join(root, "apps/desktop/playwright.config.ts");
   const smokeSpec = path.join(root, "apps/desktop/tests/core/smoke.spec.ts");
   const result = spawnSync(

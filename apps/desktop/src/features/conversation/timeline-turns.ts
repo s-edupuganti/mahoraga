@@ -4,6 +4,7 @@ import type {
   TimelineTranscriptItem,
   TimelineTurnMarker,
 } from "../../../contracts/timeline-types";
+import { activeStepWord } from "./working-words";
 
 const MIN_WORKED_DURATION_MS = 1_000;
 
@@ -27,14 +28,14 @@ function isUserMessage(item: TimelineTranscriptItem | undefined): boolean {
  * the last transcript item of the turn and any rows that follow it, before the next user
  * message or extension message.
  *
- * While the last turn runs, an "Adapting..." line is appended after everything else so it sits
+ * While the last turn runs, an "Adapting…" line is appended after everything else so it sits
  * where the newest output appears.
  */
 export function buildDisplayTimelineItems(
   transcript: readonly TimelineTranscriptItem[],
   options: {
     readonly lastTurnRunning?: boolean;
-    /** When the running turn started; shown as elapsed time on the "Adapting..." line. */
+    /** When the running turn started; shown as elapsed time on the "Adapting…" line. */
     readonly runningSince?: string;
     readonly turnChanges?: readonly TurnChangeSummary[];
   } = {},
@@ -115,7 +116,12 @@ export function buildDisplayTimelineItems(
     }
   }
   if (options.lastTurnRunning) {
-    result.push({ kind: "working", id: "working-indicator", startedAt: options.runningSince });
+    result.push({
+      kind: "working",
+      id: "working-indicator",
+      startedAt: options.runningSince,
+      stepWord: activeStepWord(transcript),
+    });
   }
   return result;
 }

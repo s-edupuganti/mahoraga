@@ -162,6 +162,28 @@ test("a Freefall that is open but not set up fails after a wait, and recovers", 
   expect(companion.state()).toEqual(READY);
 });
 
+test("a refused request is put right by the next check that is answered, even after a failure", async () => {
+  const { mac, companion } = setUp();
+  mac.running = true;
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  mac.tasks = { kind: "error", message: "unauthorized" };
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "starting" });
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
+
+  mac.tasks = { kind: "error", message: "unauthorized" };
+  await companion.check();
+  mac.now += 60_000;
+  await companion.check();
+  expect(companion.state()).toMatchObject({ status: "failed" });
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
+});
+
 test("a listener that left hears nothing more", async () => {
   const { companion } = setUp();
   const seen: ScreenCompanionState[] = [];

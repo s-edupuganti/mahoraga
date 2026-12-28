@@ -11,7 +11,7 @@ const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 test("isAction matches the action name and ignores the ref", () => {
   assert.equal(isAction("actions/upload-artifact@v7", "actions/upload-artifact"), true);
   assert.equal(isAction("actions/upload-artifact@v4", "actions/upload-artifact"), true);
-  assert.equal(isAction("softprops/action-gh-release@v3", "actions/upload-artifact"), false);
+  assert.equal(isAction("anthropics/claude-code-action@v1", "actions/upload-artifact"), false);
   assert.equal(isAction(undefined, "actions/upload-artifact"), false);
 });
 
@@ -35,13 +35,6 @@ test("setup-node v5 is not an allowed major", async () => {
     validWorkflow().replace("actions/setup-node@v7", "actions/setup-node@v5"),
   );
   await assert.rejects(() => assertWorkflowActionPolicy(root), /setup-node@v7/);
-});
-
-test("download-artifact must pair with upload-artifact v7 as v8", async () => {
-  const root = await writeFixture(
-    validWorkflow().replace("actions/download-artifact@v8", "actions/download-artifact@v7"),
-  );
-  await assert.rejects(() => assertWorkflowActionPolicy(root), /download-artifact@v8/);
 });
 
 test("unknown remote actions fail closed", async () => {
@@ -111,10 +104,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           path: out
-      - uses: actions/download-artifact@v8
-        with:
-          name: out
-      - uses: softprops/action-gh-release@v3
       - uses: anthropics/claude-code-action@v1
 `);
   await assert.rejects(
@@ -139,10 +128,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           path: out
-      - uses: actions/download-artifact@v8
-        with:
-          name: out
-      - uses: softprops/action-gh-release@v3
       - uses: anthropics/claude-code-action@v1
   preflight:
     runs-on: ubuntu-latest
