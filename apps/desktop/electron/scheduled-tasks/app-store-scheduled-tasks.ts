@@ -13,6 +13,7 @@ import {
   assertScheduledTaskSchedule,
   assertScheduledTaskTarget,
   onceActivationNeedsNewTime,
+  scheduledOriginsByMessageId,
   scheduledTaskSchedulesEqual,
   type CreateScheduledTaskInput,
   type ScheduledTaskRecord,
@@ -70,6 +71,8 @@ export interface ScheduledTaskOwner {
   deleteScheduledTask(id: string): Promise<DesktopAppState>;
   beginScheduledTaskInterview(): Promise<DesktopAppState>;
   fireDueScheduledTasks(now?: Date): Promise<DesktopAppState>;
+  /** The title of the task that sent the thread's newest user message, if a schedule did. */
+  scheduledTaskBehind(sessionId: string): string | undefined;
   createScheduledTaskToolResult(
     parentRef: SessionRef,
     input: CreateScheduledTaskInput,
@@ -80,10 +83,10 @@ export interface ScheduledTaskOwner {
   ): Promise<AgentToolResult<UpdateScheduledTaskToolDetails>>;
 }
 
-const inFlightTaskIds = new Set<string>();
+const inFlightClaims = new Map<string, ClaimedScheduledRun>();
 
 export function isScheduledTaskInFlight(taskId: string): boolean {
-  return inFlightTaskIds.has(taskId);
+  return inFlightClaims.has(taskId);
 }
 let mutationTail: Promise<void> = Promise.resolve();
 
@@ -164,7 +167,7 @@ function isClaimable(task: ScheduledTaskRecord, now: Date): boolean {
 }
 
 function isDue(task: ScheduledTaskRecord, now: Date): boolean {
-  return !inFlightTaskIds.has(task.id) && isClaimable(task, now);
+  return !inFlightClaims.has(task.id) && isClaimable(task, now);
 }
 
 function lastUserMessageId(
@@ -206,6 +209,7 @@ export function createScheduledTaskOwner(store: ScheduledTaskOwnerHost): Schedul
     deleteScheduledTask: (id) => enqueueMutation(() => deleteScheduledTask(store, id)),
     beginScheduledTaskInterview: () => enqueueMutation(() => beginScheduledTaskInterview(store)),
     fireDueScheduledTasks: (now) => fireDueScheduledTasks(store, now ?? new Date()),
+    scheduledTaskBehind: (sessionId) => scheduledTaskBehind(store, sessionId),
     createScheduledTaskToolResult: (parentRef, input) =>
       enqueueMutation(() => createScheduledTaskToolResult(store, parentRef, input)),
     listScheduledTasksToolResult: () => enqueueMutation(() => listScheduledTasksToolResult(store)),
@@ -252,7 +256,7 @@ function leftoverClaimedOnce(task: ScheduledTaskRecord, now: Date): ScheduledTas
     task.status !== "active" ||
     task.schedule.kind !== "once" ||
     !task.lastRunAt ||
-    inFlightTaskIds.has(task.id)
+    inFlightClaims.has(task.id)
   ) {
     return task;
   }
@@ -374,7 +378,7 @@ async function updateScheduledTask(
   let lastRunAt = scheduleChanged ? undefined : existing.lastRunAt;
   let completedAt = existing.completedAt;
   // A one-time run in flight holds its claim until it records its result.
-  const claimInFlight = inFlightTaskIds.has(id) && !scheduleChanged;
+  const claimInFlight = inFlightClaims.has(id) && !scheduleChanged;
   if (
     status === "active" &&
     !claimInFlight &&
@@ -501,6 +505,31 @@ interface ClaimedScheduledRun {
   readonly sessionRef: SessionRef;
 }
 
+/** A run is recorded on its task only once it ends, so one still going is read from its claim. */
+function scheduledTaskBehind(store: ScheduledTaskOwnerHost, sessionId: string): string | undefined {
+  const going = [...inFlightClaims.values()].map(
+    ({ task, firedAt, sessionRef }): ScheduledTaskRecord => ({
+      ...task,
+      runs: [
+        { id: task.id, ...sessionRef, firedAt, instruction: task.instruction, outcome: "started" },
+      ],
+    }),
+  );
+  const tasks = [...store.scheduledTasks(), ...going];
+  const workspaceId = tasks
+    .flatMap(({ runs }) => runs)
+    .find((run) => run.sessionId === sessionId)?.workspaceId;
+  if (workspaceId === undefined) return undefined;
+  const transcript = store.transcriptFor({ workspaceId, sessionId });
+  const newest = [...transcript]
+    .reverse()
+    .find((item) => item.kind === "message" && item.role === "user");
+  return (
+    newest &&
+    scheduledOriginsByMessageId(tasks, workspaceId, sessionId, transcript).get(newest.id)?.title
+  );
+}
+
 // Claims run inside the mutation queue and are persisted before delivery, so a
 // quit mid-run cannot re-fire. Delivery then runs outside the queue: it lasts as
 // long as the target's turn, and that turn may itself call the scheduled-task tools.
@@ -606,8 +635,9 @@ async function claimDueScheduledTasks(
         nextRunAt: advancedNext,
         updatedAt: claimedAt,
       });
-      inFlightTaskIds.add(claimed.id);
-      claims.push({ task: claimed, claimedAt, firedAt, sessionRef });
+      const claim = { task: claimed, claimedAt, firedAt, sessionRef };
+      inFlightClaims.set(claimed.id, claim);
+      claims.push(claim);
     }
   } catch (error) {
     // Claims already saved are still delivered; the error is reported after them.
@@ -675,7 +705,7 @@ async function deliverClaimedRun(
       );
     });
   } finally {
-    inFlightTaskIds.delete(task.id);
+    inFlightClaims.delete(task.id);
   }
 }
 
