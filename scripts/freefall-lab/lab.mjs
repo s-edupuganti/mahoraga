@@ -26,13 +26,22 @@ export function timings(values) {
   };
 }
 
+/** As `paceLines` in the app's screen-fast-tools.ts: a wait wherever typing meets a key press. */
+export function paced(lines, paceMs) {
+  const verb = (line = "") => /^(type|press)\b/.exec(line)?.[1];
+  return lines.flatMap((line, index) => {
+    const [before, now] = [verb(lines[index - 1]), verb(line)];
+    return paceMs > 0 && before && now && before !== now ? [`wait ${paceMs}`, line] : [line];
+  });
+}
+
 const ms = (value) => Math.round(value);
 
 /**
  * Runs every check and returns the scorecard and its rows. Throws a `LabError` when there is no
  * Freefall or no page to check. `home` and `openPage` keep tests away from the real ones.
  */
-export async function runLab({ home, settleMs, openPage }) {
+export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, openPage }) {
   const startedAt = performance.now();
   const port = await findFreefall(home);
   const rows = [];
@@ -40,9 +49,12 @@ export async function runLab({ home, settleMs, openPage }) {
     freefallPort: port,
     mode: undefined,
     settleMs,
+    paceMs,
     observeMedianMs: undefined,
     clickPass: null,
     batchPass: null,
+    batchPassedCount: null,
+    batchTotalCount: null,
     pointSafe: null,
     staleSeqCount: null,
     totalMs: undefined,
@@ -201,16 +213,31 @@ export async function runLab({ home, settleMs, openPage }) {
         if (!(await page.waitFor(({ inputFocused }) => inputFocused, PAGE_MS))) {
           throw new LabError("The click did not put the cursor in the page's field.");
         }
-        const { x, y, report } = await aim("input");
-        if (!report.inputFocused || report.inputValue !== "") {
-          throw new LabError("The page's field was left or changed by something else.");
+        card.batchPassedCount = 0;
+        card.batchTotalCount = batchRepeats;
+        let held = "";
+        const wrong = [];
+        for (let number = 1; number <= batchRepeats; number += 1) {
+          const { x, y, report } = await aim("input");
+          if (!report.inputFocused || report.inputValue !== held) {
+            throw new LabError("The page's field was left or changed by something else.");
+          }
+          // Another word each time, so one left from the last batch does not pass for this one.
+          const word = number === 1 ? "verified" : `verified-${number}`;
+          const lines = ['type "mahoraga-ok"', "press cmd+a", `type "${word}"`];
+          await act(paced([`click ${x} ${y}`, ...lines], paceMs));
+          if (await page.waitFor(({ inputValue }) => inputValue === word, PAGE_MS)) {
+            card.batchPassedCount += 1;
+            held = word;
+            continue;
+          }
+          held = (await page.next(PAGE_MS))?.inputValue;
+          wrong.push(`batch ${number} does not hold "${word}" but ${JSON.stringify(held)}`);
         }
-        await act([`click ${x} ${y}`, 'type "mahoraga-ok"', "press cmd+a", 'type "verified"']);
-        if (!(await page.waitFor(({ inputValue }) => inputValue === "verified", PAGE_MS))) {
-          throw new LabError('The field does not hold "verified".');
-        }
+        const count = `${card.batchPassedCount} of ${batchRepeats}`;
+        if (wrong.length > 0) throw new LabError(`${count} arrived: ${wrong.join("; ")}`);
         card.batchPass = true;
-        return 'one call clicked, typed, selected all and typed "verified"';
+        return `${count} calls clicked, typed, selected all and typed over it, pace ${paceMs} ms`;
       },
       { acts: true },
     );

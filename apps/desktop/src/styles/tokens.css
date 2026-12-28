@@ -113,8 +113,8 @@
   --danger-tint-border: color-mix(in srgb, var(--error) 18%, transparent);
 
   /* ---- Surface marks: where a step ran (chat, shell or screen) ----------- */
-  --surface-chat: var(--muted-soft);
-  --surface-shell: var(--accent);
+  --surface-chat: var(--muted-ink-strong);
+  --surface-shell: var(--accent-ink-strong);
   --surface-screen: var(--warning-ink-strong);
 
   /* ---- Semantic status signals — color = state, never decoration --------- */

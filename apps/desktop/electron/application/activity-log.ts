@@ -297,7 +297,9 @@ function screenNumbers({ screenSteps, staleFrames, tokensBefore, tokens }: Run):
   }
   // The totals are the whole session's.
   const read = tokens && tokensBefore ? tokens.cacheRead - tokensBefore.cacheRead : 0;
-  const asked = tokens && tokensBefore ? read + tokens.input - tokensBefore.input : 0;
+  // Claude counts what it wrote to the cache apart from the rest of the input.
+  const written = tokens && tokensBefore ? tokens.cacheWrite - tokensBefore.cacheWrite : 0;
+  const asked = tokens && tokensBefore ? read + written + tokens.input - tokensBefore.input : 0;
   return {
     screenSteps: screenSteps.length,
     screenMs,
