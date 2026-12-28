@@ -52,7 +52,7 @@ export class StoppedScreen {
   private async restart(): Promise<boolean> {
     if (this.stoppedAt === null) return this.companion.state().status === "ready";
     // The mode of now, not of the step: the person may have picked a safer one since.
-    await this.companion.refreshMode();
+    await this.companion.refreshMode({ force: true });
     const mode = SCREEN_SETUP_MODES.find((known) => known === this.companion.mode());
     if (mode === undefined) return false;
     await this.companion.use(mode);

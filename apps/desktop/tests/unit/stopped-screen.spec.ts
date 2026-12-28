@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
+import { FreefallCompanion } from "../../electron/freefall/companion";
 import { StoppedScreen } from "../../electron/mahoraga/stopped-screen";
 
 const READY = { status: "ready", mcp: { command: "", args: [] } } as const;
@@ -82,4 +83,35 @@ test("a click says so when Freefall does not come back", async () => {
   await expect.poll(() => restarts).toHaveLength(1);
   becomes({ status: "failed", message: "Freefall is open but not connected." });
   expect(await click).toBe(false);
+});
+
+test("a safer mode picked just after the last look is the one Freefall reopens in", async () => {
+  let mode = "drive";
+  const saved: string[] = [];
+  const companion = new FreefallCompanion({
+    findApp: () => "/Applications/Freefall.app",
+    version: () => undefined,
+    readReadiness: () => undefined,
+    isRunning: () => Promise.resolve(true),
+    launch: () => Promise.resolve(),
+    quit: () => Promise.resolve(),
+    choices: {
+      made: () => Promise.resolve(true),
+      save: (next) => Promise.resolve(void saved.push(next)),
+      runsTasks: () => Promise.resolve(true),
+    },
+    ask: () => Promise.resolve({ kind: "value", port: 8765, mode }),
+    now: () => 0,
+  });
+  const screen = new StoppedScreen(companion, () => undefined);
+  await companion.check();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("drive");
+
+  mode = "background";
+  screen.found("c1");
+  const click = screen.reopen();
+  await expect.poll(() => saved).toEqual(["background"]);
+  await companion.check();
+  expect(await click).toBe(true);
 });
