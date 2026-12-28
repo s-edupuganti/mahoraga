@@ -1,3 +1,4 @@
+import type { PermissionLevel } from "../../../contracts/mahoraga";
 import type { TimelineTranscriptItem } from "../../../contracts/timeline-types";
 import { freefallStepOf } from "../../../contracts/screen-outcome";
 import {
@@ -47,8 +48,14 @@ export function thinkingWord(elapsedMs: number): string {
   return THINKING_WORDS[turns % THINKING_WORDS.length] ?? THINKING_WORDS[0];
 }
 
-/** The word for the shell or screen step under way; undefined while there is none. */
-export function activeStepWord(transcript: readonly TimelineTranscriptItem[]): string | undefined {
+/**
+ * The word for the shell or screen step under way; undefined while there is none. Until Freefall
+ * has given its mode, the person's level says how far a screen step goes.
+ */
+export function activeStepWord(
+  transcript: readonly TimelineTranscriptItem[],
+  level: PermissionLevel | undefined,
+): string | undefined {
   for (let index = transcript.length - 1; index >= 0; index -= 1) {
     const item = transcript[index];
     if (item?.kind === "message" && item.role === "user") return undefined;
@@ -62,7 +69,7 @@ export function activeStepWord(transcript: readonly TimelineTranscriptItem[]): s
     // Drawing touches nothing, whatever mode Freefall is in.
     if (onlyPoints(input)) return MODE_WORDS.guide;
     const mode = modeAskedFor(input) ?? lastScreenMode(transcript);
-    return MODE_WORDS[mode ?? "background"];
+    return MODE_WORDS[mode ?? (level === "drive" ? "drive" : "background")];
   }
   return undefined;
 }
