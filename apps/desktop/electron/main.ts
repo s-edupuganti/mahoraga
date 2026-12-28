@@ -1109,7 +1109,7 @@ app
         {
           name: "mahoraga-levels",
           displayName: "Permission levels",
-          description: "Asks before pi does more than the current level allows",
+          description: "Asks before the agent does more than the current level allows",
           factory: createMahoragaExtension({
             stopped: stoppedScreen,
             settings: () => ({
@@ -1126,19 +1126,19 @@ app
         {
           name: "mahoraga-screen",
           displayName: "Screen control",
-          description: "Gives pi Freefall's screen tools while Freefall is open and allowed",
+          description: "Gives the agent Freefall's screen tools while Freefall is open and allowed",
           factory: createFreefallExtension(screenCompanion, () => store.permissionLevel()),
         },
         {
           name: "pi-gui-thread-orchestration",
           displayName: "Thread orchestration",
-          description: "Lets pi start, read and message other Mahoraga threads",
+          description: "Lets the agent start, read and message other Mahoraga threads",
           factory: createOrchestrationRuntimeExtension(orchestrationRuntimeBridge),
         },
         {
           name: "pi-gui-scheduled-tasks",
           displayName: "Scheduled tasks",
-          description: "Lets pi create and update local Mahoraga scheduled tasks",
+          description: "Lets the agent create and update local Mahoraga scheduled tasks",
           factory: createScheduledTaskRuntimeExtension(scheduledTaskRuntimeBridge, (ctx) => {
             try {
               return sessionRefFromExtensionContext(ctx).workspaceId;

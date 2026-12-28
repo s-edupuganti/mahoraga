@@ -149,7 +149,7 @@ async function expectRows(window: Page, rows: readonly (readonly [string, string
 }
 
 const roundTrips = (log: string) =>
-  [...log.matchAll(/ run\.finished thread=\S+ roundTrips=(\d+) ms=(\d+)\n/g)].map(
+  [...log.matchAll(/ run\.finished thread=\S+ roundTrips=(\d+) ms=(\d+)/g)].map(
     ([, trips, ms]) => [Number(trips), Number(ms)] as const,
   );
 

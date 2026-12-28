@@ -2,12 +2,22 @@
  * Turns what the app already reports into log lines. It names steps, decisions and outcomes; what
  * people and agents wrote, and what a step read or changed, stays out.
  */
-import type { HostUiResponse, SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
+import type {
+  HostUiResponse,
+  SessionDriverEvent,
+  SessionRef,
+  SessionTokenCounts,
+} from "@pi-gui/session-driver";
 import type { DesktopAppState } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
-import { isMahoragaNote, screenOutcomeOf } from "../../contracts/screen-outcome";
-import { isOwnScreenTool, screenModeOf, screenToolName } from "../../contracts/screen-tools";
+import { freefallStepOf, isMahoragaNote, screenOutcomeOf } from "../../contracts/screen-outcome";
+import {
+  isFastScreenTool,
+  isOwnScreenTool,
+  screenModeOf,
+  screenToolName,
+} from "../../contracts/screen-tools";
 import { classifyToolCall, SCREEN_MODES } from "../mahoraga/surface";
 import type { LogValue, WriteLog } from "../platform/run-log";
 
@@ -17,6 +27,22 @@ interface RunningStep {
   readonly toolName: string;
   readonly input: Readonly<Record<string, unknown>>;
   readonly startedAt: number;
+  /** The `screen_do` or `screen_task` call that made this one. */
+  readonly partOf?: RunningStep | undefined;
+  /** Whether a look this step made was counted already. */
+  looked?: boolean;
+}
+
+interface Run {
+  readonly startedAt: number;
+  readonly tokensBefore: SessionTokenCounts | undefined;
+  tokens: SessionTokenCounts | undefined;
+  roundTrips: number;
+  /** When each screen step began and ended. */
+  readonly screenSteps: (readonly [number, number])[];
+  /** Freefall's number of the picture in the newest look. */
+  lastSeq?: number;
+  staleFrames: number;
 }
 
 /** The level check's own questions; any other extension's title may quote what someone wrote. */
@@ -55,7 +81,7 @@ export function createActivityLog(
   const steps = new Map<string, RunningStep>();
   const questions = new Map<string, { readonly thread: string; readonly title: string }>();
   const filed = new Set<string>();
-  const runs = new Map<string, { readonly startedAt: number; roundTrips: number }>();
+  const runs = new Map<string, Run>();
   let level: string | undefined;
   let defaultModel: string | undefined;
   let screenModel: string | undefined;
@@ -71,7 +97,9 @@ export function createActivityLog(
   const endRun = (thread: string, timestamp: string): Fields => {
     const run = runs.get(thread);
     forgetRun(thread);
-    return run ? { roundTrips: run.roundTrips, ms: Date.parse(timestamp) - run.startedAt } : {};
+    if (!run) return {};
+    const ms = Date.parse(timestamp) - run.startedAt;
+    return { roundTrips: run.roundTrips, ms, ...screenNumbers(run) };
   };
 
   const noteFile = (sessionRef: SessionRef) => {
@@ -102,10 +130,19 @@ export function createActivityLog(
       const thread = event.sessionRef.sessionId;
       switch (event.type) {
         case "sessionUpdated": {
-          const { status, config } = event.snapshot;
+          const { status, config, usage } = event.snapshot;
+          const run = runs.get(thread);
           if (status !== "running") forgetRun(thread);
-          else if (!runs.has(thread)) {
-            runs.set(thread, { startedAt: Date.parse(event.timestamp), roundTrips: 0 });
+          else if (run) run.tokens = usage?.totals;
+          else {
+            runs.set(thread, {
+              startedAt: Date.parse(event.timestamp),
+              tokensBefore: usage?.totals,
+              tokens: usage?.totals,
+              roundTrips: 0,
+              screenSteps: [],
+              staleFrames: 0,
+            });
             write("run.started", {
               thread,
               model: config?.modelId && `${config.provider ?? "?"}:${config.modelId}`,
@@ -118,20 +155,25 @@ export function createActivityLog(
           if (run) run.roundTrips += 1;
           break;
         }
-        case "toolStarted":
+        case "toolStarted": {
+          const parent = steps.get(`${thread}/${event.parentCallId}`);
           steps.set(`${thread}/${event.callId}`, {
             toolName: event.toolName,
             input: isRecord(event.input) ? event.input : {},
             startedAt: Date.parse(event.timestamp),
+            partOf: parent && isFastScreenTool(parent.toolName) ? parent : undefined,
           });
           write("step.started", { thread, call: event.callId, tool: event.toolName });
           noteFile(event.sessionRef);
           break;
+        }
         case "toolFinished": {
           const key = `${thread}/${event.callId}`;
           const step = steps.get(key);
           steps.delete(key);
           if (!step) break;
+          const run = runs.get(thread);
+          if (run) countScreenStep(run, step, event);
           write("step.finished", {
             thread,
             call: event.callId,
@@ -151,10 +193,13 @@ export function createActivityLog(
             write("permission.asked", { thread, question: event.request.title });
           }
           break;
-        case "runCompleted":
+        case "runCompleted": {
+          const run = runs.get(thread);
+          if (run) run.tokens = event.snapshot.usage?.totals;
           write("run.finished", { thread, ...endRun(thread, event.timestamp) });
           noteFile(event.sessionRef);
           break;
+        }
         case "runFailed":
           write("run.failed", {
             thread,
@@ -210,6 +255,54 @@ export function createActivityLog(
       });
       return state;
     },
+  };
+}
+
+/**
+ * `screen_do` and `screen_task` count as one step each, with the steps they make inside. A script
+ * and `screen_work` do more than work the screen, so there only the steps they make count. A step
+ * that was held back never reached the screen, and its time is that of the question.
+ */
+function countScreenStep(
+  run: Run,
+  step: RunningStep,
+  { success, output, timestamp }: Extract<SessionDriverEvent, { type: "toolFinished" }>,
+): void {
+  const { toolName, input, partOf, startedAt } = step;
+  const fast = isFastScreenTool(toolName);
+  if (!fast && screenToolName(toolName) === undefined) return;
+  const real = freefallStepOf({ toolName, input, output, status: success ? "success" : "error" });
+  if (real.status === "error" && wasHeldBack(real.output)) return;
+  if (!partOf) run.screenSteps.push([startedAt, Date.parse(timestamp)]);
+
+  // The look of `screen_do` is also in its own result, and it is still one look.
+  if (step.looked || !(fast || screenToolName(toolName) === "observe")) return;
+  const seq = textsOf(output)
+    .map((text) => parsed([text]).seq)
+    .filter((value) => typeof value === "number")
+    .at(-1);
+  if (seq === undefined) return;
+  if (partOf) partOf.looked = true;
+  if (seq === run.lastSeq) run.staleFrames += 1;
+  run.lastSeq = seq;
+}
+
+function screenNumbers({ screenSteps, staleFrames, tokensBefore, tokens }: Run): Fields {
+  if (screenSteps.length === 0) return {};
+  let screenMs = 0;
+  let countedTo = 0;
+  for (const [from, to] of [...screenSteps].sort(([one], [other]) => one - other)) {
+    screenMs += Math.max(0, to - Math.max(from, countedTo));
+    countedTo = Math.max(countedTo, to);
+  }
+  // The totals are the whole session's.
+  const read = tokens && tokensBefore ? tokens.cacheRead - tokensBefore.cacheRead : 0;
+  const asked = tokens && tokensBefore ? read + tokens.input - tokensBefore.input : 0;
+  return {
+    screenSteps: screenSteps.length,
+    screenMs,
+    staleFrames,
+    cacheHitPct: asked > 0 ? Math.round((read / asked) * 100) : undefined,
   };
 }
 
