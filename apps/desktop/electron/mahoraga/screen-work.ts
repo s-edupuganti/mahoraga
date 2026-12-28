@@ -27,7 +27,7 @@ import {
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import { redact } from "../platform/run-log";
-import { dropPictures, type Message, saveCapture } from "./captures";
+import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./captures";
 import { runLines, screenDo } from "./screen-fast-tools";
 import { screenWorkerPrompt } from "./screen-guide";
 
@@ -105,19 +105,20 @@ function needsFreefallModel(toolName: string, input: Readonly<Record<string, unk
   );
 }
 
-function countWords({ outcomes }: Count): string {
+function countWords({ outcomes, steps }: Count): string {
+  if (steps === 0) return "Mahoraga counted no step at all.";
   const counted = [...outcomes].map(([outcome, times]) => `${times} ${WORDS[outcome]}`);
   return counted.length === 0
-    ? "Mahoraga counted no step that acts; it only looked."
+    ? "Mahoraga counted no step that acts, only looks."
     : `Mahoraga counted the steps that act: ${counted.join(", ")}.`;
 }
 
 /** How the work ended. The model's word counts only as far as the steps bear it out. */
-function claimedOutcome(report: string, { outcomes }: Count): ScreenOutcome {
+function claimedOutcome(report: string, { outcomes, steps }: Count): ScreenOutcome {
   const claim = /^\W*(done|partly done|not done)\b/i.exec(report)?.[1]?.toLowerCase();
   if (claim === "not done") return "stopped";
   if (claim === "partly done") return "partly";
-  if (claim === undefined) return "unclear";
+  if (claim === undefined || steps === 0) return "unclear";
   if (outcomes.size === 0 || outcomes.has("ran") || outcomes.has("partly")) return "ran";
   return outcomes.has("practised") ? "practised" : "unclear";
 }
@@ -153,10 +154,7 @@ function beforeEachRequest(session: AgentSession, check: () => void): void {
   const before = agent.transformContext;
   agent.transformContext = async (messages, signal) => {
     check();
-    // The older pictures say nothing about the screen of now, and each one costs.
-    return dropPictures((before ? await before(messages, signal) : messages) as Message[], {
-      keepNewest: true,
-    });
+    return keepNewestPicture((before ? await before(messages, signal) : messages) as Message[]);
   };
 }
 
@@ -383,7 +381,7 @@ export function createScreenWork(
           `the person chose another model for the screen. Hand the job to ${SCREEN_WORK} instead.`,
         );
       }
-      return toolName === "read" && /\.captures\//.test(String(input.path))
+      return readsCapture(toolName, input)
         ? notRunReason(surface, "the person chose another model for the screen and its pictures.")
         : undefined;
     },

@@ -172,7 +172,7 @@ The person may choose a screen model in Settings > Models. Without that choice, 
 - **Nothing that uses a model inside Freefall runs:** `freefall_run_task`, and act lines such as `point "Save"` that name a thing instead of a place. Freefall's own safety check is outside Mahoraga's reach, and uses the model set in Freefall, if there is one.
 - **It ends at once** on Stop, on a steering message, and when the person changes the choice. The choice is checked before every step and every request to the model.
 - **Limits:** `LIMITS` in that file, for steps, working time and cost by Pi's prices. They are checked between steps, so a step is never cut in half. At a limit the model may only report. One more try ends the job.
-- **The result does not rest on the model's word.** It has the report, marked as text that may quote the screen, and Mahoraga's own count of what ran. "Done" without one step that ran is shown as "Screen work".
+- **The result does not rest on the model's word.** It has the report, marked as text that may quote the screen, and Mahoraga's own count of what ran. If it says "Done" but took no step, or every acting step failed or was refused, the row says only "Screen work".
 - **A model that is gone, cannot see pictures or fails is named,** with what the person can do. No other model takes over.
 
 ## What is saved

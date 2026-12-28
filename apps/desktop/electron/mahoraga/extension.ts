@@ -19,7 +19,7 @@ import type {
 import { FREEFALL_STOPPED_NOTE, foundFreefallStopped } from "../../contracts/screen-outcome";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
 import { screenRequestWords } from "../../contracts/screen-words";
-import { dropPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
+import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { everyTimeReason } from "./every-time";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
@@ -181,8 +181,7 @@ export function createMahoragaExtension(options: {
       }
     });
     pi.on("context", async ({ messages }, ctx) => {
-      if (screenWork?.other(ctx))
-        return { messages: dropPictures(messages, { keepNewest: false }) };
+      if (screenWork?.other(ctx)) return { messages: dropScreenPictures(messages) };
       const sessionFile = ctx.sessionManager.getSessionFile();
       return sessionFile
         ? { messages: await shortenOlderCaptures(sessionFile, messages) }

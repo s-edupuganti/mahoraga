@@ -434,6 +434,14 @@ test("a no reaches the worker, and a claim of done is not repeated as fact", asy
   expect(pi.rows().at(-1)?.[1]).toBe("Screen work with Eyes One: Open the calculator");
 });
 
+test("a claim of done without a single step is not shown as work", async () => {
+  const pi = await startPi({ choice: EYES, chat: [handOver], eyes: [{ text: "Done: opened." }] });
+  await pi.session.prompt("Open it.");
+  expect(pi.steps).toEqual([]);
+  expect(pi.rows().at(-1)?.[1]).toBe("Screen work with Eyes One: Open the calculator");
+  expect(pi.result()).toContain("Mahoraga counted no step at all.");
+});
+
 test("practice mode is not reported as work", async () => {
   const pi = await startPi({
     choice: EYES,
@@ -543,7 +551,7 @@ test("Stop before the other model has begun means it never begins", async () => 
       const { prompt } = session;
       session.prompt = (...args) => {
         const running = prompt.apply(session, args);
-        void pi.session.abort();
+        pi.session.abort().catch(() => undefined);
         return running;
       };
     },
