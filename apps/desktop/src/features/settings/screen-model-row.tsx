@@ -45,27 +45,33 @@ export function ScreenModelRow({
             : t("screenModel.sameDescription")
         }
       >
-        {choice ? (
-          <button className="button button--secondary" type="button" onClick={() => onChange(null)}>
-            {t("screenModel.same")}
-          </button>
-        ) : null}
-        <SettingsSelect
-          label={t("screenModel.title")}
-          options={[
-            { value: SAME_AS_CHAT, label: t("screenModel.same") },
-            ...offered.map(({ model, selection }) => ({
-              value: modelKey(selection),
-              label: `${model.providerName} · ${model.label}`,
-            })),
-          ]}
-          value={choice ? modelKey(choice) : SAME_AS_CHAT}
-          onChange={(value) =>
-            onChange(
-              offered.find(({ selection }) => modelKey(selection) === value)?.selection ?? null,
-            )
-          }
-        />
+        <div className="settings-row__actions">
+          {choice ? (
+            <button
+              className="button button--secondary"
+              type="button"
+              onClick={() => onChange(null)}
+            >
+              {t("screenModel.same")}
+            </button>
+          ) : null}
+          <SettingsSelect
+            label={t("screenModel.title")}
+            options={[
+              { value: SAME_AS_CHAT, label: t("screenModel.same") },
+              ...offered.map(({ model, selection }) => ({
+                value: modelKey(selection),
+                label: `${model.providerName} · ${model.label}`,
+              })),
+            ]}
+            value={choice ? modelKey(choice) : SAME_AS_CHAT}
+            onChange={(value) =>
+              onChange(
+                offered.find(({ selection }) => modelKey(selection) === value)?.selection ?? null,
+              )
+            }
+          />
+        </div>
       </SettingsRow>
       {choice && models && !connected ? (
         <div className="settings-row">
