@@ -199,3 +199,19 @@ test("first-launch setup shows the level and saves a new choice", async () => {
     await harness.close();
   }
 });
+
+test("someone who used the app before levels were saved stays at look", async () => {
+  const userDataDir = await makeUserDataDir();
+  await writeFile(join(userDataDir, "ui-state.json"), JSON.stringify({ version: 12 }));
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("permission-level-before")],
+    envOverrides: { MAHORAGA_LEVEL: undefined },
+    testMode: "background",
+  });
+  try {
+    const levels = await openGeneralSettings(await harness.firstWindow());
+    await expect(levels.getByRole("radio", { name: "Look" })).toBeChecked();
+  } finally {
+    await harness.close();
+  }
+});

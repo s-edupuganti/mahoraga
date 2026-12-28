@@ -320,7 +320,9 @@ export const en = {
   "setup.model.connected": "Connected. New chats use {name}.",
   "setup.screen.title": "Let it use your screen",
   "setup.screen.body":
-    "Optional. Turn on Freefall for each of these in System Settings. If macOS asks, quit and reopen Freefall.",
+    "Optional. Turn on Freefall for each of these in System Settings. If Freefall is not in a list, press + there and pick it from Applications. If macOS asks to quit and reopen it, say yes.",
+  "setup.screen.choose":
+    "Optional. Mahoraga uses Freefall for this. Pick how it may work, and Mahoraga sets it up for you.",
   "setup.screen.screen-recording": "Screen Recording",
   "setup.screen.screen-recording.why": "See what is on your screen",
   "setup.screen.accessibility": "Accessibility",
@@ -338,7 +340,19 @@ export const en = {
   "setup.screen.status.needs-permission": "Freefall is waiting for permission.",
   "setup.screen.status.ready": "Ready. Your chats can use the screen.",
   "setup.screen.practising":
-    "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, open Freefall and choose a real model.",
+    "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, pick a mode below.",
+  "setup.screen.drive": "Drive mode (recommended)",
+  "setup.screen.drive.why": "Uses your real mouse and keyboard while it works. Esc twice stops it.",
+  "setup.screen.background.why":
+    "Background leaves your mouse and keyboard to you, but does not work in every app.",
+  "setup.screen.shares":
+    "Pictures of your screen go only to the model you connect here. Freefall itself sends nothing.",
+  "setup.screen.restarts": "Changing this restarts Freefall.",
+  "setup.screen.useDrive": "Turn on Drive",
+  "setup.screen.useBackground": "Use Background",
+  "setup.screen.mode.drive": "Drive is on.",
+  "setup.screen.mode.background": "Background is on.",
+  "setup.screen.mode.guide": "Guide is on: it points at things, but never clicks or types.",
   "setup.level.drive":
     "You are at Drive: the agent runs commands, changes files, and clicks and types without asking. It still asks every time before it deletes, publishes or sends something. Pick a lower level if you want it to ask more.",
   "setup.settings": "Open full settings",

@@ -1,5 +1,5 @@
 import type { PermissionLevel, ScreenPermission } from "./mahoraga";
-import type { ScreenSetup } from "./setup";
+import type { ScreenSetup, ScreenSetupMode } from "./setup";
 import type {
   ExtensionViewOpenFile,
   DesktopExtensionViewInfo,
@@ -179,6 +179,7 @@ export const desktopIpc = {
   useRecommendedModel: "pi-gui:use-recommended-model",
   getScreenSetup: "pi-gui:get-screen-setup",
   openScreenApp: "pi-gui:open-screen-app",
+  useScreenMode: "pi-gui:use-screen-mode",
   openLogFolder: "pi-gui:open-log-folder",
   openScreenPermission: "pi-gui:open-screen-permission",
   listCustomProviders: "pi-gui:list-custom-providers",
@@ -834,6 +835,8 @@ export interface PiDesktopApi {
   /** Null when this launch does not offer first-launch setup. */
   getScreenSetup(): Promise<ScreenSetup | null>;
   openScreenApp(): Promise<void>;
+  /** Sets Freefall up in this mode and restarts it. Only after the person asked for it. */
+  useScreenMode(mode: ScreenSetupMode): Promise<void>;
   openLogFolder(): Promise<void>;
   openScreenPermission(permission: ScreenPermission): Promise<void>;
   listCustomProviders(): Promise<readonly CustomProviderConfig[]>;

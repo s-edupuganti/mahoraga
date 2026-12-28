@@ -178,6 +178,19 @@ export const zhCN: Partial<Messages> = {
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
+  "setup.screen.drive": "Drive（接管）模式（推荐）",
+  "setup.screen.drive.why": "工作时会使用你真实的鼠标和键盘。连按两次 Esc 即可停止。",
+  "setup.screen.choose":
+    "可选。Mahoraga 通过 Freefall 使用屏幕。选择工作方式，Mahoraga 会为你完成设置。",
+  "setup.screen.background.why":
+    "Background（后台）模式不占用你的鼠标和键盘，但并非在所有应用中都有效。",
+  "setup.screen.shares": "屏幕图像只会发送给你在这里连接的模型。Freefall 本身不发送任何内容。",
+  "setup.screen.restarts": "更改此项会重新启动 Freefall。",
+  "setup.screen.useDrive": "开启 Drive",
+  "setup.screen.useBackground": "使用 Background",
+  "setup.screen.mode.drive": "Drive 已开启。",
+  "setup.screen.mode.background": "Background 已开启。",
+  "setup.screen.mode.guide": "Guide 已开启：它会指出位置，但不会点击或输入。",
   "setup.level.drive":
     "当前为 Drive：智能体可以运行命令、更改文件、点击和输入，无需询问。在删除、发布或发送内容之前，它每次仍会询问。如果希望它多问一些，请选择较低的级别。",
   "permissionLevel.title": "权限级别",
