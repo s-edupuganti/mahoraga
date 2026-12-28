@@ -1,10 +1,16 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { PermissionLevel } from "../../contracts/mahoraga";
-import { screenOutcomeOf } from "../../contracts/screen-outcome";
+import { FREEFALL_STOPPED_NOTE, screenOutcomeOf } from "../../contracts/screen-outcome";
 import { screenRefusalWords, screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import {
+  POLL_MS,
+  pollEvery,
+  POST_ACT_SETTLE_MS,
+  runLines,
+} from "../../electron/mahoraga/screen-fast-tools";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 type Content = readonly { readonly type: string; readonly text?: string }[];
@@ -222,17 +228,87 @@ test("a batch whose mode the look contradicts is not claimed as done", async () 
   expect((await harness.run("screen_do", CLICKS)).words).toMatch(/^Screen step: /);
 });
 
-test("an act call Freefall refuses is shown as failed, with a look", async () => {
+const NOT_LOOKED = "There is no fresh picture: Mahoraga did not look after this step.";
+const LOOK_YOURSELF = `${NOT_LOOKED} To see the screen, call screen_do with no lines.`;
+
+test("an act call Freefall refuses is shown as failed, without a look", async () => {
   const reason = "drive requires explicit app consent";
   const error = new Error(`Error executing tool freefall_act: ${reason}`);
   const harness = await load("drive", "drive", acting("drive", error));
   expect(await harness.run("screen_do", CLICKS)).toMatchObject({
-    texts: [error.message, expect.any(String)],
-    pictures: 1,
+    texts: [error.message, LOOK_YOURSELF],
+    pictures: 0,
     outcome: "failed",
     words: 'Do on screen: open "Calculator"; click 10 20',
     refusal: `Freefall said: ${reason}`,
   });
+  expect(harness.steps).toEqual(["act"]);
+});
+
+test("a task Freefall does not start is shown as failed, without a look", async () => {
+  const harness = await load("drive", "drive", () => new Error("a task is already running"));
+  const done = await harness.run("screen_task", { text: "Export the chart" });
+  expect(done).toMatchObject({
+    texts: ["a task is already running", LOOK_YOURSELF],
+    pictures: 0,
+    outcome: "failed",
+  });
+  expect(harness.steps).toEqual(["run_task"]);
+});
+
+test("a stopped Freefall is not looked at, and the agent is not told to look", async () => {
+  const stopped = "click 10 20 (error: mode_unavailable)";
+  for (const [replies, outcome, mark] of [
+    [['open "Calculator" (error: mode_unavailable)'], "stopped", undefined],
+    [[CLICKED[0] ?? "", stopped], "partly", "Acts in a live app"],
+  ] as const) {
+    const harness = await load("drive", "drive", acting("drive", replies));
+    const done = await harness.run("screen_do", CLICKS);
+    expect(done).toMatchObject({ pictures: 0, outcome, mark });
+    expect(done.texts).toEqual([...replies, FREEFALL_STOPPED_NOTE, NOT_LOOKED]);
+    expect(harness.steps).toEqual(["act"]);
+  }
+});
+
+test("a step that may have changed the screen is given a moment before the look", async () => {
+  const times: [string, number][] = [];
+  const executeTool = (tool: string) => {
+    times.push([tool.slice(PREFIX.length), Date.now()]);
+    return Promise.resolve({
+      result: { content: [{ type: "text", text: "wait 1 (ok)" }] },
+      isError: false,
+    });
+  };
+  const waited = async (lines: string[]) => {
+    times.length = 0;
+    await runLines({ lines }, undefined, { executeTool } as never, 150);
+    const [first, last] = [times.at(0)?.[1] ?? 0, times.at(-1)?.[1] ?? 0];
+    expect(times.at(-1)?.[0]).toBe("observe");
+    return last - first >= 140;
+  };
+  expect(POST_ACT_SETTLE_MS).toBe(200);
+  expect(await waited(["click 1 2"])).toBe(true);
+  expect(await waited(["wait 1", "press return"])).toBe(true);
+  expect(await waited(['point "the Save button"'])).toBe(true);
+  expect(await waited([])).toBe(false);
+  expect(await waited(["wait 1", 'point 1 2 "Here"'])).toBe(false);
+});
+
+test("stopping the run ends that moment at once, without a look", async () => {
+  const steps: string[] = [];
+  const abort = new AbortController();
+  const executeTool = (tool: string) => {
+    steps.push(tool.slice(PREFIX.length));
+    setTimeout(() => abort.abort(), 20);
+    return Promise.resolve({
+      result: { content: [{ type: "text", text: "click 1 2 (ok)" }] },
+      isError: false,
+    });
+  };
+  const startedAt = Date.now();
+  await runLines({ lines: ["click 1 2"] }, abort.signal, { executeTool } as never, 5_000);
+  expect(Date.now() - startedAt).toBeLessThan(2_000);
+  expect(steps).toEqual(["act"]);
 });
 
 test("at the look level the inner step asks once, exactly as a direct call would", async () => {
@@ -267,7 +343,7 @@ test("at the point level screen_do points without asking, and asks for a click",
   expect(clicking.asked[0]).toContain("needs the drive level and you are at point");
 });
 
-test("an inner step the person refuses comes back as not done, still with a look", async () => {
+test("an inner step the person refuses comes back as not done, without a look", async () => {
   for (const [name, input] of [
     ["screen_do", CLICKS],
     ["screen_task", { text: "Export the chart" }],
@@ -280,10 +356,11 @@ test("an inner step the person refuses comes back as not done, still with a look
     harness.refuse();
     const done = await harness.run(name, input);
     expect(done.texts[0]).toContain("The user said no to this screen step.");
-    expect(done).toMatchObject({ pictures: 1, outcome: "stopped", mark: undefined });
+    expect(done.texts.slice(1)).toEqual([LOOK_YOURSELF]);
+    expect(done).toMatchObject({ pictures: 0, outcome: "stopped", mark: undefined });
     expect(done.words).toMatch(/^Not done: /);
     expect(harness.asked).toHaveLength(1);
-    expect(calls).toEqual(["observe"]);
+    expect(calls).toEqual([]);
   }
 });
 
@@ -395,8 +472,7 @@ test("a task whose status cannot be read is stopped, not waited for", async () =
   expect(harness.steps).toEqual(["run_task", "task_status", "stop", "observe"]);
 });
 
-test("a five-minute wait stays inside pi's limit of 256 recorded inner steps", async () => {
-  const { POLL_MS, pollEvery } = await import("../../electron/mahoraga/screen-fast-tools");
+test("a five-minute wait stays inside pi's limit of 256 recorded inner steps", () => {
   expect(pollEvery(60)).toBe(POLL_MS);
   expect((300 * 1_000) / pollEvery(300)).toBeLessThanOrEqual(200);
 });

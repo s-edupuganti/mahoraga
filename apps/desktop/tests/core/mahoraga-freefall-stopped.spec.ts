@@ -37,7 +37,6 @@ const REFUSED_ROWS = [
   ["Looked at the screen", "screendone"],
   ['Not done: point 20 11 "Apple menu"', "screenstopped"],
   ['Not done: point 20 11 "Apple menu"', "screenstopped"],
-  ["Looked at the screen", "screendone"],
   ["Not done: move 20 11; click 20 11", "screenstopped"],
 ] as const;
 
@@ -141,7 +140,7 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
 
       await test.step("one button is there, under the newest refused step, and nothing was reopened", async () => {
         await expect(reopen).toHaveCount(1);
-        await expect(rows.nth(4).getByRole("button", { name: REOPEN })).toBeVisible();
+        await expect(rows.nth(3).getByRole("button", { name: REOPEN })).toBeVisible();
         expect(existsSync(freefall.opened)).toBe(false);
         for (const theme of ["light", "dark"] as const) {
           await window.evaluate((mode) => globalThis.window.piApp?.setThemeMode(mode), theme);
@@ -156,7 +155,7 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
 
       await test.step("the keyboard reaches it, and one press opens Freefall again in its mode", async () => {
         const before = await connections();
-        await rows.nth(4).locator(".timeline-tool__header").focus();
+        await rows.nth(3).locator(".timeline-tool__header").focus();
         await window.keyboard.press("Tab");
         await expect(reopen).toBeFocused();
         await window.keyboard.press("Enter");
@@ -175,8 +174,8 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
 
       await test.step("the next step works", async () => {
         await send(window, "Go on");
-        await expect(rows.nth(5).locator(".timeline-tool__label")).toHaveText(/click 20 11$/);
-        await expect(rows.nth(5).locator(".timeline-tool__meta-inline")).toContainText("done");
+        await expect(rows.nth(4).locator(".timeline-tool__label")).toHaveText(/click 20 11$/);
+        await expect(rows.nth(4).locator(".timeline-tool__meta-inline")).toContainText("done");
         await expect(reopen).toHaveCount(0);
       });
 
@@ -186,7 +185,7 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
         await send(window, "Again");
         await reopen.click();
         await freefall.quit();
-        const notice = rows.nth(6).getByTestId("stopped-screen");
+        const notice = rows.nth(5).getByTestId("stopped-screen");
         await expect(notice).toContainText("could not be reopened from here", { timeout: 70_000 });
         await expect(lost).toBeHidden();
         await notice.getByRole("button", { name: "Open setup" }).click();
@@ -203,7 +202,7 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
         await send(window, "Once more");
         await expect(window.getByTestId("stopped-screen")).toHaveCount(1);
         await reopen.click();
-        const notice = rows.nth(7).getByTestId("stopped-screen");
+        const notice = rows.nth(6).getByTestId("stopped-screen");
         await expect(notice).toContainText("could not be reopened from here", { timeout: 20_000 });
         expect(await readFile(freefall.opened, "utf8")).toBe("opened\nopened\n");
         await notice.getByRole("button", { name: "Open setup" }).click();

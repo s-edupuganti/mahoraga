@@ -7,9 +7,10 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { wasHeldBack } from "../../contracts/held-step";
-import type { FastScreenDetails } from "../../contracts/screen-outcome";
+import { foundFreefallStopped, type FastScreenDetails } from "../../contracts/screen-outcome";
 import {
   freefallToolName,
+  onlyPoints,
   SCREEN_DO,
   SCREEN_TASK,
   screenModeOf,
@@ -17,6 +18,8 @@ import {
 import { screenModeFromResult } from "./surface";
 
 export const POLL_MS = 300;
+/** Freefall answers a look with its newest picture, which may be from before the step. */
+export const POST_ACT_SETTLE_MS = 200;
 const MAX_POLLS = 200;
 const DEFAULT_SECONDS = 60;
 const MAX_SECONDS = 300;
@@ -28,7 +31,8 @@ type FastResult = AgentToolResult<FastScreenDetails>;
 
 const DO_INPUT = Type.Object({
   lines: Type.Array(Type.String(), {
-    description: "Freefall command lines, run in order. Leave empty to only look.",
+    description:
+      "Freefall command lines, run in order: open, click, double, drag, scroll, type, press, wait or point, in the form your instructions give. Put predictable steps in one call, and a step that deletes, publishes, sends or pays in a call of its own. Leave empty to only look.",
   }),
 });
 
@@ -85,17 +89,42 @@ function withLook(
   };
 }
 
+const NOT_LOOKED = "There is no fresh picture: Mahoraga did not look after this step.";
+
+/** For a step that failed, was held back or found Freefall stopped. */
+function withoutLook(step: Outcome, stopped = false): FastResult {
+  const { content, details } = withLook(step, step.result.content, undefined);
+  const note = stopped
+    ? NOT_LOOKED
+    : `${NOT_LOOKED} To see the screen, call ${SCREEN_DO} with no lines.`;
+  return { content: [...content, textPart(note)], details };
+}
+
 export async function runLines(
   { lines }: Static<typeof DO_INPUT>,
   signal: AbortSignal | undefined,
   ctx: Pick<ExtensionToolContext, "executeTool">,
+  settleMs = POST_ACT_SETTLE_MS,
 ): Promise<FastResult> {
   const look = () => ctx.executeTool(freefallToolName("observe"), {});
   if (lines.length === 0) {
     const seen = await look();
     return withLook(seen, seen.result.content, undefined);
   }
-  const acted = await ctx.executeTool(freefallToolName("act"), { lines });
+  const act = freefallToolName("act");
+  const acted = await ctx.executeTool(act, { lines });
+  // A step that was held back is an error too.
+  if (acted.isError) return withoutLook(acted);
+  const reply = {
+    toolName: act,
+    input: { lines },
+    output: acted.result,
+    status: "success",
+  } as const;
+  if (foundFreefallStopped(reply)) return withoutLook(acted, true);
+  if (!onlyPoints({ lines })) {
+    await delay(settleMs, undefined, signal ? { signal } : {}).catch(() => undefined);
+  }
   return withLook(acted, acted.result.content, signal?.aborted ? undefined : await look());
 }
 
@@ -158,7 +187,7 @@ async function runTask(
   const reply = started.result.content;
   if (started.isError) {
     if (signal?.aborted && !wasHeldBack(started.result)) await stopTask(ctx);
-    return withLook(started, reply, await look());
+    return withoutLook(started);
   }
   const { status, outcome, problem } = await followTask(
     replyField(reply, "task_id"),
@@ -177,7 +206,7 @@ export const screenDo: ToolDefinition<typeof DO_INPUT, FastScreenDetails> = {
   name: SCREEN_DO,
   label: "Do on screen",
   description:
-    "Run Freefall command lines on this Mac's screen, then look. Returns Freefall's reply to each line, the mode it is in and a fresh picture, in one result.",
+    "Run Freefall command lines on this Mac's screen, then look. Returns Freefall's reply to each line, the mode it is in and a fresh picture, in one result. It does not look after a step that was refused or failed.",
   parameters: DO_INPUT,
   execute: (_id, params, signal, _onUpdate, ctx) => runLines(params, signal, ctx),
 };

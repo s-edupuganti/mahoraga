@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { PERMISSION_LEVELS, type PermissionLevel } from "../../contracts/mahoraga";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
-import { screenGuide } from "../../electron/mahoraga/screen-guide";
+import { screenGuide, screenWorkerPrompt } from "../../electron/mahoraga/screen-guide";
 
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
 const TOOLS = ["bash", ...["observe", "act", "point", "set_mode"].map(screen)];
@@ -68,7 +68,6 @@ test("above talk it says how to look, what each mode can do, and to do the work 
       'drive: the same lines use the real pointer and keyboard, and `open "Name"` brings that app to the front',
       "dry-run: nothing really happens",
       "Prefer screen_do for act then check",
-      "Send a whole sequence as several lines in one call",
       "If you have screen_task",
       "Never poll freefall_task_status and never wait with sleep in the shell",
       "Never ask the person to click, open or bring something forward for you",
@@ -81,7 +80,30 @@ test("above talk it says how to look, what each mode can do, and to do the work 
     }
     expect(guide, level).not.toContain("Demo model");
     expect(guide, level).not.toContain("freefall_point");
-    expect(guide.length, level).toBeLessThan(2_600);
+    expect(guide.length, level).toBeLessThan(3_500);
+  }
+});
+
+test("both prompts teach the lines, whole sequences by keyboard, and the newest picture only", () => {
+  for (const prompt of [screenGuide("drive", TOOLS) ?? "", screenWorkerPrompt("drive")]) {
+    for (const part of [
+      'open "App"',
+      "click X Y [left|right]",
+      "double X Y",
+      "drag X1 Y1 X2 Y2",
+      "scroll X Y DX DY",
+      'type "text"',
+      "press cmd+l",
+      "wait 300",
+      'point X Y "label"',
+      "only from the newest picture",
+      '`open "Calculator"`, `wait 400`, `type "7+5"`, `press return`',
+      "Prefer keyboard shortcuts",
+      "deletes, publishes, sends or pays goes in a call of its own",
+    ]) {
+      expect(prompt.split(part).length - 1, part).toBeGreaterThanOrEqual(1);
+    }
+    expect(prompt.split("scroll X Y").length - 1).toBe(1);
   }
 });
 
