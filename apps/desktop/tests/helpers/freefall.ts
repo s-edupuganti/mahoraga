@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -15,7 +15,8 @@ const MCP_FIXTURE = resolve(
  * A stand-in for an installed, open Freefall: its bundle, readiness file and control socket.
  * `needsToken` makes it refuse a request without its token, as releases after 0.3.2 do. `mcp` are
  * options of its stand-in MCP server. Its local model's address is `localModels`, by default one
- * where nothing listens, so a test never asks this Mac's own model server.
+ * where nothing listens, so a test never asks this Mac's own model server. `port` is the one its
+ * brain starts on.
  */
 export async function makeFreefall(
   home: string,
@@ -24,6 +25,7 @@ export async function makeFreefall(
     version = "0.3.2",
     mcp = [] as readonly string[],
     localModels = "http://127.0.0.1:9/v1",
+    port = 8765,
   } = {},
 ) {
   const appPath = join(home, "Freefall.app");
@@ -31,9 +33,10 @@ export async function makeFreefall(
   const bin = join(appPath, "Contents", "Resources", "brain", "python", "bin");
   await mkdir(bin, { recursive: true });
   const python = join(bin, "python3");
+  const toolPorts = join(home, "tool-ports");
   await writeFile(
     python,
-    `#!/bin/sh\nexec "${process.execPath}" "${MCP_FIXTURE}" "${markerDir}" ${mcp.join(" ")}\n`,
+    `#!/bin/sh\necho "$FREEFALL_PORT" >> "${toolPorts}"\nexec "${process.execPath}" "${MCP_FIXTURE}" "${markerDir}" ${mcp.join(" ")}\n`,
   );
   await chmod(python, 0o755);
   const config = join(home, ".config", "freefall");
@@ -72,9 +75,6 @@ export async function makeFreefall(
     );
   await record();
   const token = needsToken ? randomBytes(32).toString("hex") : undefined;
-  if (token) {
-    await writeFile(join(home, ".freefall", "control-8765.token"), `${token}\n`, { mode: 0o600 });
-  }
   const brain: Server = createServer((socket) => {
     socket.once("data", (chunk: Buffer) => {
       if (!answering) return void socket.destroy();
@@ -88,9 +88,16 @@ export async function makeFreefall(
       socket.end(`${JSON.stringify(held ? { error: "held" } : { value })}\n`);
     });
   });
-  await new Promise<void>((done) =>
-    brain.listen(join(home, ".freefall", "control-8765.sock"), done),
-  );
+  const control = (at: number, kind: "sock" | "token") =>
+    join(home, ".freefall", `control-${at}.${kind}`);
+  const listen = async (at: number) => {
+    // Freefall also replaces a socket file that was left there.
+    await rm(control(at, "sock"), { force: true });
+    if (token) await writeFile(control(at, "token"), `${token}\n`, { mode: 0o600 });
+    await new Promise<void>((done) => brain.listen(control(at, "sock"), done));
+  };
+  const quit = () => new Promise<void>((done) => brain.close(() => done()));
+  await listen(port);
   return {
     appPath,
     markerDir,
@@ -110,6 +117,26 @@ export async function makeFreefall(
     answer: (next: boolean) => {
       answering = next;
     },
+    /** Its brain starts again on another port, as when another program has the usual one. */
+    moveTo: async (next: number) => {
+      await quit();
+      await listen(next);
+    },
+    /** Leaves a socket file nobody listens on, as a brain that was killed does. */
+    leaveStale: async (at: number) => {
+      const server = createServer();
+      await new Promise<void>((done) => server.listen(control(at, "sock") + "~", done));
+      await rename(control(at, "sock") + "~", control(at, "sock"));
+      await new Promise<void>((done) => server.close(() => done()));
+    },
+    /** The port each start of its tools was given. */
+    toolPorts: async (): Promise<string[]> =>
+      existsSync(toolPorts) ? (await readFile(toolPorts, "utf8")).trim().split("\n") : [],
+    /** Shows its app as running, though it has no window; `end` closes it. */
+    keepRunning: () => {
+      const app = spawn("/bin/sleep", ["600"], { argv0: executable, stdio: "ignore" });
+      return { end: () => app.kill() };
+    },
     opened,
     /** The settings Mahoraga saved for it; none before it saved any. */
     settings: async (): Promise<Record<string, unknown>> => {
@@ -119,7 +146,7 @@ export async function makeFreefall(
       const { stdout } = await promisify(execFile)("/usr/bin/plutil", args);
       return JSON.parse(stdout) as Record<string, unknown>;
     },
-    quit: () => new Promise<void>((done) => brain.close(() => done())),
+    quit,
   };
 }
 

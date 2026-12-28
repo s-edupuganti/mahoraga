@@ -12,6 +12,11 @@ const MODE_INTERVAL_MS = 5_000;
 /** Freefall allows its own brain 25 seconds to start. */
 const START_GRACE_MS = 40_000;
 
+/** The state, and for a ready Freefall the port its screen tools have to use. */
+export type FreefallState =
+  | Exclude<ScreenCompanionState, { readonly status: "ready" }>
+  | (Extract<ScreenCompanionState, { readonly status: "ready" }> & { readonly port: number });
+
 /**
  * Opens Freefall and keeps track of whether its screen tools would work. `freefall mcp` only
  * relays to the running Freefall app. Without one it captures the screen itself, under this app's
@@ -19,8 +24,8 @@ const START_GRACE_MS = 40_000;
  * connected.
  */
 export class FreefallCompanion implements ScreenCompanion {
-  private current: ScreenCompanionState = { status: "stopped" };
-  private readonly listeners = new Set<(state: ScreenCompanionState) => void>();
+  private current: FreefallState = { status: "stopped" };
+  private readonly listeners = new Set<(state: FreefallState) => void>();
   private timer: NodeJS.Timeout | undefined;
   private watching = false;
   private launched = false;
@@ -32,11 +37,11 @@ export class FreefallCompanion implements ScreenCompanion {
 
   constructor(private readonly host: FreefallHost) {}
 
-  state(): ScreenCompanionState {
+  state(): FreefallState {
     return this.current;
   }
 
-  subscribe(listener: (state: ScreenCompanionState) => void): () => void {
+  subscribe(listener: (state: FreefallState) => void): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -55,11 +60,18 @@ export class FreefallCompanion implements ScreenCompanion {
     clearTimeout(this.timer);
   }
 
-  /** Opens Freefall again after it was closed. */
+  /**
+   * Opens Freefall again after it was closed. One that is open but failed to connect is closed
+   * first: it does not always try again by itself. Only for the person's own click.
+   */
   async open(): Promise<void> {
     const appPath = this.host.findApp();
     if (!appPath) return;
     this.launched = true;
+    if (this.current.status === "failed" && (await this.host.isRunning(appPath))) {
+      this.set({ status: "starting" });
+      await this.host.quit(appPath);
+    }
     this.seenRunning = false;
     this.startingSince = undefined;
     this.set({ status: "starting" });
@@ -128,7 +140,7 @@ export class FreefallCompanion implements ScreenCompanion {
     this.set(next);
   }
 
-  private set(next: ScreenCompanionState): void {
+  private set(next: FreefallState): void {
     if (isDeepStrictEqual(next, this.current)) return;
     if (next.status !== "ready") {
       this.lastMode = undefined;
@@ -146,7 +158,7 @@ export class FreefallCompanion implements ScreenCompanion {
       .catch((error: unknown) => console.error("[freefall] checking Freefall failed", error));
   }
 
-  private async inspect(): Promise<ScreenCompanionState> {
+  private async inspect(): Promise<FreefallState> {
     const appPath = this.host.findApp();
     if (!appPath) return { status: "not-installed" };
 
@@ -167,6 +179,7 @@ export class FreefallCompanion implements ScreenCompanion {
       return {
         status: "ready",
         mcp: { command: freefallPython(appPath), args: ["-m", "freefall", "mcp"] },
+        port: brain.port,
       };
     }
 
@@ -177,7 +190,7 @@ export class FreefallCompanion implements ScreenCompanion {
       return this.startingUntil(
         brain.kind === "error"
           ? `Freefall is open but not answering: ${brain.message}`
-          : "Freefall is open but not connected. Restart it from setup.",
+          : "Freefall is open but not connected. Restart it to use the screen.",
       );
     }
 
@@ -191,7 +204,7 @@ export class FreefallCompanion implements ScreenCompanion {
         return { status: "failed", message: `Freefall could not be opened: ${reason}` };
       }
     }
-    return this.startingUntil("Freefall did not open. Start it again from setup.");
+    return this.startingUntil("Freefall did not open. Try to start it again.");
   }
 
   private missingPermissions(): ScreenPermission[] {
@@ -203,7 +216,7 @@ export class FreefallCompanion implements ScreenCompanion {
     ];
   }
 
-  private startingUntil(failure: string): ScreenCompanionState {
+  private startingUntil(failure: string): FreefallState {
     this.startingSince ??= this.host.now();
     // A failure keeps its answer until something changes, instead of starting over.
     if (

@@ -146,6 +146,8 @@ The layer does not hide these, because hiding them would be wrong:
 - **A person can stop Freefall, and only a person may lift that.** Esc twice, or its Stop button, makes Freefall's app answer every line with `error: mode_unavailable`, before it sends any input. Looking still works. See below.
 - **Freefall's reply counts for more than the remembered mode.** In guide mode it refuses every click, so a click it accepted proves the mode was old. The row then says "Screen step", never "Pointed", and is marked "May have acted in a live app". The same goes for dry-run, unless the reply says "simulated" or the look right after it, in `screen_do`, still reports dry-run: then it says "Only practised".
 - **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match, as above. Shell tools are always there.
+- **Freefall can move.** When another program has Freefall's usual port, 8765, it uses the next free one, up to 8775. `electron/freefall/host.ts` asks the port that worked last, and tries the others only when that one stops working, so two that answer do not take turns. The tools are given the same port as `FREEFALL_PORT`, and open threads get new ones when it changes. On a wrong port, `freefall mcp` would not reach the app and would capture the screen itself.
+- **A lost connection is not repaired automatically.** After 40 seconds the state is "failed". Mahoraga keeps checking every 2 seconds, so a Freefall that connects later is used at once, also in open threads. Restarting it is the person's click in setup. The run log has the port of each connection.
 - **Screen steps carry pictures.** Only the newest goes to the model (`electron/mahoraga/captures.ts`).
 
 ### When Freefall was stopped
@@ -205,6 +207,7 @@ In `apps/desktop/tests`:
 - `unit/mahoraga-yes-lasts.spec.ts`: how long a yes lasts, on the real Pi
 - `core/mahoraga-levels.spec.ts`: the questions in the app, at Look and at Drive
 - `core/mahoraga-scheduled-yes.spec.ts`: a scheduled run that nobody answers, and one that gets its yes
+- `unit/freefall-host.spec.ts` and `core/freefall-reconnect.spec.ts`: Freefall on another port, and connected again after a failure
 - `unit/freefall-extension.spec.ts` and `core/freefall-offered-tools.spec.ts`: which screen tools the model is offered
 - `unit/stopped-screen.spec.ts` and `core/mahoraga-freefall-stopped.spec.ts`: Freefall was stopped, and the person lets it continue
 - `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app

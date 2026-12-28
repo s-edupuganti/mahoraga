@@ -11,6 +11,9 @@ import { createFreefallChoices, type FreefallChoices } from "./choices";
 const execFileAsync = promisify(execFile);
 const ASK_TIMEOUT_MS = 5_000;
 const QUIT_TIMEOUT_MS = 10_000;
+/** The port Freefall's brain uses, and the ones after it that it moves to while another program has it. */
+const FIRST_PORT = 8765;
+const LAST_PORT = 8775;
 /** Asks the app to quit as its own menu does. Killing it would leave its brain running. */
 const QUIT_SCRIPT = `function run([appPath]) {
   ObjC.import("AppKit");
@@ -29,12 +32,13 @@ export interface FreefallReadiness {
 
 /**
  * How Freefall's brain answered. `offline` is a brain with no Freefall app connected to it. Of a
- * `value` only the mode is kept, so the picture `observe` sends goes no further.
+ * `value` only the mode is kept, so the picture `observe` sends goes no further. Its `port` is the
+ * one `freefall mcp` needs to reach the same brain.
  */
 export type BrainReply =
   | { readonly kind: "no-brain" }
   | { readonly kind: "offline" }
-  | { readonly kind: "value"; readonly mode?: string }
+  | { readonly kind: "value"; readonly port: number; readonly mode?: string }
   | { readonly kind: "error"; readonly message: string };
 
 export interface FreefallHost {
@@ -47,7 +51,10 @@ export interface FreefallHost {
   /** Resolves once Freefall is closed. */
   quit(appPath: string): Promise<void>;
   readonly choices: FreefallChoices;
-  /** `tasks` reads no screen; `observe` succeeds only when Freefall can see it. */
+  /**
+   * `tasks` reads no screen, and looks for Freefall on its other ports when the last one does not
+   * work. `observe` asks the one `tasks` found, and succeeds only when Freefall can see the screen.
+   */
   ask(request: "tasks" | "observe"): Promise<BrainReply>;
   now(): number;
 }
@@ -72,8 +79,25 @@ export function createFreefallHost(
     "Freefall",
     "readiness.json",
   );
-  // `freefall mcp` reaches the app through this same socket.
-  const socketPath = path.join(home, ".freefall", "control-8765.sock");
+  // `freefall mcp` reaches the app through these same sockets.
+  const control = (port: number, kind: "sock" | "token") =>
+    path.join(home, ".freefall", `control-${port}.${kind}`);
+  const askAt = (port: number, request: string) =>
+    askBrain(port, control(port, "sock"), control(port, "token"), request);
+  // Kept while it works, so a second Freefall that answers too changes nothing.
+  let lastPort = FIRST_PORT;
+  const findBrain = async (): Promise<BrainReply> => {
+    const last = await askAt(lastPort, "tasks");
+    if (last.kind === "value") return last;
+    const others: Promise<BrainReply>[] = [];
+    for (let port = FIRST_PORT; port <= LAST_PORT; port += 1) {
+      if (port !== lastPort && existsSync(control(port, "sock"))) others.push(askAt(port, "tasks"));
+    }
+    const replies = [last, ...(await Promise.all(others))];
+    const found = replies.find((reply) => reply.kind === "value");
+    if (found) lastPort = found.port;
+    return found ?? replies.find((reply) => reply.kind !== "no-brain") ?? last;
+  };
   const isRunning = async (appPath: string) => {
     const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
     try {
@@ -83,7 +107,6 @@ export function createFreefallHost(
       return false;
     }
   };
-  const tokenPath = path.join(home, ".freefall", "control-8765.token");
   return {
     findApp: () => appPaths.find((appPath) => existsSync(freefallPython(appPath))),
     version: readVersion,
@@ -102,7 +125,7 @@ export function createFreefallHost(
       }
     },
     choices: createFreefallChoices(home),
-    ask: (request) => askBrain(socketPath, tokenPath, request),
+    ask: (request) => (request === "tasks" ? findBrain() : askAt(lastPort, request)),
     now: () => Date.now(),
   };
 }
@@ -145,7 +168,12 @@ function readToken(tokenPath: string): string | undefined {
   }
 }
 
-function askBrain(socketPath: string, tokenPath: string, request: string): Promise<BrainReply> {
+function askBrain(
+  port: number,
+  socketPath: string,
+  tokenPath: string,
+  request: string,
+): Promise<BrainReply> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let connected = false;
@@ -164,14 +192,14 @@ function askBrain(socketPath: string, tokenPath: string, request: string): Promi
       socket.write(`${JSON.stringify({ op: request, token })}\n`);
     });
     socket.on("data", (chunk: Buffer) => chunks.push(chunk));
-    socket.on("end", () => finish(parseReply(Buffer.concat(chunks).toString("utf8"))));
+    socket.on("end", () => finish(parseReply(port, Buffer.concat(chunks).toString("utf8"))));
     socket.on("error", (error) =>
       finish(connected ? { kind: "error", message: error.message } : { kind: "no-brain" }),
     );
   });
 }
 
-function parseReply(text: string): BrainReply {
+function parseReply(port: number, text: string): BrainReply {
   let reply: unknown;
   try {
     reply = JSON.parse(text);
@@ -184,8 +212,8 @@ function parseReply(text: string): BrainReply {
     if ("value" in reply) {
       const { value } = reply;
       return isRecord(value) && typeof value.mode === "string"
-        ? { kind: "value", mode: value.mode }
-        : { kind: "value" };
+        ? { kind: "value", port, mode: value.mode }
+        : { kind: "value", port };
     }
   }
   return { kind: "error", message: "Freefall sent an unreadable answer" };

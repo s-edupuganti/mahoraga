@@ -178,6 +178,7 @@ export const zhCN: Partial<Messages> = {
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
+  "setup.screen.restart": "重新启动 Freefall",
   "setup.screen.install": "安装 Freefall",
   "setup.screen.install.body":
     "可选。Mahoraga 通过 Freefall 使用屏幕，这是一款独立的免费开源应用。",

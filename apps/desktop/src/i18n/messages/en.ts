@@ -339,6 +339,7 @@ export const en = {
   "setup.screen.allowed": "Allowed",
   "setup.screen.allow": "Open {name} settings",
   "setup.screen.open": "Open Freefall",
+  "setup.screen.restart": "Restart Freefall",
   "setup.screen.install": "Install Freefall",
   "setup.screen.install.body":
     "Optional. Mahoraga uses Freefall for this, a separate free and open-source app.",
