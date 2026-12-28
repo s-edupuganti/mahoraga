@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="only light" />
+    <title>Freefall lab</title>
+    <style>
+      body {
+        align-items: center;
+        background: #fff;
+        color: #000;
+        display: flex;
+        flex-direction: column;
+        font: 700 20px/1.2 system-ui;
+        gap: 2.5vh;
+        height: 100vh;
+        justify-content: center;
+        margin: 0;
+        overflow: hidden;
+      }
+      /* The colours are those in picture.mjs, which finds the page by them. */
+      .mark {
+        background: #f0f;
+        height: 40px;
+        position: fixed;
+        width: 40px;
+      }
+      #parity {
+        background: #fff;
+        height: 40px;
+        position: fixed;
+        top: 8px;
+        width: 40px;
+      }
+      #count {
+        font-size: min(18vh, 14vw);
+        font-variant-numeric: tabular-nums;
+        line-height: 1;
+      }
+      #target-btn,
+      #target-input {
+        border: 3px solid #000;
+        border-radius: 0;
+        box-sizing: border-box;
+        height: 80px;
+        width: min(60vw, 480px);
+      }
+      #target-btn {
+        appearance: none;
+        background: #0050ff;
+      }
+      #target-input {
+        background: #ffe600;
+        color: #000;
+        font: 700 20px system-ui;
+        padding: 0 12px;
+      }
+      #frames {
+        font-variant-numeric: tabular-nums;
+      }
+      #frames i {
+        background: #000;
+        display: inline-block;
+        height: 14px;
+        margin-left: 6px;
+        visibility: hidden;
+        width: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="mark" style="left: 8px; top: 8px"></div>
+    <div class="mark" style="right: 8px; top: 8px"></div>
+    <div class="mark" style="bottom: 8px; left: 8px"></div>
+    <div class="mark" style="bottom: 8px; right: 8px"></div>
+    <!-- Black after an odd number of clicks, so a picture shows whether it is from after the newest. -->
+    <div id="parity"></div>
+    <div id="count">COUNT: 0</div>
+    <button id="target-btn" type="button" aria-label="Count up"></button>
+    <input
+      id="target-input"
+      type="text"
+      aria-label="Lab text"
+      autocomplete="off"
+      autocorrect="off"
+      maxlength="100"
+      spellcheck="false"
+    />
+    <div id="frames">FRAME <span>0</span><i></i><i></i><i></i><i></i></div>
+    <script>
+      const REPORT_MS = 200;
+      const FRAME_MS = 500;
+      const button = document.getElementById("target-btn");
+      const input = document.getElementById("target-input");
+      const page = crypto.randomUUID();
+      let [n, clicks, edits, frames, unanswered] = [0, 0, 0, 0, 0];
+      let lastClick = null;
+
+      const rectOf = (element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      // A page does not know how high the browser's bars are, so this is its best guess.
+      const onScreen = ({ x, y, width, height }) => ({
+        x: screenX + (outerWidth - innerWidth) / 2 + x,
+        y: screenY + outerHeight - innerHeight + y,
+        width,
+        height,
+      });
+
+      async function report() {
+        n += 1;
+        const state = {
+          page,
+          n,
+          visible: document.visibilityState === "visible",
+          focused: document.hasFocus(),
+          clicks,
+          lastClick,
+          edits,
+          inputValue: input.value,
+          inputFocused: document.activeElement === input,
+          marks: [...document.querySelectorAll(".mark")].map(rectOf),
+          button: rectOf(button),
+          buttonOnScreen: onScreen(rectOf(button)),
+          input: rectOf(input),
+          parity: rectOf(document.getElementById("parity")),
+        };
+        try {
+          await fetch("state", { method: "POST", body: JSON.stringify(state) });
+          unanswered = 0;
+        } catch {
+          unanswered += 1;
+        }
+        if (unanswered < 3) return;
+        clearInterval(reporting);
+        clearInterval(drawing);
+        document.body.textContent = "The lab has ended. You can close this tab.";
+      }
+
+      button.addEventListener(
+        "click",
+        ({ type, isTrusted, clientX, clientY, screenX, screenY }) => {
+          clicks += 1;
+          lastClick = { type, isTrusted, clientX, clientY, screenX, screenY };
+          document.getElementById("count").textContent = `COUNT: ${clicks}`;
+          document.getElementById("parity").style.background = clicks % 2 ? "#000" : "#fff";
+          report();
+        },
+      );
+      input.addEventListener("input", () => {
+        edits += 1;
+        report();
+      });
+      for (const change of ["focus", "blur", "resize"]) addEventListener(change, report);
+      for (const change of ["focus", "blur"]) input.addEventListener(change, report);
+      document.addEventListener("visibilitychange", report);
+
+      const drawing = setInterval(() => {
+        frames += 1;
+        document.querySelector("#frames span").textContent = frames;
+        document.querySelectorAll("#frames i").forEach((block, index) => {
+          block.style.visibility = index === frames % 4 ? "visible" : "hidden";
+        });
+      }, FRAME_MS);
+      const reporting = setInterval(report, REPORT_MS);
+      report();
+    </script>
+  </body>
+</html>
