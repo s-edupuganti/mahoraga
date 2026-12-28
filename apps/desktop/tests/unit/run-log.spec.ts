@@ -237,16 +237,18 @@ test("a fast screen step says what became of it, without its text", () => {
 });
 
 /** One run in one thread, fed second by second, and the line it ends with. */
+type Used = Readonly<Record<"input" | "cacheRead" | "cacheWrite", number>>;
+
 function screenRuns() {
   const { activity, lines } = setUp();
   const at = (second: number, sessionId = "s-1") => ({
     sessionRef: { workspaceId: "w", sessionId },
     timestamp: new Date(Date.UTC(2026, 11, 26, 0, 0, 0, second * 1000)).toISOString(),
   });
-  const snapshot = (status: "running" | "idle", used?: { input: number; cacheRead: number }) =>
+  const snapshot = (status: "running" | "idle", used?: Used) =>
     ({ status, ...(used ? { usage: { totals: used } } : {}) }) as SessionSnapshot;
   return {
-    start: (second: number, sessionId?: string, used?: { input: number; cacheRead: number }) =>
+    start: (second: number, sessionId?: string, used?: Used) =>
       activity.sessionEvent({
         ...at(second, sessionId),
         type: "sessionUpdated",
@@ -276,11 +278,7 @@ function screenRuns() {
         success,
         output,
       }),
-    finish: (
-      second: number,
-      sessionId?: string,
-      used?: { input: number; cacheRead: number },
-    ): string | undefined => {
+    finish: (second: number, sessionId?: string, used?: Used): string | undefined => {
       activity.sessionEvent({
         ...at(second, sessionId),
         type: "runCompleted",
@@ -436,9 +434,10 @@ test("a stopped run passes nothing on to the next, and threads do not mix", () =
 });
 
 test("a run with screen steps says how much of what it sent was cached", () => {
-  const cached = (before: [number, number] | undefined, after: [number, number] | undefined) => {
-    const used = (pair: [number, number] | undefined) =>
-      pair && { input: pair[0], cacheRead: pair[1] };
+  type Totals = readonly [input: number, cacheRead: number, cacheWrite?: number];
+  const cached = (before: Totals | undefined, after: Totals | undefined) => {
+    const used = (totals: Totals | undefined) =>
+      totals && { input: totals[0], cacheRead: totals[1], cacheWrite: totals[2] ?? 0 };
     const run = screenRuns();
     run.start(0, "s-1", used(before));
     run.begin(0, "c0", screen("observe"));
@@ -447,6 +446,9 @@ test("a run with screen steps says how much of what it sent was cached", () => {
   };
   // The totals are the whole session's, so only what this run added counts.
   expect(cached([1000, 0], [1100, 200])).toBe("67");
+  // Claude counts what it writes to the cache apart from the rest of what it was sent.
+  expect(cached([10, 1000, 500], [20, 1600, 890])).toBe("60");
+  expect(cached([0, 0, 0], [0, 0, 400])).toBe("0");
   expect(cached([5, 5], [5, 5])).toBeUndefined();
   expect(cached(undefined, [10, 10])).toBeUndefined();
   expect(cached([0, 0], undefined)).toBeUndefined();
