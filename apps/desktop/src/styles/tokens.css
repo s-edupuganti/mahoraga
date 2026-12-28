@@ -115,7 +115,7 @@
   /* ---- Surface marks: where a step ran (chat, shell or screen) ----------- */
   --surface-chat: var(--muted-soft);
   --surface-shell: var(--accent);
-  --surface-screen: var(--warning);
+  --surface-screen: var(--warning-ink-strong);
 
   /* ---- Semantic status signals — color = state, never decoration --------- */
   /* One coherent language across sidebar / terminal / diff / notifications:  */

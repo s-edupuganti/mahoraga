@@ -5,6 +5,7 @@ import { themePresetIds } from "../../contracts/desktop-state";
 import {
   contrastRatio,
   deriveThemeTokens,
+  mix,
   themePresets,
   themeTokensFor,
   type ResolvedTheme,
@@ -40,6 +41,25 @@ test("every preset keeps text readable in both variants", () => {
       );
       expect(ratio("--find-match-ink", "--find-match-bg"), label).toBeGreaterThanOrEqual(3);
       expect(ratio("--find-active-ink", "--find-active-bg"), label).toBeGreaterThanOrEqual(3);
+    }
+  }
+});
+
+test("the screen label is readable on its own tint in every theme", () => {
+  const css = ["tokens.css", "timeline.css"]
+    .map((name) => readFileSync(join(stylesDir, name), "utf8"))
+    .join("");
+  const token = /--surface-screen: var\((--[a-z-]+)\)/.exec(css)?.[1] as `--${string}`;
+  const tint = Number(/color-mix\(in srgb, var\(--surface-mark\) (\d+)%/.exec(css)?.[1]) / 100;
+  expect(tint).toBeGreaterThan(0);
+  for (const preset of themePresets) {
+    for (const variant of variants) {
+      const tokens = themeTokensFor(preset.id, variant);
+      const label = `${preset.id} ${variant}`;
+      const ink = tokens[token]!;
+      const pill = mix(tokens["--main"], ink, tint);
+      expect(contrastRatio(ink, pill), label).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(ink, tokens["--main"]), label).toBeGreaterThanOrEqual(4.5);
     }
   }
 });

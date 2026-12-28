@@ -243,6 +243,8 @@ export function deriveThemeTokens(seedValue: ThemeSeed, variant: ResolvedTheme):
     "--success-ink": mix(added, ink, pick(0.4, 0.35)),
     "--warning": warning,
     "--warning-ink": warningInk,
+    // Small text on a tint of itself, which is never further from the page than a tint of the ink.
+    "--warning-ink-strong": deepenForContrast(warningInk, ink, mix(main, ink, 0.14), 4.5),
     "--surface-overlay": alpha(ink, pick(0.025, 0.04)),
     "--surface-overlay-hover": alpha(ink, pick(0.05, 0.07)),
     "--surface-overlay-border": alpha(ink, 0.12),
