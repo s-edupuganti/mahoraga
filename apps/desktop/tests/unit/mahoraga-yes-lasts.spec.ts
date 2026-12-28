@@ -30,6 +30,7 @@ async function startPi(replies: Reply[], onAsk: (session: AgentSession) => unkno
       createMahoragaExtension({
         settings: () => ({ defaultLevel: "look", shellFirst: true }),
         ownFolders: { app: join(root, "app"), agent: agentDir },
+        screen: { subscribe: () => () => undefined },
       }),
       (api) => {
         api.registerProvider("scripted", {

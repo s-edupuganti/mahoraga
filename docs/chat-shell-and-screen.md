@@ -75,6 +75,8 @@ Below the level a step needs, the person is asked. A yes covers that kind of act
 
 "The person's next message" is Pi's `message_start` event for a user message. Pi sends it when the agent takes a message up: a prompt, a queued follow-up, a steering message, or a message from another thread. A retry or a compaction restarts the agent without one, so a yes lasts through those. `unit/mahoraga-yes-lasts.spec.ts` runs the real Pi to check this.
 
+A yes is for the level the question named. Freefall's mode can change while the question waits or is open, so the step is judged again after the yes. If it now needs a higher level, it does not run: the person is asked once more, for that level.
+
 A screen task handed to Freefall (`run_task`, also through `screen_task`) is one step, however long the job. The question says that one yes covers the whole job.
 
 Switching Freefall's mode needs the level of the mode it switches to.
@@ -99,9 +101,10 @@ The chat row is a tripwire, not a wall. A tool with a harmless name can still se
 
 The layer does not hide these, because hiding them would be wrong:
 
-- **Freefall has a mode, and it changes what a step means.** The same click may be refused, only practised or really made. The extension remembers the last mode Freefall reported. When a step may have changed it, the mode is unknown and the next action counts as Drive.
+- **Freefall has a mode, and it changes what a step means.** The same click may be refused, only practised or really made. The extension remembers the last mode Freefall reported, one for all threads. It forgets it when a step may have changed it, when a screen step fails (a look too), and when Freefall goes away or comes back. The mode is then unknown and the next action counts as Drive, until a look settles it. A look that began before the newest change or look is ignored, since what it saw is older.
 - **A screen step's name is not enough afterwards.** The mode it ran in is saved with its result as `screenMode`, so the row still tells pointing from clicking after a restart.
 - **Freefall can answer "success" for something it refused.** `screenOutcomeOf` reads its reply line by line, so a refused click says "Not done" instead of "Clicked".
+- **Freefall's reply counts for more than the remembered mode.** In guide mode it refuses every click, so a click it accepted proves the mode was old. The row then says "Screen step", never "Pointed", and is marked "May have acted in a live app". The same goes for dry-run, unless the reply says "simulated" or the look right after it, in `screen_do`, still reports dry-run: then it says "Only practised".
 - **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match. Shell tools are always there.
 - **Screen steps carry pictures.** Only the newest goes to the model (`electron/mahoraga/captures.ts`).
 
@@ -111,13 +114,14 @@ Pi saves each step in the thread's session file: tool name, input, status and ou
 
 Two things are added to a step's saved result, because they could not be worked out later:
 
-- `screenMode`, as above
+- `screenMode`, as above, and for `screen_do` and `screen_task` whether the look right after confirmed it (`modeConfirmed`)
 - `nestedOutputs`: the replies of screen steps that ran inside a script, up to 32 KB, since Pi keeps only their input, status and error
 
 ## What the layer does not cover
 
 - **The Terminal panel is yours, not the agent's.** Commands you type there are not steps. They are not checked, marked or counted.
 - **It is a check, not a sandbox.** Once a command runs, the layer does not see what it does.
+- **A mode picked in Freefall's own menu is not noticed at once.** Freefall does not announce it. Until the next look or failed step, an action is still checked by the old mode, so a click can run without a question. The row does not hide it. Asking Freefall before each step is issue #132.
 - **"Cannot be undone" is a list of known cases.** For the shell it knows commands such as `rm` and `git push`. A step without the mark may still be hard to undo.
 - **Git's own settings are trusted in the thread's folder.** `git diff` or `git status` there counts as a read, though that project's Git settings can name a program for Git to start.
 - **It trusts the name `freefall`.** An MCP server the person adds under that name is treated as the screen.
@@ -149,5 +153,6 @@ In `apps/desktop/tests`:
 - `unit/mahoraga-extension.spec.ts`: the check on each step
 - `unit/mahoraga-yes-lasts.spec.ts`: how long a yes lasts, on the real Pi
 - `core/mahoraga-levels.spec.ts`: the questions in the app, at Look and at Drive
+- `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app
 - `unit/undo-mark.spec.ts` and `unit/screen-words.spec.ts`: marks and words
 - `core/mahoraga-mvp-walkthrough.spec.ts`: all three surfaces in one thread, then again after a restart

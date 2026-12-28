@@ -1102,6 +1102,7 @@ app
               defaultLevel: store.permissionLevel(),
             }),
             ownFolders: { app: configuredUserDataDir, agent: path.resolve(getAgentDir()) },
+            screen: screenCompanion,
           }),
         },
         {

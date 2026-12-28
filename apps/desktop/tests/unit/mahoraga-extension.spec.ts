@@ -1,12 +1,36 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { wasHeldBack } from "../../contracts/held-step";
-import { PERMISSION_LEVELS, type PermissionLevel } from "../../contracts/mahoraga";
+import {
+  PERMISSION_LEVELS,
+  type PermissionLevel,
+  type ScreenCompanionState,
+} from "../../contracts/mahoraga";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
-async function load(level: PermissionLevel, tools: readonly Partial<ToolInfo>[] = []) {
+/** Mahoraga itself, which every thread shares. */
+function startApp(level: PermissionLevel) {
+  let screenIs: (state: ScreenCompanionState) => void = () => undefined;
+  const extension = createMahoragaExtension({
+    settings: () => ({ defaultLevel: level, shellFirst: true }),
+    ownFolders: { app: "/own/app", agent: "/own/agent" },
+    screen: {
+      subscribe: (listener) => {
+        screenIs = listener;
+        return () => undefined;
+      },
+    },
+  });
+  return { extension, screenIs: (state: ScreenCompanionState) => screenIs(state) };
+}
+
+async function load(
+  level: PermissionLevel,
+  tools: readonly Partial<ToolInfo>[] = [],
+  app = startApp(level),
+) {
   const handlers = new Map<string, Handler>();
   const pi = {
     on: (event: string, handler: Handler) => {
@@ -15,10 +39,7 @@ async function load(level: PermissionLevel, tools: readonly Partial<ToolInfo>[] 
     },
     getAllTools: () => tools,
   } as unknown as ExtensionAPI;
-  await createMahoragaExtension({
-    settings: () => ({ defaultLevel: level, shellFirst: true }),
-    ownFolders: { app: "/own/app", agent: "/own/agent" },
-  })(pi);
+  await app.extension(pi);
   const asked: string[] = [];
   let answer: boolean | Promise<boolean> = true;
   let runSignal: AbortSignal | undefined;
@@ -40,6 +61,8 @@ async function load(level: PermissionLevel, tools: readonly Partial<ToolInfo>[] 
   });
   return {
     asked,
+    screenIs: app.screenIs,
+    otherThread: () => load(level, tools, app),
     setAnswer: (next: boolean | Promise<boolean>) => {
       answer = next;
     },
@@ -356,38 +379,12 @@ test("a mode change that fails or reports nothing readable forgets the mode", as
   expect(await harness.call(screen("act"), { lines: ["click #1"] })).toMatchObject({ block: true });
 });
 
-test("the screen mode is shared by every session of the app", async () => {
-  const sessions = [new Map<string, Handler>(), new Map<string, Handler>()];
-  const factory = createMahoragaExtension({
-    settings: () => ({ defaultLevel: "point", shellFirst: true }),
-    ownFolders: { app: "/own/app", agent: "/own/agent" },
-  });
-  for (const session of sessions) {
-    await factory({
-      on: (event: string, handler: Handler) => {
-        session.set(event, handler);
-        return () => undefined;
-      },
-    } as unknown as ExtensionAPI);
-  }
-  const ctx = { cwd: "/project", hasUI: false, ui: {} };
-  await sessions[0]?.get("tool_result")?.(
-    {
-      type: "tool_result",
-      toolCallId: "t1",
-      toolName: screen("observe"),
-      input: {},
-      content: [{ type: "text", text: '{"mode": "guide"}' }],
-      isError: false,
-    },
-    ctx,
-  );
-  expect(
-    await sessions[1]?.get("tool_call")?.(
-      { type: "tool_call", toolCallId: "t2", toolName: screen("act"), input: {} },
-      ctx,
-    ),
-  ).toBeUndefined();
+test("the screen mode is shared by every thread of the app", async () => {
+  const harness = await load("point");
+  const other = await harness.otherThread();
+  await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+  expect(await other.call(screen("act"), {})).toBeUndefined();
+  expect(other.asked).toEqual([]);
 });
 
 test("the question names a screen step and what it would do", async () => {
@@ -501,4 +498,161 @@ test("a look sent together with a task that names its own mode does not settle t
   await harness.result(screen("observe"), {}, '{"mode": "guide"}', false, "look");
   await harness.result(screen("run_task"), task, "{}", false, "task");
   expect(await runStep(harness, "act")).toBeUndefined();
+});
+
+const CLICK_LINE = { lines: ["click 1 2"] };
+
+async function expectModeForgotten(harness: Harness) {
+  harness.asked.length = 0;
+  harness.setAnswer(false);
+  expect(await harness.call(screen("act"), CLICK_LINE)).toMatchObject({ block: true });
+  expect(harness.asked).toEqual([expect.stringContaining("needs the drive level")]);
+}
+
+test("a screen step that fails forgets the mode, whatever the step was", async () => {
+  for (const tool of ["observe", "act", "point", "run_task", "task_status"]) {
+    const harness = await load("point");
+    await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+    await harness.result(screen(tool), {}, "Connection closed", true);
+    await expectModeForgotten(harness);
+  }
+});
+
+test("the mode is forgotten when Freefall goes away, and when it comes back", async () => {
+  const harness = await load("point");
+  for (const state of [
+    { status: "stopped" },
+    { status: "ready", mcp: { command: "freefall", args: [] } },
+  ] as const) {
+    await harness.result(screen("observe"), {}, '{"mode": "guide"}');
+    harness.screenIs(state);
+    await expectModeForgotten(harness);
+  }
+});
+
+test("a look that began before a newer mode change does not set the mode", async () => {
+  const harness = await load("point");
+  const other = await harness.otherThread();
+  const change = { mode: "drive" };
+  const beginLook = () => harness.call(screen("observe"), {}, true, "look");
+  const endLook = () => harness.result(screen("observe"), {}, '{"mode": "guide"}', false, "look");
+
+  await beginLook();
+  await other.call(screen("set_mode"), change);
+  await other.result(screen("set_mode"), change, '{"mode": "drive"}');
+  await endLook();
+  await expectModeForgotten(harness);
+
+  const task = { text: "Fill the form", mode: "drive" };
+  await beginLook();
+  await other.call(screen("run_task"), task);
+  await other.result(screen("run_task"), task, "{}");
+  await endLook();
+  await expectModeForgotten(harness);
+
+  await beginLook();
+  harness.screenIs({ status: "stopped" });
+  await endLook();
+  await expectModeForgotten(harness);
+
+  await beginLook();
+  await endLook();
+  expect(await harness.call(screen("act"), CLICK_LINE)).toBeUndefined();
+});
+
+test("of two looks the one that began last sets the mode, in whatever order they end", async () => {
+  for (const order of [
+    ["old", "new"],
+    ["new", "old"],
+  ]) {
+    const harness = await load("point");
+    await harness.call(screen("observe"), {}, true, "old");
+    await harness.call(screen("observe"), {}, true, "new");
+    for (const look of order) {
+      const mode = look === "new" ? "background" : "guide";
+      await harness.result(screen("observe"), {}, JSON.stringify({ mode }), false, look);
+    }
+    harness.setAnswer(false);
+    await harness.call(screen("act"), CLICK_LINE);
+    expect(harness.asked, order.join()).toEqual([expect.stringContaining("needs the act level")]);
+  }
+});
+
+/** A click asked about at the act level, with the question still open. */
+async function openQuestion(level: PermissionLevel = "point") {
+  const harness = await load(level);
+  await harness.result(screen("observe"), {}, '{"mode": "background"}');
+  let yes: () => void = () => undefined;
+  harness.setAnswer(new Promise((resolve) => (yes = () => resolve(true))));
+  const step = harness.call(screen("act"), CLICK_LINE);
+  await expect.poll(() => harness.asked).toHaveLength(1);
+  expect(harness.asked[0]).toContain("needs the act level");
+  const change = async (mode: string) =>
+    (await harness.otherThread()).result(screen("set_mode"), { mode }, JSON.stringify({ mode }));
+  return { harness, step, yes, change };
+}
+
+test("a yes does not run a step that needs more by then: it is asked about once more", async () => {
+  for (const [secondAnswer, outcome] of [
+    [true, undefined],
+    [false, { block: true, reason: expect.stringContaining("said no") as string }],
+  ] as const) {
+    const { harness, step, yes, change } = await openQuestion();
+    await change("drive");
+    harness.setAnswer(secondAnswer);
+    yes();
+    expect(await step).toEqual(outcome);
+    expect(harness.asked).toHaveLength(2);
+    expect(harness.asked[1]).toContain("needs the drive level");
+  }
+});
+
+test("a yes is asked for again when the mode was forgotten meanwhile", async () => {
+  const { harness, step, yes } = await openQuestion();
+  harness.screenIs({ status: "stopped" });
+  harness.setAnswer(false);
+  yes();
+  expect(await step).toMatchObject({ block: true });
+  expect(harness.asked[1]).toContain("needs the drive level");
+});
+
+test("a yes still counts when the step needs the same or less by then", async () => {
+  for (const mode of ["background", "guide"]) {
+    const { harness, step, yes, change } = await openQuestion();
+    await change(mode);
+    harness.setAnswer(false);
+    yes();
+    expect(await step, mode).toBeUndefined();
+    expect(harness.asked, mode).toHaveLength(1);
+  }
+});
+
+test("a stop closes the second question too", async () => {
+  const stop = new AbortController();
+  const harness = await load("point");
+  harness.stopWith(stop.signal);
+  await harness.result(screen("observe"), {}, '{"mode": "background"}');
+  let yes: (answer: boolean) => void = () => undefined;
+  harness.setAnswer(new Promise((resolve) => (yes = resolve)));
+  const step = harness.call(screen("act"), CLICK_LINE);
+  await expect.poll(() => harness.asked).toHaveLength(1);
+  await harness.result(screen("observe"), {}, '{"mode": "drive"}');
+  harness.setAnswer(new Promise<boolean>(() => undefined));
+  yes(true);
+  await expect.poll(() => harness.asked).toHaveLength(2);
+  stop.abort();
+  expect(await step).toMatchObject({ block: true });
+});
+
+test("a step that waited for its turn is asked about at the level it needs by then", async () => {
+  const harness = await load("point");
+  await harness.result(screen("observe"), {}, '{"mode": "background"}');
+  await Promise.all([
+    harness.call(screen("set_mode"), { mode: "background" }, true, "change"),
+    harness.call(screen("act"), CLICK_LINE, true, "act"),
+  ]);
+  expect(harness.asked).toEqual([
+    expect.stringContaining("needs the act level"),
+    expect.stringContaining("“click 1 2” needs the drive level"),
+  ]);
 });

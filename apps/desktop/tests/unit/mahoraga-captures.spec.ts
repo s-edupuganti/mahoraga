@@ -44,6 +44,7 @@ async function load(sessionFile: string | undefined) {
   await createMahoragaExtension({
     settings: () => ({ defaultLevel: "look", shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
+    screen: { subscribe: () => () => undefined },
   })({
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);

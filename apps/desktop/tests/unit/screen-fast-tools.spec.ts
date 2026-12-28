@@ -29,6 +29,7 @@ async function load(level: PermissionLevel, mode: string, freefall: Freefall) {
   await createMahoragaExtension({
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
+    screen: { subscribe: () => () => undefined },
   })({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
     registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
@@ -199,6 +200,19 @@ test("a practised, stopped or half-run batch never reads as done", async () => {
     const done = await (await load("drive", mode, acting(mode, replies))).run("screen_do", CLICKS);
     expect(done.outcome).toBe(outcome);
     expect(done.words).toContain(words);
+  }
+});
+
+test("a plain ok in dry-run is practice only while the look after it still says dry-run", async () => {
+  for (const [look, words, mark] of [
+    ['{"mode": "dry-run"}', /^Only practised: /, undefined],
+    ['{"mode": "drive"}', /^Screen step: /, "May have acted in a live app"],
+    [new Error("no screen frame"), /^Screen step: /, "May have acted in a live app"],
+  ] as const) {
+    const harness = await load("drive", "dry-run", (tool) => (tool === "act" ? CLICKED : look));
+    const done = await harness.run("screen_do", CLICKS);
+    expect(done.words).toMatch(words);
+    expect(done.mark).toBe(mark);
   }
 });
 

@@ -5,6 +5,7 @@ import {
   isFastScreenTool,
   onlyPoints,
   SCREEN_TASK,
+  screenModeEffect,
   screenModeOf,
   screenToolName,
   waitsOrTells,
@@ -19,6 +20,8 @@ export type ScreenOutcome = "ran" | "practised" | "partly" | "stopped" | "failed
 export interface FastScreenDetails {
   readonly step: { readonly status: "success" | "error"; readonly replies: number };
   readonly screenMode?: string;
+  /** Whether the look right after the step named the same mode. */
+  readonly modeConfirmed?: boolean;
   readonly outcome?: string;
 }
 
@@ -115,7 +118,9 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
   const lines = replyLines(step.output);
   if (lines.length === 0) return undefined;
 
-  const dryRun = screenModeOf(step.output) === "dry-run";
+  const mode = screenModeOf(step.output);
+  const confirmed = fastDetailsOf(step.output)?.modeConfirmed === true;
+  let shown = false;
   let acted = false;
   let practised = false;
   let stopped = tool === "act" && lines.length < askedLineCount(step.input);
@@ -125,18 +130,23 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
     if (outcome === undefined) return "unclear";
     if (outcome.startsWith("pointer ")) pointerEnds.push(outcome);
     else if (/^ok(?:,|$)/.test(outcome)) {
-      if (/^ok, simulated\b/.test(outcome) || (dryRun && !drawsOnScreen(line))) practised = true;
-      else acted ||= !waitsOrTells(line) && !MOVES_OR_LISTS.test(line);
+      const harmless = waitsOrTells(line) || MOVES_OR_LISTS.test(line);
+      if (/^ok, simulated\b/.test(outcome)) practised = true;
+      else if (drawsOnScreen(line)) shown = true;
+      else if (mode === "dry-run" && (confirmed || harmless)) practised = true;
+      else acted ||= !harmless;
     } else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
     else return "unclear";
   }
+  // Freefall never acts in these modes, so it was in another one.
+  if (acted && screenModeEffect(mode) === "points") return "unclear";
   // The pointer's own summary does not say what it sent; only the lines before it do.
   const explained = pointerEnds.every((end) =>
-    /^pointer (?:done|pressed)\b/.test(end) ? acted || practised || stopped : stopped,
+    /^pointer (?:done|pressed)\b/.test(end) ? shown || acted || practised || stopped : stopped,
   );
   if (!explained) return "unclear";
-  if (!stopped) return practised ? "practised" : "ran";
-  return acted ? "partly" : "stopped";
+  if (!stopped) return practised && !acted ? "practised" : "ran";
+  return shown || acted ? "partly" : "stopped";
 }
 
 /** Whether Freefall ran a step that could only draw or point, in whatever mode. */

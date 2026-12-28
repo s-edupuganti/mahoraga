@@ -1,7 +1,12 @@
 import type { ExtensionFactory, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { NestedOutput } from "@pi-gui/session-driver";
 import { levelTooLowReason, nobodyToAskReason, userSaidNoReason } from "../../contracts/held-step";
-import type { MahoragaSettings, PermissionLevel, Surface } from "../../contracts/mahoraga";
+import type {
+  MahoragaSettings,
+  PermissionLevel,
+  ScreenCompanion,
+  Surface,
+} from "../../contracts/mahoraga";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
 import { screenRequestWords } from "../../contracts/screen-words";
 import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
@@ -60,35 +65,54 @@ function stepQuestion(
 export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
   readonly ownFolders: OwnFolders;
+  readonly screen: Pick<ScreenCompanion, "subscribe">;
 }): ExtensionFactory {
-  // Unknown from the moment a call may change it until Freefall next reports one.
+  // Unknown from the moment it may have changed until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
+  // Counts looks and mode changes, so a look cannot undo what is newer than its own start.
+  let clock = 0;
+  let modeSetAt = 0;
+  const setMode = (mode: ScreenMode | undefined, at = ++clock) => {
+    screenMode = mode;
+    modeSetAt = at;
+  };
+  // Freefall starts again in a mode of its own choosing.
+  options.screen.subscribe(() => setMode(undefined));
   return (pi) => {
     const offerFastTools = fastScreenTools(pi);
     // The surface and kind of each step a yes still covers.
     const granted = new Set<string>();
     let lastQuestion: Promise<unknown> = Promise.resolve();
     const stepModes = new Map<string, ScreenMode>();
+    const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
     const letRun = ({ toolCallId, toolName, input }: ToolCallEvent) => {
       const screenTool = screenToolName(toolName);
       if (changesScreenMode(screenTool, input)) {
-        screenMode = undefined;
+        setMode(undefined);
+      } else if (screenTool === "observe") {
+        lookStarts.set(toolCallId, ++clock);
       } else if (screenMode && screenTool && SCREEN_ACT_TOOLS.has(screenTool)) {
         stepModes.set(toolCallId, screenMode);
       }
-      return undefined;
     };
     pi.on("tool_result", (event) => {
       const screenTool = screenToolName(event.toolName);
-      if (screenTool === "set_mode" || (screenTool === "observe" && !event.isError)) {
-        screenMode = event.isError ? undefined : screenModeFromResult(event.content);
-      } else if (changesScreenMode(screenTool, event.input)) {
-        screenMode = undefined;
-      }
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
       const stepMode = startMode === screenMode ? startMode : undefined;
+      if (screenTool && event.isError) {
+        // Freefall may be gone, or back in another mode.
+        setMode(undefined);
+      } else if (screenTool === "set_mode") {
+        setMode(screenModeFromResult(event.content));
+      } else if (changesScreenMode(screenTool, event.input)) {
+        setMode(undefined);
+      } else if (screenTool === "observe") {
+        const start = lookStarts.get(event.toolCallId) ?? ++clock;
+        if (start > modeSetAt) setMode(screenModeFromResult(event.content), start);
+      }
+      lookStarts.delete(event.toolCallId);
       if (event.parentToolCallId !== undefined) {
         const output = innerStepOutput(event, stepMode);
         if (output) innerOutputs.set(event.toolCallId, output);
@@ -132,48 +156,57 @@ export function createMahoragaExtension(options: {
     });
     pi.on("tool_call", async (event, ctx) => {
       const level = options.settings().defaultLevel;
-      const call = classifyToolCall(event.toolName, event.input, screenMode);
+      const { surface, kind } = classifyToolCall(event.toolName, event.input, screenMode);
       const ownSettings =
-        level === "drive" || call.surface === "screen" || call.kind === "read"
+        level === "drive" || surface === "screen" || kind === "read"
           ? undefined
           : ownSettingsHit(event.input, ctx.cwd, options.ownFolders);
       const everyTime = everyTimeReason(event.toolName, event.input, () => pi.getAllTools());
-      const step = `${call.surface} ${call.kind}`;
-      const decision = ownSettings
-        ? decide(level, "drive")
-        : decide(level, call.kind, granted.has(step));
+      // Never remembered: a yes to one settings change or delete must not open the next.
+      const remembered = !ownSettings && !everyTime;
+      // Judged afresh each time: the screen's mode can change while a question waits or is open.
+      const judge = () => {
+        const now = classifyToolCall(event.toolName, event.input, screenMode).kind;
+        const needs = ownSettings ? "drive" : now;
+        const step = `${surface} ${now}`;
+        return { needs, step, decision: decide(level, needs, remembered && granted.has(step)) };
+      };
+      const { needs, decision } = judge();
       if (decision === "allow" && !everyTime) {
-        return letRun(event);
+        letRun(event);
+        return undefined;
       }
-      const needed = requiredLevel(ownSettings ? "drive" : call.kind);
       if (decision === "block" || !ctx.hasUI) {
         return {
           block: true,
           reason:
             everyTime && decision !== "block"
-              ? nobodyToAskReason(call.surface)
-              : levelTooLowReason(call.surface, needed, level),
+              ? nobodyToAskReason(surface)
+              : levelTooLowReason(surface, requiredLevel(needs), level),
         };
       }
-      // Never remembered: a yes to one settings change or delete must not open the next.
-      const remembered = !ownSettings && !everyTime;
-      const [title, message] = ownSettings
-        ? ownSettingsQuestion(ownSettings, event.input)
-        : stepQuestion(event, call.surface, needed, level, everyTime);
       const { signal } = ctx;
-      // One question at a time, so a yes also answers a step of its kind that a script asked with it.
-      const answer = lastQuestion.then(async () => {
-        if (remembered && granted.has(step)) return true;
-        const saidYes = await ctx.ui.confirm(title, message, { signal });
-        if (saidYes && remembered) granted.add(step);
-        return saidYes;
-      });
-      lastQuestion = answer.catch(() => undefined);
-      if (await answer) return letRun(event);
-      return {
-        block: true,
-        reason: userSaidNoReason(call.surface),
+      const askUntilCovered = async (agreed?: PermissionLevel): Promise<boolean> => {
+        const { needs, step, decision } = judge();
+        const covered = agreed
+          ? decide(agreed, needs) === "allow"
+          : remembered && decision === "allow";
+        if (covered) {
+          letRun(event);
+          return true;
+        }
+        const needed = requiredLevel(needs);
+        const [title, message] = ownSettings
+          ? ownSettingsQuestion(ownSettings, event.input)
+          : stepQuestion(event, surface, needed, level, everyTime);
+        if (!(await ctx.ui.confirm(title, message, { signal }))) return false;
+        if (remembered) granted.add(step);
+        return askUntilCovered(needed);
       };
+      // One question at a time, so a yes also answers a step of its kind that a script asked with it.
+      const answer = lastQuestion.then(() => askUntilCovered());
+      lastQuestion = answer.catch(() => undefined);
+      return (await answer) ? undefined : { block: true, reason: userSaidNoReason(surface) };
     });
   };
 }
