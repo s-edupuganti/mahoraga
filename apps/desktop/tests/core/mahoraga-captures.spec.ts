@@ -21,7 +21,19 @@ const MCP_FIXTURE = resolve(
   "../../../../packages/pi-sdk-driver/test/fixtures/mcp-stdio-server.mjs",
 );
 const OBSERVE = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_observe`;
-const LOOKS = 3;
+const SCRIPT = `
+for (let i = 0; i < 2; i += 1) {
+  const look = await tools.${OBSERVE}({});
+  for (const part of look.content) if (part.type === "image") image(part);
+}
+`;
+const TURNS = [
+  { tool: OBSERVE, args: {} },
+  { tool: OBSERVE, args: {} },
+  { tool: OBSERVE, args: {} },
+  { tool: "codemode", args: { code: SCRIPT } },
+  { tool: OBSERVE, args: {} },
+];
 
 const lookResults = (request: ScriptedChatRequest) =>
   request.messages.filter((message) => message.role === "tool").map((message) => message.content);
@@ -30,13 +42,11 @@ const pictures = (request: ScriptedChatRequest) =>
 
 function scriptAgent(request: ScriptedChatRequest): ScriptedReply {
   if (!request.toolNames.includes("bash")) return { text: "Thread title" };
-  if (lookResults(request).length >= LOOKS) return { text: "Done looking." };
-  return request.toolNames.includes(OBSERVE)
-    ? { tool: OBSERVE, args: {} }
-    : { text: "No screen tools yet." };
+  if (!request.toolNames.includes(OBSERVE)) return { text: "No screen tools yet." };
+  return TURNS[lookResults(request).length] ?? { text: "Done looking." };
 }
 
-test("the model is sent only the newest screen picture, and every picture is on disk", async () => {
+test("older screen pictures leave in batches, also those of a script, and every one is on disk", async () => {
   test.setTimeout(120_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
@@ -55,6 +65,7 @@ test("the model is sent only the newest screen picture, and every picture is on 
       defaultProvider: "scripted-test",
       defaultModel: "scripted",
       enabledModels: ["scripted-test/scripted"],
+      defaultTools: ["+codemode"],
     }),
   );
   await writeFile(
@@ -98,7 +109,7 @@ test("the model is sent only the newest screen picture, and every picture is on 
     const window = await harness.firstWindow();
     await createNamedThread(window, "Screen thread");
     const composer = window.getByTestId("composer");
-    await composer.fill("Look at the screen three times.");
+    await composer.fill("Look at the screen a few times.");
     await composer.press("Enter");
     await expect(window.getByTestId("transcript")).toContainText("Done looking.");
 
@@ -108,28 +119,31 @@ test("the model is sent only the newest screen picture, and every picture is on 
       if (!request) throw new Error(`The model was never asked after ${looks} looks`);
       return request;
     };
-    const seen = [1, 2, 3].map((looks) => pictures(afterLooks(looks)));
-    expect(seen.map((urls) => urls.length)).toEqual([1, 1, 1]);
-    expect(new Set(seen.flat()).size).toBe(LOOKS);
+    const turns = TURNS.map((_, turn) => afterLooks(turn + 1));
+    const seen = turns.map(pictures);
+    expect(seen.map((urls) => urls.length)).toEqual([1, 2, 3, 2, 3]);
+    const keepsPrefix = turns
+      .slice(1)
+      .map(({ messages }, turn) =>
+        JSON.stringify(messages).startsWith(JSON.stringify(turns[turn]?.messages).slice(0, -1)),
+      );
+    expect(keepsPrefix).toEqual([true, true, false, true]);
 
-    const results = lookResults(afterLooks(LOOKS));
-    const savedPath = (text: string | undefined) => /saved at (.+\.jpg)\]/.exec(text ?? "")?.[1];
-    const older = results.slice(0, -1).map(savedPath);
-    expect(savedPath(results.at(-1))).toBeUndefined();
+    const taken = [...new Set(seen.flat())];
+    const results = lookResults(afterLooks(TURNS.length));
+    const older = results.flatMap((text) => /saved at (.+\.jpg)\]/.exec(text)?.[1] ?? []);
     const asUrl = async (path: string) =>
       `data:image/jpeg;base64,${(await readFile(path)).toString("base64")}`;
-    expect(await Promise.all(older.map((path) => asUrl(path ?? "")))).toEqual(
-      seen.slice(0, -1).flat(),
-    );
+    expect(await Promise.all(older.map(asUrl))).toEqual(taken.slice(0, 3));
 
     const captures = dirname(older[0] ?? "");
-    const saved = (await readdir(captures)).sort();
-    expect(saved).toHaveLength(LOOKS);
-    expect(await asUrl(join(captures, saved.at(-1) ?? ""))).toBe(seen.at(-1)?.[0]);
+    const saved = (await readdir(captures)).map((name) => asUrl(join(captures, name)));
+    expect((await Promise.all(saved)).sort()).toEqual([...taken].sort());
+    expect(taken).toHaveLength(6);
     expect(await readdir(workspace)).toEqual(workspaceBefore);
 
     const session = await readFile(captures.replace(/\.captures$/, ".jsonl"), "utf8");
-    for (const url of seen.flat()) {
+    for (const url of taken) {
       expect(session).toContain(url.slice(url.indexOf(",") + 1));
     }
     expect(session).not.toContain("Screen capture taken at");

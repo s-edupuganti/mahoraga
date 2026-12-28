@@ -56,7 +56,8 @@ test("no way a picture of the screen came into the chat lets it reach the chat's
   expect(withPicture(dropScreenPictures(messages))).toEqual(["photo", "chart"]);
 });
 
-test("the screen's own model gets the newest picture only", () => {
-  const messages = [result("1", "screen_do"), result("2", "screen_do")];
-  expect(withPicture(keepNewestPicture(messages))).toEqual(["2"]);
+test("the screen's own model gets the newest pictures, older ones leave in batches", () => {
+  const messages = ["1", "2", "3", "4", "5"].map((id) => result(id, "screen_do"));
+  expect(withPicture(keepNewestPicture(messages.slice(0, 4)))).toEqual(["1", "2", "3", "4"]);
+  expect(withPicture(keepNewestPicture(messages))).toEqual(["4", "5"]);
 });

@@ -83,13 +83,60 @@ test("only a screen look that carries a picture is a screen capture", () => {
   expect(isScreenCapture(user("look"))).toBe(false);
 });
 
-test("every capture but the last is older, even when a later look brought no picture", () => {
-  const [first, second, third] = [look("a"), look("b", 1), look("c", 2)];
-  const failed = { ...look("d", 3), content: [{ type: "text" as const, text: "busy" }] };
-  expect(olderCaptures([user("go"), first, second, third, failed])).toEqual([first, second]);
-  expect(olderCaptures([first, user("go")])).toEqual([]);
-  const did = { ...second, toolName: "screen_do" };
-  expect(olderCaptures([first, did, third])).toEqual([first, did]);
+const looks = (count: number) => Array.from({ length: count }, (_, i) => look(`p${i}`, i));
+
+/** A script's result: the steps it made, and the pictures it showed. */
+function script(steps: readonly [string, object?][], pictures: readonly string[], minute = 0) {
+  return {
+    ...look("", minute),
+    toolName: "codemode",
+    content: [{ type: "text", text: "done" }, ...pictures.map((bytes) => picture(bytes))],
+    nestedCalls: {
+      calls: steps.map(([name, input = {}], id) => ({
+        id: `${id}`,
+        name,
+        arguments: input,
+        status: "ok",
+      })),
+      complete: true,
+    },
+  } as ScreenCapture;
+}
+
+test("up to four captures stay, then the oldest three go at once", () => {
+  const dropped = Array.from({ length: 12 }, (_, i) => olderCaptures(looks(i + 1)).length);
+  expect(dropped).toEqual([0, 0, 0, 0, 3, 3, 3, 6, 6, 6, 9, 9]);
+  const failed = { ...look("x", 9), content: [{ type: "text" as const, text: "busy" }] };
+  const mixed = looks(5).map((shot, i) => (i % 2 ? { ...shot, toolName: "screen_do" } : shot));
+  expect(olderCaptures([user("go"), ...mixed, failed])).toEqual(mixed.slice(0, 3));
+});
+
+test("a script's pictures count one by one, and leave together, never before they were seen", () => {
+  const six = script([[OBSERVE]], ["a", "b", "c", "d", "e", "f"], 2);
+  expect(olderCaptures([six])).toEqual([]);
+  expect(olderCaptures([...looks(2), six])).toEqual(looks(2));
+  expect(olderCaptures([...looks(2), six, look("g", 3)])).toEqual([...looks(2), six]);
+  const two = script([[OBSERVE], [OBSERVE]], ["a", "b"]);
+  expect(olderCaptures([two, look("c", 1), look("d", 2)])).toEqual([]);
+  expect(olderCaptures([two, look("c", 1), look("d", 2), look("e", 3)])).toEqual([
+    two,
+    look("c", 1),
+  ]);
+});
+
+test("a script counts as a capture only when its pictures can only be of the screen", () => {
+  const act = "mcp__freefall__freefall_act";
+  const saved = { path: "/s/thread.captures/a.jpg" };
+  expect(isScreenCapture(script([[OBSERVE], [act], ["bash"], ["read", saved]], ["a"]))).toBe(true);
+  expect(isScreenCapture(script([[OBSERVE]], []))).toBe(false);
+  expect(isScreenCapture(script([[act]], ["a"]))).toBe(false);
+  expect(isScreenCapture(script([["bash"]], ["a"]))).toBe(false);
+  expect(isScreenCapture(script([[OBSERVE], ["read", { path: "/w/photo.png" }]], ["a"]))).toBe(
+    false,
+  );
+  expect(isScreenCapture(script([[OBSERVE], ["mcp__maps__draw"]], ["a"]))).toBe(false);
+  const gap = script([[OBSERVE]], ["a"]);
+  expect(isScreenCapture({ ...gap, nestedCalls: { calls: [], complete: false } })).toBe(false);
 });
 
 test("a capture sits beside its session file, named by its time and its picture", () => {
@@ -125,47 +172,75 @@ test("a finished look is written to disk as its picture", async () => {
   expect(await readFile(join(session.captures, files[0] ?? ""), "utf8")).toBe("first");
 });
 
-test("the model is sent the last picture and a line for each older one", async () => {
+test("what was already sent stays the same until the next batch of pictures goes", async () => {
   const session = await makeSession();
   const harness = await load(session.file);
-  const messages = [user("go"), look("first"), look("second", 1), look("third", 2)];
-  const before = structuredClone(messages);
-  const sent = await harness.sent(messages);
-  const firstPath = capturePath(session.file, TAKEN_AT, picture("first"));
-  expect(sent[0]).toEqual(messages[0]);
-  expect(sent[1]).toEqual({
-    ...look("first"),
+  const all = [user("go"), ...looks(9)];
+  const before = structuredClone(all);
+  const sent = [];
+  for (let turn = 1; turn <= 9; turn += 1) sent.push(await harness.sent(all.slice(0, turn + 1)));
+  const keepsPrefix = sent
+    .slice(1)
+    .map((now, i) => JSON.stringify(now).startsWith(JSON.stringify(sent[i]).slice(0, -1)));
+  // From turn 2 on; a batch leaves at the 5th and the 8th picture.
+  expect(keepsPrefix).toEqual([true, true, true, false, true, true, false, true]);
+  expect(sent[3]).toEqual(all.slice(0, 5));
+
+  const firstPath = capturePath(session.file, TAKEN_AT, picture("p0"));
+  expect(sent[4]?.[1]).toEqual({
+    ...look("p0"),
     content: [
       { type: "text", text: '{"seq": 0}' },
       { type: "text", text: captureLine(TAKEN_AT, firstPath) },
     ],
   });
-  expect(JSON.stringify(sent[2])).not.toContain(picture("second").data);
-  expect(sent[3]).toEqual(messages[3]);
-  expect(messages).toEqual(before);
+  expect(sent[4]?.slice(4)).toEqual(all.slice(4, 6));
+  expect(JSON.stringify(sent[4]?.slice(0, 4))).not.toContain('"image"');
+  expect(all).toEqual(before);
+});
+
+test("the screen pictures of a script are saved, and leave with the others", async () => {
+  const session = await makeSession();
+  const harness = await load(session.file);
+  const shots = script([[OBSERVE], [OBSERVE]], ["s1", "s2"]);
+  await harness.end(shots);
+  expect(await readdir(session.captures)).toHaveLength(2);
+  const photo = script([["read", { path: "/w/photo.png" }]], ["photo"], 1);
+  await harness.end(photo);
+  expect(await readdir(session.captures)).toHaveLength(2);
+  const sent = await harness.sent([shots, photo, look("a", 2), look("b", 3), look("c", 4)]);
+  const line = (bytes: string) => ({
+    type: "text",
+    text: captureLine(TAKEN_AT, capturePath(session.file, TAKEN_AT, picture(bytes))),
+  });
+  expect(sent[0]).toEqual({
+    ...shots,
+    content: [{ type: "text", text: "done" }, line("s1"), line("s2")],
+  });
+  expect(sent[1]).toEqual(photo);
 });
 
 test("an older picture that was never saved is saved before it is left out", async () => {
   const session = await makeSession();
   const harness = await load(session.file);
-  await harness.sent([look("first"), look("second", 1)]);
-  const path = capturePath(session.file, TAKEN_AT, picture("first"));
-  expect(await readFile(path, "utf8")).toBe("first");
+  await harness.sent(looks(5));
+  const path = capturePath(session.file, TAKEN_AT, picture("p0"));
+  expect(await readFile(path, "utf8")).toBe("p0");
 });
 
 test("a saved capture is left alone", async () => {
   const session = await makeSession();
   const harness = await load(session.file);
-  await harness.end(look("first"));
-  const path = capturePath(session.file, TAKEN_AT, picture("first"));
+  await harness.end(look("p0"));
+  const path = capturePath(session.file, TAKEN_AT, picture("p0"));
   await writeFile(path, "edited");
-  await harness.sent([look("first"), look("second", 1)]);
+  await harness.sent(looks(5));
   expect(await readFile(path, "utf8")).toBe("edited");
-  expect(await readdir(session.captures)).toHaveLength(1);
+  expect(await readdir(session.captures)).toHaveLength(3);
 });
 
 test("a picture that cannot be saved is still sent", async () => {
-  const messages = [look("first"), look("second", 1)];
+  const messages = looks(5);
   expect(await (await load(undefined)).sent(messages)).toEqual(messages);
 
   const session = await makeSession();

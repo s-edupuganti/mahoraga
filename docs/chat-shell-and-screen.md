@@ -153,7 +153,7 @@ The layer does not hide these, because hiding them would be wrong:
 - **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match, as above. Shell tools are always there.
 - **Freefall can move.** When another program has Freefall's usual port, 8765, it uses the next free one, up to 8775. `electron/freefall/host.ts` asks the port that worked last, and tries the others only when that one stops working, so two that answer do not take turns. The tools are given the same port as `FREEFALL_PORT`, and open threads get new ones when it changes. On a wrong port, `freefall mcp` would not reach the app and would capture the screen itself.
 - **A lost connection is not repaired automatically.** After 40 seconds the state is "failed". Mahoraga keeps checking every 2 seconds, so a Freefall that connects later is used at once, also in open threads. Restarting it is the person's click, in setup or in the notice above the message box. The run log has the port of each connection.
-- **Screen steps carry pictures.** Only the newest goes to the model (`electron/mahoraga/captures.ts`). When another model works the screen, none goes to the chat's model. See below.
+- **Screen steps carry pictures.** Only the newest few go to the model, and older ones leave in batches (`electron/mahoraga/captures.ts`). When another model works the screen, none goes to the chat's model. See below.
 
 ### When Freefall was stopped
 
