@@ -5,6 +5,7 @@ import {
   SCREEN_LOOK_TOOLS,
   screenToolName,
 } from "../../contracts/screen-tools";
+import { plainShellCommands } from "../../contracts/shell-commands";
 import { surfaceOf } from "../../contracts/tool-surface";
 import type { ActionKind } from "./levels";
 
@@ -103,6 +104,7 @@ const READ_COMMANDS = new Set([
   "whoami",
   "uname",
   "cut",
+  "cd",
   "git",
 ]);
 
@@ -116,44 +118,44 @@ const READ_GIT_SUBCOMMANDS = new Set([
   "blame",
 ]);
 
-const WRITING_FIND_FLAGS = new Set([
-  "-delete",
-  "-exec",
-  "-execdir",
-  "-ok",
-  "-okdir",
-  "-fprint",
-  "-fprint0",
-  "-fprintf",
-  "-fls",
-]);
+/**
+ * What every argument must look like for the command to only read. A command that is not here has
+ * no option that writes or starts another program. `find`, `rg` and `git` have far more harmless
+ * options than harmful ones, so those three name the harmful ones.
+ */
+const READ_ARGUMENT: Readonly<Record<string, RegExp>> = {
+  find: /^(?!-(?:delete|exec|ok|fprint|fls))/,
+  // `z` after `e`, `g`, `t` or `T` belongs to that option's value.
+  rg: /^(?!--(?:pre|hostname-bin|search-zip)\b|-[^-egtT]*z)/,
+  // Git takes shortened option names; %G in a format starts the signature checker.
+  git: /^(?!--(?:out|ext(?!ended)|textc|show-sig|remerge|diff-merges=r|help))(?![^]*%[-+ ]?G)/,
+  date: /^(?:\+|-[jnRu]+$|-I|-v)/,
+  file: /^(?:[^-]|-[bhiIkLNr]+$|--(?:brief|mime|mime-type|mime-encoding|dereference)?$)/,
+};
 
-function segmentOnlyReads(segment: string): boolean {
-  const words = segment.trim().split(/\s+/);
-  const command = words[0];
-  if (!command || !READ_COMMANDS.has(command)) {
+function commandOnlyReads([command = "", ...args]: readonly string[]): boolean {
+  if (!READ_COMMANDS.has(command)) {
     return false;
   }
-  if (command === "git") {
-    const subcommand = words[1];
-    return (
-      subcommand !== undefined &&
-      READ_GIT_SUBCOMMANDS.has(subcommand) &&
-      !words.some((word) => word.startsWith("--output"))
-    );
+  if (command === "git" && !READ_GIT_SUBCOMMANDS.has(args[0] ?? "")) {
+    return false;
   }
-  if (command === "find") {
-    return !words.some((word) => WRITING_FIND_FLAGS.has(word));
-  }
-  return true;
+  const readArgument = READ_ARGUMENT[command];
+  return !readArgument || args.every((arg) => readArgument.test(arg));
 }
 
+/** Whether a shell command only reads. Anything that cannot be proved to counts as a write. */
 export function classifyBash(command: string): "read" | "write" {
-  if (/[<>`]|\$\(|(^|[^&])&($|[^&])/.test(command)) {
+  const commands = plainShellCommands(command);
+  if (!commands || commands.length === 0) {
     return "write";
   }
-  const segments = command.split(/&&|\|\||[;|\n]/);
-  return segments.every(segmentOnlyReads) ? "read" : "write";
+  const names = new Set(commands.map(([name]) => name));
+  // Git obeys the settings of the folder it runs in, and those can start programs.
+  if (names.has("cd") && names.has("git")) {
+    return "write";
+  }
+  return commands.every(commandOnlyReads) ? "read" : "write";
 }
 
 export function classifyToolCall(

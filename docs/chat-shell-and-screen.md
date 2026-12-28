@@ -70,6 +70,8 @@ Below the level a step needs, the person is asked. A yes covers that kind of act
 
 Switching Freefall's mode needs the level of the mode it switches to.
 
+A shell command is a read only when that can be proved. `classifyBash` and the undo mark share one reader, `contracts/shell-commands.ts`, which takes quotes and backslashes away first, so `find . "-delete"` is a write and `grep 'a|b' file` is a read. Every command in the line must be on a short list, with no option that writes or starts another program. A line that cannot be read plainly is a write: one with a variable, a substitution, a word that starts with `*`, an unclosed quote, a background job, or a redirect to anything but `/dev/null`. So is Git in another folder (`git -C x status`, `cd x && git status`), because that folder's Git settings can start programs.
+
 In code mode, the agent writes a script that calls other tools. Those inner steps go through the same check and get their own rows. A bash script does not work this way: it is one step, whatever it runs.
 
 ## Where the three really differ
@@ -96,6 +98,7 @@ Two things are added to a step's saved result, because they could not be worked 
 - **The Terminal panel is yours, not the agent's.** Commands you type there are not steps. They are not checked, marked or counted.
 - **It is a check, not a sandbox.** Once a command runs, the layer does not see what it does.
 - **"Cannot be undone" is a list of known cases.** For the shell it knows commands such as `rm` and `git push`. A step without the mark may still be hard to undo.
+- **Git's own settings are trusted in the thread's folder.** `git diff` or `git status` there counts as a read, though that project's Git settings can name a program for Git to start.
 - **It trusts the name `freefall`.** An MCP server the person adds under that name is treated as the screen.
 - **One level covers every thread.** It is an app setting, not a thread setting.
 - **Mahoraga's and Pi's settings have a tripwire, not a wall.** The extra question comes only when a step names the path plainly. A command that builds the path from a variable, or a script that writes there, is not caught. A project's own `.pi/settings.json` is not covered.
