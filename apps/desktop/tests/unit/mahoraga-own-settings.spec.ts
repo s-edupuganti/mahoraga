@@ -176,6 +176,8 @@ test("a shell command that writes into the folder is asked about", async () => {
     "touch ../pi/agent/new.json",
     "rm -rf ../pi/agent",
     "cp x ../pi/agent/{a,b}",
+    `git log -1 --format=x '--output=${mcpJson}'`,
+    `find ${folders.agent} "-delete"`,
   ]) {
     await expectAsked(...bash(command));
   }

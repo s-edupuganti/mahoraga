@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { undoMarkOf } from "../../contracts/undo-mark";
 import {
   classifyBash,
   classifyToolCall,
@@ -14,45 +15,205 @@ test("file tools are shell steps that read or write", () => {
   }
 });
 
+const READS = [
+  "ls -la",
+  "git status",
+  "git log --oneline -5 | head -3",
+  "cat package.json && wc -l README.md",
+  "rg TODO src; pwd",
+  "find . -name '*.ts' -newer package.json",
+  "git diff HEAD~1 -- src",
+  "ls;",
+  "# what is here\nls\n",
+  "ls || pwd",
+  "'ls' \"-la\"",
+  "grep 'a|b' f",
+  'grep "a > b; rm x & c" f',
+  "grep 'end$' f",
+  'grep "end$" f',
+  'grep "(a$|b$)" f',
+  "grep '$HOME `x` $(y)' f",
+  'grep "\\$HOME" f',
+  "grep a\\|b f",
+  "cat src/*.ts ~/notes.txt",
+  "git show HEAD@{1} stash@{0}",
+  "git log HEAD@{2}..HEAD@{1}; pwd",
+  "ls 2>/dev/null",
+  "ls > /dev/null 2>>/dev/null",
+  "ls &>/dev/null",
+  "find . -name x 2>'/dev/null' | wc -l",
+  "cd x && ls",
+  "rg --pretty -tts -g '*.tsx' foo src",
+  "rg -tzig -g'*.zip' foo",
+  "git log --format='%h %s'",
+  "git log -p --no-ext-diff --no-textconv",
+  "git ls-files --others --exclude-standard",
+  "git diff --text --exit-code",
+  "git log --extended-regexp --author='a|b'",
+  "date",
+  "date -u '+%F %T'",
+  "date -v-1d +%F",
+  "date -Iseconds",
+  "file -b --mime-type a.png",
+  "file -- a.png",
+];
+
 test("a shell command that only looks is a read", () => {
-  for (const command of [
-    "ls -la",
-    "git status",
-    "git log --oneline -5 | head -3",
-    "cat package.json && wc -l README.md",
-    "rg TODO src; pwd",
-    "find . -name '*.ts' -newer package.json",
-    "git diff HEAD~1 -- src",
-  ]) {
+  for (const command of READS) {
     expect(classifyBash(command), command).toBe("read");
   }
 });
 
+const WRITES = [
+  "rm -rf build",
+  "npm install",
+  "echo hi > notes.txt",
+  "cat a >> b",
+  "ls; rm x",
+  "git status && git push",
+  "git branch feature",
+  "git checkout main",
+  "find . -name '*.log' -delete",
+  "find . -exec rm {} +",
+  "cat $(which node)",
+  "ls `pwd`",
+  "FOO=1 ls",
+  "sleep 5 & ls",
+  "sed -i s/a/b/ file",
+  "git diff --output=patch.diff",
+  "sort -o names.txt names.txt",
+  "uniq a.txt b.txt",
+  "curl https://example.com",
+  "unknowntool --help",
+  "",
+  "# only a comment",
+];
+
 test("a shell command that could change anything is a write", () => {
-  for (const command of [
-    "rm -rf build",
-    "npm install",
-    "echo hi > notes.txt",
-    "cat a >> b",
-    "ls; rm x",
-    "git status && git push",
-    "git branch feature",
-    "git checkout main",
-    "find . -name '*.log' -delete",
-    "find . -exec rm {} +",
-    "cat $(which node)",
-    "ls `pwd`",
-    "FOO=1 ls",
-    "sleep 5 & ls",
-    "sed -i s/a/b/ file",
-    "git diff --output=patch.diff",
-    "sort -o names.txt names.txt",
-    "uniq a.txt b.txt",
-    "curl https://example.com",
-    "unknowntool --help",
-    "",
-  ]) {
+  for (const command of WRITES) {
     expect(classifyBash(command), command).toBe("write");
+  }
+});
+
+const HIDDEN_WRITES = [
+  'find . "-delete"',
+  "find . -d\\elete",
+  "find . -del\\\nete",
+  "find . -'del'\"ete\"",
+  "find . '-exec' touch x {} +",
+  'git diff "--output=x"',
+  "git diff '--output' x",
+  "ls\n'rm' x",
+  "'git' push",
+];
+
+test("quotes and backslashes do not hide a write", () => {
+  for (const command of HIDDEN_WRITES) {
+    expect(classifyBash(command), command).toBe("write");
+  }
+});
+
+const UNCERTAIN = [
+  "find . $X",
+  'find . "$X"',
+  "find . ${X}",
+  "find . $'-delete'",
+  'find . "$(cat x)"',
+  'find . "`cat x`"',
+  "find . -{delete,print}",
+  "find . -{d..d}elete",
+  "find . -{1},delete}",
+  "find . -{1}' ',delete}",
+  "find *",
+  "find . -d*",
+  "find . ''-d*",
+  "find . ?delete",
+  "find . [-]delete",
+  "ls 'open",
+  'ls "open',
+  "ls \\",
+  "(ls)",
+  "ls &",
+  "ls & pwd",
+  "ls \\&& pwd",
+  "ls |& cat",
+  "ls > '/dev/null '",
+  "ls > /dev/null > x",
+  "ls >& x",
+  "ls 2>&1",
+  "ls 2>/dev/{null,x}",
+  "cat < f",
+  "cat <<< x",
+  "cat <(rm x)",
+  "ls >(rm x)",
+  "cat <<EOF\n$(rm x)\nEOF",
+  "ls # <<EOF\nrm x\nEOF",
+  "find . -name \u00a0 -delete",
+  "date\u00a0+%F",
+];
+
+test("a command that cannot be read plainly is a write", () => {
+  for (const command of UNCERTAIN) {
+    expect(classifyBash(command), command).toBe("write");
+  }
+});
+
+const WRITING_OPTIONS = [
+  "find . -execdir touch x ';'",
+  "find . -ok touch x ';'",
+  "find . -okdir touch x ';'",
+  "find . -fprint x",
+  "find . -fprint0 x",
+  "find . -fprintf x %p",
+  "find . -fls x",
+  "git diff --ext-diff",
+  "git log -p --ext-diff",
+  "git show --textconv",
+  "git blame --output=x f",
+  "git log --show-signature",
+  "git log --format=%G?",
+  "git log '--pretty=format:%h %+GS'",
+  "git show --remerge-diff",
+  "git log -p --diff-merges=r",
+  "git log --help",
+  "git -C sub status",
+  "git -c core.fsmonitor=./x.sh status",
+  "git -p log",
+  "cd sub && git status",
+  "rg --pre ./x.sh foo",
+  "rg --pre=./x.sh foo",
+  "rg --hostname-bin x",
+  "rg --hostname-bin=x foo",
+  "rg --search-zip foo",
+  "rg -iz foo",
+  "rg -.z foo",
+  "date -s 2020",
+  "date --set=2020",
+  "date --se 2020",
+  "date 010112002027",
+  "date '010112002027'>/dev/null",
+  "date 010112002027&>/dev/null",
+  "date -f %Y 2020",
+  "file -C -m x",
+  "file -bC -m x",
+  "file --compile",
+  "file --comp",
+  "file -z a.gz",
+  "file -p a",
+];
+
+test("an option that writes or starts another program makes a reading command a write", () => {
+  for (const command of WRITING_OPTIONS) {
+    expect(classifyBash(command), command).toBe("write");
+  }
+});
+
+test("a command classed as a read has no undo mark", () => {
+  const all = [...READS, ...WRITES, ...HIDDEN_WRITES, ...UNCERTAIN, ...WRITING_OPTIONS];
+  const reads = all.filter((command) => classifyBash(command) === "read");
+  expect(reads).toEqual(READS);
+  for (const command of reads) {
+    expect(undoMarkOf({ toolName: "bash", input: { command } }), command).toBeUndefined();
   }
 });
 
