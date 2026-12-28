@@ -26,6 +26,8 @@ function setUp(mode: string | undefined) {
       refreshMode: () => Promise.resolve(),
       use: (next) => {
         restarts.push(next);
+        // The real one may report the old Freefall as closed, but only before it opens the new one.
+        becomes({ status: "stopped" });
         becomes({ status: "starting" });
         return Promise.resolve();
       },
@@ -53,7 +55,6 @@ test("a click opens Freefall again in the mode it is in, once", async () => {
     const clicks = [screen.reopen(), screen.reopen()];
     await expect.poll(() => restarts).toEqual([mode]);
     expect(screen.callId()).toBeNull();
-    becomes({ status: "stopped" });
     becomes(READY);
     expect(await Promise.all(clicks)).toEqual([true, true]);
     expect(restarts).toEqual([mode]);
@@ -77,18 +78,27 @@ test("a mode setup cannot choose is not changed by a click", async () => {
 });
 
 test("a click says so when Freefall does not come back", async () => {
-  const { screen, restarts, becomes } = setUp("drive");
-  screen.found("c1");
-  const click = screen.reopen();
-  await expect.poll(() => restarts).toHaveLength(1);
-  becomes({ status: "failed", message: "Freefall is open but not connected." });
-  expect(await click).toBe(false);
+  for (const ending of [
+    { status: "failed", message: "Freefall is open but not connected." },
+    { status: "stopped" },
+    { status: "not-installed" },
+  ] as const) {
+    const { screen, restarts, becomes } = setUp("drive");
+    screen.found("c1");
+    const click = screen.reopen();
+    await expect.poll(() => restarts).toHaveLength(1);
+    becomes(ending);
+    const waited = new Promise((resolve) => setTimeout(resolve, 1_000, "still waiting"));
+    expect(await Promise.race([click, waited]), ending.status).toBe(false);
+  }
 });
 
-test("a safer mode picked just after the last look is the one Freefall reopens in", async () => {
-  let mode = "drive";
-  const saved: string[] = [];
-  const companion = new FreefallCompanion({
+/** The real companion, over a Freefall that is only pretended. */
+function pretendFreefall(
+  host: Partial<ConstructorParameters<typeof FreefallCompanion>[0]>,
+  save: (mode: string) => void = () => undefined,
+) {
+  return new FreefallCompanion({
     findApp: () => "/Applications/Freefall.app",
     version: () => undefined,
     readReadiness: () => undefined,
@@ -97,12 +107,61 @@ test("a safer mode picked just after the last look is the one Freefall reopens i
     quit: () => Promise.resolve(),
     choices: {
       made: () => Promise.resolve(true),
-      save: (next) => Promise.resolve(void saved.push(next)),
+      save: (next) => Promise.resolve(save(next)),
       runsTasks: () => Promise.resolve(true),
     },
-    ask: () => Promise.resolve({ kind: "value", port: 8765, mode }),
+    ask: () => Promise.resolve({ kind: "value", port: 8765, mode: "drive" }),
     now: () => 0,
+    ...host,
   });
+}
+
+test("closing for the restart does not end the wait, and closing after it does", async () => {
+  let running = true;
+  let answers = true;
+  let checkWhileClosed: () => Promise<void> = () => Promise.resolve();
+  const seen: string[] = [];
+  const companion = pretendFreefall({
+    isRunning: () => Promise.resolve(running),
+    quit: async () => {
+      running = false;
+      answers = false;
+      await checkWhileClosed();
+    },
+    ask: () =>
+      Promise.resolve(
+        answers ? { kind: "value", port: 8765, mode: "drive" } : { kind: "no-brain" },
+      ),
+  });
+  checkWhileClosed = () => companion.check();
+  const screen = new StoppedScreen(companion, () => undefined);
+  await companion.check();
+  companion.subscribe(({ status }) => seen.push(status));
+  screen.found("c1");
+  let back: boolean | undefined;
+  const click = screen.reopen().then((is) => (back = is));
+  await expect.poll(() => seen).toEqual(["stopped", "starting"]);
+
+  // `open` has returned, and its process does not show yet.
+  await companion.check();
+  running = true;
+  await companion.check();
+  expect(seen).toEqual(["stopped", "starting"]);
+  expect(back).toBeUndefined();
+
+  running = false;
+  await companion.check();
+  expect(await click).toBe(false);
+  expect(seen).toEqual(["stopped", "starting", "stopped"]);
+});
+
+test("a safer mode picked just after the last look is the one Freefall reopens in", async () => {
+  let mode = "drive";
+  const saved: string[] = [];
+  const companion = pretendFreefall(
+    { ask: () => Promise.resolve({ kind: "value", port: 8765, mode }) },
+    (next) => saved.push(next),
+  );
   const screen = new StoppedScreen(companion, () => undefined);
   await companion.check();
   await companion.refreshMode();
