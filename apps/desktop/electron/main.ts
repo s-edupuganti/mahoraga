@@ -299,6 +299,7 @@ function createTestExtensionContext(sessionRef: SessionRef): ExtensionToolContex
 const OPEN_FOLDER_MENU_ITEM_ID = "file.open-folder";
 const CHECK_FOR_UPDATES_MENU_ITEM_ID = "app.check-for-updates";
 const QUIT_FLUSH_TIMEOUT_MS = 5_000;
+const QUIT_LEASE_TIMEOUT_MS = 2_000;
 // Part of the quit budget above: renderers get this long to send their debounced drafts.
 const DRAFT_FLUSH_TIMEOUT_MS = 2_000;
 const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS);
@@ -1433,6 +1434,12 @@ app.on("before-quit", (event) => {
     }, QUIT_FLUSH_TIMEOUT_MS);
   });
   void Promise.race([flush, flushDeadline])
+    .then(() =>
+      Promise.race([
+        quittingStore.releaseSessionLeases(),
+        new Promise<void>((resolve) => setTimeout(resolve, QUIT_LEASE_TIMEOUT_MS)),
+      ]),
+    )
     .finally(() => {
       quitFlush = "done";
       app.quit();

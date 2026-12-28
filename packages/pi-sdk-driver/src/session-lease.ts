@@ -20,7 +20,7 @@ import { isMissingFileError } from "@pi-gui/catalogs/node";
  * so a `.jsonl.lease` sibling is invisible to its listing and open logic.
  *
  * A lease is dead (and may be taken over) when we can prove the holder is
- * gone: on the same host, when its pid is no longer alive; on any host, when
+ * gone: on the same machine, when its pid is no longer alive; on any, when
  * its heartbeat has not refreshed the file mtime within the TTL.
  */
 
@@ -42,6 +42,7 @@ export interface LeaseInfo {
   readonly surface: string;
   /** Per-process owner token. Absent in leases written before tokens existed. */
   readonly token?: string;
+  readonly machineId?: string;
 }
 
 export interface LeaseSnapshot {
@@ -54,6 +55,7 @@ export interface LeaseIdentity {
   readonly pid: number;
   readonly hostname: string;
   readonly token?: string;
+  readonly machineId?: string;
 }
 
 export interface LeaseStalenessOptions {
@@ -67,13 +69,15 @@ export interface LeaseStalenessOptions {
 export class SessionLeasedError extends Error {
   readonly code = "SESSION_LEASED";
   readonly holder: LeaseInfo;
+  readonly holderOnThisMachine: boolean;
 
-  constructor(sessionFile: string, holder: LeaseInfo) {
+  constructor(sessionFile: string, holder: LeaseInfo, self: LeaseIdentity) {
     super(
       `Session file ${sessionFile} is held by ${holder.surface} (pid ${holder.pid} on ${holder.hostname}, since ${holder.startedAt}).`,
     );
     this.name = "SessionLeasedError";
     this.holder = holder;
+    this.holderOnThisMachine = isSameMachine(holder, self);
   }
 }
 
@@ -81,8 +85,20 @@ export function sessionLeasePath(sessionFile: string): string {
   return `${sessionFile}${LEASE_SUFFIX}`;
 }
 
-export function currentLeaseIdentity(): LeaseIdentity {
-  return { pid: process.pid, hostname: hostname(), token: randomUUID() };
+export function currentLeaseIdentity(machineId?: string): LeaseIdentity {
+  return {
+    pid: process.pid,
+    hostname: hostname(),
+    token: randomUUID(),
+    ...(machineId ? { machineId } : {}),
+  };
+}
+
+export function isSameMachine(info: LeaseInfo | LeaseIdentity, self: LeaseIdentity): boolean {
+  if (info.machineId && self.machineId) {
+    return info.machineId === self.machineId;
+  }
+  return info.hostname === self.hostname;
 }
 
 /** Tokens decide ownership when both sides have one; older leases fall back to pid + host. */
@@ -93,7 +109,7 @@ export function isSameHolder(info: LeaseInfo | LeaseIdentity, self: LeaseIdentit
   return info.pid === self.pid && info.hostname === self.hostname;
 }
 
-/** Whether a running process with `pid` exists (best-effort, same-host only). */
+/** Whether a running process with `pid` exists (best-effort, same-machine only). */
 export function defaultIsPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false;
@@ -109,12 +125,11 @@ export function defaultIsPidAlive(pid: number): boolean {
 
 /**
  * Pure staleness decision so it can be unit-tested with injected clock/pid
- * checks. Dead means "safe to overwrite": the holder's pid is gone (same host)
+ * checks. Dead means "safe to overwrite": the holder's pid is gone (same machine)
  * or the lease has not been refreshed within the TTL.
  */
 export function isLeaseDead(snapshot: LeaseSnapshot, opts: LeaseStalenessOptions): boolean {
-  const sameHost = snapshot.info.hostname === opts.self.hostname;
-  if (sameHost && !opts.isPidAlive(snapshot.info.pid)) {
+  if (isSameMachine(snapshot.info, opts.self) && !opts.isPidAlive(snapshot.info.pid)) {
     return true;
   }
   return opts.now - snapshot.mtimeMs > opts.ttlMs;
@@ -157,6 +172,7 @@ function parseLeaseInfo(raw: string): LeaseInfo | undefined {
     startedAt: parsed.startedAt,
     surface: parsed.surface,
     ...(typeof parsed.token === "string" ? { token: parsed.token } : {}),
+    ...(typeof parsed.machineId === "string" ? { machineId: parsed.machineId } : {}),
   };
 }
 
@@ -176,6 +192,7 @@ export function buildOwnLease(self: LeaseIdentity, now: number): LeaseInfo {
     startedAt: new Date(now).toISOString(),
     surface: PI_GUI_LEASE_SURFACE,
     ...(self.token ? { token: self.token } : {}),
+    ...(self.machineId ? { machineId: self.machineId } : {}),
   };
 }
 
