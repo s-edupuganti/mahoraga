@@ -6,6 +6,8 @@ import { screenRefusalWords, screenRowWords } from "../../contracts/screen-words
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import {
+  KEY_PACE_MS,
+  paceLines,
   POLL_MS,
   pollEvery,
   POST_ACT_SETTLE_MS,
@@ -286,12 +288,72 @@ test("a step that may have changed the screen is given a moment before the look"
     expect(times.at(-1)?.[0]).toBe("observe");
     return last - first >= 140;
   };
-  expect(POST_ACT_SETTLE_MS).toBe(200);
+  expect(POST_ACT_SETTLE_MS).toBe(350);
   expect(await waited(["click 1 2"])).toBe(true);
   expect(await waited(["wait 1", "press return"])).toBe(true);
   expect(await waited(['point "the Save button"'])).toBe(true);
   expect(await waited([])).toBe(false);
   expect(await waited(["wait 1", 'point 1 2 "Here"'])).toBe(false);
+});
+
+test("a short wait goes between typing and a key press, and nowhere else", () => {
+  const wait = `wait ${KEY_PACE_MS}`;
+  expect(wait).toBe("wait 100");
+  expect(paceLines(['type "a"', "press cmd+a", ' TYPE "b"', "press return"])).toEqual([
+    ...['type "a"', wait, "press cmd+a", wait, ' TYPE "b"', wait, "press return"],
+  ]);
+  expect(paceLines(["press cmd+l", 'type "a"'])).toEqual(["press cmd+l", wait, 'type "a"']);
+  for (const lines of [
+    [],
+    ['type "a"', "wait 20", "press return", "sleep 1", 'type "b"'],
+    ['open "Notes"', "click 1 2", 'type "press"', 'point 1 2 "type"', "press tab"],
+    ['type "a"', 'type "b"'],
+    ["press tab", "press tab"],
+  ]) {
+    expect(paceLines(lines)).toEqual(lines);
+  }
+});
+
+const BATCH = ["click 10 20", 'type "mahoraga-ok"', "press cmd+a", 'type "verified"'];
+
+test("Freefall gets the lines with the waits, and the agent the replies to its own lines", async () => {
+  const sent: unknown[] = [];
+  const answers = (lines: readonly string[]) => lines.map((line) => `${line} (ok)`);
+  const harness = await load("drive", "drive", (tool, input) => {
+    if (tool !== "act") return JSON.stringify({ seq: 2, mode: "drive" });
+    sent.push(input.lines);
+    return answers(input.lines as string[]);
+  });
+  const done = await harness.run("screen_do", { lines: BATCH });
+  expect(sent).toEqual([
+    ["click 10 20", 'type "mahoraga-ok"', "wait 100", "press cmd+a", "wait 100", 'type "verified"'],
+  ]);
+  expect(done.texts.slice(0, -1)).toEqual(answers(BATCH));
+  expect(done.outcome).toBe("ran");
+
+  const own = ['type "a"', "wait 100", "press return"];
+  expect((await harness.run("screen_do", { lines: own })).texts.slice(0, -1)).toEqual(answers(own));
+});
+
+test("a batch that ends early is not taken for whole because of the waits", async () => {
+  const early = [
+    "click 10 20 (ok)",
+    'type "mahoraga-ok" (ok)',
+    "wait 100 (ok)",
+    "press cmd+a (ok)",
+  ];
+  const harness = await load("drive", "drive", acting("drive", early));
+  const done = await harness.run("screen_do", { lines: BATCH });
+  expect(done.texts.slice(0, -1)).toEqual(early.filter((line) => !line.startsWith("wait")));
+  expect(done.outcome).toBe("partly");
+
+  const stopped = ["click 10 20 (ok)", 'type "mahoraga-ok" (error: mode_unavailable)'];
+  const halted = await load("drive", "drive", acting("drive", stopped));
+  expect((await halted.run("screen_do", { lines: BATCH })).texts).toEqual([
+    ...stopped,
+    FREEFALL_STOPPED_NOTE,
+    NOT_LOOKED,
+  ]);
 });
 
 test("stopping the run ends that moment at once, without a look", async () => {

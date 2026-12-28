@@ -18,8 +18,13 @@ import {
 import { screenModeFromResult } from "./surface";
 
 export const POLL_MS = 300;
-/** Freefall answers a look with its newest picture, which may be from before the step. */
-export const POST_ACT_SETTLE_MS = 200;
+/**
+ * Freefall answers a look with its newest picture, and takes one about every 250 ms. On a real Mac
+ * (`scripts/freefall-lab`) half the looks after 200 ms were from before the step, and none after 350.
+ */
+export const POST_ACT_SETTLE_MS = 350;
+/** Right after typing, or right before it, Freefall may lose a key press and still answer ok. */
+export const KEY_PACE_MS = 100;
 const MAX_POLLS = 200;
 const DEFAULT_SECONDS = 60;
 const MAX_SECONDS = 300;
@@ -89,6 +94,28 @@ function withLook(
   };
 }
 
+/** The lines with a short wait wherever typing and a key press follow each other. */
+export function paceLines(lines: readonly string[]): readonly string[] {
+  const verb = (line = "") => /^\s*(type|press)\b/i.exec(line)?.[1]?.toLowerCase();
+  return lines.flatMap((line, index) => {
+    const [before, now] = [verb(lines[index - 1]), verb(line)];
+    return before && now && before !== now ? [`wait ${KEY_PACE_MS}`, line] : [line];
+  });
+}
+
+/** Leaves out Freefall's replies to the waits that were added, so each reply is to an asked line. */
+function repliesTo(lines: readonly string[], paced: readonly string[], replies: Content): Content {
+  let asked = 0;
+  return replies.filter((part, index) => {
+    const line = paced[index];
+    if (line === lines[asked]) {
+      asked += 1;
+      return true;
+    }
+    return !(line && part.type === "text" && part.text.startsWith(`${line} (`));
+  });
+}
+
 const NOT_LOOKED = "There is no fresh picture: Mahoraga did not look after this step.";
 
 /** For a step that failed, was held back or found Freefall stopped. */
@@ -112,9 +139,12 @@ export async function runLines(
     return withLook(seen, seen.result.content, undefined);
   }
   const act = freefallToolName("act");
-  const acted = await ctx.executeTool(act, { lines });
+  const paced = paceLines(lines);
+  const done = await ctx.executeTool(act, { lines: paced });
   // A step that was held back is an error too.
-  if (acted.isError) return withoutLook(acted);
+  if (done.isError) return withoutLook(done);
+  const content = repliesTo(lines, paced, done.result.content);
+  const acted = { ...done, result: { ...done.result, content } };
   const reply = {
     toolName: act,
     input: { lines },
