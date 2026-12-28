@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { effectivePermissionLevel, type DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { ScreenPermission } from "../../../contracts/mahoraga";
@@ -13,6 +20,7 @@ import { trapDialogFocus } from "../../ui/dialog-focus";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
 import { getEffectiveModelRuntime } from "../settings/model-settings";
 import { PermissionLevelPicker } from "../settings/permission-level-picker";
+import { ScreenModelRow } from "../settings/screen-model-row";
 
 /** The providers most people have a key for; every other one is in full settings. */
 const PROVIDER_IDS = ["openai", "google", "openrouter", "anthropic"];
@@ -105,7 +113,15 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
 
         <Step title={t("setup.model.title")} body={t("setup.model.body")} done={connected}>
           {connected ? (
-            <p role="status">{t("setup.model.connected", { name: modelLabel ?? "" })}</p>
+            <>
+              <p role="status">{t("setup.model.connected", { name: modelLabel ?? "" })}</p>
+              <ScreenModel
+                api={api}
+                models={runtime?.models}
+                choice={state.screenModel}
+                onState={onState}
+              />
+            </>
           ) : (
             <ConnectModel
               api={api}
@@ -302,6 +318,43 @@ function ConnectModel(props: {
         </p>
       ) : null}
     </form>
+  );
+}
+
+/** Folded away unless another model was chosen: one model is enough for most people. */
+function ScreenModel(props: {
+  readonly api: PiDesktopApi;
+  readonly models: ComponentProps<typeof ScreenModelRow>["models"];
+  readonly choice: DesktopAppState["screenModel"];
+  readonly onState: (state: DesktopAppState) => void;
+}) {
+  const { api, models, choice, onState } = props;
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(choice !== undefined);
+  const [error, setError] = useState<string>();
+  return (
+    <details
+      className="setup__screen-model"
+      data-testid="setup-screen-model"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>{t("setup.screenModel.title")}</summary>
+      <ScreenModelRow
+        models={models}
+        choice={choice}
+        onChange={(next) => {
+          setError(undefined);
+          api.setScreenModel(next).then(onState, (cause: unknown) => setError(ipcErrorText(cause)));
+        }}
+      />
+      <p className="setup__muted">{t("setup.screenModel.more")}</p>
+      {error ? (
+        <p className="setup__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </details>
   );
 }
 

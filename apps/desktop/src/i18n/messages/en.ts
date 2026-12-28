@@ -339,6 +339,9 @@ export const en = {
   "setup.model.signIn": "Sign in to {name} instead",
   "setup.model.signingIn": "Waiting for sign-in…",
   "setup.model.connected": "Connected. New chats use {name}.",
+  "setup.screenModel.title": "Use a different model for the screen (optional)",
+  "setup.screenModel.more":
+    "The list has your connected models that can see pictures. To add another company's model, connect it in Settings > Providers.",
   "setup.screen.title": "Let it use your screen",
   "setup.screen.body":
     "Optional. Turn on Freefall for each of these in System Settings. If Freefall is not in a list, press + there and pick it from Applications. If macOS asks to quit and reopen it, say yes.",
@@ -379,7 +382,7 @@ export const en = {
   "setup.screen.background.why":
     "Background leaves your mouse and keyboard to you, but does not work in every app.",
   "setup.screen.shares":
-    "Pictures of your screen go only to the model you connect here. Freefall itself sends nothing.",
+    "Pictures of your screen go only to the model you choose in Mahoraga. Freefall itself sends nothing.",
   "setup.screen.restarts": "Changing this restarts Freefall.",
   "setup.screen.useDrive": "Turn on Drive",
   "setup.screen.useBackground": "Use Background",

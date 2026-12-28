@@ -171,3 +171,13 @@
 .setup__status .button {
   flex-shrink: 0;
 }
+
+.setup__screen-model summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.setup__screen-model .settings-row {
+  padding: var(--space-2) 0;
+}
