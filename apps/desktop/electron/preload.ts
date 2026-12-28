@@ -33,6 +33,7 @@ import {
   type TerminalExitEvent,
   type TerminalPanelSnapshot,
   type TerminalSize,
+  type ScreenBarState,
 } from "../contracts/ipc";
 import type { ExtensionActionEffect, ExtensionActionRequest } from "../contracts/extension-actions";
 import type { ClipboardImageRead } from "../contracts/composer-attachments";
@@ -658,6 +659,10 @@ contextBridge.exposeInMainWorld("piApp", {
   setThemeMode: (mode: "system" | "light" | "dark") =>
     ipcRenderer.invoke(desktopIpc.setThemeMode, mode) as Promise<DesktopAppState>,
   onWindowFocused: (listener: () => void) => subscribeIpc(desktopIpc.windowFocused, listener),
+  getScreenBar: () => ipcRenderer.invoke(desktopIpc.getScreenBar) as Promise<ScreenBarState | null>,
+  onScreenBarChanged: (listener: (state: ScreenBarState | null) => void) =>
+    subscribeIpc(desktopIpc.screenBarChanged, listener),
+  leaveScreenBar: () => ipcRenderer.send(desktopIpc.leaveScreenBar),
   onThemeChanged: (callback: (theme: "light" | "dark") => void) => {
     const handler = (_event: Electron.IpcRendererEvent, theme: "light" | "dark") => callback(theme);
     ipcRenderer.on(desktopIpc.themeChanged, handler);

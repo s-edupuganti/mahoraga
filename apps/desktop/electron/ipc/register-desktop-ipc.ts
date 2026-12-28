@@ -24,6 +24,7 @@ import type { NotificationPermissionService } from "../platform/notification-per
 import type { EditorService } from "../platform/editors/editor-service";
 import type { TerminalService } from "../platform/terminal-service";
 import type { ThemeManager } from "../platform/theme-manager";
+import type { ScreenBar } from "../windows/screen-bar";
 import type { WindowOwner } from "../windows/window-owner";
 import type { PendingComposerDraftFlusher } from "../windows/pending-draft-flush";
 import { WorkbenchRequests, type WorkbenchOwner } from "./workbench-requests";
@@ -202,6 +203,7 @@ export interface DesktopIpcCapabilities {
     input: CustomProviderProbeInput,
   ) => Promise<CustomProviderProbeResult>;
   readonly screenSetup: ScreenSetupCapability;
+  readonly screenBar: Pick<ScreenBar, "leave" | "runIn" | "stateFor">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
@@ -856,7 +858,9 @@ export function registerDesktopIpc({
   );
 
   ipcMain.handle(desktopIpc.cancelCurrentRun, (event) => {
-    const target = windows.targetForSender(event.sender);
+    const target =
+      capabilities.screenBar.runIn(senderWindow(windows, event)) ??
+      windows.targetForSender(event.sender);
     // A long slash command can still own the serialized action queue.
     // Stop must bypass that queue and cancel the captured target immediately.
     return immediate(event, () => owners.conversation.cancelCurrentRun(target));
@@ -1074,6 +1078,13 @@ export function registerDesktopIpc({
   });
   ipcMain.on(desktopIpc.closeWindow, (event) => {
     senderWindow(windows, event).close();
+  });
+  ipcMain.handle(desktopIpc.getScreenBar, (event) =>
+    capabilities.screenBar.stateFor(senderWindow(windows, event)),
+  );
+  ipcMain.on(desktopIpc.leaveScreenBar, (event) => {
+    const window = windows.windowForSender(event.sender);
+    if (capabilities.screenBar.stateFor(window)) capabilities.screenBar.leave();
   });
 }
 
