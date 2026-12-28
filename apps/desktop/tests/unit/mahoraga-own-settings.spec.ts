@@ -3,8 +3,8 @@ import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { wasHeldBack } from "../../contracts/held-step";
-import type { PermissionLevel } from "../../contracts/mahoraga";
+import { nobodyToAskReason, wasHeldBack } from "../../contracts/held-step";
+import { PERMISSION_LEVELS, type PermissionLevel } from "../../contracts/mahoraga";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 
@@ -82,8 +82,10 @@ async function expectUnasked(toolName: string, input: Input, options?: Parameter
 
 const bash = (command: string) => ["bash", { command }] as const;
 
-test("a file step inside either folder is asked about at every level below drive", async () => {
-  for (const level of ["look", "point", "write", "act"] as const) {
+const ASKING_LEVELS = PERMISSION_LEVELS.filter((level) => level !== "talk");
+
+test("a file step inside either folder is asked about at every level", async () => {
+  for (const level of ASKING_LEVELS) {
     for (const toolName of ["edit", "write"]) {
       for (const [path, owner] of [
         [uiState, "Mahoraga"],
@@ -95,16 +97,37 @@ test("a file step inside either folder is asked about at every level below drive
         expect(harness.asked).toHaveLength(1);
         expect(harness.asked[0]).toContain(`${owner}'s own settings`);
         expect(harness.asked[0]).toContain(path);
-        expect(harness.asked[0]).toContain("at every level below drive");
+        expect(harness.asked[0]).toContain("You are asked every time, at every level");
       }
     }
   }
 });
 
-test("at drive nothing is asked about these folders", async () => {
+test("a yes is never remembered, also at drive", async () => {
+  for (const level of ASKING_LEVELS) {
+    const harness = await load(level);
+    harness.setAnswer(true);
+    for (const step of [
+      ["write", { path: uiState }],
+      ["edit", { path: mcpJson }],
+      bash(`touch '${mcpJson}'`),
+    ] as const) {
+      harness.asked.length = 0;
+      expect(await harness.call(...step)).toBeUndefined();
+      expect(await harness.call(...step)).toBeUndefined();
+      expect(harness.asked, `${level}: ${JSON.stringify(step)}`).toHaveLength(2);
+    }
+    harness.setAnswer(false);
+    expect(await harness.call("write", { path: uiState })).toMatchObject({ block: true });
+  }
+});
+
+test("at drive a step elsewhere is not asked about", async () => {
   const harness = await load("drive");
-  expect(await harness.call("write", { path: uiState })).toBeUndefined();
-  expect(await harness.call(...bash(`touch '${mcpJson}'`))).toBeUndefined();
+  expect(await harness.call("write", { path: "notes.txt" })).toBeUndefined();
+  expect(await harness.call("read", { path: mcpJson })).toBeUndefined();
+  expect(await harness.call(...bash(`cat ${mcpJson}`))).toBeUndefined();
+  expect(await harness.call(...bash("npm install"))).toBeUndefined();
   expect(harness.asked).toEqual([]);
 });
 
@@ -123,12 +146,13 @@ test("at talk the step is blocked without a question", async () => {
 });
 
 test("with nobody to ask the step is blocked", async () => {
-  const harness = await load("write");
-  expect(await harness.call("edit", { path: uiState }, false)).toMatchObject({ block: true });
-  expect(await harness.call("bash", { command: `rm '${uiState}'` }, false)).toMatchObject({
-    block: true,
-  });
-  expect(harness.asked).toEqual([]);
+  for (const level of ASKING_LEVELS) {
+    const harness = await load(level);
+    const held = { block: true, reason: nobodyToAskReason("shell") };
+    expect(await harness.call("edit", { path: uiState }, false), level).toEqual(held);
+    expect(await harness.call(...bash(`rm '${uiState}'`), false), level).toEqual(held);
+    expect(harness.asked).toEqual([]);
+  }
 });
 
 test("a path that reaches the folder another way is still found", async () => {
@@ -168,6 +192,33 @@ test("letter case does not hide the folder on a disk that ignores it", async () 
 test("a tool that is not Pi's own is judged by its path too", async () => {
   await expectAsked("mcp__files__write_file", { path: mcpJson });
   await expectUnasked("mcp__files__write_file", { path: "notes.txt" });
+});
+
+test("a path is found under the other names tools give it", async () => {
+  const tool = "mcp__files__save";
+  for (const key of [
+    ...["path", "file_path", "filePath", "filename", "dir", "directory"],
+    // A move away from a settings file changes it too.
+    ...["target", "destination", "dest", "source", "src"],
+  ]) {
+    await expectAsked(tool, { [key]: mcpJson });
+    await expectAsked(tool, { [key]: `file://${encodeURI(uiState)}` });
+    await expectUnasked(tool, { [key]: "notes.txt" });
+  }
+  await expectAsked(tool, { path: "notes.txt", destination: mcpJson });
+  await expectAsked(tool, { paths: ["notes.txt", mcpJson] });
+  await expectAsked(tool, { command: "create", path: mcpJson });
+  await expectUnasked(tool, { paths: ["notes.txt", "src/a.ts"] });
+});
+
+test("an argument that is no path is let through without an error", async () => {
+  const tool = "mcp__files__save";
+  for (const odd of [
+    ...[undefined, null, 3, true, {}, { path: mcpJson }, [], [null, 3, [mcpJson]], ""],
+    ...["https://example.com/a?b=c", "me@example.com", "a\0b", "const a = 1 / 2;\n".repeat(50_000)],
+  ]) {
+    await expectUnasked(tool, { path: odd, target: odd, source: odd, paths: odd });
+  }
 });
 
 test("a shell command that writes into the folder is asked about", async () => {
