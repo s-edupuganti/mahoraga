@@ -119,7 +119,7 @@ async function setUp() {
     eyes,
     markers,
     connect,
-    launch: (level: string) =>
+    launch: (level: string, setup = false) =>
       launchDesktop(userDataDir, {
         agentDir,
         initialWorkspaces: [workspace],
@@ -129,6 +129,7 @@ async function setUp() {
           HOME: home,
           MAHORAGA_FREEFALL_APP: join(home, "Freefall.app"),
           MAHORAGA_LEVEL: level,
+          ...(setup ? { MAHORAGA_SETUP: "1" } : {}),
         },
       }),
     chatPictures: () => chat.requests.flatMap(({ messages }) => messages.flatMap((m) => m.images)),
@@ -147,6 +148,15 @@ async function openModels(window: Page) {
   const surface = window.getByTestId("settings-surface");
   await surface.getByRole("button", { name: "Models", exact: true }).click();
   return surface;
+}
+
+/** Setup opens by itself only while no model is connected. */
+async function openSetup(window: Page) {
+  await window.keyboard.press(desktopShortcut(","));
+  const surface = window.getByTestId("settings-surface");
+  await surface.getByRole("button", { name: "General", exact: true }).click();
+  await surface.getByRole("button", { name: "Open setup" }).click();
+  return window.getByTestId("setup").getByTestId("setup-screen-model");
 }
 
 async function closeSettings(window: Page) {
@@ -340,6 +350,42 @@ test("a screen model that is gone is named, and no other model gets its pictures
       await screenshots(window, "settings-not-connected");
       expect(app.chatPictures()).toEqual([]);
       expect(app.eyes.requests).toEqual([]);
+    } finally {
+      await second.close();
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("setup offers another model for the screen, folded away until someone wants it", async () => {
+  const app = await setUp();
+  try {
+    const first = await app.launch("drive", true);
+    try {
+      const window = await first.firstWindow();
+      const part = await openSetup(window);
+      const select = part.getByRole("combobox", { name: "Screen model" });
+      await expect(part.getByText("Use a different model for the screen")).toBeVisible();
+      await expect(select).toBeHidden();
+      await screenshots(window, "setup-folded");
+      await part.getByText("Use a different model for the screen").click();
+      await expect(select.locator("option:checked")).toHaveText("Same as chat");
+      await select.selectOption({ label: "Eyes Co · Eyes One" });
+      await expect(part).toContainText("Pictures of your screen go to Eyes Co.");
+      await screenshots(window, "setup-another-model");
+    } finally {
+      await first.close();
+    }
+    const second = await app.launch("drive", true);
+    try {
+      const window = await second.firstWindow();
+      const part = await openSetup(window);
+      const select = part.getByRole("combobox", { name: "Screen model" });
+      await expect(select.locator("option:checked")).toHaveText("Eyes Co · Eyes One");
+      await part.getByRole("button", { name: "Same as chat" }).click();
+      await expect(select.locator("option:checked")).toHaveText("Same as chat");
+      await expect(select).toBeVisible();
     } finally {
       await second.close();
     }

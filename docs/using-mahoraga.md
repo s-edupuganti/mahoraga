@@ -66,7 +66,7 @@ After one question goes unanswered, the rest of that run does not ask again: eve
 
 ## Another model for the screen
 
-One model does everything, unless you choose otherwise. To give the screen to another one, go to **Settings > Models > Screen model**. Only connected models that can see pictures are in the list.
+One model does everything, unless you choose otherwise. To give the screen to another one, go to **Settings > Models > Screen model**, or open **Use a different model for the screen** in setup once a model is connected. Only connected models that can see pictures are in the list.
 
 - **Who gets the pictures.** Pictures of your screen then go to the company of the screen model. Your chat's model hands over the job in words and gets a short written report back, never a picture.
 - **What stays the same.** Your level, the questions, the rows in the thread, and Stop. A message you send with <kbd>⌘</kbd> <kbd>Enter</kbd> ends the screen work at once.

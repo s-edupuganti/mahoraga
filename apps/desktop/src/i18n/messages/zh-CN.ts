@@ -186,6 +186,9 @@ export const zhCN: Partial<Messages> = {
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
   "setup.model.needsFolder": "请先在上一步中选择文件夹。",
+  "setup.screenModel.title": "为屏幕使用其他模型（可选）",
+  "setup.screenModel.more":
+    "列表中是已连接且能识别图片的模型。要添加其他公司的模型，请在“设置 > 提供商”中连接。",
   "setup.screen.open": "打开 Freefall",
   "setup.screen.restart": "重新启动 Freefall",
   "setup.screen.status.starting": "正在启动 Freefall…",
@@ -208,7 +211,8 @@ export const zhCN: Partial<Messages> = {
     "可选。Mahoraga 通过 Freefall 使用屏幕。选择工作方式，Mahoraga 会为你完成设置。",
   "setup.screen.background.why":
     "Background（后台）模式不占用你的鼠标和键盘，但并非在所有应用中都有效。",
-  "setup.screen.shares": "屏幕图像只会发送给你在这里连接的模型。Freefall 本身不发送任何内容。",
+  "setup.screen.shares":
+    "屏幕图像只会发送给你在 Mahoraga 中选择的模型。Freefall 本身不发送任何内容。",
   "setup.screen.restarts": "更改此项会重新启动 Freefall。",
   "setup.screen.useDrive": "开启 Drive",
   "setup.screen.useBackground": "使用 Background",

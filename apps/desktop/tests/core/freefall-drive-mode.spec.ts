@@ -55,7 +55,7 @@ test("setup puts Freefall in Drive without anyone opening Freefall", async () =>
       await expect(useBackground).toBeEnabled();
       await expect(drive).toContainText("your real mouse and keyboard");
       await expect(drive).toContainText("Esc twice stops it");
-      await expect(drive).toContainText("only to the model you connect here");
+      await expect(drive).toContainText("only to the model you choose in Mahoraga");
       await expect(setup.getByTestId("setup-accessibility")).toHaveCount(0);
       await expect(access(freefall.opened)).rejects.toThrow();
       await capture("choose");
