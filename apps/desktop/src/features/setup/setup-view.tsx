@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { DesktopAppState } from "../../../contracts/desktop-state";
+import { effectivePermissionLevel, type DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { ScreenPermission } from "../../../contracts/mahoraga";
 import { SCREEN_PERMISSIONS, type ScreenSetup } from "../../../contracts/setup";
@@ -107,6 +107,9 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
         <ScreenStep api={api} screen={screen} />
 
         <Step title={t("permissionLevel.title")} body={t("permissionLevel.body")}>
+          {effectivePermissionLevel(state) === "drive" ? (
+            <p data-testid="setup-level-note">{t("setup.level.drive")}</p>
+          ) : null}
           <PermissionLevelPicker
             state={state}
             onChange={(level) => {

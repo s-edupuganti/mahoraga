@@ -97,7 +97,27 @@ test("the level chosen in Settings applies to the next step of an open chat and 
     let window = await harness.firstWindow();
     await createNamedThread(window, "Level thread");
 
-    await test.step("a new install is at look, where a writing command asks", async () => {
+    await test.step("a new install is at drive, and says so by the message box", async () => {
+      const level = window.getByTestId("level-button");
+      await expect(level).toHaveText("Level: Drive");
+      await expect(level).toHaveAttribute("title", /asks only before it deletes/);
+      for (const theme of ["light", "dark"] as const) {
+        await window.evaluate((mode) => globalThis.window.piApp?.setThemeMode(mode), theme);
+        await expect
+          .poll(() => window.evaluate(() => getComputedStyle(document.documentElement).colorScheme))
+          .toContain(theme);
+        await window.screenshot({ path: test.info().outputPath(`level-${theme}.png`) });
+      }
+      await expectRunsWithoutAsking(window, "zero.txt");
+      await level.click();
+      const levels = window.getByRole("radiogroup", { name: "Permission level" });
+      await expect(levels.getByRole("radio", { name: "Drive" })).toBeChecked();
+      await levels.getByRole("radio", { name: "Look" }).click();
+      await closeSettings(window);
+      await expect(level).toHaveText("Level: Look");
+    });
+
+    await test.step("at look a writing command asks", async () => {
       await ask(window, "first.txt");
       const dialog = window.getByTestId("extension-dialog");
       await expect(dialog).toContainText(
@@ -164,9 +184,14 @@ test("first-launch setup shows the level and saves a new choice", async () => {
     const window = await harness.firstWindow();
     const setup = window.getByTestId("setup");
     const inSetup = setup.getByRole("radiogroup", { name: "Permission level" });
-    await expect(inSetup.getByRole("radio", { name: "Look" })).toBeChecked();
+    await expect(inSetup.getByRole("radio", { name: "Drive" })).toBeChecked();
+    const note = setup.getByTestId("setup-level-note");
+    await expect(note).toContainText("asks every time before it deletes, publishes or sends");
+    await note.scrollIntoViewIfNeeded();
+    await window.screenshot({ path: test.info().outputPath("setup-level.png") });
     await inSetup.getByRole("radio", { name: "Point" }).click();
     await expect(inSetup.getByRole("radio", { name: "Point" })).toBeChecked();
+    await expect(note).toHaveCount(0);
     await setup.getByRole("button", { name: "Skip for now" }).click();
     const inSettings = await openGeneralSettings(window);
     await expect(inSettings.getByRole("radio", { name: "Point" })).toBeChecked();

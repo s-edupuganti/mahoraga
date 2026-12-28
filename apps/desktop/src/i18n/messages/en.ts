@@ -305,7 +305,8 @@ export const en = {
   "setup.title": "Set up Mahoraga",
   "setup.intro": "A few short steps, and you can start chatting.",
   "setup.folder.title": "Choose a folder to work in",
-  "setup.folder.body": "The agent reads and changes files only where you point it.",
+  "setup.folder.body":
+    "The agent starts here. It can work in other folders too, as far as your permission level allows.",
   "setup.folder.choose": "Choose folder",
   "setup.folder.change": "Choose a different folder",
   "setup.model.title": "Connect a model",
@@ -338,12 +339,15 @@ export const en = {
   "setup.screen.status.ready": "Ready. Your chats can use the screen.",
   "setup.screen.practising":
     "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, open Freefall and choose a real model.",
+  "setup.level.drive":
+    "You are at Drive: the agent runs commands, changes files, and clicks and types without asking. It still asks every time before it deletes, publishes or sends something. Pick a lower level if you want it to ask more.",
   "setup.settings": "Open full settings",
   "setup.skip": "Skip for now",
   "setup.start": "Start chatting",
   "permissionLevel.title": "Permission level",
   "permissionLevel.body":
     "How much the agent may do before it has to ask you. A change applies from its next step, in every chat.",
+  "permissionLevel.current": "Level: {level}",
   "permissionLevel.locked":
     "MAHORAGA_LEVEL sets this to {level}. To choose here, restart Mahoraga without it.",
   "permissionLevel.talk": "Talk",

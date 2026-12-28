@@ -178,9 +178,12 @@ export const zhCN: Partial<Messages> = {
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
+  "setup.level.drive":
+    "当前为 Drive：智能体可以运行命令、更改文件、点击和输入，无需询问。在删除、发布或发送内容之前，它每次仍会询问。如果希望它多问一些，请选择较低的级别。",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":
     "智能体在必须询问你之前可以做多少事。更改会从它的下一步起在所有对话中生效。",
+  "permissionLevel.current": "级别：{level}",
   "permissionLevel.locked":
     "MAHORAGA_LEVEL 已将其设为 {level}。要在此处选择，请在不设置它的情况下重启 Mahoraga。",
   "permissionLevel.talk": "Talk（对话）",
