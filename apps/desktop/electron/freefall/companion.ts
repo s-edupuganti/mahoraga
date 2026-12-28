@@ -93,6 +93,11 @@ export class FreefallCompanion implements ScreenCompanion {
     };
   }
 
+  /** Whether a ready Freefall can do whole tasks; false only when its local model is missing. */
+  async runsTasks(): Promise<boolean> {
+    return this.current.status !== "ready" || this.host.choices.runsTasks();
+  }
+
   /** The mode Freefall last said it is in. */
   mode(): string | undefined {
     return this.current.status === "ready" ? this.lastMode : undefined;

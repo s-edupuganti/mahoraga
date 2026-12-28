@@ -4,6 +4,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { ScreenSetupMode } from "../../contracts/setup";
+import { hasLocalModel } from "./local-model";
 
 const execFileAsync = promisify(execFile);
 const DEFAULTS = "/usr/bin/defaults";
@@ -21,6 +22,8 @@ export interface FreefallChoices {
   made(): Promise<boolean>;
   /** Saves a mode the person agreed to. A real model they gave Freefall before stays. */
   save(mode: ScreenSetupMode): Promise<void>;
+  /** Whether Freefall can do whole tasks of its own. On "Local" that takes a model on this Mac. */
+  runsTasks(): Promise<boolean>;
 }
 
 export function createFreefallChoices(home: string): FreefallChoices {
@@ -54,5 +57,8 @@ export function createFreefallChoices(home: string): FreefallChoices {
       if (mode === "drive") await write("driveConsent", "-bool", "true");
       await write("mode", mode);
     },
+    runsTasks: async () =>
+      (await read("provider")) !== LOCAL_MODEL.provider ||
+      hasLocalModel(home, (await read("model")) || LOCAL_MODEL.model),
   };
 }

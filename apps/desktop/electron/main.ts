@@ -1109,7 +1109,7 @@ app
           name: "mahoraga-screen",
           displayName: "Screen control",
           description: "Gives pi Freefall's screen tools while Freefall is open and allowed",
-          factory: createFreefallExtension(screenCompanion),
+          factory: createFreefallExtension(screenCompanion, () => store.permissionLevel()),
         },
         {
           name: "pi-gui-thread-orchestration",

@@ -25,6 +25,7 @@ function setUp() {
     choicesMade: true,
     did: [] as string[],
     observed: 0,
+    runsTasks: true,
     now: 0,
   };
   const host: FreefallHost = {
@@ -47,6 +48,10 @@ function setUp() {
         mac.choicesMade = true;
         mac.did.push(`save ${mode}`);
         return Promise.resolve();
+      },
+      runsTasks: () => {
+        mac.did.push("ask for a model");
+        return Promise.resolve(mac.runsTasks);
       },
     },
     ask: (request) => {
@@ -306,4 +311,15 @@ test("an open Freefall is closed before its mode is saved, then opened again", a
   await companion.check();
   await companion.use("background");
   expect(mac.did).toEqual(["quit", "save background", "open"]);
+});
+
+test("whether Freefall has a model for whole tasks is asked only while it is ready", async () => {
+  const { mac, companion } = setUp();
+  mac.runsTasks = false;
+  expect(await companion.runsTasks()).toBe(true);
+  expect(mac.did).toEqual([]);
+  mac.running = true;
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  expect(await companion.runsTasks()).toBe(false);
 });
