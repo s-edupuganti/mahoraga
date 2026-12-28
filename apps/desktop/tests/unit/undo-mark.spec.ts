@@ -367,7 +367,11 @@ test("a screen step still running is not marked until its mode is known", () => 
   expect(running({ text: "Send it", mode: "drive" })).toBe("Acts in a live app");
 });
 
-async function heldReason(level: PermissionLevel, hasUI: boolean): Promise<string> {
+async function heldReason(
+  level: PermissionLevel,
+  hasUI: boolean,
+  answerLimitMs?: number,
+): Promise<string> {
   let onCall: ((event: unknown, ctx: unknown) => Promise<{ reason: string }>) | undefined;
   const pi = {
     on: (event: string, handler: typeof onCall) => {
@@ -378,10 +382,20 @@ async function heldReason(level: PermissionLevel, hasUI: boolean): Promise<strin
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
     screen: { subscribe: () => () => undefined },
+    answerLimitMs: () => answerLimitMs,
   })(pi);
+  const confirm = (_title: string, _message: string, { signal }: { signal?: AbortSignal }) =>
+    answerLimitMs === undefined
+      ? Promise.resolve(false)
+      : new Promise((resolve) => signal?.addEventListener("abort", () => resolve(false)));
   const held = await onCall?.(
     { toolName: "bash", input: { command: "rm x" } },
-    { cwd: "/project", hasUI, ui: { confirm: () => Promise.resolve(false) } },
+    {
+      cwd: "/project",
+      hasUI,
+      sessionManager: { getSessionId: () => "thread-1" },
+      ui: { confirm },
+    },
   );
   return held?.reason ?? "";
 }
@@ -393,6 +407,7 @@ test("a step the level check held back never ran, so it is not marked", async ()
     await heldReason("look", true),
     await heldReason("drive", false),
     await heldReason("drive", true),
+    await heldReason("look", true, 5),
   ]) {
     expect(reason).not.toBe("");
     const row = { toolName: "bash", input: { command: "rm x" } };

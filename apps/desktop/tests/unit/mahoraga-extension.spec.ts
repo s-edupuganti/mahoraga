@@ -11,11 +11,12 @@ import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
 /** Mahoraga itself, which every thread shares. */
-function startApp(level: PermissionLevel) {
+function startApp(level: PermissionLevel, answerLimitMs?: () => number | undefined) {
   let screenIs: (state: ScreenCompanionState) => void = () => undefined;
   const extension = createMahoragaExtension({
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
+    answerLimitMs,
     screen: {
       subscribe: (listener) => {
         screenIs = listener;
@@ -46,7 +47,11 @@ async function load(
   const ctx = (hasUI: boolean) => ({
     cwd: "/project",
     hasUI,
-    signal: runSignal,
+    // As Pi does it: a stopped run's signal is gone once the run is over.
+    get signal() {
+      return runSignal;
+    },
+    sessionManager: { getSessionId: () => "thread-1" },
     ui: {
       // As the app does it: a stopped run answers its question with a no.
       confirm: (title: string, message: string, { signal }: { signal?: AbortSignal } = {}) => {
@@ -66,7 +71,7 @@ async function load(
     setAnswer: (next: boolean | Promise<boolean>) => {
       answer = next;
     },
-    stopWith: (signal: AbortSignal) => {
+    stopWith: (signal: AbortSignal | undefined) => {
       runSignal = signal;
     },
     /** A new message from the person, as Pi reports it when the agent takes it up. */
@@ -655,4 +660,114 @@ test("a step that waited for its turn is asked about at the level it needs by th
     expect.stringContaining("needs the act level"),
     expect.stringContaining("“click 1 2” needs the drive level"),
   ]);
+});
+
+const NOBODY_ANSWERED =
+  "This shell step needs the user's yes, but a schedule started this run and nobody answered within 10 minutes. Do not try another way to do it; finish what you can and tell the user what you wanted to do.";
+const never = new Promise<boolean>(() => undefined);
+
+/** A thread whose run a schedule started, until the person writes in it. */
+async function loadScheduled(level: PermissionLevel = "look", limitMs = 20) {
+  let scheduled = true;
+  const app = startApp(level, () => (scheduled ? limitMs : undefined));
+  const harness = await load(level, [], app);
+  harness.setAnswer(never);
+  return {
+    ...harness,
+    personSays: () => {
+      scheduled = false;
+      harness.say();
+    },
+  };
+}
+
+test("in a scheduled run a question nobody answers closes, and the step is held back", async () => {
+  const harness = await loadScheduled();
+  const blocked = await harness.call("bash", { command: "npm install" });
+  expect(blocked).toEqual({ block: true, reason: NOBODY_ANSWERED });
+  expect(isHeld(blocked)).toBe(true);
+  expect(harness.asked).toHaveLength(1);
+});
+
+test("after one unanswered question the rest of a scheduled run is not asked about", async () => {
+  const harness = await loadScheduled();
+  const together = [
+    harness.call("bash", { command: "npm install" }, true, "t1"),
+    harness.call("bash", { command: "rm x" }, true, "t2"),
+    harness.call("write", { path: "/own/agent/settings.json" }, true, "t3"),
+  ];
+  for (const blocked of await Promise.all(together)) {
+    expect(blocked).toEqual({ block: true, reason: NOBODY_ANSWERED });
+  }
+  expect(await harness.call("edit", { path: "a.txt" })).toEqual({
+    block: true,
+    reason: NOBODY_ANSWERED,
+  });
+  expect(harness.asked).toHaveLength(1);
+  expect(await harness.call("bash", { command: "ls" })).toBeUndefined();
+});
+
+test("a yes given earlier in a scheduled run still covers its steps after a question goes unanswered", async () => {
+  const harness = await loadScheduled();
+  harness.setAnswer(true);
+  expect(await harness.call("bash", { command: "npm install" })).toBeUndefined();
+  harness.setAnswer(never);
+  expect(await harness.call("bash", { command: "rm x" })).toMatchObject({ block: true });
+  expect(await harness.call("bash", { command: "npm test" })).toBeUndefined();
+});
+
+test("a yes or a no in time answers a scheduled run's question as usual", async () => {
+  const harness = await loadScheduled("look", 60_000);
+  harness.setAnswer(false);
+  expect(await harness.call("bash", { command: "npm install" })).toEqual({
+    block: true,
+    reason: expect.stringContaining("The user said no") as string,
+  });
+  harness.setAnswer(true);
+  expect(await harness.call("bash", { command: "npm install" })).toBeUndefined();
+  expect(harness.asked).toHaveLength(2);
+});
+
+test("stopping a scheduled run closes its question without calling it unanswered", async () => {
+  const harness = await loadScheduled("look", 60_000);
+  const stop = new AbortController();
+  harness.stopWith(stop.signal);
+  const waiting = harness.call("bash", { command: "npm install" });
+  await expect.poll(() => harness.asked.length).toBe(1);
+  stop.abort();
+  expect(await waiting).toEqual({
+    block: true,
+    reason: expect.stringContaining("The user said no") as string,
+  });
+});
+
+test("after a scheduled run went unanswered, the person's message is asked about without a limit", async () => {
+  const harness = await loadScheduled();
+  await harness.call("bash", { command: "npm install" });
+  harness.personSays();
+  let answer: (yes: boolean) => void = () => undefined;
+  harness.setAnswer(new Promise((resolve) => (answer = resolve)));
+  let settled = false;
+  const waiting = Promise.resolve(harness.call("bash", { command: "npm install" })).finally(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(harness.asked).toHaveLength(2);
+  expect(settled).toBe(false);
+  answer(true);
+  expect(await waiting).toBeUndefined();
+});
+
+test("a stop reaches a step that waits behind another question", async () => {
+  const harness = await loadScheduled("look", 60_000);
+  const stop = new AbortController();
+  harness.stopWith(stop.signal);
+  const first = harness.call("bash", { command: "npm install" }, true, "t1");
+  const second = harness.call("bash", { command: "rm x" }, true, "t2");
+  await expect.poll(() => harness.asked.length).toBe(1);
+  stop.abort();
+  harness.stopWith(undefined);
+  expect(await first).toMatchObject({ block: true });
+  expect(await second).toMatchObject({ block: true });
+  expect(harness.asked).toHaveLength(1);
 });
