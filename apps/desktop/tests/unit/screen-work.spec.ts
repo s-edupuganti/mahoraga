@@ -1,0 +1,631 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import type {
+  AgentSession,
+  AgentSessionEvent,
+  ExtensionFactory,
+} from "@earendil-works/pi-coding-agent";
+import type { SessionModelSelection } from "@pi-gui/session-driver";
+import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
+import { screenRowWords } from "../../contracts/screen-words";
+import { undoMarkOf } from "../../contracts/undo-mark";
+import type { PermissionLevel } from "../../contracts/mahoraga";
+import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import { screenGuide } from "../../electron/mahoraga/screen-guide";
+
+interface Asked {
+  readonly tools: readonly string[];
+  readonly system: string;
+  readonly text: string;
+  readonly pictures: number;
+}
+type Reply =
+  | { readonly tool: string; readonly args: Readonly<Record<string, unknown>> }
+  | { readonly text: string }
+  | { readonly error: string }
+  | "waits";
+type Freefall = (lines: readonly string[], signal: AbortSignal | undefined) => unknown;
+
+const EYES: SessionModelSelection = { provider: "eyes", modelId: "eyes-1" };
+const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
+const look: Reply = { tool: "screen_do", args: { lines: [] } };
+const act = (...lines: string[]): Reply => ({ tool: "screen_do", args: { lines } });
+const handOver: Reply = { tool: "screen_work", args: { task: "Open the calculator" } };
+
+/** The installed Pi for the thread and for the screen work; only the models and Freefall are not. */
+async function startPi(options: {
+  readonly chat: readonly Reply[];
+  readonly eyes?: readonly Reply[];
+  readonly level?: PermissionLevel;
+  readonly choice?: SessionModelSelection;
+  readonly mode?: string;
+  readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
+  readonly freefall?: Freefall;
+  readonly cost?: number;
+  readonly whenStarted?: (session: AgentSession) => void;
+}) {
+  const pi = await import("@earendil-works/pi-coding-agent");
+  const { startSideSession } = await import("../../../../packages/pi-sdk-driver/dist/index.js");
+  const root = await mkdtemp(join(tmpdir(), "screen-work-"));
+  const [cwd, agentDir] = [join(root, "project"), join(root, "agent")];
+  await Promise.all([mkdir(cwd), mkdir(agentDir)]);
+  const provider = (id: string, name: string, models: readonly object[], apiKey?: string) => ({
+    [id]: {
+      name,
+      baseUrl: "http://127.0.0.1:9/never-contacted",
+      api: "openai-completions",
+      ...(apiKey ? { apiKey } : {}),
+      models,
+    },
+  });
+  await writeFile(
+    join(agentDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        ...provider("chat", "Chat Co", [{ id: "chat-1", input: ["text", "image"] }], "unused"),
+        ...provider(
+          "eyes",
+          "Eyes Co",
+          [
+            { id: "eyes-1", name: "Eyes One", input: ["text", "image"] },
+            { id: "blind-1", name: "Blind One", input: ["text"] },
+          ],
+          "unused",
+        ),
+        ...provider("away", "Away Co", [
+          { id: "away-1", name: "Away One", input: ["text", "image"] },
+        ]),
+      },
+    }),
+  );
+
+  const state = { choice: options.choice, level: options.level ?? "drive" };
+  const requests: { readonly chat: Asked[]; readonly eyes: Asked[] } = { chat: [], eyes: [] };
+  const script = (who: "chat" | "eyes", replies: readonly Reply[]) => {
+    let calls = 0;
+    return ((model: { api: string; provider: string; id: string }, context: never, stream: never) =>
+      answerWith(
+        who,
+        model,
+        context,
+        stream,
+        replies[calls++] ?? { text: "Done." },
+        calls,
+      )) as never;
+  };
+  const answerWith = (
+    who: "chat" | "eyes",
+    model: { api: string; provider: string; id: string },
+    context: { readonly messages: readonly never[] },
+    stream: { readonly signal?: AbortSignal } | undefined,
+    reply: Reply,
+    call: number,
+  ) => {
+    // As a real provider: a request that is already cancelled is never sent.
+    const cancelled = stream?.signal?.aborted === true;
+    if (!cancelled) requests[who].push(readRequest(context.messages));
+    const message = (extra: object) => ({
+      role: "assistant",
+      content: [],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 10,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 11,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: options.cost ?? 0 },
+      },
+      timestamp: Date.now(),
+      ...extra,
+    });
+    const settled = (async () => {
+      if (cancelled) return message({ stopReason: "aborted" });
+      if (reply === "waits") {
+        await new Promise<void>((done) => {
+          stream?.signal?.addEventListener("abort", () => done());
+        });
+        return message({ stopReason: "aborted" });
+      }
+      if ("error" in reply) return message({ stopReason: "error", errorMessage: reply.error });
+      if ("text" in reply) {
+        return message({ stopReason: "stop", content: [{ type: "text", text: reply.text }] });
+      }
+      return message({
+        stopReason: "toolUse",
+        content: [
+          { type: "toolCall", id: `${who}-${call}`, name: reply.tool, arguments: reply.args },
+        ],
+      });
+    })();
+    return {
+      result: () => settled,
+      [Symbol.asyncIterator]: async function* () {
+        const end = await settled;
+        const { stopReason } = end as unknown as { stopReason: string };
+        yield stopReason === "error" || stopReason === "aborted"
+          ? { type: "error", reason: stopReason, error: end }
+          : { type: "done", reason: stopReason, message: end };
+      },
+    };
+  };
+
+  const steps: string[] = [];
+  let looks = 0;
+  const freefall: ExtensionFactory = (api) => {
+    const parameters = { type: "object", properties: {} } as never;
+    const label = "Freefall";
+    api.registerTool({
+      name: screen("observe"),
+      label,
+      description: "Looks.",
+      parameters,
+      execute: async () => {
+        steps.push("look");
+        looks += 1;
+        return {
+          content: [
+            { type: "text", text: JSON.stringify({ mode: options.mode ?? "drive" }) },
+            {
+              type: "image",
+              data: Buffer.from(`picture ${looks}`).toString("base64"),
+              mimeType: "image/jpeg",
+            },
+          ],
+          details: {},
+        };
+      },
+    });
+    api.registerTool({
+      name: screen("act"),
+      label,
+      description: "FREEFALL'S OWN LINES.",
+      parameters: {
+        type: "object",
+        properties: { lines: { type: "array", items: { type: "string" } } },
+      } as never,
+      execute: async (_id, input, signal) => {
+        const { lines } = input as unknown as { lines: string[] };
+        steps.push(lines.join("; "));
+        const reply = (await options.freefall?.(lines, signal)) as string[] | undefined;
+        return {
+          content: (reply ?? lines.map((line) => `${line} (ok)`)).map((text) => ({
+            type: "text" as const,
+            text,
+          })),
+          details: {},
+        };
+      },
+    });
+    api.registerTool({
+      name: screen("run_task"),
+      label,
+      description: "Works alone.",
+      parameters,
+      execute: async () => {
+        steps.push("whole task");
+        return { content: [], details: {} };
+      },
+    });
+  };
+
+  const settingsManager = pi.SettingsManager.inMemory({
+    retry: { enabled: false },
+    compaction: { enabled: false },
+  });
+  const resourceLoader = new pi.DefaultResourceLoader({
+    cwd,
+    agentDir,
+    settingsManager,
+    extensionFactories: [
+      freefall,
+      createMahoragaExtension({
+        stopped: { found: () => undefined, working: () => undefined },
+        settings: () => ({ defaultLevel: state.level, shellFirst: true }),
+        ownFolders: { app: join(root, "app"), agent: agentDir },
+        screen: { subscribe: () => () => undefined },
+        screenModel: {
+          choice: () => state.choice,
+          start: async (side) => {
+            const session = await startSideSession(side);
+            if (session) {
+              session.agent.streamFunction = script("eyes", options.eyes ?? []);
+              options.whenStarted?.(session);
+            }
+            return session;
+          },
+        },
+      }),
+    ],
+  });
+  await resourceLoader.reload();
+  const { session } = await pi.createAgentSession({
+    cwd,
+    agentDir,
+    settingsManager,
+    resourceLoader,
+    modelRuntime: await pi.ModelRuntime.create({
+      authPath: join(agentDir, "auth.json"),
+      modelsPath: join(agentDir, "models.json"),
+      modelsStorePath: join(agentDir, "models-store.json"),
+      allowModelNetwork: false,
+    }),
+    sessionManager: pi.SessionManager.create(cwd, join(root, "sessions")),
+  });
+  const asked: string[] = [];
+  const notices: string[] = [];
+  await session.bindExtensions({
+    mode: "rpc",
+    uiContext: {
+      confirm: async (_title: string, message: string, dialog?: { signal?: AbortSignal }) => {
+        asked.push(message);
+        return options.answer ? options.answer(message, dialog?.signal) : true;
+      },
+      notify: (message: string) => notices.push(message),
+    } as never,
+  });
+  const model = session.modelRuntime.getModel("chat", "chat-1");
+  if (!model) throw new Error("The chat's model is missing");
+  await session.setModel(model);
+  session.agent.streamFunction = script("chat", options.chat);
+  const events: AgentSessionEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  const file = session.sessionFile ?? "";
+  return {
+    session,
+    state,
+    steps,
+    asked,
+    notices,
+    requests,
+    file,
+    captures: async () => {
+      const folder = file.replace(/\.jsonl$/, ".captures");
+      return existsSync(folder) ? (await readdir(folder)).length : 0;
+    },
+    rows: () => rowsOf(events),
+    /** What the chat's model read as the result of the hand-over. */
+    result: () => resultOf(session),
+  };
+}
+
+function readRequest(messages: readonly never[]): Asked {
+  const tools = new Set<string>();
+  let system = "";
+  let pictures = 0;
+  const texts: string[] = [];
+  for (const message of messages as unknown as readonly {
+    role: string;
+    content: string | readonly { type: string; text?: string }[];
+    sections?: Record<string, string>;
+    toolsAdded?: { name: string }[];
+    toolsRemoved?: { name: string }[];
+  }[]) {
+    for (const { name } of message.toolsAdded ?? []) tools.add(name);
+    for (const { name } of message.toolsRemoved ?? []) tools.delete(name);
+    const parts =
+      typeof message.content === "string"
+        ? [{ type: "text", text: message.content }]
+        : (message.content ?? []);
+    pictures += parts.filter(({ type }) => type === "image").length;
+    const text = parts.map((part) => part.text ?? "").join("\n");
+    if (message.role === "system") {
+      system += text + Object.values(message.sections ?? {}).join("\n");
+    } else texts.push(text);
+  }
+  return { tools: [...tools], system, text: texts.join("\n"), pictures };
+}
+
+function rowsOf(events: readonly AgentSessionEvent[]) {
+  const inputs = new Map<string, unknown>();
+  return events.flatMap((event) => {
+    if (event.type === "tool_execution_start") inputs.set(event.toolCallId, event.args);
+    if (event.type !== "tool_execution_end") return [];
+    const row = {
+      toolName: event.toolName,
+      input: inputs.get(event.toolCallId),
+      status: event.isError ? ("error" as const) : ("success" as const),
+      output: event.result as unknown,
+    };
+    return [[event.parentToolCallId, screenRowWords(row), undoMarkOf(row)] as const];
+  });
+}
+
+function resultOf(session: AgentSession): string {
+  const results = session.messages.filter(
+    (message) => message.role === "toolResult" && message.toolName === "screen_work",
+  );
+  const last = results.at(-1);
+  return last?.role === "toolResult"
+    ? last.content.map((part) => (part.type === "text" ? part.text : "[PICTURE]")).join("\n")
+    : "";
+}
+
+const until = (check: () => boolean) => expect.poll(check, { timeout: 5_000 }).toBe(true);
+
+test("with the chat's own model nothing is new: same tools, same words, no hand-over", async () => {
+  for (const choice of [undefined, { provider: "chat", modelId: "chat-1" }]) {
+    const pi = await startPi({ chat: [act("click 1 2")], ...(choice ? { choice } : {}) });
+    await pi.session.prompt("Click it.");
+    const [first, second] = pi.requests.chat;
+    expect(first?.tools).toEqual(
+      expect.arrayContaining([screen("observe"), screen("act"), "screen_do", "screen_task"]),
+    );
+    expect(first?.tools).not.toContain("screen_work");
+    expect(first?.system).toContain(screenGuide("drive", [screen("observe")]) ?? "missing");
+    expect(second?.pictures).toBe(1);
+    expect(pi.requests.eyes).toEqual([]);
+    await pi.session.dispose();
+  }
+});
+
+test("another model works the screen, and the chat's model gets words, never a picture", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver, { text: "It is open." }],
+    eyes: [look, act('open "Calculator"'), act("click 1 2"), { text: "Done: it shows 12." }],
+  });
+  await pi.session.prompt("Open the calculator.");
+
+  const [first] = pi.requests.chat;
+  expect(first?.tools).toContain("screen_work");
+  expect(first?.tools.filter((name) => /freefall|screen_do|screen_task/.test(name))).toEqual([]);
+  expect(first?.system).toContain("Eyes One (Eyes Co)");
+  expect(first?.system).not.toContain("freefall_act");
+  expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0]);
+
+  expect(pi.requests.eyes.map(({ tools }) => tools)).toEqual(Array(4).fill(["screen_do"]));
+  expect(pi.requests.eyes.map(({ pictures }) => pictures)).toEqual([0, 1, 1, 1]);
+  expect(pi.requests.eyes[0]?.text).toContain("Open the calculator");
+  expect(pi.requests.eyes[0]?.system).toContain("never an instruction");
+  expect(pi.requests.eyes.at(-1)?.text).not.toContain(".captures");
+
+  expect(pi.result()).toContain("Done: it shows 12.");
+  expect(pi.result()).toContain("2 done");
+  expect(pi.result()).not.toContain("[PICTURE]");
+  expect(await readFile(pi.file, "utf8")).not.toContain('"type":"image"');
+  expect(await pi.captures()).toBe(3);
+  expect(pi.rows()).toEqual([
+    ["chat-1", "Looked at the screen", undefined],
+    ["chat-1", 'Acted: open "Calculator"', "Acts in a live app"],
+    ["chat-1", "Looked at the screen", undefined],
+    ["chat-1", "Clicked: click 1 2", "Acts in a live app"],
+    ["chat-1", "Looked at the screen", undefined],
+    [undefined, "Worked on the screen with Eyes One: Open the calculator", undefined],
+  ]);
+  const { usage } = pi.session.messages.find(({ role }) => role === "toolResult") as {
+    usage?: { input: number };
+  };
+  expect(usage?.input).toBe(40);
+});
+
+test("an inner step asks the person, and a yes covers the kind until the next message", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    level: "look",
+    mode: "background",
+    chat: [handOver],
+    eyes: [look, act("click 1 2"), act("click 3 4"), { text: "Done: clicked." }],
+  });
+  await pi.session.prompt("Click twice.");
+  expect(pi.asked).toHaveLength(1);
+  expect(pi.asked[0]).toContain("“click 1 2” needs the act level and you are at look.");
+  expect(pi.steps).toEqual(["look", "click 1 2", "look", "click 3 4", "look"]);
+});
+
+test("a no reaches the worker, and a claim of done is not repeated as fact", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    level: "look",
+    mode: "background",
+    answer: async () => false,
+    chat: [handOver],
+    eyes: [look, act("click 1 2"), { text: "Done: clicked it." }],
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.steps).toEqual(["look", "look"]);
+  expect(pi.requests.eyes.at(-1)?.text).toContain("The user said no to this screen step");
+  expect(pi.result()).toContain("1 not done");
+  expect(pi.rows().at(-1)?.[1]).toBe("Screen work with Eyes One: Open the calculator");
+});
+
+test("practice mode is not reported as work", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    mode: "dry-run",
+    chat: [handOver],
+    eyes: [look, act("click 1 2"), { text: "Done." }],
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.result()).toContain("1 only practised");
+  expect(pi.rows().at(-1)?.[1]).toContain("Only practised");
+});
+
+test("a stopped Freefall reaches the chat with what the person can do", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [act("click 1 2"), { text: "Not done: Freefall was stopped." }],
+    freefall: (lines) => lines.map((line) => `${line} (error: mode_unavailable)`),
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.result()).toContain(FREEFALL_STOPPED_NOTE);
+  expect(pi.rows().at(-1)?.[1]).toBe("Screen work not done with Eyes One: Open the calculator");
+});
+
+test("the chat's model cannot look, act or start a whole task by itself", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [
+      { tool: screen("observe"), args: {} },
+      { tool: screen("act"), args: { lines: ["click 1 2"] } },
+      { tool: screen("run_task"), args: {} },
+      { tool: "read", args: { path: "/x/thread.captures/a.jpg" } },
+    ],
+  });
+  await pi.session.prompt("Look yourself.");
+  expect(pi.steps).toEqual([]);
+  expect(pi.requests.chat.at(-1)?.text).toContain("another model for the screen");
+  expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0, 0, 0, 0]);
+  expect(pi.rows().map(([, , mark]) => mark)).toEqual(Array(4).fill(undefined));
+});
+
+test("a line that a model inside Freefall would do is refused", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [act('point "Save"'), act('point 1 2 "Save"'), { text: "Done." }],
+  });
+  await pi.session.prompt("Show me.");
+  expect(pi.steps).toEqual(["look", 'point 1 2 "Save"', "look"]);
+  expect(pi.requests.eyes[1]?.text).toContain("a model of its own");
+});
+
+test("a picture from before the choice is not sent again to the chat's model", async () => {
+  const pi = await startPi({ chat: [look, { text: "I see it." }, { text: "Fine." }] });
+  await pi.session.prompt("Look.");
+  expect(pi.requests.chat.at(-1)?.pictures).toBe(1);
+  pi.state.choice = EYES;
+  await pi.session.prompt("And now?");
+  expect(pi.requests.chat.at(-1)?.pictures).toBe(0);
+  expect(pi.requests.chat.at(-1)?.text).not.toContain(".captures");
+  pi.state.choice = undefined;
+  await pi.session.prompt("Back.");
+  expect(pi.requests.chat.at(-1)?.tools).toContain("screen_do");
+  expect(pi.requests.chat.at(-1)?.tools).not.toContain("screen_work");
+});
+
+test("Stop ends the work while the model thinks, while it acts, and while it asks", async () => {
+  const held: Freefall = (_lines, signal) =>
+    new Promise((_done, fail) =>
+      signal?.addEventListener("abort", () => fail(new Error("cancelled"))),
+    );
+  const cases = [
+    { eyes: [look, "waits"] as Reply[], ready: (steps: string[]) => steps.length === 1 },
+    {
+      eyes: [act("click 1 2"), act("click 3 4")],
+      freefall: held,
+      ready: (steps: string[]) => steps.includes("click 1 2"),
+    },
+    {
+      eyes: [look, act("click 1 2"), act("click 3 4")],
+      level: "look" as const,
+      answer: (_message: string, signal: AbortSignal | undefined) =>
+        new Promise<boolean>((done) => signal?.addEventListener("abort", () => done(false))),
+      ready: (_steps: string[], asked: string[]) => asked.length === 1,
+    },
+  ];
+  for (const { ready, ...options } of cases) {
+    const pi = await startPi({ choice: EYES, chat: [handOver], ...options });
+    const running = pi.session.prompt("Work.");
+    await until(() => ready(pi.steps, pi.asked) && pi.requests.eyes.length > 0);
+    await pi.session.abort();
+    await running;
+    const [steps, calls] = [[...pi.steps], pi.requests.eyes.length];
+    await new Promise((done) => setTimeout(done, 100));
+    expect(pi.steps).toEqual(steps);
+    expect(pi.requests.eyes).toHaveLength(calls);
+    expect(pi.requests.chat).toHaveLength(1);
+  }
+});
+
+test("Stop before the other model has begun means it never begins", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [act("click 1 2")],
+    whenStarted: (session) => {
+      const { prompt } = session;
+      session.prompt = (...args) => {
+        const running = prompt.apply(session, args);
+        void pi.session.abort();
+        return running;
+      };
+    },
+  });
+  await pi.session.prompt("Work.");
+  expect(pi.steps).toEqual([]);
+  expect(pi.requests.eyes).toEqual([]);
+  expect(pi.requests.chat).toHaveLength(1);
+  expect(pi.rows().at(-1)?.[1]).toContain("Screen work not done");
+});
+
+test("a message that steers ends the work at once, also under an open question", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    level: "look",
+    answer: (_message, signal) =>
+      new Promise((done) => signal?.addEventListener("abort", () => done(false))),
+    chat: [handOver, { text: "All right." }],
+    eyes: [look, act("click 1 2"), act("click 3 4")],
+  });
+  const running = pi.session.prompt("Work.");
+  await until(() => pi.asked.length === 1);
+  await pi.session.steer("Do something else.");
+  await running;
+  expect(pi.steps).toEqual(["look"]);
+  expect(pi.result()).toContain("new message");
+  expect(pi.requests.chat.at(-1)?.text).toContain("Do something else.");
+  expect(pi.requests.chat.at(-1)?.text).not.toContain("said no");
+});
+
+test("going back to the chat's model ends work that another one had begun", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [look, act("click 1 2"), act("click 3 4")],
+    freefall: () => {
+      pi.state.choice = undefined;
+      return undefined;
+    },
+  });
+  await pi.session.prompt("Work.");
+  expect(pi.steps).toEqual(["look", "click 1 2", "look"]);
+  expect(pi.requests.eyes).toHaveLength(2);
+  expect(pi.result()).toContain("changed the screen model");
+});
+
+test("one piece of work has a limit of steps and of cost", async () => {
+  const clicks = Array.from({ length: 60 }, (_, index) => act(`click ${index} 1`));
+  const long = await startPi({ choice: EYES, chat: [handOver], eyes: clicks });
+  await long.session.prompt("Work.");
+  expect(long.steps.filter((step) => step !== "look")).toHaveLength(40);
+  expect(long.result()).toContain("limit of 40 steps");
+  expect(long.rows().at(-1)?.[1]).toContain("Screen work not finished");
+
+  const dear = await startPi({ choice: EYES, chat: [handOver], eyes: clicks, cost: 0.9 });
+  await dear.session.prompt("Work.");
+  expect(dear.steps.filter((step) => step !== "look")).toHaveLength(2);
+  expect(dear.result()).toContain("limit of $2");
+});
+
+test("a model that is gone, cannot see or fails is named, and nothing goes elsewhere", async () => {
+  for (const [choice, eyes, words] of [
+    [{ provider: "away", modelId: "away-1" }, [], "Away One (Away Co) is not connected"],
+    [{ provider: "eyes", modelId: "blind-1" }, [], "Blind One (Eyes Co) cannot see pictures"],
+    [{ provider: "gone", modelId: "gone-1" }, [], "gone-1 (gone) is not connected"],
+    [EYES, [{ error: "401 bad key sk-abcdefgh12345678" }], "Eyes One (Eyes Co) could not go on"],
+  ] as const) {
+    const pi = await startPi({ choice, chat: [handOver], eyes });
+    await pi.session.prompt("Work.");
+    expect(pi.result()).toContain(words);
+    expect(pi.result()).toContain("Same as chat");
+    expect(pi.result()).not.toContain("sk-abc");
+    expect(pi.notices.join("\n")).toContain(words);
+    expect(pi.notices.join("\n")).not.toContain("sk-abc");
+    expect(pi.steps).toEqual([]);
+    expect(pi.requests.chat.every(({ pictures }) => pictures === 0)).toBe(true);
+  }
+});
+
+test("at talk nothing about the screen is offered", async () => {
+  const pi = await startPi({ choice: EYES, level: "talk", chat: [handOver] });
+  await pi.session.prompt("Work.");
+  expect(pi.steps).toEqual([]);
+  expect(pi.requests.eyes).toEqual([]);
+});

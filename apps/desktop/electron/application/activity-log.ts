@@ -7,7 +7,7 @@ import type { DesktopAppState } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
 import { isMahoragaNote, screenOutcomeOf } from "../../contracts/screen-outcome";
-import { isFastScreenTool, screenModeOf, screenToolName } from "../../contracts/screen-tools";
+import { isOwnScreenTool, screenModeOf, screenToolName } from "../../contracts/screen-tools";
 import { classifyToolCall, SCREEN_MODES } from "../mahoraga/surface";
 import type { LogValue, WriteLog } from "../platform/run-log";
 
@@ -211,7 +211,7 @@ function finishedStep({ toolName, input }: RunningStep, success: boolean, output
           .filter((text) => !isMahoragaNote(text))
           .map(outcomeWord)
           .join(",")
-      : isFastScreenTool(toolName)
+      : isOwnScreenTool(toolName)
         ? screenOutcomeOf({ toolName, input, output, status: success ? "success" : "error" })
         : undefined,
     asked: refusedMode && typeof input.mode === "string" ? input.mode : undefined,

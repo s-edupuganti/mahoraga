@@ -1,7 +1,7 @@
 import type { Surface } from "../../contracts/mahoraga";
 import {
   asScreenMode,
-  isFastScreenTool,
+  isOwnScreenTool,
   onlyPoints,
   SCREEN_ACT_TOOLS,
   SCREEN_LOOK_TOOLS,
@@ -153,7 +153,7 @@ export function classifyToolCall(
   screenMode?: ScreenMode,
 ): ToolCallClass {
   const surface = surfaceOf(toolName);
-  if (isFastScreenTool(toolName)) {
+  if (isOwnScreenTool(toolName)) {
     return { surface, kind: "observe" };
   }
   if (surface === "screen") {

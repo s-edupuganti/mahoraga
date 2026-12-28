@@ -1,8 +1,16 @@
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
-import { freefallStepOf, onlyPointed, screenOutcomeOf, screenRefusalOf } from "./screen-outcome";
+import {
+  freefallStepOf,
+  onlyPointed,
+  type ScreenOutcome,
+  screenOutcomeOf,
+  screenRefusalOf,
+  screenWorkOf,
+} from "./screen-outcome";
 import {
   isFastScreenTool,
   SCREEN_TASK,
+  SCREEN_WORK,
   screenModeEffect,
   screenModeOf,
   screenToolName,
@@ -88,6 +96,22 @@ function fastVerb(step: Step): string {
   return verb === "Clicked" || verb === "Acted" ? "Did on screen" : verb;
 }
 
+const WORK_WORDS: Readonly<Record<ScreenOutcome, string>> = {
+  ran: "Worked on the screen",
+  partly: "Screen work not finished",
+  practised: "Only practised",
+  stopped: "Screen work not done",
+  failed: "Screen work not done",
+  unclear: "Screen work",
+};
+
+function workWords(step: Step): string {
+  const work = screenWorkOf(step);
+  if (work === undefined) return "Work on the screen";
+  const outcome = step.status === "success" ? work.outcome : "failed";
+  return `${WORK_WORDS[outcome]} with ${work.model}`;
+}
+
 export function screenRefusalWords(step: Step): string | undefined {
   const reason = screenRefusalOf(step);
   return reason === undefined ? undefined : `Freefall said: ${reason}`;
@@ -100,6 +124,10 @@ export function screenRowWords(step: Step): string | undefined {
   const done = freefallStepOf(step).status === "success";
   const withDetail = (words: string, detail: string | undefined) =>
     detail?.trim() ? `${words}: ${truncate(detail, 80)}` : words;
+  if (toolName === SCREEN_WORK) {
+    const task = field(input, "task");
+    return withDetail(workWords(step), typeof task === "string" ? task : undefined);
+  }
   const tool = screenToolName(freefallStepOf(step).toolName);
   if (isFastScreenTool(toolName) && tool !== "observe") {
     return withDetail(fastVerb(step), screenRequestWords(toolName, input));

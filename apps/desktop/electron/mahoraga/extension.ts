@@ -1,4 +1,8 @@
-import type { ExtensionFactory, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionContext,
+  ExtensionFactory,
+  ToolCallEvent,
+} from "@earendil-works/pi-coding-agent";
 import type { NestedOutput } from "@pi-gui/session-driver";
 import {
   levelTooLowReason,
@@ -15,13 +19,14 @@ import type {
 import { FREEFALL_STOPPED_NOTE, foundFreefallStopped } from "../../contracts/screen-outcome";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
 import { screenRequestWords } from "../../contracts/screen-words";
-import { isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
+import { dropPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { everyTimeReason } from "./every-time";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import { fastScreenTools } from "./screen-fast-tools";
-import { screenGuide } from "./screen-guide";
+import { handOverGuide, screenGuide } from "./screen-guide";
+import { createScreenWork, endedStepReason, type ScreenModel } from "./screen-work";
 import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
@@ -77,6 +82,8 @@ export function createMahoragaExtension(options: {
   readonly screen: Pick<ScreenCompanion, "subscribe">;
   /** How long a question may wait in this thread now; without one it waits for the person. */
   readonly answerLimitMs?: (sessionId: string) => number | undefined;
+  /** Lets the person give the screen to another model than the chat's. */
+  readonly screenModel?: ScreenModel;
 }): ExtensionFactory {
   // Unknown from the moment it may have changed until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
@@ -91,6 +98,22 @@ export function createMahoragaExtension(options: {
   options.screen.subscribe(() => setMode(undefined));
   return (pi) => {
     const offerFastTools = fastScreenTools(pi);
+    const screenWork =
+      options.screenModel &&
+      createScreenWork(pi, {
+        ...options.screenModel,
+        agentDir: options.ownFolders.agent,
+        level: () => options.settings().defaultLevel,
+      });
+    /** Offers the screen tools for whoever works the screen now, and says who that is. */
+    const offerTools = (ctx: ExtensionContext) => {
+      const reachable = pi.getAllTools().filter(({ exposure }) => exposure !== "hidden");
+      const hasScreen = reachable.some(({ name }) => screenToolName(name) !== undefined);
+      const otherModel = hasScreen ? screenWork?.other(ctx) : undefined;
+      offerFastTools(hasScreen && otherModel === undefined);
+      screenWork?.offer(otherModel !== undefined);
+      return { names: reachable.map(({ name }) => name), otherModel };
+    };
     // The surface and kind of each step a yes still covers.
     const granted = new Set<string>();
     let lastQuestion: Promise<unknown> = Promise.resolve();
@@ -158,20 +181,24 @@ export function createMahoragaExtension(options: {
       }
     });
     pi.on("context", async ({ messages }, ctx) => {
+      if (screenWork?.other(ctx))
+        return { messages: dropPictures(messages, { keepNewest: false }) };
       const sessionFile = ctx.sessionManager.getSessionFile();
       return sessionFile
         ? { messages: await shortenOlderCaptures(sessionFile, messages) }
         : undefined;
     });
-    pi.on("before_agent_start", ({ systemPromptOptions }) => {
-      const reachable = pi.getAllTools().filter(({ exposure }) => exposure !== "hidden");
-      offerFastTools(reachable.some(({ name }) => screenToolName(name) !== undefined));
-      const guide = screenGuide(
-        options.settings().defaultLevel,
-        reachable.map(({ name }) => name),
-      );
+    pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
+      const { names, otherModel } = offerTools(ctx);
+      const level = options.settings().defaultLevel;
+      const guide =
+        otherModel !== undefined && level !== "talk"
+          ? handOverGuide(otherModel)
+          : screenGuide(level, names);
       if (guide) systemPromptOptions.sections.screen = guide;
     });
+    // A changed choice counts from the very next request.
+    if (screenWork) pi.on("turn_end", (_event, ctx) => void offerTools(ctx));
     // Pi reports a user message when the agent takes it up: a prompt, a queued or steering message,
     // or one from another thread. A retry or a compaction starts the agent again without one.
     pi.on("message_start", ({ message }) => {
@@ -184,6 +211,9 @@ export function createMahoragaExtension(options: {
       innerOutputs.clear();
     });
     pi.on("tool_call", async (event, ctx) => {
+      const refusal = screenWork?.refusal(event, ctx);
+      if (refusal) return { block: true, reason: refusal };
+      const work = screenWork?.of(event);
       const level = options.settings().defaultLevel;
       const { surface, kind } = classifyToolCall(event.toolName, event.input, screenMode);
       const ownSettings =
@@ -215,7 +245,9 @@ export function createMahoragaExtension(options: {
         };
       }
       // Read now: once this run is stopped, ctx no longer has the signal that says so.
-      const { signal } = ctx;
+      const signal = work
+        ? AbortSignal.any([work.ended.signal, ...(ctx.signal ? [ctx.signal] : [])])
+        : ctx.signal;
       const confirm = async (title: string, message: string): Promise<boolean> => {
         const limitMs = options.answerLimitMs?.(ctx.sessionManager.getSessionId());
         if (limitMs === undefined) return ctx.ui.confirm(title, message, { signal });
@@ -242,12 +274,14 @@ export function createMahoragaExtension(options: {
           letRun(event);
           return undefined;
         }
+        if (work?.ended.signal.aborted) return endedStepReason();
         if (unanswered) return nobodyAnsweredReason(surface);
         const needed = requiredLevel(needs);
         const [title, message] = ownSettings
           ? ownSettingsQuestion(ownSettings, event.input)
           : stepQuestion(event, surface, needed, level, everyTime);
         if (!(await confirm(title, message))) {
+          if (work?.ended.signal.aborted) return endedStepReason();
           return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
         }
         if (remembered) granted.add(step);
@@ -256,7 +290,9 @@ export function createMahoragaExtension(options: {
       // One question at a time, so a yes also answers a step of its kind that a script asked with it.
       const answer = lastQuestion.then(() => askUntilCovered());
       lastQuestion = answer.catch(() => undefined);
+      const askedAt = Date.now();
       const reason = await answer;
+      if (work) work.waitedMs += Date.now() - askedAt;
       return reason === undefined ? undefined : { block: true, reason };
     });
   };

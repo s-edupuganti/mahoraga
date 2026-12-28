@@ -3,6 +3,7 @@ import { freefallStepOf, onlyPointed, screenOutcomeOf } from "./screen-outcome";
 import {
   onlyPoints,
   SCREEN_LOOK_TOOLS,
+  SCREEN_WORK,
   screenModeEffect,
   screenModeOf,
   screenToolName,
@@ -305,6 +306,8 @@ function inputField(input: unknown, field: string): unknown {
 }
 
 function screenReason(step: Step): string | undefined {
+  // Its steps have rows and marks of their own.
+  if (step.toolName === SCREEN_WORK) return undefined;
   const tool = screenToolName(step.toolName);
   if (tool !== undefined && (SCREEN_LOOK_TOOLS.has(tool) || tool === "set_mode")) {
     return undefined;

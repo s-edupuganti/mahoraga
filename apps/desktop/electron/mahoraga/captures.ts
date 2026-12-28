@@ -58,7 +58,10 @@ async function savePicture(path: string, picture: Picture): Promise<void> {
   }
 }
 
-export async function saveCapture(sessionFile: string, capture: ScreenCapture): Promise<void> {
+export async function saveCapture(
+  sessionFile: string,
+  capture: Pick<ScreenCapture, "content" | "timestamp">,
+): Promise<void> {
   for (const part of capture.content) {
     if (part.type === "image") {
       await savePicture(capturePath(sessionFile, capture.timestamp, part), part);
@@ -93,5 +96,28 @@ export async function shortenOlderCaptures(
         ? shortenCapture(sessionFile, message)
         : message,
     ),
+  );
+}
+
+/**
+ * The messages without their screen pictures, or with only the newest. It names no file: whoever
+ * reads this may not be the one the pictures are for.
+ */
+export function dropPictures(
+  messages: readonly Message[],
+  { keepNewest }: { readonly keepNewest: boolean },
+): Message[] {
+  const newest = keepNewest ? messages.filter(isScreenCapture).at(-1) : undefined;
+  return messages.map((message) =>
+    message !== newest && isScreenCapture(message)
+      ? {
+          ...message,
+          content: message.content.map((part): Part =>
+            part.type === "image"
+              ? { type: "text", text: "[A picture of the screen was here.]" }
+              : part,
+          ),
+        }
+      : message,
   );
 }

@@ -44,9 +44,16 @@ export function onlyPoints(input: unknown): boolean {
 
 export const SCREEN_DO = "screen_do";
 export const SCREEN_TASK = "screen_task";
+/** Hands screen work to the model the person chose for the screen, when it is not the chat's. */
+export const SCREEN_WORK = "screen_work";
 
 export function isFastScreenTool(toolName: string): boolean {
   return toolName === SCREEN_DO || toolName === SCREEN_TASK;
+}
+
+/** Mahoraga's own screen tools: each only makes steps of Freefall's, and those carry the level. */
+export function isOwnScreenTool(toolName: string): boolean {
+  return isFastScreenTool(toolName) || toolName === SCREEN_WORK;
 }
 
 export function freefallToolName(tool: string): string {
