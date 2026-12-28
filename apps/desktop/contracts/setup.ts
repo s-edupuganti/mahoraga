@@ -10,7 +10,14 @@ export interface ScreenSetup {
   readonly mode?: string;
   /** Freefall was never set up. It stays closed until the person picks a mode here. */
   readonly needsChoice: boolean;
+  /** How much of Freefall is downloaded, from 0 to 100, while setup installs it. */
+  readonly installing?: number;
+  /** The installed version, when it is older than the one Mahoraga is made for. */
+  readonly outdated?: string;
 }
+
+/** The Freefall release setup installs. Its file and checksum are in `electron/freefall/install.ts`. */
+export const FREEFALL_VERSION = "0.3.2";
 
 /** The modes setup can put Freefall in. */
 export const SCREEN_SETUP_MODES = ["drive", "background"] as const;

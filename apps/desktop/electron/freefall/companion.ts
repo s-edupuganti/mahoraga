@@ -66,6 +66,12 @@ export class FreefallCompanion implements ScreenCompanion {
     await this.host.launch(appPath);
   }
 
+  /** The version of the installed Freefall. */
+  version(): string | undefined {
+    const appPath = this.host.findApp();
+    return appPath ? this.host.version(appPath) : undefined;
+  }
+
   /** Whether Freefall waits, closed, for its first mode. */
   needsChoice(): boolean {
     return this.choicesMade === false;
