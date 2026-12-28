@@ -303,15 +303,21 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
       console.error("[setup] openScreenPermission failed", error);
     });
   };
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<string>();
+  // Closes it first when it is open but not connected.
   const openApp = () => {
-    api.openScreenApp().catch((error: unknown) => {
-      console.error("[setup] openScreenApp failed", error);
-    });
+    setOpening(true);
+    setOpenError(undefined);
+    api
+      .openScreenApp()
+      .catch((cause: unknown) => setOpenError(ipcErrorText(cause)))
+      .finally(() => setOpening(false));
   };
   const { needsChoice, status } = screen;
   const practising = screen.mode === "dry-run";
   const usable = status === "ready" && !practising;
-  const canOpen = status === "stopped" && !needsChoice;
+  const canOpen = status === "stopped" || status === "failed";
   const modes =
     needsChoice || status === "failed" || screen.mode !== undefined ? (
       <ScreenModes api={api} mode={screen.mode} first={needsChoice} />
@@ -369,11 +375,21 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
               : t(`setup.screen.status.${screen.status}`)}
         </span>
         {canOpen ? (
-          <button className="button button--ghost" type="button" onClick={openApp}>
-            {t("setup.screen.open")}
+          <button
+            className="button button--ghost"
+            type="button"
+            disabled={opening}
+            onClick={openApp}
+          >
+            {t(status === "stopped" ? "setup.screen.open" : "setup.screen.restart")}
           </button>
         ) : null}
       </div>
+      {openError ? (
+        <p className="setup__error" role="alert">
+          {openError}
+        </p>
+      ) : null}
       {update}
       {modes}
     </Step>
