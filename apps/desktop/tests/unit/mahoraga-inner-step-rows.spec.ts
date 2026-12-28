@@ -33,6 +33,7 @@ async function loadExtension() {
       handlers.set(event, handler);
       return () => undefined;
     },
+    getAllTools: () => [],
   } as unknown as ExtensionAPI);
   const ctx = { cwd: "/project", hasUI: false, ui: {} };
   return (type: string, event: Readonly<Record<string, unknown>>) =>

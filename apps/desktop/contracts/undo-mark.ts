@@ -15,6 +15,10 @@ const MAY_OVERWRITE = "May overwrite files";
 const SENDS_DATA = "Sends data to a server";
 const STOPS_PROGRAMS = "Stops running programs";
 const ANOTHER_COMPUTER = "Acts on another computer";
+const AS_ADMINISTRATOR = "Runs as administrator";
+
+/** Reasons that alone neither delete, publish nor send, so they do not ask every time. */
+const ASKED_ONCE: ReadonlySet<string> = new Set([MAY_OVERWRITE, STOPS_PROGRAMS, AS_ADMINISTRATOR]);
 
 const SHELL_KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
@@ -184,7 +188,7 @@ function wrappedReason(name: string, args: Args): string | undefined {
   if (name === "command" && hasFlag(args, "vV")) return undefined;
   const rest = skipOptions(args, WRAPPERS[name] ?? []);
   const reason = commandReason(name === "timeout" ? rest.slice(1) : rest);
-  return reason ?? (name === "sudo" ? "Runs as administrator" : undefined);
+  return reason ?? (name === "sudo" ? AS_ADMINISTRATOR : undefined);
 }
 
 function commandReason(words: Args): string | undefined {
@@ -256,6 +260,12 @@ function bashReason(command: string): string | undefined {
       .filter((reason) => reason !== undefined),
   );
   return reasons.size > 0 ? [...reasons].join("; ") : undefined;
+}
+
+/** What a shell command deletes, publishes, sends or wipes; such a command asks every time. */
+export function everyTimeReasons(command: string): readonly string[] {
+  const reasons = new Set(bashReason(command)?.split("; "));
+  return [...reasons].filter((reason) => !ASKED_ONCE.has(reason));
 }
 
 function inputField(input: unknown, field: string): unknown {

@@ -22,15 +22,23 @@ Choose the level in setup or in **Settings > General**. A change applies from th
 | Talk  | Chat only. Files, commands, the screen and every other tool are blocked |
 | Look  | Reading files, commands that only read, and seeing your screen          |
 | Point | Pointing things out on your screen                                      |
-| Write | Changing files, running any command, and other tools                    |
+| Write | Changing files, running other commands, and other tools                 |
 | Act   | Clicking and typing in apps in the background                           |
-| Drive | Taking over your mouse and keyboard. The agent never asks               |
+| Drive | Taking over your mouse and keyboard                                     |
 
 When a step needs more than your level, the agent stops and asks. The question names the step and the level it needs.
 
-- **Yes** covers steps of that kind until the current task ends. The next task starts fresh.
+- **Yes** covers steps of that kind until your next message, also one you queued or one from another thread. Files and commands are one kind of step; the screen and other tools need their own yes. When you hand Freefall a whole screen task, one yes covers the whole job.
 - **No** stops that step. The agent is told, and carries on without it.
 - At **Talk** there is no question. The step is blocked.
+
+### Steps that always ask
+
+A step that deletes, publishes or sends something asks **every time, at every level from Look to Drive**. A yes covers only that one step. Examples are `rm`, `git push`, throwing away uncommitted changes, posting to GitHub, and an email tool. The question says what the step does.
+
+- For commands, this works from a list of known ones. For other tools it goes by the tool's name and what its maker says about it, so it can miss one, or ask when nothing would be lost.
+- Changing a file does not count as deleting it.
+- Clicking and typing on the screen do not ask at Drive. Freefall has its own question before it sends, deletes or pays there.
 
 A step that may change Mahoraga's or Pi's own settings is asked about each time at every level from Look to Act, and a yes covers only that one step.
 
@@ -38,7 +46,7 @@ A step that may change Mahoraga's or Pi's own settings is asked about each time 
 
 - They are a check on each step, not a sandbox. A command you allow can do anything your Mac account can do.
 - The check on Mahoraga's own settings sees a path written in a command. It does not see one that a script builds or reaches by itself.
-- A scheduled task that needs more than your level waits in its thread until you answer.
+- A scheduled task that needs more than your level, or that deletes, publishes or sends something, waits in its thread until you answer.
 
 ## Reading a thread
 

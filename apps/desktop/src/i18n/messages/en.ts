@@ -357,12 +357,13 @@ export const en = {
     "Also points things out on your screen; asks before anything else.",
   "permissionLevel.write": "Write",
   "permissionLevel.write.description":
-    "Also changes files, runs any command and uses other tools; asks before it clicks or types on your screen.",
+    "Also changes files, runs commands and uses other tools; asks before it deletes, publishes or sends something, and before it clicks or types on your screen.",
   "permissionLevel.act": "Act",
   "permissionLevel.act.description":
     "Also clicks and types in apps in the background; asks before it takes over your mouse and keyboard.",
   "permissionLevel.drive": "Drive",
-  "permissionLevel.drive.description": "Also takes over your mouse and keyboard; never asks first.",
+  "permissionLevel.drive.description":
+    "Also takes over your mouse and keyboard; asks only before it deletes, publishes or sends something.",
   "modelRefused.signIn": "{provider} says your sign-in cannot use {model}.",
   "modelRefused.chatGptSignIn": "{provider} says your ChatGPT sign-in cannot use {model}.",
   "modelRefused.apiKey": "{provider} says your API key cannot use {model}.",

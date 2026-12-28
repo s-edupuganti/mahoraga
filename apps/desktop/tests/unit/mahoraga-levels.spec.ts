@@ -70,13 +70,11 @@ test("each kind of action names the lowest level that allows it", () => {
   ]);
 });
 
-test("a yes for one kind of action allows that kind only", () => {
-  const granted = new Set<ActionKind>(["act"]);
-  expect(decide("point", "act", granted)).toBe("allow");
-  expect(decide("point", "drive", granted)).toBe("ask");
-  expect(decide("point", "write", granted)).toBe("ask");
+test("a yes allows a kind of action the level does not", () => {
+  expect(decide("point", "act", true)).toBe("allow");
+  expect(decide("point", "act", false)).toBe("ask");
 });
 
 test("a yes never unlocks anything at the talk level", () => {
-  expect(decide("talk", "read", new Set<ActionKind>(["read"]))).toBe("block");
+  expect(decide("talk", "read", true)).toBe("block");
 });

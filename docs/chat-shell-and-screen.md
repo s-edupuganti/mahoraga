@@ -13,7 +13,10 @@ flowchart TD
   A[Agent asks to run a tool] --> B[Which surface? What kind of action?]
   B --> C{Is the level high enough?}
   C -- no, and the level is Talk or the person says no --> H[Held back, with a reason]
-  C -- yes, or the person says yes --> D[Tool runs]
+  C -- yes --> K{Does it delete, publish or send?}
+  C -- no, but the person says yes --> D[Tool runs]
+  K -- no, or the person says yes --> D
+  K -- yes, and the person says no --> H
   D --> E[Files and commands: Pi's own tools]
   D --> F[Screen: Freefall, over MCP]
   D --> G[Everything else: extensions, other MCP servers]
@@ -42,6 +45,7 @@ The agent's plain replies are messages, not steps. They have no surface and are 
 | Which surface is this?           | `surfaceOf` in `contracts/tool-surface.ts`                            | The check, the row, the count    |
 | What kind of action is it?       | `classifyToolCall` in `electron/mahoraga/surface.ts`                  | The check                        |
 | May it run?                      | `decide` in `electron/mahoraga/levels.ts`                             | The check                        |
+| Does it ask every time?          | `everyTimeReason` in `electron/mahoraga/every-time.ts`                | The check                        |
 | Was it held back?                | `wasHeldBack` in `contracts/held-step.ts`                             | The undo mark                    |
 | Can it be undone?                | `undoMarkOf` in `contracts/undo-mark.ts`                              | The row                          |
 | What do we call a screen step?   | `screenRowWords`, `screenRequestWords` in `contracts/screen-words.ts` | The row, the permission question |
@@ -63,10 +67,15 @@ The six kinds of action line up with the permission levels, whatever the surface
 | act     | Act            |                             | Acting in background mode                                                                  |                           |
 | drive   | Drive          |                             | Acting in drive mode, or in an unknown mode                                                |                           |
 
-Below the level a step needs, the person is asked. A yes covers that kind of action until the task ends. Two exceptions:
+Below the level a step needs, the person is asked. A yes covers that kind of action on that surface until the person's next message: a yes to a command also covers `edit`, but not an MCP tool. Exceptions:
 
 - At Talk, nothing is asked: every step is refused.
-- A shell or chat step that may change Mahoraga's or Pi's own settings counts as Drive, and a yes covers that one step only.
+- A step that deletes, publishes or sends is asked about every time, at every level. See below.
+- A shell or chat step that may change Mahoraga's or Pi's own settings counts as Drive, and a yes covers that one step only. If it also deletes something, there is still one question.
+
+"The person's next message" is Pi's `message_start` event for a user message. Pi sends it when the agent takes a message up: a prompt, a queued follow-up, a steering message, or a message from another thread. A retry or a compaction restarts the agent without one, so a yes lasts through those. `unit/mahoraga-yes-lasts.spec.ts` runs the real Pi to check this.
+
+A screen task handed to Freefall (`run_task`, also through `screen_task`) is one step, however long the job. The question says that one yes covers the whole job.
 
 Switching Freefall's mode needs the level of the mode it switches to.
 
@@ -75,6 +84,16 @@ A `freefall_act` step needs only Point when every one of its lines draws, points
 A shell command is a read only when that can be proved. `classifyBash` and the undo mark share one reader, `contracts/shell-commands.ts`, which takes quotes and backslashes away first, so `find . "-delete"` is a write and `grep 'a|b' file` is a read. Every command in the line must be on a short list, with no option that writes or starts another program. A line that cannot be read plainly is a write: one with a variable, a substitution, a word that starts with `*`, an unclosed quote, a background job, or a redirect to anything but `/dev/null`. So is Git in another folder (`git -C x status`, `cd x && git status`), because that folder's Git settings can start programs.
 
 In code mode, the agent writes a script that calls other tools. Those inner steps go through the same check and get their own rows. A bash script does not work this way: it is one step, whatever it runs.
+
+### Steps that ask every time
+
+| Surface | How we know                                                                                             | Left out on purpose                                                                                             |
+| ------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| shell   | The undo mark's own reading of the command: deletes, discards, publishes, sends, another computer, `dd` | "May overwrite files" (`cp -f`, `rsync`), "Stops running programs", "Runs as administrator", `edit` and `write` |
+| chat    | The maker's `destructiveHint`, or a word such as send, delete, publish or pay in the tool's name        | Mahoraga's own thread tools                                                                                     |
+| screen  | Not asked by us. Freefall has its own question before it sends, deletes or pays on the screen           | Ordinary clicks and typing                                                                                      |
+
+The chat row is a tripwire, not a wall. A tool with a harmless name can still send, and `get_post` asks though it only reads. A maker's hint can add a question but never take one away, because nothing checks it. With nobody to ask, such a step is held back at every level.
 
 ## Where the three really differ
 
@@ -104,7 +123,7 @@ Two things are added to a step's saved result, because they could not be worked 
 - **It trusts the name `freefall`.** An MCP server the person adds under that name is treated as the screen.
 - **One level covers every thread.** It is an app setting, not a thread setting.
 - **Mahoraga's and Pi's settings have a tripwire, not a wall.** The extra question comes only when a step names the path plainly. A command that builds the path from a variable, or a script that writes there, is not caught. A project's own `.pi/settings.json` is not covered.
-- **Lowering the level does not take back a yes.** A yes given earlier in a task still covers that kind of step until the task ends, unless the level is lowered to Talk, which refuses everything.
+- **Lowering the level does not take back a yes.** A yes given earlier still covers that kind of step until the person's next message, unless the level is lowered to Talk, which refuses everything.
 
 ## Changing it
 
@@ -128,5 +147,7 @@ In `apps/desktop/tests`:
 
 - `unit/tool-surface.spec.ts`, `unit/mahoraga-surface.spec.ts` and `unit/mahoraga-levels.spec.ts`: the rules
 - `unit/mahoraga-extension.spec.ts`: the check on each step
+- `unit/mahoraga-yes-lasts.spec.ts`: how long a yes lasts, on the real Pi
+- `core/mahoraga-levels.spec.ts`: the questions in the app, at Look and at Drive
 - `unit/undo-mark.spec.ts` and `unit/screen-words.spec.ts`: marks and words
 - `core/mahoraga-mvp-walkthrough.spec.ts`: all three surfaces in one thread, then again after a restart

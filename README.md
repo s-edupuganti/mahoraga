@@ -26,9 +26,11 @@ Each level can do everything the one before it can. New installs start at **Look
 | Talk     | Chat only. Everything else is blocked, not asked about  |
 | **Look** | Read files, run commands that only read, see the screen |
 | Point    | Point things out on the screen                          |
-| Write    | Change files, run any command, use other tools          |
+| Write    | Change files, run other commands, use other tools       |
 | Act      | Click and type in apps in the background                |
-| Drive    | Take over your mouse and keyboard. It never asks        |
+| Drive    | Take over your mouse and keyboard                       |
+
+At every level above Talk, the agent asks each time before a step that deletes, publishes or sends something.
 
 The levels are a check on each step, not a sandbox. [Using Mahoraga](docs/using-mahoraga.md#what-the-levels-do-not-do) explains the limits.
 
