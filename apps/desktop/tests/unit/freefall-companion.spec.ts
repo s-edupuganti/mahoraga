@@ -31,7 +31,7 @@ function setUp() {
   };
   const held = new Map<string, Promise<void>>();
   /** Holds back the next answer to one question, already given, until it is let go. */
-  const hold = (question: "tasks" | "observe" | "isRunning" | "made") => {
+  const hold = (question: "tasks" | "observe" | "isRunning" | "made" | "quit" | "launch") => {
     let letGo = () => {};
     held.set(question, new Promise((resolve) => (letGo = resolve)));
     return () => letGo();
@@ -50,13 +50,13 @@ function setUp() {
     launch: () => {
       mac.launches += 1;
       mac.did.push("open");
-      return mac.launchError ? Promise.reject(mac.launchError) : Promise.resolve();
+      return mac.launchError ? Promise.reject(mac.launchError) : answer("launch", undefined);
     },
     quit: () => {
       mac.did.push("quit");
       if (mac.quitError) return Promise.reject(mac.quitError);
       mac.running = false;
-      return Promise.resolve();
+      return answer("quit", undefined);
     },
     choices: {
       made: () => answer("made", mac.choicesMade),
@@ -341,6 +341,38 @@ test("an open Freefall is closed before its mode is saved, then opened again", a
   await companion.check();
   await companion.use("background");
   expect(mac.did).toEqual(["quit", "save background", "open"]);
+});
+
+test("a check while Freefall restarts never reports it as stopped", async () => {
+  const { mac, companion, seen, hold } = await ready();
+  const old = companion.check();
+  const closed = hold("quit");
+  const opened = hold("launch");
+  const change = companion.use("drive");
+  await old;
+  mac.tasks = { kind: "no-brain" };
+  await expect.poll(() => mac.did).toEqual(["quit"]);
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "starting" });
+  closed();
+  await expect.poll(() => mac.did).toEqual(["quit", "save drive", "open"]);
+  await companion.check();
+  opened();
+  await change;
+  await companion.check();
+  mac.running = true;
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  expect(seen).toEqual([READY, { status: "starting" }, READY]);
+});
+
+test("a Freefall that does not close for a new mode is ready again at the next check", async () => {
+  const { mac, companion } = await ready();
+  mac.quitError = new Error("Freefall did not close");
+  await expect(companion.use("drive")).rejects.toThrow("Freefall did not close");
+  expect(mac.did).toEqual(["quit"]);
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
 });
 
 test("whether Freefall has a model for whole tasks is asked only while it is ready", async () => {

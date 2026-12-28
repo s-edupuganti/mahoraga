@@ -38,6 +38,8 @@ export class FreefallCompanion implements ScreenCompanion {
   private tasksAsked: { readonly at: number; readonly answer: Promise<boolean> } | undefined;
   /** Goes up when Freefall is opened, so an answer about the one before it can be told apart. */
   private generation = 0;
+  /** Above zero while Freefall is being closed and opened again, when it is not really stopped. */
+  private restarting = 0;
 
   constructor(private readonly host: FreefallHost) {}
 
@@ -68,7 +70,11 @@ export class FreefallCompanion implements ScreenCompanion {
    * Opens Freefall again after it was closed. One that is open but failed to connect is closed
    * first: it does not always try again by itself. Only for the person's own click.
    */
-  async open(): Promise<void> {
+  open(): Promise<void> {
+    return this.whileRestarting(() => this.reopen());
+  }
+
+  private async reopen(): Promise<void> {
     this.generation += 1;
     const appPath = this.host.findApp();
     if (!appPath) return;
@@ -97,16 +103,30 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   /** Puts Freefall in a mode the person agreed to. It reads its settings only when it opens. */
-  async use(mode: ScreenSetupMode): Promise<void> {
-    this.generation += 1;
-    this.tasksAsked = undefined;
-    const appPath = this.host.findApp();
-    if (!appPath) return;
-    this.launched = true;
-    if (await this.host.isRunning(appPath)) await this.host.quit(appPath);
-    await this.host.choices.save(mode);
-    this.choicesMade = true;
-    await this.open();
+  use(mode: ScreenSetupMode): Promise<void> {
+    return this.whileRestarting(async () => {
+      this.generation += 1;
+      this.tasksAsked = undefined;
+      const appPath = this.host.findApp();
+      if (!appPath) return;
+      this.launched = true;
+      if (await this.host.isRunning(appPath)) {
+        this.set({ status: "starting" });
+        await this.host.quit(appPath);
+      }
+      await this.host.choices.save(mode);
+      this.choicesMade = true;
+      await this.reopen();
+    });
+  }
+
+  private async whileRestarting(restart: () => Promise<void>): Promise<void> {
+    this.restarting += 1;
+    try {
+      await restart();
+    } finally {
+      this.restarting -= 1;
+    }
   }
 
   allowed(): Readonly<Record<ScreenPermission, boolean>> {
@@ -159,6 +179,7 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   async check(): Promise<void> {
+    if (this.restarting > 0) return;
     const generation = this.generation;
     const next = await this.inspect(() => generation !== this.generation);
     // Freefall was opened meanwhile, so this is about the one before it.
