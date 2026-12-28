@@ -54,14 +54,14 @@ Paths are inside `apps/desktop`. The functions in `contracts/` are plain and nee
 
 The six kinds of action line up with the permission levels, whatever the surface:
 
-| Kind    | Level it needs | Shell                       | Screen                                            | Chat                      |
-| ------- | -------------- | --------------------------- | ------------------------------------------------- | ------------------------- |
-| read    | Look           | Reading files, `git status` |                                                   | `codemode`, `tool_search` |
-| observe | Look           |                             | Looking at the screen, asking about it, stopping  |                           |
-| point   | Point          |                             | Acting while Freefall is in dry-run or guide mode |                           |
-| write   | Write          | Any other command or edit   |                                                   | Every other tool          |
-| act     | Act            |                             | Acting in background mode                         |                           |
-| drive   | Drive          |                             | Acting in drive mode, or in an unknown mode       |                           |
+| Kind    | Level it needs | Shell                       | Screen                                                                                     | Chat                      |
+| ------- | -------------- | --------------------------- | ------------------------------------------------------------------------------------------ | ------------------------- |
+| read    | Look           | Reading files, `git status` |                                                                                            | `codemode`, `tool_search` |
+| observe | Look           |                             | Looking at the screen, asking about it, stopping                                           |                           |
+| point   | Point          |                             | Only drawing or pointing, in any mode; anything while Freefall is in dry-run or guide mode |                           |
+| write   | Write          | Any other command or edit   |                                                                                            | Every other tool          |
+| act     | Act            |                             | Acting in background mode                                                                  |                           |
+| drive   | Drive          |                             | Acting in drive mode, or in an unknown mode                                                |                           |
 
 Below the level a step needs, the person is asked. A yes covers that kind of action until the task ends. Two exceptions:
 
@@ -69,6 +69,8 @@ Below the level a step needs, the person is asked. A yes covers that kind of act
 - A shell or chat step that may change Mahoraga's or Pi's own settings counts as Drive, and a yes covers that one step only.
 
 Switching Freefall's mode needs the level of the mode it switches to.
+
+A `freefall_act` step needs only Point when every one of its lines draws, points, waits or tells: `point X Y`, `point #N`, the drawing lines such as `circle` and `clear`, and `wait`, `inspect`, `say`, `note` and `done`. `onlyPoints` in `contracts/screen-tools.ts` keeps the one list, which the row and the undo mark use too. Any other line, or one that cannot be read with certainty, leaves the whole step at the level of the mode. So does `point "some words"`, and so do `freefall_point` and `freefall_run_task`: they hand the work to a model that can click.
 
 A shell command is a read only when that can be proved. `classifyBash` and the undo mark share one reader, `contracts/shell-commands.ts`, which takes quotes and backslashes away first, so `find . "-delete"` is a write and `grep 'a|b' file` is a read. Every command in the line must be on a short list, with no option that writes or starts another program. A line that cannot be read plainly is a write: one with a variable, a substitution, a word that starts with `*`, an unclosed quote, a background job, or a redirect to anything but `/dev/null`. So is Git in another folder (`git -C x status`, `cd x && git status`), because that folder's Git settings can start programs.
 
@@ -78,7 +80,7 @@ In code mode, the agent writes a script that calls other tools. Those inner step
 
 The layer does not hide these, because hiding them would be wrong:
 
-- **Freefall has a mode, and it changes what a step means.** The same `act` tool may only point or may take the mouse. The extension remembers the last mode Freefall reported. When a step may have changed it, the mode is unknown and the next action counts as Drive.
+- **Freefall has a mode, and it changes what a step means.** The same click may be refused, only practised or really made. The extension remembers the last mode Freefall reported. When a step may have changed it, the mode is unknown and the next action counts as Drive.
 - **A screen step's name is not enough afterwards.** The mode it ran in is saved with its result as `screenMode`, so the row still tells pointing from clicking after a restart.
 - **Freefall can answer "success" for something it refused.** `screenOutcomeOf` reads its reply line by line, so a refused click says "Not done" instead of "Clicked".
 - **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match. Shell tools are always there.
@@ -107,6 +109,8 @@ Two things are added to a step's saved result, because they could not be worked 
 ## Changing it
 
 **A new Freefall tool:** add it to `SCREEN_LOOK_TOOLS` or `SCREEN_ACT_TOOLS` in `contracts/screen-tools.ts` and give it words in `screen-words.ts`. Until then it needs Drive, and its row says "Screen step".
+
+**A new Freefall line that only draws:** add it to `DRAWS` in `contracts/screen-tools.ts`. Until then it needs the level of the mode.
 
 **A new surface,** for example a browser:
 
