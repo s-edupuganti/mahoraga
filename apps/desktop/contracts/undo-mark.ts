@@ -1,6 +1,12 @@
 import { wasHeldBack } from "./held-step";
 import { freefallStepOf, onlyPointed, screenOutcomeOf } from "./screen-outcome";
-import { SCREEN_LOOK_TOOLS, screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
+import {
+  onlyPoints,
+  SCREEN_LOOK_TOOLS,
+  screenModeEffect,
+  screenModeOf,
+  screenToolName,
+} from "./screen-tools";
 import { shellCommands } from "./shell-commands";
 import type { TimelineToolCall } from "./timeline-types";
 import { surfaceOf } from "./tool-surface";
@@ -283,7 +289,8 @@ function screenReason(step: Step): string | undefined {
   if (outcome === "stopped" || outcome === "practised" || onlyPointed(step)) return undefined;
   const ownMode = tool === "run_task" ? inputField(step.input, "mode") : undefined;
   const effect = screenModeEffect(ownMode ?? screenModeOf(step.output));
-  if (effect === "points") return undefined;
+  // An unclear reply to more than a drawing does not bear out a mode that never acts.
+  if (effect === "points" && (outcome !== "unclear" || onlyPoints(step.input))) return undefined;
   if (effect === "acts") return "Acts in a live app";
   // The mode arrives with the result, so a running step is not marked on a guess.
   return step.status === "running" ? undefined : "May have acted in a live app";

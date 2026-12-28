@@ -258,7 +258,6 @@ test("a screen step is marked only when Freefall may have run some of it", () =>
   const click = ["click 10 20"];
   const denied = "click 10 20 (denied: risk 1.00 (not confirmed))";
   expect(marked(click, "drive", "click 10 20 (ok)")).toBe(acts);
-  expect(marked(click, "guide", "click 10 20 (ok)")).toBeUndefined();
   expect(marked(click, "drive", denied)).toBeUndefined();
   expect(marked(click, undefined, denied)).toBeUndefined();
   expect(marked(["click 1 2", ...click], "drive", "click 1 2 (ok)", denied)).toBe(acts);
@@ -267,6 +266,66 @@ test("a screen step is marked only when Freefall may have run some of it", () =>
   expect(marked(click, "drive", "something unexpected")).toBe(acts);
   expect(marked(click, "drive", "click 10 20 (error: no acknowledgement)")).toBe(acts);
   expect(marked(click, undefined, "something unexpected")).toBe("May have acted in a live app");
+});
+
+test("a click that went through is marked, though the saved mode never clicks", () => {
+  const marked = (tool: string, input: unknown, mode: string, ...reply: string[]) =>
+    undoMarkOf({
+      toolName: `mcp__freefall__freefall_${tool}`,
+      input,
+      output: {
+        content: reply.map((text) => ({ type: "text", text })),
+        details: { screenMode: mode },
+      },
+      status: "success",
+    });
+  const maybe = "May have acted in a live app";
+  const click = { lines: ["click 10 20"] };
+  for (const mode of ["guide", "dry-run"]) {
+    expect(marked("act", click, mode, "click 10 20 (ok)"), mode).toBe(maybe);
+    expect(marked("act", click, mode, "click 10 20 (error: no acknowledgement)"), mode).toBe(maybe);
+    expect(
+      marked(
+        "act",
+        { lines: ["point 1 2", "click 3 4"] },
+        mode,
+        "point 1 2 (ok)",
+        "click 3 4 (ok)",
+      ),
+      mode,
+    ).toBe(maybe);
+    expect(
+      marked(
+        "act",
+        { lines: ["click 1 2", "click 3 4"] },
+        mode,
+        "click 1 2 (ok)",
+        "click 3 4 (denied: risk 1.00)",
+      ),
+      mode,
+    ).toBe(maybe);
+    expect(
+      marked(
+        "point",
+        { instruction: "Click Apply" },
+        mode,
+        "click 1 2 (ok)",
+        'point "Click Apply" (pointer done, 1 steps, setup 9 ms)',
+      ),
+      mode,
+    ).toBe(maybe);
+    expect(marked("act", click, mode, "click 10 20 (ok, simulated)"), mode).toBeUndefined();
+    expect(marked("act", click, mode, "click 10 20 (refused: guide mode never acts)"), mode).toBe(
+      undefined,
+    );
+    for (const reply of ["point 1 2 (ok)", "something unexpected"]) {
+      expect(marked("act", { lines: ["point 1 2"] }, mode, reply), mode).toBeUndefined();
+    }
+  }
+  const two = { lines: ["click 1 2", "click 3 4"] };
+  expect(marked("act", two, "drive", "click 1 2 (ok, simulated)", "click 3 4 (ok)")).toBe(
+    "Acts in a live app",
+  );
 });
 
 test("a screen step that only drew or pointed is not marked, whatever the mode", () => {

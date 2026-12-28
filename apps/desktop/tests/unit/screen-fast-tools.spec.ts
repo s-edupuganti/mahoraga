@@ -202,6 +202,19 @@ test("a practised, stopped or half-run batch never reads as done", async () => {
   }
 });
 
+test("a plain ok in dry-run is practice only while the look after it still says dry-run", async () => {
+  for (const [look, words, mark] of [
+    ['{"mode": "dry-run"}', /^Only practised: /, undefined],
+    ['{"mode": "drive"}', /^Screen step: /, "May have acted in a live app"],
+    [new Error("no screen frame"), /^Screen step: /, "May have acted in a live app"],
+  ] as const) {
+    const harness = await load("drive", "dry-run", (tool) => (tool === "act" ? CLICKED : look));
+    const done = await harness.run("screen_do", CLICKS);
+    expect(done.words).toMatch(words);
+    expect(done.mark).toBe(mark);
+  }
+});
+
 test("a batch whose mode the look contradicts is not claimed as done", async () => {
   const harness = await load("drive", "background", acting("dry-run", CLICKED));
   expect((await harness.run("screen_do", CLICKS)).words).toMatch(/^Screen step: /);

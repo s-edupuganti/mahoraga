@@ -242,18 +242,51 @@ test("a step Freefall only simulated reads as practised", () => {
   ).toBe("Only practised: Click the Apply button");
 });
 
-test("in dry-run a plain ok is practice too, except for a drawing", () => {
-  expect(replied("act", CLICK, "dry-run", "click 10 20 (ok)")).toBe("Only practised: click 10 20");
-  expect(replied("act", CLICK, "dry-run", "click 10 20 (ok, would ask user)")).toBe(
-    "Only practised: click 10 20",
-  );
+test("a click that went through never reads as pointed or practised, whatever the saved mode", () => {
   const open = 'open "Calculator"';
-  expect(replied("act", { lines: [open] }, "dry-run", `${open} (ok)`)).toBe(
-    `Only practised: ${open}`,
+  for (const mode of ["guide", "dry-run"]) {
+    expect(replied("act", CLICK, mode, "click 10 20 (ok)"), mode).toBe("Screen step: click 10 20");
+    expect(replied("act", { lines: [open] }, mode, `${open} (ok)`), mode).toBe(
+      `Screen step: ${open}`,
+    );
+    expect(
+      replied(
+        "act",
+        { lines: ["click 1 2", "click 3 4"] },
+        mode,
+        "click 1 2 (ok)",
+        "click 3 4 (refused: guide mode never acts)",
+      ),
+      mode,
+    ).toBe("Screen step: click 1 2; click 3 4");
+    expect(
+      replied(
+        "point",
+        { instruction: "Click Apply" },
+        mode,
+        "click 1 2 (ok)",
+        'point "Click Apply" (pointer done, 1 steps, setup 9 ms)',
+      ),
+      mode,
+    ).toBe("Screen step: Click Apply");
+  }
+  expect(
+    replied(
+      "act",
+      { lines: ["click 1 2", "click 3 4"] },
+      "drive",
+      "click 1 2 (ok, simulated)",
+      "click 3 4 (ok)",
+    ),
+  ).toBe("Clicked: click 1 2; click 3 4");
+});
+
+test("in dry-run a line that changes nothing still reads as practised, and a drawing as pointed", () => {
+  expect(replied("act", { lines: ["move 1 2"] }, "dry-run", "move 1 2 (ok)")).toBe(
+    "Only practised: move 1 2",
   );
-  const drawing = { lines: ['point 10 20 "Here"'] };
-  expect(replied("act", drawing, "dry-run", 'point 10 20 "Here" (ok)')).toBe(
-    'Pointed: point 10 20 "Here"',
+  expect(replied("act", { lines: ["badge 1 30 40"] }, "dry-run", "badge 1 30 40 (ok)")).toBe(
+    "Pointed: badge 1 30 40",
   );
 });
 

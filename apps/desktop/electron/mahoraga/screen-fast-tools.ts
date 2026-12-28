@@ -79,7 +79,7 @@ function withLook(
     ],
     details: {
       step: { status: step.isError ? "error" : "success", replies: replies.length },
-      ...(typeof mode === "string" ? { screenMode: mode } : {}),
+      ...(typeof mode === "string" ? { screenMode: mode, modeConfirmed: seen === mode } : {}),
       ...(outcome === undefined ? {} : { outcome }),
     },
   };
