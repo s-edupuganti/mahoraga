@@ -131,6 +131,11 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
           />
         </Step>
 
+        <p className="setup__level" data-testid="setup-level-start">
+          {t("setup.level.start", {
+            level: t(`permissionLevel.${effectivePermissionLevel(state)}.short`),
+          })}
+        </p>
         <footer className="setup__footer">
           <button
             className="button button--ghost"

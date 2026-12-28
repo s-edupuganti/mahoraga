@@ -17,7 +17,7 @@ export function LevelButton(props: {
       type="button"
       onClick={props.onOpen}
     >
-      {t("permissionLevel.current", { level: t(`permissionLevel.${level}`) })}
+      {t(`permissionLevel.${level}.short`)}
     </button>
   );
 }
