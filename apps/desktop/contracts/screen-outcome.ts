@@ -5,6 +5,7 @@ import {
   isFastScreenTool,
   onlyPoints,
   SCREEN_TASK,
+  SCREEN_WORK,
   screenModeEffect,
   screenModeOf,
   screenToolName,
@@ -23,6 +24,10 @@ export interface FastScreenDetails {
   /** Whether the look right after the step named the same mode. */
   readonly modeConfirmed?: boolean;
   readonly outcome?: string;
+}
+
+export interface ScreenWorkDetails {
+  readonly screenWork: { readonly model: string; readonly outcome: ScreenOutcome };
 }
 
 const NOT_RUN = /^(?:denied|refused|skipped|not drawn):/;
@@ -92,6 +97,18 @@ function fastDetailsOf(output: unknown): FastScreenDetails | undefined {
     : undefined;
 }
 
+/** Who did a piece of handed-over screen work and how it ended; undefined while it runs. */
+export function screenWorkOf({
+  toolName,
+  output,
+}: Step): ScreenWorkDetails["screenWork"] | undefined {
+  if (toolName !== SCREEN_WORK || typeof output !== "object" || output === null) return undefined;
+  const { details } = output as { readonly details?: unknown };
+  return typeof details === "object" && details !== null && "screenWork" in details
+    ? (details as ScreenWorkDetails).screenWork
+    : undefined;
+}
+
 export function freefallStepOf(step: Step): Step {
   if (!isFastScreenTool(step.toolName)) return step;
   const tool =
@@ -121,9 +138,12 @@ function fastOutcomeOf(step: Step): ScreenOutcome | undefined {
   return screenModeOf(step.output) === "dry-run" ? "practised" : "ran";
 }
 
-/** What Freefall's reply says became of an `act` or `point` step; undefined when it lists nothing. */
+/** What became of an `act` or `point` step by Freefall's reply, or of a job made of them; undefined when it lists nothing. */
 export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
   if (isFastScreenTool(step.toolName)) return fastOutcomeOf(step);
+  if (step.status === "success" && step.toolName === SCREEN_WORK) {
+    return screenWorkOf(step)?.outcome ?? "unclear";
+  }
   const tool = screenToolName(step.toolName);
   if (step.status !== "success" || (tool !== "act" && tool !== "point")) return undefined;
   const lines = replyLines(step.output);

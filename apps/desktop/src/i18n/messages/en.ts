@@ -98,6 +98,14 @@ export const en = {
   "ui.usedForNewThreads": "Used for new threads.",
   "ui.reasoning": "Reasoning",
   "ui.defaultReasoningEffortForNewThreads": "Default reasoning effort for new threads.",
+  "screenModel.title": "Screen model",
+  "screenModel.same": "Same as chat",
+  "screenModel.sameDescription":
+    "Works your Mac's screen. Pictures of your screen go to the model each chat uses.",
+  "screenModel.otherDescription":
+    "Works your Mac's screen for every chat. Pictures of your screen go to {company}. Your chat's model gets only a short written report.",
+  "screenModel.notConnected":
+    "{model} is not connected, so screen work will not run. Connect it again, pick another model, or choose Same as chat.",
   "ui.yourDefaultModelValueValueIsTurnedOffOrItsProviderIs":
     "Your default model ({defaultProvider}/{defaultModelId}) is turned off or its provider is not connected. Choose a new default.",
   "ui.enabledModels": "Enabled models",

@@ -7,7 +7,7 @@ import type { DesktopAppState } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
 import { isMahoragaNote, screenOutcomeOf } from "../../contracts/screen-outcome";
-import { isFastScreenTool, screenModeOf, screenToolName } from "../../contracts/screen-tools";
+import { isOwnScreenTool, screenModeOf, screenToolName } from "../../contracts/screen-tools";
 import { classifyToolCall, SCREEN_MODES } from "../mahoraga/surface";
 import type { LogValue, WriteLog } from "../platform/run-log";
 
@@ -27,7 +27,12 @@ const OUTCOME_WORDS = /^(?:ok|simulated|refused|denied|skipped|not drawn|pointer
 export interface ActivityLog {
   sessionEvent(event: SessionDriverEvent): void;
   questionAnswered(sessionRef: SessionRef, response: HostUiResponse): void;
-  settings(now: { readonly level: string; readonly defaultModel: string | undefined }): void;
+  settings(now: {
+    readonly level: string;
+    readonly defaultModel: string | undefined;
+    /** Undefined while each chat's own model works the screen. */
+    readonly screenModel?: string | undefined;
+  }): void;
   /** `port` is where a ready Freefall was found; it moves when another program has its usual one. */
   screen(state: ScreenCompanionState & { readonly port?: number }): void;
   /** Notes how a provider was connected and how that ended, around the action itself. */
@@ -53,6 +58,7 @@ export function createActivityLog(
   const runs = new Map<string, { readonly startedAt: number; roundTrips: number }>();
   let level: string | undefined;
   let defaultModel: string | undefined;
+  let screenModel: string | undefined;
   let modelBy: "person" | "recommended" | undefined;
 
   const endRun = (thread: string, timestamp: string): Fields => {
@@ -161,7 +167,11 @@ export function createActivityLog(
       if (now.defaultModel !== undefined && now.defaultModel !== defaultModel) {
         write("model.default", { model: now.defaultModel, by: modelBy });
       }
+      if (now.screenModel !== screenModel) {
+        write("screen.model", { model: now.screenModel ?? "same-as-chat" });
+      }
       level = now.level;
+      screenModel = now.screenModel;
       defaultModel = now.defaultModel ?? defaultModel;
     },
     screen: (state) =>
@@ -213,7 +223,7 @@ function finishedStep({ toolName, input }: RunningStep, success: boolean, output
           .filter((text) => !isMahoragaNote(text))
           .map(outcomeWord)
           .join(",")
-      : isFastScreenTool(toolName)
+      : isOwnScreenTool(toolName)
         ? screenOutcomeOf({ toolName, input, output, status: success ? "success" : "error" })
         : undefined,
     asked: refusedMode && typeof input.mode === "string" ? input.mode : undefined,

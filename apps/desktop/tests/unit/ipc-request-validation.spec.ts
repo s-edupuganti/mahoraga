@@ -16,6 +16,7 @@ import {
   expectStringArray,
   expectTerminalSize,
   expectPermissionLevel,
+  expectScreenModel,
   expectThemeMode,
   expectThemePresetId,
   expectThinkingLevel,
@@ -58,12 +59,20 @@ test("IPC request validation rejects unknown enum values", () => {
   expect(expectAppView("scheduled")).toBe("scheduled");
   expect(expectThemeMode("dark")).toBe("dark");
   expect(expectPermissionLevel("act")).toBe("act");
+  expect(expectScreenModel(null)).toBeUndefined();
+  expect(expectScreenModel({ provider: "eyes", modelId: "eyes-1" })).toEqual({
+    provider: "eyes",
+    modelId: "eyes-1",
+  });
   expect(expectThemePresetId("tokyo-night")).toBe("tokyo-night");
   expect(expectModelSettingsScopeMode("per-repo")).toBe("per-repo");
   expect(expectThinkingLevel("xhigh")).toBe("xhigh");
 
   expect(() => expectAppView("terminal")).toThrow("view must be a supported app view");
   expect(() => expectPermissionLevel("root")).toThrow("level must be a supported permission level");
+  for (const wrong of ["eyes", {}, { provider: "eyes", modelId: "" }, undefined]) {
+    expect(() => expectScreenModel(wrong)).toThrow("model must name a provider and a model");
+  }
   expect(() => expectThemeMode("auto")).toThrow("mode must be system, light, or dark");
   expect(() => expectThemePresetId("solarized")).toThrow(
     "presetId must be a supported theme preset",

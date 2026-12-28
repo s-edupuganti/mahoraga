@@ -52,7 +52,7 @@ import type {
   ChangeReviewFileStageInput,
   ChangeReviewFileStageResult,
 } from "../contracts/review";
-import type { SessionRef } from "@pi-gui/session-driver/types";
+import type { SessionModelSelection, SessionRef } from "@pi-gui/session-driver/types";
 import type {
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
@@ -492,6 +492,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.setEnableTransparency, enabled) as Promise<DesktopAppState>,
   setPermissionLevel: (level: PermissionLevel) =>
     ipcRenderer.invoke(desktopIpc.setPermissionLevel, level) as Promise<DesktopAppState>,
+  setScreenModel: (model: SessionModelSelection | null) =>
+    ipcRenderer.invoke(desktopIpc.setScreenModel, model) as Promise<DesktopAppState>,
   setThemePresetId: (presetId: ThemePresetId) =>
     ipcRenderer.invoke(desktopIpc.setThemePresetId, presetId) as Promise<DesktopAppState>,
   ensureTerminalPanel: (

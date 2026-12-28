@@ -12,13 +12,14 @@ import type {
   ThreadGrouping,
 } from "../../contracts/desktop-state";
 import {
+  isModelSelection,
   isPermissionLevel,
   isThemeMode,
   isThemePresetId,
   isThreadGrouping,
 } from "../../contracts/desktop-state";
 import type { PermissionLevel } from "../../contracts/mahoraga";
-import type { ExtensionFlagValues } from "@pi-gui/session-driver";
+import type { ExtensionFlagValues, SessionModelSelection } from "@pi-gui/session-driver";
 import type { ModelSettingsSnapshot } from "@pi-gui/session-driver/runtime-types";
 import { readJsonWithBackup, writeFileAtomicQueued } from "./atomic-file-write";
 import { decodeAttachments } from "./attachment-store";
@@ -60,6 +61,7 @@ export interface PersistedUiState {
   readonly allowMultiple?: boolean;
   readonly enableTransparency?: boolean;
   readonly permissionLevel?: PermissionLevel;
+  readonly screenModel?: SessionModelSelection;
   readonly themeMode?: ThemeMode;
   readonly themePresetId?: ThemePresetId;
   readonly orchestrationChildren?: readonly OrchestrationChildThread[];
@@ -141,6 +143,7 @@ export function decodePersistedUiState(parsed: unknown): LegacyPersistedUiState 
     permissionLevel: isPermissionLevel(candidate.permissionLevel)
       ? candidate.permissionLevel
       : undefined,
+    screenModel: isModelSelection(candidate.screenModel) ? candidate.screenModel : undefined,
     themeMode: toThemeMode(candidate.themeMode),
     themePresetId: toThemePresetId(candidate.themePresetId),
     orchestrationChildren: toPersistedOrchestrationChildren(candidate.orchestrationChildren),
@@ -236,6 +239,7 @@ function validateUiState(value: unknown): Record<string, unknown> {
       "allowMultiple",
       "enableTransparency",
       "permissionLevel",
+      "screenModel",
       "themeMode",
       "themePresetId",
       "orchestrationChildren",
@@ -292,6 +296,10 @@ function validateUiState(value: unknown): Record<string, unknown> {
   optional(root, "activeView", (v) => toAppView(v) !== undefined);
   optional(root, "threadGrouping", isThreadGrouping);
   optional(root, "permissionLevel", isPermissionLevel);
+  optional(root, "screenModel", isModelSelection);
+  if (root.screenModel !== undefined) {
+    knownKeys(root.screenModel as Record<string, unknown>, ["provider", "modelId"], "screenModel");
+  }
   optional(root, "themeMode", isThemeMode);
   optional(root, "themePresetId", isThemePresetId);
   optional(root, "modelSettingsScopeMode", (v) => v === "per-repo" || v === "app-global");

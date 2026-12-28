@@ -89,6 +89,13 @@ export const zhCN: Partial<Messages> = {
   "ui.usedForNewThreads": "用于新建会话。",
   "ui.reasoning": "推理",
   "ui.defaultReasoningEffortForNewThreads": "新会话默认使用的推理强度。",
+  "screenModel.title": "屏幕模型",
+  "screenModel.same": "与聊天相同",
+  "screenModel.sameDescription": "负责操作你的 Mac 屏幕。屏幕图片会发送给每个聊天所用的模型。",
+  "screenModel.otherDescription":
+    "为所有聊天操作你的 Mac 屏幕。屏幕图片会发送给 {company}。聊天所用的模型只会收到简短的文字报告。",
+  "screenModel.notConnected":
+    "{model} 未连接，因此无法操作屏幕。请重新连接、选择其他模型，或选择“与聊天相同”。",
   "ui.yourDefaultModelValueValueIsTurnedOffOrItsProviderIs":
     "默认模型（{defaultProvider}/{defaultModelId}）已禁用或提供方尚未连接，请选择新的默认模型。",
   "ui.enabledModels": "已启用的模型",

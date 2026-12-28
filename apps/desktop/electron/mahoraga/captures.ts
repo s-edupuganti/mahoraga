@@ -4,6 +4,7 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { ContextEvent } from "@earendil-works/pi-coding-agent";
 import { isFastScreenTool, screenToolName } from "../../contracts/screen-tools";
+import { surfaceOf } from "../../contracts/tool-surface";
 
 export type Message = ContextEvent["messages"][number];
 export type ScreenCapture = Extract<Message, { role: "toolResult" }>;
@@ -58,7 +59,10 @@ async function savePicture(path: string, picture: Picture): Promise<void> {
   }
 }
 
-export async function saveCapture(sessionFile: string, capture: ScreenCapture): Promise<void> {
+export async function saveCapture(
+  sessionFile: string,
+  capture: Pick<ScreenCapture, "content" | "timestamp">,
+): Promise<void> {
   for (const part of capture.content) {
     if (part.type === "image") {
       await savePicture(capturePath(sessionFile, capture.timestamp, part), part);
@@ -94,4 +98,52 @@ export async function shortenOlderCaptures(
         : message,
     ),
   );
+}
+
+/** Whether a step reads a saved screen picture back. */
+export function readsCapture(toolName: string, input: unknown): boolean {
+  if (toolName !== "read" || typeof input !== "object" || input === null) return false;
+  return "path" in input && /\.captures\//.test(String(input.path));
+}
+
+/** Names no file: whoever reads this may not be the one the pictures are for. */
+function withoutPictures<T extends Message>(message: T): T {
+  if (message.role !== "toolResult") return message;
+  return {
+    ...message,
+    content: message.content.map((part): Part =>
+      part.type === "image" ? { type: "text", text: "[A picture of the screen was here.]" } : part,
+    ),
+  };
+}
+
+/** For the model that works the screen: older pictures say nothing about the screen of now. */
+export function keepNewestPicture(messages: readonly Message[]): Message[] {
+  const older = new Set<Message>(olderCaptures(messages));
+  return messages.map((message) => (older.has(message) ? withoutPictures(message) : message));
+}
+
+/**
+ * For the chat's model while another one works the screen. A script or `read` may have brought a
+ * picture of the screen too, and one whose record has gaps counts as if it had.
+ */
+export function dropScreenPictures(messages: readonly Message[]): Message[] {
+  const readBack = new Set(
+    messages.flatMap((message) =>
+      message.role === "assistant"
+        ? message.content.flatMap((part) =>
+            part.type === "toolCall" && readsCapture(part.name, part.arguments) ? [part.id] : [],
+          )
+        : [],
+    ),
+  );
+  const showsScreen = (message: Message) =>
+    message.role === "toolResult" &&
+    (surfaceOf(message.toolName) === "screen" ||
+      readBack.has(message.toolCallId) ||
+      message.nestedCalls?.complete === false ||
+      message.nestedCalls?.calls.some(
+        (call) => surfaceOf(call.name) === "screen" || readsCapture(call.name, call.arguments),
+      ) === true);
+  return messages.map((message) => (showsScreen(message) ? withoutPictures(message) : message));
 }

@@ -85,10 +85,10 @@ function withLook(
   };
 }
 
-async function runLines(
+export async function runLines(
   { lines }: Static<typeof DO_INPUT>,
   signal: AbortSignal | undefined,
-  ctx: ExtensionToolContext,
+  ctx: Pick<ExtensionToolContext, "executeTool">,
 ): Promise<FastResult> {
   const look = () => ctx.executeTool(freefallToolName("observe"), {});
   if (lines.length === 0) {
@@ -173,7 +173,7 @@ async function runTask(
   return withLook(started, replies, await look(), outcome ?? "unfinished");
 }
 
-const screenDo: ToolDefinition<typeof DO_INPUT, FastScreenDetails> = {
+export const screenDo: ToolDefinition<typeof DO_INPUT, FastScreenDetails> = {
   name: SCREEN_DO,
   label: "Do on screen",
   description:

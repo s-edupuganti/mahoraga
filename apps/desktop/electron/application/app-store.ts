@@ -28,6 +28,7 @@ import type {
   SessionConfig,
   SessionUsageSnapshot,
   SessionDriverEvent,
+  SessionModelSelection,
   SessionQueuedMessage,
   SessionRef,
   SessionSnapshot,
@@ -1505,6 +1506,22 @@ export class DesktopAppStore {
     return this.emit();
   }
 
+  screenModel(): SessionModelSelection | undefined {
+    return this.state.screenModel;
+  }
+
+  async setScreenModel(screenModel: SessionModelSelection | undefined): Promise<DesktopAppState> {
+    await this.initialize();
+    this.state = {
+      ...this.state,
+      screenModel,
+      lastError: undefined,
+      revision: this.state.revision + 1,
+    };
+    await this.persistUiState();
+    return this.emit();
+  }
+
   async setThemeMode(themeMode: ThemeMode): Promise<DesktopAppState> {
     await this.initialize();
     if (!isThemeMode(themeMode)) {
@@ -2408,6 +2425,7 @@ export class DesktopAppStore {
       threadGrouping: persisted.threadGrouping ?? "time",
       collapsedWorkspaceIds: persisted.collapsedWorkspaceIds ?? [],
       enableTransparency: persisted.enableTransparency ?? this.state.enableTransparency,
+      screenModel: persisted.screenModel,
       // Someone who used the app before never agreed to more than the first default.
       permissionLevel:
         persisted.permissionLevel ??
@@ -4288,6 +4306,7 @@ export class DesktopAppStore {
         this.state.collapsedWorkspaceIds.length > 0 ? this.state.collapsedWorkspaceIds : undefined,
       enableTransparency: this.state.enableTransparency,
       permissionLevel: this.state.permissionLevel,
+      screenModel: this.state.screenModel,
       orchestrationChildren: orchestration.toPersistedOrchestrationChildren(
         this.state.orchestrationChildren,
       ),

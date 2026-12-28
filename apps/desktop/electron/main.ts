@@ -13,7 +13,7 @@ import {
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
 } from "electron";
-import { isValidHttpBaseUrl } from "@pi-gui/pi-sdk-driver";
+import { isValidHttpBaseUrl, startSideSession } from "@pi-gui/pi-sdk-driver";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import type {
@@ -1120,6 +1120,7 @@ app
             screen: screenCompanion,
             answerLimitMs: (sessionId) =>
               store.scheduledTaskBehind(sessionId) === undefined ? undefined : scheduledAnswerMs,
+            screenModel: { choice: () => store.screenModel(), start: startSideSession },
           }),
         },
         {
@@ -1188,6 +1189,8 @@ app
       activity.settings({
         level: store.permissionLevel(),
         defaultModel: defaultModelId && `${defaultProvider ?? "?"}:${defaultModelId}`,
+        screenModel:
+          state.screenModel && `${state.screenModel.provider}:${state.screenModel.modelId}`,
       });
     };
     logSettings(store.snapshot());

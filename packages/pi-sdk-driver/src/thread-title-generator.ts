@@ -1,15 +1,6 @@
-import { join } from "node:path";
-import {
-  SessionManager,
-  SettingsManager,
-  createExtensionRuntime,
-  createAgentSession,
-  ModelRuntime,
-  type CreateAgentSessionOptions,
-  type ResourceLoader,
-} from "@earendil-works/pi-coding-agent";
 import type { SessionModelSelection, WorkspaceRef } from "@pi-gui/session-driver";
 import { messageText as sessionMessageText } from "./session-supervisor-utils.js";
+import { startSideSession } from "./side-session.js";
 
 export interface GenerateThreadTitleOptions {
   readonly prompt: string;
@@ -42,41 +33,16 @@ export async function generateThreadTitle(
     return null;
   }
 
-  const settingsManager = SettingsManager.inMemory({
-    compaction: { enabled: false },
-    retry: { enabled: false },
-  });
-  const resourceLoader = createThreadTitleResourceLoader();
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(deps.agentDir, "auth.json"),
-    modelsPath: join(deps.agentDir, "models.json"),
-    refreshOnCreate: false,
-  });
-  await modelRuntime.refresh({ allowNetwork: false });
-
-  const createOptions: CreateAgentSessionOptions = {
+  const session = await startSideSession({
     cwd: workspace.path,
     agentDir: deps.agentDir,
-    modelRuntime,
-    resourceLoader,
-    settingsManager,
-    sessionManager: SessionManager.inMemory(),
-    tools: [],
-  };
-  if (options.model) {
-    const selectedModel = modelRuntime.getModel(options.model.provider, options.model.modelId);
-    if (!selectedModel) {
-      return null;
-    }
-    createOptions.model = selectedModel;
+    systemPrompt: THREAD_TITLE_SYSTEM_PROMPT,
+    ...(options.model ? { model: options.model } : {}),
+    ...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
+  });
+  if (!session) {
+    return null;
   }
-  if (options.thinkingLevel) {
-    createOptions.thinkingLevel = options.thinkingLevel as NonNullable<
-      CreateAgentSessionOptions["thinkingLevel"]
-    >;
-  }
-
-  const { session } = await createAgentSession(createOptions);
   const handleAbort = () => {
     void session.abort().catch(() => undefined);
   };
@@ -99,22 +65,6 @@ export async function generateThreadTitle(
     options.signal?.removeEventListener("abort", handleAbort);
     session.dispose();
   }
-}
-
-function createThreadTitleResourceLoader(): ResourceLoader {
-  return {
-    getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
-    getSkills: () => ({ skills: [], diagnostics: [] }),
-    getPrompts: () => ({ prompts: [], diagnostics: [] }),
-    getThemes: () => ({ themes: [], diagnostics: [] }),
-    getAgentsFiles: () => ({ agentsFiles: [] }),
-    getSystemPrompt: () => THREAD_TITLE_SYSTEM_PROMPT,
-    getSystemPromptSource: () => undefined,
-    getAppendSystemPrompt: () => [],
-    getAppendSystemPromptSources: () => [],
-    extendResources: () => {},
-    reload: async () => {},
-  };
 }
 
 function buildTitlePrompt(prompt: string): string {
