@@ -4,6 +4,7 @@ import type {
   ScreenCompanionState,
   ScreenPermission,
 } from "../../contracts/mahoraga";
+import type { ScreenSetupMode } from "../../contracts/setup";
 import { createFreefallHost, freefallPython, type FreefallHost } from "./host";
 
 const CHECK_INTERVAL_MS = 2_000;
@@ -25,7 +26,8 @@ export class FreefallCompanion implements ScreenCompanion {
   private launched = false;
   private seenRunning = false;
   private startingSince: number | undefined;
-  private onlyPractises = false;
+  private choicesMade: boolean | undefined;
+  private lastMode: string | undefined;
   private modeAskedAt: number | undefined;
 
   constructor(private readonly host: FreefallHost) {}
@@ -53,7 +55,7 @@ export class FreefallCompanion implements ScreenCompanion {
     clearTimeout(this.timer);
   }
 
-  /** Opens Freefall again after it was closed, or brings its own setup forward. */
+  /** Opens Freefall again after it was closed. */
   async open(): Promise<void> {
     const appPath = this.host.findApp();
     if (!appPath) return;
@@ -62,6 +64,22 @@ export class FreefallCompanion implements ScreenCompanion {
     this.startingSince = undefined;
     this.set({ status: "starting" });
     await this.host.launch(appPath);
+  }
+
+  /** Whether Freefall waits, closed, for its first mode. */
+  needsChoice(): boolean {
+    return this.choicesMade === false;
+  }
+
+  /** Puts Freefall in a mode the person agreed to. It reads its settings only when it opens. */
+  async use(mode: ScreenSetupMode): Promise<void> {
+    const appPath = this.host.findApp();
+    if (!appPath) return;
+    this.launched = true;
+    if (await this.host.isRunning(appPath)) await this.host.quit(appPath);
+    await this.host.choices.save(mode);
+    this.choicesMade = true;
+    await this.open();
   }
 
   allowed(): Readonly<Record<ScreenPermission, boolean>> {
@@ -75,9 +93,9 @@ export class FreefallCompanion implements ScreenCompanion {
     };
   }
 
-  /** Whether Freefall last said it only shows what it would do, as its Demo model does. */
-  practising(): boolean {
-    return this.current.status === "ready" && this.onlyPractises;
+  /** The mode Freefall last said it is in. */
+  mode(): string | undefined {
+    return this.current.status === "ready" ? this.lastMode : undefined;
   }
 
   /**
@@ -90,9 +108,7 @@ export class FreefallCompanion implements ScreenCompanion {
     if (this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS) return;
     this.modeAskedAt = now;
     const reply = await this.host.ask("observe");
-    if (reply.kind === "value" && reply.mode !== undefined) {
-      this.onlyPractises = reply.mode === "dry-run";
-    }
+    if (reply.kind === "value" && reply.mode !== undefined) this.lastMode = reply.mode;
   }
 
   async check(): Promise<void> {
@@ -104,7 +120,7 @@ export class FreefallCompanion implements ScreenCompanion {
   private set(next: ScreenCompanionState): void {
     if (isDeepStrictEqual(next, this.current)) return;
     if (next.status !== "ready") {
-      this.onlyPractises = false;
+      this.lastMode = undefined;
       this.modeAskedAt = undefined;
     }
     this.current = next;
@@ -124,6 +140,11 @@ export class FreefallCompanion implements ScreenCompanion {
     if (!appPath) return { status: "not-installed" };
 
     const brain = await this.host.ask("tasks");
+    // One that answers is set up. Another would open with its own welcome, so it is not opened.
+    if (brain.kind === "value") this.choicesMade = true;
+    else if (!this.choicesMade) this.choicesMade = await this.host.choices.made();
+    if (!this.choicesMade) return { status: "stopped" };
+
     if (brain.kind === "value") {
       this.seenRunning = true;
       const missing = this.missingPermissions();
@@ -145,7 +166,7 @@ export class FreefallCompanion implements ScreenCompanion {
       return this.startingUntil(
         brain.kind === "error"
           ? `Freefall is open but not answering: ${brain.message}`
-          : "Freefall is open but not connected. Finish its setup from its menu bar icon.",
+          : "Freefall is open but not connected. Restart it from setup.",
       );
     }
 
@@ -159,7 +180,7 @@ export class FreefallCompanion implements ScreenCompanion {
         return { status: "failed", message: `Freefall could not be opened: ${reason}` };
       }
     }
-    return this.startingUntil("Freefall did not open. Open it once from Applications.");
+    return this.startingUntil("Freefall did not open. Start it again from setup.");
   }
 
   private missingPermissions(): ScreenPermission[] {

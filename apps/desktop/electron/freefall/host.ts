@@ -4,10 +4,22 @@ import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { createFreefallChoices, type FreefallChoices } from "./choices";
 
 const execFileAsync = promisify(execFile);
 const ASK_TIMEOUT_MS = 5_000;
+const QUIT_TIMEOUT_MS = 10_000;
+/** Asks the app to quit as its own menu does. Killing it would leave its brain running. */
+const QUIT_SCRIPT = `function run([appPath]) {
+  ObjC.import("AppKit");
+  const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+  for (let index = 0; index < apps.count; index += 1) {
+    const app = apps.objectAtIndex(index);
+    if (app.bundleURL.path.js === appPath) app.terminate;
+  }
+}`;
 
 export interface FreefallReadiness {
   readonly screenRecording: boolean;
@@ -30,6 +42,9 @@ export interface FreefallHost {
   readReadiness(): FreefallReadiness | undefined;
   isRunning(appPath: string): Promise<boolean>;
   launch(appPath: string): Promise<void>;
+  /** Resolves once Freefall is closed. */
+  quit(appPath: string): Promise<void>;
+  readonly choices: FreefallChoices;
   /** `tasks` reads no screen; `observe` succeeds only when Freefall can see it. */
   ask(request: "tasks" | "observe"): Promise<BrainReply>;
   now(): number;
@@ -57,23 +72,33 @@ export function createFreefallHost(
   );
   // `freefall mcp` reaches the app through this same socket.
   const socketPath = path.join(home, ".freefall", "control-8765.sock");
+  const isRunning = async (appPath: string) => {
+    const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
+    try {
+      await execFileAsync("/usr/bin/pgrep", ["-f", `^${escapeRegExp(executable)}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const tokenPath = path.join(home, ".freefall", "control-8765.token");
   return {
     findApp: () => appPaths.find((appPath) => existsSync(freefallPython(appPath))),
     readReadiness: () => readReadiness(readinessPath),
-    isRunning: async (appPath) => {
-      const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
-      try {
-        await execFileAsync("/usr/bin/pgrep", ["-f", `^${escapeRegExp(executable)}`]);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    isRunning,
     // -g keeps this app in front.
     launch: async (appPath) => {
       await execFileAsync("/usr/bin/open", ["-g", appPath]);
     },
+    quit: async (appPath) => {
+      const deadline = Date.now() + QUIT_TIMEOUT_MS;
+      await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", QUIT_SCRIPT, appPath]);
+      while (await isRunning(appPath)) {
+        if (Date.now() > deadline) throw new Error("Freefall did not close");
+        await delay(200);
+      }
+    },
+    choices: createFreefallChoices(home),
     ask: (request) => askBrain(socketPath, tokenPath, request),
     now: () => Date.now(),
   };

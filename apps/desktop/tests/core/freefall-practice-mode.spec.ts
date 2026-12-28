@@ -84,9 +84,9 @@ test("setup and the thread say when Freefall can only practise", async () => {
       await settings.getByRole("button", { name: "General", exact: true }).click();
       await settings.getByRole("button", { name: "Open setup" }).click();
       await expect(practising).toBeVisible({ timeout: 20_000 });
-      await expect(practising).toContainText("choose a real model");
+      await expect(practising).toContainText("pick a mode below");
       await expect(ready).toHaveCount(0);
-      await expect(setup.getByRole("button", { name: "Open Freefall" })).toBeVisible();
+      await expect(setup.getByRole("button", { name: "Turn on Drive" })).toBeVisible();
       await practising.scrollIntoViewIfNeeded();
       await window.screenshot({ path: join(ARTIFACTS, "setup.png") });
       freefall.setMode("background");

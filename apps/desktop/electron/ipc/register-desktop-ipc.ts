@@ -19,7 +19,7 @@ import {
 import type { DesktopAppStore } from "../application/app-store";
 import type { ActivityLog } from "../application/activity-log";
 import type { ScreenSetupCapability } from "../freefall/setup";
-import { SCREEN_PERMISSIONS } from "../../contracts/setup";
+import { SCREEN_PERMISSIONS, SCREEN_SETUP_MODES } from "../../contracts/setup";
 import type { NotificationPermissionService } from "../platform/notification-permission";
 import type { EditorService } from "../platform/editors/editor-service";
 import type { TerminalService } from "../platform/terminal-service";
@@ -597,6 +597,12 @@ export function registerDesktopIpc({
   ipcMain.handle(desktopIpc.openScreenApp, (event) => {
     windows.windowForSender(event.sender);
     return capabilities.screenSetup.openApp();
+  });
+  ipcMain.handle(desktopIpc.useScreenMode, (event, rawMode: unknown) => {
+    windows.windowForSender(event.sender);
+    const mode = SCREEN_SETUP_MODES.find((known) => known === rawMode);
+    if (!mode) throw new Error("Unknown screen mode");
+    return capabilities.screenSetup.useMode(mode);
   });
   ipcMain.handle(desktopIpc.openLogFolder, (event) => {
     windows.windowForSender(event.sender);

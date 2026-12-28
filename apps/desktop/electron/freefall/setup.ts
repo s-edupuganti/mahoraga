@@ -1,11 +1,12 @@
 import type { ScreenPermission } from "../../contracts/mahoraga";
-import type { ScreenSetup } from "../../contracts/setup";
+import type { ScreenSetup, ScreenSetupMode } from "../../contracts/setup";
 import type { FreefallCompanion } from "./companion";
 
 export interface ScreenSetupCapability {
   /** Null when this launch does not offer first-launch setup. */
   read(): ScreenSetup | null;
   openApp(): Promise<void>;
+  useMode(mode: ScreenSetupMode): Promise<void>;
   openPermission(permission: ScreenPermission): Promise<void>;
 }
 
@@ -19,7 +20,7 @@ const SETTINGS_PANES: Readonly<Record<ScreenPermission, string>> = {
 export function createScreenSetup(options: {
   readonly companion: Pick<
     FreefallCompanion,
-    "state" | "allowed" | "open" | "practising" | "refreshMode"
+    "state" | "allowed" | "open" | "mode" | "refreshMode" | "needsChoice" | "use"
   >;
   readonly offered: boolean;
   readonly openUrl: (url: string) => Promise<void>;
@@ -32,15 +33,18 @@ export function createScreenSetup(options: {
       companion.refreshMode().catch((error: unknown) => {
         console.error("[freefall] asking for the mode failed", error);
       });
+      const mode = companion.mode();
       return {
         status: state.status,
         ...(state.status === "failed" ? { message: state.message } : {}),
         allowed: companion.allowed(),
-        practising: companion.practising(),
+        ...(mode === undefined ? {} : { mode }),
+        needsChoice: companion.needsChoice(),
       };
     },
     openApp: () =>
       companion.state().status === "not-installed" ? openUrl(DOWNLOAD_URL) : companion.open(),
+    useMode: (mode) => companion.use(mode),
     openPermission: (permission) =>
       openUrl(
         `x-apple.systempreferences:com.apple.preference.security?${SETTINGS_PANES[permission]}`,

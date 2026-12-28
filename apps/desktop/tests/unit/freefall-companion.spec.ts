@@ -22,6 +22,8 @@ function setUp() {
     observe: { kind: "error", message: "held" } as BrainReply,
     launches: 0,
     launchError: undefined as Error | undefined,
+    choicesMade: true,
+    did: [] as string[],
     observed: 0,
     now: 0,
   };
@@ -31,7 +33,21 @@ function setUp() {
     isRunning: () => Promise.resolve(mac.running),
     launch: () => {
       mac.launches += 1;
+      mac.did.push("open");
       return mac.launchError ? Promise.reject(mac.launchError) : Promise.resolve();
+    },
+    quit: () => {
+      mac.running = false;
+      mac.did.push("quit");
+      return Promise.resolve();
+    },
+    choices: {
+      made: () => Promise.resolve(mac.choicesMade),
+      save: (mode) => {
+        mac.choicesMade = true;
+        mac.did.push(`save ${mode}`);
+        return Promise.resolve();
+      },
     },
     ask: (request) => {
       if (request === "observe") mac.observed += 1;
@@ -208,7 +224,7 @@ test("ready ticks the permissions it proves, and the microphone only when allowe
   });
 });
 
-test("the mode is looked up only when asked, and says when Freefall can only practise", async () => {
+test("the mode is looked up only when asked, and the last one Freefall gave is kept", async () => {
   const { mac, companion } = setUp();
   mac.tasks = { kind: "value" };
   mac.observe = { kind: "value", mode: "dry-run" };
@@ -217,19 +233,21 @@ test("the mode is looked up only when asked, and says when Freefall can only pra
   await companion.check();
   await companion.check();
   expect(mac.observed).toBe(0);
-  expect(companion.practising()).toBe(false);
+  expect(companion.mode()).toBeUndefined();
 
   await companion.refreshMode();
-  expect(companion.practising()).toBe(true);
+  expect(companion.mode()).toBe("dry-run");
   mac.observe = { kind: "error", message: "busy" };
   mac.now += 60_000;
   await companion.refreshMode();
-  expect(companion.practising()).toBe(true);
+  expect(companion.mode()).toBe("dry-run");
 
-  mac.observe = { kind: "value", mode: "background" };
-  mac.now += 60_000;
-  await companion.refreshMode();
-  expect(companion.practising()).toBe(false);
+  for (const mode of ["background", "drive"]) {
+    mac.observe = { kind: "value", mode };
+    mac.now += 60_000;
+    await companion.refreshMode();
+    expect(companion.mode()).toBe(mode);
+  }
 });
 
 test("asking for the mode often takes few pictures", async () => {
@@ -246,13 +264,46 @@ test("asking for the mode often takes few pictures", async () => {
   expect(mac.observed).toBe(2);
 });
 
-test("a Freefall that was closed is not said to be practising", async () => {
+test("a Freefall that was closed has no mode, and is asked again once it is back", async () => {
   const { mac, companion } = setUp();
   mac.tasks = { kind: "value" };
-  mac.observe = { kind: "value", mode: "dry-run" };
+  mac.observe = { kind: "value", mode: "drive" };
   await companion.check();
   await companion.refreshMode();
   mac.tasks = { kind: "no-brain" };
   await companion.check();
-  expect(companion.practising()).toBe(false);
+  expect(companion.mode()).toBeUndefined();
+
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  expect(companion.mode()).toBeUndefined();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("drive");
+});
+
+test("a Freefall that was never set up stays closed until a mode is picked", async () => {
+  const { mac, companion } = setUp();
+  mac.choicesMade = false;
+  await companion.check();
+  mac.now += 60_000;
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(companion.needsChoice()).toBe(true);
+  expect(mac.did).toEqual([]);
+
+  await companion.use("drive");
+  expect(mac.did).toEqual(["save drive", "open"]);
+  expect(companion.needsChoice()).toBe(false);
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "starting" });
+  expect(mac.launches).toBe(1);
+});
+
+test("an open Freefall is closed before its mode is saved, then opened again", async () => {
+  const { mac, companion } = setUp();
+  mac.running = true;
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  await companion.use("background");
+  expect(mac.did).toEqual(["quit", "save background", "open"]);
 });
