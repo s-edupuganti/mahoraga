@@ -117,7 +117,7 @@ export function createMahoragaExtension(options: {
       const otherModel = hasScreen ? screenWork?.other(ctx) : undefined;
       offerFastTools(hasScreen && otherModel === undefined);
       screenWork?.offer(otherModel !== undefined);
-      offeredFor = screenWork?.other(ctx);
+      offeredFor = otherModel;
       return { names: reachable.map(({ name }) => name), otherModel };
     };
     // The level each yes was for. One for the screen covers its lesser steps too. Elsewhere it covers

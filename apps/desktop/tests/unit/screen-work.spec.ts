@@ -44,6 +44,8 @@ async function startPi(options: {
   readonly mode?: string;
   readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
   readonly freefall?: Freefall;
+  /** Freefall connects only once the agent has begun its first step. */
+  readonly connectsLate?: boolean;
   readonly cost?: number;
   readonly whenStarted?: (session: AgentSession) => void;
 }) {
@@ -158,6 +160,14 @@ async function startPi(options: {
   const steps: string[] = [];
   let looks = 0;
   const freefall: ExtensionFactory = (api) => {
+    if (!options.connectsLate) return connect(api);
+    let connected = false;
+    api.on("tool_execution_start", () => {
+      if (!connected) connect(api);
+      connected = true;
+    });
+  };
+  const connect = (api: Parameters<ExtensionFactory>[0]) => {
     const parameters = { type: "object", properties: {} } as never;
     const label = "Freefall";
     api.registerTool({
@@ -466,6 +476,27 @@ test("a stopped Freefall reaches the chat with what the person can do", async ()
   expect(pi.rows().at(-1)?.[1]).toBe("Screen work not done with Eyes One: Open the calculator");
 });
 
+test("a stopped Freefall is still reported after a look or a wait, until it takes a step", async () => {
+  for (const [later, reported] of [
+    [[look], true],
+    [[act("wait 1"), look], true],
+    [[act("click 1 2")], true],
+    [[look, act("press return")], false],
+    [[act("press return"), look], false],
+    [[act("press return", "click 1 2")], true],
+  ] as const) {
+    const pi = await startPi({
+      choice: EYES,
+      chat: [handOver],
+      eyes: [act("click 1 2"), ...later, { text: "Not done: I could not click." }],
+      freefall: (lines) =>
+        lines.map((line) => `${line} (${/^click/.test(line) ? "error: mode_unavailable" : "ok"})`),
+    });
+    await pi.session.prompt("Click it.");
+    expect(pi.result().includes(FREEFALL_STOPPED_NOTE), JSON.stringify(later)).toBe(reported);
+  }
+});
+
 test("the chat's model cannot look, act or start a whole task by itself", async () => {
   const pi = await startPi({
     choice: EYES,
@@ -611,6 +642,23 @@ test("a choice made while the agent works counts from its next request", async (
   expect(last?.pictures).toBe(0);
   expect(last?.tools).toContain("screen_work");
   expect(last?.tools).not.toContain("screen_do");
+});
+
+test("a Freefall that connects during a run is handed to the chosen model at once", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    connectsLate: true,
+    chat: [{ tool: "bash", args: { command: "true" } }, handOver, { text: "Fine." }],
+    eyes: [look, { text: "Done: it is open." }],
+  });
+  await pi.session.prompt("Work.");
+  expect(pi.requests.chat.map(({ tools }) => tools.includes("screen_work"))).toEqual([
+    false,
+    true,
+    true,
+  ]);
+  expect(pi.requests.chat.flatMap(({ tools }) => tools)).not.toContain("screen_do");
+  expect(pi.steps).toEqual(["look"]);
 });
 
 test("one piece of work has a limit of steps and of cost", async () => {
