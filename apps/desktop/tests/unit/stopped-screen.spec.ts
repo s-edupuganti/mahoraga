@@ -140,19 +140,19 @@ test("closing for the restart does not end the wait, and closing after it does",
   screen.found("c1");
   let back: boolean | undefined;
   const click = screen.reopen().then((is) => (back = is));
-  await expect.poll(() => seen).toEqual(["stopped", "starting"]);
+  await expect.poll(() => seen).toEqual(["starting"]);
 
   // `open` has returned, and its process does not show yet.
   await companion.check();
   running = true;
   await companion.check();
-  expect(seen).toEqual(["stopped", "starting"]);
+  expect(seen).toEqual(["starting"]);
   expect(back).toBeUndefined();
 
   running = false;
   await companion.check();
   expect(await click).toBe(false);
-  expect(seen).toEqual(["stopped", "starting", "stopped"]);
+  expect(seen).toEqual(["starting", "stopped"]);
 });
 
 test("a safer mode picked just after the last look is the one Freefall reopens in", async () => {
