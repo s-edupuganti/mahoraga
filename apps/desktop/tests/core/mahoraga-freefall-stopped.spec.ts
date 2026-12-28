@@ -62,10 +62,9 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
   const server = await startScriptedOpenAiServer(({ toolNames, messages }) => {
     if (!toolNames.includes("bash")) return { text: "Thread title" };
     if (!toolNames.includes(screen("act"))) return { text: "No screen tools yet." };
-    const isPrompt = (content: string) => Object.hasOwn(STEPS, content);
-    const asked = messages.findLastIndex(
-      ({ role, content }) => role === "user" && isPrompt(content),
-    );
+    const asked = messages
+      .map(({ role, content }) => role === "user" && Object.hasOwn(STEPS, content))
+      .lastIndexOf(true);
     const prompt = messages[asked]?.content ?? "";
     const done = messages.slice(asked).filter(({ role }) => role === "tool").length;
     return STEPS[prompt]?.[done] ?? { text: `Finished: ${prompt}` };

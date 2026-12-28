@@ -27,6 +27,7 @@ async function load(level: PermissionLevel, mode: string, freefall: Freefall) {
   const tools = new Map<string, ToolDefinition>();
   let exposure = "direct";
   await createMahoragaExtension({
+    stopped: { found: () => undefined, working: () => undefined },
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
     screen: { subscribe: () => () => undefined },
