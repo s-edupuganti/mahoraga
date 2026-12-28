@@ -20,7 +20,6 @@ import { surfaceOf } from "../../../contracts/tool-surface";
 import { undoMarkOf } from "../../../contracts/undo-mark";
 import { useExtensionToolLabel } from "../extensions/extension-tool-labels";
 import { LoadingWheel } from "../../ui/loading-wheel";
-import { useRunningLabel } from "./hooks/use-running-label";
 import {
   AnnotationMarkers,
   type AnnotationMarker,
@@ -31,6 +30,7 @@ import { SentAnnotations } from "./annotations/sent-annotations";
 import { ExtensionCardItem, type RunExtensionAction } from "./extension-card";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
 import { MessageMarkdown } from "./message-markdown";
+import { RunningLabel } from "./running-label";
 import { stringifyToolValue, toolOutputImages } from "./tool-output-images";
 import { TurnChangesCard, type OpenTurnChange } from "./turn-changes-card";
 import type { WorkspaceFileLine } from "./workspace-file-line";
@@ -528,11 +528,10 @@ function TimelineTurnMarkerItem({ item }: { readonly item: TimelineTurnMarker })
 }
 
 function TimelineWorkingItem({ item }: { readonly item: TimelineWorkingIndicator }) {
-  const label = useRunningLabel(item.startedAt);
   return (
     <div className="timeline-working" data-testid="timeline-working">
       <LoadingWheel />
-      <span className="timeline-working__label">{label}</span>
+      <RunningLabel startedAt={item.startedAt} stepWord={item.stepWord} />
     </div>
   );
 }

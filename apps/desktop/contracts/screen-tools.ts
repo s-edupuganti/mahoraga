@@ -51,3 +51,30 @@ export function screenModeEffect(mode: unknown): "points" | "acts" | undefined {
   if (mode === "dry-run" || mode === "guide") return "points";
   return mode === "background" || mode === "drive" ? "acts" : undefined;
 }
+
+export const SCREEN_MODES = ["dry-run", "guide", "background", "drive"] as const;
+export type ScreenMode = (typeof SCREEN_MODES)[number];
+
+export function asScreenMode(value: unknown): ScreenMode | undefined {
+  return SCREEN_MODES.find((mode) => mode === value);
+}
+
+/** The mode Freefall names in its own reply, as to a look. */
+export function screenModeFromResult(
+  content: readonly { readonly type: string; readonly text?: string }[],
+): ScreenMode | undefined {
+  for (const part of content) {
+    if (part.type !== "text" || part.text === undefined) {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(part.text);
+      if (typeof parsed === "object" && parsed !== null && "mode" in parsed) {
+        return asScreenMode(parsed.mode);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}

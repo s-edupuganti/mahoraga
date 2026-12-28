@@ -88,6 +88,8 @@ export interface TimelineWorkingIndicator {
   readonly kind: "working";
   readonly id: "working-indicator";
   readonly startedAt?: string;
+  /** The word for the shell or screen step under way. */
+  readonly stepWord?: string;
 }
 
 export type DisplayTimelineItem =
