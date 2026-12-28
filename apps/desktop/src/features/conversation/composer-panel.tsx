@@ -225,7 +225,7 @@ export function ComposerPanel({
           onEnableMentionExtension={onEnableMentionExtension}
           textareaLabel="Composer"
           textareaTestId="composer"
-          textareaPlaceholder="Ask Mahoraga to inspect the repo, run a fix, or continue the current thread..."
+          textareaPlaceholder="Ask Mahoraga a question, or tell it what to do..."
           pinnedCards={pinnedCards}
           extensionDock={extensionDock}
           extensionDockExpanded={extensionDockExpanded}

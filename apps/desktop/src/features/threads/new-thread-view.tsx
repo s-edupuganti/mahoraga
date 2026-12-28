@@ -152,10 +152,7 @@ export function NewThreadView({
         <div className="empty-panel">
           <div className="session-header__eyebrow">New thread</div>
           <h1>Open a folder to begin</h1>
-          <p>
-            Select a repository from the sidebar first, then start a local or worktree-backed
-            thread.
-          </p>
+          <p>Choose a folder in the sidebar, then start a thread in it.</p>
         </div>
       </section>
     );

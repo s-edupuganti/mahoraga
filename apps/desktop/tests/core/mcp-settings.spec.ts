@@ -168,7 +168,7 @@ test("adds, switches and removes an MCP server from Settings, editing mcp.json i
     });
     await row("fixture").getByRole("button", { name: "Remove" }).click();
     expect(await accepted).toBe(
-      'Remove MCP server "fixture"? pi in the terminal stops using it too.',
+      'Remove MCP server "fixture"? If you also use the Pi command-line tool, it is removed there too.',
     );
     await expect(row("fixture")).toHaveCount(0);
     expect(await readJson(mcpPath)).toEqual({
