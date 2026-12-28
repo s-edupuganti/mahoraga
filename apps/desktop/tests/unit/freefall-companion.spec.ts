@@ -234,3 +234,13 @@ test("a Freefall that was closed is not said to be practising", async () => {
   await companion.check();
   expect(companion.practising()).toBe(false);
 });
+
+test("bringing a ready Freefall forward takes no screen tools away from the chats", async () => {
+  const { mac, companion, seen } = setUp();
+  mac.tasks = { kind: "value" };
+  await companion.check();
+  await companion.open();
+  expect(mac.launches).toBe(1);
+  await companion.check();
+  expect(seen).toEqual([READY]);
+});

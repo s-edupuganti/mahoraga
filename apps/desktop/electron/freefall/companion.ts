@@ -53,14 +53,18 @@ export class FreefallCompanion implements ScreenCompanion {
     clearTimeout(this.timer);
   }
 
-  /** Opens Freefall again after it was closed, or brings its own setup forward. */
+  /**
+   * Opens Freefall again after it was closed. One that is already open shows its setup, or the
+   * window under its menu-bar icon, where the mode is picked. A ready one stays ready, so no chat
+   * loses its screen tools meanwhile.
+   */
   async open(): Promise<void> {
     const appPath = this.host.findApp();
     if (!appPath) return;
     this.launched = true;
     this.seenRunning = false;
     this.startingSince = undefined;
-    this.set({ status: "starting" });
+    if (this.current.status !== "ready") this.set({ status: "starting" });
     await this.host.launch(appPath);
   }
 
