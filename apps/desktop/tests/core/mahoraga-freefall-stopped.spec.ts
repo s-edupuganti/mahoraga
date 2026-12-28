@@ -29,6 +29,7 @@ const STEPS: Readonly<Record<string, readonly ScriptedReply[]>> = {
     { tool: screen("act"), args: { lines: ["move 20 11", "click 20 11"] } },
   ],
   "Go on": [{ tool: screen("act"), args: { lines: ["click 20 11"] } }],
+  Again: [{ tool: screen("act"), args: { lines: ["click 20 11"] } }],
   "Once more": [{ tool: screen("act"), args: { lines: ["click 20 11"] } }],
 };
 
@@ -50,7 +51,7 @@ async function expectRefusedRows(window: Page) {
 
 test("a stopped Freefall refuses every step until the person lets it continue", async () => {
   test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("freefall-stopped");
@@ -179,15 +180,32 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
         await expect(reopen).toHaveCount(0);
       });
 
+      await test.step("when it does not come back, only this row says so", async () => {
+        const lost = window.getByTestId("lost-screen");
+        await freefall.stop();
+        await send(window, "Again");
+        await reopen.click();
+        await freefall.quit();
+        const notice = rows.nth(6).getByTestId("stopped-screen");
+        await expect(notice).toContainText("could not be reopened from here", { timeout: 70_000 });
+        await expect(lost).toBeHidden();
+        await notice.getByRole("button", { name: "Open setup" }).click();
+        await expect(lost).toContainText("Freefall is not connected");
+        await freefall.start();
+        await expect(lost).not.toContainText("Freefall", { timeout: 20_000 });
+        await window.getByTestId("setup").getByRole("button", { name: "Start chatting" }).click();
+        await selectSession(window, THREAD_TITLE);
+      });
+
       await test.step("a mode only setup can change leads to setup, and Freefall stays as it is", async () => {
         await freefall.stop();
         freefall.setMode("guide");
         await send(window, "Once more");
         await expect(window.getByTestId("stopped-screen")).toHaveCount(1);
         await reopen.click();
-        const notice = rows.nth(6).getByTestId("stopped-screen");
+        const notice = rows.nth(7).getByTestId("stopped-screen");
         await expect(notice).toContainText("could not be reopened from here", { timeout: 20_000 });
-        expect(await readFile(freefall.opened, "utf8")).toBe("opened\n");
+        expect(await readFile(freefall.opened, "utf8")).toBe("opened\nopened\n");
         await notice.getByRole("button", { name: "Open setup" }).click();
         await expect(window.getByTestId("setup")).toBeVisible();
       });

@@ -1,33 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import type { PiDesktopApi } from "../../../contracts/ipc";
 import { useTranslation } from "../../i18n";
+import { usePushed } from "../../lib/use-pushed";
 import { openSetup } from "../setup/open-setup";
 
-/** The call id of the step that last found Freefall stopped, while it still is. */
-function useStoppedScreenStep(): string | null {
-  const [callId, setCallId] = useState<string | null>(null);
-  useEffect(() => {
-    const api = window.piApp;
-    if (!api) return;
-    let pushed = false;
-    const unsubscribe = api.onStoppedScreenStepChanged((next) => {
-      pushed = true;
-      setCallId(next);
-    });
-    api.getStoppedScreenStep().then(
-      (current) => {
-        if (!pushed) setCallId(current);
-      },
-      (error: unknown) => console.error("[renderer] getStoppedScreenStep failed", error),
-    );
-    return unsubscribe;
-  }, []);
-  return callId;
-}
+// The call id of the step that last found Freefall stopped, while it still is.
+const readStoppedAt = (api: PiDesktopApi) => api.getStoppedScreenStep();
+const onStoppedAt = (api: PiDesktopApi, listener: (callId: string | null) => void) =>
+  api.onStoppedScreenStepChanged(listener);
 
 /** Under the newest step a stopped Freefall refused: why, and the person's way to let it go on. */
 export function StoppedScreenNotice({ callId }: { readonly callId: string }) {
   const { t } = useTranslation();
-  const stoppedAt = useStoppedScreenStep();
+  const stoppedAt = usePushed(readStoppedAt, onStoppedAt);
   const [phase, setPhase] = useState<"stopped" | "reopening" | "open" | "failed">("stopped");
   const words = useRef<HTMLParagraphElement>(null);
 
@@ -48,7 +33,7 @@ export function StoppedScreenNotice({ callId }: { readonly callId: string }) {
   };
 
   return (
-    <div className="stopped-screen" data-testid="stopped-screen">
+    <div className="stopped-screen" data-phase={phase} data-testid="stopped-screen">
       <p ref={words} role="status" tabIndex={-1}>
         {t(phase === "stopped" ? "stoppedScreen.why" : `stoppedScreen.${phase}`)}
       </p>

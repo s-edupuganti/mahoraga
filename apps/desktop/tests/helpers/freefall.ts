@@ -122,6 +122,8 @@ export async function makeFreefall(
       await quit();
       await listen(next);
     },
+    /** Its brain answers again after `quit`. */
+    start: () => listen(port),
     /** Leaves a socket file nobody listens on, as a brain that was killed does. */
     leaveStale: async (at: number) => {
       const server = createServer();
