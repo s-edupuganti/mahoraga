@@ -43,6 +43,7 @@ import { extensionFrameDocument } from "./extensions/extension-frame-document";
 import { ReviewOwner } from "./workbench/review-owner";
 import { registerDesktopIpc } from "./ipc/register-desktop-ipc";
 import { createFreefallCompanion, type FreefallCompanion } from "./freefall/companion";
+import { freefallInstallerFor } from "./freefall/install";
 import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
@@ -1113,7 +1114,7 @@ app
           name: "mahoraga-screen",
           displayName: "Screen control",
           description: "Gives pi Freefall's screen tools while Freefall is open and allowed",
-          factory: createFreefallExtension(screenCompanion),
+          factory: createFreefallExtension(screenCompanion, () => store.permissionLevel()),
         },
         {
           name: "pi-gui-thread-orchestration",
@@ -1305,6 +1306,11 @@ app
         probeCustomProviderModels,
         screenSetup: createScreenSetup({
           companion: screenCompanion,
+          installer: freefallInstallerFor({
+            env: process.env,
+            automated: appTestMode !== undefined,
+            fetch: (url, init) => net.fetch(url, init),
+          }),
           // Automated runs start on the app itself unless they are about setup.
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),

@@ -329,10 +329,21 @@ export const en = {
   "setup.screen.microphone": "Microphone",
   "setup.screen.microphone.why": "Only for talking to Freefall. It asks the first time you do.",
   "setup.screen.allowed": "Allowed",
-  "setup.screen.notAllowed": "Not allowed yet",
   "setup.screen.allow": "Open {name} settings",
   "setup.screen.open": "Open Freefall",
-  "setup.screen.download": "Get Freefall",
+  "setup.screen.install": "Install Freefall",
+  "setup.screen.install.body":
+    "Optional. Mahoraga uses Freefall for this, a separate free and open-source app.",
+  "setup.screen.install.what":
+    "Mahoraga downloads Freefall {version} (152 MB) from its makers on GitHub, checks that it is the exact file they published, and puts it in Applications.",
+  "setup.screen.install.unsigned":
+    "Apple has not checked Freefall. Installed this way, macOS does not show its usual warning about that.",
+  "setup.screen.install.downloading": "Downloading Freefall… {percent}%",
+  "setup.screen.install.checking": "Checking it and putting it in Applications…",
+  "setup.screen.install.yourself": "Download it yourself instead",
+  "setup.screen.outdated":
+    "You have Freefall {version}. Mahoraga is made for {wanted} or later, so please update: quit Freefall, then put the new one in Applications in place of the old one.",
+  "setup.screen.update": "Get Freefall {wanted}",
   "setup.screen.status.not-installed": "Freefall is not installed on this Mac.",
   "setup.screen.status.stopped": "Freefall is closed.",
   "setup.screen.status.starting": "Starting Freefall…",

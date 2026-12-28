@@ -106,6 +106,21 @@ A question in a run that a schedule started waits 10 minutes (`SCHEDULED_ANSWER_
 
 The chat row is a tripwire, not a wall. A tool with a harmless name can still send, and `get_post` asks though it only reads. A maker's hint can add a question but never take one away, because nothing checks it. With nobody to ask, such a step is held back at every level.
 
+## Which screen tools the agent is offered
+
+The agent is told only about screen tools that can work. `electron/freefall/extension.ts` decides, before each message and after each step:
+
+| Tools                                          | Offered                                                           |
+| ---------------------------------------------- | ----------------------------------------------------------------- |
+| All of them                                    | Only while Freefall is ready, and never at Talk                   |
+| `freefall_run_task`, and `screen_task` with it | Not while Freefall is on "Local" and its model is not on this Mac |
+| `freefall_point`                               | Never: it needs a separate pointing model, and it can click       |
+
+- **Offering is not permission.** The check still judges every step, so a tool that is offered may still be refused or asked about.
+- **A local model** is one that Ollama lists. `electron/freefall/local-model.ts` asks the address Freefall would use, which starts no model. A server the person set up on another computer is trusted, not contacted.
+- **Freefall stays connected at Talk**, so a higher level counts from the very next message.
+- **A `freefall` server in the person's own `mcp.json`** keeps its own settings, so it can offer `freefall_point`. The other two rules cover it too, for tools it declares directly.
+
 ## Where the three really differ
 
 The layer does not hide these, because hiding them would be wrong:
@@ -114,7 +129,7 @@ The layer does not hide these, because hiding them would be wrong:
 - **A screen step's name is not enough afterwards.** The mode it ran in is saved with its result as `screenMode`, so the row still tells pointing from clicking after a restart.
 - **Freefall can answer "success" for something it refused.** `screenOutcomeOf` reads its reply line by line, so a refused click says "Not done" instead of "Clicked".
 - **Freefall's reply counts for more than the remembered mode.** In guide mode it refuses every click, so a click it accepted proves the mode was old. The row then says "Screen step", never "Pointed", and is marked "May have acted in a live app". The same goes for dry-run, unless the reply says "simulated" or the look right after it, in `screen_do`, still reports dry-run: then it says "Only practised".
-- **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match. Shell tools are always there.
+- **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match, as above. Shell tools are always there.
 - **Screen steps carry pictures.** Only the newest goes to the model (`electron/mahoraga/captures.ts`).
 
 ## What is saved
@@ -140,7 +155,7 @@ Two things are added to a step's saved result, because they could not be worked 
 
 ## Changing it
 
-**A new Freefall tool:** add it to `SCREEN_LOOK_TOOLS` or `SCREEN_ACT_TOOLS` in `contracts/screen-tools.ts` and give it words in `screen-words.ts`. Until then it needs Drive, and its row says "Screen step".
+**A new Freefall tool:** add it to `SCREEN_LOOK_TOOLS` or `SCREEN_ACT_TOOLS` in `contracts/screen-tools.ts` and give it words in `screen-words.ts`. Until then it needs Drive, and its row says "Screen step". If it needs a model of its own, add it to the rules in `electron/freefall/extension.ts` that say when it is offered.
 
 **A new Freefall line that only draws:** add it to `DRAWS` in `contracts/screen-tools.ts`. Until then it needs the level of the mode.
 
@@ -163,6 +178,7 @@ In `apps/desktop/tests`:
 - `unit/mahoraga-yes-lasts.spec.ts`: how long a yes lasts, on the real Pi
 - `core/mahoraga-levels.spec.ts`: the questions in the app, at Look and at Drive
 - `core/mahoraga-scheduled-yes.spec.ts`: a scheduled run that nobody answers, and one that gets its yes
+- `unit/freefall-extension.spec.ts` and `core/freefall-offered-tools.spec.ts`: which screen tools the model is offered
 - `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app
 - `unit/undo-mark.spec.ts` and `unit/screen-words.spec.ts`: marks and words
 - `core/mahoraga-mvp-walkthrough.spec.ts`: all three surfaces in one thread, then again after a restart

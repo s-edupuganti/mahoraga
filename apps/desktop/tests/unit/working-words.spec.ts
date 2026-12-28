@@ -69,6 +69,19 @@ test("a screen step says how it uses the screen, by the mode Freefall last gave"
   );
 });
 
+test("a step that only draws is guiding in every mode", () => {
+  const draw = { input: { lines: ['point 10 20 "Here"'] } };
+  for (const mode of ["background", "drive"]) {
+    const acted = step(freefallToolName("act"), {
+      output: { content: [], details: withScreenMode({}, mode) },
+    });
+    expect(word(acted, step(SCREEN_DO, draw))).toBe("Guiding…");
+    expect(word(acted, step(freefallToolName("act"), draw))).toBe("Guiding…");
+    const both = { input: { lines: [...draw.input.lines, "click 1 2"] } };
+    expect(word(acted, step(SCREEN_DO, both))).not.toBe("Guiding…");
+  }
+});
+
 test("the step inside a script gives the word, and no step gives none", () => {
   expect(word(step("codemode"), step("read"))).toBe("Reading…");
   expect(word(step("codemode"))).toBeUndefined();

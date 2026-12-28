@@ -2,6 +2,7 @@ import type { TimelineTranscriptItem } from "../../../contracts/timeline-types";
 import { freefallStepOf } from "../../../contracts/screen-outcome";
 import {
   asScreenMode,
+  onlyPoints,
   SCREEN_LOOK_TOOLS,
   type ScreenMode,
   screenModeFromResult,
@@ -58,6 +59,8 @@ export function activeStepWord(transcript: readonly TimelineTranscriptItem[]): s
       return kind && SHELL_WORDS[kind];
     }
     if (SCREEN_LOOK_TOOLS.has(screenToolName(toolName) ?? "")) return LOOKING_WORD;
+    // Drawing touches nothing, whatever mode Freefall is in.
+    if (onlyPoints(input)) return MODE_WORDS.guide;
     const mode = modeAskedFor(input) ?? lastScreenMode(transcript);
     return MODE_WORDS[mode ?? "background"];
   }

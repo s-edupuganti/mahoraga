@@ -178,6 +178,19 @@ export const zhCN: Partial<Messages> = {
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
   "setup.folder.change": "选择其他文件夹",
+  "setup.screen.install": "安装 Freefall",
+  "setup.screen.install.body":
+    "可选。Mahoraga 通过 Freefall 使用屏幕，这是一款独立的免费开源应用。",
+  "setup.screen.install.what":
+    "Mahoraga 会从 GitHub 上的开发者页面下载 Freefall {version}（152 MB），确认它正是开发者发布的文件，然后放入“应用程序”。",
+  "setup.screen.install.unsigned":
+    "Apple 尚未检查 Freefall。以这种方式安装时，macOS 不会显示通常的相关警告。",
+  "setup.screen.install.downloading": "正在下载 Freefall… {percent}%",
+  "setup.screen.install.checking": "正在检查并放入“应用程序”…",
+  "setup.screen.install.yourself": "改为自行下载",
+  "setup.screen.outdated":
+    "你的 Freefall 版本是 {version}。Mahoraga 适用于 {wanted} 或更高版本，请更新：退出 Freefall，然后用新版本替换“应用程序”中的旧版本。",
+  "setup.screen.update": "获取 Freefall {wanted}",
   "setup.screen.drive": "Drive（接管）模式（推荐）",
   "setup.screen.drive.why": "工作时会使用你真实的鼠标和键盘。连按两次 Esc 即可停止。",
   "setup.screen.choose":

@@ -66,6 +66,12 @@ export class FreefallCompanion implements ScreenCompanion {
     await this.host.launch(appPath);
   }
 
+  /** The version of the installed Freefall. */
+  version(): string | undefined {
+    const appPath = this.host.findApp();
+    return appPath ? this.host.version(appPath) : undefined;
+  }
+
   /** Whether Freefall waits, closed, for its first mode. */
   needsChoice(): boolean {
     return this.choicesMade === false;
@@ -91,6 +97,11 @@ export class FreefallCompanion implements ScreenCompanion {
       accessibility: ready || readiness?.accessibility === true,
       microphone: readiness?.microphone === true,
     };
+  }
+
+  /** Whether a ready Freefall can do whole tasks; false only when its local model is missing. */
+  async runsTasks(): Promise<boolean> {
+    return this.current.status !== "ready" || this.host.choices.runsTasks();
   }
 
   /** The mode Freefall last said it is in. */

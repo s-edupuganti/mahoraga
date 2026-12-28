@@ -598,6 +598,14 @@ export function registerDesktopIpc({
     windows.windowForSender(event.sender);
     return capabilities.screenSetup.openApp();
   });
+  ipcMain.handle(desktopIpc.installScreenApp, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.screenSetup.install();
+  });
+  ipcMain.handle(desktopIpc.openScreenDownload, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.screenSetup.openDownload();
+  });
   ipcMain.handle(desktopIpc.useScreenMode, (event, rawMode: unknown) => {
     windows.windowForSender(event.sender);
     const mode = SCREEN_SETUP_MODES.find((known) => known === rawMode);

@@ -39,6 +39,8 @@ export type BrainReply =
 
 export interface FreefallHost {
   findApp(): string | undefined;
+  /** The version in the bundle, or `undefined` when it cannot be read. */
+  version(appPath: string): string | undefined;
   readReadiness(): FreefallReadiness | undefined;
   isRunning(appPath: string): Promise<boolean>;
   launch(appPath: string): Promise<void>;
@@ -84,6 +86,7 @@ export function createFreefallHost(
   const tokenPath = path.join(home, ".freefall", "control-8765.token");
   return {
     findApp: () => appPaths.find((appPath) => existsSync(freefallPython(appPath))),
+    version: readVersion,
     readReadiness: () => readReadiness(readinessPath),
     isRunning,
     // -g keeps this app in front.
@@ -102,6 +105,15 @@ export function createFreefallHost(
     ask: (request) => askBrain(socketPath, tokenPath, request),
     now: () => Date.now(),
   };
+}
+
+function readVersion(appPath: string): string | undefined {
+  try {
+    const info = readFileSync(path.join(appPath, "Contents", "Info.plist"), "utf8");
+    return /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(info)?.[1];
+  } catch {
+    return undefined;
+  }
 }
 
 function readReadiness(readinessPath: string): FreefallReadiness | undefined {

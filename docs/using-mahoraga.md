@@ -7,7 +7,7 @@ Setup has four short parts. You can skip it, and open it again from **Settings >
 1. **Choose a folder.** This is where the agent starts working. It is a starting point, not a fence: the permission level decides what the agent may change.
 2. **Connect a model.** Paste an API key from your AI provider. Mahoraga tries the key before saving it. Some providers also offer a sign-in.
 3. **Choose a permission level.** You can change it later.
-4. **Let it use your screen (optional).** This needs [Freefall](https://github.com/walidboulanouar/freefall/releases), a separate free app. Setup shows whether macOS has allowed it Screen Recording and Accessibility, and opens the right settings page. You also pick how it works: **Drive** (recommended) uses your real mouse and keyboard while it works, and Esc twice stops it; **Background** leaves them to you, but does not work in every app. Mahoraga sets Freefall up for you, so you never have to open it. If you have not used Freefall before, it is set to a model on this Mac: it sends nothing itself, and pictures of your screen go only to the model you connect in Mahoraga.
+4. **Let it use your screen (optional).** This needs [Freefall](https://github.com/walidboulanouar/freefall), a separate free app. If you do not have it, press **Install Freefall**: Mahoraga downloads version 0.3.2, checks that it is the exact file they published, and puts it in Applications. It never replaces a copy you already have; if yours is older, setup asks you to update it. After an update, macOS may need you to turn its permissions off and on again. Apple has not checked Freefall, and installed this way macOS does not warn you about that. Setup shows whether macOS has allowed it Screen Recording and Accessibility, and opens the right settings page. You also pick how it works: **Drive** (recommended) uses your real mouse and keyboard while it works, and Esc twice stops it; **Background** leaves them to you, but does not work in every app. Mahoraga sets Freefall up for you, so you never have to open it. If you have not used Freefall before, it is set to a model on this Mac: it sends nothing itself, and pictures of your screen go only to the model you connect in Mahoraga. Your agent then does the clicking and typing itself. It can also hand Freefall a whole screen task, but only once that model is installed on this Mac.
 
 ### Claude
 
@@ -30,7 +30,7 @@ When a step needs more than your level, the agent stops and asks. The question n
 
 - **Yes** covers steps of that kind until your next message, also one you queued or one from another thread. Files and commands are one kind of step; the screen and other tools need their own yes. When you hand Freefall a whole screen task, one yes covers the whole job.
 - **No** stops that step. The agent is told, and carries on without it.
-- At **Talk** there is no question. The step is blocked.
+- At **Talk** there is no question. The step is blocked, and the agent is not offered the screen at all.
 
 ### Steps that always ask
 
@@ -100,5 +100,6 @@ It has one line per event: the version, the level, how a model was connected, ea
 ## If something is wrong
 
 - **The agent cannot use the screen.** Open setup again and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
+- **It says Freefall is in practice mode.** Go to **Settings > General > Open setup** and choose **Turn on Drive**.
 - **The level cannot be changed.** Mahoraga was started with `MAHORAGA_LEVEL` set. Restart it without that.
 - **It opened with empty settings.** Builds from before the rename kept settings in `~/Library/Application Support/pi`. That folder is still there and untouched, and your threads are not affected.
