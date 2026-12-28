@@ -1,5 +1,5 @@
 import { wasHeldBack } from "./held-step";
-import { screenOutcomeOf } from "./screen-outcome";
+import { freefallStepOf, screenOutcomeOf } from "./screen-outcome";
 import { SCREEN_LOOK_TOOLS, screenModeEffect, screenModeOf, screenToolName } from "./screen-tools";
 import { shellCommands } from "./shell-commands";
 import type { TimelineToolCall } from "./timeline-types";
@@ -269,7 +269,8 @@ function screenReason(step: Step): string | undefined {
   if (tool !== undefined && (SCREEN_LOOK_TOOLS.has(tool) || tool === "set_mode")) {
     return undefined;
   }
-  if (screenOutcomeOf(step) === "stopped") return undefined;
+  const outcome = screenOutcomeOf(step);
+  if (outcome === "stopped" || outcome === "practised") return undefined;
   const ownMode = tool === "run_task" ? inputField(step.input, "mode") : undefined;
   const effect = screenModeEffect(ownMode ?? screenModeOf(step.output));
   if (effect === "points") return undefined;
@@ -279,7 +280,8 @@ function screenReason(step: Step): string | undefined {
 }
 
 /** Why rewinding the thread cannot undo this step, in a few words; undefined for any other step. */
-export function undoMarkOf(step: Step): string | undefined {
+export function undoMarkOf(asked: Step): string | undefined {
+  const step = freefallStepOf(asked);
   if (step.status === "error" && wasHeldBack(step.output)) return undefined;
   if (surfaceOf(step.toolName) === "screen") return screenReason(step);
   const command = step.toolName === "bash" ? inputField(step.input, "command") : undefined;

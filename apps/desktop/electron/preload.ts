@@ -33,6 +33,7 @@ import {
   type TerminalExitEvent,
   type TerminalPanelSnapshot,
   type TerminalSize,
+  type ScreenBarState,
 } from "../contracts/ipc";
 import type { ExtensionActionEffect, ExtensionActionRequest } from "../contracts/extension-actions";
 import type { ClipboardImageRead } from "../contracts/composer-attachments";
@@ -338,6 +339,14 @@ contextBridge.exposeInMainWorld("piApp", {
       provider,
       modelId,
     ) as Promise<DesktopAppState>,
+  resendWithModel: (workspaceId: string, sessionId: string, provider: string, modelId: string) =>
+    ipcRenderer.invoke(
+      desktopIpc.resendWithModel,
+      workspaceId,
+      sessionId,
+      provider,
+      modelId,
+    ) as Promise<DesktopAppState>,
   setSessionThinkingLevel: (
     workspaceId: string,
     sessionId: string,
@@ -383,6 +392,7 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   getScreenSetup: () =>
     ipcRenderer.invoke(desktopIpc.getScreenSetup) as Promise<ScreenSetup | null>,
+  openLogFolder: () => ipcRenderer.invoke(desktopIpc.openLogFolder) as Promise<void>,
   openScreenApp: () => ipcRenderer.invoke(desktopIpc.openScreenApp) as Promise<void>,
   openScreenPermission: (permission: ScreenPermission) =>
     ipcRenderer.invoke(desktopIpc.openScreenPermission, permission) as Promise<void>,
@@ -649,6 +659,10 @@ contextBridge.exposeInMainWorld("piApp", {
   setThemeMode: (mode: "system" | "light" | "dark") =>
     ipcRenderer.invoke(desktopIpc.setThemeMode, mode) as Promise<DesktopAppState>,
   onWindowFocused: (listener: () => void) => subscribeIpc(desktopIpc.windowFocused, listener),
+  getScreenBar: () => ipcRenderer.invoke(desktopIpc.getScreenBar) as Promise<ScreenBarState | null>,
+  onScreenBarChanged: (listener: (state: ScreenBarState | null) => void) =>
+    subscribeIpc(desktopIpc.screenBarChanged, listener),
+  leaveScreenBar: () => ipcRenderer.send(desktopIpc.leaveScreenBar),
   onThemeChanged: (callback: (theme: "light" | "dark") => void) => {
     const handler = (_event: Electron.IpcRendererEvent, theme: "light" | "dark") => callback(theme);
     ipcRenderer.on(desktopIpc.themeChanged, handler);

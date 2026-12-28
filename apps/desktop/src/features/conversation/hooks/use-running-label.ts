@@ -23,16 +23,16 @@ export function useRunningLabel(startedAt: string | undefined) {
 
 function formatRunningLabel(startedAt: string | undefined): string {
   if (!startedAt) {
-    return "Working…";
+    return "Adapting...";
   }
 
   const diffMs = Math.max(0, Date.now() - Date.parse(startedAt));
   const seconds = Math.max(1, Math.floor(diffMs / 1000));
   if (seconds < 60) {
-    return `Working for ${seconds}s`;
+    return `Adapting... ${seconds}s`;
   }
 
   const minutes = Math.floor(seconds / 60);
   const remaining = seconds % 60;
-  return remaining === 0 ? `Working for ${minutes}m` : `Working for ${minutes}m ${remaining}s`;
+  return remaining === 0 ? `Adapting... ${minutes}m` : `Adapting... ${minutes}m ${remaining}s`;
 }

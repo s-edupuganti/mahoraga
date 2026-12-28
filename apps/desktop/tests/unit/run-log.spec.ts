@@ -1,0 +1,272 @@
+import { mkdtemp, readFile, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import type { SessionDriverEvent, SessionSnapshot } from "@pi-gui/session-driver";
+import { createEmptyDesktopAppState } from "../../contracts/desktop-state";
+import { levelTooLowReason, userSaidNoReason } from "../../contracts/held-step";
+import { openRunLog, redact } from "../../electron/platform/run-log";
+import { createActivityLog } from "../../electron/application/activity-log";
+
+const DAY = 86_400_000;
+const sessionRef = { workspaceId: "w", sessionId: "s-1" };
+const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
+const text = (value: string) => ({ content: [{ type: "text", text: value }] });
+
+function setUp() {
+  const lines: string[] = [];
+  const activity = createActivityLog((event, fields = {}) => {
+    const shown = Object.entries(fields).filter(([, value]) => value !== undefined);
+    lines.push([event, ...shown.map(([key, value]) => `${key}=${String(value)}`)].join(" "));
+  });
+  const step = (toolName: string, input: unknown, success: boolean, output: unknown) => {
+    const base = { sessionRef, callId: "c1" };
+    activity.sessionEvent({
+      ...base,
+      type: "toolStarted",
+      toolName,
+      input,
+      timestamp: "2026-12-26T00:00:00.000Z",
+    });
+    activity.sessionEvent({
+      ...base,
+      type: "toolFinished",
+      success,
+      output,
+      timestamp: "2026-12-26T00:00:01.500Z",
+    });
+    return lines.splice(0).at(-1);
+  };
+  return { lines, activity, step };
+}
+
+test("each run writes its own file, one line per event, that only this person can read", async () => {
+  const dir = join(await mkdtemp(join(tmpdir(), "log-")), "logs");
+  const log = openRunLog({ dir });
+  log.write("app.started", { version: "1.0.1", note: 'two words\nand "more"', missing: undefined });
+  log.write("app.quit");
+  const [name, ...others] = await readdir(dir);
+  expect(others).toEqual([]);
+  expect(name).toMatch(/^mahoraga-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d+\.log$/);
+  const lines = (await readFile(join(dir, name!), "utf8")).split("\n");
+  expect(lines).toHaveLength(3);
+  expect(lines[0]).toMatch(
+    /^\d{4}-\S+Z app\.started version=1\.0\.1 note="two words\\nand \\"more\\""$/,
+  );
+  expect(lines[1]).toMatch(/Z app\.quit$/);
+  if (process.platform !== "win32") {
+    expect((await stat(join(dir, name!))).mode & 0o777).toBe(0o600);
+  }
+});
+
+test("logs older than two weeks are removed, and nothing else in the folder is", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "log-"));
+  const old = new Date(Date.now() - 15 * DAY);
+  for (const name of ["mahoraga-old-1.log", "notes.txt"]) {
+    await writeFile(join(dir, name), "x");
+    await utimes(join(dir, name), old, old);
+  }
+  await writeFile(join(dir, "mahoraga-recent-1.log"), "x");
+  openRunLog({ dir }).write("app.started");
+  const names = await readdir(dir);
+  expect(names).toContain("notes.txt");
+  expect(names).toContain("mahoraga-recent-1.log");
+  expect(names).not.toContain("mahoraga-old-1.log");
+});
+
+test("a folder that cannot be written does not stop the app", async () => {
+  const file = join(await mkdtemp(join(tmpdir(), "log-")), "file");
+  await writeFile(file, "");
+  expect(() => openRunLog({ dir: file }).write("app.started")).not.toThrow();
+});
+
+test("keys, tokens, addresses and sign-in links are taken out", () => {
+  const secrets = [
+    "sk-proj-abcdefghijklmnop1234",
+    "AIzaSyA1234567890abcdefghijklmnopqrstu",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcDEF123",
+    "0123456789abcdef0123456789abcdef01234567",
+    "person@example.com",
+  ];
+  for (const secret of secrets) {
+    expect(redact(`Incorrect key: ${secret}. Try again`)).not.toContain(secret);
+  }
+  expect(redact("Bearer abc123")).toBe("Bearer [removed]");
+  expect(redact("api_key=short1 and token: short2")).not.toMatch(/short/);
+  expect(redact("open https://auth.example.com/login?code=77&state=9#x now")).toBe(
+    "open https://auth.example.com/[removed] now",
+  );
+  expect(
+    redact(
+      "model_not_found: \"The 'gpt-5.5' model is not supported\" model_not_in_accessible_catalog",
+    ),
+  ).toBe(
+    "model_not_found: \"The 'gpt-5.5' model is not supported\" model_not_in_accessible_catalog",
+  );
+});
+
+test("a step says its kind, decision, outcome and time, and never its content", () => {
+  const { step } = setUp();
+  const read = step("bash", { command: "cat secret-plan.txt" }, true, text("the plan"));
+  expect(read).toBe(
+    "step.finished thread=s-1 call=c1 tool=bash surface=shell kind=read decision=allowed ok=true ms=1500",
+  );
+  expect(step("write", { path: "a", content: "b" }, false, text("disk full: b"))).toMatch(
+    /kind=write decision=allowed ok=false/,
+  );
+  expect(step("write", {}, false, text(levelTooLowReason("shell", "write", "talk")))).toMatch(
+    /decision=blocked ok=false/,
+  );
+  expect(step("write", {}, false, text(userSaidNoReason("shell")))).toMatch(
+    /decision=refused ok=false/,
+  );
+});
+
+test("a screen step says Freefall's mode and outcome words, but not what was typed", () => {
+  const { step } = setUp();
+  const act = step(screen("act"), { lines: ['type "hunter2 (ok)"'] }, true, {
+    content: [
+      { type: "text", text: 'type "hunter2 (ok)" (simulated)' },
+      { type: "text", text: "click 1 2 (error: stale_target)" },
+      { type: "text", text: "say (hunter2)" },
+    ],
+    details: { screenMode: "dry-run" },
+  });
+  expect(act).toMatch(/kind=point .*mode=dry-run outcome=simulated,error:stale_target,unknown/);
+  expect(act).not.toContain("hunter2");
+  expect(
+    step(screen("observe"), {}, true, text('{"mode":"dry-run","label":"Paused","seq":4}')),
+  ).toMatch(/kind=observe .*mode=dry-run label=Paused/);
+  expect(
+    step(screen("set_mode"), { mode: "drive" }, false, text("mode unavailable on this client")),
+  ).toMatch(/ok=false .*asked=drive reason=mode unavailable on this client/);
+});
+
+test("a permission question and its answer are written without the command it quotes", () => {
+  const { activity, lines } = setUp();
+  const ask = (requestId: string, title: string) =>
+    activity.sessionEvent({
+      type: "hostUiRequest",
+      sessionRef,
+      timestamp: "2026-12-26T00:00:00.000Z",
+      request: {
+        kind: "confirm",
+        requestId,
+        title,
+        message: "“rm plan.txt” needs the write level",
+      },
+    });
+  ask("q1", "Allow this shell step?");
+  activity.questionAnswered(sessionRef, { requestId: "q1", confirmed: true });
+  ask("q2", "Allow a change to Pi's own settings?");
+  activity.questionAnswered(sessionRef, { requestId: "q2", cancelled: true });
+  ask("q3", "Send plan.txt to Ann?");
+  expect(lines).toEqual([
+    "permission.asked thread=s-1 question=Allow this shell step?",
+    "permission.answered thread=s-1 question=Allow this shell step? answer=yes",
+    "permission.asked thread=s-1 question=Allow a change to Pi's own settings?",
+    "permission.answered thread=s-1 question=Allow a change to Pi's own settings? answer=no",
+  ]);
+});
+
+test("a provider's refusal is kept word for word, and messages are not", () => {
+  const { activity, lines } = setUp();
+  const base = { sessionRef, timestamp: "2026-12-26T00:00:00.000Z" };
+  const events: SessionDriverEvent[] = [
+    { ...base, type: "assistantDelta", text: "my private answer" },
+    { ...base, type: "runFailed", error: { message: "OpenAI API error (400): model_not_found" } },
+  ];
+  for (const event of events) activity.sessionEvent(event);
+  expect(lines).toEqual(["run.failed thread=s-1 error=OpenAI API error (400): model_not_found"]);
+});
+
+test("a finished run says how often the model was asked and how long it took", () => {
+  const { activity, lines } = setUp();
+  const at = (second: number) => ({
+    sessionRef,
+    timestamp: `2026-12-26T00:00:0${second}.000Z`,
+  });
+  const run = (status: "running" | "idle") => ({ status }) as SessionSnapshot;
+  const events: SessionDriverEvent[] = [
+    { ...at(0), type: "sessionUpdated", snapshot: run("running") },
+    { ...at(1), type: "assistantMessageEnded" },
+    { ...at(3), type: "assistantMessageEnded" },
+    { ...at(4), type: "runCompleted", snapshot: run("idle") },
+    { ...at(5), type: "sessionUpdated", snapshot: run("running") },
+    { ...at(6), type: "assistantMessageEnded" },
+    { ...at(7), type: "runFailed", error: { message: "no" } },
+  ];
+  for (const event of events) activity.sessionEvent(event);
+  expect(lines).toEqual([
+    "run.started thread=s-1",
+    "run.finished thread=s-1 roundTrips=2 ms=4000",
+    "run.started thread=s-1",
+    "run.failed thread=s-1 error=no roundTrips=1 ms=2000",
+  ]);
+});
+
+test("a fast screen step says what became of it, without its text", () => {
+  const { step } = setUp();
+  const line = step("screen_do", { lines: ['type "hunter2"'] }, true, {
+    content: [{ type: "text", text: 'type "hunter2" (denied: risk 1.00)' }],
+    details: { step: { status: "success", replies: 1 }, screenMode: "drive" },
+  });
+  expect(line).toMatch(/tool=screen_do surface=screen kind=observe .*mode=drive outcome=stopped/);
+  expect(line).not.toContain("hunter2");
+});
+
+test("the level, the default model and Freefall's state are written when they change", () => {
+  const { activity, lines } = setUp();
+  activity.settings({ level: "look", defaultModel: undefined });
+  activity.settings({ level: "look", defaultModel: "openai:gpt-5.5" });
+  activity.settings({ level: "look", defaultModel: "openai:gpt-5.5" });
+  activity.settings({ level: "drive", defaultModel: "openai:gpt-6-astra" });
+  activity.screen({ status: "needs-permission", missing: ["accessibility"] });
+  activity.screen({ status: "ready", mcp: { command: "/x", args: [] } });
+  expect(lines).toEqual([
+    "level.set level=look",
+    "model.default model=openai:gpt-5.5",
+    "level.set level=drive",
+    "model.default model=openai:gpt-6-astra",
+    "freefall.state status=needs-permission missing=accessibility",
+    "freefall.state status=ready",
+  ]);
+});
+
+test("connecting a model says how, how it ended and who picked the default, never the key", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "log-"));
+  const activity = createActivityLog(openRunLog({ dir }).write);
+  const key = "sk-proj-abcdefghijklmnop1234";
+  const state = (lastError?: string) =>
+    Promise.resolve({ ...createEmptyDesktopAppState(), ...(lastError ? { lastError } : {}) });
+  activity.settings({ level: "look", defaultModel: undefined });
+  await activity.connecting("key", "openai", () => state(`401 Incorrect API key provided: ${key}`));
+  await activity.connecting("key", "openai", () => {
+    activity.settings({ level: "look", defaultModel: "openai:gpt-5.5" });
+    return state();
+  });
+  await activity.choosingModel("person", () => {
+    activity.settings({ level: "look", defaultModel: "openai:gpt-6-astra" });
+    return state();
+  });
+  await activity.connecting("sign-in", "openai", () => state());
+  const [name] = await readdir(dir);
+  const log = await readFile(join(dir, name!), "utf8");
+  expect(log).not.toContain(key);
+  expect(
+    log
+      .trim()
+      .split("\n")
+      .map((line) => line.replace(/^\S+ /, "")),
+  ).toEqual([
+    "level.set level=look",
+    "provider.connecting provider=openai how=key",
+    'provider.failed provider=openai how=key error="401 Incorrect API key provided: [removed]"',
+    "provider.connecting provider=openai how=key",
+    "model.default model=openai:gpt-5.5 by=recommended",
+    "provider.connected provider=openai how=key",
+    "model.default model=openai:gpt-6-astra by=person",
+    "provider.connecting provider=openai how=sign-in",
+    "provider.connected provider=openai how=sign-in",
+  ]);
+});

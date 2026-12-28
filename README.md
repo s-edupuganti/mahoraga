@@ -86,4 +86,4 @@ git diff --stat faf8edd6d7a7e3bf3c508d6f600a22d3821ac108 HEAD
 
 ## Licence
 
-[MIT](LICENSE). Copyright Matthew Lam (pi-gui) and Sidharth Edupuganti.
+[MIT](LICENSE). Copyright Matthew Lam (pi-gui), Sidharth Edupuganti and Sameer Hussain.

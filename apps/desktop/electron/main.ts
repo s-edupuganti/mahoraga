@@ -8,6 +8,7 @@ import {
   nativeTheme,
   net,
   protocol,
+  screen,
   shell,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
@@ -29,6 +30,7 @@ import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
+import { createScreenBar } from "./windows/screen-bar";
 import { SignInWindow } from "./windows/sign-in-window";
 import { windowChromeArguments, windowChromeOptions } from "./windows/window-chrome";
 import { TurnCheckpointStore } from "./workbench/checkpoint-store";
@@ -42,6 +44,8 @@ import { ReviewOwner } from "./workbench/review-owner";
 import { registerDesktopIpc } from "./ipc/register-desktop-ipc";
 import { createFreefallCompanion, type FreefallCompanion } from "./freefall/companion";
 import { createScreenSetup } from "./freefall/setup";
+import { createActivityLog } from "./application/activity-log";
+import { openRunLog } from "./platform/run-log";
 import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { permissionLevelFromEnv } from "./application/permission-level";
@@ -297,6 +301,7 @@ function createTestExtensionContext(sessionRef: SessionRef): ExtensionToolContex
 const OPEN_FOLDER_MENU_ITEM_ID = "file.open-folder";
 const CHECK_FOR_UPDATES_MENU_ITEM_ID = "app.check-for-updates";
 const QUIT_FLUSH_TIMEOUT_MS = 5_000;
+const QUIT_LEASE_TIMEOUT_MS = 2_000;
 // Part of the quit budget above: renderers get this long to send their debounced drafts.
 const DRAFT_FLUSH_TIMEOUT_MS = 2_000;
 const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS);
@@ -496,6 +501,7 @@ function createWindow(): BrowserWindow {
     ...windowChromeOptions(process.platform),
     backgroundColor: enableTransparency ? "#00000000" : currentWindowBackground(),
     show: false,
+    acceptFirstMouse: true,
     icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "preload.js"),
@@ -747,11 +753,11 @@ async function pickWorkspacePathViaDialog(
   const window = resolveDialogWindow(parentWindow);
   const result = window
     ? await dialog.showOpenDialog(window, {
-        properties: ["openDirectory"],
+        properties: ["openDirectory", "createDirectory"],
         title: "Open workspace folder",
       })
     : await dialog.showOpenDialog({
-        properties: ["openDirectory"],
+        properties: ["openDirectory", "createDirectory"],
         title: "Open workspace folder",
       });
   if (result.canceled || result.filePaths.length === 0) {
@@ -945,10 +951,21 @@ if (augmentedPath.changed && !(appTestMode && process.env.PI_APP_TEST_EXACT_PATH
   process.env.PATH = augmentedPath.path;
 }
 
+/** The commit this build came from, put in by electron.vite.config.mjs. */
+declare const __MAHORAGA_BUILD__: string;
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+}
+
 app.setName("Mahoraga");
 
 const configuredUserDataDir = process.env.PI_APP_USER_DATA_DIR?.trim() || app.getPath("userData");
 app.setPath("userData", configuredUserDataDir);
+// A run with its own data folder, as every test has, keeps its log there too.
+const logFolder = process.env.PI_APP_USER_DATA_DIR?.trim()
+  ? path.join(configuredUserDataDir, "logs")
+  : app.getPath("logs");
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
@@ -956,6 +973,26 @@ if (!hasSingleInstanceLock) {
   // Duplicate instances have no store or windows, so exit immediately.
   app.exit(0);
 }
+
+const { write: writeLog } = openRunLog({ dir: logFolder });
+// The monitor only watches: what happens after an uncaught error stays as it was.
+process.on("uncaughtExceptionMonitor", (error, origin) => {
+  writeLog("app.error", { from: "main", origin, error: describeError(error) });
+});
+process.on("unhandledRejection", (reason) => {
+  writeLog("app.error", { from: "main", origin: "promise", error: describeError(reason) });
+  console.error("[main] unhandled rejection", reason);
+});
+app.on("web-contents-created", (_event, contents) => {
+  contents.on("console-message", ({ level, message }) => {
+    if (level === "error" && message.startsWith("Uncaught")) {
+      writeLog("app.error", { from: "window", error: message });
+    }
+  });
+  contents.on("render-process-gone", (_gone, { reason, exitCode }) => {
+    writeLog("window.gone", { reason, exitCode });
+  });
+});
 
 app.on("second-instance", () => {
   const window = windowOwner.foreground();
@@ -1032,7 +1069,13 @@ app
       automated: appTestMode !== undefined,
     });
     freefallCompanion = screenCompanion;
+    const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
+    screenCompanion.subscribe(activity.screen);
     screenCompanion.start();
+    const screenBar = createScreenBar({
+      window: () => mainWindow,
+      workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
+    });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
@@ -1094,6 +1137,13 @@ app
       getWindow: () => mainWindow,
       shouldKeepSessionDialogs: (sessionRef) =>
         windowOwner?.isSessionVisibleInAnotherWindow(sessionRef) ?? false,
+      activity: {
+        questionAnswered: activity.questionAnswered,
+        sessionEvent: (event) => {
+          activity.sessionEvent(event);
+          screenBar.sessionEvent(event);
+        },
+      },
       driverOptions,
       generateThreadTitleOverride: async (workspace, options) =>
         generateThreadTitleOverride?.(workspace, options),
@@ -1106,7 +1156,25 @@ app
         notificationPermissionService?.trackWindow(window);
       },
     });
+    writeLog("app.started", {
+      version: app.getVersion(),
+      build: __MAHORAGA_BUILD__,
+      packaged: app.isPackaged,
+      system: `${process.platform} ${process.getSystemVersion()}`,
+    });
     await store.initialize();
+    const logSettings = (state: DesktopAppState) => {
+      const workspaceId = state.selectedWorkspaceId || state.workspaces[0]?.id;
+      const { defaultProvider, defaultModelId } =
+        (workspaceId && state.runtimeByWorkspace[workspaceId]?.settings) || {};
+      activity.settings({
+        level: store.permissionLevel(),
+        defaultModel: defaultModelId && `${defaultProvider ?? "?"}:${defaultModelId}`,
+      });
+    };
+    logSettings(store.snapshot());
+    store.subscribe(logSettings);
+    store.subscribe(screenBar.stateChanged);
     themeManager.setMode(store.snapshot().themeMode);
     integratedTerminalShell = (await store.getState()).integratedTerminalShell;
     nativeTheme.on("updated", refreshWindowBackgrounds);
@@ -1235,6 +1303,12 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
+        screenBar,
+        activity,
+        openLogFolder: async () => {
+          const problem = await shell.openPath(logFolder);
+          if (problem) throw new Error(problem);
+        },
         notificationPermission: () => notificationPermissionService,
         terminal: getTerminalService,
         optionalTerminal: () => terminalService,
@@ -1312,6 +1386,7 @@ app
   })
   .catch((error: unknown) => {
     console.error("[main] Application startup failed", error);
+    writeLog("app.error", { from: "main", origin: "startup", error: describeError(error) });
     app.exit(1);
   });
 
@@ -1334,6 +1409,8 @@ app.on("window-all-closed", () => {
     app.quit();
   }
 });
+
+app.on("will-quit", () => writeLog("app.quit"));
 
 app.on("before-quit", (event) => {
   freefallCompanion?.stop();
@@ -1372,6 +1449,12 @@ app.on("before-quit", (event) => {
     }, QUIT_FLUSH_TIMEOUT_MS);
   });
   void Promise.race([flush, flushDeadline])
+    .then(() =>
+      Promise.race([
+        quittingStore.releaseSessionLeases(),
+        new Promise<void>((resolve) => setTimeout(resolve, QUIT_LEASE_TIMEOUT_MS)),
+      ]),
+    )
     .finally(() => {
       quitFlush = "done";
       app.quit();

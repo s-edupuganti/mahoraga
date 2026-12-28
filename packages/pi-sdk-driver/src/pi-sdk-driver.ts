@@ -154,6 +154,10 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.closeSession(sessionRef);
   }
 
+  releaseSessionLeases(): Promise<void> {
+    return this.supervisor.releaseSessionLeases();
+  }
+
   listWorkspaces(): Promise<WorkspaceCatalogSnapshot> {
     return this.supervisor.listWorkspaces();
   }

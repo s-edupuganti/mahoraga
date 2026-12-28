@@ -481,6 +481,11 @@ export function SecondarySurfaces({
           onSetThinkingLevel={handleSetThinkingLevel}
           onToggleSkillCommands={handleToggleSkillCommands}
           mcpActions={mcpActions}
+          onOpenLogFolder={() => {
+            api.openLogFolder().catch((error: unknown) => {
+              console.error("[settings] openLogFolder failed", error);
+            });
+          }}
           onSetPermissionLevel={(level) => {
             void updateSnapshot(setSnapshot, () => api.setPermissionLevel(level)).catch(
               (error: unknown) => {

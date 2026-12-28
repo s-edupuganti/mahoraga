@@ -1,5 +1,10 @@
 import type { Surface } from "../../contracts/mahoraga";
-import { SCREEN_ACT_TOOLS, SCREEN_LOOK_TOOLS, screenToolName } from "../../contracts/screen-tools";
+import {
+  isFastScreenTool,
+  SCREEN_ACT_TOOLS,
+  SCREEN_LOOK_TOOLS,
+  screenToolName,
+} from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import type { ActionKind } from "./levels";
 
@@ -14,7 +19,7 @@ const CHAT_READ_TOOLS = new Set(["codemode", "tool_search"]);
 export const SCREEN_MODES = ["dry-run", "guide", "background", "drive"] as const;
 export type ScreenMode = (typeof SCREEN_MODES)[number];
 
-const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
+export const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
   "dry-run": "point",
   guide: "point",
   background: "act",
@@ -157,6 +162,9 @@ export function classifyToolCall(
   screenMode?: ScreenMode,
 ): ToolCallClass {
   const surface = surfaceOf(toolName);
+  if (isFastScreenTool(toolName)) {
+    return { surface, kind: "observe" };
+  }
   if (surface === "screen") {
     return { surface, kind: classifyScreenTool(screenToolName(toolName), input, screenMode) };
   }

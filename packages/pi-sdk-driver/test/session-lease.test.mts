@@ -21,6 +21,7 @@ import {
   type LeaseInfo,
   type LeaseSnapshot,
 } from "../dist/session-lease.js";
+import { SessionSupervisor } from "../dist/session-supervisor.js";
 
 const SELF = { pid: 4242, hostname: "self-host" };
 const TTL = 60_000;
@@ -342,5 +343,111 @@ await test("releaseLeaseFile waits for an in-progress takeover before checking o
     await rm(`${leasePath}.takeover`);
     await release;
     assert.equal(await readLeaseSnapshot(leasePath), undefined);
+  });
+});
+
+const THIS_MACHINE = { ...SELF, token: "token-a", machineId: "machine-1" };
+
+await test("a dead process on this machine loses its lease at once after a hostname change", async () => {
+  await withTempDir(async (dir) => {
+    const leasePath = join(dir, "session.jsonl.lease");
+    const now = Date.now();
+    const old = { pid: 9999, hostname: "old-name.local", token: "old", machineId: "machine-1" };
+    await writeLeaseFile(leasePath, buildOwnLease(old, now));
+    const opts = { now, ttlMs: TTL, self: THIS_MACHINE, isPidAlive: () => false };
+    assert.equal((await acquireLeaseFile(leasePath, opts)).status, "acquired");
+    assert.equal((await readLeaseSnapshot(leasePath))!.info.machineId, "machine-1");
+  });
+});
+
+await test("a live process on this machine keeps its lease after a hostname change", () => {
+  const snap = foreignSnapshot({ hostname: "old-name.local", machineId: "machine-1" }, 10_000);
+  const opts = { now: 10_001, ttlMs: TTL, self: THIS_MACHINE, isPidAlive: () => true };
+  assert.equal(isLeaseDead(snap, opts), false);
+});
+
+await test("another machine with this hostname keeps its lease until the TTL", () => {
+  const snap = foreignSnapshot({ hostname: "self-host", machineId: "machine-2" }, 10_000);
+  const opts = { ttlMs: TTL, self: THIS_MACHINE, isPidAlive: () => false };
+  assert.equal(isLeaseDead(snap, { ...opts, now: 10_000 + TTL - 1 }), false);
+  assert.equal(isLeaseDead(snap, { ...opts, now: 10_000 + TTL + 1 }), true);
+});
+
+await test("the hostname decides when either side has no machine id", () => {
+  const opts = { now: 10_001, ttlMs: TTL, isPidAlive: () => false };
+  const dead = (lease: Partial<LeaseInfo>, self: typeof SELF) =>
+    isLeaseDead(foreignSnapshot(lease, 10_000), { ...opts, self });
+  assert.equal(dead({ hostname: "self-host" }, THIS_MACHINE), true);
+  assert.equal(dead({ hostname: "other-host" }, THIS_MACHINE), false);
+  assert.equal(dead({ hostname: "self-host", machineId: "machine-2" }, SELF), true);
+  assert.equal(dead({ hostname: "other-host", machineId: "machine-1" }, SELF), false);
+});
+
+await test("a lease file written before machine ids existed still parses", async () => {
+  await withTempDir(async (dir) => {
+    const leasePath = join(dir, "session.jsonl.lease");
+    const info = {
+      pid: 40075,
+      hostname: "old-name.local",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      surface: "pi-gui",
+      token: "old",
+    };
+    await writeFile(leasePath, JSON.stringify(info), "utf8");
+    assert.deepEqual((await readLeaseSnapshot(leasePath))!.info, info);
+  });
+});
+
+function supervisorWithLeases(machineId: string) {
+  const supervisor = new SessionSupervisor({
+    catalogStorage: {} as never,
+    readMachineId: async () => machineId,
+  });
+  const claim = (sessionFile: string) =>
+    (
+      supervisor as unknown as { claimSessionLease(file: string): Promise<string> }
+    ).claimSessionLease(sessionFile);
+  return { supervisor, claim };
+}
+
+await test("releasing all leases removes this process's files and leaves a foreign one", async () => {
+  await withTempDir(async (dir) => {
+    const { supervisor, claim } = supervisorWithLeases("machine-1");
+    const first = await claim(join(dir, "first.jsonl"));
+    const takenOver = await claim(join(dir, "taken-over.jsonl"));
+    assert.equal((await readLeaseSnapshot(first))!.info.machineId, "machine-1");
+    const other = buildOwnLease({ pid: 1, hostname: "other-host", token: "other" }, Date.now());
+    await writeLeaseFile(takenOver, other);
+    const foreign = join(dir, "foreign.jsonl.lease");
+    await writeLeaseFile(foreign, other);
+    const stillClaiming = claim(join(dir, "still-claiming.jsonl"));
+
+    await supervisor.releaseSessionLeases();
+
+    assert.equal(await readLeaseSnapshot(first), undefined);
+    assert.equal(await readLeaseSnapshot(await stillClaiming), undefined);
+    assert.equal((await readLeaseSnapshot(takenOver))!.info.token, "other");
+    assert.equal((await readLeaseSnapshot(foreign))!.info.token, "other");
+    await assert.rejects(claim(join(dir, "late.jsonl")), /quitting/);
+  });
+});
+
+await test("a refused session says whether its holder is on this machine", async () => {
+  await withTempDir(async (dir) => {
+    const { claim } = supervisorWithLeases("machine-1");
+    for (const machineId of ["machine-1", "machine-2"]) {
+      const sessionFile = join(dir, `${machineId}.jsonl`);
+      await writeLeaseFile(
+        sessionLeasePath(sessionFile),
+        buildOwnLease(
+          { pid: process.pid, hostname: "old-name.local", token: "other", machineId },
+          Date.now(),
+        ),
+      );
+      await assert.rejects(claim(sessionFile), {
+        code: "SESSION_LEASED",
+        holderOnThisMachine: machineId === "machine-1",
+      });
+    }
   });
 });

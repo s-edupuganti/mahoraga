@@ -7,6 +7,7 @@ import type {
 import { createFreefallHost, freefallPython, type FreefallHost } from "./host";
 
 const CHECK_INTERVAL_MS = 2_000;
+const MODE_INTERVAL_MS = 5_000;
 /** Freefall allows its own brain 25 seconds to start. */
 const START_GRACE_MS = 40_000;
 
@@ -24,6 +25,8 @@ export class FreefallCompanion implements ScreenCompanion {
   private launched = false;
   private seenRunning = false;
   private startingSince: number | undefined;
+  private onlyPractises = false;
+  private modeAskedAt: number | undefined;
 
   constructor(private readonly host: FreefallHost) {}
 
@@ -72,6 +75,26 @@ export class FreefallCompanion implements ScreenCompanion {
     };
   }
 
+  /** Whether Freefall last said it only shows what it would do, as its Demo model does. */
+  practising(): boolean {
+    return this.current.status === "ready" && this.onlyPractises;
+  }
+
+  /**
+   * Asks Freefall for its mode, at most every few seconds. Freefall takes a picture to answer, so
+   * this is for while someone is looking at the answer, not for the regular check.
+   */
+  async refreshMode(): Promise<void> {
+    const now = this.host.now();
+    if (this.current.status !== "ready") return;
+    if (this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS) return;
+    this.modeAskedAt = now;
+    const reply = await this.host.ask("observe");
+    if (reply.kind === "value" && reply.mode !== undefined) {
+      this.onlyPractises = reply.mode === "dry-run";
+    }
+  }
+
   async check(): Promise<void> {
     const next = await this.inspect();
     if (next.status !== "starting") this.startingSince = undefined;
@@ -80,6 +103,10 @@ export class FreefallCompanion implements ScreenCompanion {
 
   private set(next: ScreenCompanionState): void {
     if (isDeepStrictEqual(next, this.current)) return;
+    if (next.status !== "ready") {
+      this.onlyPractises = false;
+      this.modeAskedAt = undefined;
+    }
     this.current = next;
     for (const listener of [...this.listeners]) listener(next);
   }

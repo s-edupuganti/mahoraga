@@ -2,6 +2,7 @@ import { isCardEntryItem, sessionKey } from "@pi-gui/session-driver";
 import type { SessionTranscriptItem, SessionTranscriptPin } from "@pi-gui/session-driver";
 import type { SessionDriverEvent, SessionQueuedMessage, SessionRef } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/desktop-state";
+import { isFastScreenTool, SCREEN_TASK, screenToolName } from "../../contracts/screen-tools";
 import {
   extensionToolRowLabel,
   toolInputSummary,
@@ -47,13 +48,25 @@ export function timelineFromDriverTranscript(
   items: readonly SessionTranscriptItem[],
   extensionToolLabels: ExtensionToolLabels,
 ): TranscriptMessage[] {
-  return items.map((item) => {
+  const waitingTasks = new Set(
+    items.flatMap((item) =>
+      item.kind === "tool" && item.toolName === SCREEN_TASK ? [item.callId] : [],
+    ),
+  );
+  return items.flatMap((item): TranscriptMessage[] => {
     if (item.kind !== "tool") {
-      return item;
+      return [item];
+    }
+    if (
+      item.parentCallId !== undefined &&
+      waitingTasks.has(item.parentCallId) &&
+      screenToolName(item.toolName) === "task_status"
+    ) {
+      return [];
     }
     const detail = detailFromOutput(item.output);
     const extensionLabel = extensionToolLabels.get(item.toolName);
-    return {
+    const row = {
       ...makeToolItem(
         item.callId,
         item.toolName,
@@ -70,6 +83,7 @@ export function timelineFromDriverTranscript(
       ),
       createdAt: item.createdAt,
     };
+    return [row];
   });
 }
 
@@ -222,6 +236,7 @@ export function applyTimelineEvent(
       appendQueuedUserMessage(transcriptCache, event.sessionRef, event.message);
       return;
     case "toolStarted": {
+      if (isTaskCheck(transcript, event.callId, event.toolName)) return;
       clearActiveAssistantMessage(state.activeAssistantMessageBySession, event.sessionRef);
       const metrics = currentMetrics ?? {
         startedAt: event.timestamp,
@@ -257,6 +272,7 @@ export function applyTimelineEvent(
       break;
     }
     case "toolUpdated":
+      if (isTaskCheck(transcript, event.callId)) return;
       upsertToolRow(
         transcript,
         event.callId,
@@ -267,6 +283,7 @@ export function applyTimelineEvent(
       );
       break;
     case "toolFinished":
+      if (isTaskCheck(transcript, event.callId)) return;
       upsertToolRow(
         transcript,
         event.callId,
@@ -275,7 +292,7 @@ export function applyTimelineEvent(
         undefined,
         detailFromOutput(event.output),
         undefined,
-        event.output,
+        event.success && isFastToolLook(transcript, event.callId) ? undefined : event.output,
       );
       break;
     case "runCompleted": {
@@ -304,7 +321,7 @@ export function applyTimelineEvent(
         ? latestErrorToolDetail(transcript, metrics.startedAt)
         : undefined;
       const failureLabel = clearerRunFailureLabel(event.error.message, latestToolError);
-      const failureDetail = event.error.code;
+      const failureDetail = event.error.refusedModel ? undefined : event.error.code;
       clearRunState(key, event.sessionRef, state);
       transcript.push(
         makeActivityItem(failureLabel, {
@@ -426,6 +443,34 @@ function upsertToolRow(
   }
 
   transcript.splice(newToolRowIndex(transcript, parentCallId), 0, next);
+}
+
+function toolNameOfRow(
+  transcript: readonly TranscriptMessage[],
+  callId: string,
+): string | undefined {
+  const row = transcript.find((item) => item.kind === "tool" && item.callId === callId);
+  return row?.kind === "tool" ? row.toolName : undefined;
+}
+
+const parentCallIdOf = (callId: string) => callId.slice(0, Math.max(0, callId.lastIndexOf("/")));
+
+function isTaskCheck(
+  transcript: readonly TranscriptMessage[],
+  callId: string,
+  startedTool?: string,
+): boolean {
+  if (toolNameOfRow(transcript, parentCallIdOf(callId)) !== SCREEN_TASK) return false;
+  return startedTool === undefined
+    ? toolNameOfRow(transcript, callId) === undefined
+    : screenToolName(startedTool) === "task_status";
+}
+
+function isFastToolLook(transcript: readonly TranscriptMessage[], callId: string): boolean {
+  return (
+    screenToolName(toolNameOfRow(transcript, callId) ?? "") === "observe" &&
+    isFastScreenTool(toolNameOfRow(transcript, parentCallIdOf(callId)) ?? "")
+  );
 }
 
 /** A nested call goes below its parent's earlier nested calls, where a reload places it. */

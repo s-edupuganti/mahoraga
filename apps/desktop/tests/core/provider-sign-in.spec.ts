@@ -14,6 +14,7 @@ import {
 const PORT = 1455;
 const HOST = process.env.PI_OAUTH_CALLBACK_HOST || "127.0.0.1";
 const TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
+const MODELS_URL = "https://api.openai.com/v1/models";
 const SCREENSHOT = resolve(__dirname, "../../../../.artifacts/mahoraga/sign-in-waiting.png");
 
 type Reply = { readonly status: number; readonly body: unknown };
@@ -137,6 +138,15 @@ test.describe("signing in with ChatGPT", () => {
           scope: "openid chatgpt.tokens.use.direct",
         },
       },
+      [MODELS_URL]: {
+        status: 200,
+        body: {
+          models: [
+            { slug: "gpt-5.6-sol", visibility: "list" },
+            { slug: "gpt-6-astra", visibility: "list" },
+          ],
+        },
+      },
     });
     const dialogs: string[] = [];
     window.on("dialog", (dialog) => {
@@ -175,6 +185,7 @@ test.describe("signing in with ChatGPT", () => {
       expect(await returnFromBrowser({ code: "x", state, client_id: clientId })).toBe(200);
       await closed;
       await expect(setup.getByText(/^Connected\. New chats use .+\./)).toBeVisible();
+      await expect(setup.getByText("Connected. New chats use GPT-6 Astra.")).toBeVisible();
       expect(JSON.parse(await readFile(join(agentDir, "auth.json"), "utf8"))).toMatchObject({
         openai: { type: "oauth", access: "test-access" },
       });

@@ -170,6 +170,7 @@ export const desktopIpc = {
   setDefaultModel: "pi-gui:set-default-model",
   setDefaultThinkingLevel: "pi-gui:set-default-thinking-level",
   setSessionModel: "pi-gui:set-session-model",
+  resendWithModel: "pi-gui:resend-with-model",
   setSessionThinkingLevel: "pi-gui:set-session-thinking-level",
   loginProvider: "pi-gui:login-provider",
   logoutProvider: "pi-gui:logout-provider",
@@ -178,6 +179,7 @@ export const desktopIpc = {
   useRecommendedModel: "pi-gui:use-recommended-model",
   getScreenSetup: "pi-gui:get-screen-setup",
   openScreenApp: "pi-gui:open-screen-app",
+  openLogFolder: "pi-gui:open-log-folder",
   openScreenPermission: "pi-gui:open-screen-permission",
   listCustomProviders: "pi-gui:list-custom-providers",
   setCustomProvider: "pi-gui:set-custom-provider",
@@ -249,6 +251,9 @@ export const desktopIpc = {
   setThemePresetId: "pi-gui:set-theme-preset-id",
   themeChanged: "pi-gui:theme-changed",
   windowFocused: "pi-gui:window-focused",
+  getScreenBar: "pi-gui:get-screen-bar",
+  screenBarChanged: "pi-gui:screen-bar-changed",
+  leaveScreenBar: "pi-gui:leave-screen-bar",
   ping: "app:ping",
   openExternal: "app:open-external",
   relaunchApplication: "pi-gui:relaunch-application",
@@ -728,6 +733,12 @@ export function isCloseFocusedSurfaceShortcut(input: {
  */
 export const drawWindowControlsArgument = "--pi-draw-window-controls";
 
+export interface ScreenBarState {
+  readonly words: string | undefined;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface PiDesktopApi {
   platform: NodeJS.Platform;
   /** True when the window has no native title bar and the app draws its own. */
@@ -795,6 +806,12 @@ export interface PiDesktopApi {
     provider: string,
     modelId: string,
   ): Promise<DesktopAppState>;
+  resendWithModel(
+    workspaceId: string,
+    sessionId: string,
+    provider: string,
+    modelId: string,
+  ): Promise<DesktopAppState>;
   setSessionThinkingLevel(
     workspaceId: string,
     sessionId: string,
@@ -817,6 +834,7 @@ export interface PiDesktopApi {
   /** Null when this launch does not offer first-launch setup. */
   getScreenSetup(): Promise<ScreenSetup | null>;
   openScreenApp(): Promise<void>;
+  openLogFolder(): Promise<void>;
   openScreenPermission(permission: ScreenPermission): Promise<void>;
   listCustomProviders(): Promise<readonly CustomProviderConfig[]>;
   setCustomProvider(workspaceId: string, config: CustomProviderConfig): Promise<DesktopAppState>;
@@ -958,5 +976,8 @@ export interface PiDesktopApi {
   onThemeChanged(callback: (theme: "light" | "dark") => void): () => void;
   /** The window came back to the foreground, so outside changes (edits, git) may need rereading. */
   onWindowFocused(listener: () => void): () => void;
+  getScreenBar(): Promise<ScreenBarState | null>;
+  onScreenBarChanged(listener: (state: ScreenBarState | null) => void): () => void;
+  leaveScreenBar(): void;
   relaunchApplication(): Promise<void>;
 }

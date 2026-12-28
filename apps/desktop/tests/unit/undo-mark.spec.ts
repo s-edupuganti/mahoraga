@@ -263,6 +263,7 @@ test("a screen step is marked only when Freefall may have run some of it", () =>
   expect(marked(click, undefined, denied)).toBeUndefined();
   expect(marked(["click 1 2", ...click], "drive", "click 1 2 (ok)", denied)).toBe(acts);
   expect(marked(["move 1 2", ...click], "drive", "move 1 2 (ok)", denied)).toBeUndefined();
+  expect(marked(click, undefined, "click 10 20 (ok, simulated)")).toBeUndefined();
   expect(marked(click, "drive", "something unexpected")).toBe(acts);
   expect(marked(click, "drive", "click 10 20 (error: no acknowledgement)")).toBe(acts);
   expect(marked(click, undefined, "something unexpected")).toBe("May have acted in a live app");

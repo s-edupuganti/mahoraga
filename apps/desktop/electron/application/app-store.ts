@@ -4,7 +4,7 @@ import type { ExtensionFlagValues, SessionSchemaInfo } from "@pi-gui/session-dri
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
   applyHostUiRequestToExtensionUiState,
@@ -119,6 +119,7 @@ import {
   transcriptForWindow,
   transcriptImageResponse,
 } from "./app-store-utils";
+import type { ActivityLog } from "./activity-log";
 import type {
   CustomProviderConfig,
   McpServerScope,
@@ -189,6 +190,7 @@ export interface DesktopAppStoreOptions {
   readonly permissionLevelOverride?: PermissionLevel;
   readonly getWindow?: () => BrowserWindow | null;
   readonly shouldKeepSessionDialogs?: (sessionRef: SessionRef) => boolean;
+  readonly activity?: Pick<ActivityLog, "sessionEvent" | "questionAnswered">;
   readonly driverOptions?: Pick<
     PiSdkDriverConfig,
     | "agentName"
@@ -282,6 +284,7 @@ export class DesktopAppStore {
   private readonly initialWorkspacePaths: readonly string[];
   private readonly getWindow: () => BrowserWindow | null;
   private readonly shouldKeepSessionDialogs: (sessionRef: SessionRef) => boolean;
+  private readonly activity: DesktopAppStoreOptions["activity"];
   private composerDraftSyncTarget: SessionRef | undefined;
   private composerDraftProjectionNonce = 0;
   private persistUiStateTimer: NodeJS.Timeout | undefined;
@@ -310,6 +313,7 @@ export class DesktopAppStore {
     const driverOptions: PiSdkDriverConfig = {
       catalogStorage: this.catalogStore,
       ...(options.driverOptions ?? {}),
+      accountModelsPath: join(options.userDataDir, "account-models.json"),
       isBuiltinExtensionEnabled: (name) => !this.disabledBuiltinExtensions.has(name),
       extensionFlagValuesForSession: (sessionRef) =>
         this.sessionState.extensionFlagsBySession.get(sessionKey(sessionRef)),
@@ -332,6 +336,7 @@ export class DesktopAppStore {
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
     this.getWindow = options.getWindow ?? (() => null);
     this.shouldKeepSessionDialogs = options.shouldKeepSessionDialogs ?? (() => false);
+    this.activity = options.activity;
 
     this.conversationOwner = createConversationOwner({
       driver: this.driver,
@@ -789,6 +794,10 @@ export class DesktopAppStore {
 
     await this.persistUiState();
     await this.persistScheduledTasks();
+  }
+
+  releaseSessionLeases(): Promise<void> {
+    return this.driver.releaseSessionLeases();
   }
 
   private scheduleOrchestrationSupervision(): void {
@@ -1580,6 +1589,14 @@ export class DesktopAppStore {
     return this.conversationOwner.setSessionModel(target, provider, modelId);
   }
 
+  async resendWithModel(
+    target: WorkspaceSessionTarget,
+    provider: string,
+    modelId: string,
+  ): Promise<DesktopAppState> {
+    return this.conversationOwner.resendWithModel(target, provider, modelId);
+  }
+
   async setDefaultModel(
     workspaceId: string,
     provider: string,
@@ -1704,6 +1721,54 @@ export class DesktopAppStore {
     return model
       ? this.setDefaultModel(workspaceId, model.providerId, model.modelId)
       : this.withError("This provider is connected but offers no models.");
+  }
+
+  private async applyRefusedModel(
+    workspaceId: string,
+    model: { readonly providerId: string; readonly modelId: string },
+  ): Promise<void> {
+    const ws = this.workspaceRefFromState(workspaceId);
+    if (!ws) return;
+    await this.driver.runtimeSupervisor.recordRefusedModel(ws, model);
+    await this.publishAccountModels(workspaceId);
+  }
+
+  private async refreshAccountModels(): Promise<void> {
+    const workspaceId = this.state.selectedWorkspaceId;
+    const ws = this.workspaceRefFromState(workspaceId);
+    if (ws && (await this.driver.runtimeSupervisor.refreshAccountModels(ws))) {
+      await this.publishAccountModels(workspaceId);
+    }
+  }
+
+  private async publishAccountModels(workspaceId: string): Promise<void> {
+    await Promise.all(
+      this.state.workspaces.map(async (workspace) => {
+        const ws = this.workspaceRefFromState(workspace.id);
+        if (!ws || !this.runtimeByWorkspace.has(workspace.id)) return;
+        const snapshot = await this.driver.runtimeSupervisor.getRuntimeSnapshot(ws);
+        this.runtimeByWorkspace.set(workspace.id, snapshot);
+      }),
+    );
+    const settingsWorkspaceId = this.resolveModelSettingsWorkspaceId(workspaceId);
+    const runtime = this.runtimeByWorkspace.get(settingsWorkspaceId);
+    const settings =
+      this.state.modelSettingsScopeMode === "per-repo"
+        ? runtime?.settings
+        : this.state.globalModelSettings;
+    const defaultModel = runtime?.models.find(
+      (model) =>
+        model.providerId === settings?.defaultProvider && model.modelId === settings.defaultModelId,
+    );
+    const enabled = runtime?.models.filter((model) => model.scope !== "off") ?? [];
+    const replacement = defaultModel?.notOffered
+      ? recommendedModel(enabled, defaultModel.providerId)
+      : undefined;
+    if (replacement) {
+      await this.setDefaultModel(workspaceId, replacement.providerId, replacement.modelId);
+    } else {
+      await this.refreshState();
+    }
   }
 
   async listCustomProviders(): Promise<readonly CustomProviderConfig[]> {
@@ -2285,6 +2350,9 @@ export class DesktopAppStore {
       this.scheduleOrchestrationSupervision();
       this.scheduleScheduledTasks();
       this.publishStartupDiagnostics(startupDiagnostics);
+      void this.refreshAccountModels().catch((error: unknown) => {
+        console.error("[app-store] refreshAccountModels failed", error);
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error("[app-store] startup recovery failed", error);
@@ -2908,6 +2976,10 @@ export class DesktopAppStore {
     await this.reloadTranscriptFromDriver(selected);
   }
 
+  sessionFilePath(sessionRef: SessionRef): Promise<string | undefined> {
+    return this.driver.getSessionFilePath(sessionRef);
+  }
+
   private async statSelectedTranscriptFile(
     sessionRef: SessionRef,
   ): Promise<{ readonly mtimeMs: number; readonly size: number } | undefined> {
@@ -3105,6 +3177,10 @@ export class DesktopAppStore {
     const pendingDialogs = [...uiState.pendingDialogs];
     uiState.pendingDialogs = [];
     for (const dialog of pendingDialogs) {
+      this.activity?.questionAnswered(sessionRef, {
+        requestId: dialog.requestId,
+        cancelled: true,
+      });
       this.clearExtensionDialogTimeout(sessionRef, dialog.requestId);
     }
     this.state = this.syncDerivedSessionState(
@@ -3151,6 +3227,7 @@ export class DesktopAppStore {
     sessionRef: SessionRef,
     response: HostUiResponse,
   ): Promise<DesktopAppState> {
+    this.activity?.questionAnswered(sessionRef, response);
     this.removePendingExtensionDialog(sessionRef, response.requestId);
     this.clearExtensionDialogTimeout(sessionRef, response.requestId);
 
@@ -3496,6 +3573,7 @@ export class DesktopAppStore {
     event: SessionDriverEvent,
     subscriptionKey = sessionKey(event.sessionRef),
   ): Promise<void> {
+    this.activity?.sessionEvent(event);
     const key = sessionKey(event.sessionRef);
     if (subscriptionKey !== key) {
       this.migrateSessionSubscriptionKey(subscriptionKey, key);
@@ -3571,10 +3649,9 @@ export class DesktopAppStore {
           }
           break;
         case "runFailed":
-          this.state = {
-            ...this.state,
-            lastError: event.error.message,
-          };
+          if (!event.error.refusedModel) {
+            this.state = { ...this.state, lastError: event.error.message };
+          }
           await this.refreshSessionCommands(event.sessionRef);
           break;
         case "extensionCompatibilityIssue":
@@ -3652,6 +3729,9 @@ export class DesktopAppStore {
         await this.persistUiState();
       } else if (event.type !== "hostUiRequest") {
         this.schedulePersistUiState();
+      }
+      if (event.type === "runFailed" && event.error.refusedModel) {
+        await this.applyRefusedModel(event.sessionRef.workspaceId, event.error.refusedModel);
       }
     } catch (error) {
       console.error(`[app-store] failed to apply session event ${event.type} for ${key}`, error);
@@ -4987,13 +5067,18 @@ function applyModelSettingsSnapshot(
  */
 function describeStoreError(error: unknown): string {
   if (isSessionLeasedError(error)) {
-    const { holder } = error;
-    const where = holder.surface === "pi-cli" ? "the pi CLI" : "another pi instance";
+    const { holder, holderOnThisMachine } = error;
+    const inPiCli = holder.surface === "pi-cli";
     // A holder on this machine keeps its lease while it runs; one elsewhere
     // may have crashed, and its lease then expires after a few minutes.
-    const next =
-      holder.hostname === hostname() ? "Close it there" : "Close it there or wait a few minutes";
-    return `This session is currently open in ${where} (pid ${holder.pid} on host ${holder.hostname}). ${next} to continue here.`;
+    if (holderOnThisMachine) {
+      const computer = process.platform === "darwin" ? "Mac" : "computer";
+      return inPiCli
+        ? `This thread is open in the pi CLI on this ${computer} (process ${holder.pid}). Close it there to continue here.`
+        : `This thread is open in another copy of the app on this ${computer} (process ${holder.pid}). Close that copy to continue here.`;
+    }
+    const where = inPiCli ? "the pi CLI" : "another pi instance";
+    return `This session is currently open in ${where} (pid ${holder.pid} on host ${holder.hostname}). Close it there or wait a few minutes to continue here.`;
   }
   return error instanceof Error ? error.message : String(error);
 }

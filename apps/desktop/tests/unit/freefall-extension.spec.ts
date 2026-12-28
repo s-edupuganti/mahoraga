@@ -11,10 +11,11 @@ const READY: ScreenCompanionState = {
 async function load(initial: ScreenCompanionState) {
   let state = initial;
   const listeners = new Set<(state: ScreenCompanionState) => void>();
-  const handlers = new Map<string, () => void>();
+  const handlers = new Map<string, (event?: unknown, ctx?: unknown) => void>();
+  const notices: string[] = [];
   const servers = new Map<string, unknown>();
   const pi = {
-    on: (event: string, handler: () => void) => {
+    on: (event: string, handler: (event?: unknown, ctx?: unknown) => void) => {
       handlers.set(event, handler);
       return () => undefined;
     },
@@ -37,6 +38,16 @@ async function load(initial: ScreenCompanionState) {
     },
     startSession: () => handlers.get("session_start")?.(),
     endSession: () => handlers.get("session_shutdown")?.(),
+    notices,
+    finish: (tool: string, text: string, isError = false) =>
+      handlers.get("tool_result")?.(
+        {
+          toolName: tool === "bash" ? tool : `mcp__freefall__freefall_${tool}`,
+          content: [{ type: "text", text }],
+          isError,
+        },
+        { hasUI: true, ui: { notify: (message: string) => notices.push(message) } },
+      ),
   };
 }
 
@@ -78,4 +89,37 @@ test("only a live session listens", async () => {
   expect(session.listeners.size).toBe(1);
   session.endSession();
   expect(session.listeners.size).toBe(0);
+});
+
+test("the first screen step that can only practise says so, once", async () => {
+  const session = await load(READY);
+  session.finish("observe", JSON.stringify({ mode: "dry-run" }));
+  expect(session.notices).toEqual([]);
+  session.finish("act", "click 1 2 (ok)");
+  session.finish("act", "click 1 2 (ok)");
+  expect(session.notices).toEqual([expect.stringContaining("practice mode")]);
+});
+
+test("a mode Freefall refuses says so too", async () => {
+  const session = await load(READY);
+  session.finish("set_mode", "drive requires explicit app consent", true);
+  expect(session.notices).toEqual([]);
+  session.finish("set_mode", "mode unavailable on this client", true);
+  expect(session.notices).toHaveLength(1);
+});
+
+test("a step in a mode that points or acts, and other tools, say nothing", async () => {
+  const session = await load(READY);
+  session.finish("observe", JSON.stringify({ mode: "dry-run" }));
+  session.finish("set_mode", JSON.stringify({ mode: "guide" }));
+  session.finish("act", "point 1 2 (ok)");
+  session.finish("bash", "mode unavailable on this client", true);
+  expect(session.notices).toEqual([]);
+});
+
+test("one refused mode says nothing while Freefall can act in another", async () => {
+  const session = await load(READY);
+  session.finish("observe", JSON.stringify({ mode: "background" }));
+  session.finish("set_mode", "mode unavailable on this client", true);
+  expect(session.notices).toEqual([]);
 });

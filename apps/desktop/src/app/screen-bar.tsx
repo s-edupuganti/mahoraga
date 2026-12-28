@@ -1,0 +1,90 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { PiDesktopApi, ScreenBarState } from "../../contracts/ipc";
+import { useTranslation } from "../i18n";
+import { LoadingWheel } from "../ui/loading-wheel";
+
+export function ScreenBarFrame({
+  api,
+  children,
+}: {
+  readonly api: PiDesktopApi | undefined;
+  readonly children: ReactNode;
+}) {
+  const [bar, setBar] = useState<ScreenBarState | null>(null);
+  const focused = useRef<Element | null>(null);
+
+  useEffect(() => {
+    if (!api) return;
+    let pushed = false;
+    const accept = (next: ScreenBarState | null) => {
+      if (next) focused.current ??= document.activeElement;
+      setBar(next);
+    };
+    const unsubscribe = api.onScreenBarChanged((next) => {
+      pushed = true;
+      accept(next);
+    });
+    api.getScreenBar().then(
+      (current) => {
+        if (!pushed) accept(current);
+      },
+      (error: unknown) => console.error("[renderer] getScreenBar failed", error),
+    );
+    return unsubscribe;
+  }, [api]);
+
+  const shown = bar !== null;
+  useEffect(() => {
+    if (shown) return;
+    const element = focused.current;
+    focused.current = null;
+    if (element instanceof HTMLElement) element.focus({ preventScroll: true });
+  }, [shown]);
+
+  return (
+    <>
+      <div
+        className={bar ? "screen-bar-app screen-bar-app--covered" : "screen-bar-app"}
+        inert={shown}
+        style={bar ? { width: bar.width, height: bar.height } : undefined}
+      >
+        {children}
+      </div>
+      {api && bar ? <ScreenBar api={api} words={bar.words} /> : null}
+    </>
+  );
+}
+
+function ScreenBar({
+  api,
+  words,
+}: {
+  readonly api: PiDesktopApi;
+  readonly words: string | undefined;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="screen-bar" data-testid="screen-bar">
+      <button
+        type="button"
+        className="screen-bar__open"
+        title={t("screenBar.open")}
+        onClick={() => api.leaveScreenBar()}
+      >
+        <LoadingWheel />
+        <span className="screen-bar__words">{words ?? t("screenBar.working")}</span>
+      </button>
+      <button
+        type="button"
+        className="screen-bar__stop"
+        onClick={() => {
+          api.cancelCurrentRun().catch((error: unknown) => {
+            console.error("[renderer] cancelCurrentRun failed", error);
+          });
+        }}
+      >
+        {t("screenBar.stop")}
+      </button>
+    </div>
+  );
+}

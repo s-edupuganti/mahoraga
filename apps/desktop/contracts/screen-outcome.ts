@@ -1,15 +1,31 @@
-import { screenToolName } from "./screen-tools";
+import { wasHeldBack } from "./held-step";
+import {
+  freefallToolName,
+  isFastScreenTool,
+  SCREEN_TASK,
+  screenModeOf,
+  screenToolName,
+} from "./screen-tools";
 import type { TimelineToolCall } from "./timeline-types";
 
 type Step = Pick<TimelineToolCall, "toolName" | "input"> &
   Partial<Pick<TimelineToolCall, "output" | "status">>;
 
-export type ScreenOutcome = "ran" | "partly" | "stopped" | "unclear";
+export type ScreenOutcome = "ran" | "practised" | "partly" | "stopped" | "failed" | "unclear";
+
+export interface FastScreenDetails {
+  readonly step: { readonly status: "success" | "error"; readonly replies: number };
+  readonly screenMode?: string;
+  readonly outcome?: string;
+}
 
 const NOT_RUN = /^(?:denied|refused|skipped|not drawn):/;
 // Other errors, such as a lost acknowledgement, can follow input that was already sent.
 const NOTHING_SENT =
   /^error: (?:stale_target|no_target_app|off_target_\w+|element_disabled|background_focus|open_not_found|secure_field|guide_mode|no pointer lane|held|denied)(?::|$)/;
+const FREEFALL_ERROR = /^Error executing tool freefall_\w+: /;
+const DRAWS =
+  /^(?:ink|point(?!\s*")|circle|arrow|highlight|box|clear|ellipse|line|stroke|step|label|card|text|pen|marker|erase|answer)\b/i;
 const CHANGES_NOTHING = /^(?:move|hover|wait|inspect|say|note|task|done)\b/i;
 
 /** The outcome Freefall appends to a line, as in `click 1 2 (ok)`; quoted text may hold brackets. */
@@ -52,29 +68,78 @@ function askedLineCount(input: unknown): number {
     : 0;
 }
 
+function fastDetailsOf(output: unknown): FastScreenDetails | undefined {
+  if (typeof output !== "object" || output === null || !("details" in output)) return undefined;
+  const { details } = output;
+  return typeof details === "object" && details !== null && "step" in details
+    ? (details as FastScreenDetails)
+    : undefined;
+}
+
+export function freefallStepOf(step: Step): Step {
+  if (!isFastScreenTool(step.toolName)) return step;
+  const tool =
+    step.toolName === SCREEN_TASK ? "run_task" : askedLineCount(step.input) > 0 ? "act" : "observe";
+  const inner = { ...step, toolName: freefallToolName(tool) };
+  const details = fastDetailsOf(step.output);
+  if (step.status !== "success" || details === undefined) return inner;
+  const { content } = step.output as { readonly content?: unknown };
+  return {
+    ...inner,
+    status: details.step.status,
+    output: {
+      content: Array.isArray(content) ? content.slice(0, details.step.replies) : [],
+      details,
+    },
+  };
+}
+
+function fastOutcomeOf(step: Step): ScreenOutcome | undefined {
+  if (step.status !== "success") return undefined;
+  const inner = freefallStepOf(step);
+  if (inner.status === "error") return wasHeldBack(inner.output) ? "stopped" : "failed";
+  if (step.toolName !== SCREEN_TASK) return screenOutcomeOf(inner);
+  const outcome = fastDetailsOf(step.output)?.outcome;
+  if (outcome === undefined) return "unclear";
+  if (outcome !== "completed") return "partly";
+  return screenModeOf(step.output) === "dry-run" ? "practised" : "ran";
+}
+
 /** What Freefall's reply says became of an `act` or `point` step; undefined when it lists nothing. */
 export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
+  if (isFastScreenTool(step.toolName)) return fastOutcomeOf(step);
   const tool = screenToolName(step.toolName);
   if (step.status !== "success" || (tool !== "act" && tool !== "point")) return undefined;
   const lines = replyLines(step.output);
   if (lines.length === 0) return undefined;
 
+  const dryRun = screenModeOf(step.output) === "dry-run";
   let acted = false;
+  let practised = false;
   let stopped = tool === "act" && lines.length < askedLineCount(step.input);
   const pointerEnds: string[] = [];
   for (const line of lines) {
     const outcome = outcomeOf(line);
     if (outcome === undefined) return "unclear";
     if (outcome.startsWith("pointer ")) pointerEnds.push(outcome);
-    else if (/^ok(?:,|$)/.test(outcome)) acted ||= !CHANGES_NOTHING.test(line);
-    else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
+    else if (/^ok(?:,|$)/.test(outcome)) {
+      if (/^ok, simulated\b/.test(outcome) || (dryRun && !DRAWS.test(line))) practised = true;
+      else acted ||= !CHANGES_NOTHING.test(line);
+    } else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
     else return "unclear";
   }
   // The pointer's own summary does not say what it sent; only the lines before it do.
   const explained = pointerEnds.every((end) =>
-    /^pointer (?:done|pressed)\b/.test(end) ? acted || stopped : stopped,
+    /^pointer (?:done|pressed)\b/.test(end) ? acted || practised || stopped : stopped,
   );
   if (!explained) return "unclear";
-  if (!stopped) return "ran";
+  if (!stopped) return practised ? "practised" : "ran";
   return acted ? "partly" : "stopped";
+}
+
+export function screenRefusalOf(asked: Step): string | undefined {
+  const step = freefallStepOf(asked);
+  if (step.status !== "error" || screenToolName(step.toolName) === undefined) return undefined;
+  const text = replyLines(step.output).join("\n");
+  return FREEFALL_ERROR.test(text) ? text.replace(FREEFALL_ERROR, "") : undefined;
 }

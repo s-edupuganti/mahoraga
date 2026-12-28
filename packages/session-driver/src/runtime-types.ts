@@ -38,6 +38,7 @@ export interface RuntimeModelRecord {
   readonly modelId: string;
   readonly label: string;
   readonly available: boolean;
+  readonly notOffered?: boolean;
   readonly authType: RuntimeAuthType;
   readonly reasoning: boolean;
   readonly supportsImages: boolean;

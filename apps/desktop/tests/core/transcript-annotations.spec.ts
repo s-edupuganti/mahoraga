@@ -473,7 +473,7 @@ test("a drag past the end of a streaming reply skips the Working line", async ()
     const reply = page.locator(".timeline-item--assistant [data-annotation-root]").last();
     await expect(reply).toHaveText(STREAMING_REPLY);
     const working = page.getByTestId("timeline-working");
-    await expect(working).toContainText("Working");
+    await expect(working).toContainText("Adapting...");
 
     // Hold the clock so the label stops ticking: a tick rewrites its text and would drop it
     // from a selection that should never have taken it.
@@ -499,7 +499,7 @@ test("a drag past the end of a streaming reply skips the Working line", async ()
     await page.evaluate(() => document.execCommand("copy"));
     const copied = await harness.electronApp.evaluate(({ clipboard }) => clipboard.readText());
     expect(copied).toContain(STREAMING_REPLY);
-    expect(copied).not.toContain("Working");
+    expect(copied).not.toContain("Adapting");
     await page.getByTestId("add-to-chat").click();
     await page.getByTestId("annotation-editor").getByRole("textbox").press("Enter");
     await page.getByRole("button", { name: "1 annotation" }).hover();

@@ -204,6 +204,7 @@ async function startDesktopDev(): Promise<DevDesktopHarness> {
       PI_APP_DEV_PORT: String(devPort),
       PI_APP_OPEN_DEVTOOLS: "0",
       PI_APP_TEST_MODE: "background",
+      MAHORAGA_FREEFALL_APP: "",
       PI_APP_USER_DATA_DIR: userDataDir,
       VITE_PI_APP_DEV_RELOAD_MARKERS: "1",
     },

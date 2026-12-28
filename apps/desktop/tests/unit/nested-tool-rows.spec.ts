@@ -29,8 +29,9 @@ function fixture() {
         toolName,
         ...(parentCallId ? { parentCallId } : {}),
       }),
-    finish: (callId: string, success = true) =>
-      send({ type: "toolFinished", sessionRef, timestamp, callId, success, output: {} }),
+    finish: (callId: string, success = true, output: unknown = {}) =>
+      send({ type: "toolFinished", sessionRef, timestamp, callId, success, output }),
+    items: () => cache.get(sessionKey(sessionRef)) ?? [],
     rows: () =>
       (cache.get(sessionKey(sessionRef)) ?? []).map((item) =>
         item.kind === "tool" ? `${item.callId} ${item.toolName} ${item.status}` : item.kind,
@@ -63,6 +64,59 @@ test("a step whose script has no row yet is still shown", () => {
   h.start("other", "bash");
   h.start("a/1", "bash", "a");
   expect(h.rows()).toEqual(["other bash running", "a/1 bash running"]);
+});
+
+const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
+
+test("a waiting screen task shows its start and its look, not every check in between", () => {
+  const h = fixture();
+  const inner = ["run_task", "task_status", "task_status", "observe"];
+  h.start("a", "screen_task");
+  for (const [index, tool] of inner.entries()) {
+    h.start(`a/${index + 1}`, screen(tool), "a");
+    h.finish(`a/${index + 1}`);
+  }
+  h.finish("a");
+  h.start("b", screen("task_status"));
+  const rows = [
+    "a screen_task success",
+    `a/1 ${screen("run_task")} success`,
+    `a/4 ${screen("observe")} success`,
+  ];
+  expect(h.rows()).toEqual([...rows, `b ${screen("task_status")} running`]);
+
+  const saved = timelineFromDriverTranscript(
+    [["a", "screen_task"], ...inner.map((tool, index) => [`a/${index + 1}`, screen(tool)])].map(
+      ([callId = "", toolName = ""]) => ({
+        kind: "tool" as const,
+        id: callId,
+        callId,
+        ...(callId === "a" ? {} : { parentCallId: "a" }),
+        toolName,
+        status: "success" as const,
+        createdAt: timestamp,
+      }),
+    ),
+    new Map(),
+  );
+  expect(
+    saved.map((item) =>
+      item.kind === "tool" ? `${item.callId} ${item.toolName} ${item.status}` : item.kind,
+    ),
+  ).toEqual(rows);
+});
+
+test("the picture of a fast screen step shows once, on the step itself", () => {
+  const h = fixture();
+  const output = { content: [{ type: "image", data: "x", mimeType: "image/jpeg" }] };
+  h.start("a", "screen_do");
+  h.start("a/1", screen("observe"), "a");
+  h.finish("a/1", true, output);
+  h.finish("a", true, output);
+  expect(h.items().map((item) => (item.kind === "tool" ? item.output : item.kind))).toEqual([
+    output,
+    undefined,
+  ]);
 });
 
 test("a saved script step is labelled like any other step", () => {

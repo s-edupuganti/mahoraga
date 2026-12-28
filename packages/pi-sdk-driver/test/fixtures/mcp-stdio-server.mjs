@@ -6,13 +6,28 @@
 // Freefall does: `(ok)`, or a batch stopped at `click 90 90` (denied) or, in guide mode, at the first
 // line that is not a drawing (refused). Connecting writes
 // `<markerDir>/initialized.txt`, so a test can tell a session started the server.
-import { appendFileSync, mkdirSync } from "node:fs";
+// With `practice-only` as the second argument it is Freefall on its Demo model: the mode starts and
+// stays dry-run, every act line is simulated, and `freefall_point` has no pointer lane.
+// With `picked=<mode>` it is Freefall with that mode picked in its own menu: the mode starts there,
+// and only that mode and dry-run can be set. With `task=<checks>:<outcome>` it also has
+// `freefall_run_task`, `freefall_task_status`, which gives the outcome from that many checks on, and
+// `freefall_stop`, which adds a line to `<markerDir>/stopped.txt`.
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 const markerDir = process.argv[2];
+const options = process.argv.slice(3);
+const practiceOnly = options.includes("practice-only");
+const optionValue = (name) =>
+  options.find((option) => option.startsWith(`${name}=`))?.slice(name.length + 1);
+const pickedMode = practiceOnly ? "dry-run" : optionValue("picked");
+const [taskChecks, taskOutcome] = optionValue("task")?.split(":") ?? [];
 if (!markerDir) {
-  process.stderr.write("usage: mcp-stdio-server.mjs <markerDir>\n");
+  process.stderr.write(
+    "usage: mcp-stdio-server.mjs <markerDir> [practice-only] [picked=<mode>] [task=<checks>:<outcome>]\n",
+  );
   process.exit(2);
 }
 mkdirSync(markerDir, { recursive: true });
@@ -53,10 +68,47 @@ const ACT_TOOL = {
   },
 };
 
+const POINT_TOOL = {
+  name: "freefall_point",
+  description: "Hands one short mouse step to the pointer lane.",
+  inputSchema: {
+    type: "object",
+    properties: { instruction: { type: "string" } },
+    required: ["instruction"],
+  },
+};
+
+const RUN_TASK_TOOL = {
+  name: "freefall_run_task",
+  description: "Starts a task in the current mode.",
+  inputSchema: {
+    type: "object",
+    properties: { text: { type: "string" } },
+    required: ["text"],
+  },
+};
+
+const TASK_STATUS_TOOL = {
+  name: "freefall_task_status",
+  description: "Looks up one task.",
+  inputSchema: {
+    type: "object",
+    properties: { id: { type: "integer" } },
+    required: ["id"],
+  },
+};
+
+const STOP_TOOL = {
+  name: "freefall_stop",
+  description: "Cancels the current task.",
+  inputSchema: { type: "object", properties: {} },
+};
+
 const STOPPED_LINE = "click 90 90";
 const DRAWS = /^(?:point|circle|arrow|box|highlight|ellipse|line|label|clear)\b/;
 
-function act(lines) {
+async function act(lines) {
+  while (existsSync(join(markerDir, "hold"))) await delay(20);
   const reply = [];
   for (const line of lines) {
     if (line === STOPPED_LINE) {
@@ -67,7 +119,7 @@ function act(lines) {
       reply.push(`${line} (refused: guide mode never acts)`);
       break;
     }
-    reply.push(`${line} (ok)`);
+    reply.push(`${line} (${practiceOnly ? "ok, simulated" : "ok"})`);
   }
   return { content: (reply.length ? reply : ["[]"]).map((text) => ({ type: "text", text })) };
 }
@@ -77,7 +129,44 @@ const JPEG = Buffer.from(
   "base64",
 );
 let looks = 0;
-let mode = "guide";
+let mode = pickedMode ?? "guide";
+const tasks = [];
+
+const json = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
+
+function runTask(title) {
+  const task = { task_id: tasks.length + 1, title, state: "active", notes: [], origin: "model" };
+  tasks.push({ task, checks: 0 });
+  return json(task);
+}
+
+function taskStatus(id) {
+  const entry = tasks[id - 1];
+  if (!entry) {
+    const text = `Error executing tool ${TASK_STATUS_TOOL.name}: unknown task`;
+    return { content: [{ type: "text", text }], isError: true };
+  }
+  entry.checks += 1;
+  return json(
+    entry.checks < Number(taskChecks)
+      ? { ...entry.task, outcome: null }
+      : { ...entry.task, state: "done", notes: ["Finished"], outcome: taskOutcome },
+  );
+}
+
+function stop() {
+  appendFileSync(join(markerDir, "stopped.txt"), "stopped\n");
+  return json({ stopped: true });
+}
+
+function setMode(next) {
+  if (pickedMode && next !== pickedMode && next !== "dry-run") {
+    const text = `Error executing tool ${SET_MODE_TOOL.name}: mode unavailable on this client`;
+    return { content: [{ type: "text", text }], isError: true };
+  }
+  mode = next;
+  return { content: [{ type: "text", text: JSON.stringify({ mode }) }] };
+}
 
 function observe() {
   looks += 1;
@@ -107,16 +196,35 @@ function handle(request) {
     case "ping":
       return {};
     case "tools/list":
-      return { tools: [TOOL, OBSERVE_TOOL, SET_MODE_TOOL, ACT_TOOL] };
+      return {
+        tools: [
+          TOOL,
+          OBSERVE_TOOL,
+          SET_MODE_TOOL,
+          ACT_TOOL,
+          ...(practiceOnly ? [POINT_TOOL] : []),
+          ...(taskOutcome ? [RUN_TASK_TOOL, TASK_STATUS_TOOL, STOP_TOOL] : []),
+        ],
+      };
     case "tools/call": {
       if (request.params?.name === OBSERVE_TOOL.name) return observe();
       if (request.params?.name === SET_MODE_TOOL.name) {
-        mode = String(request.params.arguments?.mode ?? "");
-        return { content: [{ type: "text", text: JSON.stringify({ mode }) }] };
+        return setMode(String(request.params.arguments?.mode ?? ""));
       }
       if (request.params?.name === ACT_TOOL.name) {
         return act(request.params.arguments?.lines ?? []);
       }
+      if (practiceOnly && request.params?.name === POINT_TOOL.name) {
+        const text = `point "${request.params.arguments?.instruction}" (error: no pointer lane)`;
+        return { content: [{ type: "text", text }] };
+      }
+      if (taskOutcome && request.params?.name === RUN_TASK_TOOL.name) {
+        return runTask(String(request.params.arguments?.text ?? ""));
+      }
+      if (taskOutcome && request.params?.name === TASK_STATUS_TOOL.name) {
+        return taskStatus(request.params.arguments?.id);
+      }
+      if (taskOutcome && request.params?.name === STOP_TOOL.name) return stop();
       const text = String(request.params?.arguments?.text ?? "");
       appendFileSync(join(markerDir, "called.txt"), `${text}\n`);
       return { content: [{ type: "text", text: `wrote ${text}` }] };
@@ -126,7 +234,7 @@ function handle(request) {
   }
 }
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
   let request;
   try {
@@ -137,7 +245,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   // Notifications (no id) need no answer.
   if (request.id === undefined || request.id === null) return;
-  const result = handle(request);
+  const result = await handle(request);
   if (result === undefined) {
     send({ id: request.id, error: { code: -32601, message: `Unknown method ${request.method}` } });
   } else {

@@ -20,6 +20,7 @@ test("counts shell and screen tool rows and leaves chat ones out", () => {
     tool("read", "2"),
     tool("mcp__freefall__click", "3"),
     tool("web_search", "4"),
+    tool("screen_do", "6"),
     {
       kind: "activity",
       id: "5",
@@ -28,7 +29,7 @@ test("counts shell and screen tool rows and leaves chat ones out", () => {
     },
   ];
 
-  expect(countSurfaces(timeline)).toEqual({ shell: 2, screen: 1 });
+  expect(countSurfaces(timeline)).toEqual({ shell: 2, screen: 2 });
 });
 
 test("an empty thread has no steps", () => {

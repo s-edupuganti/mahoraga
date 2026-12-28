@@ -262,6 +262,7 @@ export interface SessionErrorInfo {
   readonly message: string;
   readonly code?: string;
   readonly details?: unknown;
+  readonly refusedModel?: { readonly providerId: string; readonly modelId: string };
 }
 
 export interface ExtensionCompatibilityIssue {

@@ -624,6 +624,8 @@
 .timeline-working {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
+  color: var(--text-strong);
   min-height: 20px;
   font-size: 13px;
   /* Hold the width steady as the elapsed seconds tick, like the header timer. */
@@ -646,6 +648,23 @@
   -webkit-background-clip: text;
   background-clip: text;
   animation: working-shimmer 2s linear infinite;
+}
+
+.loading-wheel {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  transform-origin: 50% 50%;
+  animation: loading-wheel-spin 2.8s linear infinite;
+}
+
+@keyframes loading-wheel-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @keyframes working-shimmer {
@@ -953,6 +972,7 @@
 @media (prefers-reduced-motion: reduce) {
   .timeline:not(.timeline--virtualized) > *,
   .skeleton-line,
+  .loading-wheel,
   .timeline-tool--running .timeline-tool__status-pip {
     animation: none;
   }
