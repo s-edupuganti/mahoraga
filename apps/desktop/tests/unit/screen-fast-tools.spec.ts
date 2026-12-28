@@ -29,6 +29,7 @@ async function load(level: PermissionLevel, mode: string, freefall: Freefall) {
   await createMahoragaExtension({
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
+    screen: { subscribe: () => () => undefined },
   })({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
     registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),

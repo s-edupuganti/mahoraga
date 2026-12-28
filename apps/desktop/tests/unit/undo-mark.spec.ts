@@ -377,6 +377,7 @@ async function heldReason(level: PermissionLevel, hasUI: boolean): Promise<strin
   await createMahoragaExtension({
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
+    screen: { subscribe: () => () => undefined },
   })(pi);
   const held = await onCall?.(
     { toolName: "bash", input: { command: "rm x" } },

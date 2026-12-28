@@ -28,6 +28,7 @@ async function loadExtension() {
   await createMahoragaExtension({
     settings: () => ({ defaultLevel: "drive", shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
+    screen: { subscribe: () => () => undefined },
   })({
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);
@@ -134,7 +135,8 @@ test("a screen step a script ran reads the same after the thread is reopened", a
     ["Not done: click 90 90", undefined],
     ["Partly done: click 10 20; click 90 90", ACTS],
     ["Screen step: click 5 5", ACTS],
-    ["Started a screen task: Export the chart", ACTS],
+    // Freefall may be back in another mode by now.
+    ["Started a screen task: Export the chart", MAYBE],
   ]);
   expect(reopened).toEqual(live);
 });

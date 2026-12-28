@@ -75,6 +75,7 @@ test("each task is told the level it starts at, and only while the screen tools 
   await createMahoragaExtension({
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
+    screen: { subscribe: () => () => undefined },
   })({
     on: (event: string, handler: typeof start) => {
       if (event === "before_agent_start") start = handler;
