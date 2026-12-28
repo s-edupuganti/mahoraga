@@ -279,7 +279,8 @@ function countScreenStep(
   if (step.looked || !(fast || screenToolName(toolName) === "observe")) return;
   const seq = textsOf(output)
     .map((text) => parsed([text]).seq)
-    .findLast((value) => typeof value === "number");
+    .filter((value) => typeof value === "number")
+    .at(-1);
   if (seq === undefined) return;
   if (partOf) partOf.looked = true;
   if (seq === run.lastSeq) run.staleFrames += 1;
@@ -290,7 +291,7 @@ function screenNumbers({ screenSteps, staleFrames, tokensBefore, tokens }: Run):
   if (screenSteps.length === 0) return {};
   let screenMs = 0;
   let countedTo = 0;
-  for (const [from, to] of screenSteps.toSorted(([one], [other]) => one - other)) {
+  for (const [from, to] of [...screenSteps].sort(([one], [other]) => one - other)) {
     screenMs += Math.max(0, to - Math.max(from, countedTo));
     countedTo = Math.max(countedTo, to);
   }
