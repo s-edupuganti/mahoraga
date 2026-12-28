@@ -38,7 +38,7 @@ export function showUpdateNotification(
     return;
   }
   const notification = new Notification({
-    title: "pi-gui Release Available",
+    title: `${app.name} Release Available`,
     body: `Version ${latestVersion} is available (you have ${currentVersion}). Click to view the release.`,
   });
   notification.on("click", () => {
@@ -76,7 +76,7 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
   }
 
   if (res.status === 404) {
-    return { status: "error", message: "No stable pi-gui release has been published yet." };
+    return { status: "error", message: `No stable ${app.name} release has been published yet.` };
   }
   if (!res.ok) {
     return {

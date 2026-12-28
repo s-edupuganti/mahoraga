@@ -3335,7 +3335,7 @@ export class DesktopAppStore {
           commandName: pending.command.name,
           extensionPath: pending.command.sourceInfo.path,
           status: "supported",
-          message: "Observed working in pi-gui.",
+          message: "Observed working in Mahoraga.",
           capability: "gui-safe",
           updatedAt: timestamp,
         },
