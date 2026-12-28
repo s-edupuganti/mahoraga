@@ -86,6 +86,18 @@ A `freefall_act` step needs only Point when every one of its lines draws, points
 
 A shell command is a read only when that can be proved. `classifyBash` and the undo mark share one reader, `contracts/shell-commands.ts`, which takes quotes and backslashes away first, so `find . "-delete"` is a write and `grep 'a|b' file` is a read. Every command in the line must be on a short list, with no option that writes or starts another program. A line that cannot be read plainly is a write: one with a variable, a substitution, a word that starts with `*`, an unclosed quote, a background job, or a redirect to anything but `/dev/null`. So is Git in another folder (`git -C x status`, `cd x && git status`), because that folder's Git settings can start programs.
 
+In code mode, the agent writes a script that calls other tools. Those inner steps go through the same check and get their own rows. A bash script does not work this way: it is one step, whatever it runs.
+
+### Steps that ask every time
+
+| Surface | How we know                                                                                             | Left out on purpose                                                                                             |
+| ------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| shell   | The undo mark's own reading of the command: deletes, discards, publishes, sends, another computer, `dd` | "May overwrite files" (`cp -f`, `rsync`), "Stops running programs", "Runs as administrator", `edit` and `write` |
+| chat    | The maker's `destructiveHint`, or a word such as send, delete, publish or pay in the tool's name        | Mahoraga's own thread tools                                                                                     |
+| screen  | Not asked by us. Freefall has its own question before it sends, deletes or pays on the screen           | Ordinary clicks and typing                                                                                      |
+
+The chat row is a tripwire, not a wall. A tool with a harmless name can still send, and `get_post` asks though it only reads. A maker's hint can add a question but never take one away, because nothing checks it. With nobody to ask, such a step is held back at every level.
+
 ### Commands that reach the screen
 
 Some shell commands use the screen without Freefall, and macOS then asks the person to give Mahoraga itself new permissions. `commandScreenUse` in `contracts/shell-screen.ts` names the known ones, on the same walk through a command that finds the undo marks:
@@ -99,18 +111,6 @@ These steps still ran in the terminal, so the row, the count and the run log say
 The agent is also told not to do this (`electron/mahoraga/screen-guide.ts`): with the screen tools, to use those; without them, to do the rest of the job, say what was not done and name **Settings > General > Open setup**.
 
 **This is an instruction and a level rule, not a sandbox.** At Drive such a command runs without a question. What a script does cannot always be known. These stay ordinary writes: a script in a file of its own, one built from pieces, a `do shell script` inside AppleScript, a JavaScript one that only sets a property, a shortcut, and Python or another program that moves the mouse or captures the screen.
-
-In code mode, the agent writes a script that calls other tools. Those inner steps go through the same check and get their own rows. A bash script does not work this way: it is one step, whatever it runs.
-
-### Steps that ask every time
-
-| Surface | How we know                                                                                             | Left out on purpose                                                                                             |
-| ------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| shell   | The undo mark's own reading of the command: deletes, discards, publishes, sends, another computer, `dd` | "May overwrite files" (`cp -f`, `rsync`), "Stops running programs", "Runs as administrator", `edit` and `write` |
-| chat    | The maker's `destructiveHint`, or a word such as send, delete, publish or pay in the tool's name        | Mahoraga's own thread tools                                                                                     |
-| screen  | Not asked by us. Freefall has its own question before it sends, deletes or pays on the screen           | Ordinary clicks and typing                                                                                      |
-
-The chat row is a tripwire, not a wall. A tool with a harmless name can still send, and `get_post` asks though it only reads. A maker's hint can add a question but never take one away, because nothing checks it. With nobody to ask, such a step is held back at every level.
 
 ## Which screen tools the agent is offered
 
