@@ -102,4 +102,5 @@ It has one line per event: the version, the level, how a model was connected, ea
 - **The agent cannot use the screen.** Open setup again and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
 - **It says Freefall is in practice mode.** Go to **Settings > General > Open setup** and choose **Turn on Drive**.
 - **The level cannot be changed.** Mahoraga was started with `MAHORAGA_LEVEL` set. Restart it without that.
+- **Freefall is open but not connected.** Freefall does not always connect again by itself after you quit and reopen it. Go to **Settings > General > Open setup** and press **Restart Freefall**: it closes Freefall and opens it again in the same mode. Mahoraga never restarts it by itself. When it connects, open chats can use the screen again.
 - **It opened with empty settings.** Builds from before the rename kept settings in `~/Library/Application Support/pi`. That folder is still there and untouched, and your threads are not affected.
