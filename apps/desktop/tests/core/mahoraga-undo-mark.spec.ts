@@ -101,7 +101,7 @@ test("a deleting command is marked as one that cannot be undone, and a harmless 
     await composer.press("Enter");
     await window.getByTestId("extension-dialog-confirm").click();
     await expect(rows).toHaveCount(2);
-    await expect(rows.nth(1)).toContainText("done");
+    await expect(rows.nth(1).locator(".timeline-tool__meta-inline")).toHaveText(/ done$/);
     expect(existsSync(join(workspace, "old-notes.txt"))).toBe(false);
     const mark = rows.nth(1).locator('[data-undo-mark="Deletes files"]');
     await expect(mark).toBeVisible();
