@@ -8,6 +8,9 @@
 // `<markerDir>/initialized.txt`, so a test can tell a session started the server.
 // While `<markerDir>/mode` exists the mode is the one written there, as if someone picked it in
 // Freefall's own menu: nothing is announced. While `<markerDir>/no-frame` exists every look fails.
+// While `<markerDir>/stopped-by-person` exists Freefall was stopped with Esc twice: looks still
+// work, every act line is refused with `mode_unavailable`, and the first that does not draw ends
+// the batch.
 // With `practice-only` as the second argument it is Freefall on its Demo model: the mode starts and
 // stays dry-run, every act line is simulated, and `freefall_point` has no pointer lane.
 // With `picked=<mode>` it is Freefall with that mode picked in its own menu: the mode starts there,
@@ -113,6 +116,11 @@ async function act(lines) {
   while (existsSync(join(markerDir, "hold"))) await delay(20);
   const reply = [];
   for (const line of lines) {
+    if (existsSync(join(markerDir, "stopped-by-person"))) {
+      reply.push(`${line} (error: mode_unavailable)`);
+      if (DRAWS.test(line)) continue;
+      break;
+    }
     if (line === STOPPED_LINE) {
       reply.push(`${line} (denied: risk 1.00 (not confirmed))`);
       break;

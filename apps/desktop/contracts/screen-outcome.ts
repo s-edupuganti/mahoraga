@@ -28,10 +28,16 @@ export interface FastScreenDetails {
 const NOT_RUN = /^(?:denied|refused|skipped|not drawn):/;
 // Other errors, such as a lost acknowledgement, can follow input that was already sent.
 const NOTHING_SENT =
-  /^error: (?:stale_target|no_target_app|off_target_\w+|element_disabled|background_focus|open_not_found|secure_field|guide_mode|no pointer lane|held|denied)(?::|$)/;
+  /^error: (?:stale_target|no_target_app|off_target_\w+|element_disabled|background_focus|open_not_found|secure_field|guide_mode|mode_unavailable|no pointer lane|held|denied)(?::|$)/;
+const TOOK_THE_LINE = /^ok(?:,|$)/;
+/** Starts what Mahoraga adds to a reply, so it is not read as one of Freefall's own lines. */
+const NOTE_START = "Mahoraga: ";
+/** What the agent reads below a reply with `mode_unavailable`: a person has to lift the stop. */
+export const FREEFALL_STOPPED_NOTE = `${NOTE_START}Freefall is not taking steps, so nothing was done for the lines that say mode_unavailable. Most likely someone stopped it, with Esc twice or its Stop button. That does not mean Drive is off, and another mode does not help. Stop using the screen now. Do not try again, and do not restart Freefall or get around the stop yourself: only the person may lift it. Tell them Freefall was probably stopped, and that they can let it continue in Mahoraga with the button "Reopen Freefall to continue" under this step. Do not send them to Freefall or its settings.`;
 const FREEFALL_ERROR = /^Error executing tool freefall_\w+: /;
 // These need the level of the mode, but leave the app as it was.
 const MOVES_OR_LISTS = /^(?:move|hover|task)\b/i;
+const TASK = /^task\b/i;
 
 /** The outcome Freefall appends to a line, as in `click 1 2 (ok)`; quoted text may hold brackets. */
 function outcomeOf(line: string): string | undefined {
@@ -61,7 +67,12 @@ function replyLines(output: unknown): readonly string[] {
       ? part.text.trim()
       : "",
   );
-  return lines.length === 1 && lines[0] === "[]" ? [] : lines;
+  const own = lines.filter((line) => !isMahoragaNote(line));
+  return own.length === 1 && own[0] === "[]" ? [] : own;
+}
+
+export function isMahoragaNote(line: string): boolean {
+  return line.startsWith(NOTE_START);
 }
 
 function askedLineCount(input: unknown): number {
@@ -129,7 +140,7 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
     const outcome = outcomeOf(line);
     if (outcome === undefined) return "unclear";
     if (outcome.startsWith("pointer ")) pointerEnds.push(outcome);
-    else if (/^ok(?:,|$)/.test(outcome)) {
+    else if (TOOK_THE_LINE.test(outcome)) {
       const harmless = waitsOrTells(line) || MOVES_OR_LISTS.test(line);
       if (/^ok, simulated\b/.test(outcome)) practised = true;
       else if (drawsOnScreen(line)) shown = true;
@@ -147,6 +158,27 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
   if (!explained) return "unclear";
   if (!stopped) return practised && !acted ? "practised" : "ran";
   return shown || acted ? "partly" : "stopped";
+}
+
+/**
+ * Whether Freefall refused a step because it was stopped. False when it took one, so it is not
+ * stopped; undefined when the reply does not tell. Its app gives `mode_unavailable` before it
+ * sends any input. The other reasons for it are a mode the app is not in and Drive without the
+ * person's agreement, and Freefall refuses both earlier, in other words.
+ */
+export function foundFreefallStopped(step: Step): boolean | undefined {
+  const tool = screenToolName(step.toolName);
+  if (step.status !== "success" || (tool !== "act" && tool !== "point")) return undefined;
+  let stopped: boolean | undefined;
+  for (const line of replyLines(step.output)) {
+    const outcome = outcomeOf(line);
+    if (outcome === "error: mode_unavailable") stopped = true;
+    // Freefall answers these lines itself, without its app.
+    else if (outcome && TOOK_THE_LINE.test(outcome) && !waitsOrTells(line) && !TASK.test(line)) {
+      stopped = false;
+    }
+  }
+  return stopped;
 }
 
 /** Whether Freefall ran a step that could only draw or point, in whatever mode. */

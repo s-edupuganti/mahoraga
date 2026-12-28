@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -262,6 +263,11 @@ test("a screen step is marked only when Freefall may have run some of it", () =>
   expect(marked(click, undefined, denied)).toBeUndefined();
   expect(marked(["click 1 2", ...click], "drive", "click 1 2 (ok)", denied)).toBe(acts);
   expect(marked(["move 1 2", ...click], "drive", "move 1 2 (ok)", denied)).toBeUndefined();
+  const stopped = "click 10 20 (error: mode_unavailable)";
+  expect(marked(click, "drive", stopped, FREEFALL_STOPPED_NOTE)).toBeUndefined();
+  expect(
+    marked(["click 1 2", ...click], "drive", "click 1 2 (ok)", stopped, FREEFALL_STOPPED_NOTE),
+  ).toBe(acts);
   expect(marked(click, undefined, "click 10 20 (ok, simulated)")).toBeUndefined();
   expect(marked(click, "drive", "something unexpected")).toBe(acts);
   expect(marked(click, "drive", "click 10 20 (error: no acknowledgement)")).toBe(acts);

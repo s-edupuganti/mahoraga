@@ -257,6 +257,9 @@ export const desktopIpc = {
   getScreenBar: "pi-gui:get-screen-bar",
   screenBarChanged: "pi-gui:screen-bar-changed",
   leaveScreenBar: "pi-gui:leave-screen-bar",
+  getStoppedScreenStep: "pi-gui:get-stopped-screen-step",
+  stoppedScreenStepChanged: "pi-gui:stopped-screen-step-changed",
+  reopenStoppedScreen: "pi-gui:reopen-stopped-screen",
   ping: "app:ping",
   openExternal: "app:open-external",
   relaunchApplication: "pi-gui:relaunch-application",
@@ -987,5 +990,13 @@ export interface PiDesktopApi {
   getScreenBar(): Promise<ScreenBarState | null>;
   onScreenBarChanged(listener: (state: ScreenBarState | null) => void): () => void;
   leaveScreenBar(): void;
+  /** The call id of the step that last found Freefall stopped; null while it is not known to be. */
+  getStoppedScreenStep(): Promise<string | null>;
+  onStoppedScreenStepChanged(listener: (callId: string | null) => void): () => void;
+  /**
+   * Closes a stopped Freefall and opens it again, which lifts the stop. Only for the person's own
+   * click. False when it did not come back, or only setup can choose its mode.
+   */
+  reopenStoppedScreen(): Promise<boolean>;
   relaunchApplication(): Promise<void>;
 }

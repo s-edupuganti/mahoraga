@@ -667,6 +667,11 @@ contextBridge.exposeInMainWorld("piApp", {
   onScreenBarChanged: (listener: (state: ScreenBarState | null) => void) =>
     subscribeIpc(desktopIpc.screenBarChanged, listener),
   leaveScreenBar: () => ipcRenderer.send(desktopIpc.leaveScreenBar),
+  getStoppedScreenStep: () =>
+    ipcRenderer.invoke(desktopIpc.getStoppedScreenStep) as Promise<string | null>,
+  onStoppedScreenStepChanged: (listener: (callId: string | null) => void) =>
+    subscribeIpc(desktopIpc.stoppedScreenStepChanged, listener),
+  reopenStoppedScreen: () => ipcRenderer.invoke(desktopIpc.reopenStoppedScreen) as Promise<boolean>,
   onThemeChanged: (callback: (theme: "light" | "dark") => void) => {
     const handler = (_event: Electron.IpcRendererEvent, theme: "light" | "dark") => callback(theme);
     ipcRenderer.on(desktopIpc.themeChanged, handler);

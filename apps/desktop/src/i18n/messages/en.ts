@@ -139,6 +139,13 @@ export const en = {
   "screenBar.working": "Using the screen…",
   "screenBar.open": "Show Mahoraga",
   "screenBar.stop": "Stop",
+  "stoppedScreen.why":
+    "Freefall is not taking steps. Most likely someone stopped it, with Esc twice or its Stop button.",
+  "stoppedScreen.reopen": "Reopen Freefall to continue",
+  "stoppedScreen.reopening": "Reopening Freefall…",
+  "stoppedScreen.open": "Freefall is open again. Tell the agent to go on.",
+  "stoppedScreen.failed": "Freefall could not be reopened from here. Setup shows what it needs.",
+  "stoppedScreen.setup": "Open setup",
   "secondarySurface.backToApp": "Back to app",
   "secondarySurface.sectionsLabel": "{title} sections",
   "secondarySurface.searchLabel": "Search {title}",

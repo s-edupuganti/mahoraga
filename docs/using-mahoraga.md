@@ -69,6 +69,7 @@ After one question goes unanswered, the rest of that run does not ask again: eve
 - **chat, shell, screen** say what kind of step it was. The thread header counts the shell and screen steps.
 - **cannot be undone** marks steps such as deleting a file or clicking something live. It is a warning, not a promise that every other step can be reversed.
 - A screen step that Freefall refused reads **Not done**.
+- **Reopen Freefall to continue** shows under a screen step when Freefall has been stopped. See [If something is wrong](#if-something-is-wrong).
 
 ## Where your data is
 
@@ -107,5 +108,6 @@ It has one line per event: the version, the level, how a model was connected, ea
 
 - **The agent cannot use the screen.** Go to **Settings > General > Open setup** and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
 - **It says Freefall is in practice mode.** Go to **Settings > General > Open setup** and choose **Turn on Drive**.
+- **Every screen step says Not done.** Freefall was most likely stopped, with Esc twice or its Stop button. It listens for Esc twice within a second in every app, Mahoraga included. When you want it to go on, press **Reopen Freefall to continue** under the newest refused step, then tell the agent to go on. It closes Freefall and opens it again in the same mode. Mahoraga never does this by itself, and the agent is told not to. If the button is not there, for example after restarting Mahoraga, ask the agent to try the step again.
 - **The level cannot be changed.** Mahoraga was started with `MAHORAGA_LEVEL` set. Restart it without that.
 - **It opened with empty settings.** Builds from before the rename kept settings in `~/Library/Application Support/pi`. That folder is still there and untouched, and your threads are not affected.

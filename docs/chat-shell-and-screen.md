@@ -143,9 +143,21 @@ The layer does not hide these, because hiding them would be wrong:
 - **Freefall has a mode, and it changes what a step means.** The same click may be refused, only practised or really made. The extension remembers the last mode Freefall reported, one for all threads. It forgets it when a step may have changed it, when a screen step fails (a look too), and when Freefall goes away or comes back. The mode is then unknown and the next action counts as Drive, until a look settles it. A look that began before the newest change or look is ignored, since what it saw is older.
 - **A screen step's name is not enough afterwards.** The mode it ran in is saved with its result as `screenMode`, so the row still tells pointing from clicking after a restart.
 - **Freefall can answer "success" for something it refused.** `screenOutcomeOf` reads its reply line by line, so a refused click says "Not done" instead of "Clicked".
+- **A person can stop Freefall, and only a person may lift that.** Esc twice, or its Stop button, makes Freefall's app answer every line with `error: mode_unavailable`, before it sends any input. Looking still works. See below.
 - **Freefall's reply counts for more than the remembered mode.** In guide mode it refuses every click, so a click it accepted proves the mode was old. The row then says "Screen step", never "Pointed", and is marked "May have acted in a live app". The same goes for dry-run, unless the reply says "simulated" or the look right after it, in `screen_do`, still reports dry-run: then it says "Only practised".
 - **The screen can go away.** Freefall is a separate app that may be closed or lose a macOS permission. `electron/freefall/companion.ts` watches it, and `electron/freefall/extension.ts` adds and removes its tools to match, as above. Shell tools are always there.
 - **Screen steps carry pictures.** Only the newest goes to the model (`electron/mahoraga/captures.ts`).
+
+### When Freefall was stopped
+
+`foundFreefallStopped` in `contracts/screen-outcome.ts` reads the stop from the reply. Freefall's label "Paused" is not used: it also follows an ordinary interruption by the mouse or keyboard.
+
+- **The rows** say "Not done", without the undo mark. If an earlier line of the same step did run, the row says "Partly done" and keeps the mark.
+- **The agent** gets a note under the reply: Freefall was most likely stopped, stop trying, and tell the person about the button. The note starts with "Mahoraga: ", so the row and the log do not take it for one of Freefall's lines.
+- **The person** gets a button under the newest refused step. It uses the same restart as setup, in the mode Freefall is in now. In guide or practice mode, which setup cannot restore, it leads to setup instead.
+- **Nothing else lifts the stop.** `StoppedScreen` in `electron/mahoraga/stopped-screen.ts` does the restart, and only the window's button reaches it. The extension, which runs on the agent's side, can only report what a step found. An agent that may run commands could still restart Freefall from the shell; the note tells it not to.
+- **It is remembered only while Mahoraga runs.** It is forgotten when Freefall closes or takes a step again.
+- **A whole task handed to Freefall** (`screen_task`) does not show the reason: Freefall reports only that the task stopped. The next single step does.
 
 ## What is saved
 
@@ -194,6 +206,7 @@ In `apps/desktop/tests`:
 - `core/mahoraga-levels.spec.ts`: the questions in the app, at Look and at Drive
 - `core/mahoraga-scheduled-yes.spec.ts`: a scheduled run that nobody answers, and one that gets its yes
 - `unit/freefall-extension.spec.ts` and `core/freefall-offered-tools.spec.ts`: which screen tools the model is offered
+- `unit/stopped-screen.spec.ts` and `core/mahoraga-freefall-stopped.spec.ts`: Freefall was stopped, and the person lets it continue
 - `core/mahoraga-stale-screen-mode.spec.ts`: Freefall changes its mode on its own, in the app
 - `unit/undo-mark.spec.ts`, `unit/screen-words.spec.ts` and `core/mahoraga-undo-mark.spec.ts`: marks and words, and a script that clicks while the screen is not connected
 - `core/mahoraga-mvp-walkthrough.spec.ts`: all three surfaces in one thread, then again after a restart

@@ -10,6 +10,7 @@ import {
   userSaidNoReason,
 } from "../../contracts/held-step";
 import { openRunLog, redact } from "../../electron/platform/run-log";
+import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createActivityLog } from "../../electron/application/activity-log";
 
 const DAY = 86_400_000;
@@ -148,6 +149,12 @@ test("a screen step says Freefall's mode and outcome words, but not what was typ
   });
   expect(act).toMatch(/kind=point .*mode=dry-run outcome=simulated,error:stale_target,unknown/);
   expect(act).not.toContain("hunter2");
+  const refused = "click 1 2 (error: mode_unavailable)";
+  expect(
+    step(screen("act"), { lines: ["click 1 2"] }, true, {
+      content: [refused, FREEFALL_STOPPED_NOTE].map((line) => ({ type: "text", text: line })),
+    }),
+  ).toMatch(/ outcome=error:mode_unavailable( |$)/);
   expect(
     step(screen("observe"), {}, true, text('{"mode":"dry-run","label":"Paused","seq":4}')),
   ).toMatch(/kind=observe .*mode=dry-run label=Paused/);

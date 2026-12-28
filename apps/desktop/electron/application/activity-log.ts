@@ -6,7 +6,7 @@ import type { HostUiResponse, SessionDriverEvent, SessionRef } from "@pi-gui/ses
 import type { DesktopAppState } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
-import { screenOutcomeOf } from "../../contracts/screen-outcome";
+import { isMahoragaNote, screenOutcomeOf } from "../../contracts/screen-outcome";
 import { isFastScreenTool, screenModeOf, screenToolName } from "../../contracts/screen-tools";
 import { classifyToolCall, SCREEN_MODES } from "../mahoraga/surface";
 import type { LogValue, WriteLog } from "../platform/run-log";
@@ -207,7 +207,10 @@ function finishedStep({ toolName, input }: RunningStep, success: boolean, output
         ? seen.label
         : undefined,
     outcome: acted
-      ? texts.map(outcomeWord).join(",")
+      ? texts
+          .filter((text) => !isMahoragaNote(text))
+          .map(outcomeWord)
+          .join(",")
       : isFastScreenTool(toolName)
         ? screenOutcomeOf({ toolName, input, output, status: success ? "success" : "error" })
         : undefined,

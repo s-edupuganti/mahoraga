@@ -26,6 +26,7 @@ const act = (lines: readonly string[], reply: readonly string[] = ["[]"]): Inner
 async function loadExtension() {
   const handlers = new Map<string, Handler>();
   await createMahoragaExtension({
+    stopped: { found: () => undefined, working: () => undefined },
     settings: () => ({ defaultLevel: "drive", shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
     screen: { subscribe: () => () => undefined },

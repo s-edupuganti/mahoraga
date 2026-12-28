@@ -6,6 +6,7 @@ import {
   type PermissionLevel,
   type ScreenCompanionState,
 } from "../../contracts/mahoraga";
+import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
@@ -13,7 +14,12 @@ type Handler = (event: unknown, ctx: unknown) => unknown;
 /** Mahoraga itself, which every thread shares. */
 function startApp(level: PermissionLevel, answerLimitMs?: () => number | undefined) {
   let screenIs: (state: ScreenCompanionState) => void = () => undefined;
+  const stops: string[] = [];
   const extension = createMahoragaExtension({
+    stopped: {
+      found: (callId) => stops.push(callId),
+      working: () => stops.push("working"),
+    },
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
     answerLimitMs,
@@ -24,7 +30,7 @@ function startApp(level: PermissionLevel, answerLimitMs?: () => number | undefin
       },
     },
   });
-  return { extension, screenIs: (state: ScreenCompanionState) => screenIs(state) };
+  return { extension, stops, screenIs: (state: ScreenCompanionState) => screenIs(state) };
 }
 
 async function load(
@@ -67,6 +73,7 @@ async function load(
   return {
     asked,
     screenIs: app.screenIs,
+    stops: app.stops,
     otherThread: () => load(level, tools, app),
     setAnswer: (next: boolean | Promise<boolean>) => {
       answer = next;
@@ -108,6 +115,42 @@ test("an allowed call passes without a question", async () => {
   const harness = await load("write");
   expect(await harness.call("bash", { command: "npm test" })).toBeUndefined();
   expect(harness.asked).toEqual([]);
+});
+
+test("the agent is told once per step that Freefall was stopped, and only then", async () => {
+  const harness = await load("drive");
+  const lines = { lines: ["click 1 2"] };
+  const reply = (line: string, tool = "act", isError = false) =>
+    harness.result(screen(tool), lines, line, isError, "c1");
+  expect(await reply("click 1 2 (error: mode_unavailable)")).toEqual({
+    content: [
+      { type: "text", text: "click 1 2 (error: mode_unavailable)" },
+      { type: "text", text: FREEFALL_STOPPED_NOTE },
+    ],
+  });
+  expect(harness.stops).toEqual(["c1"]);
+  expect(await reply("click 1 2 (error: stale_target)")).toBeUndefined();
+  expect(await reply('say "(error: mode_unavailable)" (ok)')).toBeUndefined();
+  expect(await reply("mode unavailable on this client", "set_mode", true)).toBeUndefined();
+  expect(harness.stops).toEqual(["c1"]);
+  expect(await reply("click 1 2 (ok)")).toBeUndefined();
+  expect(harness.stops).toEqual(["c1", "working"]);
+});
+
+test("a stopped step keeps the mode it was asked in", async () => {
+  const harness = await load("drive");
+  await harness.result(screen("observe"), {}, '{"mode": "drive"}');
+  await harness.call(screen("act"), { lines: ["click 1 2"] });
+  expect(
+    await harness.result(
+      screen("act"),
+      { lines: ["click 1 2"] },
+      "click 1 2 (error: mode_unavailable)",
+    ),
+  ).toMatchObject({
+    content: [{}, { text: FREEFALL_STOPPED_NOTE }],
+    details: { screenMode: "drive" },
+  });
 });
 
 test("a yes covers the same kind of step on the same surface", async () => {

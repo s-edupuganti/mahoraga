@@ -44,7 +44,8 @@ export async function makeFreefall(
   const opened = join(home, "opened");
   await mkdir(join(appPath, "Contents", "MacOS"), { recursive: true });
   const executable = join(appPath, "Contents", "MacOS", "Freefall");
-  await writeFile(executable, `#!/bin/sh\necho opened >> "${opened}"\n`);
+  const stopped = join(markerDir, "stopped-by-person");
+  await writeFile(executable, `#!/bin/sh\nrm -f "${stopped}"\necho opened >> "${opened}"\n`);
   await chmod(executable, 0o755);
   await writeFile(
     join(appPath, "Contents", "Info.plist"),
@@ -93,6 +94,11 @@ export async function makeFreefall(
   return {
     appPath,
     markerDir,
+    /** As Esc twice does: it answers, but refuses every step until it is opened again. */
+    stop: async () => {
+      await mkdir(markerDir, { recursive: true });
+      await writeFile(stopped, "");
+    },
     allow: async () => {
       accessibility = true;
       await record();
