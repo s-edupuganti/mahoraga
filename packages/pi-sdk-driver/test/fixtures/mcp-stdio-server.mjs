@@ -6,13 +6,15 @@
 // Freefall does: `(ok)`, or a batch stopped at `click 90 90` (denied) or, in guide mode, at the first
 // line that is not a drawing (refused). Connecting writes
 // `<markerDir>/initialized.txt`, so a test can tell a session started the server.
+// While `<markerDir>/mode` exists the mode is the one written there, as if someone picked it in
+// Freefall's own menu: nothing is announced. While `<markerDir>/no-frame` exists every look fails.
 // With `practice-only` as the second argument it is Freefall on its Demo model: the mode starts and
 // stays dry-run, every act line is simulated, and `freefall_point` has no pointer lane.
 // With `picked=<mode>` it is Freefall with that mode picked in its own menu: the mode starts there,
 // and only that mode and dry-run can be set. With `task=<checks>:<outcome>` it also has
 // `freefall_run_task`, `freefall_task_status`, which gives the outcome from that many checks on, and
 // `freefall_stop`, which adds a line to `<markerDir>/stopped.txt`.
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -115,7 +117,7 @@ async function act(lines) {
       reply.push(`${line} (denied: risk 1.00 (not confirmed))`);
       break;
     }
-    if (mode === "guide" && !DRAWS.test(line)) {
+    if (modeNow() === "guide" && !DRAWS.test(line)) {
       reply.push(`${line} (refused: guide mode never acts)`);
       break;
     }
@@ -130,6 +132,8 @@ const JPEG = Buffer.from(
 );
 let looks = 0;
 let mode = pickedMode ?? "guide";
+const modeFile = join(markerDir, "mode");
+const modeNow = () => (existsSync(modeFile) ? readFileSync(modeFile, "utf8") : mode);
 const tasks = [];
 
 const json = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
@@ -169,12 +173,16 @@ function setMode(next) {
 }
 
 function observe() {
+  if (existsSync(join(markerDir, "no-frame"))) {
+    const text = `Error executing tool ${OBSERVE_TOOL.name}: no screen frame`;
+    return { content: [{ type: "text", text }], isError: true };
+  }
   looks += 1;
   // Decoders ignore bytes after the end of the image, so each call's picture is distinct.
   const data = Buffer.concat([JPEG, Buffer.from(`look ${looks}`)]).toString("base64");
   return {
     content: [
-      { type: "text", text: JSON.stringify({ seq: looks, mode }) },
+      { type: "text", text: JSON.stringify({ seq: looks, mode: modeNow() }) },
       { type: "image", data, mimeType: "image/jpeg" },
     ],
   };
