@@ -1,24 +1,24 @@
 import type { Surface } from "../../contracts/mahoraga";
 import {
+  asScreenMode,
   isFastScreenTool,
   SCREEN_ACT_TOOLS,
   SCREEN_LOOK_TOOLS,
+  type ScreenMode,
   screenToolName,
 } from "../../contracts/screen-tools";
 import { plainShellCommands } from "../../contracts/shell-commands";
-import { surfaceOf } from "../../contracts/tool-surface";
+import { shellStepKind, surfaceOf } from "../../contracts/tool-surface";
 import type { ActionKind } from "./levels";
+
+export { SCREEN_MODES, type ScreenMode, screenModeFromResult } from "../../contracts/screen-tools";
 
 export interface ToolCallClass {
   readonly surface: Surface;
   readonly kind: ActionKind;
 }
 
-const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const CHAT_READ_TOOLS = new Set(["codemode", "tool_search"]);
-
-export const SCREEN_MODES = ["dry-run", "guide", "background", "drive"] as const;
-export type ScreenMode = (typeof SCREEN_MODES)[number];
 
 export const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
   "dry-run": "point",
@@ -27,31 +27,8 @@ export const MODE_KIND: Readonly<Record<ScreenMode, ActionKind>> = {
   drive: "drive",
 };
 
-function asScreenMode(value: unknown): ScreenMode | undefined {
-  return SCREEN_MODES.find((mode) => mode === value);
-}
-
 function modeKind(mode: ScreenMode | undefined): ActionKind {
   return mode ? MODE_KIND[mode] : "drive";
-}
-
-export function screenModeFromResult(
-  content: readonly { readonly type: string; readonly text?: string }[],
-): ScreenMode | undefined {
-  for (const part of content) {
-    if (part.type !== "text" || part.text === undefined) {
-      continue;
-    }
-    try {
-      const parsed: unknown = JSON.parse(part.text);
-      if (typeof parsed === "object" && parsed !== null && "mode" in parsed) {
-        return asScreenMode(parsed.mode);
-      }
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
 }
 
 /** Whether a call puts Freefall in a mode of its own; a task's `mode` stays set after the task. */
@@ -173,7 +150,7 @@ export function classifyToolCall(
   if (surface === "chat") {
     return { surface, kind: CHAT_READ_TOOLS.has(toolName) ? "read" : "write" };
   }
-  if (READ_TOOLS.has(toolName)) {
+  if (shellStepKind(toolName) === "read") {
     return { surface, kind: "read" };
   }
   return {

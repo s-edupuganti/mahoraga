@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import type { SessionRecord } from "../../../contracts/desktop-state";
 import type { TimelineTranscriptItem } from "../../../contracts/timeline-types";
+import { RunningLabel } from "../conversation/running-label";
 import { countSurfaces } from "./count-surfaces";
 import { ThreadActionsMenu } from "./thread-actions";
 import type { ThreadAction } from "./thread-actions";
@@ -10,7 +11,7 @@ import { formatRelativeTime } from "../../lib/string-utils";
 interface ChatHeaderActionsProps {
   readonly session: SessionRecord;
   readonly timeline: readonly TimelineTranscriptItem[];
-  readonly runningLabel: string;
+  readonly stepWord: string | undefined;
   readonly threadMenu: ThreadMenuState;
   readonly actions: readonly ThreadAction[] | undefined;
 }
@@ -23,7 +24,7 @@ interface ChatHeaderActionsProps {
 export function ChatHeaderActions({
   session,
   timeline,
-  runningLabel,
+  stepWord,
   threadMenu,
   actions,
 }: ChatHeaderActionsProps) {
@@ -44,7 +45,11 @@ export function ChatHeaderActions({
         </div>
       ) : null}
       <div className="chat-header__status">
-        {session.status === "running" ? runningLabel : formatRelativeTime(session.updatedAt)}
+        {session.status === "running" ? (
+          <RunningLabel startedAt={session.runningSince} stepWord={stepWord} />
+        ) : (
+          formatRelativeTime(session.updatedAt)
+        )}
       </div>
       <div
         className="chat-header__menu-wrap"

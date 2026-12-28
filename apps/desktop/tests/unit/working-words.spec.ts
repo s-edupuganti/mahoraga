@@ -1,0 +1,78 @@
+import { expect, test } from "@playwright/test";
+import type { TimelineTranscriptItem } from "../../contracts/timeline-types";
+import { freefallToolName, SCREEN_DO, withScreenMode } from "../../contracts/screen-tools";
+import { activeStepWord, thinkingWord } from "../../src/features/conversation/working-words";
+
+const createdAt = "2026-12-27T12:00:00.000Z";
+const prompt: TimelineTranscriptItem = {
+  kind: "message",
+  id: "u",
+  role: "user",
+  text: "go",
+  createdAt,
+};
+let calls = 0;
+function step(
+  toolName: string,
+  more: { readonly input?: unknown; readonly output?: unknown; readonly done?: boolean } = {},
+): TimelineTranscriptItem {
+  const callId = `call-${(calls += 1)}`;
+  const { done = more.output !== undefined, ...rest } = more;
+  const status = done ? "success" : "running";
+  return {
+    kind: "tool",
+    id: callId,
+    callId,
+    toolName,
+    status,
+    label: toolName,
+    createdAt,
+    ...rest,
+  };
+}
+const word = (...items: TimelineTranscriptItem[]) => activeStepWord([prompt, ...items]);
+
+test("a run starts at Adapting and moves on every three and a half seconds", () => {
+  expect(thinkingWord(0)).toBe("Adapting…");
+  expect(thinkingWord(3_499)).toBe("Adapting…");
+  expect(thinkingWord(3_500)).toBe("Attuning…");
+  expect(thinkingWord(9 * 3_500)).toBe("Deciding…");
+  expect(thinkingWord(10 * 3_500)).toBe("Adapting…");
+});
+
+test("a shell step says what it does", () => {
+  for (const name of ["read", "grep", "find", "ls"]) expect(word(step(name))).toBe("Reading…");
+  for (const name of ["edit", "write"]) expect(word(step(name))).toBe("Editing…");
+  for (const name of ["bash", "powershell"]) expect(word(step(name))).toBe("Executing…");
+});
+
+test("a screen step says how it uses the screen, by the mode Freefall last gave", () => {
+  const observe = freefallToolName("observe");
+  const act = freefallToolName("act");
+  const looked = (mode: string) =>
+    step(observe, { output: { content: [{ type: "text", text: JSON.stringify({ mode }) }] } });
+  expect(word(step(observe))).toBe("Observing…");
+  for (const [mode, expected] of [
+    ["guide", "Guiding…"],
+    ["background", "Acting…"],
+    ["drive", "Driving…"],
+  ] as const) {
+    expect(word(looked(mode), step(act))).toBe(expected);
+    const acted = step(act, { output: { content: [], details: withScreenMode({}, mode) } });
+    expect(word(acted, step(act))).toBe(expected);
+    expect(word(step(freefallToolName("run_task"), { input: { text: "x", mode } }))).toBe(expected);
+  }
+  expect(word(step(act))).toBe("Acting…");
+  expect(word(step(SCREEN_DO, { input: { lines: [] } }))).toBe("Observing…");
+  expect(word(looked("drive"), step(SCREEN_DO, { input: { lines: ["click 1 2"] } }))).toBe(
+    "Driving…",
+  );
+});
+
+test("the step inside a script gives the word, and no step gives none", () => {
+  expect(word(step("codemode"), step("read"))).toBe("Reading…");
+  expect(word(step("codemode"))).toBeUndefined();
+  expect(word(step("bash", { done: true }))).toBeUndefined();
+  expect(word(step("mcp__mail__search"))).toBeUndefined();
+  expect(activeStepWord([step("bash"), prompt])).toBeUndefined();
+});
