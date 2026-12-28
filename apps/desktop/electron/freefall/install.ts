@@ -40,8 +40,9 @@ export function createFreefallInstaller(options: {
   readonly destination: string;
   readonly fetch: (url: string, init: { readonly signal: AbortSignal }) => Promise<Response>;
   readonly darwin?: number;
+  readonly exec?: (file: string, args: readonly string[]) => Promise<unknown>;
 }): FreefallInstaller {
-  const { release, destination } = options;
+  const { release, destination, exec = execFileAsync } = options;
   let percent: number | undefined;
   let running: Promise<void> | undefined;
 
@@ -106,14 +107,20 @@ export function createFreefallInstaller(options: {
     try {
       await download(image);
       await mkdir(mount);
-      await execFileAsync("/usr/bin/hdiutil", [
+      await exec("/usr/bin/hdiutil", [
         ...["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount],
         image,
       ]);
+      let copied = false;
       try {
-        await execFileAsync("/usr/bin/ditto", [path.join(mount, "Freefall.app"), staged]);
+        await exec("/usr/bin/ditto", [path.join(mount, "Freefall.app"), staged]);
+        copied = true;
       } finally {
-        await execFileAsync("/usr/bin/hdiutil", ["detach", "-force", mount]);
+        await exec("/usr/bin/hdiutil", ["detach", "-force", mount]).catch((error: unknown) => {
+          // After a failed copy, that failure is the one to report.
+          if (copied) throw error;
+          console.error("[freefall] unmounting the download failed", error);
+        });
       }
       if (!existsSync(freefallPython(staged))) {
         throw new Error("The download has no Freefall in it. Nothing was installed.");
