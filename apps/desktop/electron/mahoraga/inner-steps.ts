@@ -1,14 +1,26 @@
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import type { NestedOutput, NestedOutputs } from "@pi-gui/session-driver";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
+import { undoMarkOf } from "../../contracts/undo-mark";
 import type { ScreenMode } from "./surface";
 
 const MAX_SAVED_BYTES = 32 * 1024;
 
 export function innerStepOutput(
-  { toolName, content, isError }: ToolResultEvent,
+  { toolName, input, content, isError }: ToolResultEvent,
   mode: ScreenMode | undefined,
 ): NestedOutput | undefined {
+  if (toolName === "bash") {
+    // Pi can omit even short inputs after 32 KiB across the script (8 KiB for one step).
+    // Keep just the same fixed labels the live row shows, never the command or its result.
+    const shellUndoMark = undoMarkOf({
+      toolName,
+      input,
+      output: { content },
+      status: isError ? "error" : "success",
+    });
+    return shellUndoMark ? { details: { shellUndoMark } } : undefined;
+  }
   const tool = screenToolName(toolName);
   if (tool === undefined || !SCREEN_ACT_TOOLS.has(tool)) return undefined;
   const replies = !isError && tool !== "run_task";
@@ -36,8 +48,12 @@ export function nestedOutputsOf(
 ): NestedOutputs | undefined {
   const saved: Record<string, NestedOutput> = {};
   let bytes = 0;
-  for (const [id, output] of outputs) {
-    if (!id.startsWith(`${callId}/`)) continue;
+  // Reserve space for the short shell marks before any large screen replies.
+  const priority = (output: NestedOutput) => (output.details?.shellUndoMark ? 0 : 1);
+  const steps = [...outputs]
+    .filter(([id]) => id.startsWith(`${callId}/`))
+    .sort(([, a], [, b]) => priority(a) - priority(b));
+  for (const [id, output] of steps) {
     const key = id.slice(callId.length + 1);
     const size = Buffer.byteLength(JSON.stringify({ [key]: output }));
     if (bytes + size > MAX_SAVED_BYTES) continue;
