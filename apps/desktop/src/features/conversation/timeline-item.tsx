@@ -300,6 +300,8 @@ function TimelineToolCallItem({
   const screenOutcome = screenOutcomeOf(item);
   const status = screenOutcome === "failed" ? "error" : item.status;
   const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
+  const screenStatus =
+    screenOutcome === "unclear" ? "unclear" : stoppedShort ? "stopped" : undefined;
   const compactLabel =
     screenWords ??
     (extensionLabel === undefined
@@ -363,7 +365,7 @@ function TimelineToolCallItem({
             )}
             {practised
               ? null
-              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${stoppedShort ? "stopped" : statusLabel(status)}`}
+              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${screenStatus ?? statusLabel(status)}`}
           </span>
         </button>
         {filePath && onViewFileInDiff ? (

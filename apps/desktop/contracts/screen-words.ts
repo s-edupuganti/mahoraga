@@ -1,7 +1,7 @@
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
 import {
   freefallStepOf,
-  onlyPointed,
+  displayOnlyStep,
   type ScreenOutcome,
   screenOutcomeOf,
   screenRefusalOf,
@@ -71,7 +71,10 @@ function actionVerb(step: Step, commands: readonly string[]): string {
   if (outcome === "practised") return "Only practised";
   if (outcome === "unclear") return "Screen step";
   const mode = step.status === "success" ? screenModeOf(step.output) : undefined;
-  const effect = onlyPointed(step) ? "points" : screenModeEffect(mode);
+  const display = displayOnlyStep(step);
+  if (display === "waits" && outcome === "ran") return "Waited";
+  if (display === "tells") return "Screen step";
+  const effect = display === "points" ? "points" : screenModeEffect(mode);
   if (effect === undefined) return "Screen step";
   if (outcome === "partly") return effect === "points" ? "Partly pointed" : "Partly done";
   if (effect === "points") return "Pointed";

@@ -9,6 +9,7 @@ import {
   screenModeEffect,
   screenModeOf,
   screenToolName,
+  waitsOnScreen,
   waitsOrTells,
 } from "./screen-tools";
 import type { TimelineToolCall } from "./timeline-types";
@@ -30,11 +31,13 @@ export interface ScreenWorkDetails {
   readonly screenWork: { readonly model: string; readonly outcome: ScreenOutcome };
 }
 
-const NOT_RUN = /^(?:denied|refused|skipped|not drawn):/;
+const NOT_RUN = /^(denied|refused|skipped|not drawn|not run|not pressed):/;
 // Other errors, such as a lost acknowledgement, can follow input that was already sent.
 const NOTHING_SENT =
-  /^error: (?:stale_target|no_target_app|off_target_\w+|element_disabled|background_focus|open_not_found|secure_field|guide_mode|mode_unavailable|no pointer lane|held|denied)(?::|$)/;
-const TOOK_THE_LINE = /^ok(?:,|$)/;
+  /^error: (stale_target|no_target_app|off_target_(?:app|element|window)|element_disabled|background_focus|open_not_found|secure_field|guide_mode|mode_unavailable|no pointer lane|held|denied)(?::|$)/;
+// Freefall can append a menu, selection or focus report to a successful line.
+const ACKNOWLEDGED =
+  /^ok(?:$|, (?:its menu (?:is open now|closed)|no menu showed|its list of suggestions is open now|its window came to the front first|the file is selected now|the row's look changed after the press|into |typed into a secure field, not read back))/;
 /** Starts what Mahoraga adds to a reply, so it is not read as one of Freefall's own lines. */
 const NOTE_START = "Mahoraga: ";
 /** What the agent reads below a reply with `mode_unavailable`: a person has to lift the stop. */
@@ -47,20 +50,64 @@ const TASK = /^task\b/i;
 /** The outcome Freefall appends to a line, as in `click 1 2 (ok)`; quoted text may hold brackets. */
 function outcomeOf(line: string): string | undefined {
   if (!line.endsWith(")")) return undefined;
+  let start = -1;
   let depth = 0;
   let quoted = false;
-  for (let index = line.length - 1; index >= 0; index -= 1) {
+  // Require a complete final group. A truncated denial can itself end with "(ok)".
+  for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
-    if (char === '"' && (/\\*$/.exec(line.slice(0, index))?.[0].length ?? 0) % 2 === 0) {
-      quoted = !quoted;
-    } else if (!quoted && char === ")") {
+    if (char === "\\") index += 1;
+    else if (char === '"') quoted = !quoted;
+    else if (!quoted && char === "(") {
+      if (depth === 0) start = index;
       depth += 1;
-    } else if (!quoted && char === "(") {
-      depth -= 1;
-      if (depth === 0) return line.slice(index + 1, -1);
+    } else if (!quoted && char === ")") {
+      if (--depth < 0) return undefined;
+      if (depth === 0 && index !== line.length - 1) start = -1;
     }
   }
-  return undefined;
+  return !quoted && depth === 0 && start > 1 && line[start - 1] === " "
+    ? line.slice(start + 1, -1)
+    : undefined;
+}
+
+interface LineResult {
+  readonly kind: "ok" | "simulated" | "stopped" | "unclear" | "pointerDone" | "pointerStopped";
+  /** Only fixed vocabulary reaches logs. Reasons and readbacks can quote the screen. */
+  readonly word: string;
+}
+
+function lineResult(line: string): LineResult {
+  const ending = outcomeOf(line) ?? "";
+  const stopped = NOT_RUN.exec(ending)?.[1];
+  if (stopped) return { kind: "stopped", word: stopped.replace(" ", "-") };
+  const code = NOTHING_SENT.exec(ending)?.[1];
+  if (code) return { kind: "stopped", word: "error:" + code.replaceAll(" ", "-") };
+  if (ending.startsWith("error:")) return { kind: "unclear", word: "error" };
+  if (ending.startsWith("pointer ")) {
+    return {
+      kind: /^pointer (?:done|pressed)\b/.test(ending) ? "pointerDone" : "pointerStopped",
+      word: "pointer",
+    };
+  }
+  if (/^(?:simulated|ok, (?:simulated(?:, would ask user)?|would ask user))$/.test(ending)) {
+    return { kind: "simulated", word: "simulated" };
+  }
+  if (
+    /^(?:unconfirmed:|sent, )/.test(ending) ||
+    /, (?:did nothing|text not in the field|stopped)$/.test(ending)
+  ) {
+    return { kind: "unclear", word: "unconfirmed" };
+  }
+  return ACKNOWLEDGED.test(ending)
+    ? { kind: "ok", word: "ok" }
+    : { kind: "unclear", word: "unknown" };
+}
+
+/** A safe, per-line explanation of the aggregate screen outcome. */
+export function screenReplyWords(output: unknown): string | undefined {
+  const words = replyLines(output).map((line) => lineResult(line).word);
+  return words.length ? words.join(",") : undefined;
 }
 
 function replyLines(output: unknown): readonly string[] {
@@ -80,13 +127,26 @@ export function isMahoragaNote(line: string): boolean {
   return line.startsWith(NOTE_START);
 }
 
-function askedLineCount(input: unknown): number {
+function askedLines(input: unknown): readonly unknown[] {
   return typeof input === "object" &&
     input !== null &&
     "lines" in input &&
     Array.isArray(input.lines)
-    ? input.lines.length
-    : 0;
+    ? input.lines
+    : [];
+}
+
+/** An acknowledgement for an overlay cannot prove a click ran, or vice versa.
+ * Only compare corresponding lines. A pointer can expand one request into several. */
+function contradictsRequest(input: unknown, lines: readonly string[], index: number): boolean {
+  const asked = askedLines(input);
+  const line = lines[index];
+  const request = asked[index];
+  if (lines.length !== asked.length || !line || typeof request !== "string") return false;
+  return (
+    (waitsOrTells(request) || drawsOnScreen(request)) !==
+    (waitsOrTells(line) || drawsOnScreen(line))
+  );
 }
 
 function fastDetailsOf(output: unknown): FastScreenDetails | undefined {
@@ -112,7 +172,11 @@ export function screenWorkOf({
 export function freefallStepOf(step: Step): Step {
   if (!isFastScreenTool(step.toolName)) return step;
   const tool =
-    step.toolName === SCREEN_TASK ? "run_task" : askedLineCount(step.input) > 0 ? "act" : "observe";
+    step.toolName === SCREEN_TASK
+      ? "run_task"
+      : askedLines(step.input).length > 0
+        ? "act"
+        : "observe";
   const inner = { ...step, toolName: freefallToolName(tool) };
   const details = fastDetailsOf(step.output);
   if (step.status !== "success" || details === undefined) return inner;
@@ -154,26 +218,27 @@ export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
   let shown = false;
   let acted = false;
   let practised = false;
-  let stopped = tool === "act" && lines.length < askedLineCount(step.input);
-  const pointerEnds: string[] = [];
-  for (const line of lines) {
-    const outcome = outcomeOf(line);
-    if (outcome === undefined) return "unclear";
-    if (outcome.startsWith("pointer ")) pointerEnds.push(outcome);
-    else if (TOOK_THE_LINE.test(outcome)) {
+  let stopped = tool === "act" && lines.length < askedLines(step.input).length;
+  const pointerEnds: LineResult["kind"][] = [];
+  for (const [index, line] of lines.entries()) {
+    const { kind } = lineResult(line);
+    if (kind === "unclear") return "unclear";
+    if (kind === "stopped") stopped = true;
+    else if (kind === "simulated") practised = true;
+    else if (kind === "ok") {
+      if (tool === "act" && contradictsRequest(step.input, lines, index)) return "unclear";
       const harmless = waitsOrTells(line) || MOVES_OR_LISTS.test(line);
-      if (/^ok, simulated\b/.test(outcome)) practised = true;
-      else if (drawsOnScreen(line)) shown = true;
+      if (drawsOnScreen(line)) shown = true;
       else if (mode === "dry-run" && (confirmed || harmless)) practised = true;
       else acted ||= !harmless;
-    } else if (NOT_RUN.test(outcome) || NOTHING_SENT.test(outcome)) stopped = true;
-    else return "unclear";
+    } else pointerEnds.push(kind);
   }
+  if (acted && tool === "act" && onlyPoints(step.input)) return "unclear";
   // Freefall never acts in these modes, so it was in another one.
   if (acted && screenModeEffect(mode) === "points") return "unclear";
   // The pointer's own summary does not say what it sent; only the lines before it do.
   const explained = pointerEnds.every((end) =>
-    /^pointer (?:done|pressed)\b/.test(end) ? shown || acted || practised || stopped : stopped,
+    end === "pointerDone" ? shown || acted || practised || stopped : stopped,
   );
   if (!explained) return "unclear";
   if (!stopped) return practised && !acted ? "practised" : "ran";
@@ -191,25 +256,46 @@ export function foundFreefallStopped(step: Step): boolean | undefined {
   if (step.status !== "success" || (tool !== "act" && tool !== "point")) return undefined;
   let stopped: boolean | undefined;
   for (const line of replyLines(step.output)) {
-    const outcome = outcomeOf(line);
-    if (outcome === "error: mode_unavailable") stopped = true;
+    const { kind, word } = lineResult(line);
+    if (word === "error:mode_unavailable") stopped = true;
     // Freefall answers these lines itself, without its app.
-    else if (outcome && TOOK_THE_LINE.test(outcome) && !waitsOrTells(line) && !TASK.test(line)) {
+    else if (kind === "ok" && !waitsOrTells(line) && !TASK.test(line)) {
       stopped = false;
     }
   }
   return stopped;
 }
 
-/** Whether Freefall ran a step that could only draw or point, in whatever mode. */
-export function onlyPointed(asked: Step): boolean {
+/** A purely visual or idle step has no app change to undo. Never infer this from a
+ * truncated reply if an acting line was requested, or ignore contrary evidence. */
+export function displayOnlyStep(asked: Step): "points" | "waits" | "tells" | undefined {
   const step = freefallStepOf(asked);
-  const outcome = screenOutcomeOf(step);
-  return (
-    screenToolName(step.toolName) === "act" &&
-    onlyPoints(step.input) &&
-    (outcome === "ran" || outcome === "partly")
-  );
+  if (screenToolName(step.toolName) !== "act") return undefined;
+  const lines = replyLines(step.output);
+  const harmlessRequest = onlyPoints(step.input);
+  if (harmlessRequest && step.status !== "success") return "tells";
+  if (!harmlessRequest && (!lines.length || lines.length !== askedLines(step.input).length)) {
+    return undefined;
+  }
+  let drew = false;
+  let waited = false;
+  for (const [index, line] of lines.entries()) {
+    const { kind } = lineResult(line);
+    if (kind === "stopped" || kind === "simulated") continue;
+    if (
+      kind === "unclear" &&
+      harmlessRequest &&
+      (drawsOnScreen(line) || waitsOrTells(line) || !outcomeOf(line))
+    ) {
+      continue;
+    }
+    if (kind !== "ok" || contradictsRequest(step.input, lines, index)) return undefined;
+    if (drawsOnScreen(line)) drew = true;
+    else if (waitsOnScreen(line)) waited = true;
+    else if (!waitsOrTells(line)) return undefined;
+  }
+  if (drew) return "points";
+  return harmlessRequest ? (waited ? "waits" : "tells") : undefined;
 }
 
 export function screenRefusalOf(asked: Step): string | undefined {

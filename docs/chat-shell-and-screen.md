@@ -143,6 +143,8 @@ The agent is told only about screen tools that can work. `electron/freefall/exte
 
 ## Where the three really differ
 
+See the [Freefall tool, mode and reply reference](freefall-replies.md) to match a thread row with the corresponding run log entry.
+
 The layer does not hide these, because hiding them would be wrong:
 
 - **Freefall has a mode, and it changes what a step means.** The same click may be refused, only practised or really made. The extension remembers the last mode Freefall reported, one for all threads. It forgets it when a step may have changed it, when a screen step fails (a look too), and when Freefall goes away or comes back. The mode is then unknown and the next action counts as Drive, until a look settles it. A look that began before the newest change or look is ignored, since what it saw is older.

@@ -203,7 +203,7 @@ test("acting and checking in one call asks the model fewer times", async () => {
       expect(roundTrips(log).map(([trips]) => trips)).toEqual([6, 3]);
       for (const [, ms] of roundTrips(log)) expect(ms).toBeGreaterThan(0);
       expect(log).toMatch(/ step\.finished .*tool=screen_do .*mode=background outcome=ran /);
-      expect(log.match(/ step\.finished .*freefall_act .*outcome=ok/g)).toHaveLength(4);
+      expect(log.match(/ step\.finished .*freefall_act .*outcome=ran replies=ok/g)).toHaveLength(4);
       expect(log.match(/ step\.started .*freefall_observe/g)).toHaveLength(5);
       expect(log).not.toContain("Calculator");
     } finally {
@@ -220,6 +220,35 @@ test("acting and checking in one call asks the model fewer times", async () => {
       await secondRun.close();
     }
   } finally {
+    await app.server.close();
+  }
+});
+
+test("a wait, an overlay and a refused click agree with the log and have no undo mark", async () => {
+  const app = await setUp(["picked=drive"], () => [
+    { tool: screen("observe"), args: {} },
+    { tool: screen("act"), args: { lines: ["wait 100"] } },
+    { tool: screen("act"), args: { lines: ["point 10 20", "click 90 90"] } },
+    { tool: "screen_do", args: { lines: ["wait 100"] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Wait thread");
+    await send(window, "Check steps");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Check steps");
+    const rows = labels(window);
+    await expect(rows.locator("[data-undo-mark]")).toHaveCount(0);
+    await expect(rows.nth(1)).toContainText("Waited: wait 100");
+    await expect(rows.nth(2)).toContainText("Partly pointed");
+    await expect(rows.nth(2)).toContainText("stopped");
+    await expect(rows.nth(3)).toContainText("Waited: wait 100");
+    const log = await app.log();
+    expect(log).toMatch(/freefall_act .*outcome=partly replies=ok,denied/);
+    expect(log).toMatch(/freefall_act .*outcome=ran replies=ok/);
+    expect(log).toMatch(/tool=screen_do .*outcome=ran/);
+  } finally {
+    await harness.close();
     await app.server.close();
   }
 });

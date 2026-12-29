@@ -223,6 +223,9 @@ test("a reply that does not say whether the step ran makes no claim", () => {
     "click 10 20 (error: no acknowledgement)",
     "click 10 20 (error: target_changed)",
     "click 10 20 (maybe)",
+    "click 10 20 (denied: risky element (ok)",
+    "click 10 20 (ok, simulatedElsewhere)",
+    "(ok)",
   ]) {
     expect(replied("act", CLICK, "drive", reply), reply).toBe("Screen step: click 10 20");
   }
@@ -342,4 +345,18 @@ test("a failure that is not Freefall's own refusal gives no reason of its", () =
   expect(
     screenRefusalWords({ ...refused("set_mode", {}, text), status: "success" }),
   ).toBeUndefined();
+});
+
+test("a wait is not a drawing and contrary replies are not proof of success", () => {
+  for (const mode of ["drive", "guide", "background", undefined]) {
+    expect(replied("act", { lines: ["wait 100"] }, mode, "wait 100 (ok)")).toBe("Waited: wait 100");
+    expect(replied("act", { lines: ["wait 100"] }, mode, "click 1 2 (ok)")).toBe(
+      "Screen step: wait 100",
+    );
+  }
+  expect(replied("act", CLICK, "drive", "point 10 20 (ok)")).toBe("Screen step: click 10 20");
+  expect(replied("act", CLICK, "drive", "wait 50 (ok)")).toBe("Screen step: click 10 20");
+  expect(replied("act", CLICK, "drive", "click 10 20 (ok, something new)")).toBe(
+    "Screen step: click 10 20",
+  );
 });

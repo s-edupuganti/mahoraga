@@ -128,7 +128,7 @@ test("a screen step a script ran reads the same after the thread is reopened", a
   expect(live).toEqual([
     ["Screen step: click 1 1", MAYBE],
     ["Looked at the screen", undefined],
-    ["Pointed: point 10 20", undefined],
+    ["Screen step: point 10 20", undefined],
     ["Pointed: Show Export", undefined],
     ["Looked at the screen", undefined],
     ["Clicked: click 10 20", ACTS],
@@ -146,7 +146,7 @@ test("a script step saved without its mode makes no claim", async () => {
   const { older } = await runScript([look("guide"), act(["point 10 20"])]);
   expect(older).toEqual([
     ["Looked at the screen", undefined],
-    ["Screen step: point 10 20", MAYBE],
+    ["Screen step: point 10 20", undefined],
   ]);
 });
 

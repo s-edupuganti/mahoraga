@@ -126,6 +126,7 @@ test("a mode Freefall changed on its own is not trusted: a click is never called
       await ask(JUST_CLICK);
       await finished();
       await expect(lastRow.locator(".timeline-tool__label")).toHaveText("Screen step: click 10 20");
+      await expect(lastRow.locator(".timeline-tool__meta-inline")).toHaveText(/unclear$/);
       await expect(mark).toHaveAttribute("data-undo-mark", "May have acted in a live app");
       await expect(mark).toBeVisible();
       await window.screenshot({ path: join(ARTIFACTS, "click-under-old-mode.png") });
