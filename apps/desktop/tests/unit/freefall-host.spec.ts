@@ -2,8 +2,9 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { expect, test } from "@playwright/test";
-import { createFreefallHost } from "../../electron/freefall/host";
+import { createFreefallHost, QUIT_SCRIPT } from "../../electron/freefall/host";
 
 let home: string;
 let servers: Server[] = [];
@@ -210,4 +211,47 @@ test("when none can be used, what one of them said is the answer", async () => {
     kind: "error",
     message: "unauthorized",
   });
+});
+
+function runningApp(bundlePath: string | undefined, quits: string[]) {
+  return {
+    bundleURL: {
+      isNil: () => bundlePath === undefined,
+      path: bundlePath === undefined ? undefined : { js: bundlePath },
+    },
+    get terminate() {
+      quits.push(bundlePath ?? "no bundle");
+      return true;
+    },
+  };
+}
+
+test("the quit script passes over a running program that has no bundle", () => {
+  const quits: string[] = [];
+  const apps = [
+    runningApp("/Applications/Notes.app", quits),
+    runningApp(undefined, quits),
+    runningApp("/Applications/Freefall.app", quits),
+  ];
+  const run = runInNewContext(`${QUIT_SCRIPT}; run`, {
+    ObjC: { import: () => undefined },
+    $: {
+      NSWorkspace: {
+        sharedWorkspace: {
+          runningApplications: {
+            count: apps.length,
+            objectAtIndex: (index: number) => apps[index],
+          },
+        },
+      },
+    },
+  }) as (args: string[]) => void;
+  run(["/Applications/Freefall.app"]);
+  expect(quits).toEqual(["/Applications/Freefall.app"]);
+});
+
+test("quitting an app that is not open ends without an error on a real Mac", async () => {
+  test.skip(process.platform !== "darwin", "asks macOS for its running programs");
+  const appPath = join(home, "Freefall.app");
+  await createFreefallHost({ home, appPath }).quit(appPath);
 });
