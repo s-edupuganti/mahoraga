@@ -185,7 +185,8 @@ async function followTask(
   if (typeof id !== "number") {
     return { problem: "The task could not be followed: Freefall gave no task id." };
   }
-  const limit = AbortSignal.timeout(seconds * 1_000);
+  // Node requires whole milliseconds, even when 1.001 seconds scales to 1000.9999999999999.
+  const limit = AbortSignal.timeout(Math.round(seconds * 1_000));
   const ended = signal ? AbortSignal.any([signal, limit]) : limit;
   let status: Content | undefined;
   while (!ended.aborted) {
