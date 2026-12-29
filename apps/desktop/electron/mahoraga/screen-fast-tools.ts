@@ -6,7 +6,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { wasHeldBack } from "../../contracts/held-step";
+import { notRunReason, wasHeldBack } from "../../contracts/held-step";
 import { foundFreefallStopped, type FastScreenDetails } from "../../contracts/screen-outcome";
 import {
   freefallToolName,
@@ -25,6 +25,8 @@ export const POLL_MS = 300;
 export const POST_ACT_SETTLE_MS = 350;
 /** Right after typing, or right before it, Freefall may lose a key press and still answer ok. */
 export const KEY_PACE_MS = 100;
+/** Freefall 0.4 counts every line, including the waits added below. */
+export const MAX_ACT_LINES = 12;
 const MAX_POLLS = 200;
 const DEFAULT_SECONDS = 60;
 const MAX_SECONDS = 300;
@@ -36,8 +38,7 @@ type FastResult = AgentToolResult<FastScreenDetails>;
 
 const DO_INPUT = Type.Object({
   lines: Type.Array(Type.String(), {
-    description:
-      "Freefall command lines, run in order: open, click, double, drag, scroll, type, press, wait or point, in the form your instructions give. Put predictable steps in one call, and a step that deletes, publishes, sends or pays in a call of its own. Leave empty to only look.",
+    description: `Freefall command lines, run in order. At most ${MAX_ACT_LINES} lines including a wait added between type and press in either order. Put a step that deletes, publishes, sends or pays in a call of its own. Leave empty to only look.`,
   }),
 });
 
@@ -127,6 +128,16 @@ function withoutLook(step: Outcome, stopped = false): FastResult {
   return { content: [...content, textPart(note)], details };
 }
 
+/** Reject the whole batch. Splitting it could send inputs after a refusal or a screen change. */
+export function batchRefusal(count: number): string | undefined {
+  return count > MAX_ACT_LINES
+    ? notRunReason(
+        "screen",
+        `the batch has ${count} lines including waits. Freefall accepts at most ${MAX_ACT_LINES}. No input was sent and none ran. Plan a shorter batch and check its result before continuing.`,
+      )
+    : undefined;
+}
+
 export async function runLines(
   { lines }: Static<typeof DO_INPUT>,
   signal: AbortSignal | undefined,
@@ -140,6 +151,13 @@ export async function runLines(
   }
   const act = freefallToolName("act");
   const paced = paceLines(lines);
+  const refusal = batchRefusal(paced.length);
+  if (refusal) {
+    return {
+      content: [textPart(refusal)],
+      details: { step: { status: "error", replies: 1 } },
+    };
+  }
   const done = await ctx.executeTool(act, { lines: paced });
   // A step that was held back is an error too.
   if (done.isError) return withoutLook(done);

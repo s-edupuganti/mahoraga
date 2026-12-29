@@ -25,7 +25,7 @@ import { everyTimeReason } from "./every-time";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
-import { fastScreenTools } from "./screen-fast-tools";
+import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import type { StoppedScreen } from "./stopped-screen";
@@ -250,6 +250,15 @@ export function createMahoragaExtension(options: {
         };
       };
       const first = judge();
+      if (
+        first.decision !== "block" &&
+        screenToolName(event.toolName) === "act" &&
+        "lines" in event.input
+      ) {
+        const { lines } = event.input;
+        const reason = Array.isArray(lines) && batchRefusal(lines.length);
+        if (reason) return { block: true, reason };
+      }
       if (first.decision === "allow") {
         letRun(event);
         return undefined;

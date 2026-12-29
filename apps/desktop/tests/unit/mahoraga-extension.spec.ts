@@ -1008,3 +1008,19 @@ test("a stop reaches a step that waits behind another question", async () => {
   expect(await second).toMatchObject({ block: true });
   expect(harness.asked).toHaveLength(1);
 });
+
+test("a direct Freefall act over 12 lines is held before approval, even in Drive", async () => {
+  for (const level of ["drive", "look"] as const) {
+    const harness = await load(level);
+    const lines = Array.from({ length: 13 }, () => "click 1 2");
+    const blocked = await harness.call(screen("act"), { lines });
+    expect(blocked).toMatchObject({
+      block: true,
+      reason: expect.stringMatching(/13 lines.*at most 12.*none ran/i) as string,
+    });
+    expect(isHeld(blocked)).toBe(true);
+    expect(harness.asked).toEqual([]);
+    expect(await harness.call(screen("act"), { lines: lines.slice(1) })).toBeUndefined();
+    expect(harness.asked).toHaveLength(level === "look" ? 1 : 0);
+  }
+});

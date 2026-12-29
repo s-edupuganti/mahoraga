@@ -359,3 +359,32 @@ test("at the point level pointing asks nothing in drive mode, and the click afte
     await app.server.close();
   }
 });
+
+test("an oversized screen_do shows one stopped row and returns the reason without sending input", async () => {
+  const lines = [
+    'type "a"',
+    "press tab",
+    'type "b"',
+    "press tab",
+    'type "c"',
+    "press tab",
+    'type "d"',
+  ];
+  const app = await setUp(["picked=drive"], () => [{ tool: "screen_do", args: { lines } }]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Batch limit");
+    await send(window, "Check batch size");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Check batch size");
+    await expect(labels(window)).toHaveCount(1);
+    await expect(labels(window).locator(".timeline-tool__label")).toContainText("Not done");
+    await expect(labels(window).locator(".timeline-tool__meta-inline")).toContainText("stopped");
+    const last = app.requestsFor("Check batch size").at(-1);
+    expect(last && newestTurn(last).results.at(-1)?.content).toContain("none ran");
+    expect(await app.log()).not.toMatch(/ step\.finished .*freefall_(act|observe) /);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});

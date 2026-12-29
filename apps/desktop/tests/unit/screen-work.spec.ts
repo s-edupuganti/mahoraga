@@ -700,3 +700,15 @@ test("at talk nothing about the screen is offered", async () => {
   expect(pi.steps).toEqual([]);
   expect(pi.requests.eyes).toEqual([]);
 });
+
+test("the delegated worker gets an oversized batch back without dispatch", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [act(...Array.from({ length: 13 }, () => "press tab")), { text: "Done." }],
+  });
+  await pi.session.prompt("Open it.");
+  expect(pi.steps).toEqual([]);
+  expect(pi.requests.eyes.at(-1)?.text).toContain("none ran");
+  expect(pi.result()).toContain("1 not done");
+});

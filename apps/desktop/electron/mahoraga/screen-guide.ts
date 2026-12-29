@@ -1,6 +1,7 @@
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import { screenToolName } from "../../contracts/screen-tools";
 import { decide } from "./levels";
+import { KEY_PACE_MS, MAX_ACT_LINES } from "./screen-fast-tools";
 import { MODE_KIND, SCREEN_MODES } from "./surface";
 
 /** Sent in every thread without a screen, so it is short and asks for silence about it. */
@@ -13,13 +14,15 @@ const MODES = `- guide: you can only draw. Clicks are refused.
 - dry-run: nothing really happens, even when a reply says ok. Never report a dry-run or simulated step as done.`;
 
 /** Read from Freefall 0.3.1: its `CommandParser`, `EventPlanner` and `Executor`. */
-const LINES = `- The lines, with X Y in pixels. Take places only from the newest picture: older ones show a screen that has changed.
+const LINES = `- Use X Y pixels only from the newest picture.
   \`open "App"\` (or a folder), \`click X Y [left|right]\`, \`double X Y\`, \`drag X1 Y1 X2 Y2\`, \`scroll X Y DX DY\` (DY above 0 goes down)
   \`type "text"\`, \`press cmd+l\`, \`press return\`, \`press tab\`, \`wait 300\` (milliseconds, at most 10000), \`point X Y "label"\`
-  One line Freefall cannot read, or a place outside the picture, refuses the whole call before anything runs.
-- Put predictable steps in one call: \`open "Calculator"\`, \`wait 400\`, \`type "7+5"\`, \`press return\`. Look again before you click on something a step only just brought up.
-- Prefer keyboard shortcuts to clicks where the app has a reliable one, such as cmd+l, cmd+t, tab and return. To switch apps use \`open\`, not cmd+tab or cmd+space, which background mode refuses.
-- A step that deletes, publishes, sends or pays goes in a call of its own, after a look, so the person can be asked about exactly that. This includes a \`press return\` that sends.`;
+  An invalid line or off-screen point blocks the whole call.
+- Use at most ${MAX_ACT_LINES} lines. screen_do adds a \`wait ${KEY_PACE_MS}\` between type and press in either order. Oversized batches run nothing.
+- Freefall can ask for confirmation on a direct click on an unknown target even in Drive. Never bypass a prompt or refusal, and never retry an uncertain action automatically.
+- Put predictable steps in one call: \`open "Calculator"\`, \`wait 400\`, \`type "7+5"\`, \`press return\`. Look again before clicking a new target.
+- Prefer keyboard shortcuts like cmd+l, cmd+t, tab and return. Switch apps with \`open\`, not cmd+tab or cmd+space, which background mode refuses.
+- A step that deletes, publishes, sends or pays goes in a call of its own, after a look. This includes a \`press return\` that sends.`;
 
 const NO_DETOURS = `- Do the work yourself. Never ask the person to click, open or bring something forward for you. If the mode Freefall is in cannot do the job, or a call answers "drive requires explicit app consent", stop and say so once, naming the switch: Drive is turned on in Mahoraga, under Settings > General > Open setup > Turn on Drive. Never send the person to Freefall's own settings.`;
 

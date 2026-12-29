@@ -538,3 +538,40 @@ test("a five-minute wait stays inside pi's limit of 256 recorded inner steps", (
   expect(pollEvery(60)).toBe(POLL_MS);
   expect((300 * 1_000) / pollEvery(300)).toBeLessThanOrEqual(200);
 });
+
+const ALTERNATING = [
+  'type "a"',
+  "press tab",
+  'type "b"',
+  "press tab",
+  'type "c"',
+  "press tab",
+  'type "d"',
+];
+
+test("screen_do refuses over 12 lines after pacing without acting, looking or splitting", async () => {
+  for (const lines of [ALTERNATING, Array.from({ length: 13 }, () => "click 1 2")]) {
+    const harness = await load("drive", "drive", acting("drive", []));
+    const result = await harness.run("screen_do", { lines });
+    expect(harness.steps).toEqual([]);
+    expect(result.texts[0]).toMatch(/13 lines.*at most 12.*none ran.*shorter/i);
+    expect(result).toMatchObject({ pictures: 0, outcome: "stopped", mark: undefined });
+    expect(result.words).toMatch(/^Not done: /);
+  }
+});
+
+test("exactly 12 paced lines run once with one look and no duplicate inputs", async () => {
+  const lines = ["click 1 2", ...ALTERNATING.slice(0, 6)];
+  const sent: unknown[] = [];
+  const harness = await load("drive", "drive", (tool, input) => {
+    if (tool !== "act") return JSON.stringify({ mode: "drive" });
+    sent.push(input.lines);
+    return (input.lines as string[]).map((line) => line + " (ok)");
+  });
+  const done = await harness.run("screen_do", { lines });
+  expect(paceLines(lines)).toHaveLength(12);
+  expect(sent).toEqual([paceLines(lines)]);
+  expect(harness.steps).toEqual(["act", "observe"]);
+  expect(done.texts.slice(0, -1)).toEqual(lines.map((line) => line + " (ok)"));
+  expect(done.outcome).toBe("ran");
+});
