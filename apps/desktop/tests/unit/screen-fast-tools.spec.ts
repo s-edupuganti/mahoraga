@@ -493,12 +493,27 @@ test("a task that needs an answer or was only practised does not read as done", 
   );
 });
 
-test("a task past its time limit is stopped and says so", async () => {
-  const harness = await load("drive", "drive", tasks(Infinity, "completed").freefall);
-  const done = await harness.run("screen_task", { text: "Wait", seconds: 1 });
-  expect(done.texts[0]).toBe("The task did not finish within 1 s. Freefall was told to stop it.");
-  expect(done).toMatchObject({ pictures: 1, outcome: "partly" });
-  expect(harness.steps.slice(-2)).toEqual(["stop", "observe"]);
+for (const seconds of [1, 1.001]) {
+  test(`a task past its ${seconds} s limit is stopped once and says so`, async () => {
+    const harness = await load("drive", "drive", tasks(Infinity, "completed").freefall);
+    const done = await harness.run("screen_task", { text: "Wait", seconds });
+    expect(done.texts[0]).toBe(
+      `The task did not finish within ${seconds} s. Freefall was told to stop it.`,
+    );
+    expect(done).toMatchObject({
+      pictures: 1,
+      outcome: "partly",
+      words: "Screen task not finished: Wait",
+    });
+    expect(harness.steps.join(" ")).toMatch(/^run_task (task_status )+stop observe$/);
+  });
+}
+
+test("a task can finish normally before a fractional deadline", async () => {
+  const harness = await load("drive", "drive", tasks(1, "completed").freefall);
+  const done = await harness.run("screen_task", { text: "Check the draft", seconds: 12.3456 });
+  expect(done).toMatchObject({ pictures: 1, outcome: "ran" });
+  expect(harness.steps).toEqual(["run_task", "task_status", "observe"]);
 });
 
 test("cancelling the run ends the wait at once and stops the task", async () => {

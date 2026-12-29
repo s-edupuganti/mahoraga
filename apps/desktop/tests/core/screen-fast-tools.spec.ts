@@ -320,6 +320,34 @@ test("a screen task is one call, however often Freefall is checked", async () =>
   }
 });
 
+test("a fractional deadline stops the screen task once and reports it unfinished", async () => {
+  const app = await setUp(["picked=background", "task=9999:completed"], () => [
+    { tool: "screen_task", args: { text: "Check the draft", seconds: 1.001 } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Deadline thread");
+    await send(window, "Check it");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Check it");
+    const task = labels(window).first();
+    await expect(task).toContainText("Screen task not finished: Check the draft");
+    await expect(task.locator(".timeline-tool__meta-inline")).toHaveText(/stopped$/);
+    expect(await readFile(join(app.markers, "stopped.txt"), "utf8")).toBe("stopped\n");
+    const last = app.requestsFor("Check it").at(-1);
+    expect(last && newestTurn(last).results.at(-1)?.content).toContain(
+      "The task did not finish within 1.001 s. Freefall was told to stop it.",
+    );
+    const log = await app.log();
+    expect(log.match(/ step\.finished .*freefall_run_task /g)).toHaveLength(1);
+    expect(log).toMatch(/ step\.finished .*freefall_task_status /);
+    expect(log.match(/ step\.finished .*freefall_observe /g)).toHaveLength(1);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
+
 test("stopping the run stops the screen task it was waiting for", async () => {
   test.setTimeout(120_000);
   const app = await setUp(["picked=background", "task=9999:completed"], () => [
