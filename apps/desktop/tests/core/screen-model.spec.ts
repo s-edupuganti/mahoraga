@@ -224,7 +224,7 @@ test("another model works the screen in the person's thread, and its rows are ke
       await send(window, "Add them");
       await expect(window.getByTestId("transcript")).toContainText("Finished: Add them");
       await expect(rowLabels(window)).toHaveText(DONE_ROWS);
-      await expect(window.getByTestId("thread-surface-counts")).toContainText("screen 6");
+      await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 5");
       await screenshots(window, "thread");
 
       expect(app.eyesPictures().length).toBeGreaterThan(0);
@@ -248,6 +248,7 @@ test("another model works the screen in the person's thread, and its rows are ke
       await selectSession(window, "Sum thread");
       await expect(rowLabels(window)).toHaveText(DONE_ROWS);
       await expect(rows(window).locator("[data-undo-mark]")).toHaveCount(2);
+      await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 5");
       const settings = await openModels(window);
       await expect(
         settings.getByRole("combobox", { name: "Screen model" }).locator("option:checked"),
