@@ -20,6 +20,7 @@ type Step = Pick<TimelineToolCall, "toolName" | "input"> &
 const DELETES_FILES = "Deletes files";
 const DISCARDS_CHANGES = "Discards uncommitted changes";
 const MAY_OVERWRITE = "May overwrite files";
+const SENDS_MESSAGE = "May send a message";
 const SENDS_DATA = "Sends data to a server";
 const STOPS_PROGRAMS = "Stops running programs";
 const ANOTHER_COMPUTER = "Acts on another computer";
@@ -28,7 +29,7 @@ const ACTS_IN_APP = "Acts in a live app";
 /** Found on the same walk through a command, but nothing that needs undoing. */
 const CAPTURES_SCREEN = "Captures the screen";
 
-/** Reasons that alone neither delete, publish nor send, so they do not ask every time. */
+/** These undo marks do not by themselves require a fresh approval. */
 const ASKED_ONCE: ReadonlySet<string> = new Set([
   MAY_OVERWRITE,
   STOPS_PROGRAMS,
@@ -213,6 +214,74 @@ function screenUseReason(name: string, args: Args, line: string): string | undef
   return use && (use === "acts" ? ACTS_IN_APP : CAPTURES_SCREEN);
 }
 
+function shellReason(args: Args): string | undefined {
+  // Options after the script belong to it. Never read or run the file to decide whether to ask.
+  let syntaxOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--" && i + 1 === args.length) return undefined;
+    if (arg === "+n") {
+      syntaxOnly = false;
+      continue;
+    }
+    if (!arg.startsWith("-") || arg === "--") {
+      return syntaxOnly ? undefined : "Runs a shell script with unknown effects";
+    }
+    // Preserve the existing check of visible -c commands even when combined with other flags.
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) return joined(bashReasons(args[i + 1] ?? ""));
+    if (arg === "-n" || arg === "--noexec") syntaxOnly = true;
+    if (["-o", "-O", "--rcfile", "--init-file"].includes(arg)) i++;
+  }
+  return undefined;
+}
+
+function pythonReason(args: Args, line: string): string | undefined {
+  const inline = optionValue(args, "-c");
+  const scripts = inline === undefined && line.includes("<<") ? shellTexts(line) : [inline ?? ""];
+  return scripts.some((text) => /\b(?:rmtree|unlink|remove|rmdir|removedirs)\s*\(/.test(text))
+    ? "May delete files from Python"
+    : undefined;
+}
+
+function deploymentReason(name: string, args: Args): string | undefined {
+  switch (name) {
+    case "aws": {
+      const [service, action] = positionals(args, ["--profile", "--region", "--endpoint-url"]);
+      return service === "s3" && action === "rm" && !args.includes("--dryrun")
+        ? "Deletes S3 objects"
+        : undefined;
+    }
+    case "kubectl": {
+      const [verb] = skipOptions(args, [
+        "-n",
+        "--namespace",
+        "--context",
+        "--kubeconfig",
+        "--cluster",
+      ]);
+      return verb === "delete" && !args.some((arg) => /^--dry-run=(client|server)$/.test(arg))
+        ? "Deletes cluster resources"
+        : undefined;
+    }
+    case "terraform":
+      return skipOptions(args, ["-chdir"])[0] === "destroy" ? "Destroys infrastructure" : undefined;
+    case "docker": {
+      const [group, action] = skipOptions(args, ["--context", "-c", "--host", "-H", "--config"]);
+      return group === "push" || (group === "image" && action === "push")
+        ? "Publishes a container image"
+        : undefined;
+    }
+    case "vercel": {
+      const [verb] = skipOptions(args, ["--scope", "--token", "-t", "--cwd"]);
+      return verb === "deploy" || (verb === undefined && args.includes("--prod"))
+        ? "Deploys a site"
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 /** `line` is the whole shell line the command is in. */
 function commandReason(words: Args, line: string): string | undefined {
   const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word) && !/^\w+\+?=/.test(word));
@@ -220,10 +289,8 @@ function commandReason(words: Args, line: string): string | undefined {
   const name = (words[start] ?? "").replace(/^.*\//, "");
   const args = words.slice(start + 1);
   if (Object.hasOwn(WRAPPERS, name)) return wrappedReason(name, args, line);
-  if (SHELLS.has(name)) {
-    const script = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
-    return script === -1 ? undefined : joined(bashReasons(args[script + 1] ?? ""));
-  }
+  if (SHELLS.has(name)) return shellReason(args);
+  if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) return pythonReason(args, line);
   if (name === "mkfs" || name.startsWith("mkfs.")) return "Overwrites a disk or file";
   switch (name) {
     case "rm":
@@ -238,6 +305,35 @@ function commandReason(words: Args, line: string): string | undefined {
     case "find":
       return findReason(args, line);
     case "mv":
+      // The destination may already exist. Checking the filesystem now would race the move.
+      if (hasFlag(args, "n", "--no-clobber") && !hasFlag(args, "f", "--force")) return undefined;
+      return args.length >= 2 ? "May replace a destination file" : undefined;
+    case "make":
+    case "gmake":
+      if (hasFlag(args, "n", "--dry-run", "--just-print")) return undefined;
+      return positionals(args, ["-f", "--file", "-C", "--directory"]).some((target) =>
+        /^(?:clean|distclean|realclean|clobber)$/.test(target),
+      )
+        ? "May remove build files"
+        : undefined;
+    case "aws":
+    case "kubectl":
+    case "terraform":
+    case "docker":
+    case "vercel":
+      return deploymentReason(name, args);
+    case "mail":
+    case "mailx":
+      return hasFlag(args, "fH") ? undefined : SENDS_MESSAGE;
+    case "osascript": {
+      const use = screenUseReason(name, args, line);
+      const scripts = args.includes("-e")
+        ? args.filter((_, i) => args[i - 1] === "-e")
+        : shellTexts(line);
+      return scripts.some((text) => /(?:^\s*|\b(?:to|then)\s+|\.)send\b/im.test(text))
+        ? joined(use ? [use, SENDS_MESSAGE] : [SENDS_MESSAGE])
+        : use;
+    }
     case "cp":
       return hasFlag(args, "f", "--force") ? MAY_OVERWRITE : undefined;
     case "truncate":
@@ -287,7 +383,7 @@ function bashReasons(command: string): Args {
   return [...new Set(reasons)];
 }
 
-/** What a shell command deletes, publishes, sends or wipes; such a command asks every time. */
+/** Recognised risks that need fresh approval, including scripts whose contents are unknown. */
 export function everyTimeReasons(command: string): readonly string[] {
   return bashReasons(command).filter((reason) => !ASKED_ONCE.has(reason));
 }

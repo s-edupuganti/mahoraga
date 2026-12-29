@@ -392,7 +392,7 @@ export const en = {
   "setup.screen.mode.background": "Background is on.",
   "setup.screen.mode.guide": "Guide is on: it points at things, but never clicks or types.",
   "setup.level.drive":
-    "You are at Drive: the agent runs commands, changes files, and clicks and types without asking. It still asks every time before steps it recognises as deleting, publishing or sending something, but it cannot recognise them all. Pick a lower level if you want it to ask more.",
+    "Drive lets the agent run commands, edit files and control the screen. Mahoraga checks commands and tool names. It asks each time it recognises risks like deleting, publishing or sending, but can miss actions inside scripts. Pick a lower level for more checks.",
   "setup.level.start":
     "The agent starts at “{level}”. You can change this any time beside the message box.",
   "setup.settings": "Open full settings",
@@ -420,13 +420,13 @@ export const en = {
     "Also points things out on your screen; asks before anything else.",
   "permissionLevel.write": "Write",
   "permissionLevel.write.description":
-    "Also changes files, runs commands and uses other tools; asks before it deletes, publishes or sends something, and before it clicks or types on your screen.",
+    "Also changes files, runs commands and uses other tools. Asks before clicking or typing and when it recognises risks like deleting, publishing or sending.",
   "permissionLevel.act": "Act",
   "permissionLevel.act.description":
     "Also clicks and types in apps in the background; asks before it takes over your mouse and keyboard.",
   "permissionLevel.drive": "Drive",
   "permissionLevel.drive.description":
-    "Also takes over your mouse and keyboard; asks only before it deletes, publishes or sends something, or changes its own settings.",
+    "Also takes over your mouse and keyboard. Asks each time it recognises risky actions or changes to its own settings. It can miss actions inside scripts.",
   "modelRefused.signIn": "{provider} says your sign-in cannot use {model}.",
   "modelRefused.chatGptSignIn": "{provider} says your ChatGPT sign-in cannot use {model}.",
   "modelRefused.apiKey": "{provider} says your API key cannot use {model}.",

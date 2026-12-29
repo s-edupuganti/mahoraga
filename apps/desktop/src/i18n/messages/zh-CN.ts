@@ -220,7 +220,7 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.mode.background": "Background 已开启。",
   "setup.screen.mode.guide": "Guide 已开启：它会指出位置，但不会点击或输入。",
   "setup.level.drive":
-    "当前为 Drive：智能体可以运行命令、更改文件、点击和输入，无需询问。对于它能识别为删除、发布或发送内容的步骤，它每次仍会询问，但无法识别所有这类步骤。如果希望它多问一些，请选择较低的级别。",
+    "在 Drive 级别，智能体可以运行命令、更改文件和控制屏幕。Mahoraga 会检查命令和工具名称，每次识别出删除、发布或发送等风险时都会询问，但可能漏掉脚本中的操作。选择较低的级别可增加确认次数。",
   "setup.level.start": "智能体将以“{level}”开始。你可以随时在消息框旁更改。",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":
@@ -242,12 +242,12 @@ export const zhCN: Partial<Messages> = {
   "permissionLevel.point.description": "还可在屏幕上为你指出位置；做其他任何事之前都会询问。",
   "permissionLevel.write": "Write（写入）",
   "permissionLevel.write.description":
-    "还可更改文件、运行命令并使用其他工具；在删除、发布或发送内容之前，以及在屏幕上点击或输入之前会询问。",
+    "还可更改文件、运行命令并使用其他工具。在屏幕上点击或输入之前，以及识别出删除、发布或发送等风险时会询问。",
   "permissionLevel.act": "Act（操作）",
   "permissionLevel.act.description": "还可在后台的应用中点击和输入；接管你的鼠标和键盘之前会询问。",
   "permissionLevel.drive": "Drive（接管）",
   "permissionLevel.drive.description":
-    "还可接管你的鼠标和键盘；只在删除、发布或发送内容，或更改自身设置之前询问。",
+    "还可接管你的鼠标和键盘。每次识别出有风险的操作或对自身设置的更改时都会询问，但可能漏掉脚本中的操作。",
   "settings.appearance.groupTheme": "主题",
   "settings.appearance.themeLabel": "主题",
   "settings.appearance.mode.system": "跟随系统",

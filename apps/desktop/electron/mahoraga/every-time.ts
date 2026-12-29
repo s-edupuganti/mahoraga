@@ -39,8 +39,17 @@ export function everyTimeReason(
       : undefined;
   }
   if (surfaceOf(toolName) !== "chat" || orchestrationToolNames.has(toolName)) return undefined;
-  const word = nameWords(toolName).find((part) => COSTLY_WORDS.has(part));
+  const words = nameWords(toolName);
+  const word = words.find((part) => COSTLY_WORDS.has(part));
   if (word) return `may delete, publish, send or pay for something (its name says “${word}”)`;
+  // "create" alone also covers local drafts. Match the object of the action too.
+  if (
+    /(?:^| )(?:create (?:issue|pull request|tweet)|add (?:issue )?comment|share file)(?: |$)/.test(
+      words.join(" "),
+    )
+  ) {
+    return "may publish or share something";
+  }
   return allTools().find(({ name }) => name === toolName)?.annotations?.destructiveHint
     ? "may delete or overwrite something (its maker says so)"
     : undefined;

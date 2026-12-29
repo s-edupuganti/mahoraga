@@ -8,6 +8,7 @@ import {
   levelTooLowReason,
   nobodyAnsweredReason,
   nobodyToAskReason,
+  notRunReason,
   userSaidNoReason,
 } from "../../contracts/held-step";
 import type {
@@ -299,7 +300,17 @@ export function createMahoragaExtension(options: {
         const [title, message] = ownSettings
           ? ownSettingsQuestion(ownSettings, event.input)
           : stepQuestion(event, surface, needed, level, everyTime);
-        if (!(await confirm(title, message))) {
+        let approved: boolean;
+        try {
+          approved = await confirm(title, message);
+        } catch {
+          // A failed dialog must return an explicit block to Pi, just like a refusal.
+          return notRunReason(
+            surface,
+            "approval was unavailable. Do not try another way to do it.",
+          );
+        }
+        if (approved !== true || signal?.aborted || unanswered) {
           return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
         }
         return askUntilCovered(needed);

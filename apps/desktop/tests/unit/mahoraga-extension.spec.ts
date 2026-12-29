@@ -415,6 +415,62 @@ test("at the talk level a step that asks every time is blocked like any other", 
   expect(harness.asked).toEqual([]);
 });
 
+test("Drive gives each risky shell or third-party action its own yes, even after an earlier yes", async () => {
+  const commands = [
+    "python3 -c \"import shutil; shutil.rmtree('old')\"",
+    "bash cleanup.sh",
+    "make clean",
+    "aws s3 rm s3://example/object",
+    "kubectl delete pod example",
+    "terraform destroy",
+    "docker push example",
+    "vercel deploy --prod",
+    "mail user@example.test",
+    "osascript -e 'tell application \"Mail\" to send draft'",
+    "mv source destination",
+    "env FOO=1 bash -c 'docker image push example'",
+  ];
+  const tools = [
+    "create_issue",
+    "add_issue_comment",
+    "create_pull_request",
+    "share_file",
+    "create_tweet",
+    "mcp__github__createPullRequest",
+  ];
+  const harness = await load("drive");
+  for (const action of [...commands, ...tools]) {
+    const call = (hasUI = true) =>
+      tools.includes(action)
+        ? harness.call(action, {}, hasUI)
+        : harness.call("bash", { command: action }, hasUI);
+    const before = harness.asked.length;
+    harness.setAnswer(true);
+    expect(await call(), action).toBeUndefined();
+    expect(await call(), action).toBeUndefined();
+    harness.setAnswer(false);
+    for (const hasUI of [true, false]) {
+      const blocked = await call(hasUI);
+      expect(blocked, action).toMatchObject({ block: true });
+      expect(isHeld(blocked), action).toBe(true);
+    }
+    expect(harness.asked.slice(before), action).toEqual(
+      Array(3).fill(expect.stringContaining("asked every time")),
+    );
+  }
+});
+
+test("a broken approval UI holds the step back and leaves the next question usable", async () => {
+  const harness = await load("drive");
+  harness.setAnswer(Promise.reject(new Error("unavailable")));
+  const blocked = await harness.call("bash", { command: "rm x" });
+  expect(blocked).toMatchObject({ block: true });
+  expect(isHeld(blocked)).toBe(true);
+  harness.setAnswer(true);
+  expect(await harness.call("bash", { command: "rm x" })).toBeUndefined();
+  expect(harness.asked).toHaveLength(2);
+});
+
 test("at drive ordinary commands, file changes, clicks and typing do not ask", async () => {
   const harness = await load("drive");
   for (const command of [
@@ -477,6 +533,10 @@ test("other tools, and Mahoraga's own thread tools, do not ask at drive", async 
     "mcp__delete_me__look_up",
     "mcp__blog__list_posts",
     "mcp__crm__sender_details",
+    "mcp__share_file__list_files",
+    "create_draft",
+    "list_issue_comments",
+    "add_row",
   ]) {
     expect(await harness.call(toolName, {}), toolName).toBeUndefined();
   }

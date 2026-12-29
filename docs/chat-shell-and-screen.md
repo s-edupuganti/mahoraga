@@ -77,7 +77,7 @@ Below the level a step needs, the person is asked. A yes lasts until the person'
 Exceptions:
 
 - At Talk, nothing is asked: every step is refused.
-- A step that deletes, publishes or sends is asked about every time, at every level. See below.
+- Above Talk, each recognised risky shell or chat step needs fresh approval. See below.
 - A shell or chat step that may change Mahoraga's or Pi's own settings is asked about every time too, at every level, Drive included. If it also deletes something, there is still one question. With nobody to ask, it is held back.
 
 "The person's next message" is Pi's `message_start` event for a user message. Pi sends it when the agent takes a message up: a prompt, a queued follow-up, a steering message, or a message from another thread. A retry or a compaction restarts the agent without one, so a yes lasts through those. `unit/mahoraga-yes-lasts.spec.ts` runs the real Pi to check this.
@@ -110,7 +110,9 @@ A question in a run that a schedule started waits 10 minutes (`SCHEDULED_ANSWER_
 | chat    | The maker's `destructiveHint`, or a word such as send, delete, publish or pay in the tool's name        | Mahoraga's own thread tools                                                                                     |
 | screen  | Not asked by us. Freefall has its own question before it sends, deletes or pays on the screen           | Ordinary clicks and typing                                                                                      |
 
-The chat row is a tripwire, not a wall. A tool with a harmless name can still send, and `get_post` asks though it only reads. A maker's hint can add a question but never take one away, because nothing checks it. With nobody to ask, such a step is held back at every level.
+The shell check also recognises common cleanup, deployment and cloud commands, inline Python file deletion and AppleScript sends. A move can replace a file, so `mv` asks unless it specifies no clobber. A shell invoked with a script file, such as `bash cleanup.sh`, asks about the whole script without opening it. Approval covers the entire command. Actions inside other scripts can go undetected.
+
+The chat check recognises phrases such as `create_issue`, `add_issue_comment` and `share_file` in the tool name, excluding the MCP server name. A tool with a harmless name can still send, and `get_post` asks though it only reads. A maker's hint can add a question but never take one away, because nothing checks it. With nobody to ask, such a step is held back at every level.
 
 ### Commands that reach the screen
 
@@ -118,13 +120,13 @@ Some shell commands use the screen without Freefall, and macOS then asks the per
 
 - **Drive:** `cliclick` when it clicks, moves or types, and an `osascript` script that names an app and clicks, types, selects, makes or closes something, or sets something in it. The script is read from `-e`, a heredoc, a pipe, or anywhere else on the same line.
 - **Capture:** `screencapture`. It looks at the screen, but it also saves the picture, so it still needs Write, as before. A yes to ordinary commands does not cover it.
-- **Neither:** a script that only reads or shows a notification, `open -a`, and `activate`, which does the same. Deleting and sending through a script are issue #152.
+- **Neither:** a script that only reads or shows a notification, `open -a`, and `activate`, which does the same. A recognised AppleScript send still needs fresh approval.
 
 These steps still ran in the terminal, so the row, the count and the run log say shell. The log's `kind` says `drive` or `capture`, and a step that drives is marked "Acts in a live app".
 
 The agent is also told not to do this (`electron/mahoraga/screen-guide.ts`): with the screen tools, to use those; without them, to do the rest of the job, say what was not done and name **Settings > General > Open setup**.
 
-**This is an instruction and a level rule, not a sandbox.** At Drive such a command runs without a question. What a script does cannot always be known. These stay ordinary writes: a script in a file of its own, one built from pieces, a `do shell script` inside AppleScript, a JavaScript one that only sets a property, a shortcut, and Python or another program that moves the mouse or captures the screen.
+**Drive can run unrecognised actions without a question.** Examples include a script assembled from pieces, a `do shell script` inside AppleScript, a JavaScript property assignment, a shortcut or Python code that moves the mouse or captures the screen.
 
 ## Which screen tools the agent is offered
 
