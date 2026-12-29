@@ -107,3 +107,28 @@ Compare the same seed, Mac, display, browser and controller settings. Record the
 the file. Report all outcomes and the 20-click denominator separately from the scroll and drag.
 Compute latency summaries only for verified clicks and retain the unsuccessful rows. There is no
 speed cutoff for passing.
+
+### Summarize saved Drive trials offline
+
+Read one version 1 JSONL file from stdin per condition. The command opens no browser or
+controller. For example, compare the same seed and setup using separate saved runs.
+
+```sh
+node scripts/freefall-lab/summary.mjs < before-sleep.jsonl
+node scripts/freefall-lab/summary.mjs < after-wake.jsonl
+node scripts/freefall-lab/summary.mjs < after-restart.jsonl
+```
+
+Keep lock and unlock trials separate too. The files contain no run ID, so never concatenate
+or splice them. Keep the condition and build with each file.
+
+Read `clicks.within350Ms` out of **20 planned clicks** in every condition. The 350 ms
+comparison is diagnostic. `visibleMs` reports the median, nearest-rank p95 and maximum for
+verified clicks only, or nulls if there were none. A visible hit with an unknown outcome stays
+unknown. Scroll and drag are reported separately. These numbers alone cannot establish wake
+recovery or physical input latency.
+
+Exit 0 means all 22 trials passed. Exit 1 still prints a report for a failed, uncertain or
+interrupted run. `firstProblem` identifies the first failure or uncertainty. `complete` means
+all rows were recorded, including skips. Absent rows in an interrupted sequence are missing.
+Exit 2 rejects malformed or inconsistent input without printing any rows or controller errors.
