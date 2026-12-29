@@ -56,6 +56,8 @@ export function createFreefallChoices(home: string): FreefallChoices {
       }
       if (mode === "drive") await write("driveConsent", "-bool", "true");
       await write("mode", mode);
+      // From 0.4.0, Freefall ignores the mode until this is true, and may start in Drive instead.
+      await write("modeChosen", "-bool", "true");
     },
     runsTasks: async () =>
       (await read("provider")) !== LOCAL_MODEL.provider ||
