@@ -44,6 +44,7 @@ test("a new Freefall gets a mode, a model on this Mac and nobody to send to", as
     onboarded: true,
     driveConsent: true,
     mode: "drive",
+    modeChosen: true,
   });
   expect(await choices.made()).toBe(true);
 });
@@ -66,8 +67,33 @@ test("a Freefall with a real model keeps it and what was agreed", async () => {
   const choices = createFreefallChoices(home);
   expect(await choices.made()).toBe(true);
   await choices.save("drive");
-  await expect.poll(saved).toEqual({ ...before, driveConsent: true, mode: "drive" });
+  await expect.poll(saved).toEqual({
+    ...before,
+    driveConsent: true,
+    mode: "drive",
+    modeChosen: true,
+  });
 });
+
+// From 0.4.0, Freefall ignores the saved mode until `modeChosen` is true, and starts in Drive if
+// Drive was ever agreed to. It saves false when it first opens; older ones never save it.
+for (const modeChosen of [false, true, undefined])
+  for (const driveConsent of [true, false])
+    test(`Background counts as chosen (modeChosen ${modeChosen}, Drive agreed ${driveConsent})`, async () => {
+      const before = {
+        onboarded: true,
+        provider: "OpenAI",
+        model: "gpt-6-luna",
+        disclosureRecipients: ["OpenAI"],
+        disclosureScope: 1,
+        driveConsent,
+        mode: "drive",
+        ...(modeChosen === undefined ? {} : { modeChosen }),
+      };
+      await given(before);
+      await createFreefallChoices(home).save("background");
+      await expect.poll(saved).toEqual({ ...before, mode: "background", modeChosen: true });
+    });
 
 test("one that can only practise gets a model with which it can act", async () => {
   await given({ onboarded: true, provider: "Demo", model: "demo", disclosureAccepted: true });
