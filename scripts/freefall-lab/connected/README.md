@@ -9,7 +9,8 @@ python3 -I -B -m unittest discover -v -s scripts/freefall-lab/connected
 
 The [reference bridge](https://github.com/s-edupuganti/freefall/blob/07f94626/src/freefall/mcp/__init__.py#L82-L151)
 can start a local session. This trial accepts only dummy tokens and creates a private socket
-location for the fake controller. It supports `tasks` and a single synthetic `act` click. One
+location for the fake controller. It supports `tasks`, a single synthetic `act` click and the
+[proposed offline status probe](../readiness/README.md#offline-transport-trial). One
 deadline covers the connection, write and first newline-terminated reply, limited to 64 KiB.
 
 | Offline case                         | Requests | Synthetic button presses | Result                   |
