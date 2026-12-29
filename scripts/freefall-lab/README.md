@@ -87,7 +87,10 @@ box must move downward, and the drag must start and end in the right boxes.
   from each subsequent interval. All intervals use the runner's monotonic clock.
 - `replyMs` measures time from dispatch to a parsed action reply. `ackMs` is populated only for
   the exact command with an `(ok)` result. A missing or uncertain reply yields `unknown` even
-  if the correct visual change was observed.
+  if the correct visual change was observed. This includes Freefall 0.3.2's `error: no acknowledgement`.
+  Inspect the fixture before any further input. Explicit refusals, simulations and recognized
+  pre-input errors count as failures. The series omits controller error text and local paths
+  from its output.
 - `eventMs` measures time from dispatch to the first browser report of the event. It includes
   local HTTP delivery. `visibleMs` measures time from dispatch to receipt of the first matching
   JPEG. The observer runs concurrently with the action, so visibility can precede acknowledgement.

@@ -46,14 +46,17 @@ try {
     onRow: (row) => writeFileSync(file, JSON.stringify(row) + "\n"),
   });
   const count = rows.filter((row) => row.correct && row.action === "click").length;
-  console.log(count + " of 20 clicks verified. Trial details saved to " + out);
+  console.log(count + " of 20 clicks verified. Trial details saved to the requested file.");
   if (!passed) {
     const failed = rows.find((row) => row.correct === false);
     throw new LabError("Stopped at trial " + failed.trial + ". " + failed.reason);
   }
 } catch (error) {
-  if (!(error instanceof LabError)) throw error;
-  console.error(error.message);
+  console.error(
+    error instanceof LabError
+      ? error.message
+      : "The series stopped unexpectedly. Check the fixture and output file before continuing.",
+  );
   process.exitCode = 1;
 } finally {
   if (file !== undefined) closeSync(file);

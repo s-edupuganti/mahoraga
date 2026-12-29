@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { request as httpRequest } from "node:http";
@@ -474,6 +475,8 @@ test("the Drive series varies by seed and always exercises the same tasks", () =
   assert.equal(targets.indexOf("close"), targets.indexOf("open") + 1);
 });
 
+const PRIVATE = "PRIVATE_MARKER /Users/fake/private.txt\nsecond line";
+
 // A small display, fake browser and fake control socket. The fake browser learns what
 // was clicked from the coordinates alone, without seeing the seed or expected target.
 async function fakeSeries(t, fault) {
@@ -545,6 +548,8 @@ async function fakeSeries(t, fault) {
   const requests = await mockFreefall(t, home, async ({ op, lines }) => {
     if (op === "tasks") return { value: [] };
     if (op === "observe") {
+      if (fault === "beforeError" || (fault === "afterError" && state.count))
+        return { error: PRIVATE };
       if (state.count && ++afterCount > 1) {
         if (fault === "stall") return { chunks: [], stayOpen: true };
         if (fault === "broken") return { chunks: [] };
@@ -575,6 +580,8 @@ async function fakeSeries(t, fault) {
     state.hit = fault === "wrongTarget" ? "fieldA" : hit;
     state.count += fault === "duplicate" ? 2 : 1;
     await report();
+    if (fault === "actError") return { error: PRIVATE };
+    if (fault?.suffix) return { value: [lines[0] + " (" + fault.suffix + ")"] };
     if (fault === "lost") return { chunks: [] };
     if (fault === "uncertain")
       return { value: [lines[0] + " (sent, no acknowledgement: it may have run)"] };
@@ -668,6 +675,8 @@ describe(
         if (fault === "lost" || fault === "uncertain") {
           assert.equal(rows[0].ackMs, null);
           assert.equal(rows[0].result, "unknown");
+          assert.equal(rows[0].rejected, false);
+          assert.match(rows[0].reason, /Do not retry/);
         }
         if (fault === "stale" || fault === "stall") assert.match(rows[0].reason, /stale pictures/);
         if (fault === "broken") assert.match(rows[0].reason, /unreadable/);
@@ -703,3 +712,71 @@ test("the Drive command requires explicit opt-in, a uint32 seed and a new output
   assert.equal(result.status, 1);
   assert.match(result.stderr, /new file|needs a Mac/);
 });
+
+for (const [suffix, rejected] of [
+  ["error: no acknowledgement", false],
+  ["error: failed after posting", false],
+  ["denied: truncated (ok", false],
+  ["denied: risk (not confirmed (local))", true],
+  ["error: stale_target", true],
+  ["error: denied: risk", true],
+  ["denied: risk (not confirmed)", true],
+  ["refused: not allowed", true],
+  ["ok, would ask user", true],
+]) {
+  test("Drive classifies " + suffix + " after a visible hit", unix, async (t) => {
+    const { rows, lines } = await fakeSeries(t, { suffix });
+    const [row, ...rest] = rows;
+    assert.equal(lines.length, 1);
+    assert.equal(row.hit, row.target);
+    assert.equal(row.ackMs, null);
+    assert.equal(row.result, rejected ? "fail" : "unknown");
+    assert.equal(row.rejected, rejected);
+    if (!rejected) assert.match(row.reason, /Do not retry/);
+    assert.equal(rest.length, 21);
+    assert.ok(rest.every((r) => r.result === "skip"));
+  });
+}
+
+for (const fault of ["beforeError", "afterError", "actError"]) {
+  test("Drive omits raw controller errors from rows: " + fault, unix, async (t) => {
+    const { rows, lines } = await fakeSeries(t, fault);
+    assert.equal(lines.length, fault === "beforeError" ? 0 : 1);
+    assert.equal(rows[0].result, fault === "actError" ? "unknown" : "fail");
+    assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_MARKER|private\.txt|second line/);
+    assert.match(rows[0].reason, fault === "actError" ? /Do not retry/ : /observe/);
+  });
+}
+
+test(
+  "Drive CLI keeps discovery errors and paths private",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const home = makeHome();
+    const requests = await mockFreefall(t, home, () => ({ error: PRIVATE }));
+    const args = [
+      resolve(import.meta.dirname, "run-series.mjs"),
+      "--drive",
+      "--seed",
+      "123",
+      "--out",
+      join(home, "test-private.jsonl"),
+    ];
+    await assert.rejects(
+      promisify(execFile)(process.execPath, args, {
+        env: { ...process.env, HOME: home },
+        timeout: 5000,
+      }),
+      (error) => {
+        assert.equal(error.code, 1);
+        assert.doesNotMatch(
+          error.stdout + error.stderr,
+          /PRIVATE_MARKER|private\.txt|second line|test-private/,
+        );
+        assert.match(error.stderr, /tasks/);
+        return true;
+      },
+    );
+    assert.deepEqual(requests, [{ op: "tasks" }]);
+  },
+);
