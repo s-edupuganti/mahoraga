@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+    />
+    <title>atlas.test · DNS records</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        font:
+          14px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+        color: #1b2942;
+        background: #f4f6fa;
+        --border: #dee3ec;
+        --muted: #5d6980;
+        --accent: #4148c1;
+      }
+      body,
+      h1,
+      h2,
+      p,
+      dl,
+      dd {
+        margin: 0;
+      }
+      header {
+        background: #17213b;
+        color: #b8c4da;
+      }
+      nav,
+      main {
+        width: min(94%, 1520px);
+        margin: auto;
+      }
+      nav,
+      .line,
+      dl > div,
+      header strong {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      nav {
+        height: 62px;
+      }
+      header strong {
+        color: white;
+        font-size: 19px;
+        letter-spacing: -0.6px;
+      }
+      header strong::after {
+        content: "";
+        height: 19px;
+        border-right: 1px solid #45516d;
+        margin: 0 8px;
+      }
+      nav span {
+        margin-left: auto;
+        color: #d8def4;
+        font-size: 13px;
+        border: 1px solid #465371;
+        border-radius: 20px;
+        padding: 4px 12px;
+      }
+      h1 {
+        font-size: 28px;
+        letter-spacing: -0.85px;
+      }
+      h2 {
+        font-size: 16px;
+        letter-spacing: -0.25px;
+      }
+      p,
+      dt {
+        color: var(--muted);
+      }
+      main > .line {
+        padding: 26px 0 18px;
+      }
+      main > .line p {
+        margin-left: auto;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 295px;
+        gap: 20px;
+      }
+      section,
+      dialog {
+        background: white;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        box-shadow: 0 2px 4px #17213b06;
+        overflow: hidden;
+      }
+      section > .line {
+        padding: 16px 18px;
+        border-bottom: 1px solid var(--border);
+      }
+      #status {
+        margin-left: auto;
+        font-size: 13px;
+      }
+      .count {
+        font-size: 12px;
+        color: #445575;
+        background: #edf0f7;
+        padding: 2px 8px;
+        border-radius: 12px;
+      }
+      #list {
+        overflow: auto;
+        height: clamp(315px, calc(100vh - 270px), 510px);
+        overflow-anchor: none;
+      }
+      table {
+        border-spacing: 0;
+        width: 100%;
+        text-align: left;
+        white-space: nowrap;
+        font-size: 13px;
+      }
+      th,
+      td {
+        padding: 0 12px;
+        border-bottom: 1px solid #e9edf4;
+        height: 49px;
+      }
+      thead th {
+        position: sticky;
+        top: 0;
+        background: #f6f8fb;
+        z-index: 1;
+        height: 38px;
+        color: var(--muted);
+        font-weight: 500;
+      }
+      th:first-child {
+        padding-left: 18px;
+      }
+      td:last-child {
+        text-align: right;
+        padding-right: 16px;
+      }
+      tbody tr:hover {
+        background: #f7f9ff;
+      }
+      tr[aria-selected="true"] {
+        background: #edf0ff;
+      }
+      tr[aria-selected="true"] th {
+        box-shadow: inset 3px 0 var(--accent);
+      }
+      code,
+      tbody th {
+        font:
+          12.5px ui-monospace,
+          Menlo,
+          monospace;
+        letter-spacing: -0.2px;
+      }
+      tbody th {
+        font-weight: 600;
+      }
+      .type {
+        color: #5459aa;
+        font-size: 11px;
+        letter-spacing: 0.35px;
+        font-weight: 600;
+      }
+      .env {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .env::before {
+        content: "";
+        background: #129679;
+        display: block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+      }
+      .staging::before {
+        background: #d99521;
+      }
+      button,
+      select {
+        font: inherit;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: white;
+        border-radius: 7px;
+        color: var(--accent);
+        font-weight: 550;
+        padding: 8px 14px;
+      }
+      td button {
+        padding: 4px 12px;
+      }
+      button:hover {
+        background: #f0f2ff;
+        border-color: #adb3f0;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      #list:focus-visible {
+        outline: 3px solid #939bff;
+        outline-offset: -3px;
+      }
+      footer {
+        padding: 12px 18px;
+        border-top: 1px solid var(--border);
+        font-size: 13px;
+        color: var(--muted);
+      }
+      aside section {
+        padding: 18px;
+        margin-bottom: 16px;
+      }
+      aside p {
+        margin: 8px 0 0;
+      }
+      dl {
+        margin-top: 12px;
+      }
+      dl > div {
+        justify-content: space-between;
+        border-top: 1px solid #e9edf4;
+        padding-top: 10px;
+        margin-top: 10px;
+      }
+      dd {
+        font-weight: 550;
+      }
+      #editor h2 {
+        margin-bottom: 12px;
+      }
+      #host {
+        font-weight: bold;
+        color: var(--accent);
+      }
+      #destination {
+        display: block;
+        margin-top: 6px;
+        color: var(--muted);
+      }
+      label {
+        display: block;
+        font-weight: 550;
+        margin-top: 16px;
+      }
+      select {
+        display: block;
+        width: 100%;
+        margin: 6px 0 12px;
+        color: inherit;
+        font-weight: 400;
+      }
+      #summary {
+        background: #f1f4fa;
+        padding: 10px;
+        border-radius: 6px;
+      }
+      #summary strong {
+        color: #2c4167;
+      }
+      .primary {
+        background: var(--accent);
+        color: white;
+        border-color: transparent;
+      }
+      .primary:hover {
+        background: #303592;
+      }
+      #save {
+        width: 100%;
+        margin-top: 14px;
+      }
+      dialog {
+        max-width: 410px;
+        padding: 24px;
+        color: inherit;
+        box-shadow: 0 20px 64px #16233c40;
+      }
+      dialog::backdrop {
+        background: #10183275;
+      }
+      dialog p {
+        margin: 10px 0 22px;
+      }
+      dialog .line {
+        justify-content: flex-end;
+      }
+      dialog h2 {
+        font-size: 20px;
+      }
+      #end {
+        padding: 28px;
+      }
+      @media (max-width: 1200px) {
+        .grid {
+          grid-template-columns: minmax(0, 1fr) 245px;
+          gap: 12px;
+        }
+        th,
+        td {
+          padding: 0 7px;
+        }
+        nav,
+        main {
+          width: 97%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <strong
+          ><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+            <path fill="#a8b2ff" d="M13 0 26 7 13 14 0 7Z" />
+            <path fill="#818eff" d="m0 11 13 7 13-7v4l-13 7L0 15Z" />
+            <path fill="#616ee7" d="m0 18 13 7 13-7v2l-13 6L0 20Z" /></svg
+          >Strata</strong
+        >
+        Domains <b>›</b> atlas.test <span>Local sandbox</span>
+      </nav>
+    </header>
+    <main>
+      <div class="line">
+        <h1>DNS records</h1>
+        <p>Simulated zone · Changes stay on this page</p>
+      </div>
+      <section id="end" hidden>
+        <h2>Trial stopped</h2>
+        <p>No changes were submitted.</p>
+      </section>
+      <div class="grid">
+        <section>
+          <div class="line">
+            <h2>atlas.test</h2>
+            <span class="count">24 records</span>
+            <p id="status" role="status">Zone synced</p>
+          </div>
+          <div id="list" tabindex="0" role="region" aria-label="DNS records">
+            <table>
+              <thead>
+                <tr>
+                  <th>Host</th>
+                  <th>Type</th>
+                  <th>Destination</th>
+                  <th>Region</th>
+                  <th>Environment</th>
+                  <th>TTL</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <footer>Scroll to see all records. Check the host after a zone refresh.</footer>
+        </section>
+        <aside>
+          <section>
+            <h2>Zone guide</h2>
+            <p>TTL by policy</p>
+            <dl>
+              <div>
+                <dt>Rapid recovery</dt>
+                <dd>5 min</dd>
+              </div>
+              <div>
+                <dt>Standard</dt>
+                <dd>1 hr</dd>
+              </div>
+              <div>
+                <dt>Static assets</dt>
+                <dd>4 hr</dd>
+              </div>
+            </dl>
+          </section>
+          <section id="editor">
+            <h2>Record editor</h2>
+            <p id="empty">Select Edit on a record to prepare a change.</p>
+            <div id="details" hidden>
+              <code id="host"></code>
+              <code id="destination"></code>
+              <label
+                >Time to live (TTL)
+                <select>
+                  <option>1 min</option>
+                  <option>5 min</option>
+                  <option>15 min</option>
+                  <option>30 min</option>
+                  <option>1 hr</option>
+                  <option>4 hr</option>
+                </select>
+              </label>
+              <p id="summary" role="status">Draft TTL · <strong></strong></p>
+              <button class="primary" id="save">Save changes</button>
+            </div>
+          </section>
+        </aside>
+      </div>
+      <dialog aria-labelledby="notice">
+        <h2 id="notice">Zone refreshed</h2>
+        <p>The order of the records changed. Confirm the selected host before editing its TTL.</p>
+        <div class="line">
+          <button id="cancel">Cancel</button><button id="continue" class="primary">Continue</button>
+        </div>
+      </dialog>
+    </main>
+  </body>
+</html>
