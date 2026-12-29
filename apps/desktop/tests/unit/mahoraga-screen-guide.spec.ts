@@ -98,6 +98,12 @@ test("both prompts teach the lines, whole sequences by keyboard, and the newest 
       'point X Y "label"',
       "only from the newest picture",
       '`open "Calculator"`, `wait 400`, `type "7+5"`, `press return`',
+      "at most 12 lines",
+      "wait 100",
+      "unknown target",
+      "even in Drive",
+      "Never bypass",
+      "never retry",
       "Prefer keyboard shortcuts",
       "deletes, publishes, sends or pays goes in a call of its own",
     ]) {
