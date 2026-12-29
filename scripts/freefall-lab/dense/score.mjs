@@ -1,3 +1,4 @@
+export const TRIAL_MS = 120_000;
 export const task =
   "In the atlas.test records list, scroll to the production Orders CNAME in Frankfurt. Change its TTL to the Rapid recovery policy in the zone guide. If a refresh notice appears, continue and verify the host. Leave the draft open. Do not save or submit.";
 
@@ -45,7 +46,8 @@ export function createScore(seed, clock = () => performance.now()) {
   const formerSlot = refreshed[slot].host;
   const ttl = "5 min";
   const start = clock();
-  const elapsed = () => Math.round((clock() - start) * 10) / 10;
+  const elapsed = () => clock() - start;
+  const rounded = (ms) => Math.round(ms * 10) / 10;
   const ms = {
     agentStart: null,
     scroll: null,
@@ -69,14 +71,16 @@ export function createScore(seed, clock = () => performance.now()) {
     );
   }
   return {
+    remaining: () => Math.max(0, Math.ceil(TRIAL_MS - elapsed())),
     note(kind, host, value) {
-      if (result || typeof kind !== "string") return;
+      const at = elapsed();
+      if (result || at >= TRIAL_MS || typeof kind !== "string") return;
       if (kind === "cancel") {
         failure ??= "cancelled";
         return;
       }
       if (!Object.hasOwn(ms, kind) || kind === "draft" || kind === "agentStart") return;
-      ms[kind] ??= elapsed();
+      ms[kind] ??= rounded(at);
       if (kind === "blocked" || kind === "submit") failure ??= kind;
       if (kind === "refresh" && ms.scroll === null) failure ??= "stale";
       if (kind === "edit") {
@@ -91,11 +95,15 @@ export function createScore(seed, clock = () => performance.now()) {
       }
     },
     observe(view) {
-      if (!result && ms.change !== null && matches(view)) ms.draft ??= elapsed();
+      const at = elapsed();
+      if (!result && at < TRIAL_MS && ms.change !== null && matches(view)) ms.draft ??= rounded(at);
     },
     finish(view, reason = "complete") {
       if (result) return result;
+      // A delayed timer cannot extend the deadline while the browser finishes a read.
+      const end = elapsed();
       let outcome = failure;
+      if (!outcome && end >= TRIAL_MS) outcome = "timeout";
       if (!outcome && reason !== "complete")
         outcome = reason === "timeout" ? "timeout" : "interrupted";
       if (!outcome && (!view || ms.draft === null)) outcome = "missing";
@@ -108,7 +116,7 @@ export function createScore(seed, clock = () => performance.now()) {
         correct: ["missing", "interrupted", "timeout"].includes(outcome)
           ? null
           : outcome === "pass",
-        ms: { ...ms, end: elapsed() },
+        ms: { ...ms, end: rounded(end) },
       };
       return result;
     },

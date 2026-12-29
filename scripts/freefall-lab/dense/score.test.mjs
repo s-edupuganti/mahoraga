@@ -34,9 +34,9 @@ const { initial, refreshed } = challenge(123);
 const host = initial.find(targetOf).host;
 const oldSlot = refreshed[initial.findIndex(targetOf)].host;
 const draft = { row: host, editor: host, selected: "5 min", preview: "5 min", open: true };
-function trial() {
+function trial(clock) {
   let t = 30;
-  const score = createScore(123, () => (t += 2));
+  const score = createScore(123, clock ?? (() => (t += 2)));
   score.note("scroll");
   score.note("refresh");
   return score;
@@ -114,4 +114,40 @@ test("cannot bypass a refresh or dialog, or smuggle untrusted data into the resu
   const invalid = trial();
   invalid.note("secret", "PRIVATE");
   assert.doesNotMatch(JSON.stringify(invalid.finish(null)), /PRIVATE|secret/);
+});
+
+test("the 120s limit includes the first rendered draft and final readback", () => {
+  for (const [preview, end, expected] of [
+    [119960, 119999, "pass"],
+    [120015, 120016, "timeout"],
+    [119960, 120000, "timeout"],
+  ]) {
+    let t = 0;
+    const score = trial(() => t);
+    t = 119950;
+    assert.equal(score.remaining(), 50);
+    edit(score);
+    t = preview;
+    score.observe(draft);
+    t = end;
+    assert.equal(score.remaining(), expected === "pass" ? 1 : 0);
+    const result = score.finish(draft);
+    assert.equal(result.outcome, expected);
+    assert.equal(result.correct, expected === "pass" ? true : null);
+    assert.equal(result.ms.change, 119950);
+    assert.equal(result.ms.draft, preview < 120000 ? preview : null);
+  }
+});
+
+test("late events cannot displace a timeout or the first earlier failure", () => {
+  for (const blocked of [false, true]) {
+    let t = 0;
+    const score = trial(() => t);
+    if (blocked) score.note("blocked");
+    t = 120001;
+    score.note("submit");
+    const result = score.finish(null, "interrupted");
+    assert.equal(result.outcome, blocked ? "blocked" : "timeout");
+    assert.equal(result.ms.submit, null);
+  }
 });

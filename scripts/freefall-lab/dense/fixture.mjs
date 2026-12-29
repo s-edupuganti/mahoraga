@@ -55,12 +55,16 @@ export async function startTrial(browser, seed) {
     page.on(event, () => score.finish(null, "interrupted"));
   return {
     page,
+    remaining: score.remaining,
     async finish(reason = "complete") {
       if (reason !== "complete") return score.finish(null, reason);
       // A hidden or crashed tab may never deliver another animation frame.
       let timer;
       const limit = new Promise((resolve) => {
-        timer = setTimeout(() => resolve(score.finish(null, "timeout")), 2000);
+        timer = setTimeout(
+          () => resolve(score.finish(null, "timeout")),
+          Math.min(2000, score.remaining()),
+        );
       });
       const report = Promise.resolve(pending)
         .then(() => page.evaluate(readDraft, false))

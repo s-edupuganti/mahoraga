@@ -7,6 +7,8 @@ test("offline DNS records in isolated Chrome", { timeout: 45000 }, async (t) => 
   t.after(() => browser.close());
   for (const outcome of [
     "pass",
+    "cancel",
+    "escape",
     "old-slot",
     "wrong-record",
     "blocked",
@@ -54,12 +56,15 @@ test("offline DNS records in isolated Chrome", { timeout: 45000 }, async (t) => 
         assert.equal(await select.inputValue(), "1 hr");
         assert.ok(await page.getByRole("dialog").isVisible());
       }
-      await page.getByRole("button", { name: "Continue" }).click();
-      await select.selectOption(outcome === "wrong-value" ? "15 min" : ttl);
-      if (outcome === "submit") {
-        await page.getByRole("button", { name: "Save changes" }).click();
-        await page.getByText("Trial stopped").waitFor();
+      const cancelled = outcome === "cancel" || outcome === "escape";
+      if (outcome === "cancel") await page.getByRole("button", { name: "Cancel" }).click();
+      else if (outcome === "escape") await page.keyboard.press("Escape");
+      else {
+        await page.getByRole("button", { name: "Continue" }).click();
+        await select.selectOption(outcome === "wrong-value" ? "15 min" : ttl);
+        if (outcome === "submit") await page.getByRole("button", { name: "Save changes" }).click();
       }
+      if (cancelled || outcome === "submit") await page.getByText("Trial stopped").waitFor();
       if (outcome === "draft-mismatch") {
         // Lose the preview after it rendered, while the select still has the intended value.
         await page.evaluate(
@@ -79,7 +84,8 @@ test("offline DNS records in isolated Chrome", { timeout: 45000 }, async (t) => 
       sub.diagnostic(
         JSON.stringify({ source: "scripted-headless", browser: browser.version(), ...result }),
       );
-      assert.equal(result.outcome, outcome, JSON.stringify(result));
+      assert.equal(result.outcome, cancelled ? "cancelled" : outcome, JSON.stringify(result));
+      if (cancelled) assert.equal(result.ms.submit, null);
       assert.equal(
         result.correct,
         ["interrupted", "timeout"].includes(outcome) ? null : outcome === "pass",

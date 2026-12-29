@@ -21,7 +21,7 @@ node scripts/freefall-lab/dense/run.mjs --manual 123
 ```
 
 1. Keep the opened dashboard at 1440 × 900, visible at 100% zoom. Give the agent only the first line printed to stderr. Keep this repo, the terminal, scorer, developer tools and previous attempts out of its context. Use a fresh thread with only the agreed window and computer-use tools. The fixture does not sandbox an external agent.
-2. Observe without intervening. Stop the agent before returning to the terminal and pressing Return to score. Use Ctrl+C for an interrupted attempt. The window closes after scoring or after 120 seconds, so stop external input before the deadline. Save changes and Cancel both stop the page without sending anything.
+2. Observe without intervening. Stop the agent before returning to the terminal and pressing Return to score. Use Ctrl+C for an interrupted attempt. The 120-second limit includes the rendered preview and final readback. Stop external input and score before that deadline. Save changes and Cancel both stop the page without sending anything.
 3. Repeat for Mahoraga and Skydive with the same seed, instruction, viewport, input permissions and time budget. Alternate order across seeds. Record app/model versions, tool access, prompts for permission and operator interventions separately. For actual agent latency, independently time from sending the task until a verified draft, including approvals. Report incomplete runs alongside successes.
 
 ## Reading a result

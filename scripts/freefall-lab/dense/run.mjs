@@ -1,16 +1,16 @@
 import { createInterface } from "node:readline";
 import { openBrowser, startTrial } from "./fixture.mjs";
-import { createScore, task } from "./score.mjs";
+import { createScore, task, TRIAL_MS } from "./score.mjs";
 
 async function manual(seed) {
   let browser, input, timer;
   try {
     browser = await openBrowser(false);
-    const { page, finish } = await startTrial(browser, seed);
+    const { page, remaining, finish } = await startTrial(browser, seed);
     input = createInterface({ input: process.stdin, output: process.stderr });
     console.error(task);
     console.error(
-      "Stop the agent first. Press Return to score, or Ctrl+C to interrupt. Limit 120 seconds.",
+      `Stop the agent first. Press Return to score, or Ctrl+C to interrupt. Limit ${TRIAL_MS / 1000} seconds.`,
     );
     const reason = await new Promise((resolve) => {
       const interrupt = () => resolve("interrupted");
@@ -19,7 +19,7 @@ async function manual(seed) {
       input.once("close", interrupt);
       for (const event of ["close", "crash", "pageerror", "framenavigated"])
         page.once(event, interrupt);
-      timer = setTimeout(() => resolve("timeout"), 120000);
+      timer = setTimeout(() => resolve("timeout"), remaining());
     });
     return { browser: browser.version(), ...(await finish(reason)) };
   } catch {
