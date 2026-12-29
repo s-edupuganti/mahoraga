@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="only light" />
+    <title>Freefall Drive lab</title>
+    <style>
+      body {
+        margin: 0;
+        height: 100vh;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        background: #eef2f6;
+        font: 600 16px system-ui;
+        user-select: none;
+      }
+      .mark {
+        position: fixed;
+        width: 40px;
+        height: 40px;
+        background: #f0f;
+      }
+      #stamp {
+        position: fixed;
+        top: 16px;
+      }
+      main {
+        display: grid;
+        grid-template-columns: repeat(4, 132px);
+        gap: 8px;
+      }
+      h1,
+      footer {
+        grid-column: 1/-1;
+      }
+      h1 {
+        font-size: 22px;
+        margin: 0 0 10px;
+      }
+      footer {
+        margin-top: 10px;
+      }
+      [data-target] {
+        width: 132px;
+        height: 64px;
+        box-sizing: border-box;
+        appearance: none;
+        border: 2px solid #102438;
+        background: #0050ff;
+        font: inherit;
+        color: white;
+        text-align: center;
+        display: grid;
+        place-items: center;
+        padding: 0;
+      }
+      label {
+        grid-column: span 2;
+      }
+      input[data-target] {
+        width: 100%;
+        background: #ffe600;
+        color: black;
+      }
+      input:focus {
+        outline: 3px solid black;
+      }
+      #scroll {
+        display: block;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      #scroll div {
+        height: 240px;
+        line-height: 60px;
+      }
+      #from,
+      #to {
+        touch-action: none;
+      }
+      #to {
+        grid-column: 4;
+      }
+      #to.done {
+        background: #087042;
+      }
+      dialog {
+        border: 3px solid #102438;
+        padding: 36px;
+      }
+      dialog::backdrop {
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="mark" style="left: 8px; top: 8px"></div>
+    <div class="mark" style="right: 8px; top: 8px"></div>
+    <div class="mark" style="bottom: 8px; left: 8px"></div>
+    <div class="mark" style="bottom: 8px; right: 8px"></div>
+    <canvas id="stamp" width="500" height="24" aria-hidden="true"></canvas>
+    <main>
+      <h1>Drive lab · Keep this window in front</h1>
+      <button id="one" data-target>1</button>
+      <button id="two" data-target>2</button>
+      <button id="three" data-target>3</button>
+      <button id="four" data-target>4</button>
+      <label>Reference A<input id="fieldA" data-target autocomplete="off" /></label>
+      <label>Reference B<input id="fieldB" data-target autocomplete="off" /></label>
+      <canvas id="canvas" data-target width="128" height="60" aria-label="Drawing"></canvas>
+      <button id="open" data-target>Open</button>
+      <dialog><button id="close" data-target>Close</button></dialog>
+      <div id="scroll" data-target>
+        <div>Top<br />Next<br />More<br />End</div>
+      </div>
+      <div id="from" data-target>Drag</div>
+      <div id="to" data-target>Drop</div>
+      <footer>Completed <span id="count">0</span> · Frame <span id="frame">0</span></footer>
+    </main>
+    <script>
+      // The fixture knows what happened, never the planned order or the seed.
+      const byId = (id) => document.getElementById(id);
+      const targets = [...document.querySelectorAll("[data-target]")];
+      const page = crypto.randomUUID();
+      const salt = crypto.getRandomValues(new Uint16Array(1))[0];
+      const dialog = document.querySelector("dialog");
+      const stamp = byId("stamp").getContext("2d");
+      let n = 0,
+        count = 0,
+        hit = null,
+        escaped = false,
+        unanswered = 0;
+      const rect = (element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      async function report() {
+        const visible = document.visibilityState === "visible";
+        const focused = document.hasFocus();
+        escaped ||= !visible || !focused;
+        const state = {
+          page,
+          n: ++n,
+          visible,
+          focused,
+          escaped,
+          salt,
+          count,
+          hit,
+          marks: [...document.querySelectorAll(".mark")].map(rect),
+          stamp: rect(byId("stamp")),
+          targets: Object.fromEntries(targets.map((element) => [element.id, rect(element)])),
+        };
+        try {
+          const response = await fetch("state", { method: "POST", body: JSON.stringify(state) });
+          unanswered = response.ok ? 0 : unanswered + 1;
+        } catch {
+          unanswered += 1;
+        }
+        if (unanswered >= 3) {
+          clearInterval(timer);
+          document.body.textContent = "The lab has ended. You can close this tab.";
+        }
+      }
+      function draw() {
+        // A run-specific and target-specific receipt in the pixels, independent of frame number.
+        const code = (salt << 9) | (count << 4) | (targets.indexOf(byId(hit)) + 1);
+        for (let bit = 0; bit < 25; bit += 1) {
+          stamp.fillStyle = code & (1 << bit) ? "black" : "white";
+          stamp.fillRect(bit * 20, 0, 20, 24);
+        }
+        byId("count").textContent = count;
+      }
+      function record(id) {
+        count += 1;
+        hit = id;
+        draw();
+        report();
+      }
+      document.addEventListener("click", (event) => {
+        const element = event.target;
+        if (!event.isTrusted || !targets.includes(element)) return;
+        const id = element.id;
+        if (["scroll", "from", "to"].includes(id)) return;
+        if (element.matches("input") && document.activeElement !== element) return;
+        if (id === "open") dialog.showModal();
+        if (id === "close") dialog.close();
+        if (id === "canvas") {
+          const pen = element.getContext("2d");
+          pen.fillStyle = count % 2 ? "white" : "black";
+          pen.fillRect(event.offsetX - 7, event.offsetY - 7, 14, 14);
+        }
+        record(id);
+      });
+      // A compositor can scroll the box before delivering the passive wheel listener.
+      const box = byId("scroll");
+      let wheel = false,
+        scrolled = false,
+        counted = false;
+      function checkScroll(event) {
+        if (!event.isTrusted) return;
+        if (event.type === "wheel" && event.deltaY > 0) wheel = true;
+        if (event.type === "scroll" && box.scrollTop > 0) scrolled = true;
+        if (wheel && scrolled && !counted) {
+          counted = true;
+          record("scroll");
+        }
+      }
+      box.addEventListener("wheel", checkScroll, { passive: true });
+      box.addEventListener("scroll", checkScroll);
+      let dragging = false;
+      byId("from").addEventListener("pointerdown", (event) => {
+        dragging = event.isTrusted && event.button === 0;
+      });
+      document.addEventListener("pointerup", (event) => {
+        if (dragging && event.isTrusted && event.target === byId("to")) {
+          byId("to").textContent = "Done";
+          byId("to").classList.add("done");
+          record("from");
+        }
+        dragging = false;
+      });
+      window.addEventListener("blur", () => {
+        escaped = true;
+        report();
+      });
+      document.addEventListener("visibilitychange", report);
+      window.addEventListener("resize", report);
+      const timer = setInterval(() => {
+        // The screen can change without the requested operation arriving.
+        byId("frame").textContent = n;
+        report();
+      }, 100);
+      draw();
+      report();
+    </script>
+  </body>
+</html>

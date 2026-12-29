@@ -10,6 +10,7 @@ const MAX_REPLY_BYTES = 32 * 1024 * 1024;
 
 /** Something a person can read and act on; anything else that is thrown is a bug in the lab. */
 export class LabError extends Error {}
+export class LabTimeout extends LabError {}
 
 const controlFile = (home, port, kind) => join(home, ".freefall", `control-${port}.${kind}`);
 
@@ -55,12 +56,13 @@ export function ask(home, port, request, timeoutMs) {
         reject(error);
       }
     };
-    const fail = (message) =>
+    const fail = (message, Failure = LabError) =>
       finish(() => {
-        throw new LabError(message);
+        throw new Failure(message);
       });
     const timer = setTimeout(
-      () => fail(`Freefall did not answer "${request.op}" within ${timeoutMs / 1_000} s.`),
+      () =>
+        fail(`Freefall did not answer "${request.op}" within ${timeoutMs / 1_000} s.`, LabTimeout),
       timeoutMs,
     );
     const answer = () => finish(() => valueOf(Buffer.concat(chunks).toString("utf8")));

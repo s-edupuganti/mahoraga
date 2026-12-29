@@ -11,6 +11,7 @@ import { ask, findFreefall } from "./control.mjs";
 import { paced, runLab, table, timings } from "./lab.mjs";
 import { startPage } from "./page.mjs";
 import { COLORS } from "./picture.mjs";
+import { planSeries, runSeries } from "./series.mjs";
 
 const { jpegjs } = createRequire(import.meta.url)("playwright-core/lib/utilsBundle");
 const TOKEN = "a1".repeat(16);
@@ -455,4 +456,250 @@ test("the command says in one line when there is no Freefall", unix, () => {
   for (const wrong of ["0", "101", "many"]) {
     assert.match(run("--batch-repeats", wrong).stderr, /--batch-repeats takes 1 to 100/);
   }
+});
+
+test("the Drive series varies by seed and always exercises the same tasks", () => {
+  const plan = planSeries(123);
+  assert.deepEqual(plan, planSeries(123));
+  assert.notDeepEqual(plan, planSeries(124));
+  assert.throws(() => planSeries(-1), /seed/);
+  assert.equal(plan.filter(({ action }) => action === "click").length, 20);
+  assert.deepEqual(
+    plan.filter(({ action }) => action !== "click").map(({ action }) => action),
+    ["scroll", "drag"],
+  );
+  const targets = plan.map(({ target }) => target);
+  for (const target of ["fieldA", "fieldB", "canvas", "open", "close"])
+    assert.ok(targets.includes(target));
+  assert.equal(targets.indexOf("close"), targets.indexOf("open") + 1);
+});
+
+// A small display, fake browser and fake control socket. The fake browser learns what
+// was clicked from the coordinates alone, without seeing the seed or expected target.
+async function fakeSeries(t, fault) {
+  const home = makeHome();
+  const names = [
+    "one",
+    "two",
+    "three",
+    "four",
+    "fieldA",
+    "fieldB",
+    "canvas",
+    "open",
+    "close",
+    "scroll",
+    "from",
+    "to",
+  ];
+  const targets = Object.fromEntries(
+    names.map((name, i) => [name, rect(40 + (i % 4) * 80, 60 + Math.floor(i / 4) * 60, 64, 48)]),
+  );
+  const state = {
+    page: "series",
+    n: 0,
+    visible: true,
+    focused: true,
+    escaped: false,
+    salt: 211,
+    count: 0,
+    hit: null,
+    targets,
+    marks: [rect(4, 4, 24, 24), rect(356, 4, 24, 24), rect(4, 228, 24, 24), rect(356, 228, 24, 24)],
+    stamp: rect(40, 8, 300, 16),
+  };
+  let reporting;
+  let url;
+  const report = () => {
+    state.n += 1;
+    return send(url + "state", {
+      method: "POST",
+      headers: { Origin: new URL(url).origin },
+      body: JSON.stringify(state),
+    }).catch(() => clearInterval(reporting));
+  };
+  t.after(() => clearInterval(reporting));
+  const draw = () => {
+    const width = 384,
+      height = 256;
+    const data = Buffer.alloc(width * height * 4, 180);
+    const fill = ({ x, y, width: w, height: h }, color) => {
+      for (let i = y; i < y + h; i += 1)
+        for (let j = x; j < x + w; j += 1) data.set(color, 4 * (i * width + j));
+    };
+    for (const mark of state.marks) fill(mark, [255, 0, 255]);
+    for (const [name, box] of Object.entries(targets))
+      fill(box, name.startsWith("field") ? COLORS.input : COLORS.button);
+    if (fault === "covered") for (const box of Object.values(targets)) fill(box, [91, 91, 91]);
+    // Changes unrelated to the command, even on a stale view of the fixture.
+    fill(rect(8, 80, 20, 20), state.count ? [0, 0, 0] : [255, 255, 255]);
+    const count = fault === "unrelated" ? 0 : state.count;
+    const hit = count && fault === "wrongPixels" ? "fieldA" : state.hit;
+    const code = (state.salt << 9) | (count << 4) | (count ? names.indexOf(hit) + 1 : 0);
+    for (let i = 0; i < 25; i += 1)
+      fill(rect(40 + i * 12, 8, 12, 16), code & (1 << i) ? [0, 0, 0] : [255, 255, 255]);
+    return jpegjs.encode({ width, height, data }, 85).data.toString("base64");
+  };
+  let seq = 1;
+  let afterCount = 0;
+  const requests = await mockFreefall(t, home, async ({ op, lines }) => {
+    if (op === "tasks") return { value: [] };
+    if (op === "observe") {
+      if (state.count && ++afterCount > 1) {
+        if (fault === "stall") return { chunks: [], stayOpen: true };
+        if (fault === "broken") return { chunks: [] };
+      }
+      if (!state.count || !["stale", "stall", "broken"].includes(fault)) seq += 1;
+      if (fault === "before" || (fault === "after" && state.count)) {
+        state.focused = false;
+        state.escaped = true;
+        await report();
+        state.focused = true;
+      }
+      const frame = { mode: fault === "mode" ? "background" : "drive", seq, jpeg: draw() };
+      if (fault === "late") frame.capturedAtMs = 123456;
+      return { value: frame };
+    }
+    assert.equal(op, "act");
+    assert.equal(lines.length, 1);
+    const [action, x, y, x2, y2] = lines[0].split(" ");
+    const at = (a, b) =>
+      names.find(
+        (name) =>
+          Math.abs(a - targets[name].x - 32) <= 1 && Math.abs(b - targets[name].y - 24) <= 1,
+      );
+    const hit = at(x, y);
+    assert.ok(hit);
+    if (action === "scroll") assert.deepEqual([hit, x2, y2], ["scroll", "0", "120"]);
+    if (action === "drag") assert.deepEqual([hit, at(x2, y2)], ["from", "to"]);
+    state.hit = fault === "wrongTarget" ? "fieldA" : hit;
+    state.count += fault === "duplicate" ? 2 : 1;
+    await report();
+    if (fault === "lost") return { chunks: [] };
+    if (fault === "uncertain")
+      return { value: [lines[0] + " (sent, no acknowledgement: it may have run)"] };
+    if (fault === "simulated") return { value: [lines[0] + " (ok, simulated)"] };
+    if (fault === "late" && state.count === 1)
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    return { value: [lines[0] + " (ok)"] };
+  });
+  const rows = [];
+  const result = await runSeries({
+    home,
+    seed: 123,
+    openPage: async (opened) => {
+      url = opened;
+      reporting = setInterval(report, 10);
+    },
+    onRow: (row) => rows.push(structuredClone(row)),
+    timeoutMs: 1200,
+  });
+  assert.deepEqual(rows, result.rows, "write each row, including failures and skips");
+  return { ...result, requests, lines: requests.flatMap(({ lines }) => lines ?? []) };
+}
+
+test(
+  "Drive measures 20 independent clicks plus scroll and drag without exposing the answer",
+  unix,
+  async (t) => {
+    const { passed, rows, requests, lines } = await fakeSeries(t);
+    assert.ok(passed, JSON.stringify(rows.find((r) => !r.correct)));
+    assert.equal(rows.length, 22);
+    assert.equal(lines.length, 22);
+    for (const row of rows) {
+      assert.equal(row.version, 1);
+      assert.equal(row.seed, 123);
+      assert.equal(row.correct, true);
+      assert.equal(row.hit, row.target);
+      assert.ok(
+        [row.ackMs, row.visibleMs, row.eventMs, row.dispatchMs].every(
+          (ms) => Number.isFinite(ms) && ms >= 0,
+        ),
+      );
+      assert.ok(row.visibleSeq > row.beforeSeq);
+      assert.equal(row.sourceTimestampMissing, true);
+      assert.equal(row.captureMs, null);
+    }
+    for (const request of requests) {
+      assert.deepEqual(
+        Object.keys(request).sort(),
+        request.op === "act" ? ["lines", "op"] : ["op"],
+      );
+    }
+    assert.doesNotMatch(JSON.stringify(rows), /jpeg|token|127\.0\.0\.1/);
+  },
+);
+
+describe(
+  "Drive stops on uncertainty, even when a button really changed",
+  { concurrency: true },
+  () => {
+    for (const fault of [
+      "before",
+      "after",
+      "mode",
+      "covered",
+      "stale",
+      "stall",
+      "broken",
+      "unrelated",
+      "wrongPixels",
+      "wrongTarget",
+      "duplicate",
+      "lost",
+      "uncertain",
+      "simulated",
+      "late",
+    ]) {
+      test(fault, unix, async (t) => {
+        const { passed, rows, lines } = await fakeSeries(t, fault);
+        if (fault === "late") {
+          assert.ok(rows[0].visibleMs !== null && rows[0].visibleMs < rows[0].ackMs);
+          assert.equal(rows[0].captureMs, 123456);
+          assert.equal(rows[0].sourceTimestampMissing, false);
+          return;
+        }
+        assert.equal(passed, false);
+        assert.equal(lines.length, ["before", "mode", "covered"].includes(fault) ? 0 : 1);
+        assert.equal(rows[0].correct, false);
+        assert.equal(rows.length, 22);
+        assert.ok(rows.slice(1).every((row) => row.result === "skip"));
+        if (fault === "simulated") assert.equal(rows[0].rejected, true);
+        if (fault === "lost" || fault === "uncertain") {
+          assert.equal(rows[0].ackMs, null);
+          assert.equal(rows[0].result, "unknown");
+        }
+        if (fault === "stale" || fault === "stall") assert.match(rows[0].reason, /stale pictures/);
+        if (fault === "broken") assert.match(rows[0].reason, /unreadable/);
+        if (fault === "unrelated") assert.match(rows[0].reason, /Newer pictures/);
+        if (["stale", "unrelated", "wrongPixels"].includes(fault))
+          assert.equal(rows[0].visibleMs, null);
+      });
+    }
+  },
+);
+
+test("the Drive command requires explicit opt-in, a uint32 seed and a new output file", () => {
+  const home = makeHome();
+  const out = join(home, "existing.jsonl");
+  writeFileSync(out, "keep");
+  const run = (...args) =>
+    spawnSync(process.execPath, [resolve(import.meta.dirname, "run-series.mjs"), ...args], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: home },
+      timeout: 10_000,
+    });
+  for (const args of [
+    [],
+    ["--seed", "123", "--out", out],
+    ["--drive", "--seed", "123"],
+    ["--drive", "--seed", "4294967296", "--out", out],
+  ]) {
+    const result = run(...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Usage:|seed/);
+  }
+  const result = run("--drive", "--seed", "0", "--out", out);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /new file|needs a Mac/);
 });

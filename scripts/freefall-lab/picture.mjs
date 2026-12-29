@@ -5,6 +5,7 @@
  */
 import { createRequire } from "node:module";
 import { LabError } from "./control.mjs";
+import { SERIES_TARGETS } from "./page.mjs";
 
 // Playwright brings the only JPEG reader in this repository; protocol.test.mjs notices if it goes.
 const { jpegjs } = createRequire(import.meta.url)("playwright-core/lib/utilsBundle");
@@ -110,19 +111,57 @@ function hasColor({ width, data }, { x, y }, color) {
 /** The picture's pixel in the middle of the page's `target`, which is "button" or "input". */
 export function aimAt(picture, report, target) {
   const at = mapPage(picture, report);
-  const { x, y, width, height } = report[target];
+  return targetCenter(picture, at, report[target], COLORS[target], target);
+}
+
+function targetCenter(picture, at, box, color, target) {
+  const { x, y, width, height } = box;
   // Freefall's picture shows the mouse pointer, which rests in the middle after a click.
   const clear = [0.25, 0.75].every((right) =>
     [0.25, 0.75].every((down) =>
-      hasColor(picture, at({ x: x + width * right, y: y + height * down }), COLORS[target]),
+      hasColor(picture, at({ x: x + width * right, y: y + height * down }), color),
     ),
   );
   if (!clear) throw new LabError(`Something covers the page's ${target} in Freefall's picture.`);
-  return at(middleOf(report[target]));
+  return at(middleOf(box));
 }
 
 /** Whether the picture is from after the newest click in `report`, by the page's black or white square. */
 export function showsNewestClick(picture, report) {
   const point = mapPage(picture, report)(middleOf(report.parity));
   return hasColor(picture, point, report.clicks % 2 === 1 ? [0, 0, 0] : [255, 255, 255]);
+}
+
+/** A 25-cell receipt identifies this tab, action number and actual target, even after
+ * two changes that would leave the old fixture's parity square the same colour. */
+export function seriesView(picture, report) {
+  const at = mapPage(picture, report);
+  const { x, y, width, height } = report.stamp;
+  return {
+    matches(count, hit) {
+      const code = (report.salt << 9) | (count << 4) | (SERIES_TARGETS.indexOf(hit) + 1);
+      for (let bit = 0; bit < 25; bit += 1) {
+        const pixel = at({ x: x + (width * (bit + 0.5)) / 25, y: y + height / 2 });
+        if (!hasColor(picture, pixel, code & (1 << bit) ? [0, 0, 0] : [255, 255, 255]))
+          return false;
+      }
+      return true;
+    },
+    aim(id) {
+      const box = report.targets[id];
+      const [tl, tr, bl] = report.marks;
+      if (
+        box.width < 32 ||
+        box.height < 32 ||
+        box.x < tl.x + tl.width ||
+        box.y < tl.y + tl.height ||
+        box.x + box.width > tr.x ||
+        box.y + box.height > bl.y
+      ) {
+        throw new LabError("The target is outside the usable area. Enlarge the browser.");
+      }
+      const color = id.startsWith("field") ? COLORS.input : COLORS.button;
+      return targetCenter(picture, at, box, color, id);
+    },
+  };
 }
