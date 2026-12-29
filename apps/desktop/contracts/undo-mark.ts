@@ -328,8 +328,22 @@ export function undoMarkOf(asked: Step): string | undefined {
   const step = freefallStepOf(asked);
   if (step.status === "error" && wasHeldBack(step.output)) return undefined;
   if (surfaceOf(step.toolName) === "screen") return screenReason(step);
-  const command = step.toolName === "bash" ? inputField(step.input, "command") : undefined;
-  return typeof command === "string"
-    ? joined(bashReasons(command).filter((reason) => reason !== CAPTURES_SCREEN))
+  if (step.toolName !== "bash") return undefined;
+  const command = inputField(step.input, "command");
+  if (typeof command === "string") {
+    return joined(bashReasons(command).filter((reason) => reason !== CAPTURES_SCREEN));
+  }
+  // Only Pi's reopened nested rows can lack the whole input. Prefer a readable command above.
+  if (
+    step.input !== undefined ||
+    typeof inputField(step, "parentCallId") !== "string" ||
+    (step.status !== "success" && step.status !== "error")
+  )
+    return undefined;
+  const saved = inputField(inputField(step.output, "details"), "shellUndoMark");
+  return typeof saved === "string" &&
+    saved.length <= 1024 &&
+    /^[A-Z][A-Za-z0-9 ]*(?:; [A-Z][A-Za-z0-9 ]*)*$/.test(saved)
+    ? saved
     : undefined;
 }

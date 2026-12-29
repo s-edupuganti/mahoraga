@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { userSaidNoReason } from "../../contracts/held-step";
 import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
@@ -11,6 +12,7 @@ interface InnerStep {
   readonly input?: Readonly<Record<string, unknown>>;
   readonly reply?: readonly string[];
   readonly isError?: boolean;
+  readonly omitInput?: boolean;
 }
 
 const MAYBE = "May have acted in a live app";
@@ -56,13 +58,16 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
   const emit = await loadExtension();
   const script = { toolCallId: scriptId, toolName: "codemode", input: { code: "" } };
   await emit("tool_call", script);
-  const live: unknown[] = [];
+  const live: [string | undefined, string | undefined][] = [];
   const calls: unknown[] = [];
-  for (const [index, { tool, input = {}, reply = [], isError = false }] of steps.entries()) {
+  for (const [
+    index,
+    { tool, input = {}, reply = [], isError = false, omitInput },
+  ] of steps.entries()) {
     const step = {
       toolCallId: `${scriptId}/${index + 1}`,
       parentToolCallId: scriptId,
-      toolName: screen(tool),
+      toolName: tool === "bash" ? "bash" : screen(tool),
       input,
     };
     await emit("tool_call", step);
@@ -81,7 +86,9 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
     calls.push({
       id: step.toolCallId,
       name: step.toolName,
-      arguments: input,
+      ...(omitInput
+        ? { argumentsBytes: Buffer.byteLength(JSON.stringify(input)) }
+        : { arguments: input }),
       status: isError ? "error" : "ok",
       ...(isError ? { error: reply.join("\n") } : {}),
     });
@@ -102,7 +109,7 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
       content: own.content,
       details: savedDetails,
       isError: false,
-      nestedCalls: { calls, complete: true },
+      nestedCalls: { calls, complete: !steps.some((step) => step.omitInput) },
     },
   ];
   const reopen = (savedDetails: unknown) =>
@@ -215,5 +222,59 @@ test("two scripts running together keep their own steps", async () => {
         },
       },
     });
+  }
+});
+
+test("marks survive omitted shell arguments without storing commands, output or held steps", async () => {
+  const command = "cp -f source copy # private-name" + "界".repeat(3000);
+  const long = { tool: "bash", input: { command }, reply: ["private-output"], omitInput: true };
+  // Pi also omits short arguments after the script's aggregate allowance is spent.
+  const short = { tool: "bash", input: { command: "cp -f a b && kill 42" }, omitInput: true };
+  const { live, reopened, older, details } = await runScript([
+    long,
+    { ...long, isError: true, reply: ["exit 1"] },
+    { ...long, isError: true, reply: [userSaidNoReason("shell")] },
+    { ...long, input: { command: "echo private-name" } },
+    short,
+  ]);
+  expect(live.map((row) => row[1])).toEqual([
+    "May overwrite files",
+    "May overwrite files",
+    undefined,
+    undefined,
+    "May overwrite files; Stops running programs",
+  ]);
+  expect(reopened).toEqual(live);
+  expect(older.every((row) => row[1] === undefined)).toBe(true);
+  expect(JSON.stringify(details)).not.toMatch(/private-|cp -f|界/);
+});
+
+test("a large screen reply cannot crowd out a shell mark", async () => {
+  const reply = 'type "' + "x".repeat(32620) + '" (ok)';
+  const { details, reopened } = await runScript([
+    look("drive"),
+    act(["type"], [reply]),
+    { tool: "bash", input: { command: "cp -f a b" }, omitInput: true },
+  ]);
+  expect(reopened[2]?.[1]).toBe("May overwrite files");
+  expect(Buffer.byteLength(JSON.stringify(details))).toBeLessThanOrEqual(32 * 1024);
+  expect(reopened[1]?.[1]).toBe(MAYBE);
+});
+
+test("only a completed nested bash row with omitted input can use a bounded saved mark", () => {
+  const saved = {
+    toolName: "bash",
+    parentCallId: "script",
+    status: "success" as const,
+    output: { details: { shellUndoMark: "May overwrite files" } },
+  };
+  expect(undoMarkOf(saved)).toBe("May overwrite files");
+  expect(undoMarkOf({ ...saved, input: { command: "echo hello" } })).toBeUndefined();
+  expect(undoMarkOf({ ...saved, input: { command: "kill 42" } })).toBe("Stops running programs");
+  expect(undoMarkOf({ ...saved, toolName: "read" })).toBeUndefined();
+  expect(undoMarkOf({ ...saved, status: "running" })).toBeUndefined();
+  expect(undoMarkOf({ toolName: "bash", status: "success", output: saved.output })).toBeUndefined();
+  for (const shellUndoMark of [null, {}, "X".repeat(2000), "May overwrite files\nprivate"]) {
+    expect(undoMarkOf({ ...saved, output: { details: { shellUndoMark } } })).toBeUndefined();
   }
 });

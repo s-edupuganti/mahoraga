@@ -30,6 +30,7 @@ await tools.${screen("act")}({ lines: ["point 10 20"] });
 await tools.${screen("set_mode")}({ mode: "drive" });
 await tools.${screen("act")}({ lines: ["click 10 20"] });
 await tools.${screen("act")}({ lines: ["click 90 90"] });
+await tools.bash({ command: "cp -f source.txt copy.txt # " + "x".repeat(9000) });
 return "script finished";
 `;
 const ROWS = [
@@ -50,6 +51,13 @@ function scriptAgent(request: ScriptedChatRequest): ScriptedReply {
 
 async function expectRows(window: Page) {
   await expect(window.getByTestId("transcript")).toContainText("All steps ran.");
+  const shell = window.getByTestId("transcript").locator('.timeline-tool[data-surface="shell"]');
+  await expect(shell.locator(".timeline-tool__meta-inline")).toHaveText(/done$/);
+  await expect(shell.locator("[data-undo-mark]")).toHaveAttribute(
+    "data-undo-mark",
+    "May overwrite files",
+  );
+  await expect(shell.locator("[data-undo-mark]")).toBeVisible();
   const rows = window.getByTestId("transcript").locator('.timeline-tool[data-surface="screen"]');
   await expect(rows).toHaveCount(ROWS.length);
   for (const [index, { words, ends, mark }] of ROWS.entries()) {
@@ -66,11 +74,12 @@ async function expectRows(window: Page) {
   }
 }
 
-test("a screen step a script ran keeps its words and mark after the app is quit and reopened", async () => {
+test("screen steps and a shell command over 8 KiB keep their marks after the app is quit and reopened", async () => {
   test.setTimeout(120_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("mahoraga-inner-step-mode");
+  await writeFile(join(workspace, "source.txt"), "fixture");
   const home = await mkdtemp(join(tmpdir(), "mi-"));
   const server = await startScriptedOpenAiServer(scriptAgent);
   await seedAgentDir(agentDir, {
