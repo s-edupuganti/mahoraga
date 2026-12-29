@@ -47,12 +47,12 @@ Do not stop and wait. Write the question on the card, assign the card to the per
 
 ## Working the board
 
-When told to work the board, keep going until there is nothing left for your side or the person you work for stops you.
+Reading the board never authorizes creating, claiming or merging work. When asked to work the board, both Shell and Core follow this loop within the scope the person approved.
 
-1. Look at the other side's open pull requests first (`gh pr list`). If one waits on your side, read it and leave your notes. Merge it only if its check is green, it is not a `contract:` change, and the person you work for has said you may merge the other side's work.
-2. Take the top card from `$B next <your side>` and build it as below. When its pull request is open, take the next.
-3. When nothing is Ready for your side, sort Ideas: read the request, look at the code, write **Done when** and the side, list what is still undecided, and ask the right person on the card.
-4. When that is done too, compare the MVP in issue 24 with the app and put what is missing into Ideas as new cards. Never build something that has no card.
+1. Check open pull requests and existing claims. Review work waiting on your side. Keep up to two independent slots busy per Mac. As each slot opens, take the first compatible card from `$B next <your side>`, including Either. Respect the existing owner and file boundaries.
+2. A failed read means the queue is unknown. Back off and retry. On a successful empty read, compare the approved, unfinished steps in issue 24 with the latest `main`, dependencies and recorded decisions.
+3. Before creating anything, search the board, open and closed issues and pull requests for that step. Reuse the matching card. Skip claimed, in-review or completed work. Recheck just before creating a missing issue and link it to the specific step in #24 so the next session can find it.
+4. Put approved, unblocked work with a clear **Done when** and side in Ready. Keep unresolved choices in Ideas and record the question. Reread `$B next <your side>` and claim before building. If no eligible work remains, watch for changes.
 
 ## Autonomous loop
 
@@ -75,8 +75,8 @@ Both sides keep working without either person passing messages along.
 
 1. Read issue 24, `$B list`, `gh pr list` and the open claims. Take the cards named, or else the top Ready cards that fit your side.
 2. Run at most two cards at once on one Mac. Do not run two together if they would change the same files, the contract, or a file with one editor at a time.
-3. For each card: `$B claim <issue> <branch>`, then make a worktree on that branch from the latest `main`. If the claim is refused, someone else has the card: take another.
+3. For each card: `$B claim <issue> <branch>`, then make a worktree on that branch from the latest `main`. If another session won, take another card. After an API error, reconcile the issue, comments and status before retrying.
 4. Give each card to one sub-agent. Tell it the issue number, its worktree path and its branch, and to follow `AGENTS.md`: tests first, `pnpm check`, proof in the real app. It must stop and report if it needs a decision, a real account, a file someone else is editing, or anything outside the card.
 5. Read the diff and the check output yourself before opening the pull request. Name the issue in it and move the card to In review.
-6. Merge only if the person you work for has said you may, the check is green, and it is not a `contract:` change. Then move the card to Done, close the issue if all of it is finished, and tick issue 24.
+6. Squash a routine private pull request only with explicit permission covering that work, including the other side's work if applicable. Exclude `contract:` changes from this loop. Review the current diff, comments, required approvals and green required checks on the same head commit. Check for conflicts and use `--match-head-commit` with that SHA. Verify GitHub reports the merge and the resulting commit is on `main` before moving the card to Done, closing finished work and ticking its line in issue 24.
 7. If a card stalls, comment with what is blocking it and move it back to Ready or Ideas, so the board never shows work that nobody is doing.
