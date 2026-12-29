@@ -15,9 +15,43 @@ const HEADERS = {
 const isRect = (value) =>
   ["x", "y", "width", "height"].every((key) => Number.isFinite(value?.[key]));
 
-function readReport(text) {
+export const SERIES_TARGETS = [
+  "one",
+  "two",
+  "three",
+  "four",
+  "fieldA",
+  "fieldB",
+  "canvas",
+  "open",
+  "close",
+  "scroll",
+  "from",
+  "to",
+];
+
+function readReport(text, series) {
   try {
     const report = JSON.parse(text);
+    if (series) {
+      const valid =
+        typeof report.page === "string" &&
+        Number.isSafeInteger(report.n) &&
+        [report.visible, report.focused, report.escaped].every(
+          (value) => typeof value === "boolean",
+        ) &&
+        Number.isInteger(report.salt) &&
+        report.salt >= 0 &&
+        report.salt < 65536 &&
+        Number.isInteger(report.count) &&
+        report.count >= 0 &&
+        report.count < 32 &&
+        (report.count === 0 ? report.hit === null : SERIES_TARGETS.includes(report.hit)) &&
+        report.marks.length === 4 &&
+        [...report.marks, report.stamp].every(isRect) &&
+        SERIES_TARGETS.every((id) => isRect(report.targets[id]));
+      return valid ? report : undefined;
+    }
     const valid =
       typeof report.page === "string" &&
       [report.n, report.clicks, report.edits].every(Number.isInteger) &&
@@ -33,8 +67,8 @@ function readReport(text) {
   }
 }
 
-export async function startPage() {
-  const html = readFileSync(new URL("fixture.html", import.meta.url));
+export async function startPage({ series = false } = {}) {
+  const html = readFileSync(new URL(series ? "series.html" : "fixture.html", import.meta.url));
   const base = `/${randomBytes(24).toString("hex")}`;
   const watchers = new Set();
   let origin;
@@ -43,6 +77,10 @@ export async function startPage() {
   const take = (report) => {
     // Only the page this run opened counts, and a late report never replaces a newer one.
     if (latest && (report.page !== latest.page || report.n <= latest.n)) return;
+    if (series) {
+      report.escaped ||= latest?.escaped === true || !report.focused || !report.visible;
+      report.receivedMs = latest?.count === report.count ? latest.receivedMs : performance.now();
+    }
     latest = report;
     for (const watcher of watchers) watcher(report);
   };
@@ -66,7 +104,7 @@ export async function startPage() {
       });
       request.on("end", () => {
         if (response.headersSent) return;
-        const report = readReport(Buffer.concat(chunks).toString("utf8"));
+        const report = readReport(Buffer.concat(chunks).toString("utf8"), series);
         answer(report ? 204 : 400);
         if (report) take(report);
       });
@@ -98,6 +136,7 @@ export async function startPage() {
   return {
     url: `${origin}${base}/`,
     waitFor,
+    latest: () => latest,
     /** A report that is newer than this call. */
     next: (timeoutMs) => {
       const seen = latest?.n ?? -1;

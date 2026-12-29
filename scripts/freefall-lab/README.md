@@ -43,3 +43,64 @@ settings judge each click and typed line, with a picture of the screen. That add
 little cost, and Freefall may ask you to confirm a step.
 
 No picture or token is printed or saved.
+
+## Seeded Drive series
+
+Use this separate runner to compare controllers on the same targets. It makes 20 clicks across
+four buttons, two adjacent lookalike fields, a canvas and a modal, then sends a scroll and a drag.
+It never types. The same unsigned 32-bit seed repeats the order. The fixture sees no plan, and
+the runner sends Freefall only `tasks`, `observe` and one coordinate command at a time. Keep the
+seed, fixture reports and results out of model prompts. This measures controller behavior only.
+
+Run the offline tests anywhere with the repository dependencies installed. They use synthetic
+pictures and local sockets, without opening a browser or using screen permissions.
+
+```sh
+node --test scripts/freefall-lab/protocol.test.mjs
+```
+
+**Only on a reserved Mac**, use one already running Freefall in Drive with a verified offline
+configuration. Freefall can otherwise send screenshots to a paid model. Use a clean browser
+without real accounts, give the fixture at least 960 × 650 CSS pixels on the captured display,
+and leave the desktop untouched. The command below sends real input. The output path must be new.
+
+```sh
+node scripts/freefall-lab/run-series.mjs --drive --seed 123 --out trials-123.jsonl
+```
+
+Each action requires two advancing pictures that agree on the target, a matching receipt in
+the pixels, and a fresh report from the foreground tab. The runner stops on blur, a hidden tab,
+a mode change, unexpected activity or missing evidence. It never retries an action. These checks
+cannot recall input already handed to Freefall or prevent a last-moment focus switch. After an
+interruption, wait for Freefall to be idle and inspect the fixture before starting a fresh run.
+
+### Reading a run
+
+The runner writes one version 1 JSON line per trial as it finishes. Each includes the seed,
+trial number, action, expected target, observed hit, result and correctness. A successful click
+requires a trusted event on the exact target, one increment, a clean acknowledgement and a
+newer JPEG showing the run-specific receipt for that target and action number. The receipt is
+separate from an unrelated changing frame counter. The fields must acquire focus, the scroll
+box must move downward, and the drag must start and end in the right boxes.
+
+- `dispatchMs` is elapsed time from runner startup to the action request. Preparation is excluded
+  from each subsequent interval. All intervals use the runner's monotonic clock.
+- `replyMs` measures time from dispatch to a parsed action reply. `ackMs` is populated only for
+  the exact command with an `(ok)` result. A missing or uncertain reply yields `unknown` even
+  if the correct visual change was observed.
+- `eventMs` measures time from dispatch to the first browser report of the event. It includes
+  local HTTP delivery. `visibleMs` measures time from dispatch to receipt of the first matching
+  JPEG. The observer runs concurrently with the action, so visibility can precede acknowledgement.
+  This includes capture, polling (30 ms between misses) and transport. It cannot establish the
+  exact instant of OS input injection or display scanout.
+- `beforeSeq`, `lastSeq`, `visibleSeq`, `staleFrames` and `unrelatedFrames` distinguish repeated
+  frames from newer frames missing the expected change. When the controller omits `capturedAtMs`,
+  `captureMs` is null and `sourceTimestampMissing` is true. A supplied source value stays on its
+  own clock. Missing timings are never filled with zero.
+- `fail` and `unknown` stop the series. Remaining rows say `skip` with null correctness.
+  A hard interruption can leave a partial file. The 30-second action budget bounds a stuck run.
+
+Compare the same seed, Mac, display, browser and controller settings. Record the build alongside
+the file. Report all outcomes and the 20-click denominator separately from the scroll and drag.
+Compute latency summaries only for verified clicks and retain the unsuccessful rows. There is no
+speed cutoff for passing.
