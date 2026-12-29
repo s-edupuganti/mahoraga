@@ -16,9 +16,16 @@ class TrialError(ValueError):
 
 
 class TrialBridge:
-    def __init__(self, *, token, timeout=1.0):
+    def __init__(self, *, token, timeout=1.0, status_replies=()):
         if token not in ("fixture-current", "fixture-old") or not 0 < timeout <= 5:
             raise ValueError("expected a fixture token and a bounded timeout")
+        # Only a known synthetic reply can cross back to the JS caller, by table index.
+        # Compare JSON encodings because Python considers True equal to 1.
+        self._status = {
+            json.dumps(reply, sort_keys=True): i
+            for i, reply in enumerate(status_replies)
+            if reply is not None
+        }
         self._token = token
         self._timeout = timeout
         self._lab = TemporaryDirectory(prefix="ff-trial-")
@@ -38,7 +45,9 @@ class TrialBridge:
     async def call(self, op, **args):
         if self._closed:
             raise TrialError("closed")
-        if (op, args) not in (("tasks", {}), ("act", {"lines": [CLICK]})):
+        if (op, args) not in (
+            ("tasks", {}), ("act", {"lines": [CLICK]}), ("status", {"probe": "fixture-2"})
+        ):
             raise TrialError("unsupported")
         if self.socket_path.is_symlink():
             raise TrialError("invalid_endpoint")
@@ -77,7 +86,7 @@ class TrialBridge:
         except OSError:
             raise TrialError("disconnected", unverified=uncertain) from None
 
-        return _response(raw, op)
+        return _response(raw, op, self._status)
 
 
 def _unique_fields(pairs):
@@ -88,7 +97,7 @@ def _unique_fields(pairs):
     return result
 
 
-def _response(raw, op):
+def _response(raw, op, status):
     invalid = TrialError("invalid_reply", unverified=op == "act")
     try:
         reply = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
@@ -96,6 +105,11 @@ def _response(raw, op):
         raise invalid from None
     if not isinstance(reply, dict) or len(reply) != 1:
         raise invalid
+    if op == "status":
+        index = status.get(json.dumps(reply, sort_keys=True))
+        if index is None:
+            raise invalid
+        return index
     if reply.get("offline") is True:
         raise TrialError("offline")
     if reply.get("error") == "unauthorized":
