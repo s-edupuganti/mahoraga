@@ -15,12 +15,13 @@ const QUIT_TIMEOUT_MS = 10_000;
 const FIRST_PORT = 8765;
 const LAST_PORT = 8775;
 /** Asks the app to quit as its own menu does. Killing it would leave its brain running. */
-const QUIT_SCRIPT = `function run([appPath]) {
+export const QUIT_SCRIPT = `function run([appPath]) {
   ObjC.import("AppKit");
   const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
   for (let index = 0; index < apps.count; index += 1) {
     const app = apps.objectAtIndex(index);
-    if (app.bundleURL.path.js === appPath) app.terminate;
+    const bundle = app.bundleURL;
+    if (!bundle.isNil() && bundle.path.js === appPath) app.terminate;
   }
 }`;
 
