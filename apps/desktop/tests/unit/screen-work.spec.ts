@@ -444,6 +444,61 @@ test("a no reaches the worker, and a claim of done is not repeated as fact", asy
   expect(pi.rows().at(-1)?.[1]).toBe("Screen work with Eyes One: Open the calculator");
 });
 
+test("a worker's Done cannot erase a partly completed batch", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [look, act("click 1 2", "click 3 4"), { text: "Done: clicked both." }],
+    freefall: () => ["click 1 2 (ok)", "click 3 4 (denied: not confirmed)"],
+  });
+  await pi.session.prompt("Click twice.");
+  expect(pi.steps).toEqual(["look", "click 1 2; click 3 4", "look"]);
+  expect(pi.result()).toContain("Done: clicked both.");
+  expect(pi.result()).toContain("1 partly done");
+  expect(pi.rows().at(-1)?.[1]).toBe("Screen work not finished with Eyes One: Open the calculator");
+  expect(pi.result()).toContain("Mahoraga's result for Eyes One (Eyes Co): partly done.");
+});
+
+for (const [second, counted, label] of [
+  ["denied: not confirmed", "not done", "Screen work not finished"],
+  ["failed", "failed", "Screen work not finished"],
+  ["ok, simulated", "only practised", "Screen work not finished"],
+  ["error: lost acknowledgement", "unclear", "Screen work"],
+] as const) {
+  test(`a worker's Done after a good step and a second step marked ${counted}`, async () => {
+    const pi = await startPi({
+      choice: EYES,
+      chat: [handOver],
+      eyes: [act("click 1 2"), act("click 3 4"), { text: "Done." }],
+      freefall: ([line]) => {
+        if (line === "click 1 2") return [`${line} (ok)`];
+        if (second === "failed") throw new Error("Controller unavailable");
+        return [`${line} (${second})`];
+      },
+    });
+    await pi.session.prompt("Click twice.");
+    expect(pi.steps.filter((step) => step !== "look")).toEqual(["click 1 2", "click 3 4"]);
+    expect(pi.result()).toContain(`1 done, 1 ${counted}`);
+    expect(pi.rows().at(-1)?.[1]).toBe(`${label} with Eyes One: Open the calculator`);
+  });
+}
+
+test("a worker's Done distinguishes an empty act reply from only looking", async () => {
+  for (const reply of [[], ["[]"], undefined]) {
+    const pi = await startPi({
+      choice: EYES,
+      chat: [handOver],
+      eyes: [reply ? act("click 1 2") : look, { text: "Done." }],
+      freefall: () => reply,
+    });
+    await pi.session.prompt("Check it.");
+    expect(pi.steps).toEqual(reply ? ["click 1 2", "look"] : ["look"]);
+    expect(pi.result()).toContain(reply ? "1 unclear" : "no step that acts, only looks");
+    const label = reply ? "Screen work" : "Worked on the screen";
+    expect(pi.rows().at(-1)?.[1]).toBe(`${label} with Eyes One: Open the calculator`);
+  }
+});
+
 test("a claim of done without a single step is not shown as work", async () => {
   const pi = await startPi({ choice: EYES, chat: [handOver], eyes: [{ text: "Done: opened." }] });
   await pi.session.prompt("Open it.");

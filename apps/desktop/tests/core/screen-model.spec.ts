@@ -48,7 +48,7 @@ const newestPrompt = ({ messages }: ScriptedChatRequest) =>
   messages.filter(asked).at(-1)?.content ?? "";
 
 /** Two companies' stand-in models, each on a server of its own, and a stand-in Freefall. */
-async function setUp() {
+async function setUp(steps: readonly ScriptedReply[] = EYES_STEPS) {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("screen-model");
@@ -64,7 +64,7 @@ async function setUp() {
       : { tool: "screen_do", args: { lines: [] } };
   });
   const eyes = await startScriptedOpenAiServer(
-    (request) => EYES_STEPS[toolResults(request).length] ?? { text: "Done: Calculator shows 12." },
+    (request) => steps[toolResults(request).length] ?? { text: "Done: Calculator shows 12." },
   );
   await seedAgentDir(agentDir, {
     withOpenAiAuth: false,
@@ -192,6 +192,36 @@ async function screenshots(window: Page, name: string) {
     await window.screenshot({ path: join(ARTIFACTS, `${name}-${colorScheme}.png`) });
   }
 }
+
+test("a worker's Done leaves a partial batch visible in the parent row and log", async () => {
+  const app = await setUp([
+    { tool: "screen_do", args: { lines: [] } },
+    { tool: "screen_do", args: { lines: ["click 10 20", "click 90 90"] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Partial thread");
+    await chooseEyes(window);
+    await send(window, "Add them");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Add them");
+    await expect(rowLabels(window)).toHaveText([
+      `Screen work not finished with Eyes One: ${JOB}`,
+      "Looked at the screen",
+      "Partly done: click 10 20; click 90 90",
+      "Looked at the screen",
+    ]);
+    const log = await app.log();
+    expect(log).toMatch(/ step\.finished .*tool=screen_work .*outcome=partly /);
+    expect(log).toMatch(/freefall_act .*outcome=partly replies=ok,denied/);
+    expect(log.match(/ step\.finished .*freefall_act /g)).toHaveLength(1);
+    expect(log).not.toContain("Calculator");
+    expect(app.chatPictures()).toEqual([]);
+  } finally {
+    await harness.close();
+    await app.close();
+  }
+});
 
 test("another model works the screen in the person's thread, and its rows are kept", async () => {
   test.setTimeout(120_000);
