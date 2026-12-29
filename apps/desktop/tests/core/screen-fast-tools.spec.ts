@@ -6,11 +6,13 @@ import { expect, test, type Page } from "@playwright/test";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import {
   createNamedThread,
+  getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
   selectSession,
+  waitForTimelineLayout,
 } from "../helpers/electron-app";
 import {
   startScriptedOpenAiServer,
@@ -181,7 +183,7 @@ test("acting and checking in one call asks the model fewer times", async () => {
         await expect(window.getByTestId("transcript")).toContainText(`Finished: ${prompt}`);
       }
       await expectRows(window, rows);
-      await expect(window.getByTestId("thread-surface-counts")).toContainText("screen 11");
+      await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 7");
       await expect(window.getByTestId("timeline-tool-images")).toHaveCount(5);
       await window.screenshot({ path: join(ARTIFACTS, "rows.png") });
 
@@ -200,6 +202,9 @@ test("acting and checking in one call asks the model fewer times", async () => {
 
       await expect.poll(async () => roundTrips(await app.log())).toHaveLength(2);
       const log = await app.log();
+      expect(
+        [...log.matchAll(/ run\.finished .*screenSteps=(\d+)/g)].map((match) => Number(match[1])),
+      ).toEqual([5, 2]);
       expect(roundTrips(log).map(([trips]) => trips)).toEqual([6, 3]);
       for (const [, ms] of roundTrips(log)) expect(ms).toBeGreaterThan(0);
       expect(log).toMatch(/ step\.finished .*tool=screen_do .*mode=background outcome=ran /);
@@ -214,6 +219,29 @@ test("acting and checking in one call asks the model fewer times", async () => {
     try {
       const window = await secondRun.firstWindow();
       await selectSession(window, "Calculator thread");
+      await expectRows(window, rows);
+      await expect(window.getByTestId("timeline-tool-images")).toHaveCount(5);
+      const counts = window.getByTestId("thread-surface-counts");
+      await expect(counts).toHaveText("screen 7");
+
+      // The earlier response includes the two batches, but excludes a later pair.
+      await send(window, "More batches");
+      const transcript = window.getByTestId("transcript");
+      await expect(transcript).toContainText("Finished: More batches");
+      await expect(counts).toHaveText("screen 9");
+      const original = (await getDesktopState(window)).selectedSessionId;
+      const answer = transcript.locator(".timeline-item--assistant", {
+        hasText: "Finished: New way",
+      });
+      await waitForTimelineLayout(window);
+      await answer.hover();
+      await answer.getByTestId("fork-from-message").click();
+      await expect(window.getByTestId("fork-modal-preview")).toContainText("Finished: New way");
+      await window.getByTestId("fork-modal-confirm").click();
+      await expect(window.getByTestId("fork-modal")).toHaveCount(0);
+      await expect(counts).toHaveText("screen 7");
+      expect((await getDesktopState(window)).selectedSessionId).not.toBe(original);
+      await expect(transcript).not.toContainText("Finished: More batches");
       await expectRows(window, rows);
       await expect(window.getByTestId("timeline-tool-images")).toHaveCount(5);
     } finally {
@@ -246,6 +274,7 @@ test("a screen task is one call, however often Freefall is checked", async () =>
       ["Started a screen task: Add 7 and 5", "done"],
       ["Looked at the screen", "done"],
     ]);
+    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 4");
     await window.screenshot({ path: join(ARTIFACTS, "task.png") });
     const requests = app.requestsFor("Add them");
     expect(requests).toHaveLength(5);
@@ -280,6 +309,7 @@ test("stopping the run stops the screen task it was waiting for", async () => {
       /stopped$/,
     );
     await expect(labels(window).first()).toContainText(/^Screen task/);
+    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 1");
   } finally {
     await harness.close();
     await app.server.close();
@@ -306,6 +336,7 @@ test("at the look level a refused inner step reads as not done, and is not looke
       ["Not done: click 10 20; click 30 40; click 50 60", "stopped"],
       ["Screen step: click 10 20; click 30 40; click 50 60", "failed"],
     ]);
+    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 1");
     await window.screenshot({ path: join(ARTIFACTS, "refused.png") });
     expect(await app.log()).toMatch(/ step\.finished .*freefall_act .*decision=refused ok=false/);
   } finally {
@@ -352,6 +383,7 @@ test("at the point level pointing asks nothing in drive mode, and the click afte
       ["Screen step: click 10 20", "failed"],
     ]);
     await expect(labels(window).locator("[data-undo-mark]")).toHaveCount(0);
+    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 3");
     await window.screenshot({ path: join(ARTIFACTS, "pointing.png") });
     expect((await app.log()).match(/ permission\.asked /g)).toHaveLength(1);
   } finally {
@@ -378,6 +410,7 @@ test("an oversized screen_do shows one stopped row and returns the reason withou
     await send(window, "Check batch size");
     await expect(window.getByTestId("transcript")).toContainText("Finished: Check batch size");
     await expect(labels(window)).toHaveCount(1);
+    await expect(window.getByTestId("thread-surface-counts")).toHaveCount(0);
     await expect(labels(window).locator(".timeline-tool__label")).toContainText("Not done");
     await expect(labels(window).locator(".timeline-tool__meta-inline")).toContainText("stopped");
     const last = app.requestsFor("Check batch size").at(-1);
