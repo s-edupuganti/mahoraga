@@ -30,7 +30,7 @@ const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 const dir = process.env.FIXTURES;
-const kind = args[0] === "project" ? "board" : args.some((a) => a.includes("/pulls?")) ? "pulls" : "comments";
+const kind = args.some((a) => a.includes("/projectsV2/3/items?")) ? "board" : args.some((a) => a.includes("/pulls?")) ? "pulls" : "comments";
 const log = dir + "/calls.jsonl";
 const before = fs.readFileSync(log, "utf8").split("\\n").filter((l) => l.startsWith('["' + kind)).length;
 fs.appendFileSync(log, JSON.stringify([kind, ...args]) + "\\n");
@@ -38,7 +38,7 @@ const replies = JSON.parse(fs.readFileSync(dir + "/replies.json", "utf8"))[kind]
 const reply = replies[Math.min(before, replies.length - 1)];
 if (kind === "board") {
   if (typeof reply === "number") { console.error("API rate limit exceeded"); process.exit(1); }
-  console.log(JSON.stringify({ items: reply }));
+  console.log(JSON.stringify([reply]));
   process.exit(0);
 }
 const etag = '"' + require("node:crypto").createHash("sha1").update(JSON.stringify(reply)).digest("hex") + '"';
@@ -137,9 +137,17 @@ test("what happened between two watches is reported by the next one", () => {
 
 test("the board is read every fifth minute, and only a change is reported", () => {
   const card = {
-    status: "Ready",
-    side: "Shell",
-    content: { number: 7, repository: "s-edupuganti/mahoraga", title: "Build it" },
+    node_id: "item-7",
+    content_type: "Issue",
+    fields: [
+      { name: "Status", value: { name: { raw: "Ready" } } },
+      { name: "Side", value: { name: { raw: "Shell" } } },
+    ],
+    content: {
+      number: 7,
+      repository_url: "https://api.github.com/repos/s-edupuganti/mahoraga",
+      title: "Build it",
+    },
   };
   const { lines, count } = watch({ rounds: 11, board: [[card]] });
   assert.equal(count("pulls"), 11);
