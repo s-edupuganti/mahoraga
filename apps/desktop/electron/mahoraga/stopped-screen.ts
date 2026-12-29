@@ -12,7 +12,9 @@ const REOPEN_LIMIT_MS = 60_000;
  * click, and the agent's side is given only `found` and `working`.
  */
 export class StoppedScreen {
+  private port: number | undefined;
   private stoppedAt: string | null = null;
+  private visible: string | null = null;
   private reopening: Promise<boolean> | undefined;
 
   constructor(
@@ -22,14 +24,12 @@ export class StoppedScreen {
     >,
     private readonly onChange: (callId: string | null) => void,
   ) {
-    // Freefall opens without the stop.
-    companion.subscribe(({ status }) => {
-      if (status !== "ready") this.set(null);
-    });
+    this.update();
+    companion.subscribe(() => this.update());
   }
 
   callId(): string | null {
-    return this.stoppedAt;
+    return this.visible;
   }
 
   found(callId: string): void {
@@ -50,11 +50,17 @@ export class StoppedScreen {
   }
 
   private async restart(): Promise<boolean> {
-    if (this.stoppedAt === null) return this.companion.state().status === "ready";
+    const state = this.companion.state();
+    if (state.status !== "ready") return false;
+    const step = this.stoppedAt;
+    if (step === null) return true;
     // The mode of now, not of the step: the person may have picked a safer one since.
     await this.companion.refreshMode({ force: true });
+    // The click belonged to this step and this connection, not a later stop or reconnect.
+    if (step !== this.stoppedAt || state !== this.companion.state()) return false;
     const mode = SCREEN_SETUP_MODES.find((known) => known === this.companion.mode());
     if (mode === undefined) return false;
+    this.set(null);
     await this.companion.use(mode);
     return this.isBack();
   }
@@ -79,8 +85,20 @@ export class StoppedScreen {
   }
 
   private set(callId: string | null): void {
-    if (callId === this.stoppedAt) return;
     this.stoppedAt = callId;
-    this.onChange(callId);
+    this.update();
+  }
+
+  /** A connection can come back while input remains paused. Hide the button until then. */
+  private update(): void {
+    const state = this.companion.state();
+    if (state.status === "ready") {
+      if (state.port !== this.port) this.stoppedAt = null;
+      this.port = state.port;
+    }
+    const visible = state.status === "ready" ? this.stoppedAt : null;
+    if (visible === this.visible) return;
+    this.visible = visible;
+    this.onChange(visible);
   }
 }

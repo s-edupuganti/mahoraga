@@ -29,7 +29,7 @@ const STEPS: Readonly<Record<string, readonly ScriptedReply[]>> = {
     { tool: screen("act"), args: { lines: ["move 20 11", "click 20 11"] } },
   ],
   "Go on": [{ tool: screen("act"), args: { lines: ["click 20 11"] } }],
-  Again: [{ tool: screen("act"), args: { lines: ["click 20 11"] } }],
+  Again: [{ tool: screen("act"), args: { lines: ['point 20 11 "Apple menu"'] } }],
   "Once more": [{ tool: screen("act"), args: { lines: ["click 20 11"] } }],
 };
 
@@ -179,10 +179,24 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
         await expect(reopen).toHaveCount(0);
       });
 
-      await test.step("when it does not come back, only this row says so", async () => {
-        const lost = window.getByTestId("lost-screen");
+      await test.step("a stopped point keeps its button when the same socket comes back", async () => {
         await freefall.stop();
         await send(window, "Again");
+        const point = rows.nth(5).getByRole("button", { name: REOPEN });
+        await expect(point).toBeVisible();
+        const before = await connections();
+        await freefall.quit();
+        await expect(reopen).toHaveCount(0, { timeout: 20_000 });
+        await freefall.start();
+        await expect.poll(connections, { timeout: 20_000 }).toBeGreaterThan(before);
+        await expect(point).toBeVisible();
+        await expect(reopen).toHaveCount(1);
+        await expect(rows).toHaveCount(6);
+        expect(await readFile(freefall.opened, "utf8")).toBe("opened\n");
+      });
+
+      await test.step("when it does not come back, only this row says so", async () => {
+        const lost = window.getByTestId("lost-screen");
         await reopen.click();
         await freefall.quit();
         const notice = rows.nth(5).getByTestId("stopped-screen");
