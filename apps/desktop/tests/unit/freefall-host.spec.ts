@@ -31,7 +31,7 @@ async function writeReadiness(value: unknown) {
 
 const close = (server: Server) => new Promise<void>((done) => server.close(() => done()));
 
-async function listen(port: number, reply: (socket: Socket) => void) {
+async function listen(port: number, reply: (socket: Socket, request: number) => void) {
   const directory = join(home, ".freefall");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const asked: string[] = [];
@@ -42,7 +42,7 @@ async function listen(port: number, reply: (socket: Socket) => void) {
     });
     socket.once("data", (chunk: Buffer) => {
       asked.push(chunk.toString());
-      reply(socket);
+      reply(socket, asked.length);
     });
   });
   servers.push(next);
@@ -284,6 +284,102 @@ test("a failed observe never tries a second controller", async () => {
   expect(await host.ask("observe")).toEqual({ kind: "no-brain" });
   expect(chosen).toEqual(['{"op":"tasks"}\n']);
   expect(alternate).toEqual([]);
+});
+
+/** Give the test the connected peer once its request arrives. */
+function holdReply() {
+  let hold!: (socket: Socket) => void;
+  const requested = new Promise<Socket>((resolve) => (hold = resolve));
+  return { hold, requested };
+}
+
+for (const timeout of [false, true]) {
+  test(`a late fallback ${timeout ? "timeout" : "success"} cannot redirect a newer selection`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    const other = await listen(8766, (socket, request) => {
+      if (request === 1) delayed.hold(socket);
+      else socket.end('{"offline":true}\n');
+    });
+    await writeToken("a".repeat(32), 8766);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const old = host.ask("tasks");
+      const peer = await delayed.requested;
+      const chosen = await answer('{"value":[]}', 8767);
+      const token = "b".repeat(32);
+      await writeToken(token, 8767);
+      const current = { kind: "value", port: 8767 };
+      expect(await host.ask("tasks")).toEqual(current);
+      if (timeout) mock.timers.tick(5000);
+      else peer.end('{"value":[]}\n');
+      expect(await old).toEqual(
+        timeout
+          ? { kind: "error", message: "Freefall did not answer in time" }
+          : { kind: "value", port: 8766 },
+      );
+      expect(await host.ask("observe")).toEqual(current);
+      expect(await host.ask("tasks")).toEqual(current);
+      expect(other).toHaveLength(2);
+      expect(chosen).toEqual(
+        ["tasks", "observe", "tasks"].map((op) => JSON.stringify({ op, token }) + "\n"),
+      );
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
+for (const first of ["older", "newer"]) {
+  test(`a newer discovery keeps its preferred port when the ${first} answer comes first`, async () => {
+    const host = createFreefallHost({ home });
+    const preferred = holdReply();
+    const fallback = holdReply();
+    await listen(8765, (socket, request) => {
+      if (request === 1) socket.end('{"offline":true}\n');
+      else if (request === 2) preferred.hold(socket);
+      else socket.end('{"value":[]}\n');
+    });
+    await listen(8766, (socket, request) => {
+      if (request === 1) fallback.hold(socket);
+      else socket.end('{"value":[]}\n');
+    });
+    const old = host.ask("tasks");
+    const alternate = await fallback.requested;
+    const later = host.ask("tasks");
+    const original = await preferred.requested;
+    if (first === "older") {
+      alternate.end('{"value":[]}\n');
+      await old;
+      // A slow newer scan must not prevent a completed one from making progress.
+      expect(await host.ask("observe")).toEqual({ kind: "value", port: 8766 });
+    }
+    original.end('{"value":[]}\n');
+    expect(await later).toEqual({ kind: "value", port: 8765 });
+    if (first === "newer") alternate.end('{"value":[]}\n');
+    expect(await old).toEqual({ kind: "value", port: 8766 });
+    expect(await host.ask("observe")).toEqual({ kind: "value", port: 8765 });
+  });
+}
+
+test("a newer failure keeps the last working port and rules out a delayed switch", async () => {
+  const host = createFreefallHost({ home });
+  const delayed = holdReply();
+  await listen(8765, (socket, request) =>
+    socket.end(request === 2 || request === 3 ? '{"offline":true}\n' : '{"value":[]}\n'),
+  );
+  const current = { kind: "value", port: 8765 };
+  expect(await host.ask("tasks")).toEqual(current);
+  await listen(8766, (socket, request) => {
+    if (request === 1) delayed.hold(socket);
+    else socket.end('{"error":"unauthorized"}\n');
+  });
+  const old = host.ask("tasks");
+  const peer = await delayed.requested;
+  expect(await host.ask("tasks")).toEqual({ kind: "offline" });
+  peer.end('{"value":[]}\n');
+  await old;
+  expect(await host.ask("observe")).toEqual(current);
 });
 
 test("each request carries the token Freefall wrote when it last started", async () => {

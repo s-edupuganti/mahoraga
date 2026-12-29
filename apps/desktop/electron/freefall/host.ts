@@ -90,6 +90,8 @@ export function createFreefallHost(
     askBrain(port, control(port, "sock"), control(port, "token"), request, signal);
   // Kept while it works, so a second Freefall that answers too changes nothing.
   let lastPort = FIRST_PORT;
+  let discoveriesStarted = 0;
+  let lastDiscovery = 0;
   const findBrain = async (signal: AbortSignal): Promise<BrainReply> => {
     const preferred = lastPort;
     const others: Promise<BrainReply>[] = [];
@@ -111,10 +113,7 @@ export function createFreefallHost(
     let failure: BrainReply = last;
     for (const pending of others) {
       const reply = await pending;
-      if (reply.kind === "value") {
-        lastPort = reply.port;
-        return reply;
-      }
+      if (reply.kind === "value") return reply;
       if (failure.kind === "no-brain") failure = reply;
     }
     return failure;
@@ -150,9 +149,16 @@ export function createFreefallHost(
       const probes = new AbortController();
       const deadline = setTimeout(() => probes.abort(), ASK_TIMEOUT_MS);
       try {
-        return await (request === "tasks"
-          ? findBrain(probes.signal)
-          : askAt(lastPort, request, probes.signal));
+        if (request === "observe") return await askAt(lastPort, request, probes.signal);
+        const discovery = ++discoveriesStarted;
+        const reply = await findBrain(probes.signal);
+        // Each caller gets its own answer. Only a newer completed search can redirect
+        // later looks, even when it kept the same port or found no working controller.
+        if (discovery > lastDiscovery) {
+          lastDiscovery = discovery;
+          if (reply.kind === "value") lastPort = reply.port;
+        }
+        return reply;
       } finally {
         clearTimeout(deadline);
         probes.abort(); // Close any probes left behind by an earlier winner.
