@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
 import { FreefallCompanion } from "../../electron/freefall/companion";
+import type { BrainReply } from "../../electron/freefall/host";
 import { StoppedScreen } from "../../electron/mahoraga/stopped-screen";
 
 const READY = { status: "ready", mcp: { command: "", args: [] } } as const;
@@ -174,3 +175,35 @@ test("a safer mode picked just after the last look is the one Freefall reopens i
   await companion.check();
   expect(await click).toBe(true);
 });
+
+for (const [name, reply] of [
+  ["an error", { kind: "error", message: "busy" }],
+  ["offline", { kind: "offline" }],
+  ["no mode", { kind: "value", port: 8765 }],
+  ["another Freefall's mode", { kind: "value", port: 8766, mode: "drive" }],
+] as const satisfies readonly (readonly [string, BrainReply])[]) {
+  test(`a click does not restart Freefall when its last look gave ${name}`, async () => {
+    let observe: BrainReply = { kind: "value", port: 8765, mode: "drive" };
+    const did: string[] = [];
+    const companion = pretendFreefall(
+      {
+        ask: (request) =>
+          Promise.resolve(request === "tasks" ? { kind: "value", port: 8765 } : observe),
+        quit: () => Promise.resolve(void did.push("quit")),
+        launch: () => Promise.resolve(void did.push("open")),
+      },
+      (mode) => did.push(`save ${mode}`),
+    );
+    const screen = new StoppedScreen(companion, () => undefined);
+    await companion.check();
+    await companion.refreshMode();
+    expect(companion.mode()).toBe("drive");
+
+    observe = reply;
+    screen.found("c1");
+    const waited = new Promise((resolve) => setTimeout(resolve, 1_000, "still waiting"));
+    expect(await Promise.race([screen.reopen(), waited])).toBe(false);
+    expect(did).toEqual([]);
+    expect(screen.callId()).toBe("c1");
+  });
+}

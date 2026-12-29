@@ -35,6 +35,8 @@ export class FreefallCompanion implements ScreenCompanion {
   private choicesMade: boolean | undefined;
   private lastMode: string | undefined;
   private modeAskedAt: number | undefined;
+  /** Goes up with each look for the mode, and when the mode is forgotten: only the newest counts. */
+  private modeLook = 0;
   private tasksAsked: { readonly at: number; readonly answer: Promise<boolean> } | undefined;
   /** Goes up when Freefall is opened, so an answer about the one before it can be told apart. */
   private generation = 0;
@@ -157,25 +159,37 @@ export class FreefallCompanion implements ScreenCompanion {
     return this.tasksAsked.answer;
   }
 
-  /** The mode Freefall last said it is in. */
+  /** The mode Freefall last said it is in. None while it is being closed and opened again. */
   mode(): string | undefined {
-    return this.current.status === "ready" ? this.lastMode : undefined;
+    return this.current.status === "ready" && this.restarting === 0 ? this.lastMode : undefined;
   }
 
   /**
    * Asks Freefall for its mode, at most every 15 seconds unless forced. Freefall takes a picture to
-   * answer, so this is for while someone is looking at the answer, not for the regular check.
+   * answer, so this is for while someone is looking at the answer, not for the regular check. A
+   * forced look is for acting on the answer, so the old mode is gone even when the look fails.
    */
   async refreshMode(options?: { readonly force?: boolean }): Promise<void> {
     const now = this.host.now();
     if (this.current.status !== "ready") return;
-    const recent = this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS;
-    if (recent && !options?.force) return;
+    const { port } = this.current;
+    if (options?.force) this.forgetMode();
+    else if (this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS) return;
     this.modeAskedAt = now;
-    const generation = this.generation;
+    this.modeLook += 1;
+    const look = this.modeLook;
     const reply = await this.host.ask("observe");
-    if (generation !== this.generation) return;
-    if (reply.kind === "value" && reply.mode !== undefined) this.lastMode = reply.mode;
+    if (look !== this.modeLook) return;
+    if (reply.kind === "error") return;
+    // The Freefall that gave the old mode is gone, or another one answered.
+    if (reply.kind !== "value" || reply.port !== port) this.forgetMode();
+    else if (reply.mode !== undefined) this.lastMode = reply.mode;
+  }
+
+  private forgetMode(): void {
+    this.lastMode = undefined;
+    this.modeAskedAt = undefined;
+    this.modeLook += 1;
   }
 
   async check(): Promise<void> {
@@ -192,10 +206,7 @@ export class FreefallCompanion implements ScreenCompanion {
     if (isDeepStrictEqual(next, this.current)) return;
     if (next.status === "starting") this.generation += 1;
     this.tasksAsked = undefined;
-    if (next.status !== "ready") {
-      this.lastMode = undefined;
-      this.modeAskedAt = undefined;
-    }
+    this.forgetMode();
     this.current = next;
     for (const listener of [...this.listeners]) listener(next);
   }

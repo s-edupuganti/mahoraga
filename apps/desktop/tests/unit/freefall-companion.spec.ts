@@ -534,3 +534,113 @@ test("a mode asked for before Freefall was put in another one is not kept", asyn
   expect(companion.state()).toEqual(READY);
   expect(companion.mode()).toBeUndefined();
 });
+
+async function driving() {
+  const all = await ready();
+  all.mac.observe = { kind: "value", port: 8765, mode: "drive" };
+  await all.companion.refreshMode();
+  expect(all.companion.mode()).toBe("drive");
+  return all;
+}
+
+for (const [name, reply] of [
+  ["an error", { kind: "error", message: "busy" }],
+  ["offline", { kind: "offline" }],
+  ["no Freefall", { kind: "no-brain" }],
+  ["no mode", { kind: "value", port: 8765 }],
+  ["another Freefall's mode", { kind: "value", port: 8766, mode: "drive" }],
+] as const satisfies readonly (readonly [string, BrainReply])[]) {
+  test(`a forced look answered with ${name} leaves no mode to act on`, async () => {
+    const { mac, companion } = await driving();
+    mac.observe = reply;
+    await companion.refreshMode({ force: true });
+    expect(companion.mode()).toBeUndefined();
+  });
+}
+
+test("a forced look leaves no old mode while it waits", async () => {
+  const { mac, companion, hold } = await driving();
+  mac.observe = { kind: "value", port: 8765, mode: "background" };
+  const letGo = hold("observe");
+  const asking = companion.refreshMode({ force: true });
+  expect(companion.mode()).toBeUndefined();
+  letGo();
+  await asking;
+  expect(companion.mode()).toBe("background");
+});
+
+test("an older answer that comes late does not replace a newer one", async () => {
+  const { mac, companion, hold } = await ready();
+  mac.observe = { kind: "value", port: 8765, mode: "drive" };
+  const letGo = hold("observe");
+  const old = companion.refreshMode();
+  mac.observe = { kind: "value", port: 8765, mode: "background" };
+  await companion.refreshMode({ force: true });
+  expect(companion.mode()).toBe("background");
+  letGo();
+  await old;
+  expect(companion.mode()).toBe("background");
+});
+
+test("an older answer does not stand in for a forced look that failed", async () => {
+  const { mac, companion, hold } = await ready();
+  mac.observe = { kind: "value", port: 8765, mode: "drive" };
+  const letGo = hold("observe");
+  const old = companion.refreshMode();
+  mac.observe = { kind: "error", message: "busy" };
+  await companion.refreshMode({ force: true });
+  letGo();
+  await old;
+  expect(companion.mode()).toBeUndefined();
+});
+
+test("a Freefall on another port has no mode yet, and is asked at once", async () => {
+  const { mac, companion } = await driving();
+  mac.tasks = { kind: "value", port: 8766 };
+  await companion.check();
+  expect(companion.mode()).toBeUndefined();
+  mac.observe = { kind: "value", port: 8766, mode: "background" };
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("background");
+});
+
+test("an answer from before Freefall went away and came back is dropped", async () => {
+  const { mac, companion, hold } = await ready();
+  mac.observe = { kind: "value", port: 8765, mode: "drive" };
+  const letGo = hold("observe");
+  const old = companion.refreshMode();
+  mac.running = false;
+  mac.tasks = { kind: "no-brain" };
+  await companion.check();
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  letGo();
+  await old;
+  expect(companion.state()).toEqual(READY);
+  expect(companion.mode()).toBeUndefined();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("drive");
+});
+
+test("a look that finds Freefall gone is asked again as soon as it is back", async () => {
+  for (const gone of [{ kind: "offline" }, { kind: "no-brain" }] as const) {
+    const { mac, companion } = await driving();
+    mac.now += 15_000;
+    mac.observe = gone;
+    await companion.refreshMode();
+    expect(companion.mode()).toBeUndefined();
+    mac.observe = { kind: "value", port: 8765, mode: "background" };
+    await companion.refreshMode();
+    expect(companion.mode()).toBe("background");
+  }
+});
+
+test("there is no mode to act on while Freefall is being put in another one", async () => {
+  const { companion, hold } = await driving();
+  const letGo = hold("isRunning");
+  const change = companion.use("background");
+  await companion.refreshMode({ force: true });
+  expect(companion.mode()).toBeUndefined();
+  letGo();
+  await change;
+});
