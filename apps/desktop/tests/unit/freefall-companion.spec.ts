@@ -139,6 +139,34 @@ test("a grant counts as soon as a screen frame proves it, though Freefall's file
   expect(companion.state()).toEqual(READY);
 });
 
+for (const reply of [
+  { kind: "value", port: 8766 },
+  { kind: "no-brain" },
+  { kind: "offline" },
+  { kind: "error", message: "timeout" },
+] as const) {
+  test(`a look answered with ${reply.kind === "value" ? "a different port" : reply.kind} proves no missing permissions`, async () => {
+    const { mac, companion } = await ready();
+    mac.readiness = { screenRecording: false, accessibility: false, microphone: false };
+    mac.observe = reply;
+    await companion.check();
+    expect(companion.state()).toEqual({
+      status: "needs-permission",
+      missing: ["screen-recording", "accessibility"],
+    });
+    expect(companion.allowed()).toEqual({
+      "screen-recording": false,
+      accessibility: false,
+      microphone: false,
+    });
+    expect(mac.observed).toBe(1);
+    expect(mac.did).toEqual([]);
+    mac.observe = { kind: "value", port: 8765 };
+    await companion.check();
+    expect(companion.state()).toEqual(READY);
+  });
+}
+
 test("Freefall closed by the user stays closed", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
@@ -484,6 +512,89 @@ test("it is looked up again after a new mode, and after Freefall went away and c
 
 /** Lets everything that is not held back run. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+for (const phase of ["tasks", "observe"] as const) {
+  test(`a late ${phase} answer cannot replace the controller a newer check found`, async () => {
+    const { mac, companion, hold, seen } = setUp();
+    mac.readiness = { screenRecording: false, accessibility: false, microphone: false };
+    mac.tasks = mac.observe = { kind: "value", port: 8765 };
+    const release = hold(phase);
+    const old = companion.check();
+    await settle();
+    mac.tasks = mac.observe = { kind: "value", port: 8766 };
+    await companion.check();
+    const current = { ...READY, port: 8766 };
+    expect(companion.state()).toEqual(current);
+    release();
+    await old;
+    expect(seen).toEqual([current]);
+    expect(mac.observed).toBe(phase === "tasks" ? 1 : 2);
+    expect(mac.did).toEqual([]);
+  });
+}
+
+test("even an unchanged readiness answer supersedes an older check", async () => {
+  const { mac, companion, hold, seen } = await driving();
+  mac.tasks = { kind: "value", port: 8766 };
+  const release = hold("tasks");
+  const old = companion.check();
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  release();
+  await old;
+  expect(seen).toEqual([READY]);
+  expect(companion.mode()).toBe("drive");
+});
+
+test("an earlier successful look cannot clear a newer denial", async () => {
+  const { mac, companion, hold } = await ready();
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+  mac.observe = { kind: "value", port: 8765 };
+  const release = hold("observe");
+  const old = companion.check();
+  await settle();
+  mac.observe = { kind: "error", message: "held" };
+  await companion.check();
+  release();
+  await old;
+  expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+});
+
+test("an older settings read cannot undo setup while a new controller proves its permissions", async () => {
+  const { mac, companion, hold } = setUp();
+  mac.choicesMade = false;
+  const releaseSettings = hold("made");
+  const old = companion.check();
+  await settle();
+  mac.readiness = { screenRecording: false, accessibility: false, microphone: false };
+  mac.tasks = mac.observe = { kind: "value", port: 8765 };
+  const releaseLook = hold("observe");
+  const current = companion.check();
+  await settle();
+  releaseSettings();
+  await old;
+  releaseLook();
+  await current;
+  expect(companion.state()).toEqual(READY);
+  expect(companion.needsChoice()).toBe(false);
+  expect(mac.did).toEqual([]);
+});
+
+test("slow checks can make progress while a newer check is pending", async () => {
+  const { mac, companion, hold, seen } = setUp();
+  mac.running = true;
+  const first = hold("tasks");
+  const starting = companion.check();
+  mac.tasks = { kind: "value", port: 8765 };
+  const second = hold("tasks");
+  const readySoon = companion.check();
+  first();
+  await starting;
+  expect(companion.state()).toEqual({ status: "starting" });
+  second();
+  await readySoon;
+  expect(seen).toEqual([{ status: "starting" }, READY]);
+});
 
 for (const reopen of ["open", "use"] as const) {
   for (const question of ["tasks", "isRunning"] as const) {

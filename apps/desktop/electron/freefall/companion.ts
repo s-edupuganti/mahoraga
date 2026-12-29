@@ -38,8 +38,9 @@ export class FreefallCompanion implements ScreenCompanion {
   /** Goes up with each look for the mode, and when the mode is forgotten: only the newest counts. */
   private modeLook = 0;
   private tasksAsked: { readonly at: number; readonly answer: Promise<boolean> } | undefined;
-  /** Goes up when Freefall is opened, so an answer about the one before it can be told apart. */
-  private generation = 0;
+  private checksStarted = 0;
+  /** Ignore checks through this number once a result is applied or Freefall restarts. */
+  private checkedThrough = 0;
   /** Above zero while Freefall is being closed and opened again, when it is not really stopped. */
   private restarting = 0;
 
@@ -77,7 +78,6 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   private async reopen(): Promise<void> {
-    this.generation += 1;
     const appPath = this.host.findApp();
     if (!appPath) return;
     this.launched = true;
@@ -85,8 +85,6 @@ export class FreefallCompanion implements ScreenCompanion {
       this.set({ status: "starting" });
       await this.host.quit(appPath);
     }
-    // Again, for a check that began while the old one was closing.
-    this.generation += 1;
     this.seenRunning = false;
     this.startingSince = undefined;
     this.set({ status: "starting" });
@@ -107,7 +105,6 @@ export class FreefallCompanion implements ScreenCompanion {
   /** Puts Freefall in a mode the person agreed to. It reads its settings only when it opens. */
   use(mode: ScreenSetupMode): Promise<void> {
     return this.whileRestarting(async () => {
-      this.generation += 1;
       this.tasksAsked = undefined;
       const appPath = this.host.findApp();
       if (!appPath) return;
@@ -124,6 +121,7 @@ export class FreefallCompanion implements ScreenCompanion {
 
   private async whileRestarting(restart: () => Promise<void>): Promise<void> {
     this.restarting += 1;
+    this.checkedThrough = this.checksStarted;
     try {
       await restart();
     } finally {
@@ -194,17 +192,19 @@ export class FreefallCompanion implements ScreenCompanion {
 
   async check(): Promise<void> {
     if (this.restarting > 0) return;
-    const generation = this.generation;
-    const next = await this.inspect(() => generation !== this.generation);
-    // Freefall was opened meanwhile, so this is about the one before it.
-    if (!next || generation !== this.generation) return;
+    const check = ++this.checksStarted;
+    const outdated = () => check <= this.checkedThrough;
+    const next = await this.inspect(outdated);
+    if (!next || outdated()) return;
+    // Starting a later check must not starve a slow one. Only a completed check supersedes
+    // earlier ones, even if its result agrees with the state we are already showing.
+    this.checkedThrough = check;
     if (next.status !== "starting") this.startingSince = undefined;
     this.set(next);
   }
 
   private set(next: FreefallState): void {
     if (isDeepStrictEqual(next, this.current)) return;
-    if (next.status === "starting") this.generation += 1;
     this.tasksAsked = undefined;
     this.forgetMode();
     this.current = next;
@@ -231,7 +231,8 @@ export class FreefallCompanion implements ScreenCompanion {
     else if (!this.choicesMade) {
       const made = await this.host.choices.made();
       if (outdated()) return undefined;
-      this.choicesMade = made;
+      // Another check can have reached Freefall while this settings read was waiting.
+      this.choicesMade ||= made;
     }
     if (!this.choicesMade) return { status: "stopped" };
 
@@ -240,8 +241,11 @@ export class FreefallCompanion implements ScreenCompanion {
       const missing = this.missingPermissions();
       // Freefall rewrites its file only when it opens or gets a request, so a permission granted
       // since then shows first as a screen it can read.
-      if (missing.length > 0 && (await this.host.ask("observe")).kind !== "value") {
-        return { status: "needs-permission", missing };
+      if (missing.length > 0) {
+        const frame = await this.host.ask("observe");
+        if (frame.kind !== "value" || frame.port !== brain.port) {
+          return { status: "needs-permission", missing };
+        }
       }
       return {
         status: "ready",
