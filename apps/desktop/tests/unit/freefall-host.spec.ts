@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mock } from "node:test";
 import { runInNewContext } from "node:vm";
 import { expect, test } from "@playwright/test";
 import { createFreefallHost, QUIT_SCRIPT } from "../../electron/freefall/host";
@@ -30,21 +31,31 @@ async function writeReadiness(value: unknown) {
 
 const close = (server: Server) => new Promise<void>((done) => server.close(() => done()));
 
-async function answer(reply: string, port = 8765) {
+async function listen(port: number, reply: (socket: Socket) => void) {
   const directory = join(home, ".freefall");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const asked: string[] = [];
   const next = createServer((socket) => {
+    // A client can close with unread data on a losing or oversized connection.
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ECONNRESET" && error.code !== "EPIPE") throw error;
+    });
     socket.once("data", (chunk: Buffer) => {
       asked.push(chunk.toString());
-      // Two writes, since a frame arrives in many chunks.
-      socket.write(reply.slice(0, 5));
-      setImmediate(() => socket.end(`${reply.slice(5)}\n`));
+      reply(socket);
     });
   });
   servers.push(next);
   await new Promise<void>((done) => next.listen(join(directory, `control-${port}.sock`), done));
   return asked;
+}
+
+function answer(reply: string, port = 8765) {
+  return listen(port, (socket) => {
+    // Two writes, since a frame arrives in many chunks.
+    socket.write(reply.slice(0, 5));
+    setImmediate(() => socket.end(`${reply.slice(5)}\n`));
+  });
 }
 
 async function writeToken(text: string, port = 8765) {
@@ -113,6 +124,166 @@ test("the brain is asked over its control socket", async () => {
   const asked = await answer('{"value": []}');
   expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8765 });
   expect(asked).toEqual(['{"op":"tasks"}\n']);
+});
+
+test("a fragmented UTF-8 reply finishes at the newline while Freefall keeps its end open", async () => {
+  const bytes = Buffer.from('{"value":{"mode":"ガイド"}}\n');
+  const split = bytes.indexOf("ガ") + 1;
+  await listen(8765, (socket) => {
+    socket.write(bytes.subarray(0, split));
+    setImmediate(() => socket.write(bytes.subarray(split)));
+  });
+  expect(await createFreefallHost({ home }).ask("observe")).toEqual({
+    kind: "value",
+    port: 8765,
+    mode: "ガイド",
+  });
+});
+
+test("the first complete line wins even when the next arrives in the same chunk", async () => {
+  await listen(8765, (socket) => socket.end('{"error":"unauthorized"}\n{"value":[]}\n'));
+  expect(await createFreefallHost({ home }).ask("tasks")).toEqual({
+    kind: "error",
+    message: "unauthorized",
+  });
+});
+
+test("a single reply without a newline still works at EOF", async () => {
+  await listen(8765, (socket) => socket.end('{"value":[]}'));
+  expect(await createFreefallHost({ home }).ask("tasks")).toEqual({ kind: "value", port: 8765 });
+});
+
+for (const [name, bytes] of [
+  ["early EOF", ""],
+  ["truncated JSON", '{"value": ['],
+  ["truncated line", '{"value": [\n{"value":[]}\n'],
+  [
+    "invalid UTF-8 in otherwise valid JSON",
+    Buffer.concat([Buffer.from('{"error":"'), Buffer.from([0xff]), Buffer.from('"}\n')]),
+  ],
+  ["empty line", '\n{"value":[]}\n'],
+  ["null instead of a value", '{"value":null}\n'],
+] as const) {
+  test(`Freefall's unreadable reply is rejected: ${name}`, async () => {
+    await listen(8765, (socket) => socket.end(bytes));
+    expect(await createFreefallHost({ home }).ask("tasks")).toEqual({
+      kind: "error",
+      message: "Freefall sent an unreadable answer",
+    });
+  });
+}
+
+test("an oversized reply is rejected even if it would be valid at EOF", async () => {
+  await listen(8765, (socket) => {
+    socket.write(Buffer.alloc(32 * 1024 * 1024, 32));
+    socket.end('{"value":[]}');
+  });
+  expect(await createFreefallHost({ home }).ask("observe")).toEqual({
+    kind: "error",
+    message: "Freefall sent an unreadable answer",
+  });
+});
+
+test("a trickle of data cannot reset the deadline", async () => {
+  await listen(8765, (socket) => {
+    // Advance one second between fragments without racing real I/O against a timer.
+    const send = (left: number) => {
+      socket.write(" ");
+      setImmediate(() => {
+        if (socket.destroyed) return;
+        mock.timers.tick(1000);
+        if (left > 1) send(left - 1);
+        else socket.end('{"value":[]}\n');
+      });
+    };
+    send(5);
+  });
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    expect(await createFreefallHost({ home }).ask("tasks")).toEqual({
+      kind: "error",
+      message: "Freefall did not answer in time",
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a preferred alternate beats a faster one and closes a stalled one before observing", async () => {
+  const host = createFreefallHost({ home });
+  let preferred: Socket | undefined;
+  let faster = false;
+  let stalled = false;
+  function ready() {
+    if (preferred && faster && stalled) preferred.end('{"value":[]}\n');
+  }
+  const first = await listen(8766, (socket) => {
+    if (preferred) socket.end('{"value":{"mode":"drive"}}\n');
+    else {
+      preferred = socket;
+      ready();
+    }
+  });
+  const second = await listen(8767, (socket) => {
+    socket.end('{"value":[]}\n');
+    faster = true;
+    ready();
+  });
+  const third = await listen(8768, (socket) => {
+    socket.write('{"value":');
+    stalled = true;
+    ready();
+  });
+  // With no clock ticks the unfinished alternate cannot time out. It must be cancelled.
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8766 });
+    await close(servers[2]!);
+    expect(await host.ask("observe")).toEqual({ kind: "value", port: 8766, mode: "drive" });
+    expect(first).toEqual(['{"op":"tasks"}\n', '{"op":"observe"}\n']);
+    expect(second).toEqual(['{"op":"tasks"}\n']);
+    expect(third).toEqual(['{"op":"tasks"}\n']);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+for (const silent of [false, true]) {
+  test(`a ${silent ? "silent" : "slow"} preferred listener shares one deadline with fallbacks`, async () => {
+    let preferred: Socket;
+    await listen(8765, (socket) => {
+      preferred = socket;
+      mock.timers.tick(3000);
+    });
+    await listen(8766, (socket) => {
+      // The alternate's answer is in; the preferred listener still has two seconds.
+      socket.once("close", () => {
+        if (silent) mock.timers.tick(2000);
+        else preferred.end('{"value":[]}\n');
+      });
+      socket.end('{"value":[]}\n');
+    });
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      expect(await createFreefallHost({ home }).ask("tasks")).toEqual({
+        kind: "value",
+        port: silent ? 8766 : 8765,
+      });
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
+test("a failed observe never tries a second controller", async () => {
+  const host = createFreefallHost({ home });
+  const chosen = await answer('{"value":[]}', 8766);
+  expect(await host.ask("tasks")).toEqual({ kind: "value", port: 8766 });
+  await close(servers[0]!);
+  const alternate = await answer('{"value":[]}', 8765);
+  expect(await host.ask("observe")).toEqual({ kind: "no-brain" });
+  expect(chosen).toEqual(['{"op":"tasks"}\n']);
+  expect(alternate).toEqual([]);
 });
 
 test("each request carries the token Freefall wrote when it last started", async () => {

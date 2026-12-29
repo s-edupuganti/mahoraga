@@ -10,6 +10,9 @@ import { createFreefallChoices, type FreefallChoices } from "./choices";
 
 const execFileAsync = promisify(execFile);
 const ASK_TIMEOUT_MS = 5_000;
+// The lab's control client allows a picture of this size too.
+const MAX_REPLY_BYTES = 32 * 1024 * 1024;
+const UNREADABLE = { kind: "error", message: "Freefall sent an unreadable answer" } as const;
 const QUIT_TIMEOUT_MS = 10_000;
 /** The port Freefall's brain uses, and the ones after it that it moves to while another program has it. */
 const FIRST_PORT = 8765;
@@ -83,21 +86,38 @@ export function createFreefallHost(
   // `freefall mcp` reaches the app through these same sockets.
   const control = (port: number, kind: "sock" | "token") =>
     path.join(home, ".freefall", `control-${port}.${kind}`);
-  const askAt = (port: number, request: string) =>
-    askBrain(port, control(port, "sock"), control(port, "token"), request);
+  const askAt = (port: number, request: string, signal: AbortSignal) =>
+    askBrain(port, control(port, "sock"), control(port, "token"), request, signal);
   // Kept while it works, so a second Freefall that answers too changes nothing.
   let lastPort = FIRST_PORT;
-  const findBrain = async (): Promise<BrainReply> => {
-    const last = await askAt(lastPort, "tasks");
-    if (last.kind === "value") return last;
+  const findBrain = async (signal: AbortSignal): Promise<BrainReply> => {
+    const preferred = lastPort;
     const others: Promise<BrainReply>[] = [];
-    for (let port = FIRST_PORT; port <= LAST_PORT; port += 1) {
-      if (port !== lastPort && existsSync(control(port, "sock"))) others.push(askAt(port, "tasks"));
+    const probeOthers = () => {
+      for (let port = FIRST_PORT; port <= LAST_PORT; port += 1) {
+        if (port !== preferred && existsSync(control(port, "sock"))) {
+          others.push(askAt(port, "tasks", signal));
+        }
+      }
+    };
+    // A silent preferred listener still gets the full deadline. Give alternatives time to
+    // answer within the same budget, without contacting them on a healthy fast path.
+    const fallback = setTimeout(probeOthers, ASK_TIMEOUT_MS / 2);
+    const last = await askAt(preferred, "tasks", signal);
+    clearTimeout(fallback);
+    if (last.kind === "value") return last;
+    if (!others.length && !signal.aborted) probeOthers();
+    // Start in parallel but inspect in port order. Never wait for a lower priority listener.
+    let failure: BrainReply = last;
+    for (const pending of others) {
+      const reply = await pending;
+      if (reply.kind === "value") {
+        lastPort = reply.port;
+        return reply;
+      }
+      if (failure.kind === "no-brain") failure = reply;
     }
-    const replies = [last, ...(await Promise.all(others))];
-    const found = replies.find((reply) => reply.kind === "value");
-    if (found) lastPort = found.port;
-    return found ?? replies.find((reply) => reply.kind !== "no-brain") ?? last;
+    return failure;
   };
   const isRunning = async (appPath: string) => {
     const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
@@ -126,7 +146,18 @@ export function createFreefallHost(
       }
     },
     choices: createFreefallChoices(home),
-    ask: (request) => (request === "tasks" ? findBrain() : askAt(lastPort, request)),
+    ask: async (request) => {
+      const probes = new AbortController();
+      const deadline = setTimeout(() => probes.abort(), ASK_TIMEOUT_MS);
+      try {
+        return await (request === "tasks"
+          ? findBrain(probes.signal)
+          : askAt(lastPort, request, probes.signal));
+      } finally {
+        clearTimeout(deadline);
+        probes.abort(); // Close any probes left behind by an earlier winner.
+      }
+    },
     now: () => Date.now(),
   };
 }
@@ -174,50 +205,61 @@ function askBrain(
   socketPath: string,
   tokenPath: string,
   request: string,
+  signal: AbortSignal,
 ): Promise<BrainReply> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
+    let bytes = 0;
     let connected = false;
     const socket = createConnection(socketPath);
     const finish = (reply: BrainReply) => {
+      signal.removeEventListener("abort", cancel);
       socket.destroy();
       resolve(reply);
     };
-    socket.setTimeout(ASK_TIMEOUT_MS, () =>
-      finish({ kind: "error", message: "Freefall did not answer in time" }),
-    );
-    socket.on("connect", () => {
+    const cancel = () => finish({ kind: "error", message: "Freefall did not answer in time" });
+    signal.addEventListener("abort", cancel);
+    socket.once("connect", () => {
       connected = true;
       // Freefall writes a new token at each start, before it opens the socket.
       const token = readToken(tokenPath);
       socket.write(`${JSON.stringify({ op: request, token })}\n`);
     });
-    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
-    socket.on("end", () => finish(parseReply(port, Buffer.concat(chunks).toString("utf8"))));
+    // One JSON line per connection. Older helpers can send just the JSON and close.
+    const answer = () => finish(parseReply(port, Buffer.concat(chunks, bytes)));
+    socket.on("data", (chunk: Buffer) => {
+      const newline = chunk.indexOf(10);
+      const part = newline < 0 ? chunk : chunk.subarray(0, newline);
+      bytes += part.length;
+      if (bytes > MAX_REPLY_BYTES) return finish(UNREADABLE);
+      chunks.push(part);
+      if (newline >= 0) answer();
+    });
+    socket.once("end", answer);
     socket.on("error", (error) =>
       finish(connected ? { kind: "error", message: error.message } : { kind: "no-brain" }),
     );
   });
 }
 
-function parseReply(port: number, text: string): BrainReply {
+function parseReply(port: number, bytes: Buffer): BrainReply {
   let reply: unknown;
   try {
-    reply = JSON.parse(text);
+    reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
-    reply = undefined;
+    return UNREADABLE;
   }
   if (isRecord(reply)) {
     if (typeof reply.error === "string") return { kind: "error", message: reply.error };
     if (reply.offline === true) return { kind: "offline" };
-    if ("value" in reply) {
+    if (isRecord(reply.value) || Array.isArray(reply.value)) {
       const { value } = reply;
       return isRecord(value) && typeof value.mode === "string"
         ? { kind: "value", port, mode: value.mode }
         : { kind: "value", port };
     }
   }
-  return { kind: "error", message: "Freefall sent an unreadable answer" };
+  return UNREADABLE;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
