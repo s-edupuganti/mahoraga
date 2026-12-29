@@ -57,9 +57,36 @@ function command(view, step) {
   return line.join(" ");
 }
 
+// The series sends one coordinate command. As in screen-outcome.ts, only explicit
+// pre-input errors prove refusal. In 0.3.2 even a lost acknowledgement says "error".
+function rejection(line, reply) {
+  if (typeof reply !== "string" || !reply.startsWith(line + " (") || !reply.endsWith(")")) return;
+  const status = reply.slice(line.length + 2, -1);
+  if (/^(?:simulated|ok, (?:simulated(?:, would ask user)?|would ask user))$/.test(status))
+    return "Freefall simulated the command.";
+  // Notes can nest. A truncated or second status cannot prove rejection.
+  let depth = 0;
+  for (const char of status) {
+    if (char === "\n" || char === "\r") return;
+    if (char === "(") depth++;
+    if (char === ")" && --depth < 0) return;
+  }
+  if (depth !== 0) return;
+  if (/^(denied|refused|skipped|not drawn|not run|not pressed)(:|$)/.test(status))
+    return "Freefall refused or skipped the command.";
+  if (
+    /^error: (stale_target|no_target_app|off_target_(?:app|element|window)|element_disabled|background_focus|open_not_found|secure_field|guide_mode|mode_unavailable|no pointer lane|held|denied)(:|$)/.test(
+      status,
+    )
+  )
+    return "Freefall blocked the command before input.";
+}
+
 export async function runSeries({ home, openPage, seed, onRow = () => {}, timeoutMs = 30_000 }) {
   const plan = planSeries(seed);
-  const port = await findFreefall(home);
+  const options = { redact: true };
+  const port = await findFreefall(home, options);
+  const send = (request, ms) => ask(home, port, request, ms, options);
   const page = await startPage({ series: true });
   const start = performance.now();
   const rows = [];
@@ -67,7 +94,7 @@ export async function runSeries({ home, openPage, seed, onRow = () => {}, timeou
   const observe = async (until) => {
     const remaining = Math.ceil(until - performance.now());
     if (remaining <= 0) throw new LabTimeout("Timed out waiting for the picture.");
-    const frame = await ask(home, port, { op: "observe" }, Math.min(LOOK_MS, remaining));
+    const frame = await send({ op: "observe" }, Math.min(LOOK_MS, remaining));
     const received = performance.now();
     if (frame?.mode !== "drive") throw new LabError("The series requires Drive throughout.");
     if (
@@ -134,20 +161,15 @@ export async function runSeries({ home, openPage, seed, onRow = () => {}, timeou
     // The control channel may reply later than the visual evidence. Never wait for
     // an acknowledgement to start observing, and never replay an uncertain command.
     const acknowledge = async () => {
-      const replies = await ask(home, port, { op: "act", lines: [line] }, timeoutMs);
+      const replies = await send({ op: "act", lines: [line] }, timeoutMs);
       row.replyMs = elapsed();
       // Freefall can return "(ok, simulated)" or a nominal success with a readback
       // warning. Neither is a clean acknowledgement of this exact command.
       const reply = Array.isArray(replies) && replies.length === 1 ? replies[0] : null;
       if (reply !== line + " (ok)") {
-        if (
-          typeof reply === "string" &&
-          reply.startsWith(line + " (") &&
-          /^(refused|error|skipped|ok, simulated)\b/.test(reply.slice(line.length + 2))
-        ) {
-          row.rejected = true;
-        }
-        throw new LabError("The command was not acknowledged as successful.");
+        const reason = rejection(line, reply);
+        row.rejected = reason !== undefined;
+        throw new LabError(reason ?? "The command was not acknowledged as successful.");
       }
       row.ackMs = row.replyMs;
     };
