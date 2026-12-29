@@ -1,7 +1,6 @@
 import { wasHeldBack } from "./held-step";
-import { freefallStepOf, onlyPointed, screenOutcomeOf } from "./screen-outcome";
+import { displayOnlyStep, freefallStepOf, screenOutcomeOf } from "./screen-outcome";
 import {
-  onlyPoints,
   SCREEN_LOOK_TOOLS,
   SCREEN_WORK,
   screenModeEffect,
@@ -409,11 +408,11 @@ function screenReason(step: Step): string | undefined {
     return undefined;
   }
   const outcome = screenOutcomeOf(step);
-  if (outcome === "stopped" || outcome === "practised" || onlyPointed(step)) return undefined;
+  if (outcome === "stopped" || outcome === "practised" || displayOnlyStep(step)) return undefined;
   const ownMode = tool === "run_task" ? inputField(step.input, "mode") : undefined;
   const effect = screenModeEffect(ownMode ?? screenModeOf(step.output));
   // An unclear reply to more than a drawing does not bear out a mode that never acts.
-  if (effect === "points" && (outcome !== "unclear" || onlyPoints(step.input))) return undefined;
+  if (effect === "points" && outcome !== "unclear") return undefined;
   if (effect === "acts") return "Acts in a live app";
   // The mode arrives with the result, so a running step is not marked on a guess.
   return step.status === "running" ? undefined : "May have acted in a live app";

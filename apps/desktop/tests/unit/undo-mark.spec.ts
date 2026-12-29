@@ -403,7 +403,7 @@ test("a screen step that only drew or pointed is not marked, whatever the mode",
   expect(marked(['point "Apply"'], "drive", "click 1 2 (ok)", 'point "Apply" (pointer done)')).toBe(
     acts,
   );
-  expect(ranIn("act", "drive", { lines: [point] })).toBe(acts);
+  expect(ranIn("act", "drive", { lines: [point] })).toBeUndefined();
   expect(ranIn("point", "drive", { instruction: "point 10 20" })).toBe(acts);
 });
 
@@ -469,4 +469,45 @@ test("a step that ran and failed stays marked", () => {
   expect(
     undoMarkOf({ toolName: "bash", status: "error", input: { command: "rm a b" }, output }),
   ).toBe("Deletes files");
+});
+
+test("only waiting or drawing never gets an undo mark, but contrary input still does", () => {
+  for (const lines of [["wait 100"], ["sleep 10"], ["clear", "point 1 2"]]) {
+    for (const mode of ["drive", "guide", "background", undefined]) {
+      for (const status of ["running", "error", "success"] as const) {
+        for (const reply of [
+          "[]",
+          "unreadable",
+          "wait 100 (error: no acknowledgement)",
+          "point 1 2 (unknown)",
+        ]) {
+          const row = {
+            toolName: "mcp__freefall__freefall_act",
+            input: { lines },
+            status,
+            output: { details: { screenMode: mode }, content: [{ type: "text", text: reply }] },
+          };
+          expect(undoMarkOf(row)).toBeUndefined();
+        }
+      }
+    }
+  }
+  const screenStep = (lines: string[], reply: string[]) =>
+    undoMarkOf({
+      toolName: "mcp__freefall__freefall_act",
+      input: { lines },
+      status: "success",
+      output: {
+        details: { screenMode: "drive" },
+        content: reply.map((text) => ({ type: "text", text })),
+      },
+    });
+  expect(screenStep(["wait 1"], ["click 1 2 (ok)"])).toBeDefined();
+  expect(screenStep(["click 1 2"], ["point 1 2 (ok)"])).toBeDefined();
+  expect(
+    screenStep(
+      ["point 1 2", "click 1 2"],
+      ["point 1 2 (ok)", "click 1 2 (denied: risk 1.00 (not confirmed))"],
+    ),
+  ).toBeUndefined();
 });

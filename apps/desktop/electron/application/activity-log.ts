@@ -11,14 +11,14 @@ import type {
 import type { DesktopAppState } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
-import { freefallStepOf, isMahoragaNote, screenOutcomeOf } from "../../contracts/screen-outcome";
+import { freefallStepOf, screenOutcomeOf, screenReplyWords } from "../../contracts/screen-outcome";
 import {
+  asScreenMode,
   isFastScreenTool,
-  isOwnScreenTool,
   screenModeOf,
   screenToolName,
 } from "../../contracts/screen-tools";
-import { classifyToolCall, SCREEN_MODES } from "../mahoraga/surface";
+import { classifyToolCall } from "../mahoraga/surface";
 import type { LogValue, WriteLog } from "../platform/run-log";
 
 type Fields = Record<string, LogValue>;
@@ -48,7 +48,6 @@ interface Run {
 /** The level check's own questions; any other extension's title may quote what someone wrote. */
 const PERMISSION_TITLE =
   /^Allow (?:this (?:chat|shell|screen) step|a change to (?:Mahoraga|Pi)'s own settings)\?$/;
-const OUTCOME_WORDS = /^(?:ok|simulated|refused|denied|skipped|not drawn|pointer|error)\b/;
 
 export interface ActivityLog {
   sessionEvent(event: SessionDriverEvent): void;
@@ -312,7 +311,7 @@ function finishedStep({ toolName, input }: RunningStep, success: boolean, output
   const screenTool = screenToolName(toolName);
   const texts = textsOf(output);
   const seen = screenTool === "observe" || screenTool === "set_mode" ? parsed(texts) : {};
-  const mode = SCREEN_MODES.find((known) => known === (screenModeOf(output) ?? seen.mode));
+  const mode = asScreenMode(screenModeOf(output) ?? seen.mode);
   const { surface, kind } = classifyToolCall(toolName, input, mode);
   const held = !success && wasHeldBack(output);
   const acted = success && (screenTool === "act" || screenTool === "point");
@@ -332,26 +331,11 @@ function finishedStep({ toolName, input }: RunningStep, success: boolean, output
       typeof seen.label === "string" && /^[A-Za-z]{1,20}$/.test(seen.label)
         ? seen.label
         : undefined,
-    outcome: acted
-      ? texts
-          .filter((text) => !isMahoragaNote(text))
-          .map(outcomeWord)
-          .join(",")
-      : isOwnScreenTool(toolName)
-        ? screenOutcomeOf({ toolName, input, output, status: success ? "success" : "error" })
-        : undefined,
+    outcome: screenOutcomeOf({ toolName, input, output, status: success ? "success" : "error" }),
+    replies: acted ? screenReplyWords(output) : undefined,
     asked: refusedMode && typeof input.mode === "string" ? input.mode : undefined,
     reason: refusedMode ? texts.join(" ") : undefined,
   };
-}
-
-/** Freefall's word for a line, as in `click 1 2 (ok)`; the line itself may hold typed text. */
-function outcomeWord(line: string): string {
-  const ending = /\(([^()]*)\)$/.exec(line.trim())?.[1] ?? "";
-  const word = OUTCOME_WORDS.exec(ending)?.[0];
-  if (word === undefined) return "unknown";
-  const code = /^error: ([a-z]+(?:_[a-z]+)+|no pointer lane)(?::|$)/.exec(ending)?.[1];
-  return (code ? `${word}:${code}` : word).replaceAll(" ", "-");
 }
 
 function textsOf(output: unknown): readonly string[] {

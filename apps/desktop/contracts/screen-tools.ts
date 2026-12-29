@@ -19,14 +19,19 @@ export const SCREEN_ACT_TOOLS: ReadonlySet<string> = new Set(["act", "point", "r
  */
 const DRAWS =
   /^[ \t]*(?:point[ \t]+(?:#\d+|-?\d+(?:\.\d+)?[ \t,]+-?\d+(?:\.\d+)?)|(?:ink[ \t]+)?(?:circle|arrow|highlight|box|rect|rectangle|clear|ellipse|oval|line|stroke|polyline|step|badge|label|card|callout|text|pen|marker|highlighter|erase|eraser|answer))(?![^ \t]).*$/i;
-const WAITS_OR_TELLS = /^[ \t]*(?:wait|sleep|inspect|say|note|done|finish)(?![^ \t]).*$/i;
+const WAITS = /^[ \t]*(?:wait|sleep)(?![^ \t]).*$/i;
+const TELLS = /^[ \t]*(?:inspect|say|note|done|finish)(?![^ \t]).*$/i;
 
 export function drawsOnScreen(line: string): boolean {
   return DRAWS.test(line);
 }
 
+export function waitsOnScreen(line: string): boolean {
+  return WAITS.test(line);
+}
+
 export function waitsOrTells(line: string): boolean {
-  return WAITS_OR_TELLS.test(line);
+  return waitsOnScreen(line) || TELLS.test(line);
 }
 
 /** Whether an `act` step can only show something; false for any line that is not certain. */

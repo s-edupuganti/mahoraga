@@ -10,6 +10,8 @@ import {
   userSaidNoReason,
 } from "../../contracts/held-step";
 import { openRunLog, redact } from "../../electron/platform/run-log";
+import { screenRowWords } from "../../contracts/screen-words";
+import { undoMarkOf } from "../../contracts/undo-mark";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createActivityLog } from "../../electron/application/activity-log";
 
@@ -147,14 +149,16 @@ test("a screen step says Freefall's mode and outcome words, but not what was typ
     ],
     details: { screenMode: "dry-run" },
   });
-  expect(act).toMatch(/kind=point .*mode=dry-run outcome=simulated,error:stale_target,unknown/);
+  expect(act).toMatch(
+    /kind=point .*mode=dry-run outcome=unclear replies=simulated,error:stale_target,unknown/,
+  );
   expect(act).not.toContain("hunter2");
   const refused = "click 1 2 (error: mode_unavailable)";
   expect(
     step(screen("act"), { lines: ["click 1 2"] }, true, {
       content: [refused, FREEFALL_STOPPED_NOTE].map((line) => ({ type: "text", text: line })),
     }),
-  ).toMatch(/ outcome=error:mode_unavailable( |$)/);
+  ).toMatch(/ outcome=stopped replies=error:mode_unavailable( |$)/);
   expect(
     step(screen("observe"), {}, true, text('{"mode":"dry-run","label":"Paused","seq":4}')),
   ).toMatch(/kind=observe .*mode=dry-run label=Paused/);
@@ -582,4 +586,74 @@ test("a question Pi closed itself is forgotten", () => {
   request({ kind: "dismiss", requestId: "q1" });
   activity.questionAnswered(sessionRef, { requestId: "q1", confirmed: true });
   expect(lines).toEqual(["permission.asked thread=s-1 question=Allow this shell step?"]);
+});
+
+test("direct Freefall replies give the log and thread one outcome and never log app text", () => {
+  const { step } = setUp();
+  for (const [ending, outcome, diagnostic, words, warning] of [
+    [
+      'denied: risky element button "secret (ok)" (not confirmed)',
+      "stopped",
+      "denied",
+      "Not done",
+      false,
+    ],
+    ['not run: button "secret" not found', "stopped", "not-run", "Not done", false],
+    [
+      "not pressed: Start is already open, and the key would close it",
+      "stopped",
+      "not-pressed",
+      "Not done",
+      false,
+    ],
+    ["ok, simulated, would ask user", "practised", "simulated", "Only practised", false],
+    ["ok, would ask user", "practised", "simulated", "Only practised", false],
+    ["ok, its menu is open now: press an item of it", "ran", "ok", "Acted", true],
+    ['ok, into textfield "secret (work)"', "ran", "ok", "Acted", true],
+    ["ok, did nothing", "unclear", "unconfirmed", "Screen step", true],
+    ["ok, text not in the field", "unclear", "unconfirmed", "Screen step", true],
+    ["sent, not verified (secret)", "unclear", "unconfirmed", "Screen step", true],
+    ["sent, no acknowledgement: it may have run", "unclear", "unconfirmed", "Screen step", true],
+    [
+      "error: off_target_window: secret (work)",
+      "stopped",
+      "error:off_target_window",
+      "Not done",
+      false,
+    ],
+    ["error: secret_value", "unclear", "error", "Screen step", true],
+    ["strange (secret)", "unclear", "unknown", "Screen step", true],
+  ] as const) {
+    const line = 'type "secret (ok)"';
+    const output = { ...text(line + " (" + ending + ")"), details: { screenMode: "drive" } };
+    const row = {
+      toolName: screen("act"),
+      input: { lines: [line] },
+      status: "success" as const,
+      output,
+    };
+    const logged = step(row.toolName, row.input, true, output);
+    expect(logged, ending).toContain("outcome=" + outcome + " replies=" + diagnostic);
+    expect(logged).not.toContain("secret");
+    expect(screenRowWords(row), ending).toBe(words + ": " + line);
+    expect(Boolean(undoMarkOf(row)), ending).toBe(warning);
+  }
+});
+
+test("a nested pointer summary cannot erase a refusal or disclose an element name", () => {
+  const { step } = setUp();
+  const input = { instruction: "Click secret" };
+  const output = {
+    content: [
+      "click 1 2 (denied: risk 1.00 (not confirmed))",
+      'point "secret" (pointer stopped (command not run: click 1 2), setup 9 ms)',
+    ].map((text) => ({ type: "text", text })),
+    details: { screenMode: "drive" },
+  };
+  const logged = step(screen("point"), input, true, output);
+  expect(logged).toContain("outcome=stopped replies=denied,pointer");
+  expect(logged).not.toContain("secret");
+  expect(screenRowWords({ toolName: screen("point"), input, output, status: "success" })).toBe(
+    "Not done: Click secret",
+  );
 });
