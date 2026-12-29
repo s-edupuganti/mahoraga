@@ -19,7 +19,7 @@ One Mac app where an AI agent can chat, run terminal commands and act on your sc
 
 ## Permission levels
 
-Each level can do everything the one before it can. New installs start at **Drive**, which still asks every time before steps it recognises as deleting, publishing or sending something. It cannot recognise them all, such as a delete inside a script.
+Each level can do everything the one before it can. New installs start at **Drive**. The agent can run commands, edit files and control the screen without asking first. Choose a lower level for more checks.
 
 | Level     | What the agent may do without asking                    |
 | --------- | ------------------------------------------------------- |
@@ -30,7 +30,9 @@ Each level can do everything the one before it can. New installs start at **Driv
 | Act       | Click and type in apps in the background                |
 | **Drive** | Take over your mouse and keyboard                       |
 
-At every level above Talk, the agent asks each time before a step that deletes, publishes or sends something, or that may change its own settings.
+Above Talk, Mahoraga asks each time it recognises a risky step, such as deleting files, publishing, sending a message or changing its own settings. A yes covers that step once. If approval is unavailable, the step stays blocked.
+
+Mahoraga checks shell commands, tool names and tool makers’ hints. For example, it asks about `make clean`, `docker push`, `create_pull_request` and moves that may replace a file. It asks before `bash cleanup.sh` without reading the file. It can miss actions hidden in scripts, aliases or tools with harmless names. Freefall handles its own on-screen confirmations.
 
 The levels are a check on each step, not a sandbox. [Using Mahoraga](docs/using-mahoraga.md#what-the-levels-do-not-do) explains the limits.
 

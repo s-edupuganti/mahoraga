@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { SCREEN_MCP_SERVER_NAME, type PermissionLevel } from "../../contracts/mahoraga";
@@ -152,7 +152,13 @@ test("at the look level a shell write asks first, and the yes ends with the next
 
 const ORDINARY_ASK = "Make a file, then click the button.";
 const DELETE_ASK = "Delete both old files.";
+const SCRIPT_ASK = "Run the workspace script twice.";
 const DRIVE_TASKS: Readonly<Record<string, readonly ScriptedReply[]>> = {
+  [SCRIPT_ASK]: [
+    { tool: "bash", args: { command: "bash cleanup.sh" } },
+    { tool: "bash", args: { command: "bash cleanup.sh" } },
+    { text: "Both attempts finished." },
+  ],
   [ORDINARY_ASK]: [
     { tool: "bash", args: { command: "touch new.txt" } },
     { tool: ACT, args: { lines: ["click 10 20"] } },
@@ -215,6 +221,30 @@ test("at the drive level each delete asks, and an ordinary command and click do 
       await expect(transcript).toContainText("Finished deleting.");
       expect(existsSync(secondOld)).toBe(true);
     });
+  } finally {
+    await close();
+  }
+});
+
+test("Drive holds a shell script until approved and never runs a denied repeat", async () => {
+  const { harness, workspace, close } = await openApp("drive", scriptDriver);
+  try {
+    const marker = join(workspace, "ran.txt");
+    await writeFile(join(workspace, "cleanup.sh"), "echo ran >> ran.txt\n");
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Script approval");
+    const composer = window.getByTestId("composer");
+    await composer.fill(SCRIPT_ASK);
+    await composer.press("Enter");
+    const dialog = window.getByTestId("extension-dialog");
+    await expect(dialog).toContainText("bash cleanup.sh");
+    expect(existsSync(marker)).toBe(false);
+    await dialog.getByTestId("extension-dialog-confirm").click();
+    await expect.poll(() => existsSync(marker)).toBe(true);
+    await expect(dialog).toContainText("bash cleanup.sh");
+    await dialog.getByTestId("extension-dialog-cancel").click();
+    await expect(window.getByTestId("transcript")).toContainText("Both attempts finished.");
+    expect(await readFile(marker, "utf8")).toBe("ran\n");
   } finally {
     await close();
   }

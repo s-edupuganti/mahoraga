@@ -100,7 +100,7 @@ test("the level chosen in Settings applies to the next step of an open chat and 
     await test.step("a new install is at drive, and says so by the message box", async () => {
       const level = window.getByTestId("level-button");
       await expect(level).toHaveText("Drive: acts on its own");
-      await expect(level).toHaveAttribute("title", /asks only before it deletes/);
+      await expect(level).toHaveAttribute("title", /can miss actions inside scripts/);
       for (const theme of ["light", "dark"] as const) {
         await window.evaluate((mode) => globalThis.window.piApp?.setThemeMode(mode), theme);
         await expect
@@ -186,7 +186,8 @@ test("first-launch setup shows the level and saves a new choice", async () => {
     const inSetup = setup.getByRole("radiogroup", { name: "Permission level" });
     await expect(inSetup.getByRole("radio", { name: "Drive" })).toBeChecked();
     const note = setup.getByTestId("setup-level-note");
-    await expect(note).toContainText("asks every time before steps it recognises as deleting");
+    await expect(note).toContainText("checks commands and tool names");
+    await expect(note).toContainText("can miss actions inside scripts");
     await note.scrollIntoViewIfNeeded();
     await window.screenshot({ path: test.info().outputPath("setup-level.png") });
     const start = setup.getByTestId("setup-level-start");
