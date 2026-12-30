@@ -132,3 +132,31 @@ Exit 0 means all 22 trials passed. Exit 1 still prints a report for a failed, un
 interrupted run. `firstProblem` identifies the first failure or uncertainty. `complete` means
 all rows were recorded, including skips. Absent rows in an interrupted sequence are missing.
 Exit 2 rejects malformed or inconsistent input without printing any rows or controller errors.
+
+### Compare two saved series offline
+
+```sh
+node scripts/freefall-lab/summary.mjs --compare baseline.jsonl candidate.jsonl
+```
+
+Use two sanitized runs from the same Mac, display, browser, input policy, model and
+controller settings. Record the versions and run order beside the files. Keep cold, warm
+and post-wake pairs separate. The files cannot confirm those conditions. The command checks
+each complete 22-row schedule against the same seed, trial order, actions, targets and
+destination. Skips after a problem count as recorded rows. Use the single-file command for
+an interrupted file with missing rows.
+
+The baseline and candidate counts each cover all 20 clicks. `clicks` groups those trials by
+which runs verified them. A visible hit with a missing acknowledgement stays unknown. A skip
+cannot match a success. Scroll and drag keep their own outcomes.
+
+Only clicks verified in both runs contribute to `visibleMs`, measured from command dispatch
+to receipt of the first newer JPEG showing the matching action and target. For each pair,
+subtract the baseline from the candidate before computing the median (p50) and nearest-rank
+p95. Negative differences mean earlier visibility. With zero pairs all three distributions
+are null. Check the matched sample size and both failure counts before interpreting speed.
+
+Exit 0 means both runs passed. Exit 1 prints the comparison with at least one unsuccessful
+run. Exit 2 rejects invalid or unmatched files without printing rows or paths. This sets no
+speed threshold. Time to final verification, duplicate counts, operator interventions, Stop,
+model turns and cost remain unmeasured, as do live-model, video and Skydive comparisons.

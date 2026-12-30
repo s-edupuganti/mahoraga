@@ -108,15 +108,75 @@ function summarize(rows) {
   };
 }
 
-try {
-  const rows = readFileSync(0, "utf8")
+function readRun(path) {
+  const rows = readFileSync(path, "utf8")
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line));
-  const report = summarize(rows);
-  console.log(JSON.stringify(report));
-  if (!report.passed) process.exitCode = 1;
+  return { rows, report: summarize(rows) };
+}
+
+function outcomes({ planned, verified, failed, unknown, skipped }) {
+  return { planned, verified, failed, unknown, skipped };
+}
+
+function percentiles(values) {
+  if (!values.length) return null;
+  const { median, p95 } = timings(values);
+  return { p50: median, p95 };
+}
+
+function compare(before, after) {
+  const baseline = before.report;
+  const candidate = after.report;
+  // summarize checked every row against the seed's ordered plan, including skips.
+  requireRow(baseline.complete && candidate.complete && baseline.seed === candidate.seed);
+  const clicks = {
+    planned: baseline.clicks.planned,
+    matched: 0,
+    baselineOnly: 0,
+    candidateOnly: 0,
+    neither: 0,
+  };
+  const pairs = [];
+  for (const [i, a] of before.rows.entries()) {
+    if (a.action !== "click") continue;
+    const b = after.rows[i];
+    if (a.result === "ok" && b.result === "ok") {
+      clicks.matched++;
+      pairs.push([a.visibleMs, b.visibleMs]);
+    } else if (a.result === "ok") clicks.baselineOnly++;
+    else if (b.result === "ok") clicks.candidateOnly++;
+    else clicks.neither++;
+  }
+  return {
+    seed: baseline.seed,
+    baseline: outcomes(baseline.clicks),
+    candidate: outcomes(candidate.clicks),
+    clicks,
+    scroll: { baseline: baseline.scroll, candidate: candidate.scroll },
+    drag: { baseline: baseline.drag, candidate: candidate.drag },
+    visibleMs: {
+      pairs: pairs.length,
+      baseline: percentiles(pairs.map(([a]) => a)),
+      candidate: percentiles(pairs.map(([, b]) => b)),
+      candidateMinusBaseline: percentiles(pairs.map(([a, b]) => b - a)),
+    },
+  };
+}
+
+const args = process.argv.slice(2);
+try {
+  requireRow(!args.length || (args.length === 3 && args[0] === "--compare"));
+  const baseline = readRun(args[1] ?? 0);
+  const candidate = args.length ? readRun(args[2]) : null;
+  console.log(JSON.stringify(candidate ? compare(baseline, candidate) : baseline.report));
+  if (!baseline.report.passed || (candidate && !candidate.report.passed)) process.exitCode = 1;
 } catch {
-  console.error("Expected one version 1 Drive series on stdin.");
+  console.error(
+    args.length
+      ? "Expected --compare and two complete version 1 Drive series with the same seed."
+      : "Expected one version 1 Drive series on stdin.",
+  );
   process.exitCode = 2;
 }
