@@ -7,7 +7,12 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { notRunReason, wasHeldBack } from "../../contracts/held-step";
-import { foundFreefallStopped, type FastScreenDetails } from "../../contracts/screen-outcome";
+import {
+  foundFreefallStopped,
+  screenOutcomeOf,
+  screenReplyWords,
+  type FastScreenDetails,
+} from "../../contracts/screen-outcome";
 import {
   freefallToolName,
   onlyPoints,
@@ -104,25 +109,39 @@ export function paceLines(lines: readonly string[]): readonly string[] {
   });
 }
 
-/** Leaves out Freefall's replies to the waits that were added, so each reply is to an asked line. */
-function repliesTo(lines: readonly string[], paced: readonly string[], replies: Content): Content {
+/** Hide an inserted wait only on plain success or in a fully simulated batch. */
+function repliesTo(lines: readonly string[], paced: readonly string[], replies: Content) {
+  if (lines.length === paced.length) return { content: replies, unexpectedWait: false };
+  const simulated =
+    replies.length === paced.length &&
+    replies.every(
+      (part, index) =>
+        part.type === "text" &&
+        part.text.startsWith(`${paced[index]} (`) &&
+        screenReplyWords({ content: [part] }) === "simulated",
+    );
   let asked = 0;
-  return replies.filter((part, index) => {
+  let unexpectedWait = false;
+  const content = replies.filter((part, index) => {
     const line = paced[index];
     if (line === lines[asked]) {
       asked += 1;
       return true;
     }
-    return !(line && part.type === "text" && part.text.startsWith(`${line} (`));
+    if (!line || part.type !== "text" || !part.text.startsWith(`${line} (`)) return true;
+    if (part.text === `${line} (ok)` || simulated) return false;
+    unexpectedWait = true;
+    return true;
   });
+  return { content, unexpectedWait };
 }
 
 const NOT_LOOKED = "There is no fresh picture: Mahoraga did not look after this step.";
 
 /** For a step that failed, was held back or found Freefall stopped. */
-function withoutLook(step: Outcome, stopped = false): FastResult {
+function withoutLook(step: Outcome, avoidLook = false): FastResult {
   const { content, details } = withLook(step, step.result.content, undefined);
-  const note = stopped
+  const note = avoidLook
     ? NOT_LOOKED
     : `${NOT_LOOKED} To see the screen, call ${SCREEN_DO} with no lines.`;
   return { content: [...content, textPart(note)], details };
@@ -161,7 +180,7 @@ export async function runLines(
   const done = await ctx.executeTool(act, { lines: paced });
   // A step that was held back is an error too.
   if (done.isError) return withoutLook(done);
-  const content = repliesTo(lines, paced, done.result.content);
+  const { content, unexpectedWait } = repliesTo(lines, paced, done.result.content);
   const acted = { ...done, result: { ...done.result, content } };
   const reply = {
     toolName: act,
@@ -170,6 +189,13 @@ export async function runLines(
     status: "success",
   } as const;
   if (foundFreefallStopped(reply)) return withoutLook(acted, true);
+  if (unexpectedWait) {
+    // A simulated wait, for example, cannot stand in for a missing key press.
+    if (screenOutcomeOf(reply) === "ran") {
+      content.push(textPart("An unexpected wait reply leaves the requested input unconfirmed."));
+    }
+    return withoutLook(acted, true);
+  }
   if (!onlyPoints({ lines })) {
     await delay(settleMs, undefined, signal ? { signal } : {}).catch(() => undefined);
   }
@@ -251,11 +277,13 @@ async function runTask(
   return withLook(started, replies, await look(), outcome ?? "unfinished");
 }
 
+const PICTURE_NOTE =
+  "Freefall's latest picture may be cached and lag behind the action. If it surprises you, take a read-only look with screen_do and no lines before further input. Never replay uncertain input or look again after a stop.";
+
 export const screenDo: ToolDefinition<typeof DO_INPUT, FastScreenDetails> = {
   name: SCREEN_DO,
   label: "Do on screen",
-  description:
-    "Run Freefall command lines on this Mac's screen, then look. Returns Freefall's reply to each line, the mode it is in and a fresh picture, in one result. It does not look after a step that was refused or failed.",
+  description: `Run Freefall command lines on this Mac's screen. Returns the replies and, when available, the mode and picture. ${PICTURE_NOTE}`,
   parameters: DO_INPUT,
   execute: (_id, params, signal, _onUpdate, ctx) => runLines(params, signal, ctx),
 };
@@ -263,8 +291,7 @@ export const screenDo: ToolDefinition<typeof DO_INPUT, FastScreenDetails> = {
 const screenTask: ToolDefinition<typeof TASK_INPUT, FastScreenDetails> = {
   name: SCREEN_TASK,
   label: "Run a screen task",
-  description:
-    "Hand a job of several steps to Freefall and wait for it to end. Returns the task's final state, outcome and notes, and a fresh picture, in one result.",
+  description: `Hand a job of several steps to Freefall and wait for it to end. Returns its state, outcome, notes and picture when available. ${PICTURE_NOTE}`,
   parameters: TASK_INPUT,
   execute: (_id, params, signal, _onUpdate, ctx) => runTask(params, signal, ctx),
 };
