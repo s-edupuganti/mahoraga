@@ -95,15 +95,16 @@ test("the Permission levels extension stays on through legacy preferences, direc
     statePath,
     JSON.stringify({
       version: 19,
-      permissionLevel: "look",
+      permissionLevel: "point",
       disabledBuiltinExtensions: ["mahoraga-levels", "pi-gui-scheduled-tasks"],
     }),
   );
   const expectAsks = async (window: Page, file: string) => {
+    await expect(window.getByTestId("level-button")).toHaveText("Point: asks before any change");
     await ask(window, file);
     const dialog = window.getByTestId("extension-dialog");
     await expect(dialog).toContainText(
-      `“touch ${file}” needs the write level and you are at look.`,
+      `“touch ${file}” needs the write level and you are at point.`,
     );
     await dialog.getByTestId("extension-dialog-cancel").click();
     await expect(window.getByTestId("transcript")).toContainText(`Left ${file} alone.`);
@@ -143,13 +144,14 @@ test("the Permission levels extension stays on through legacy preferences, direc
     await expectAsks(window, "reloaded.txt");
     await harness.close();
     const saved = JSON.parse(await readFile(statePath, "utf8")) as {
+      permissionLevel?: string;
       disabledBuiltinExtensions?: string[];
     };
+    expect(saved.permissionLevel).toBe("point");
     expect(saved.disabledBuiltinExtensions ?? []).not.toContain("mahoraga-levels");
 
     harness = await launch();
     window = await harness.firstWindow();
-    await expect(window.getByTestId("level-button")).toHaveText("Look: asks before any change");
     await expectAsks(window, "restarted.txt");
     await createNamedThread(window, "New levels thread");
     await expectAsks(window, "newsession.txt");
