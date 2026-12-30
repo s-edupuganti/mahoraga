@@ -618,6 +618,8 @@ test("a focus denial reaches the acting model once and is checked without anothe
 
 for (const [receipt, counted, outcome] of [
   ["press tab (ok)", "unclear", "unclear"],
+  ["press tab (denied: not confirmed)", "unclear", "unclear"],
+  ["press tab (ok, simulated)", "unclear", "unclear"],
   ["press return (denied: not confirmed)", "not done", "unclear"],
   ["press return (ok)", "done", "done"],
 ] as const) {
@@ -879,6 +881,10 @@ for (const [route, select] of [
 ] as const) {
   for (const [receipt, label, warn] of [
     ["press tab (ok)", "Screen step", true],
+    ["press tab (denied: not confirmed)", "Screen step", true],
+    ["press return once (denied: not confirmed)", "Screen step", true],
+    ["press return (ok) (denied: not confirmed)", "Screen step", true],
+    ["press tab (ok, simulated)", "Screen step", true],
     ["", "Screen step", true],
     ["press return (ok)", "done", false],
     ["press return (denied: not confirmed)", "Not done", false],
@@ -908,6 +914,7 @@ for (const [route, select] of [
 
 for (const [receipt, label] of [
   ["press tab (ok)", "Screen step"],
+  ["press tab (denied: not confirmed)", "Screen step"],
   ["press return (denied: not confirmed)", "Partly done"],
 ] as const) {
   test(`direct paced Return preserves ${receipt} without crediting missing input`, async () => {
@@ -925,6 +932,34 @@ for (const [receipt, label] of [
       expect(text.split(receipt)).toHaveLength(2);
       expect(text.includes("Return was not confirmed")).toBe(label === "Screen step");
       expect(pi.rows().at(-1)?.[1]).toBe(`${label}: ${typed}; press return`);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
+for (const [name, receipts, label] of [
+  ["aligned", ['type "Drafts" (ok, into textfield "Path")', "wait 100 (ok)"], "Partly done"],
+  ["wrong prefix", ['type "Other" (ok)', "wait 100 (ok)"], "Screen step"],
+  [
+    "additional status",
+    ['type "Drafts" (ok)', "wait 100 (ok)", "press return (ok)"],
+    "Screen step",
+  ],
+] as const) {
+  test(`paced Return refusal with ${name} receipts`, async () => {
+    const refusal =
+      'press return (denied: the focused element is textfield "save", where Return may send (not confirmed))';
+    const pi = await startPi({
+      chat: [look, act('type "Drafts"', "press return")],
+      freefall: () => [...receipts, refusal],
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      const text = pi.requests.chat.at(-1)!.text;
+      expect(text.split(refusal)).toHaveLength(2);
+      expect(text.includes("Return was not confirmed")).toBe(label === "Screen step");
+      expect(pi.rows().at(-1)?.[1]).toBe(`${label}: type "Drafts"; press return`);
     } finally {
       await pi.session.dispose();
     }

@@ -223,8 +223,8 @@ export function createMahoragaExtension(options: {
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
       const stepMode = startMode === screenMode ? startMode : undefined;
-      const hint = returns.received(event, stepMode);
-      if (hint && ctx.hasUI) ctx.ui.notify(hint, "info");
+      const receipt = returns.received(event, stepMode);
+      if (receipt?.hint && ctx.hasUI) ctx.ui.notify(receipt.hint, "info");
       if (screenTool && event.isError) {
         // Freefall may be gone, or back in another mode.
         setMode(undefined);
@@ -249,9 +249,9 @@ export function createMahoragaExtension(options: {
       let note = stopped ? FREEFALL_STOPPED_NOTE : undefined;
       if (!event.isError && screenTool === "act" && returns.heldBy(event.toolCallId)) {
         // Classify the receipts alone. A missing pacing wait can look partial here but
-        // complete once screen_do removes the wait. Keep explicit refusals and errors.
+        // complete once screen_do removes the wait. Only aligned commands prove refusal.
         const reported = screenOutcomeOf({ ...step, input: undefined });
-        if (reported === "ran" || reported === undefined) note = RETURN_UNCONFIRMED;
+        if (reported !== "unclear" && !receipt?.refused) note = RETURN_UNCONFIRMED;
       }
       const content = note
         ? [...event.content, { type: "text" as const, text: note }]

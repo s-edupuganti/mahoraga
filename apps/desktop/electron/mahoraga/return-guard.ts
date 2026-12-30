@@ -1,5 +1,6 @@
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { notRunReason } from "../../contracts/held-step";
+import { screenOutcomeOf } from "../../contracts/screen-outcome";
 import {
   isOwnScreenTool,
   SCREEN_DO,
@@ -7,6 +8,7 @@ import {
   type ScreenMode,
 } from "../../contracts/screen-tools";
 import type { Message } from "./captures";
+import { paceLines } from "./screen-fast-tools";
 import type { ToolCallClass } from "./surface";
 
 const HINT =
@@ -182,10 +184,8 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
 const TYPED_INTO =
   /^ \(ok, into (?:textfield|textarea|searchfield|combobox)(?: "((?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\["\\]){1,80})")?\)$/u;
 
-function confirmed(lines: readonly string[], event: ToolResultEvent) {
-  const { content } = event;
+function confirmed(lines: readonly string[], content: ToolResultEvent["content"]) {
   return (
-    !event.isError &&
     content.length === lines.length &&
     lines.every((line, index) => {
       const part = content[index];
@@ -201,6 +201,35 @@ function confirmed(lines: readonly string[], event: ToolResultEvent) {
       const match = TYPED_INTO.exec(status);
       return match !== null && (match[1] === undefined || match[1].trim() === match[1]);
     })
+  );
+}
+
+/** A refusal can end the batch early. Every earlier command still needs its own receipt. */
+function alignedRefusal(lines: readonly string[], event: ToolResultEvent) {
+  const { content } = event;
+  const index = content.length - 1;
+  const last = content[index];
+  if (last?.type !== "text" || !confirmed(lines.slice(0, index), content.slice(0, index)))
+    return false;
+  let line = lines[index];
+  const before = lines[index - 1];
+  const after = lines[index + 1];
+  // Only a refusal can omit a nested tool's automatic wait. Never credit a success this way.
+  if (event.parentToolCallId && before && after && !last.text.startsWith(`${line} (`)) {
+    const paced = paceLines([before, after]);
+    if (paced.length === 3 && paced[1] === line) line = after;
+  }
+  if (!line || !last.text.startsWith(line)) return false;
+  const status = last.text.slice(line.length);
+  // One status, possibly containing the controller's nested "(not confirmed)".
+  if (!/^ \((?:[^()\r\n\u2028\u2029]|\([^()\r\n\u2028\u2029]*\))*\)$/u.test(status)) return false;
+  return (
+    screenOutcomeOf({
+      toolName: event.toolName,
+      input: { lines: [line] },
+      output: { content: [last] },
+      status: "success",
+    }) === "stopped"
   );
 }
 
@@ -243,11 +272,13 @@ export function returnGuard() {
         return;
       const { lines, select, folder } = pending;
       pending = undefined;
-      if (!confirmed(lines, event)) return;
+      if (event.isError) return;
+      if (!confirmed(lines, event.content))
+        return { refused: select && alignedRefusal(lines, event) };
       if (select) heldBy = undefined;
       if (folder && mode === "drive" && !notified) {
         notified = true;
-        return HINT;
+        return { hint: HINT };
       }
     },
   };
