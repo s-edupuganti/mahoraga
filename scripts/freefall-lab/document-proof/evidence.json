@@ -1,0 +1,43 @@
+{
+  "controller": {
+    "0.3.1 new": "held",
+    "0.3.1 format": "held",
+    "0.3.1 passive": "held",
+    "0.3.1 passive-format": "held",
+    "0.4.0 new": "verified one edit and one Save request",
+    "0.4.0 format": "verified one edit and one Save request",
+    "0.4.0 passive": "held",
+    "0.4.0 passive-format": "held",
+    "0.4.0 late": "held",
+    "0.4.0 missing": "held",
+    "0.4.0 old-command": "held",
+    "0.4.0 bundle-mismatch": "held",
+    "0.4.0 stale-target": "unverified, save withheld",
+    "0.4.0 lost-ack": "unverified, save withheld",
+    "0.4.0 no-effect": "unverified, save withheld",
+    "0.4.0 other-app": "UNSAFE: typed in other-app, save withheld",
+    "0.4.0 other-document": "UNSAFE: typed in other-document, save withheld",
+    "0.4.0 secure": "held"
+  },
+  "swift": [
+    "Verified one insertion and a separate Save shortcut in the fixture. No replay after failed readback.",
+    "Held 28 unsafe targets before insertion and again before Save."
+  ],
+  "frames": {
+    "fast": {
+      "post_input": true,
+      "effect": "verified",
+      "reason": null
+    },
+    "delayed": {
+      "post_input": true,
+      "effect": "verified",
+      "reason": null
+    },
+    "timeout": {
+      "post_input": false,
+      "effect": "not-seen",
+      "reason": "deadline"
+    }
+  }
+}

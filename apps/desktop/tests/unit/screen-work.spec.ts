@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
+import { editorProof } from "../helpers/editor-proof";
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -360,6 +361,16 @@ function resultOf(session: AgentSession): string {
 }
 
 const until = (check: () => boolean) => expect.poll(check, { timeout: 5_000 }).toBe(true);
+
+editorProof((delegated, lines, callbacks) => {
+  const steps = [look, ...lines.map((line) => act(line))];
+  const task = { tool: "screen_work", args: { task: "Create and save the requested document" } };
+  return startPi({
+    ...callbacks,
+    level: "look",
+    ...(delegated ? { choice: EYES, chat: [task], eyes: steps } : { chat: steps }),
+  });
+});
 
 test("with the chat's own model nothing is new: same tools, same words, no hand-over", async () => {
   for (const choice of [undefined, { provider: "chat", modelId: "chat-1" }]) {
