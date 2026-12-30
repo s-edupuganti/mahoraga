@@ -163,6 +163,7 @@ test("transitions take bounded early looks, discard stale answers and stop when 
           } as ScreenSetup,
           reads: 0,
           changes: 0,
+          opens: 0,
           hold: false,
           drop: false,
           release: () => {},
@@ -189,7 +190,10 @@ test("transitions take bounded early looks, discard stale answers and stop when 
           if (state.changes > 1) return refuseLate("mode change refused");
         });
         ipcMain.removeHandler(ipc.open);
-        ipcMain.handle(ipc.open, () => refuseLate("restart refused"));
+        ipcMain.handle(ipc.open, () => {
+          state.opens++;
+          return refuseLate("restart refused");
+        });
         return state;
       },
       {
@@ -271,12 +275,96 @@ test("transitions take bounded early looks, discard stale answers and stop when 
     await answer({ status: "failed", message: "Not connected" });
     await advance(1_000);
     await expect(setup.getByText("Not connected", { exact: true })).toBeVisible();
-    await setup.getByRole("button", { name: "Restart Freefall" }).click();
-    await advance(10_000);
-    await expect(setup.getByRole("button", { name: "Restart Freefall" })).toBeDisabled();
+
+    // A failed or stopped controller has no mode. Its restart must still show at once, and
+    // stay on screen for as long as Freefall takes to quit, without asking it anything.
+    const restartRefused = setup.getByText("restart refused", { exact: true });
+    const restarts = async (button: string, before: string, opens: number) => {
+      await setup.getByRole("button", { name: button }).click();
+      await expect(setup.getByText(starting)).toBeVisible();
+      await expect.poll(() => fixture.evaluate((state) => state.opens)).toBe(opens);
+      const asked = await reads();
+      await advance(10_000);
+      await expect(setup.getByText(starting)).toBeVisible();
+      await expect(setup.getByText(before, { exact: true })).toHaveCount(0);
+      await expect(restartRefused).toHaveCount(0);
+      await expect(
+        setup.getByRole("button", { name: /Restart Freefall|Open Freefall|Turn on Drive/ }),
+      ).toHaveCount(0);
+      await expect(badge).toHaveCount(0);
+      expect(await reads()).toBe(asked);
+      expect(await fixture.evaluate((state) => state.opens)).toBe(opens);
+    };
+    await restarts("Restart Freefall", "Not connected", 1);
+    // The refusal stays, even when the next read says Freefall is starting.
+    await answer({ status: "starting" });
     await fixture.evaluate((state) => state.finishChange());
-    await expect(setup.getByText("restart refused", { exact: true })).toBeVisible();
-    await expect(badge).not.toHaveText("Drive is on");
+    await expect(restartRefused).toBeVisible();
+    await expect(setup.getByText(starting)).toBeVisible();
+    await answer({ status: "failed", message: "Not connected" });
+    await advance(1_000);
+    await expect(setup.getByText("Not connected", { exact: true })).toBeVisible();
+    await expect(restartRefused).toBeVisible();
+
+    // Choosing a mode is a new attempt, so the old refusal goes.
+    await setup.getByRole("button", { name: "Turn on Drive" }).click();
+    await expect.poll(() => fixture.evaluate((state) => state.changes)).toBe(3);
+    await expect(setup.getByText(starting)).toBeVisible();
+    await expect(restartRefused).toHaveCount(0);
+    await answer({ status: "stopped" });
+    await fixture.evaluate((state) => state.finishChange());
+    await expect(setup.getByRole("alert")).toContainText("mode change refused");
+    await expect(setup.getByText("Freefall is closed.")).toBeVisible();
+
+    await restarts("Open Freefall", "Freefall is closed.", 2);
+    await fixture.evaluate((state) => state.finishChange());
+    await expect(restartRefused).toBeVisible();
+    await expect(setup.getByText("Freefall is closed.")).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Open Freefall" })).toBeEnabled();
+
+    // Past the deadline setup says it cannot tell. The refusal can still arrive after that,
+    // and must be shown once setup reads again, until the next attempt.
+    const modeRefused = setup.getByText("mode change refused", { exact: true });
+    const requests = () => fixture.evaluate((state) => state.opens + state.changes);
+    const outlasts = async (button: string, refusal: typeof modeRefused) => {
+      const [asked, sent] = [await reads(), await requests()];
+      await setup.getByRole("button", { name: button }).click();
+      await expect.poll(requests).toBe(sent + 1);
+      await expect(setup.getByText(starting)).toBeVisible();
+      await expect(restartRefused.or(modeRefused)).toHaveCount(0);
+      await advance(20_100);
+      await expect(setup.getByText(unavailable)).toBeVisible();
+      await expect(
+        setup.getByRole("button", { name: /Restart Freefall|Open Freefall|Turn on Drive/ }),
+      ).toHaveCount(0);
+      expect(await reads()).toBe(asked);
+      expect(await requests()).toBe(sent + 1);
+      await answer({ status: "starting" });
+      await fixture.evaluate((state) => state.finishChange());
+      await expect(setup.getByText(starting)).toBeVisible();
+      await expect(refusal).toBeVisible();
+      await answer({ status: "failed", message: "Not connected" });
+      await advance(1_000);
+      await expect(setup.getByText("Not connected", { exact: true })).toBeVisible();
+      await expect(refusal).toBeVisible();
+    };
+    await outlasts("Open Freefall", restartRefused);
+    await outlasts("Turn on Drive", modeRefused);
+    await outlasts("Restart Freefall", restartRefused);
+    // It also stays beside a failed read, and closing setup dismisses it.
+    await fixture.evaluate((state) => {
+      state.drop = true;
+    });
+    await advance(1_000);
+    await expect(setup.getByText(unavailable)).toBeVisible();
+    await expect(restartRefused).toBeVisible();
+    await fixture.evaluate((state) => {
+      state.drop = false;
+    });
+    await close.click();
+    await settings.getByRole("button", { name: "Open setup" }).click();
+    await expect(setup.getByText("Not connected", { exact: true })).toBeVisible();
+    await expect(restartRefused).toHaveCount(0);
 
     await fixture.evaluate((state) => {
       state.drop = true;

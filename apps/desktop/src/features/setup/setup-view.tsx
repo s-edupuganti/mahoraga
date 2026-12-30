@@ -32,6 +32,12 @@ const MODES: Readonly<Record<string, { readonly name: MessageKey; readonly why: 
   guide: { name: "setup.screen.mode.guide", why: "setup.screen.guide.why" },
 };
 
+/** Why Freefall did not restart or change mode, and which of the two was asked for. */
+interface ScreenError {
+  readonly from: "open" | "mode";
+  readonly text: string;
+}
+
 interface SetupViewProps {
   readonly api: PiDesktopApi;
   readonly state: DesktopAppState;
@@ -44,6 +50,8 @@ interface SetupViewProps {
 export function SetupView({ api, state, screen, onState, onClose }: SetupViewProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement>(null);
+  // Kept here because the screen step goes away when a restart outlasts its deadline.
+  const [screenError, setScreenError] = useState<ScreenError>();
   const workspace =
     state.workspaces.find((entry) => entry.id === state.selectedWorkspaceId) ?? state.workspaces[0];
   const runtime = getEffectiveModelRuntime(state, workspace);
@@ -144,12 +152,17 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
           </Step>
 
           {screen ? (
-            <ScreenStep api={api} screen={screen} />
+            <ScreenStep api={api} screen={screen} error={screenError} onError={setScreenError} />
           ) : (
             <Step number={3} title={t("setup.screen.title")}>
               <p className="setup__error" role="alert">
                 {t("setup.screen.unavailable")}
               </p>
+              {screenError ? (
+                <p className="setup__error" role="alert">
+                  {screenError.text}
+                </p>
+              ) : null}
             </Step>
           )}
 
@@ -390,7 +403,14 @@ function ScreenModel(props: {
   );
 }
 
-function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly screen: ScreenSetup }) {
+function ScreenStep(props: {
+  readonly api: PiDesktopApi;
+  readonly screen: ScreenSetup;
+  readonly error: ScreenError | undefined;
+  /** Without an error, a new attempt has begun. */
+  readonly onError: (error?: ScreenError) => void;
+}) {
+  const { api, screen, error, onError } = props;
   const { t } = useTranslation();
   const openPermission = (permission: ScreenPermission) => {
     api.openScreenPermission(permission).catch((error: unknown) => {
@@ -398,17 +418,13 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
     });
   };
   const [opening, setOpening] = useState(false);
-  const [openError, setOpenError] = useState<string>();
-  // The mode controls disappear during a restart. Keep a rejected change visible here.
-  const [modeError, setModeError] = useState<string>();
   // Closes it first when it is open but not connected.
   const openApp = () => {
     setOpening(true);
-    setOpenError(undefined);
-    setModeError(undefined);
+    onError(undefined);
     api
       .openScreenApp()
-      .catch((cause: unknown) => setOpenError(ipcErrorText(cause)))
+      .catch((cause: unknown) => onError({ from: "open", text: ipcErrorText(cause) }))
       .finally(() => setOpening(false));
   };
   const { needsChoice, status } = screen;
@@ -418,11 +434,16 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
   const modes = (
     <>
       {needsChoice || status === "failed" || screen.mode !== undefined ? (
-        <ScreenModes api={api} mode={screen.mode} first={needsChoice} onError={setModeError} />
+        <ScreenModes
+          api={api}
+          mode={screen.mode}
+          first={needsChoice}
+          onError={(text) => onError(text === undefined ? undefined : { from: "mode", text })}
+        />
       ) : null}
-      {modeError ? (
+      {error?.from === "mode" ? (
         <p className="setup__error" role="alert">
-          {modeError}
+          {error.text}
         </p>
       ) : null}
     </>
@@ -469,9 +490,9 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
           </button>
         ) : null}
       </div>
-      {openError ? (
+      {error?.from === "open" ? (
         <p className="setup__error" role="alert">
-          {openError}
+          {error.text}
         </p>
       ) : null}
       <ul className="setup__permissions" data-compact={usable}>
