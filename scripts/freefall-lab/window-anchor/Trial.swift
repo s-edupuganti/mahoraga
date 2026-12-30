@@ -34,7 +34,7 @@ final class Desk: EventPoster {
 }
 
 @MainActor
-func command(_ s: ClientSession, _ cmd: WireCommand) async -> ExecOutcome {
+func command(_ s: ClientSession, _ cmd: WireCommand, during: () -> Void = {}) async -> ExecOutcome {
     await withCheckedContinuation { done in
         s.events.commandDone = { ran, result in
             check(ran.cmd_id == cmd.cmd_id, "unexpected completion")
@@ -42,6 +42,7 @@ func command(_ s: ClientSession, _ cmd: WireCommand) async -> ExecOutcome {
         }
         s.queue.append(cmd)
         s.pump()
+        during()
     }
 }
 
@@ -104,6 +105,18 @@ func test(_ name: String, guarded: Bool, posts: Int = 0, wrong: Bool = false) as
 
     let first = "c_000000000001", previous = "c_000000000002"
     let wait = { WireCommand(cmdID: $0, line: "wait 1", mode: "drive") }
+    if name == "in-flight wait" {
+        let result = await command(s, wait(previous)) {
+            // The main queue cannot finish this wait until we yield.
+            check(s.inFlight?.cmd_id == previous, "wait not in flight")
+            s.publishState()
+            print("baseline passive read during wait: \(s.readingFocus)")
+            check(s.readingFocus == (CommandLine.arguments[1] == "07f94626"), name)
+        }
+        while s.readingFocus { try await Task.sleep(nanoseconds: 500_000) }
+        check(result.ok && desk.events.log.isEmpty, name)
+        return
+    }
     if name == "late read" {
         _ = await command(s, wait(first))
         let resume = DispatchSemaphore(value: 0)
@@ -153,6 +166,13 @@ func test(_ name: String, guarded: Bool, posts: Int = 0, wrong: Bool = false) as
     if name == "stop" { s.userStop() }
     if name == "lost focus" { desk.current = nil }
     if name == "changed title" { s.readFocusNow = { _ in ("AXTextArea", "Different", "", nil) } }
+    check(executor.lastClickForFocus == nil, "unexpected pending click")
+    if name == "pending click" {
+        // Synthetic pending state only. Never send a pointer event.
+        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1)
+        executor.lastClickForFocus = PendingClick(command: .click(x: 0, y: 0, button: .left, count: 1),
+            mapping: Mapping(shotW: 100, shotH: 100, display: display), at: .zero, time: s.clock.now())
+    }
     let partial = name == "between chunks"
     if partial { desk.afterPost = { desk.current = desk.b } }
     let text = partial ? greeting + greeting : greeting
@@ -166,10 +186,10 @@ func test(_ name: String, guarded: Bool, posts: Int = 0, wrong: Bool = false) as
     check(received == posts && executor.postedCount == posts, name)
     check(result.ok == (posts == 1 && !partial), name)
     if partial { check(result.error?.contains("partial input") == true, name) }
-    if ["non-covering", "post-read switch", "changed title", "late title"].contains(name) {
+    if ["non-covering", "post-read switch", "changed title", "late title", "pending click"].contains(name) {
         check(result.error == "stale_target", name)
     }
-    if guarded && name == "stable" {
+    if guarded && (name == "stable" || partial) {
         cmd.cmd_id = "c_000000000004"
         let replay = await command(s, cmd)
         check(!replay.ok && desk.events.log.count == 1, "reused evidence")
@@ -180,6 +200,7 @@ func test(_ name: String, guarded: Bool, posts: Int = 0, wrong: Bool = false) as
 
 @main struct Trial {
     static func main() async throws {
+        try await test("in-flight wait", guarded: false)
         for guarded in [false, true] {
             try await test("stable", guarded: guarded, posts: 1)
             try await test("non-covering", guarded: guarded)
@@ -190,7 +211,7 @@ func test(_ name: String, guarded: Bool, posts: Int = 0, wrong: Bool = false) as
             }
         }
         for name in ["expired", "evicted", "no passive read", "missing window", "lost focus",
-                     "modal", "unknown layer", "changed title", "late title", "secure", "unreadable",
+                     "pending click", "modal", "unknown layer", "changed title", "late title", "secure", "unreadable",
                      "stop", "stopped then resumed", "no answer", "no expectation", "changed process"] {
             try await test(name, guarded: true)
         }
