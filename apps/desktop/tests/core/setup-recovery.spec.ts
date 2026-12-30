@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { desktopIpc } from "../../contracts/ipc";
 import type { ScreenSetup } from "../../contracts/setup";
+import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
 import { launchDesktop, makeUserDataDir, seedAgentDir } from "../helpers/electron-app";
 
 test("setup helps when a missing permission already looks on, and only then", async () => {
@@ -18,6 +19,21 @@ test("setup helps when a missing permission already looks on, and only then", as
   });
   try {
     const page = await harness.firstWindow();
+    // First-launch setup covers Settings. Simulate a language change from another window
+    // to keep the same recovery state visible. settings-language.spec.ts covers the picker.
+    const setLanguage = async (locale: "en" | "zh-CN") => {
+      await page.evaluate(
+        ({ key, locale }) => {
+          localStorage.setItem(key, locale);
+          window.dispatchEvent(new StorageEvent("storage", { key, newValue: locale }));
+        },
+        { key: LOCALE_STORAGE_KEY, locale },
+      );
+      await expect(page.locator("html")).toHaveAttribute("lang", locale);
+    };
+    // The provider sets dir after registering its storage listener. The initial HTML already has lang.
+    await expect(page.locator("html")).toHaveAttribute("dir", /^(ltr|rtl)$/);
+    await setLanguage("en");
     const setup = page.getByTestId("setup");
     await expect(setup).toBeVisible();
 
@@ -78,23 +94,28 @@ test("setup helps when a missing permission already looks on, and only then", as
       await expect(help).not.toContainText("Microphone");
     });
 
-    await test.step("it points to the copy Mahoraga opens, in either Applications folder", async () => {
-      await expect(help).toContainText("the copy that Mahoraga opens");
-      await expect(help).toContainText("Applications in your home folder");
-    });
-
-    await test.step("it fits the smallest window", async () => {
+    await test.step("both languages explain which copy to choose in the smallest window", async () => {
       await harness.electronApp.evaluate(({ BrowserWindow }) => {
         const window = BrowserWindow.getAllWindows()[0]!;
         const [width, height] = window.getMinimumSize();
         window.setSize(width!, height!);
       });
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(560);
-      await help.scrollIntoViewIfNeeded();
-      await expect(help).toBeInViewport({ ratio: 1 });
-      for (const box of [setup, help]) {
-        expect(await box.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      for (const locale of ["en", "zh-CN"] as const) {
+        await setLanguage(locale);
+        await expect(help).toContainText(
+          locale === "en"
+            ? /MAHORAGA_FREEFALL_APP.*only that copy.*system Applications folder first.*Applications in your home folder/
+            : /MAHORAGA_FREEFALL_APP.*只使用.*先.*系统.*应用程序.*再.*个人文件夹.*应用程序/,
+        );
+        await expect(help).not.toContainText("/Users/");
+        await help.scrollIntoViewIfNeeded();
+        await expect(help).toBeInViewport({ ratio: 1 });
+        for (const box of [setup, help]) {
+          expect(await box.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+        }
       }
+      await setLanguage("en");
     });
 
     await test.step("showing it asks for nothing", async () => {
