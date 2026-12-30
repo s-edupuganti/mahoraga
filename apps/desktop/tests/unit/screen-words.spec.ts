@@ -122,6 +122,18 @@ test("a click Freefall ran reads as clicked, whatever its text looks like", () =
   expect(replied("act", { lines: [typed] }, "drive", `${typed} (ok)`)).toBe(`Acted: ${typed}`);
 });
 
+test("command spelling labels actions from their verb while keeping their original words", () => {
+  const clicks = ["- dblclick(1, 2)", "1. right-click 2 3", "`click #4`"];
+  expect(row("act", { lines: clicks }, "drive")).toBe("Clicked: " + clicks.join("; "));
+  for (const [line, echo, verb] of [
+    ["- point 1 2", "point 1 2", "Pointed"],
+    ["1. sleep(100)", "sleep 100", "Waited"],
+    ['write "dblclick(1, 2)"', 'write "dblclick(1, 2)"', "Acted"],
+  ] as const) {
+    expect(replied("act", { lines: [line] }, "drive", echo + " (ok)")).toBe(verb + ": " + line);
+  }
+});
+
 test("a step Freefall stopped reads as not done", () => {
   for (const outcome of [
     "denied: risk 1.00 (not confirmed)",

@@ -237,6 +237,34 @@ test("a Drive transition can show a later frame in the same result without repla
   }
 });
 
+test("command spelling keeps the Drive recheck and requires the exact acknowledged step", async () => {
+  for (const [lines, echo] of [
+    [["- hotkey(meta+n)"], ["hotkey meta+n"]],
+    [["`key command + n`"], ["key command + n"]],
+    [["1. press rightcmd+n // blank"], ["press rightcmd+n"]],
+    [
+      ["1) right_click(1,2)", "> click 30 40"],
+      ["right_click 1,2", "click 30 40"],
+    ],
+  ] as const) {
+    let seq = 0;
+    const harness = await load("drive", "drive", (tool, input) => {
+      if (tool === "act") {
+        expect(input.lines).toEqual(lines);
+        return ack(echo);
+      }
+      return frame(++seq);
+    });
+    const done = await harness.run("screen_do", { lines });
+    expect(harness.steps, lines.join("; ")).toEqual(["act", "observe", "observe"]);
+    expect(done).toMatchObject({ pictures: 1, outcome: "ran" });
+  }
+  const mismatch = await load("drive", "drive", acting("drive", ["press cmd+n (ok)"]));
+  const result = await mismatch.run("screen_do", { lines: ["- hotkey(meta+n)"] });
+  expect(mismatch.steps).toEqual(["act", "observe"]);
+  expect(result).toMatchObject({ pictures: 0, outcome: "unclear" });
+});
+
 test("only processing the matching first receipt counts toward the recheck delay", async () => {
   const look = PREFIX + "observe";
   const input = "press cmd+n";
@@ -641,6 +669,24 @@ test("a short wait goes between typing and a key press, and nowhere else", () =>
   }
 });
 
+test("command spelling preserves typed text and paces only adjacent type and press commands", () => {
+  const payload = '1. write("point, press #2 // type 👋")';
+  const key = "• hotkey(cmd+a)";
+  const literal = '`type "type: click(1,2), cmd+n"`';
+  for (const press of ["- press return", "2) key tab", "keypress(enter)"]) {
+    expect(paceLines([payload, key, literal, press])).toEqual([
+      payload,
+      "wait 100",
+      key,
+      "wait 100",
+      literal,
+      "wait 100",
+      press,
+    ]);
+  }
+  expect(paceLines([payload, literal])).toEqual([payload, literal]);
+});
+
 const BATCH = ["click 10 20", 'type "mahoraga-ok"', "press cmd+a", 'type "verified"'];
 
 test("Freefall gets the lines with the waits, and the agent the replies to its own lines", async () => {
@@ -679,15 +725,36 @@ test("a stop on the automatic wait keeps the reason without a look or a retry", 
 });
 
 test("a fully simulated batch hides only its automatic wait and still reads as practice", async () => {
-  const lines = ['type "draft"', "press tab", "wait 100"];
-  for (const status of ["ok, simulated", "simulated"]) {
-    const answer = (line: string) => `${line} (${status})`;
-    const harness = await load("drive", "dry-run", acting("dry-run", paceLines(lines).map(answer)));
+  for (const [lines, echoes] of [
+    [
+      ['type "draft"', "press tab", "wait 100"],
+      ['type "draft"', "wait 100", "press tab", "wait 100"],
+    ],
+    [
+      ['- write "draft"', "hotkey(tab)"],
+      ['write "draft"', "wait 100", "hotkey tab"],
+    ],
+  ] as const) {
+    for (const status of ["ok, simulated", "simulated"]) {
+      const replies = echoes.map((line) => `${line} (${status})`);
+      const harness = await load("drive", "dry-run", acting("dry-run", replies));
+      const done = await harness.run("screen_do", { lines });
+      expect(done.outcome).toBe("practised");
+      expect(done.texts.slice(0, -1)).toEqual(replies.filter((_, index) => index !== 1));
+      expect(done.pictures).toBe(1);
+      expect(harness.steps).toEqual(["act", "observe"]);
+    }
+  }
+});
+
+test("mismatched simulated replies keep the automatic wait visible", async () => {
+  const lines = ['- write "draft"', "hotkey(tab)"];
+  for (const last of ["press tab", "hotkey tab (denied: no)"]) {
+    const replies = ['write "draft"', "wait 100", last].map((line) => `${line} (ok, simulated)`);
+    const harness = await load("drive", "dry-run", acting("dry-run", replies));
     const done = await harness.run("screen_do", { lines });
-    expect(done.outcome).toBe("practised");
-    expect(done.texts.slice(0, -1)).toEqual(lines.map(answer));
-    expect(done.pictures).toBe(1);
-    expect(harness.steps).toEqual(["act", "observe"]);
+    expect(done.texts.slice(0, 3)).toEqual(replies);
+    expect(harness.steps).toEqual(["act"]);
   }
 });
 

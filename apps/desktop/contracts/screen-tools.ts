@@ -1,3 +1,4 @@
+import { parseScreenCommandLine } from "./screen-command";
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
 
 const SCREEN_TOOL_PREFIX = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_`;
@@ -13,27 +14,6 @@ export const SCREEN_LOOK_TOOLS: ReadonlySet<string> = new Set([
 /** Tools that act, or only point, depending on the mode Freefall is in. */
 export const SCREEN_ACT_TOOLS: ReadonlySet<string> = new Set(["act", "point", "run_task"]);
 
-/**
- * Freefall's lines that never touch an app, with its other names for them. `point` shows a place
- * only with coordinates or an element number: with words, another model takes the step and can click.
- */
-const DRAWS =
-  /^[ \t]*(?:point[ \t]+(?:#\d+|-?\d+(?:\.\d+)?[ \t,]+-?\d+(?:\.\d+)?)|(?:ink[ \t]+)?(?:circle|arrow|highlight|box|rect|rectangle|clear|ellipse|oval|line|stroke|polyline|step|badge|label|card|callout|text|pen|marker|highlighter|erase|eraser|answer))(?![^ \t]).*$/i;
-const WAITS = /^[ \t]*(?:wait|sleep)(?![^ \t]).*$/i;
-const TELLS = /^[ \t]*(?:inspect|say|note|done|finish)(?![^ \t]).*$/i;
-
-export function drawsOnScreen(line: string): boolean {
-  return DRAWS.test(line);
-}
-
-export function waitsOnScreen(line: string): boolean {
-  return WAITS.test(line);
-}
-
-export function waitsOrTells(line: string): boolean {
-  return waitsOnScreen(line) || TELLS.test(line);
-}
-
 /** Whether an `act` step can only show something; false for any line that is not certain. */
 export function onlyPoints(input: unknown): boolean {
   if (typeof input !== "object" || input === null || !("lines" in input)) return false;
@@ -41,9 +21,11 @@ export function onlyPoints(input: unknown): boolean {
   return (
     Array.isArray(lines) &&
     lines.length > 0 &&
-    lines.every(
-      (line: unknown) => typeof line === "string" && (drawsOnScreen(line) || waitsOrTells(line)),
-    )
+    lines.every((line: unknown) => {
+      if (typeof line !== "string") return false;
+      const command = parseScreenCommandLine(line);
+      return command.plain && command.display !== undefined;
+    })
   );
 }
 

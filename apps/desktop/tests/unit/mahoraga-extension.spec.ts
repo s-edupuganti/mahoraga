@@ -1246,6 +1246,22 @@ test("a commented document shortcut still changes the target", async () => {
   }
 });
 
+test("command spelling protects typing and replay after New Document without inspecting typed text", async () => {
+  const harness = await load("drive");
+  harness.setAnswer(false);
+  const send = (...lines: string[]) => harness.call(screen("act"), { lines });
+  const shortcut = "` keypress(⌘+n) `";
+  expect(isHeld(await send(shortcut, '> write("notes")'))).toBe(true);
+  expect(harness.asked).toEqual([]);
+  expect(await send(shortcut)).toBeUndefined();
+  expect(isHeld(await send("1) key(#3)"))).toBe(true);
+  expect(harness.asked[0]).toContain("target");
+  harness.say();
+  expect(await send('write "cmd+n, click 20 30, task add"', 'type "new"')).toBeUndefined();
+  expect(await send("key #3")).toBeUndefined();
+  expect(harness.asked).toHaveLength(1);
+});
+
 test("an expired batch question cannot grant Drive to the next request", async () => {
   const harness = await load("look");
   let approve!: (answer: boolean) => void;
