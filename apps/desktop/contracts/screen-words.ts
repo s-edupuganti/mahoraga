@@ -1,3 +1,4 @@
+import { parseScreenCommandLine } from "./screen-command";
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
 import {
   freefallStepOf,
@@ -21,8 +22,6 @@ import { surfaceOf } from "./tool-surface";
 
 type Step = Pick<TimelineToolCall, "toolName" | "input" | "status"> &
   Partial<Pick<TimelineToolCall, "output">>;
-
-const CLICK = /^(?:(?:double|left|right)[-_ ]?)?click\b|^double\b/i;
 
 function field(input: unknown, name: string): unknown {
   return typeof input === "object" && input !== null
@@ -78,7 +77,13 @@ function actionVerb(step: Step, commands: readonly string[]): string {
   if (effect === undefined) return "Screen step";
   if (outcome === "partly") return effect === "points" ? "Partly pointed" : "Partly done";
   if (effect === "points") return "Pointed";
-  return commands.every((command) => CLICK.test(command.trim())) ? "Clicked" : "Acted";
+  return commands.every((line) => {
+    const { verb } = parseScreenCommandLine(line);
+    // Preserve older labels without treating legacy spellings as new controller commands.
+    return verb === "click" || verb === "double" || /^left[-_ ]?click\b/i.test(line.trimStart());
+  })
+    ? "Clicked"
+    : "Acted";
 }
 
 function fastVerb(step: Step): string {

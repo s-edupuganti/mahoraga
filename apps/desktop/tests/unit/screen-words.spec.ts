@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { parseScreenCommandLine } from "../../contracts/screen-command";
+import { matchesScreenReply } from "../../contracts/screen-outcome";
 import { withScreenMode } from "../../contracts/screen-tools";
 import { screenRefusalWords, screenRowWords } from "../../contracts/screen-words";
 import type { TimelineToolStatus } from "../../contracts/timeline-types";
@@ -120,6 +122,128 @@ test("a click Freefall ran reads as clicked, whatever its text looks like", () =
   expect(replied("act", CLICK, "drive", "click 10 20 (ok)")).toBe("Clicked: click 10 20");
   const typed = 'type "(denied: no)"';
   expect(replied("act", { lines: [typed] }, "drive", `${typed} (ok)`)).toBe(`Acted: ${typed}`);
+});
+
+test("command spelling labels actions from their verb while keeping their original words", () => {
+  const clicks = ["- dblclick(1, 2)", "1. right-click 2 3", "`click #4`"];
+  expect(row("act", { lines: clicks }, "drive")).toBe("Clicked: " + clicks.join("; "));
+  for (const [line, echo, verb] of [
+    ["- point 1 2", "point 1 2", "Pointed"],
+    ["1. sleep(100)", "sleep 100", "Waited"],
+    ['write "dblclick(1, 2)"', 'write "dblclick(1, 2)"', "Acted"],
+  ] as const) {
+    expect(replied("act", { lines: [line] }, "drive", echo + " (ok)")).toBe(verb + ": " + line);
+  }
+});
+
+test("legacy left clicks retain their timeline label without relabeling typed text", () => {
+  for (const verb of ["left click", "left-click", "left_click", "leftclick"]) {
+    const line = verb + " 1 2";
+    expect(replied("act", { lines: [line] }, "drive", line + " (ok)")).toBe("Clicked: " + line);
+    const typed = 'type "' + line + '"';
+    expect(row("act", { lines: [typed] }, "drive")).toBe("Acted: " + typed);
+  }
+});
+
+test("comment parsing preserves element numbers and long internal whitespace", () => {
+  const click = "click" + " ".repeat(100_000) + "1 2";
+  const parsed = parseScreenCommandLine(click);
+  expect(parsed.echo).toBe(click);
+  expect(parsed.args).toBe("1 2");
+  expect(parseScreenCommandLine("click #42  \t # note").echo).toBe("click #42");
+  expect(parseScreenCommandLine("press #12 \t // note").echo).toBe("press #12");
+  const multiline = "click 1 2 // note\nclick 3 4";
+  expect(parseScreenCommandLine(multiline).echo).toBe(multiline);
+  const typed = 'type "left click #42 // note"';
+  expect(parseScreenCommandLine(typed).echo).toBe(typed);
+});
+
+test("Unicode element numbers stay in the exact reply without lowering point permissions", () => {
+  for (const [line, echo, args] of [
+    ["click #٣ #３", "click #٣", "#٣"],
+    ["press #３ // target", "press #３", "#３"],
+    ["1. click(#𝟛 // target)", "click #𝟛", "#𝟛"],
+  ] as const) {
+    expect(parseScreenCommandLine(line), line).toMatchObject({ echo, args });
+    expect(matchesScreenReply(line, echo + " (ok)", "ok")).toBe(true);
+    expect(matchesScreenReply(line, echo.replace(args, "#3") + " (ok)", "ok")).toBe(false);
+    expect(parseScreenCommandLine("point " + args).plain).toBe(false);
+  }
+});
+
+test("a multiline command stays non-plain without rescanning whitespace", () => {
+  const line = "point" + " ".repeat(50_000) + "1 2\nclick 3 4";
+  const parsed = parseScreenCommandLine(line);
+  expect(parsed.plain).toBe(false);
+  expect(parseScreenCommandLine("point  \t  1 2").plain).toBe(true);
+  expect(parseScreenCommandLine("point  \t\u001c1 2").plain).toBe(false);
+});
+
+test("safety comparisons ignore trailing notes without inventing a successful receipt", () => {
+  // Pinned Freefall unwraps a function before it cuts a comment. Some variants
+  // are rejected there but must still trigger conservative local checks.
+  for (const [call, arg, shortcut] of [
+    ["hotkey", "cmd+n", "cmd+n"],
+    ["keypress", "⌘+n", "cmd+n"],
+    ["key", "shift+command+t", "cmd+shift+t"],
+    ["press", "#3", "#3"],
+    ["click", "#3", undefined],
+    ["double_click", "#3", undefined],
+    ["dblclick", "1,2", undefined],
+  ] as const) {
+    for (const prefix of ["", "1. "]) {
+      for (const marker of ["#", "//"]) {
+        for (const [command, receipt] of [
+          [`${call}(${arg})`, `${call} ${arg}`],
+          [`${call}(${arg} ${marker} note)`, `${call} ${arg}`],
+          [`${call}((${arg}) ${marker} note)`, `${call} (${arg})`],
+          [`${call}(${arg}) ${marker} note`, `${call}(${arg})`],
+          [`${call}(${arg}) ${marker} note (blank)`, `${call} ${arg})`],
+          [`${call}(${arg}); ${marker} note (blank)`, `${call} ${arg});`],
+        ] as const) {
+          const line = prefix + command;
+          expect(parseScreenCommandLine(line), line).toMatchObject({
+            args: arg,
+            shortcut,
+            echo: receipt,
+          });
+        }
+      }
+    }
+  }
+});
+
+test("shortcut punctuation stays literal in receipts and typed text", () => {
+  for (const [line, echo] of [
+    ["press cmd+n;", "press cmd+n;"],
+    ["key `cmd+n` // note", "key `cmd+n`"],
+    ["hotkey((cmd)+(n));", "hotkey (cmd)+(n)"],
+    ["keypress rightcmd+(n); # blank", "keypress rightcmd+(n);"],
+  ] as const) {
+    expect(parseScreenCommandLine(line), line).toMatchObject({ shortcut: "cmd+n", echo });
+    const typed = 'type "' + line + '"';
+    expect(parseScreenCommandLine(typed)).toMatchObject({ shortcut: undefined, echo: typed });
+  }
+});
+
+test("Freefall accepts Unicode separators around shortcut and target comments", () => {
+  for (const gap of ["\u2028", "\u2029", "\u0085", "\u001c"]) {
+    expect(parseScreenCommandLine("press cmd+n" + gap + "// note")).toMatchObject({
+      shortcut: "cmd+n",
+      echo: "press cmd+n",
+    });
+    expect(parseScreenCommandLine("click(#3" + gap + "// note)")).toMatchObject({
+      args: "#3",
+      echo: "click #3",
+    });
+  }
+});
+
+test("a long backtick run in typed text stays literal without stalling the timeline", () => {
+  const typed = 'type "' + "`".repeat(150_000) + 'x"';
+  const parsed = parseScreenCommandLine("```" + typed + "```");
+  expect(parsed.echo).toBe(typed);
+  expect(parsed.verb).toBe("type");
 });
 
 test("a step Freefall stopped reads as not done", () => {

@@ -1034,6 +1034,7 @@ test("typing after a focus change is held before approval without repeating the 
       ['open "TextEdit"', "wait 400", 'type "private"', "press cmd+s"],
       ["press cmd+n", "wait 100", 'type #3 "private"'],
       ["press cmd+shift+t", 'type "private"'],
+      ["press `cmd+shift+t`;", 'type "private"'],
       [" PRESS Shift + Command + T ", "click 1 2", ' TYPE "private"'],
       ["hotkey cmd+n", 'write "private"'],
       ["1. key(⌘+⇧+t)", '2. type("private")'],
@@ -1235,15 +1236,67 @@ test("a live mode change cannot authorize a pending Drive replay", async () => {
   expect(isHeld(await harness.call(screen("act"), burst))).toBe(true);
 });
 
-test("a commented document shortcut still changes the target", async () => {
+test("a commented document shortcut or extra punctuation still changes the target", async () => {
   const harness = await load("drive");
   harness.setAnswer(false);
-  for (const line of ["press cmd+n # blank", "key cmd+n // blank"]) {
+  for (const line of [
+    "press cmd+n;",
+    "key `cmd+n` // note",
+    "hotkey((cmd)+(n));",
+    "keypress rightcmd+(n); # blank",
+    "press cmd+n\u2028// note",
+    "press cmd+n # note\u2029more",
+    "press cmd+n #٣",
+    "press cmd+n # blank",
+    "key cmd+n // blank",
+    "hotkey(cmd+n) // blank",
+    "hotkey(cmd+n) // new (blank)",
+    "1. keypress(⌘+n); # blank",
+  ]) {
     harness.say();
     expect(isHeld(await harness.call(screen("act"), { lines: [line, 'type "draft"'] }))).toBe(true);
     await harness.call(screen("act"), { lines: [line] });
     expect(isHeld(await harness.call(screen("act"), { lines: ["click 20 30"] }))).toBe(true);
   }
+});
+
+test("a numbered click needs a fresh decision after New Document", async () => {
+  const harness = await load("drive");
+  harness.setAnswer(false);
+  for (const line of [
+    "click #٣",
+    "press #３",
+    "1. click(#𝟛 // target)",
+    "dblclick #3",
+    "double_click #3",
+    "double-click #3",
+    "double click #3",
+    "click(#3) // target",
+    "click(#3\u2028// target)",
+    "double_click(#3) // target",
+    "press(#3) # target",
+  ]) {
+    harness.say();
+    await harness.call(screen("act"), { lines: ["press cmd+n"] });
+    expect(isHeld(await harness.call(screen("act"), { lines: [line] })), line).toBe(true);
+    expect(harness.asked.at(-1)).toContain("target");
+  }
+});
+
+test("command spelling protects typing and replay after New Document without inspecting typed text", async () => {
+  const harness = await load("drive");
+  harness.setAnswer(false);
+  const send = (...lines: string[]) => harness.call(screen("act"), { lines });
+  const shortcut = "` keypress(⌘+n) `";
+  expect(isHeld(await send(shortcut, '> write("notes")'))).toBe(true);
+  expect(harness.asked).toEqual([]);
+  expect(await send(shortcut)).toBeUndefined();
+  expect(isHeld(await send("1) key(#3)"))).toBe(true);
+  expect(harness.asked[0]).toContain("target");
+  harness.say();
+  expect(await send('write "cmd+n, click 20 30, task add"', 'type "new"')).toBeUndefined();
+  expect(await send("key #3")).toBeUndefined();
+  expect(harness.asked).toHaveLength(1);
 });
 
 test("an expired batch question cannot grant Drive to the next request", async () => {

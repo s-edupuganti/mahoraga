@@ -1,3 +1,4 @@
+import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type {
   ExtensionContext,
   ExtensionFactory,
@@ -32,7 +33,7 @@ import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
-import { checkReplay, screenCommand, shortcut, type Transition } from "./screen-replay";
+import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import type { StoppedScreen } from "./stopped-screen";
 import {
@@ -61,16 +62,14 @@ function actRefusal(
   let needsLook = false;
   for (const line of lines) {
     if (typeof line !== "string") continue;
-    // Match Freefall's command aliases and optional list prefixes, never words in typed text.
-    const command = screenCommand(line);
-    if (needsLook && /^(?:type|write)\b/i.test(command)) {
+    const { verb, shortcut } = parseScreenCommandLine(line);
+    if (needsLook && verb === "type") {
       return notRunReason(
         "screen",
         "typing follows an app or document change. No input was sent. Make the change first. If a new look confirms the target and keyboard focus, type separately. Verify the text before saving.",
       );
     }
-    const keys = shortcut(command);
-    needsLook ||= /^open\b/i.test(command) || keys === "cmd+n" || keys === "cmd+shift+t";
+    needsLook ||= verb === "open" || shortcut === "cmd+n" || shortcut === "cmd+shift+t";
   }
   return undefined;
 }
