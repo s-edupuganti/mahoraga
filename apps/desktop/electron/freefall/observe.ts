@@ -70,12 +70,15 @@ function singleJpeg(bytes: Buffer) {
     at += length;
     if (marker !== 0xda) continue;
     scanned = true;
-    // Image data runs to the next marker. 0xff00 is a plain 0xff, and 0xffd0 to 0xffd7 are restarts.
+    // Image data runs to the next marker that is not a restart (0xd0 to 0xd7). 0xff00 is a plain
+    // 0xff. The loop above reads that marker again, from its last 0xff.
     for (;;) {
       at = bytes.indexOf(0xff, at);
       if (at < 0) return false;
+      while (bytes[at + 1] === 0xff) at += 1;
       const next = bytes[at + 1];
-      if (next !== 0 && !(next !== undefined && next >= 0xd0 && next <= 0xd7)) break;
+      if (next === undefined) return false;
+      if (next !== 0 && (next < 0xd0 || next > 0xd7)) break;
       at += 2;
     }
   }

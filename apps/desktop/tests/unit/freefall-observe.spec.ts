@@ -285,10 +285,25 @@ test("only one complete JPEG reaches the decoder, however lenient it is", async 
   const comment = (text: string) => segment(0xfe, Buffer.from(text));
   const scan = Buffer.concat([segment(0xda, Buffer.alloc(6)), Buffer.from([1, 0xff, 0, 2])]);
   const restart = Buffer.concat([scan, Buffer.from([0xff, 0xd0, 3, 0xff, 0xd7, 4])]);
+  const filled = (count: number) =>
+    Buffer.concat([scan, Buffer.alloc(count, 0xff), Buffer.from([0xff, 0xd0, 3])]);
   const noLength = Buffer.from([0xff, 0xda, 0, 0, 1, 2]);
   const cases: [string, Buffer, boolean][] = [
     ["one picture", plain, true],
     ["stuffed bytes and restart markers", Buffer.concat([SOI, restart, EOI]), true],
+    ["one fill byte before a restart", Buffer.concat([SOI, filled(1), EOI]), true],
+    ["fill bytes before a restart", Buffer.concat([SOI, filled(2), EOI]), true],
+    ["fill bytes and then a second picture", Buffer.concat([SOI, filled(2), plain]), false],
+    [
+      "fill bytes with no marker after them",
+      Buffer.concat([SOI, filled(2), Buffer.from([0xff])]),
+      false,
+    ],
+    [
+      "fill bytes before metadata",
+      withHead(plain, Buffer.concat([Buffer.alloc(2, 0xff), comment("x")])),
+      true,
+    ],
     ["trailing data", Buffer.concat([plain, Buffer.from("extra")]), false],
     ["trailing data that ends like a picture", Buffer.concat([plain, comment("x"), EOI]), false],
     ["a second end marker", Buffer.concat([plain, EOI]), false],
