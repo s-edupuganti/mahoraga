@@ -22,6 +22,14 @@ test.beforeAll(async () => {
   value.jpeg = frame.jpeg;
 });
 
+// The simulated clock also controls the deadline while the decoder is working.
+test.beforeEach(() => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+});
+test.afterEach(() => {
+  mock.timers.reset();
+});
+
 type Source = Parameters<typeof createDriveObserve>[0];
 const decodeJpeg: Source["decodeJpeg"] = async (bytes, limitInputPixels, signal) => {
   signal.throwIfAborted();
@@ -142,6 +150,26 @@ test("a changed binding or unresolved input blocks the read or drops the reply",
   }
 });
 
+test("a late or retired request never inspects its picture", async () => {
+  for (const change of ["late", "retired", "unresolved"]) {
+    const { binding, observe, state, clock, calls } = fixture();
+    let inspected = false;
+    const watched = new Proxy(answer.reply, {
+      ownKeys(reply) {
+        inspected = true;
+        return Reflect.ownKeys(reply);
+      },
+    });
+    const result = observe(binding, signal);
+    if (change === "late") clock(250);
+    if (change === "retired") state.binding = pin();
+    if (change === "unresolved") state.unresolvedAction = true;
+    calls[0]!.resolve({ ...answer, reply: watched });
+    expect(await result).toEqual(empty(binding));
+    expect.soft(inspected, change).toBe(false);
+  }
+});
+
 test("one mismatched or malformed answer cannot supply an observation", async () => {
   for (const change of [
     { error: "private" },
@@ -214,35 +242,30 @@ test("requires a decoder and a complete raster from the selected JPEG", async ()
 });
 
 test("a stalled decoder shares the read deadline and caller cancellation", async () => {
-  mock.timers.enable({ apis: ["setTimeout"] });
-  try {
-    for (const stop of [false, true]) {
-      const { source, binding, calls, observe } = fixture();
-      const caller = new AbortController();
-      let started!: (signal: AbortSignal) => void;
-      const began = new Promise<AbortSignal>((resolve) => (started = resolve));
-      source.decodeJpeg = (_, __, signal) => {
-        started(signal);
-        return new Promise(() => {});
-      };
-      const result = observe(binding, caller.signal);
-      mock.timers.tick(230);
-      calls[0]!.resolve(answer);
-      const decoding = await began;
-      expect(decoding.aborted).toBe(false);
-      if (stop) {
-        caller.abort("Stop");
-        await expect(result).rejects.toBe("Stop");
-      } else {
-        mock.timers.tick(20);
-        expect(await result).toEqual(empty(binding));
-      }
-      expect(decoding.aborted).toBe(true);
-      expect(getEventListeners(decoding, "abort")).toHaveLength(0);
-      expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+  for (const stop of [false, true]) {
+    const { source, binding, calls, observe } = fixture();
+    const caller = new AbortController();
+    let started!: (signal: AbortSignal) => void;
+    const began = new Promise<AbortSignal>((resolve) => (started = resolve));
+    source.decodeJpeg = (_, __, signal) => {
+      started(signal);
+      return new Promise(() => {});
+    };
+    const result = observe(binding, caller.signal);
+    mock.timers.tick(230);
+    calls[0]!.resolve(answer);
+    const decoding = await began;
+    expect(decoding.aborted).toBe(false);
+    if (stop) {
+      caller.abort("Stop");
+      await expect(result).rejects.toBe("Stop");
+    } else {
+      mock.timers.tick(20);
+      expect(await result).toEqual(empty(binding));
     }
-  } finally {
-    mock.timers.reset();
+    expect(decoding.aborted).toBe(true);
+    expect(getEventListeners(decoding, "abort")).toHaveLength(0);
+    expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
   }
 });
 
@@ -294,25 +317,20 @@ test("late answers cannot win before the timer callback, even at the hard ceilin
 });
 
 test("a stalled source cannot extend the deadline or keep listeners", async () => {
-  mock.timers.enable({ apis: ["setTimeout"] });
-  try {
-    for (const [maxAge, limit] of [
-      [250, 250],
-      [10_000, 5000],
-    ] as const) {
-      const { binding, observe, calls } = fixture(pin("direct", maxAge));
-      const result = observe(binding, signal);
-      mock.timers.tick(limit - 1);
-      expect(calls[0]!.signal.aborted).toBe(false);
-      mock.timers.tick(1);
-      expect(await result).toEqual(empty(binding));
-      expect(calls[0]!.signal.aborted).toBe(true);
-      expect(getEventListeners(calls[0]!.signal, "abort")).toHaveLength(0);
-      expect(getEventListeners(signal, "abort")).toHaveLength(0);
-      calls[0]!.resolve(answer);
-    }
-  } finally {
-    mock.timers.reset();
+  for (const [maxAge, limit] of [
+    [250, 250],
+    [10_000, 5000],
+  ] as const) {
+    const { binding, observe, calls } = fixture(pin("direct", maxAge));
+    const result = observe(binding, signal);
+    mock.timers.tick(limit - 1);
+    expect(calls[0]!.signal.aborted).toBe(false);
+    mock.timers.tick(1);
+    expect(await result).toEqual(empty(binding));
+    expect(calls[0]!.signal.aborted).toBe(true);
+    expect(getEventListeners(calls[0]!.signal, "abort")).toHaveLength(0);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    calls[0]!.resolve(answer);
   }
 });
 

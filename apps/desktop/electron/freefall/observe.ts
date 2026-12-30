@@ -152,7 +152,8 @@ export function createDriveObserve(
           interrupted,
           source.request(port, Object.freeze({ op: "observe" }), controller.signal),
         ]);
-        const frame = picture(binding.target, answer);
+        // Avoid even the Base64 work for a reply that has already expired.
+        const frame = current() ? picture(binding.target, answer) : undefined;
         if (frame && current()) {
           const image = await Promise.race([
             interrupted,
