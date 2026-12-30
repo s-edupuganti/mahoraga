@@ -1350,6 +1350,37 @@ test("mixed siblings and scripts cannot dispatch a persistent modifier, even whe
   }
 });
 
+for (const order of ["nested", "modifier first", "script first"]) {
+  test(`a script cannot send the rest of a split shortcut: ${order}`, async () => {
+    const hold =
+      "try { await tools." + screen("act") + '({ lines: ["hold rightctrl"] }); } catch {}';
+    const code = `
+      ${order === "nested" ? hold : ""}
+      await tools.${screen("observe")}({});
+      try { await tools.${screen("act")}({ lines: ["press m"] }); } catch {}
+      await tools.${screen("stop")}({});
+    `;
+    const script = { tool: "codemode", args: { code } };
+    const modifier = rawType("hold ⌃");
+    const calls: Call[] = [script];
+    if (order === "modifier first") calls.unshift(modifier);
+    if (order === "script first") calls.push(modifier);
+    const pi = await startPi({
+      stdio: true,
+      codemode: true,
+      chat: [{ calls }, rawType("release all")],
+    });
+    try {
+      await pi.session.prompt("Check the shortcut, stop, then release.");
+      expect(await pi.dispatched()).toEqual(["freefall_observe", "freefall_stop", "freefall_act"]);
+      expect(pi.requests.chat.at(-1)?.text).toContain("release all (ok)");
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
 test("parallel raw Freefall actions never reach MCP or ask to replay, even with duplicate IDs", async () => {
   const step = rawType("press cmd+n");
   const repeated = { ...step, id: "same" };

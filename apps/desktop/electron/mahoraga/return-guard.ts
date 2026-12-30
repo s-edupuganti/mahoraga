@@ -18,6 +18,10 @@ const HINT =
 export const RETURN_UNCONFIRMED =
   "Return was not confirmed. Earlier input may have run. Stop and report what is uncertain. Do not repeat it or try another action.";
 const HOLD = notRunReason("screen", RETURN_UNCONFIRMED);
+const UNVERIFIED_MODIFIER = notRunReason(
+  "screen",
+  "Mahoraga cannot verify a held modifier key across steps. Check the screen and use one press command for the complete shortcut. Do not replay earlier input.",
+);
 const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 
 // Freefall 0.4 commands.py _clean changes the issued line before echoing it.
@@ -173,6 +177,12 @@ function scriptGuard(scripts: number, competing: boolean) {
         );
       if (!nested(event) || !(inputCall(event, step) || fastInput(event.toolName, event.input)))
         return;
+      // A script can catch a refusal and send the rest of the shortcut.
+      // The rejected call never reaches dispatched(), so retire input here.
+      if (holdsModifier(event.toolName, event.input)) {
+        needsTurn = true;
+        return UNVERIFIED_MODIFIER;
+      }
       if (needsTurn || scripts > 1 || competing || (running.size && boundary(event)))
         return notRunReason(
           "screen",
@@ -208,6 +218,8 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
   // A split shortcut may span sibling calls scheduled in either order.
   const splitShortcut =
     multipleCalls && calls.some(({ name, arguments: args }) => holdsModifier(name, args));
+  // A raw hold can compete with a script or shell action too.
+  const competing = actions.length > 0 || splitShortcut;
   const conflict =
     actions.length > 1 &&
     actions.some(
@@ -221,16 +233,13 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
     );
   return {
     multipleCalls,
-    script: scriptGuard(calls.filter(({ name }) => name === "codemode").length, actions.length > 0),
-    parallelScreenAction: actions.length > 0,
+    script: scriptGuard(calls.filter(({ name }) => name === "codemode").length, competing),
+    parallelScreenAction: competing,
     refusal(name: string, args: Readonly<Record<string, unknown>>, topLevelId?: string) {
       // Check the actual call too, including a single raw action inside a script.
       // A mode change can make a simulated hold real before it reaches Freefall.
       if (holdsModifier(name, args) || (splitShortcut && fastInput(name, args)))
-        return notRunReason(
-          "screen",
-          "Mahoraga cannot verify a held modifier key across steps. Check the screen and use one press command for the complete shortcut. Do not replay earlier input.",
-        );
+        return UNVERIFIED_MODIFIER;
       if (conflict && fastInput(name, args))
         return notRunReason(
           "screen",

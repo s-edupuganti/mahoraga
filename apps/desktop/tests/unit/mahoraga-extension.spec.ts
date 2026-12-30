@@ -1820,6 +1820,44 @@ test("persistent modifier holds are refused even alone and before a permission q
   expect(h.asked).toHaveLength(1);
 });
 
+test("a refused nested modifier leaves only read-only screen calls and Stop until a new reply", async () => {
+  for (const name of ["screen_do", screen("act")]) {
+    const h = await load("drive");
+    const script = ["codemode", { code: "hold ctrl" }] as const;
+    await h.reply(script);
+    await h.call(...script, true, "script");
+    const nested = (tool: string, args: Record<string, unknown>) =>
+      h.call(tool, args, true, "script/1", "script");
+    expect(isHeld(await nested(name, { lines: ["wait 10", "hold(command)"] }))).toBe(true);
+    expect(await nested(screen("observe"), {})).toBeUndefined();
+    expect(await nested(screen("stop"), {})).toBeUndefined();
+    expect(await nested("bash", { command: "pwd" })).toBeUndefined();
+    expect(isHeld(await nested("screen_do", { lines: ["press n"] }))).toBe(true);
+    expect(isHeld(await nested(screen("act"), { lines: ["key n"] }))).toBe(true);
+    expect(isHeld(await nested("bash", shellClick))).toBe(true);
+    await h.reply(script);
+    await h.call(...script, true, "script");
+    expect(await nested(screen("act"), { lines: ["release cmd"] })).toBeUndefined();
+    expect(h.asked).toEqual([]);
+  }
+});
+
+test("a raw modifier prevents sibling screen clicks but not ordinary shell work", async () => {
+  const h = await load("drive");
+  const hold = [screen("act"), { lines: ["hold ctl"] }] as const;
+  const click = ["bash", shellClick] as const;
+  for (const calls of [
+    [hold, click],
+    [click, hold],
+  ]) {
+    await h.reply(...calls);
+    expect(isHeld(await h.call(...click))).toBe(true);
+    expect(isHeld(await h.call(...hold))).toBe(true);
+    expect(await h.call("bash", { command: "pwd" })).toBeUndefined();
+  }
+  expect(h.asked).toEqual([]);
+});
+
 test("a mode change cannot enable a persistent modifier or disable explicit releases and Stop", async () => {
   const h = await load("drive");
   const act = (...lines: string[]) => h.call(screen("act"), { lines });
