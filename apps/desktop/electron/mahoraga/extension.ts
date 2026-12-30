@@ -131,21 +131,25 @@ export function createMahoragaExtension(options: {
   // Freefall starts again in a mode of its own choosing.
   options.screen.subscribe(() => setMode(undefined));
   return (pi) => {
-    const offerFastTools = fastScreenTools(pi);
+    const fast = fastScreenTools(pi);
     const screenWork =
       options.screenModel &&
-      createScreenWork(pi, {
-        ...options.screenModel,
-        agentDir: options.ownFolders.agent,
-        level: () => options.settings().defaultLevel,
-      });
+      createScreenWork(
+        pi,
+        {
+          ...options.screenModel,
+          agentDir: options.ownFolders.agent,
+          level: () => options.settings().defaultLevel,
+        },
+        fast,
+      );
     let offeredFor: string | undefined;
     /** Offers the screen tools for whoever works the screen now, and says who that is. */
     const offerTools = (ctx: ExtensionContext) => {
       const reachable = pi.getAllTools().filter(({ exposure }) => exposure !== "hidden");
       const hasScreen = reachable.some(({ name }) => screenToolName(name) !== undefined);
       const otherModel = hasScreen ? screenWork?.other(ctx) : undefined;
-      offerFastTools(hasScreen && otherModel === undefined);
+      fast.offer(hasScreen && otherModel === undefined);
       screenWork?.offer(otherModel !== undefined);
       offeredFor = otherModel;
       return { names: reachable.map(({ name }) => name), otherModel };

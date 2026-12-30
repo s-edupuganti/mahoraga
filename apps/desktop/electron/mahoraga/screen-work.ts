@@ -30,7 +30,7 @@ import {
 import { surfaceOf } from "../../contracts/tool-surface";
 import { redact } from "../platform/run-log";
 import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./captures";
-import { runLines, screenDo } from "./screen-fast-tools";
+import type { fastScreenTools } from "./screen-fast-tools";
 import { screenWorkerPrompt } from "./screen-guide";
 
 /** What one piece of screen work may take. Time spent waiting for the person does not count. */
@@ -170,6 +170,7 @@ function beforeEachRequest(session: AgentSession, check: () => void): void {
 export function createScreenWork(
   pi: ExtensionAPI,
   options: ScreenModel & { readonly agentDir: string; readonly level: () => PermissionLevel },
+  { run: runLines, screenDo }: ReturnType<typeof fastScreenTools>,
 ) {
   const running = new Map<string, Work>();
 

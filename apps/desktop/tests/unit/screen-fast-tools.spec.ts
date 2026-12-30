@@ -7,6 +7,7 @@ import { screenRefusalWords, screenRowWords } from "../../contracts/screen-words
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import {
+  fastScreenTools,
   KEY_PACE_MS,
   paceLines,
   POLL_MS,
@@ -233,6 +234,101 @@ test("a Drive transition can show a later frame in the same result without repla
     expect(done.texts.join(" ")).not.toContain(`"view":"${intermediate}"`);
     expect(done.texts.join(" ")).toMatch(/may still lag/i);
     expect(done).toMatchObject({ outcome: "ran", pictures: 1 });
+  }
+});
+
+test("only processing the matching first receipt counts toward the recheck delay", async () => {
+  const look = PREFIX + "observe";
+  const input = "press cmd+n";
+  const make = () => {
+    let receive: Handler | undefined;
+    const api = {
+      on: (name: string, handler: Handler) => {
+        if (name === "tool_result") receive = handler;
+      },
+      registerTool: (tool: ToolDefinition) => {
+        if (tool.name === "screen_do") run = tool.execute;
+      },
+    };
+    let run: ToolDefinition["execute"];
+    const tools = fastScreenTools(api as unknown as ExtensionAPI);
+    tools.offer(true);
+    return {
+      run: (executeTool: unknown) =>
+        run("step", { lines: [input] }, undefined, undefined, { executeTool } as never),
+      record: (content: Content, id = "step/2") =>
+        receive?.(
+          { toolName: look, parentToolCallId: "step", toolCallId: id, content, isError: false },
+          {},
+        ),
+    };
+  };
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  mock.method(performance, "now", () => Date.now());
+  const budgets: number[] = [];
+  mock.method(AbortSignal, "timeout", (ms: number) => {
+    budgets.push(ms);
+    return new AbortController().signal;
+  });
+  try {
+    for (const kind of [
+      "match",
+      "slow",
+      "missing",
+      "old",
+      "other session",
+      "wrong id",
+      "copy",
+      "changed",
+      "metadata",
+    ]) {
+      const here = make();
+      let content = [{ type: "text", text: frame(1) }, { ...PICTURE }];
+      if (kind === "old") here.record(content);
+      const starts: number[] = [];
+      const begin = Date.now();
+      const pending = here.run(async (name: string) => {
+        const toolCall = { name, id: "step/" + (starts.length + 1) };
+        starts.push(Date.now() - begin);
+        if (name !== look)
+          return {
+            toolCall,
+            isError: false,
+            result: {
+              details: { screenMode: "drive" },
+              content: [{ type: "text", text: input + " (ok)" }],
+            },
+          };
+        if (starts.length === 3)
+          return {
+            toolCall,
+            isError: false,
+            result: { content: [{ type: "text", text: frame(2) }, PICTURE] },
+          };
+        mock.timers.tick(120); // queue, permission and controller time are never credited
+        if (kind === "other session") make().record(content);
+        else if (kind === "wrong id") here.record(content, "step/3");
+        else if (kind !== "old" && kind !== "missing") here.record(content);
+        mock.timers.tick(kind === "slow" ? 340 : 40); // Pi processes the image
+        if (kind === "copy") content = [...content];
+        if (kind === "changed") content[1] = { ...PICTURE, data: "bmV3" };
+        if (kind === "metadata") content[0] = { type: "text", text: frame(0) };
+        return { toolCall, isError: false, result: { content } };
+      });
+      const flush = () => new Promise((done) => setImmediate(done));
+      await flush();
+      mock.timers.tick(350);
+      await flush();
+      mock.timers.tick(260);
+      await flush();
+      mock.timers.tick(40);
+      await pending;
+      const wait = kind === "match" ? 260 : kind === "slow" ? 0 : 300;
+      expect(starts, kind).toEqual([0, 350, 470 + (kind === "slow" ? 340 : 40) + wait]);
+      expect(budgets.pop(), kind).toBe(500 + wait);
+    }
+  } finally {
+    mock.reset();
   }
 });
 
