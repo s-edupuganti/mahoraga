@@ -1,6 +1,5 @@
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { notRunReason } from "../../contracts/held-step";
-import { screenReplyWords } from "../../contracts/screen-outcome";
 import { screenToolName, type ScreenMode } from "../../contracts/screen-tools";
 
 const HINT =
@@ -56,9 +55,11 @@ export function folderBatchRefusal(lines: readonly unknown[]) {
   }
 }
 
-// screenReplyWords classifies the last group. Require exactly one after the command,
-// allowing parentheses in quoted field names without treating them as more receipts.
-const SINGLE_REPORT = /^ \(ok, (?:[^()"\\]|"(?:[^"\\]|\\.)*")+\)$/;
+// Freefall 0.4 verified_focus and element_describe can add one quoted field name
+// (80 characters) after typing. Only accept the known editable Mac roles. The
+// timeline's broader outcome labels cannot establish that the entire reply succeeded.
+const TYPED_INTO =
+  /^ \(ok, into (?:textfield|textarea|searchfield|combobox) "((?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\["\\]){1,80})"\)$/u;
 
 function confirmed(lines: readonly string[], event: ToolResultEvent) {
   const { content } = event;
@@ -67,16 +68,17 @@ function confirmed(lines: readonly string[], event: ToolResultEvent) {
     content.length === lines.length &&
     lines.every((line, index) => {
       const part = content[index];
-      if (part?.type !== "text") return false;
-      if (part.text === line + " (ok)") return true;
-      const step = stepOf(line);
-      return (
-        (!step || step === "type") &&
-        !/[\n\r]/.test(part.text) &&
-        part.text.startsWith(line) &&
-        SINGLE_REPORT.test(part.text.slice(line.length)) &&
-        screenReplyWords({ content: [part] }) === "ok"
-      );
+      if (
+        part?.type !== "text" ||
+        !part.text.startsWith(line) ||
+        /[\r\n\u2028\u2029]/.test(part.text)
+      )
+        return false;
+      const status = part.text.slice(line.length);
+      if (status === " (ok)") return true;
+      if (stepOf(line) !== "type") return false;
+      const name = TYPED_INTO.exec(status)?.[1];
+      return name !== undefined && name.trim() === name;
     })
   );
 }

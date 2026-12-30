@@ -1371,6 +1371,42 @@ test("each command beside Return needs a single acknowledgement after its exact 
   }
 });
 
+test("a Return batch only accepts complete typing reports for the corresponding command", async () => {
+  const path = 'type "Drafts"';
+  const act = screen("act");
+  const focus = ' (ok, into textfield "Path")';
+  for (const [line, reply, held] of [
+    [path, path + ' (ok, into textfield "Path", denied: not confirmed)', true],
+    [path, path + ' (ok, into textfield "Path" stopped)', true],
+    [path, path + ' (ok, into textfield "Path" "Other")', true],
+    [path, path + ' (ok, into textfield "Path", ok)', true],
+    [path, path + ' (ok, into textfield denial "Path")', true],
+    [path, path + ' (ok, into textfield2 "Path")', true],
+    [path, path + ' (ok, into securetextfield "Path")', true],
+    [path, path + ' (ok, into textfield "")', true],
+    [path, path + ' (ok, into textfield "   ")', true],
+    [path, path + ' (ok, into textfield "Path\nOther")', true],
+    [path, path + ' (ok, into textfield "Path\u2028Other")', true],
+    [path, path + ' (ok, into textfield "Path\\q")', true],
+    [path, path + ' (ok, into textfield "' + "x".repeat(81) + '")', true],
+    [path, path + " (ok, its menu closed)", true],
+    [path, "denied: " + path + focus, true],
+    [path, path + focus + "\n", true],
+    [path, path + focus + " (ok)", true],
+    ["wait 100", "wait 100" + focus, true],
+    ["click 1 2", "click 1 2" + focus, true],
+    [path, path + ' (ok, into textarea "Folder, \\"A\\" (work)")', false],
+    [path, path + ' (ok, into combobox "Path (x), denied: no")', false],
+    [path, path + ' (ok, into searchfield "' + "x".repeat(80) + '")', false],
+  ] as const) {
+    const h = await load("drive");
+    const input = { lines: [line, "press return"] };
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, [reply, "press return (ok)"]);
+    expect(isHeld(await h.call(act, { lines: ["press tab"] })), reply).toBe(held);
+  }
+});
+
 test("Return checks do not trigger on typed text, commands in comments or unrelated shortcuts", async () => {
   const h = await load("drive");
   for (const line of [

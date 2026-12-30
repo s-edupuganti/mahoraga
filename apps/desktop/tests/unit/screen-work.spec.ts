@@ -1258,7 +1258,15 @@ for (const delegated of [false, true]) {
       }
     });
   }
-  for (const receipt of ["refused", "missing", "partial", "lost", "contradictory", "ok"]) {
+  for (const receipt of [
+    "refused",
+    "missing",
+    "partial",
+    "lost",
+    "contradictory",
+    "mixed status",
+    "ok",
+  ]) {
     test(`Return guard on ${route} Pi with ${receipt} receipt`, async () => {
       const go = "press cmd+shift+g";
       const path = 'type "Private folder"';
@@ -1275,6 +1283,12 @@ for (const delegated of [false, true]) {
           if (receipt === "missing") return [];
           if (receipt === "contradictory")
             return [path + " (denied: not confirmed) (ok)", "wait 100 (ok)", select + " (ok)"];
+          if (receipt === "mixed status")
+            return [
+              path + ' (ok, into textfield "Path", denied: not confirmed)',
+              "wait 100 (ok)",
+              select + " (ok)",
+            ];
           const entered = [path + ' (ok, into textfield "PathTextField")', "wait 100 (ok)"];
           if (receipt === "partial") return entered;
           return [
