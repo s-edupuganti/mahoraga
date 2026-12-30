@@ -748,15 +748,34 @@ test("a fully simulated batch hides only its automatic wait and still reads as p
   }
 });
 
-test("mismatched simulated replies keep the automatic wait visible", async () => {
-  const lines = ['- write "draft"', "hotkey(tab)"];
-  for (const last of ["press tab", "hotkey tab (denied: no)"]) {
-    const replies = ['write "draft"', "wait 100", last].map((line) => `${line} (ok, simulated)`);
+for (const [problem, echoes] of [
+  ["missing key", ['write "draft"', "wait 100"]],
+  ["wrong key", ['write "draft"', "wait 100", "press tab"]],
+  ["extra status", ['write "draft"', "wait 100", "hotkey tab (denied: no)"]],
+  ["wrong wait", ['write "draft"', "wait 200", "hotkey tab"]],
+] as const) {
+  test(`mismatched simulated replies keep the automatic wait visible and the result unclear: ${problem}`, async () => {
+    const lines = ['- write "draft"', "hotkey(tab)"];
+    const replies = echoes.map((line) => `${line} (ok, simulated)`);
     const harness = await load("drive", "dry-run", acting("dry-run", replies));
     const done = await harness.run("screen_do", { lines });
-    expect(done.texts.slice(0, 3)).toEqual(replies);
+    expect(done.texts.slice(0, replies.length)).toEqual(replies);
+    expect(done.outcome).toBe("unclear");
+    expect(done.words).toMatch(/^Screen step: /);
+    expect(done.texts.at(-2)).toContain("unconfirmed");
+    expect(done.texts.at(-1)).toBe(NOT_LOOKED);
     expect(harness.steps).toEqual(["act"]);
-  }
+  });
+}
+
+test("a simulated automatic wait cannot hide a denied key", async () => {
+  const replies = ['write "draft" (simulated)', "wait 100 (simulated)", "hotkey tab (denied: no)"];
+  const harness = await load("drive", "dry-run", acting("dry-run", replies));
+  const done = await harness.run("screen_do", { lines: ['- write "draft"', "hotkey(tab)"] });
+  expect(done.texts).toEqual([...replies, NOT_LOOKED]);
+  expect(done.outcome).toBe("stopped");
+  expect(done.words).toMatch(/^Not done: /);
+  expect(harness.steps).toEqual(["act"]);
 });
 
 test("an unexpected automatic wait reply cannot count as the next requested input", async () => {

@@ -12,6 +12,7 @@ import {
   foundFreefallStopped,
   matchesScreenReply,
   screenOutcomeOf,
+  screenReplyWords,
   type FastScreenDetails,
 } from "../../contracts/screen-outcome";
 import {
@@ -132,9 +133,11 @@ function repliesTo(lines: readonly string[], paced: readonly string[], replies: 
       asked += 1;
       return true;
     }
-    if (!line || part.type !== "text" || !part.text.startsWith(`${line} (`)) return true;
+    if (!line || part.type !== "text") return true;
     if (part.text === `${line} (ok)` || simulated) return false;
-    unexpectedWait = true;
+    // A simulated reply in this slot can also name a different wait.
+    if (part.text.startsWith(`${line} (`) || screenReplyWords({ content: [part] }) === "simulated")
+      unexpectedWait = true;
     return true;
   });
   return { content, unexpectedWait };
@@ -282,7 +285,8 @@ export async function runLines(
   if (foundFreefallStopped(reply)) return withoutLook(acted, true);
   if (unexpectedWait) {
     // A simulated wait, for example, cannot stand in for a missing key press.
-    if (screenOutcomeOf(reply) === "ran") {
+    const outcome = screenOutcomeOf(reply);
+    if (outcome === "ran" || outcome === "practised") {
       content.push(textPart("An unexpected wait reply leaves the requested input unconfirmed."));
     }
     return withoutLook(acted, true);
