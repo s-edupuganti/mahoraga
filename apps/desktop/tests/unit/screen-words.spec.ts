@@ -135,6 +135,42 @@ test("command spelling labels actions from their verb while keeping their origin
   }
 });
 
+test("legacy left clicks retain their timeline label without relabeling typed text", () => {
+  for (const verb of ["left click", "left-click", "left_click", "leftclick"]) {
+    const line = verb + " 1 2";
+    expect(replied("act", { lines: [line] }, "drive", line + " (ok)")).toBe("Clicked: " + line);
+    const typed = 'type "' + line + '"';
+    expect(row("act", { lines: [typed] }, "drive")).toBe("Acted: " + typed);
+  }
+});
+
+test("comment parsing preserves element numbers and long internal whitespace", () => {
+  const click = "click" + " ".repeat(100_000) + "1 2";
+  const start = performance.now();
+  const parsed = parseScreenCommandLine(click);
+  const elapsed = performance.now() - start;
+  expect(parsed.echo).toBe(click);
+  expect(parsed.args).toBe("1 2");
+  expect(elapsed).toBeLessThan(1_000);
+  expect(parseScreenCommandLine("click #42  \t # note").echo).toBe("click #42");
+  expect(parseScreenCommandLine("press #12 \t // note").echo).toBe("press #12");
+  const multiline = "click 1 2 // note\nclick 3 4";
+  expect(parseScreenCommandLine(multiline).echo).toBe(multiline);
+  const typed = 'type "left click #42 // note"';
+  expect(parseScreenCommandLine(typed).echo).toBe(typed);
+});
+
+test("a multiline command stays non-plain without rescanning whitespace", () => {
+  const line = "point" + " ".repeat(50_000) + "1 2\nclick 3 4";
+  const start = performance.now();
+  const parsed = parseScreenCommandLine(line);
+  const elapsed = performance.now() - start;
+  expect(parsed.plain).toBe(false);
+  expect(elapsed).toBeLessThan(1_000);
+  expect(parseScreenCommandLine("point  \t  1 2").plain).toBe(true);
+  expect(parseScreenCommandLine("point  \t\u001c1 2").plain).toBe(false);
+});
+
 test("a long backtick run in typed text stays literal without stalling the timeline", () => {
   const typed = 'type "' + "`".repeat(150_000) + 'x"';
   const start = performance.now();

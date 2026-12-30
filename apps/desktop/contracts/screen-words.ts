@@ -79,7 +79,8 @@ function actionVerb(step: Step, commands: readonly string[]): string {
   if (effect === "points") return "Pointed";
   return commands.every((line) => {
     const { verb } = parseScreenCommandLine(line);
-    return verb === "click" || verb === "double";
+    // Preserve older labels without treating legacy spellings as new controller commands.
+    return verb === "click" || verb === "double" || /^left[-_ ]?click\b/i.test(line.trimStart());
   })
     ? "Clicked"
     : "Acted";

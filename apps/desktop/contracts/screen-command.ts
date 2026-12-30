@@ -95,7 +95,11 @@ export function parseScreenCommandLine(line: string) {
   let verb = ALIASES.get(raw) ?? raw;
   // Only strip trailing comments on non-text commands that need an exact acknowledgement.
   if (verb === "press" || verb === "click" || verb === "double" || verb === "right") {
-    echo = echo.replace(/\s+(?:#(?!\d)|\/\/).*$/, "");
+    // Searching for a whole run of spaces retries from each space when no comment follows.
+    const comment = echo.search(/\s(?:#(?!\d)|\/\/)/);
+    if (comment >= 0 && !/[\r\n\u2028\u2029]/.test(echo)) {
+      echo = echo.slice(0, comment).trimEnd();
+    }
   }
   let args = strip(echo.slice(word.length));
   if (verb === "double" || verb === "right") {
@@ -111,8 +115,9 @@ export function parseScreenCommandLine(line: string) {
     if (DRAWINGS.has(name)) verb = name;
   }
   // Recognising a decorated line for safety checks must not lower the required permission.
-  const direct = /^[ \t]*[a-z_]+(?:[ \t]+(.*))?$/i.exec(line);
-  const originalArgs = direct?.[1] ?? "";
+  // Consume one separator, then trim the rest once. A multiline input can fail at the end.
+  const direct = /^[ \t]*[a-z_]+(?:[ \t](.*))?$/i.exec(line);
+  const originalArgs = direct?.[1]?.replace(/^[ \t]+/, "") ?? "";
   const plain =
     direct !== null &&
     (raw !== "point" || LOCATION.test(originalArgs)) &&
