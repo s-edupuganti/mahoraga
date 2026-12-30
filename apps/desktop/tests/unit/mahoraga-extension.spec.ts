@@ -106,7 +106,7 @@ async function load(
     result: (
       toolName: string,
       input: Record<string, unknown>,
-      text: string,
+      text: string | readonly string[],
       isError = false,
       toolCallId = "t1",
     ) =>
@@ -116,7 +116,10 @@ async function load(
           toolCallId,
           toolName,
           input,
-          content: [{ type: "text", text }],
+          content: (typeof text === "string" ? [text] : text).map((reply) => ({
+            type: "text",
+            text: reply,
+          })),
           details: { server: "freefall" },
           isError,
         },
@@ -1058,6 +1061,11 @@ test("typing after a focus change is held before approval without repeating the 
       ["press cmd+shift+n", 'type "folder"'],
     ]) {
       expect(await harness.call(screen("act"), { lines })).toBeUndefined();
+      await harness.result(
+        screen("act"),
+        { lines },
+        lines.map((line) => line + " (ok)"),
+      );
     }
     expect(harness.asked).toHaveLength(level === "look" ? 1 : 0);
   }
