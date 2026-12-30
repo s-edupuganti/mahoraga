@@ -345,6 +345,50 @@ test("a stale mode replacement preserves a new answer but not a preexisting one 
   }
 });
 
+test("late mode turnover cannot retire a newer same-port Ready", async () => {
+  const { mac, companion, hold } = await driving();
+  mac.now += 15_000;
+  mac.observe = { kind: "replaced" };
+  const release = hold("observe");
+  const old = companion.refreshMode();
+  await companion.check();
+  release();
+  await old;
+  expect(companion.mode()).toBeUndefined();
+  expect(companion.state()).toEqual(READY);
+  mac.observe = { kind: "value", port: 8765, mode: "guide" };
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("guide");
+  expect(mac.did).toEqual([]);
+});
+
+for (const source of ["tasks", "mode"]) {
+  for (const timing of ["completed", "pending"]) {
+    test(`late ${source} turnover preserves a ${timing} mode through a second Ready check`, async () => {
+      const { mac, companion, hold } = await driving();
+      const op = source === "tasks" ? "tasks" : "observe";
+      mac[op] = { kind: "replaced" };
+      const release = hold(op);
+      const old = source === "mode" ? companion.refreshMode({ force: true }) : companion.check();
+      await settle();
+      mac.tasks = { kind: "value", port: 8765 };
+      await companion.check();
+      mac.observe = { kind: "value", port: 8765, mode: "guide" };
+      const resume = timing === "pending" ? hold("observe") : undefined;
+      const fresh = companion.refreshMode({ force: true });
+      if (!resume) await fresh;
+      await companion.check();
+      release();
+      await old;
+      expect(companion.state()).toEqual(READY);
+      resume?.();
+      await fresh;
+      expect(companion.mode()).toBe("guide");
+      expect(mac.did).toEqual([]);
+    });
+  }
+}
+
 test("a mode probe that detects replacement retires overlapping readiness checks", async () => {
   const { mac, companion, hold } = await driving();
   const release = hold("tasks");

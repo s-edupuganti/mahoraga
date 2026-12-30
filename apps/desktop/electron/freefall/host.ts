@@ -61,6 +61,8 @@ export interface FreefallHost {
    * work. `observe` asks the one `tasks` found, and succeeds only when Freefall can see the screen.
    */
   ask(request: "tasks" | "observe"): Promise<BrainReply>;
+  /** Negative evidence for an overlapping reply already delivered to the companion. */
+  replacedSince?(reply: BrainReply): boolean;
   now(): number;
 }
 
@@ -87,6 +89,7 @@ export function createFreefallHost(
   // `freefall mcp` reaches the app through these same sockets.
   const control = (port: number, kind: "sock" | "token") =>
     path.join(home, ".freefall", `control-${port}.${kind}`);
+  const turnover = new WeakMap<BrainReply, () => boolean>();
   const askAt = (port: number, request: string, signal: AbortSignal) => {
     const socket = control(port, "sock");
     const token = control(port, "token");
@@ -164,11 +167,17 @@ export function createFreefallHost(
       }
     },
     choices: createFreefallChoices(home),
+    replacedSince: (reply) => turnover.get(reply)?.() === true,
     ask: async (request) => {
       const probes = new AbortController();
       const deadline = setTimeout(() => probes.abort(), ASK_TIMEOUT_MS);
       try {
-        if (request === "observe") return await askAt(lastPort, request, probes.signal).reply;
+        if (request === "observe") {
+          const look = askAt(lastPort, request, probes.signal);
+          const answer = await look.reply;
+          if (answer.kind === "value") turnover.set(answer, look.replaced);
+          return answer;
+        }
         const discovery = ++discoveriesStarted;
         const reply = await findBrain(probes.signal);
         // Each caller gets its own answer. Only a newer completed search can redirect

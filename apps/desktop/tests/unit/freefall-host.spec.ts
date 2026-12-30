@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { mock } from "node:test";
 import { runInNewContext } from "node:vm";
 import { expect, test } from "@playwright/test";
+import { FreefallCompanion } from "../../electron/freefall/companion";
 import { createFreefallHost, QUIT_SCRIPT } from "../../electron/freefall/host";
 
 let home: string;
@@ -118,6 +119,45 @@ test("a readiness file that is damaged or from another version is no answer", as
   await writeReadiness({ version: 2, screen_recording: true, accessibility: true });
   expect(host.readReadiness()).toBeUndefined();
 });
+
+for (const changed of ["before", "after"]) {
+  test(`a held check respects a token change ${changed} an intervening check and mode read`, async () => {
+    const delayed = holdReply();
+    const asked = await listen(8765, (peer, count) => {
+      if (count === 2) delayed.hold(peer);
+      else peer.end('{"value":{"mode":"drive"}}\n');
+    });
+    await writeToken("a".repeat(32));
+    const companion = new FreefallCompanion({
+      ...createFreefallHost({ home }),
+      findApp: () => home,
+      readReadiness: () => ({ screenRecording: true, accessibility: true, microphone: false }),
+      launch: async () => {
+        throw Error("unexpected launch");
+      },
+      isRunning: async () => {
+        throw Error("unexpected app lookup");
+      },
+    });
+    const rotate = async () => {
+      const path = join(home, ".freefall", "control-8765.token");
+      await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+      await rename(path + ".next", path);
+    };
+    await companion.check();
+    const old = companion.check();
+    const peer = await delayed.requested;
+    if (changed === "before") await rotate();
+    await companion.check();
+    await companion.refreshMode();
+    await companion.check();
+    if (changed === "after") await rotate();
+    peer.end('{"value":[]}\n');
+    await old;
+    expect(asked).toHaveLength(5);
+    expect(companion.mode()).toBe(changed === "before" ? "drive" : undefined);
+  });
+}
 
 test("the brain is asked over its control socket", async () => {
   const host = createFreefallHost({ home });
