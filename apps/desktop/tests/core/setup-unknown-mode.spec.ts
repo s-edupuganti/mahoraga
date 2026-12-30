@@ -95,8 +95,12 @@ test("a Freefall that refuses every look is not called ready, and changes only o
     expect(await app.opens()).toBe(0);
     expect(await freefall.settings()).toEqual({});
 
-    freefall.refuseLooks(false);
     await use("Use Background").click();
+    await expect.poll(app.opens, NEXT_LOOK).toBe(1);
+    expect(await freefall.settings()).toMatchObject({ mode: "background" });
+    await expect(setup.getByText(UNCONFIRMED)).toBeVisible(NEXT_LOOK);
+    // Only now can a look be answered, so the words below cannot come from before the click.
+    freefall.refuseLooks(false);
     await expect(setup.getByText("Background is on")).toBeVisible(NEXT_LOOK);
     await expect(setup.getByText(READY)).toBeVisible();
     await expect(step("Step 3, done")).toBeVisible();
