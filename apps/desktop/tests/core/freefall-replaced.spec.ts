@@ -141,7 +141,10 @@ for (const late of ["observe", "tasks"] as const) {
       });
 
       await test.step("another takes its port, and the old answer comes after that", async () => {
+        const oldToken = freefall.token();
         await freefall.replaceDuring(late, { mode: "background" });
+        expect(await freefall.ask("observe", oldToken)).toEqual({ error: "unauthorized" });
+        expect(await freefall.ask("observe", freefall.token())).toEqual({ error: "held" });
         await expect(setup.getByText(WAITING)).toBeVisible();
         const checks = freefall.probes.length;
         await expect

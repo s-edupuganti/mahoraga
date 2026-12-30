@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, renameSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:net";
+import { createConnection, createServer, type Server } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -71,7 +71,6 @@ export async function makeFreefall(
     mode,
   });
   let current = newBrain("background");
-  let replaced: typeof current | undefined;
   let answering = true;
   const readiness = join(support, "readiness.json");
   const record = (file = readiness, { accessibility } = current) =>
@@ -80,13 +79,13 @@ export async function makeFreefall(
   const probes: number[] = [];
   let swap: { op: string; now: () => void; answered: () => void } | undefined;
   const brain: Server = createServer((socket) => {
+    // A connection belongs to the Freefall that accepted it, also when one replaces another.
+    const asked = current;
     socket.once("data", (chunk: Buffer) => {
       const { op, token: sent } = JSON.parse(chunk.toString()) as { op: string; token?: string };
       if (op === "tasks") probes.push(Date.now());
       if (!answering) return void socket.destroy();
-      // A request belongs to the Freefall whose token it carries, also while one replaces another.
-      const asked = [current, replaced].find((one) => one && one.token === sent);
-      if (!asked) {
+      if (sent !== asked.token) {
         socket.end(`${JSON.stringify({ error: "unauthorized" })}\n`);
         return;
       }
@@ -151,12 +150,22 @@ export async function makeFreefall(
         const now = () => {
           renameSync(`${readiness}~`, readiness);
           if (brainAfter.token) renameSync(`${token}~`, token);
-          replaced = current;
           current = brainAfter;
         };
         swap = { op, now, answered };
       });
     },
+    /** The token its requests need now. */
+    token: () => current.token,
+    /** Its answer to one request, as any program on this Mac would get it. */
+    ask: (op: "tasks" | "observe", token: string | undefined) =>
+      new Promise<unknown>((answered, failed) => {
+        const socket = createConnection(control(port, "sock"), () =>
+          socket.write(`${JSON.stringify({ op, token })}\n`),
+        );
+        socket.once("data", (line: Buffer) => answered(JSON.parse(line.toString())));
+        socket.once("error", failed);
+      }),
     /** Its brain answers again after `quit`. */
     start: () => listen(port),
     /** Leaves a socket file nobody listens on, as a brain that was killed does. */

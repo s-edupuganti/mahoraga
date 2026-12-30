@@ -985,13 +985,6 @@ test.describe("another Freefall on the same port", () => {
     expect(companion.state().status).not.toBe("ready");
   });
 
-  test.fail("a new one that holds every look is not ready", async () => {
-    const { mac, companion } = await readyInDrive();
-    mac.observe = { kind: "error", message: "held" };
-    await companion.check();
-    expect(companion.state().status).not.toBe("ready");
-  });
-
   test.fail("a late mode from the old one is not taken for the new one's", async () => {
     const { mac, companion, hold } = await readyInDrive();
     mac.now += 15_000;
@@ -1015,8 +1008,11 @@ test.describe("another Freefall on the same port", () => {
     const look = companion.refreshMode();
     mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
     mac.observe = { kind: "error", message: "held" };
+    const looks = mac.observed;
     await companion.check();
+    expect(mac.observed).toBe(looks + 1);
     expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+    expect(companion.mode()).toBeUndefined();
     mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
     mac.observe = { kind: "value", port: 8765, mode: "guide" };
     await companion.check();
