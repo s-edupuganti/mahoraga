@@ -77,7 +77,8 @@ export async function makeFreefall(
   const newToken = () => (needsToken ? randomBytes(32).toString("hex") : undefined);
   let token = newToken();
   const probes: number[] = [];
-  let held: { op: string; asked: () => void; released: Promise<void> } | undefined;
+  let held: { op: string; asked: (answer: () => Promise<void>) => void } | undefined;
+  let refusedLooks = 0;
   const answerRequests = (socket: Socket) => {
     socket.once("data", (chunk: Buffer) => {
       const { op, token: sent } = JSON.parse(chunk.toString()) as { op: string; token?: string };
@@ -90,11 +91,19 @@ export async function makeFreefall(
       const blind = op === "observe" && !accessibility;
       const value = op === "observe" ? { mode } : [];
       const reply = `${JSON.stringify(blind ? { error: "held" } : { value })}\n`;
+      if (blind) refusedLooks += 1;
       if (held?.op !== op) return void socket.end(reply);
-      const { asked, released } = held;
+      const { asked } = held;
       held = undefined;
-      released.then(() => socket.end(reply)).catch(() => socket.destroy());
-      asked();
+      let gone = false;
+      socket.once("close", () => (gone = true));
+      asked(
+        () =>
+          new Promise((sent, failed) => {
+            if (gone) return failed(new Error("Mahoraga gave up on the held answer"));
+            socket.end(reply, sent);
+          }),
+      );
     });
   };
   let brain: Server = createServer(answerRequests);
@@ -134,16 +143,14 @@ export async function makeFreefall(
       await listen(next);
     },
     /**
-     * Holds back the next answer to one question, already given, until it is let go. It still
-     * arrives when another Freefall has replaced this one by then.
+     * Holds back the next answer to one question. Resolves once it is asked, with what sends the
+     * answer from that moment, even when another Freefall has replaced this one by then. Sending
+     * fails when Mahoraga no longer waits for it.
      */
-    hold: (op: "tasks" | "observe") => {
-      let asked = () => {};
-      let release = () => {};
-      const whenAsked = new Promise<void>((done) => (asked = done));
-      held = { op, asked, released: new Promise<void>((done) => (release = done)) };
-      return { whenAsked, release };
-    },
+    hold: (op: "tasks" | "observe") =>
+      new Promise<() => Promise<void>>((asked) => (held = { op, asked })),
+    /** How often it was asked for a picture and had none to give. */
+    refusedLooks: () => refusedLooks,
     /**
      * Another Freefall takes over the same port, with its own token and mode and without the
      * Accessibility permission. Answers the old one still holds stay open.

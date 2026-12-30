@@ -82,60 +82,74 @@ for (const late of ["observe", "tasks"] as const) {
       const file = join(freefall.markerDir, "called.txt");
       return existsSync(file) ? readFile(file, "utf8") : "";
     };
-    let old: ReturnType<typeof freefall.hold> | undefined;
+    // Each time Mahoraga takes Freefall for ready it starts the screen tools, so even a Ready too
+    // short to be drawn leaves a mark here.
+    const toolStarts = async () => (await freefall.toolPorts()).length;
+    const connections = async () => {
+      const file = join(freefall.markerDir, "initialized.txt");
+      return existsSync(file) ? (await readFile(file, "utf8")).trim().split("\n").length : 0;
+    };
 
     try {
       const window = await harness.firstWindow();
       const setup = window.getByTestId("setup");
       const transcript = window.getByTestId("transcript");
-      const screen = () => window.evaluate(() => globalThis.window.piApp?.getScreenSetup());
       const send = async (words: string) => {
         const composer = window.getByTestId("composer");
         await composer.fill(words);
         await composer.press("Enter");
       };
-      const usesScreen = (words: string) =>
-        expect(async () => {
-          await send(words);
-          await expect(transcript).toContainText(`Screen said: wrote ${words}`, { timeout: 5_000 });
-        }).toPass({ timeout: 30_000 });
-
-      await test.step("the first Freefall is ready in Drive", async () => {
-        await createNamedThread(window, "Screen thread");
-        await usesScreen("Before");
+      const openSetup = async () => {
         await window.keyboard.press(desktopShortcut(","));
         const settings = window.getByTestId("settings-surface");
         await settings.getByRole("button", { name: "General", exact: true }).click();
         await settings.getByRole("button", { name: "Open setup" }).click();
+      };
+      const backToChat = async () => {
+        await setup.getByRole("button", { name: /^(?:Skip for now|Start chatting)$/ }).click();
+        await window.getByText("Screen thread").first().click();
+      };
+
+      await test.step("the first Freefall is ready in Drive", async () => {
+        await createNamedThread(window, "Screen thread");
+        await expect.poll(connections, { timeout: 20_000 }).toBeGreaterThan(0);
+        await send("Before");
+        await expect(transcript).toContainText("Screen said: wrote Before");
+        await openSetup();
         await expect(setup.getByText(READY)).toBeVisible();
-        await expect.poll(screen).toMatchObject({ status: "ready", mode: "drive" });
+        await expect(setup.getByText("Drive is on")).toBeVisible();
       });
 
-      const before = await input();
-      // Everything Setup is told from here on, so a Ready that only flashes counts too.
-      const seen: string[] = [];
-      await window.exposeFunction("sawScreen", (state: string) => {
-        if (state !== seen.at(-1)) seen.push(state);
-      });
-      await window.evaluate(() => {
-        const { piApp, sawScreen } = globalThis.window as typeof globalThis.window & {
-          sawScreen: (state: string) => Promise<void>;
+      const inputBefore = await input();
+      const startsBefore = await toolStarts();
+      const connectionsBefore = await connections();
+      // What Setup shows from here on, taken from its own changes and without asking Freefall more.
+      await setup.evaluate((root) => {
+        const shown: string[] = [];
+        Object.assign(globalThis, { shownBySetup: shown });
+        const note = () => {
+          const texts = [...root.querySelectorAll("[role=status]")].map((el) => el.textContent);
+          const now = texts.filter(Boolean).join(" | ");
+          if (now !== shown.at(-1)) shown.push(now);
         };
-        const look = async () => {
-          const now = await piApp?.getScreenSetup();
-          await sawScreen(`${now?.status} ${now?.mode ?? "no mode"}`);
-        };
-        setInterval(() => {
-          look().catch(console.error);
-        }, 25);
+        note();
+        new MutationObserver(note).observe(root, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        });
       });
 
       await test.step("another takes its port, and the old answer comes after that", async () => {
-        old = freefall.hold(late);
-        await old.whenAsked;
+        const answer = await freefall.hold(late);
         await freefall.replace({ mode: "background" });
-        if (late === "observe") await expect(setup.getByText(WAITING)).toBeVisible();
-        old.release();
+        // Mahoraga gives the old one five seconds, so this does not wait for Setup to redraw.
+        if (late === "observe") {
+          await expect
+            .poll(freefall.refusedLooks, { timeout: 4_000, intervals: [50] })
+            .toBeGreaterThan(0);
+        }
+        await answer();
         await expect(setup.getByText(WAITING)).toBeVisible();
         const checks = freefall.probes.length;
         await expect
@@ -145,44 +159,47 @@ for (const late of ["observe", "tasks"] as const) {
 
       await test.step("Setup keeps the new one's reason and what to do about it", async () => {
         await expect(setup.getByText(WAITING)).toBeVisible();
-        await expect(setup.getByTestId("setup-accessibility")).toHaveAttribute(
-          "data-allowed",
-          "false",
-        );
+        const accessibility = setup.getByTestId("setup-accessibility");
+        await expect(accessibility).toHaveAttribute("data-allowed", "false");
         await expect(setup.getByTestId("setup-recover")).toContainText("Accessibility");
-        const allow = setup
-          .getByTestId("setup-accessibility")
-          .getByRole("button", { name: "Open Accessibility settings" });
+        const allow = accessibility.getByRole("button", { name: "Open Accessibility settings" });
         await allow.focus();
         await expect(allow).toBeFocused();
-        const changed = seen.findIndex((state) => !state.startsWith("ready"));
-        expect(seen.slice(changed)).toEqual(["needs-permission no mode"]);
+        const shown = await window.evaluate(
+          () => (globalThis as unknown as { shownBySetup: string[] }).shownBySetup,
+        );
+        expect(shown[0]).toContain(READY);
+        // One change, to waiting. Ready or a mode would be part of the same text.
+        expect(shown).toHaveLength(2);
+        expect(shown[1]).toContain(WAITING);
+        expect(shown[1]).not.toMatch(/Ready|is on/);
+        expect(await toolStarts()).toBe(startsBefore);
       });
 
       await test.step("the chat has no screen, says why, and nothing was sent or reopened", async () => {
-        await setup.getByRole("button", { name: /^(?:Skip for now|Start chatting)$/ }).click();
-        await window.getByText("Screen thread").first().click();
+        await backToChat();
         await send("During");
         await expect(transcript).toContainText("No screen for: During");
         await expect(window.getByTestId("lost-screen")).toContainText(
           "Freefall is waiting for a permission from macOS",
         );
-        expect(await input()).toBe(before);
+        expect(await input()).toBe(inputBefore);
+        expect(await toolStarts()).toBe(startsBefore);
         expect(existsSync(freefall.opened)).toBe(false);
       });
 
       await test.step("only the new one's own answer makes it ready, in its own mode", async () => {
         await freefall.allow();
-        await expect.poll(screen, { timeout: 20_000 }).toMatchObject({
-          status: "ready",
-          mode: "background",
-        });
-        expect(seen.slice(1).join()).not.toContain("drive");
-        await usesScreen("After");
+        await expect.poll(connections, { timeout: 20_000 }).toBeGreaterThan(connectionsBefore);
+        await openSetup();
+        await expect(setup.getByText(READY)).toBeVisible();
+        await expect(setup.getByText("Background is on")).toBeVisible();
+        await backToChat();
+        await send("After");
+        await expect(transcript).toContainText("Screen said: wrote After");
         expect(existsSync(freefall.opened)).toBe(false);
       });
     } finally {
-      old?.release();
       await harness.close();
       await server.close();
       await freefall.quit();
