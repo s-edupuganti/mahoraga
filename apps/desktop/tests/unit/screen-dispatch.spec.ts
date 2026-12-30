@@ -1,0 +1,362 @@
+import { mock } from "node:test";
+import { expect, test } from "@playwright/test";
+import type { ScreenStep } from "../../contracts/screen-driver";
+import { createScreenCallOwner } from "../../electron/mahoraga/screen-call-owner";
+import { createScreenDispatch } from "../../electron/mahoraga/screen-dispatch";
+
+test.beforeEach(() => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+});
+test.afterEach(() => {
+  mock.timers.reset();
+});
+
+type Hooks = Parameters<typeof createScreenDispatch>[2];
+function gate() {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, wait };
+}
+function fixture(route: "direct" | "delegated") {
+  const owner = createScreenCallOwner();
+  const identity = {
+    driverId: "driver",
+    route,
+    threadId: "thread",
+    requestId: "request",
+    callId: "call",
+    target: {
+      build: "build",
+      session: "session",
+      generation: 3,
+      mode: "drive" as const,
+      maxAgeMs: 200,
+    },
+  };
+  const call = owner.begin(identity)!;
+  const { binding } = call;
+  const step: ScreenStep = {
+    binding,
+    lines: ["first", "second"],
+    deadlineMs: 110,
+    targetRef: "target",
+    observationRef: "frame",
+  };
+  const caller = new AbortController();
+  const sent: ScreenStep[] = [];
+  const entered = gate();
+  const state = { time: 10, allowed: true };
+  const capture = { freshness: "newer", frameId: "next", capturedAtMs: 12 } as const;
+  const make = (overrides: Partial<Hooks> = {}, active = call) =>
+    createScreenDispatch(owner, active, {
+      now: () => state.time,
+      allowed: () => state.allowed,
+      approve: async () => true,
+      ...overrides,
+      dispatch: async (input, signal, line) => {
+        sent.push(input);
+        entered.open();
+        if (overrides.dispatch) return overrides.dispatch(input, signal, line);
+        line(input.binding, 0, "acknowledged");
+        line(input.binding, 1, "acknowledged");
+        return { binding: input.binding, capture };
+      },
+    });
+  return { owner, call, identity, binding, step, caller, sent, entered, state, capture, make };
+}
+
+for (const route of ["direct", "delegated"] as const) {
+  test(`${route} approves an immutable snapshot and reserves it just once`, async () => {
+    const f = fixture(route);
+    const lines: [string, string] = ["first", "second"];
+    let approved: ScreenStep | undefined;
+    const send = f.make({
+      approve: async (step) => {
+        approved = step;
+        lines[0] = "changed";
+        return true;
+      },
+    });
+    const result = await send({ ...f.step, lines }, f.caller.signal);
+    expect(f.sent).toEqual([f.step]);
+    expect(f.sent[0]).toBe(approved);
+    expect(Object.isFrozen(approved?.lines)).toBe(true);
+    expect(result.receipt).toEqual({
+      binding: f.binding,
+      dispatch: "sent",
+      lines: ["acknowledged", "acknowledged"],
+      lastCompletedIndex: 1,
+      capture: f.capture,
+      effect: "unverified",
+    });
+    expect(f.owner.current().unresolvedAction).toBe(true);
+    await f.make()(f.step, f.caller.signal);
+    expect(f.sent).toHaveLength(1);
+  });
+
+  test(`${route} withholds changed, denied, expired or already reserved input`, async () => {
+    for (const change of [
+      "clone",
+      "deny",
+      "revoke",
+      "reserved",
+      "replace",
+      "expired",
+      "clock-back",
+      "reenter",
+    ]) {
+      const f = fixture(route);
+      let approved = false;
+      const send = f.make({
+        approve: async () => {
+          approved = true;
+          if (change === "revoke") f.state.allowed = false;
+          if (change === "reserved") f.owner.beginInput(f.binding);
+          if (change === "replace") f.owner.begin(f.identity);
+          if (change === "expired") f.state.time = 110;
+          if (change === "clock-back") f.state.time = 9;
+          return change !== "deny";
+        },
+        allowed: () => {
+          if (change === "reenter" && approved) f.owner.begin(f.identity);
+          return f.state.allowed;
+        },
+      });
+      const candidate = change === "clone" ? { ...f.step, binding: { ...f.binding } } : f.step;
+      const result = send(candidate, f.caller.signal);
+      expect((await result).receipt.dispatch, change).toBe("not-sent");
+      expect(f.sent, change).toEqual([]);
+    }
+  });
+
+  test(`${route} cancellation before input rejects with the exact reason`, async () => {
+    for (const phase of ["initial", "approval", "final policy"]) {
+      const f = fixture(route);
+      const reason = new Error("withdrawn");
+      const cancel = () => f.caller.abort(reason);
+      if (phase === "initial") cancel();
+      let approved = false;
+      const send = f.make({
+        approve: async () => {
+          approved = true;
+          if (phase === "approval") {
+            cancel();
+            await gate().wait;
+          }
+          return true;
+        },
+        allowed: () => {
+          if (approved && phase === "final policy") cancel();
+          return true;
+        },
+      });
+      await expect(send(f.step, f.caller.signal)).rejects.toBe(reason);
+      expect(f.sent).toEqual([]);
+      expect(f.owner.current().unresolvedAction).toBeUndefined();
+    }
+  });
+
+  test(`${route} approval shares the absolute deadline`, async () => {
+    const f = fixture(route);
+    const waiting = gate();
+    const result = f.make({
+      approve: async () => {
+        await waiting.wait;
+        return true;
+      },
+    })(f.step, f.caller.signal);
+    mock.timers.tick(100);
+    expect((await result).receipt).toMatchObject({ reason: "timeout", dispatch: "not-sent" });
+    waiting.open();
+    expect(f.sent).toEqual([]);
+  });
+
+  for (const fault of [
+    "lost",
+    "timeout",
+    "stop",
+    "stop and reject",
+    "replace",
+    "cancel",
+    "late",
+    "wrong receipt",
+    "missing",
+  ]) {
+    test(`${route} preserves acknowledged input on ${fault} and never retries`, async () => {
+      const f = fixture(route);
+      const finish = gate();
+      let transport: AbortSignal | undefined;
+      const send = f.make({
+        dispatch: async ({ binding }, signal, line) => {
+          transport = signal;
+          line(binding, 0, "acknowledged");
+          if (fault === "lost") throw Error("private controller error");
+          if (fault === "late") f.state.time = 111;
+          if (fault.startsWith("stop")) f.owner.retire("stop");
+          if (fault === "stop and reject") throw Error("private reason");
+          if (fault === "replace") f.owner.begin(f.identity);
+          if (fault === "cancel") f.caller.abort("private reason");
+          if (["cancel", "stop", "replace", "timeout"].includes(fault)) await finish.wait;
+          if (fault !== "missing")
+            line(fault === "wrong receipt" ? { ...binding } : binding, 1, "acknowledged");
+          return { binding, capture: f.capture };
+        },
+      });
+      const result = send(f.step, f.caller.signal);
+      await f.entered.wait;
+      if (fault === "timeout") mock.timers.tick(100);
+      const { receipt } = await result;
+      if (["timeout", "cancel", "stop", "replace"].includes(fault))
+        expect(transport?.aborted).toBe(true);
+      finish.open();
+      await Promise.resolve();
+      expect(receipt).toMatchObject({
+        dispatch: "partial",
+        lines: ["acknowledged", "unknown"],
+        lastCompletedIndex: 0,
+        effect: "unverified",
+      });
+      expect(receipt.reason).toBe(
+        ["timeout", "late"].includes(fault)
+          ? "timeout"
+          : fault === "replace"
+            ? "stale"
+            : fault.startsWith("stop") || fault === "cancel"
+              ? "cancelled"
+              : "lost-ack",
+      );
+      expect(receipt.stop).toBeUndefined();
+      expect(JSON.stringify(receipt)).not.toMatch(/private|first|second/);
+      const replacement = f.owner.begin(f.identity)!;
+      expect(f.owner.beginInput(replacement.binding)).toBe(false);
+      expect(f.sent).toHaveLength(1);
+    });
+  }
+}
+
+test("both policy checks require an explicit true", async () => {
+  for (const failAt of [1, 2]) {
+    const f = fixture("direct");
+    let calls = 0;
+    const send = f.make({ allowed: () => (++calls === failAt ? (1 as unknown as boolean) : true) });
+    expect((await send(f.step, f.caller.signal)).receipt.reason).toBe("denied");
+    expect(f.sent).toHaveLength(0);
+  }
+});
+
+test("only the uncontradicted prefix survives duplicate or conflicting reports", async () => {
+  for (const index of [0, 1]) {
+    const f = fixture("delegated");
+    const send = f.make({
+      dispatch: async ({ binding }, _signal, line) => {
+        line(binding, 0, "acknowledged");
+        line(binding, 1, "acknowledged");
+        if (index === 0) line(binding, 2, "refused");
+        line(binding, index, index ? "refused" : "acknowledged");
+        return { binding, capture: f.capture };
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(receipt).toMatchObject({
+      dispatch: index ? "partial" : "unknown",
+      lines: [index ? "acknowledged" : "unknown", "unknown"],
+      lastCompletedIndex: index ? 0 : null,
+      reason: "lost-ack",
+    });
+    expect(f.owner.current().unresolvedAction).toBe(true);
+  }
+});
+
+test("malformed and retired observations never count as fresh", async () => {
+  for (const change of [
+    { frameId: "" },
+    { frameId: "private/path" },
+    { capturedAtMs: Number.NaN },
+    { capturedAtMs: -1 },
+    null,
+  ]) {
+    const f = fixture("direct");
+    const send = f.make({
+      dispatch: async ({ binding }, _signal, line) => {
+        line(binding, 0, "acknowledged");
+        line(binding, 1, "acknowledged");
+        return {
+          binding,
+          get capture() {
+            if (!change) f.owner.begin(f.identity);
+            return { ...f.capture, ...change };
+          },
+        };
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(receipt).toMatchObject({
+      capture: { freshness: "unknown" },
+      effect: "unverified",
+      reason: change ? "unknown" : "stale",
+    });
+    expect(f.owner.current().unresolvedAction).toBe(true);
+  }
+});
+
+test("a failed policy or approval check is not a recorded refusal", async () => {
+  for (const fault of ["initial", "approval", "final", "declined"]) {
+    const f = fixture("direct");
+    let approved = false;
+    const send = f.make({
+      allowed: () => {
+        if (fault === (approved ? "final" : "initial")) throw Error("private policy error");
+        return true;
+      },
+      approve: async () => {
+        approved = true;
+        if (fault === "approval") throw Error("private approval error");
+        return fault !== "declined";
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(receipt).toMatchObject({
+      dispatch: "not-sent",
+      reason: fault === "declined" ? "denied" : "unknown",
+    });
+    expect(JSON.stringify(receipt)).not.toContain("private");
+    expect(f.owner.current().unresolvedAction).toBeUndefined();
+    expect(f.sent).toHaveLength(0);
+  }
+});
+
+test("one approval per binding across reentry, overlapping wrappers and a decline", async () => {
+  const f = fixture("delegated");
+  const waiting = gate();
+  let prompts = 0;
+  const approve = async () => {
+    prompts++;
+    return true;
+  };
+  const other = f.make({ approve });
+  const tryAgain = () => other(f.step, f.caller.signal);
+  let nested: ReturnType<typeof tryAgain> | undefined;
+  const ask = f.make({
+    approve: async () => {
+      prompts++;
+      nested = tryAgain();
+      await waiting.wait;
+      return false;
+    },
+  });
+  const first = ask(f.step, f.caller.signal);
+  const sibling = tryAgain();
+  waiting.open();
+  expect((await first).receipt.reason).toBe("denied");
+  for (const result of [nested, sibling, tryAgain()])
+    expect((await result)?.receipt.dispatch).toBe("not-sent");
+  expect(prompts).toBe(1);
+  expect(f.sent).toHaveLength(0);
+  expect(f.owner.current().unresolvedAction).toBeUndefined();
+  const fresh = f.owner.begin(f.identity)!;
+  await f.make({ approve }, fresh)({ ...f.step, binding: fresh.binding }, f.caller.signal);
+  expect(prompts).toBe(2);
+  expect(f.sent).toHaveLength(1);
+});
