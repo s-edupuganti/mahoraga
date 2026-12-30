@@ -16,6 +16,8 @@ const inside = (directory, file) => {
 export function checkHostBoundary(root) {
   root = realpathSync(root);
   const desktop = path.join(root, "apps/desktop");
+  const core = path.join(desktop, "electron/mahoraga");
+  const shell = path.join(desktop, "electron/freefall");
   const config = ts.readConfigFile(path.join(desktop, "tsconfig.json"), ts.sys.readFile);
   if (config.error)
     throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, "\n"));
@@ -52,6 +54,15 @@ export function checkHostBoundary(root) {
       const target = realpathSync(resolved.resolvedFileName);
       if (!inside(root, target) || target.includes(`${path.sep}node_modules${path.sep}`)) return;
       const { line } = source.getLineAndCharacterOfPosition(expression.getStart(source));
+      if (
+        (inside(core, file) && inside(shell, target)) ||
+        (inside(shell, file) && inside(core, target))
+      ) {
+        failures.push(
+          `${path.relative(root, file)}:${line + 1}: Core and Shell cannot import each other ('${path.relative(root, target)}'). Use shared contracts or wire them together in the host.`,
+        );
+        return;
+      }
       if (inside(path.join(root, "packages"), file) && inside(path.join(root, "apps"), target)) {
         failures.push(
           `${path.relative(root, file)}:${line + 1}: Package source cannot depend on app implementation.`,
@@ -107,5 +118,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (failures.length) {
     console.error(failures.join("\n"));
     process.exitCode = 1;
-  } else console.log("Host dependencies stay outside renderer and test implementation.");
+  } else console.log("Host dependency checks passed, including Core and Shell isolation.");
 }
