@@ -1,9 +1,11 @@
-import { app, type BrowserWindow, shell } from "electron";
+import { app, type BrowserWindow, Notification, shell } from "electron";
 import { execFile } from "node:child_process";
 import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { DesktopNotificationPermissionStatus } from "../../contracts/ipc";
+import { requestFromMacOs } from "./macos-notification-request";
 
 const execFileAsync = promisify(execFile);
 const TEST_STATUS_ENV = "PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS";
@@ -208,7 +210,13 @@ async function requestNotificationPermissionInternal(
       return readNotificationPermissionStatus(window);
     }
 
-    const packagedMacOsStatus = await requestPackagedMacOsNotificationPermission();
+    const packagedMacOsStatus = await requestFromMacOs({
+      ask: requestPackagedMacOsNotificationPermission,
+      // Electron connects the app to answer this.
+      connect: () => void Notification.isSupported(),
+      status: readPackagedMacOsNotificationPermissionStatus,
+      pause: (ms) => delay(ms),
+    });
     if (packagedMacOsStatus) {
       return packagedMacOsStatus;
     }
