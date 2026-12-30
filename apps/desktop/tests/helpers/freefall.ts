@@ -75,10 +75,12 @@ export async function makeFreefall(
     );
   await record();
   const token = needsToken ? randomBytes(32).toString("hex") : undefined;
+  const probes: number[] = [];
   const brain: Server = createServer((socket) => {
     socket.once("data", (chunk: Buffer) => {
-      if (!answering) return void socket.destroy();
       const { op, token: sent } = JSON.parse(chunk.toString()) as { op: string; token?: string };
+      if (op === "tasks") probes.push(Date.now());
+      if (!answering) return void socket.destroy();
       if (sent !== token) {
         socket.end(`${JSON.stringify({ error: "unauthorized" })}\n`);
         return;
@@ -101,6 +103,7 @@ export async function makeFreefall(
   return {
     appPath,
     markerDir,
+    probes,
     /** As Esc twice does: it answers, but refuses every step until it is opened again. */
     stop: async () => {
       await mkdir(markerDir, { recursive: true });

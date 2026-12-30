@@ -29,6 +29,8 @@ export class FreefallCompanion implements ScreenCompanion {
   private readonly listeners = new Set<(state: FreefallState) => void>();
   private timer: NodeJS.Timeout | undefined;
   private watching = false;
+  private checking = 0;
+  private startDelays: number[] = [];
   private launched = false;
   private seenRunning = false;
   private startingSince: number | undefined;
@@ -66,6 +68,7 @@ export class FreefallCompanion implements ScreenCompanion {
   /** Stops watching. Freefall stays open: it is the user's app too. */
   stop(): void {
     this.watching = false;
+    this.checkedThrough = this.checksStarted;
     clearTimeout(this.timer);
   }
 
@@ -89,6 +92,13 @@ export class FreefallCompanion implements ScreenCompanion {
     this.startingSince = undefined;
     this.set({ status: "starting" });
     await this.host.launch(appPath);
+    this.launchedNow();
+  }
+
+  private launchedNow(): void {
+    this.startingSince = this.host.now();
+    // Four extra checks before the usual two-second interval. Each waits for the last to finish.
+    this.startDelays = [125, 125, 250, 500, 1_000];
   }
 
   /** The version of the installed Freefall. */
@@ -109,10 +119,9 @@ export class FreefallCompanion implements ScreenCompanion {
       const appPath = this.host.findApp();
       if (!appPath) return;
       this.launched = true;
-      if (await this.host.isRunning(appPath)) {
-        this.set({ status: "starting" });
-        await this.host.quit(appPath);
-      }
+      // Retire the old mode even if Freefall just went away and saving the new mode fails.
+      this.set({ status: "starting" });
+      if (await this.host.isRunning(appPath)) await this.host.quit(appPath);
       await this.host.choices.save(mode);
       this.choicesMade = true;
       await this.reopen();
@@ -120,12 +129,15 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   private async whileRestarting(restart: () => Promise<void>): Promise<void> {
+    clearTimeout(this.timer);
+    this.startDelays = [];
     this.restarting += 1;
     this.checkedThrough = this.checksStarted;
     try {
       await restart();
     } finally {
       this.restarting -= 1;
+      this.schedule();
     }
   }
 
@@ -192,15 +204,25 @@ export class FreefallCompanion implements ScreenCompanion {
 
   async check(): Promise<void> {
     if (this.restarting > 0) return;
-    const check = ++this.checksStarted;
-    const outdated = () => check <= this.checkedThrough;
-    const next = await this.inspect(outdated);
-    if (!next || outdated()) return;
-    // Starting a later check must not starve a slow one. Only a completed check supersedes
-    // earlier ones, even if its result agrees with the state we are already showing.
-    this.checkedThrough = check;
-    if (next.status !== "starting") this.startingSince = undefined;
-    this.set(next);
+    clearTimeout(this.timer);
+    this.checking += 1;
+    try {
+      const check = ++this.checksStarted;
+      const outdated = () => check <= this.checkedThrough;
+      const next = await this.inspect(outdated);
+      if (!next || outdated()) return;
+      // Starting a later check must not starve a slow one. Only a completed check supersedes
+      // earlier ones, even if its result agrees with the state we are already showing.
+      this.checkedThrough = check;
+      if (next.status !== "starting") {
+        this.startingSince = undefined;
+        this.startDelays = [];
+      }
+      this.set(next);
+    } finally {
+      this.checking -= 1;
+      this.schedule();
+    }
   }
 
   private set(next: FreefallState): void {
@@ -212,11 +234,16 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   private watch(): void {
-    this.check()
-      .finally(() => {
-        if (this.watching) this.timer = setTimeout(() => this.watch(), CHECK_INTERVAL_MS);
-      })
-      .catch((error: unknown) => console.error("[freefall] checking Freefall failed", error));
+    if (!this.watching || this.checking > 0 || this.restarting > 0) return;
+    this.check().catch((error: unknown) =>
+      console.error("[freefall] checking Freefall failed", error),
+    );
+  }
+
+  /** A restart and a check can finish in either order. Only the last one arms the watch. */
+  private schedule(): void {
+    if (!this.watching || this.checking > 0 || this.restarting > 0) return;
+    this.timer = setTimeout(() => this.watch(), this.startDelays.shift() ?? CHECK_INTERVAL_MS);
   }
 
   /** Undefined once outdated, and then it also leaves what the companion remembers alone. */
@@ -277,6 +304,7 @@ export class FreefallCompanion implements ScreenCompanion {
         return { status: "failed", message: `Freefall could not be opened: ${reason}` };
       }
       if (outdated()) return undefined;
+      this.launchedNow();
     }
     return this.startingUntil("Freefall did not open. Try to start it again.");
   }
