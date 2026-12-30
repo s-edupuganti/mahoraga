@@ -43,6 +43,7 @@ const handOver: Reply = { tool: "screen_work", args: { task: "Open the calculato
 /** The installed Pi for the thread and for the screen work; only the models and Freefall are not. */
 async function startPi(options: {
   readonly chat: readonly Reply[];
+  readonly firstReply?: Promise<void>;
   readonly eyes?: readonly Reply[];
   readonly level?: PermissionLevel;
   readonly choice?: SessionModelSelection;
@@ -134,6 +135,7 @@ async function startPi(options: {
       ...extra,
     });
     const settled = (async () => {
+      if (who === "chat" && call === 1 && options.firstReply) await options.firstReply;
       if (cancelled) return message({ stopReason: "aborted" });
       if (reply === "waits") {
         await new Promise<void>((done) => {
@@ -795,6 +797,119 @@ test("a message that steers ends the work at once, also under an open question",
   expect(pi.result()).toContain("new message");
   expect(pi.requests.chat.at(-1)?.text).toContain("Do something else.");
   expect(pi.requests.chat.at(-1)?.text).not.toContain("said no");
+});
+
+const oldName = 'type "old.rtf"';
+const correction = "Use revised.rtf instead";
+const rawType = (line: string): Reply => ({ tool: screen("act"), args: { lines: [line] } });
+
+for (const [route, reply] of [
+  ["direct", rawType(oldName)],
+  ["fast", act(oldName)],
+  ["delegated", { tool: "screen_work", args: { task: "Enter old.rtf" } }],
+  ["task", { tool: screen("run_task"), args: { text: "Enter old.rtf" } }],
+] as const) {
+  test(`a steer holds a late ${route} Save As reply before dispatch`, async () => {
+    let release!: () => void;
+    const pi = await startPi({
+      firstReply: new Promise<void>((resolve) => (release = resolve)),
+      chat: [reply, { text: "Understood." }],
+      ...(route === "delegated" ? { choice: EYES, eyes: [act(oldName)] } : {}),
+    });
+    const running = pi.session.prompt("Save as old.rtf");
+    await until(() => pi.requests.chat.length === 1);
+    await pi.session.steer(correction);
+    release();
+    await running;
+    expect(pi.steps).toEqual([]);
+    expect(pi.requests.eyes).toEqual([]);
+    const text = pi.requests.chat.at(-1)?.text ?? "";
+    expect(text.split(correction)).toHaveLength(2);
+    expect(text).toContain("was not run");
+    expect(text).not.toContain("said no");
+  });
+}
+
+test("a steer cancels a pending direct approval and a late yes cannot authorize the replacement", async () => {
+  let approve!: (answer: boolean) => void;
+  let pending: AbortSignal | undefined;
+  const pi = await startPi({
+    level: "look",
+    answer: (_message, signal) => {
+      if (pending) return Promise.resolve(true);
+      pending = signal;
+      return new Promise<boolean>((resolve) => (approve = resolve));
+    },
+    chat: [act(oldName), rawType('type "revised.rtf"')],
+  });
+  const running = pi.session.prompt("Save as old.rtf");
+  await until(() => pi.asked.length === 1);
+  await pi.session.steer(correction);
+  approve(true); // Deliberately disregard dialog cancellation.
+  await running;
+  expect(pi.steps).toEqual(['type "revised.rtf"']);
+  expect(pending?.aborted).toBe(true);
+  expect(pi.asked).toHaveLength(2);
+  expect(pi.requests.chat[1]?.text.split(correction)).toHaveLength(2);
+  expect(pi.requests.chat[1]?.text).not.toContain("said no");
+});
+
+test("two steers keep both superseded Save As replies out of the screen queue", async () => {
+  let release!: () => void;
+  const pi = await startPi({
+    firstReply: new Promise<void>((resolve) => (release = resolve)),
+    chat: [rawType(oldName), rawType('type "draft.rtf"'), rawType('type "final.rtf"')],
+  });
+  const running = pi.session.prompt("Save as old.rtf");
+  await until(() => pi.requests.chat.length === 1);
+  await pi.session.steer("Use draft.rtf");
+  await pi.session.steer("Use final.rtf instead");
+  release();
+  await running;
+  expect(pi.steps).toEqual(['type "final.rtf"']);
+  const last = pi.requests.chat.at(-1)?.text ?? "";
+  expect(last.split("Use draft.rtf")).toHaveLength(2);
+  expect(last.split("Use final.rtf instead")).toHaveLength(2);
+});
+
+test("rebuilding the queue drops an old steer count and preserves the follow-up after the correction", async () => {
+  let release!: () => void;
+  const pi = await startPi({
+    firstReply: new Promise<void>((resolve) => (release = resolve)),
+    chat: [rawType(oldName), rawType('type "revised.rtf"')],
+  });
+  const running = pi.session.prompt("Save as old.rtf");
+  await until(() => pi.requests.chat.length === 1);
+  const later = "Tell me when it is done.";
+  await pi.session.followUp(later);
+  await pi.session.steer("Use draft.rtf");
+  await pi.session.steer(correction);
+  // The desktop rebuilds Pi's queue from the remaining entries after an edit.
+  pi.session.clearQueue();
+  await pi.session.followUp(later);
+  await pi.session.steer(correction);
+  release();
+  await running;
+  expect(pi.steps).toEqual(['type "revised.rtf"']);
+  expect(pi.requests.chat[1]?.text).toContain(correction);
+  expect(pi.requests.chat[1]?.text).not.toContain(later);
+  expect(pi.requests.chat.at(-1)?.text.split(later)).toHaveLength(2);
+  expect(pi.requests.chat.at(-1)?.text).not.toContain("Use draft.rtf");
+});
+
+test("an ordinary queued follow-up lets the pending Save As finish", async () => {
+  let release!: () => void;
+  const pi = await startPi({
+    firstReply: new Promise<void>((resolve) => (release = resolve)),
+    chat: [rawType(oldName)],
+  });
+  const running = pi.session.prompt("Save as old.rtf");
+  await until(() => pi.requests.chat.length === 1);
+  await pi.session.followUp("Tell me when it is done.");
+  release();
+  await running;
+  expect(pi.steps).toEqual([oldName]);
+  expect(pi.requests.chat.at(-1)?.text).toContain("Tell me when it is done.");
 });
 
 test("going back to the chat's model ends work that another one had begun", async () => {

@@ -6,6 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import {
   createNamedThread,
+  desktopShortcut,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
@@ -53,7 +54,7 @@ function newestTurn({ messages }: ScriptedChatRequest) {
 
 async function setUp(
   options: readonly string[],
-  steps: (prompt: string) => readonly ScriptedReply[],
+  steps: (prompt: string) => readonly (ScriptedReply | Promise<ScriptedReply>)[],
 ) {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
@@ -624,6 +625,41 @@ test("Drive keeps the exact typing refusal and one check without replaying the i
       Date.parse(checked![1]!) - Date.parse(finished![1]!),
     );
   } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
+
+test("steering in the composer holds the old Save As reply before it reaches Freefall", async () => {
+  const original = "Save as old.rtf";
+  const corrected = "Use revised.rtf instead";
+  let release!: (reply: ScriptedReply) => void;
+  const pending = new Promise<ScriptedReply>((resolve) => (release = resolve));
+  const app = await setUp(["picked=drive"], (prompt) => (prompt === original ? [pending] : []));
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Steering");
+    await send(window, original);
+    await expect.poll(() => app.requestsFor(original).length).toBe(1);
+    const composer = window.getByTestId("composer");
+    await composer.fill(corrected);
+    await composer.press(desktopShortcut("Enter"));
+    const transcript = window.getByTestId("transcript");
+    await expect(transcript).toContainText(corrected);
+    release({ tool: "screen_do", args: { lines: ['type "old.rtf"'] } });
+    await expect(transcript).toContainText("Finished: " + corrected);
+    expect(await app.log()).not.toMatch(/ step\.started .*freefall_act/);
+    const replies = app.requestsFor(corrected);
+    expect(replies).toHaveLength(1);
+    expect(
+      replies[0]?.messages.filter(({ role, content }) => role === "user" && content === corrected),
+    ).toHaveLength(1);
+    expect(replies[0]?.messages.find(({ role }) => role === "tool")?.content).toContain(
+      "was not run",
+    );
+  } finally {
+    release({ text: "Cancelled" });
     await harness.close();
     await app.server.close();
   }

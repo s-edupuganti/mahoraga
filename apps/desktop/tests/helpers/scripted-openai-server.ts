@@ -29,7 +29,7 @@ export interface ScriptedOpenAiServer {
  * real pi agent loop runs real tools without a provider login.
  */
 export async function startScriptedOpenAiServer(
-  reply: (request: ScriptedChatRequest) => ScriptedReply,
+  reply: (request: ScriptedChatRequest) => ScriptedReply | Promise<ScriptedReply>,
   options: { /** The only key accepted; any key is when omitted. */ readonly apiKey?: string } = {},
 ): Promise<ScriptedOpenAiServer> {
   const requests: ScriptedChatRequest[] = [];
@@ -39,7 +39,7 @@ export async function startScriptedOpenAiServer(
     request.on("data", (chunk: Buffer) => {
       body += chunk.toString();
     });
-    request.on("end", () => {
+    const send = async () => {
       if (
         options.apiKey &&
         (request.headers["x-api-key"] ?? request.headers.authorization?.replace(/^Bearer /, "")) !==
@@ -64,7 +64,8 @@ export async function startScriptedOpenAiServer(
         ),
       };
       requests.push(scripted);
-      const next = reply(scripted);
+      const next = await reply(scripted);
+      if (response.destroyed) return;
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       const chunk = (delta: unknown, finishReason: string | null) =>
         response.write(
@@ -97,6 +98,11 @@ export async function startScriptedOpenAiServer(
         chunk({}, "stop");
       }
       response.end("data: [DONE]\n\n");
+    };
+    request.on("end", () => {
+      void send().catch((error: unknown) => {
+        response.destroy(error instanceof Error ? error : new Error(String(error)));
+      });
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

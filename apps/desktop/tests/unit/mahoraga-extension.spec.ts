@@ -61,6 +61,7 @@ async function load(
   const ctx = (hasUI: boolean) => ({
     cwd: "/project",
     hasUI,
+    hasPendingMessages: () => false,
     // As Pi does it: a stopped run's signal is gone once the run is over.
     get signal() {
       return runSignal;
@@ -90,6 +91,7 @@ async function load(
     stopWith: (signal: AbortSignal | undefined) => {
       runSignal = signal;
     },
+    steer: () => handlers.get("input")?.({ type: "input", streamingBehavior: "steer" }, ctx(true)),
     /** A new message from the person, as Pi reports it when the agent takes it up. */
     say: () =>
       handlers.get("message_start")?.(
@@ -1255,4 +1257,57 @@ test("an expired batch question cannot grant Drive to the next request", async (
   expect(isHeld(await pending)).toBe(true);
   harness.setAnswer(false);
   expect(isHeld(await harness.call(screen("act"), { lines: ["press esc"] }))).toBe(true);
+});
+
+test("a steer holds the queued screen step without cancelling a terminal question", async () => {
+  const harness = await load("look");
+  let yes!: (answer: boolean) => void;
+  harness.setAnswer(new Promise<boolean>((resolve) => (yes = resolve)));
+  const terminal = harness.call("bash", { command: "npm test" });
+  const queued = harness.call(screen("act"), { lines: ['type "old.rtf"'] }, true, "t2");
+  await expect.poll(() => harness.asked.length).toBe(1);
+  await harness.steer();
+  yes(true);
+  expect(await terminal).toBeUndefined();
+  expect(isHeld(await queued)).toBe(true);
+  expect(harness.asked).toHaveLength(1);
+});
+
+test("steering holds screen writes in this thread until Pi takes up the new message, preserving cleanup", async () => {
+  const harness = await load("drive");
+  const other = await harness.otherThread();
+  const input = { lines: ['type "name.rtf"'] };
+  await harness.steer();
+  for (const tool of [screen("act"), screen("set_mode"), screen("unknown"), "screen_task"]) {
+    expect(isHeld(await harness.call(tool, input)), tool).toBe(true);
+  }
+  for (const tool of [screen("stop"), screen("task_status"), screen("observe")]) {
+    expect(await harness.call(tool, {}), tool).toBeUndefined();
+  }
+  expect(await other.call(screen("act"), input)).toBeUndefined();
+  await harness.say();
+  expect(await harness.call(screen("act"), input)).toBeUndefined();
+  expect(harness.asked).toEqual([]);
+});
+
+test("a steer between the final approval check and the answer to Pi still holds the step", async () => {
+  const harness = await load("look");
+  let yes!: (answer: boolean) => void;
+  harness.setAnswer(new Promise<boolean>((resolve) => (yes = resolve)));
+  // Signal at the last synchronous inspection of the command, without depending on
+  // the number of promises between the dialog and the reply to Pi.
+  let rechecking = false;
+  const pending = harness.call(screen("act"), {
+    get lines() {
+      if (rechecking) {
+        rechecking = false;
+        queueMicrotask(() => harness.steer());
+      }
+      return ['type "old.rtf"'];
+    },
+  });
+  await expect.poll(() => harness.asked.length).toBe(1);
+  rechecking = true;
+  yes(true);
+  expect(isHeld(await pending)).toBe(true);
 });
