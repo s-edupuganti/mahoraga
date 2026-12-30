@@ -3,6 +3,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { surfaceOf } from "../../contracts/tool-surface";
 import {
   createNamedThread,
   desktopShortcut,
@@ -103,6 +104,23 @@ for (const late of ["observe", "tasks"] as const) {
         await composer.fill(words);
         await composer.press("Enter");
       };
+      // The tools start before their list reaches the chat, so ask until it is there. Each question
+      // is answered before the next one.
+      const screenIsOffered = async (phase: string) => {
+        let asks = 0;
+        await expect
+          .poll(
+            async () => {
+              const probe = `Offered ${phase} ${(asks += 1)}`;
+              await send(probe);
+              const answer = transcript.getByText(new RegExp(`${probe}: (?:yes|no)$`));
+              await expect(answer).toBeVisible({ timeout: 20_000 });
+              return answer.textContent();
+            },
+            { timeout: 60_000 },
+          )
+          .toContain(": yes");
+      };
       const openSetup = async () => {
         await window.keyboard.press(desktopShortcut(","));
         const settings = window.getByTestId("settings-surface");
@@ -117,6 +135,8 @@ for (const late of ["observe", "tasks"] as const) {
       await test.step("the first Freefall is ready in Drive", async () => {
         await createNamedThread(window, "Screen thread");
         await expect.poll(connections, { timeout: 20_000 }).toBeGreaterThan(0);
+        await screenIsOffered("first");
+        expect(await input()).toBe("");
         await send("Before");
         await expect(transcript).toContainText("Screen said: wrote Before");
         await openSetup();
@@ -179,6 +199,12 @@ for (const late of ["observe", "tasks"] as const) {
         await backToChat();
         await send("During");
         await expect(transcript).toContainText("No screen for: During");
+        const during = server.requests.filter(
+          ({ toolNames, messages }) =>
+            toolNames.includes("bash") && messages.at(-1)?.content === "During",
+        );
+        expect(during).toHaveLength(1);
+        expect(during[0]?.toolNames.filter((name) => surfaceOf(name) === "screen")).toEqual([]);
         await expect(window.getByTestId("lost-screen")).toContainText(
           "Freefall is waiting for a permission from macOS",
         );
@@ -194,13 +220,7 @@ for (const late of ["observe", "tasks"] as const) {
         await expect(setup.getByText(READY)).toBeVisible();
         await expect(setup.getByText("Background is on")).toBeVisible();
         await backToChat();
-        // The tools start before their list reaches the chat, so ask until it is there.
-        let asks = 0;
-        await expect(async () => {
-          const probe = `Offered ${(asks += 1)}`;
-          await send(probe);
-          await expect(transcript).toContainText(`${probe}: yes`, { timeout: 2_000 });
-        }).toPass({ timeout: 30_000 });
+        await screenIsOffered("again");
         expect(await input()).toBe(inputBefore);
         await send("After");
         await expect(transcript).toContainText("Screen said: wrote After");
