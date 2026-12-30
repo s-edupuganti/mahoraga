@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -61,20 +61,26 @@ async function openSecondWindow({ electronApp }: DesktopHarness) {
   return { page, firstId, secondId };
 }
 
-async function start(level: string, steps: readonly ScriptedReply[]) {
+/** `held` is the number of a model reply that waits for `letReply`. */
+async function start(level: string, steps: readonly ScriptedReply[], held?: number) {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("screen-bar");
   const home = await mkdtemp(join(tmpdir(), "sb-"));
-  const freefall = await makeFreefall(home);
+  const freefall = await makeFreefall(home, { mcp: ["record-tools"] });
   await freefall.allow();
   await mkdir(freefall.markerDir, { recursive: true });
   const hold = join(freefall.markerDir, "hold");
   await writeFile(hold, "");
-  const server = await startScriptedOpenAiServer((request) => {
+  let letReply = () => {};
+  const replyLet = new Promise<void>((resolve) => {
+    letReply = resolve;
+  });
+  const server = await startScriptedOpenAiServer(async (request) => {
     if (!request.toolNames.includes(screen("act"))) return { text: "Thread title" };
     const asked = request.messages.map(({ role }) => role).lastIndexOf("user");
     const done = request.messages.slice(asked).filter((message) => message.role === "tool");
+    if (done.length === held) await replyLet;
     return steps[done.length] ?? { text: DONE };
   });
   await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
@@ -138,6 +144,18 @@ async function start(level: string, steps: readonly ScriptedReply[]) {
       await composer.press("Enter");
     },
     launch,
+    letReply,
+    sizes: () =>
+      harness.electronApp.evaluate(
+        () =>
+          (globalThis as { __screenBarSizes?: { width: number; onTop: boolean }[] })
+            .__screenBarSizes ?? [],
+      ),
+    /** Freefall got an action, which waits there while it is held. */
+    actionArrived: () =>
+      expect
+        .poll(() => readFile(join(freefall.markerDir, "tools.txt"), "utf8").catch(() => ""))
+        .toContain("freefall_act"),
     hold: () => writeFile(hold, ""),
     release: () => rm(hold),
     expectBar: async () => {
@@ -187,22 +205,14 @@ test("the window makes room while the agent acts and comes back after the run", 
   }
 });
 
-test("Stop on the bar stops the run that is acting, whichever thread is open", async () => {
+test("Stop on the bar stops the run that is acting", async () => {
   test.setTimeout(120_000);
   const app = await start("drive", [LOOK, LIVE, ACT]);
   try {
-    const other = await getDesktopState(app.page);
-    await createNamedThread(app.page, "Acting thread");
-    const acting = await getDesktopState(app.page);
     await app.send("Open Calculator.");
     await app.expectBar();
-    await app.page.evaluate((target) => globalThis.window.piApp?.selectSession(target), {
-      workspaceId: other.selectedWorkspaceId,
-      sessionId: other.selectedSessionId,
-    });
     await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
     await app.expectBack();
-    await app.page.locator(`.session-row[data-session-id="${acting.selectedSessionId}"]`).click();
     await expect(app.page.getByTestId("send")).toHaveAttribute("aria-label", "Send message");
     await expect(app.page.getByTestId("transcript")).toContainText("Open Calculator.");
     await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
@@ -218,11 +228,8 @@ test("a run that only looks never shrinks the window", async () => {
     await app.send("What is on the screen?");
     await expect(app.page.getByTestId("transcript")).toContainText(DONE);
     await app.expectBack();
-    const sizes = await app.harness.electronApp.evaluate(
-      () =>
-        (globalThis as { __screenBarSizes?: { width: number; onTop: boolean }[] }).__screenBarSizes,
-    );
-    expect(sizes?.filter(({ width, onTop }) => width < 560 || onTop)).toEqual([]);
+    const sizes = await app.sizes();
+    expect(sizes.filter(({ width, onTop }) => width < 560 || onTop)).toEqual([]);
   } finally {
     await app.close();
   }
@@ -252,9 +259,10 @@ test("terminal work gives the window back while the run goes on, and the next sc
 
 test("a stopped Freefall gives the window back with its Reopen button, while the run goes on", async () => {
   test.setTimeout(120_000);
-  const app = await start("drive", [LOOK, LIVE, ACT, ACT, COMMAND]);
+  // The model says nothing after the refused step until the window has been checked.
+  const app = await start("drive", [LOOK, LIVE, ACT], 3);
   try {
-    await app.send("Open Calculator twice.");
+    await app.send("Open Calculator.");
     await app.expectBar();
     await app.freefall.stop();
     await app.release();
@@ -263,48 +271,86 @@ test("a stopped Freefall gives the window back with its Reopen button, while the
       app.page.getByRole("button", { name: "Reopen Freefall to continue" }),
     ).toBeVisible();
     await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
+    app.letReply();
     await expect(app.page.getByTestId("transcript")).toContainText(DONE);
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("only the window that shows the thread is a bar, and the bar follows the thread", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  try {
+    const threadOf = async (page: typeof app.page) => {
+      const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(page);
+      return { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId };
+    };
+    const show = (page: typeof app.page, thread: Awaited<ReturnType<typeof threadOf>>) =>
+      page.evaluate((target) => globalThis.window.piApp?.selectSession(target), thread);
+    const other = await threadOf(app.page);
+    await createNamedThread(app.page, "Acting thread");
+    const acting = await threadOf(app.page);
+    const { page, firstId, secondId } = await openSecondWindow(app.harness);
+    const isBar = (id: number) =>
+      expect
+        .poll(() => placeOf(app.harness, id))
+        .toMatchObject({ bounds: { width: 420, height: 64 }, onTop: true });
+    const isFull = (id: number, { bounds }: typeof app.before) =>
+      expect.poll(() => placeOf(app.harness, id)).toMatchObject({ bounds, onTop: false });
+    // The second window opened last, so it is the active one. It shows another thread.
+    await show(page, other);
+    const secondBefore = await placeOf(app.harness, secondId);
+
+    await app.send("Open Calculator.");
+    await isBar(firstId);
+    await isFull(secondId, secondBefore);
+    await expect(page.getByTestId("screen-bar")).toHaveCount(0);
+
+    await show(app.page, other);
+    await isFull(firstId, app.before);
+    await isFull(secondId, secondBefore);
+    await expect(app.bar).toHaveCount(0);
+
+    await show(page, acting);
+    await isBar(secondId);
+    await isFull(firstId, app.before);
+    await app.release();
+    await isFull(secondId, secondBefore);
+    await expect(page.getByTestId("transcript")).toContainText(DONE);
   } finally {
     await app.close();
   }
 });
 
-test("only the window that shows the thread shrinks, and none does when no window shows it", async () => {
+test("a run whose thread is not open never shrinks the window", async () => {
   test.setTimeout(120_000);
-  const app = await start("drive", [LOOK, LIVE, ACT]);
+  const app = await start("drive", [LOOK, LIVE, ACT], 2);
   try {
-    const other = await getDesktopState(app.page);
+    const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(app.page);
     await createNamedThread(app.page, "Acting thread");
-    const { page, firstId, secondId } = await openSecondWindow(app.harness);
-    const show = (window: typeof page) =>
-      window.evaluate((target) => globalThis.window.piApp?.selectSession(target), {
-        workspaceId: other.selectedWorkspaceId,
-        sessionId: other.selectedSessionId,
-      });
-    // The second window opened last, so it is the active one. It shows another thread.
-    await show(page);
-    const secondBefore = await placeOf(app.harness, secondId);
+    const acting = (await getDesktopState(app.page)).selectedSessionId;
     await app.send("Open Calculator.");
-    await expect
-      .poll(() => placeOf(app.harness, firstId))
-      .toMatchObject({ bounds: { width: 420, height: 64 }, onTop: true });
-    expect((await placeOf(app.harness, secondId)).bounds).toEqual(secondBefore.bounds);
-    await expect(page.getByTestId("screen-bar")).toHaveCount(0);
+    await app.page.evaluate((target) => globalThis.window.piApp?.selectSession(target), {
+      workspaceId: selectedWorkspaceId,
+      sessionId: selectedSessionId,
+    });
+    app.letReply();
+    await app.actionArrived();
     await app.release();
     await expect
-      .poll(() => placeOf(app.harness, firstId))
-      .toMatchObject({ bounds: app.before.bounds, onTop: false });
-
-    await app.hold();
-    await app.send("Do it again.");
-    await show(app.page);
-    await expect(app.bar).toHaveCount(0);
-    await app.page.waitForTimeout(3_000);
-    for (const id of [firstId, secondId]) {
-      expect(await placeOf(app.harness, id)).toMatchObject({ onTop: false });
-    }
-    await app.release();
+      .poll(async () => {
+        const { workspaces } = await getDesktopState(app.page);
+        return workspaces.flatMap(({ sessions }) => sessions).find(({ id }) => id === acting)
+          ?.status;
+      })
+      .toBe("idle");
+    expect((await app.sizes()).filter(({ width, onTop }) => width < 560 || onTop)).toEqual([]);
+    await app.page.locator(`.session-row[data-session-id="${acting}"]`).click();
+    await expect(app.page.getByTestId("transcript")).toContainText(DONE);
   } finally {
+    app.letReply();
     await app.close();
   }
 });

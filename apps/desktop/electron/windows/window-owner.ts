@@ -39,6 +39,8 @@ export interface WindowStateOwner {
 export interface WindowOwnerOptions {
   readonly onActiveWindowChanged?: (window: BrowserWindow | null) => void;
   readonly onWindowClosed?: (window: BrowserWindow) => void;
+  /** A window went to another thread or view. */
+  readonly onViewChanged?: () => void;
 }
 
 export interface WindowActionOptions {
@@ -98,7 +100,7 @@ export class WindowOwner {
     const webContentsId = window.webContents.id;
     this.windows.add(window);
     this.windowIds.set(window, webContentsId);
-    this.views.set(webContentsId, this.resolveView(sourceView));
+    this.setView(webContentsId, this.resolveView(sourceView));
     this.setActiveWindow(window);
     this.attachStatePublisher(window);
     this.attachActivationTracking(window);
@@ -209,20 +211,22 @@ export class WindowOwner {
     return [...this.windows].some(
       (window) =>
         this.showsSession(window, sessionRef) &&
+        !window.isMinimized() &&
         window.isVisible() &&
         window.webContents.id !== this.activeActionWebContentsId,
     );
   }
 
-  /** The window that has this thread open, the active one first; never a minimized one. */
-  windowShowing(sessionRef: SessionRef): BrowserWindow | null {
-    const shows = (window: BrowserWindow) => this.showsSession(window, sessionRef);
-    const active = this.active();
-    return active && shows(active) ? active : ([...this.windows].find(shows) ?? null);
+  /** The windows that have this thread open, the active one first. */
+  windowsShowing(sessionRef: SessionRef): readonly BrowserWindow[] {
+    const isActive = (window: BrowserWindow) => Number(window === this.activeWindow);
+    return [...this.windows]
+      .filter((window) => this.showsSession(window, sessionRef))
+      .sort((a, b) => isActive(b) - isActive(a));
   }
 
   private showsSession(window: BrowserWindow, sessionRef: SessionRef): boolean {
-    if (!canPublishToWindow(window) || window.isMinimized()) return false;
+    if (!canPublishToWindow(window)) return false;
     const view = this.views.get(window.webContents.id);
     return (
       view?.activeView === "threads" &&
@@ -320,6 +324,18 @@ export class WindowOwner {
     }
   }
 
+  private setView(webContentsId: number, view: WindowViewState): void {
+    const before = this.views.get(webContentsId);
+    this.views.set(webContentsId, view);
+    if (
+      before?.activeView !== view.activeView ||
+      before.selectedWorkspaceId !== view.selectedWorkspaceId ||
+      before.selectedSessionId !== view.selectedSessionId
+    ) {
+      this.options.onViewChanged?.();
+    }
+  }
+
   private resolveView(sourceView?: DesktopAppViewState): WindowViewState {
     const state = this.stateOwner.snapshot();
     return viewFromState(
@@ -346,7 +362,7 @@ export class WindowOwner {
 
   private projectAndRemember(webContentsId: number, state: DesktopAppState): DesktopAppState {
     const projected = this.projectState(webContentsId, state);
-    this.views.set(webContentsId, viewFromState(projected));
+    this.setView(webContentsId, viewFromState(projected));
     return projected;
   }
 
@@ -363,7 +379,7 @@ export class WindowOwner {
         ? viewFromState(state)
         : (this.views.get(webContentsId) ?? viewFromState(state));
     const projected = this.projectState(webContentsId, state, view);
-    this.views.set(webContentsId, viewFromState(projected));
+    this.setView(webContentsId, viewFromState(projected));
     const pushed = stateForPush(projected);
     if (this.lastPublishedCatalog.get(webContentsId) === projected.runtimeByWorkspace) {
       const { runtimeByWorkspace: _unchanged, ...withoutCatalog } = pushed;
@@ -452,7 +468,7 @@ export class WindowOwner {
     this.setActiveWindow(window);
     this.applyViewToStateOwner(window.webContents.id);
     this.stateOwner.handleWindowActivation();
-    this.views.set(window.webContents.id, viewFromState(this.stateOwner.snapshot()));
+    this.setView(window.webContents.id, viewFromState(this.stateOwner.snapshot()));
   }
 
   private applyDeferredActivation(): boolean {
@@ -508,7 +524,7 @@ export class WindowOwner {
     const webContentsId = window.webContents.id;
     const previousView = this.views.get(webContentsId);
     const projected = this.projectState(webContentsId, state, viewFromState(state), previousView);
-    this.views.set(webContentsId, viewFromState(projected));
+    this.setView(webContentsId, viewFromState(projected));
     this.publishState(window, projected);
     this.publishTranscriptSoon(window);
     return projected;

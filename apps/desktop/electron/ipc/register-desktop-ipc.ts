@@ -209,7 +209,7 @@ export interface DesktopIpcCapabilities {
   readonly screenSetup: ScreenSetupCapability;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
-  readonly screenBar: Pick<ScreenBar, "leave" | "runIn" | "stateFor">;
+  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
@@ -882,9 +882,7 @@ export function registerDesktopIpc({
   );
 
   ipcMain.handle(desktopIpc.cancelCurrentRun, (event) => {
-    const target =
-      capabilities.screenBar.runIn(senderWindow(windows, event)) ??
-      windows.targetForSender(event.sender);
+    const target = windows.targetForSender(event.sender);
     // A long slash command can still own the serialized action queue.
     // Stop must bypass that queue and cancel the captured target immediately.
     return immediate(event, () => owners.conversation.cancelCurrentRun(target));

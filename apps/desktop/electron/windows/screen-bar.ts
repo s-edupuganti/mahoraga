@@ -77,12 +77,18 @@ export class ScreenRuns {
       .map(({ sessionRef, named }) => ({ sessionRef, words: named?.words }));
   }
 
-  get unsettled(): boolean {
-    return [...this.runs.values()].some(isUnsettled);
+  /** The keys of runs whose action may still be held back. */
+  get unsettled(): readonly string[] {
+    return this.keysOf(isUnsettled);
   }
 
-  get leaving(): boolean {
-    return [...this.runs.values()].some((run) => run.leaving);
+  /** The keys of runs that went on to something other than the screen. */
+  get leaving(): readonly string[] {
+    return this.keysOf((run) => run.leaving);
+  }
+
+  private keysOf(matches: (run: ScreenRun) => boolean): readonly string[] {
+    return [...this.runs].filter(([, run]) => matches(run)).map(([key]) => key);
   }
 
   sessionEvent(event: SessionDriverEvent): void {
@@ -162,18 +168,16 @@ export class ScreenRuns {
     }
   }
 
-  settle(): void {
-    for (const run of this.runs.values()) {
-      if (isUnsettled(run)) run.acted = true;
-    }
+  settle(key: string): void {
+    const run = this.runs.get(key);
+    if (run && isUnsettled(run)) run.acted = true;
   }
 
-  leave(): void {
-    for (const run of this.runs.values()) {
-      if (!run.leaving) continue;
-      run.leaving = false;
-      run.acted = false;
-    }
+  leave(key: string): void {
+    const run = this.runs.get(key);
+    if (!run?.leaving) return;
+    run.leaving = false;
+    run.acted = false;
   }
 
   dismiss(): void {
@@ -186,9 +190,10 @@ export class ScreenRuns {
 export interface ScreenBar {
   sessionEvent(event: SessionDriverEvent): void;
   stateChanged(state: DesktopAppState): void;
+  /** A window went to another thread or view. */
+  windowsChanged(): void;
   leave(): void;
   stateFor(window: BrowserWindow): ScreenBarState | null;
-  runIn(window: BrowserWindow): SessionRef | undefined;
 }
 
 interface ShrunkWindow {
@@ -201,8 +206,8 @@ interface ShrunkWindow {
 }
 
 export function createScreenBar(options: {
-  /** The window that shows this thread, if one does. */
-  readonly windowShowing: (sessionRef: SessionRef) => BrowserWindow | null;
+  /** The windows that have this thread open, the active one first. */
+  readonly windowsShowing: (sessionRef: SessionRef) => readonly BrowserWindow[];
   readonly workAreaOf: (bounds: Rectangle) => Rectangle;
 }): ScreenBar {
   const runs = new ScreenRuns();
@@ -222,8 +227,10 @@ export function createScreenBar(options: {
   };
 
   const shrink = ({ sessionRef, words }: ScreenRuns["shown"][number]) => {
-    const window = options.windowShowing(sessionRef);
-    if (!window || window.isDestroyed() || window.isMinimized() || window.isFullScreen()) return;
+    const window = options
+      .windowsShowing(sessionRef)
+      .find((open) => !open.isDestroyed() && !open.isMinimized() && !open.isFullScreen());
+    if (!window) return;
     const bounds = window.getBounds();
     const [width = bounds.width, height = bounds.height] = window.getContentSize();
     const zoom = window.webContents.getZoomFactor();
@@ -258,22 +265,27 @@ export function createScreenBar(options: {
     publish(window, null);
   };
 
-  const after = (ms: number, change: () => void) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    return (wanted: boolean) => {
-      if (!wanted) {
+  /** Makes a change to each run that has stayed on the list this long, by a timer of its own. */
+  const afterEach = (ms: number, change: (key: string) => void) => {
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    return (keys: readonly string[]) => {
+      for (const [key, timer] of timers) {
+        if (keys.includes(key)) continue;
         clearTimeout(timer);
-        timer = undefined;
-        return;
+        timers.delete(key);
       }
-      timer ??= setTimeout(() => {
-        timer = undefined;
-        update(change);
-      }, ms);
+      for (const key of keys) {
+        if (timers.has(key)) continue;
+        const fire = () => {
+          timers.delete(key);
+          update(() => change(key));
+        };
+        timers.set(key, setTimeout(fire, ms));
+      }
     };
   };
-  const settleSoon = after(SETTLE_MS, () => runs.settle());
-  const leaveSoon = after(LEAVE_MS, () => runs.leave());
+  const settleSoon = afterEach(SETTLE_MS, (key) => runs.settle(key));
+  const leaveSoon = afterEach(LEAVE_MS, (key) => runs.leave(key));
 
   const update = (change: () => void) => {
     try {
@@ -281,8 +293,11 @@ export function createScreenBar(options: {
       settleSoon(runs.unsettled);
       leaveSoon(runs.leaving);
       const { shown } = runs;
-      const key = shrunk && sessionKey(shrunk.sessionRef);
-      const current = shown.find(({ sessionRef }) => sessionKey(sessionRef) === key);
+      const bar = shrunk;
+      const current =
+        bar &&
+        options.windowsShowing(bar.sessionRef).includes(bar.window) &&
+        shown.find(({ sessionRef }) => sessionKey(sessionRef) === sessionKey(bar.sessionRef));
       if (!current) {
         restore();
         // Only one window is a bar at a time, as they would cover each other.
@@ -290,9 +305,9 @@ export function createScreenBar(options: {
           shrink(run);
           if (shrunk) break;
         }
-      } else if (shrunk && shrunk.state.words !== current.words) {
-        shrunk.state = { ...shrunk.state, words: current.words };
-        publish(shrunk.window, shrunk.state);
+      } else if (bar.state.words !== current.words) {
+        bar.state = { ...bar.state, words: current.words };
+        publish(bar.window, bar.state);
       }
     } catch (error) {
       console.error("[screen-bar] could not update the window", error);
@@ -302,8 +317,8 @@ export function createScreenBar(options: {
   return {
     sessionEvent: (event) => update(() => runs.sessionEvent(event)),
     stateChanged: (state) => update(() => runs.stateChanged(state)),
+    windowsChanged: () => update(() => undefined),
     leave: () => update(() => runs.dismiss()),
     stateFor: (window) => (shrunk?.window === window ? shrunk.state : null),
-    runIn: (window) => (shrunk?.window === window ? shrunk.sessionRef : undefined),
   };
 }
