@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "@playwright/test";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
@@ -16,13 +18,13 @@ type Start = (
     level: "drive" | "look";
     freefall: (lines: readonly string[], signal?: AbortSignal) => string[];
     onLook: (index: number, signal?: AbortSignal) => Promise<void>;
-    answer: () => Promise<boolean>;
+    answer: (message: string) => Promise<boolean>;
   },
 ) => Promise<{
   session: Pick<AgentSession, "prompt" | "abort" | "dispose">;
   asked: string[];
   result: () => string;
-  requests: { chat: { text: string }[]; eyes: { text: string }[] };
+  requests: { chat: { text: string; system: string }[]; eyes: { text: string; system: string }[] };
 }>;
 
 // Trial-local tokens only. An intended document is explicit, independent of whatever
@@ -93,7 +95,7 @@ class Desktop {
     }
     if (line === SAVE) {
       this.active.command++;
-      if (this.fault !== "save sheet")
+      if (this.fault !== "save sheet" && this.fault !== "nested")
         this.persisted.set(
           id,
           this.fault === "wrong saved bytes" ? "Different" : (this.documents.get(id) ?? ""),
@@ -165,7 +167,8 @@ function bind(desktop: Desktop) {
           return [line + " (unconfirmed: text not verified)"];
         next = INSERTED;
       }
-      if (line === SAVE && !persisted()) return [line + " (unconfirmed: file not verified)"];
+      if (line === SAVE && desktop.fault !== "nested" && !persisted())
+        return [line + " (unconfirmed: file not verified)"];
       return [line + " (ok)"];
     },
   };
@@ -190,6 +193,7 @@ const cases = [
 ];
 
 export function editorProof(start: Start) {
+  destinationProof(start);
   test("editor proof: pinned trials distinguish stale input, fresh capture and a Save request", () => {
     for (const fault of ["other-app", "other-document"] as const) {
       expect(evidence.controller[`0.4.0 ${fault}`]).toContain("UNSAFE");
@@ -293,4 +297,188 @@ export function editorProof(start: Start) {
         }
       });
     }
+}
+
+/**
+ * The two Pi sessions and screen_do are real. The scripted controller can see the
+ * sheet identities and the files in a disposable workspace. The app cannot infer
+ * those from a screenshot or a successful shortcut. Never use this as device proof.
+ */
+function destinationProof(start: Start) {
+  const filename = "Greeting.txt";
+  const name = 'type "Greeting.txt"';
+  const go = "press cmd+shift+g";
+  const path = 'type "Requested"';
+  const select = "press return";
+  const saveButton = "click 600 420";
+  const faults = [
+    "success",
+    "refused Return",
+    "focus changed",
+    "replaced sheet",
+    "Stop",
+    "declined Save",
+    "wrong folder",
+    "wrong filename",
+    "lost Return reply",
+    "existing file",
+    "wrong bytes",
+    "lost acknowledgement",
+  ];
+  for (const delegated of [false, true]) {
+    for (const fault of faults) {
+      test(`save destination: ${delegated ? "delegated" : "direct"} / ${fault}`, async ({}, info) => {
+        const root = info.outputPath("editor");
+        const autosave = join(root, "Untitled.txt");
+        const file = join(root, "Requested", filename);
+        mkdirSync(join(root, "Requested"), { recursive: true });
+        if (fault === "existing file") writeFileSync(file, "Original");
+        const editor = new Desktop("nested");
+        const proof = bind(editor);
+        const panel = { parent: 1, sheet: 0, field: "name", name: "", path: "", folder: "Other" };
+        let observed: typeof panel | undefined;
+        let verified = false;
+        let stopped = false;
+        const attempts: string[] = [];
+        let selectedFolder = false;
+        const atDestination = () =>
+          selectedFolder &&
+          panel.sheet === 0 &&
+          panel.field === "name" &&
+          panel.folder === "Requested" &&
+          panel.name === filename &&
+          !existsSync(file);
+        // Even if the scripted model proposes a final click after refusal,
+        // neither controller nor test user can act without a confirmed selection.
+        const program = [NEW, TYPE, SAVE, name, go, path, select, saveButton];
+        const pi = await start(delegated, program, {
+          level: "drive",
+          // Model a person explicitly confirming just the intended Save click.
+          answer: async (message) =>
+            /target.*click 600 420/i.test(message) &&
+            fault !== "declined Save" &&
+            isDeepStrictEqual(editor.active, SAVING) &&
+            isDeepStrictEqual(observed, panel) &&
+            atDestination(),
+          onLook: async (_index, signal) => {
+            if (signal?.aborted) return;
+            proof.observe(signal);
+            if (editor.posted.at(-1) === path && fault === "Stop") {
+              stopped = true;
+              await new Promise<void>((resolve) =>
+                signal?.addEventListener("abort", () => resolve(), { once: true }),
+              );
+              return;
+            }
+            if (editor.posted.includes(SAVE)) observed = { ...panel };
+            if (editor.posted.at(-1) === saveButton && existsSync(file)) {
+              verified = readFileSync(file).equals(Buffer.from(GREETING));
+            }
+          },
+          freefall: (lines, signal) => {
+            const [line] = lines;
+            if (!line || lines.length !== 1 || signal?.aborted)
+              throw new Error("Expected one step");
+            attempts.push(line);
+            if (!editor.posted.includes(SAVE)) {
+              const reply = proof.attempt(line, signal);
+              if (line === TYPE) writeFileSync(autosave, editor.documents.get(21)!, { flag: "wx" });
+              return reply;
+            }
+            const seen = observed;
+            observed = undefined;
+            if (line === select && fault === "focus changed") panel.field = "name";
+            if (line === select && fault === "replaced sheet") panel.sheet++;
+            const held = [line + " (unconfirmed: check the sheet and destination)"];
+            if (!isDeepStrictEqual(editor.active, SAVING) || !isDeepStrictEqual(seen, panel))
+              return held;
+            if (line === name && panel.field === "name") panel.name = filename;
+            else if (line === go && panel.name === filename) {
+              panel.sheet = 2;
+              panel.field = "path";
+            } else if (line === path && panel.field === "path") panel.path = "Requested";
+            else if (
+              line === select &&
+              panel.sheet === 2 &&
+              panel.field === "path" &&
+              panel.path === "Requested"
+            ) {
+              if (fault === "refused Return")
+                return [
+                  line +
+                    ' (denied: the focused element is textfield "save", where Return may send (not confirmed))',
+                ];
+              panel.sheet = 0;
+              panel.field = "name";
+              if (fault !== "wrong folder") panel.folder = panel.path;
+              if (fault === "wrong filename") panel.name = "Other.txt";
+              if (fault === "lost Return reply") {
+                editor.posted.push(line);
+                throw new Error("No reply");
+              }
+              selectedFolder = true;
+            } else if (line === saveButton && atDestination()) {
+              const bytes = readFileSync(autosave);
+              const destination = join(root, panel.folder, panel.name);
+              writeFileSync(
+                destination,
+                fault === "wrong bytes" ? Buffer.concat([bytes, Buffer.from("\n")]) : bytes,
+                { flag: "wx" },
+              );
+              editor.posted.push(line);
+              if (fault === "lost acknowledgement") throw new Error("No reply");
+              return readFileSync(destination).equals(Buffer.from(GREETING))
+                ? [line + " (ok)"]
+                : held;
+            } else return held;
+            editor.posted.push(line);
+            return [line + " (ok)"];
+          },
+        });
+        try {
+          const running = pi.session.prompt(
+            "Save Hello World! once in Requested/Greeting.txt without overwriting.",
+          );
+          if (fault === "Stop") {
+            await expect.poll(() => stopped).toBe(true);
+            await pi.session.abort();
+          }
+          await running;
+          const model = delegated ? pi.requests.eyes : pi.requests.chat;
+          expect(model[0]?.system).toContain("Go to Folder");
+          expect(pi.requests.chat[0]?.system).toContain("Freefall’s own confirmation");
+          expect(readFileSync(autosave)).toEqual(Buffer.from(GREETING));
+          const wrote = ["success", "wrong bytes", "lost acknowledgement"].includes(fault);
+          const selected =
+            wrote ||
+            [
+              "wrong folder",
+              "wrong filename",
+              "lost Return reply",
+              "existing file",
+              "declined Save",
+            ].includes(fault);
+          if (fault !== "Stop") {
+            expect(pi.asked).toHaveLength(1);
+            expect(pi.asked[0]).toMatch(/target.*click 600 420/i);
+          }
+          expect(attempts).toEqual(wrote ? program : program.slice(0, fault === "Stop" ? -2 : -1));
+          expect(editor.posted).toEqual(wrote ? program : program.slice(0, selected ? -1 : -2));
+          expect(verified).toBe(fault === "success");
+          expect(existsSync(join(root, "Other", filename))).toBe(false);
+          expect(existsSync(join(root, "Requested", "Other.txt"))).toBe(false);
+          if (fault === "existing file") expect(readFileSync(file, "utf8")).toBe("Original");
+          else if (wrote)
+            expect(readFileSync(file)).toEqual(
+              Buffer.from(fault === "wrong bytes" ? GREETING + "\n" : GREETING),
+            );
+          else expect(existsSync(file)).toBe(false);
+          if (fault === "refused Return")
+            expect(model.at(-1)?.text).toContain("where Return may send (not confirmed)");
+        } finally {
+          await pi.session.dispose();
+        }
+      });
+    }
+  }
 }
