@@ -14,6 +14,59 @@ const STEADY_MS = 5_000;
 /** For what a browser needs to tell what happened, on top of the settle time. */
 const PAGE_MS = 2_000;
 const ACTING_MODES = new Set(["background", "drive"]);
+const POINT_MODES = new Set(["guide", "dry-run"]);
+
+// Freefall 0.4's menu_state, verified focus and readback notes, in wire order. A field
+// name is quoted screen text, not a status. Never accept an arbitrary suffix after it.
+const ACKNOWLEDGED = new RegExp(
+  "^ok" +
+    "(?:, its window came to the front first)?" +
+    "(?:, its menu is open now(?:: press an item of it)?|, its menu closed|, no menu showed)?" +
+    "(?:, its list of suggestions is open now(?:: press the suggestion you want to pick it)?)?" +
+    "(?:, the file is selected now)?" +
+    "(?:, into (?:textfield|textarea|textbox|searchfield|combobox|field|document|edit)" +
+    String.raw`(?: (?:in )?"(?:[^"\\\r\n]|\\["\\nt]){1,80}")?)?` +
+    "(?:, the row's look changed after the press)?$",
+  "u",
+);
+const SIMULATED = /^(?:simulated|ok, (?:simulated(?:, would ask user)?|would ask user))$/;
+
+function checkReceipts(lines, replies, mode) {
+  if (!Array.isArray(replies)) throw new LabError("Freefall returned a malformed action result.");
+  for (const [index, line] of lines.entries()) {
+    const reply = replies[index];
+    const where = `Freefall action line ${index + 1}`;
+    if (index >= replies.length) throw new LabError(`${where} is missing a reply. Do not retry.`);
+    if (typeof reply !== "string" || !reply.endsWith(")")) {
+      throw new LabError(`${where} has a malformed reply.`);
+    }
+    if (!reply.startsWith(line + " ("))
+      throw new LabError(`${where} answered a different command.`);
+    const status = reply.slice(line.length + 2, -1);
+    if (status === "ok") continue;
+    if (SIMULATED.test(status)) {
+      if (POINT_MODES.has(mode) && line.startsWith("point ")) continue;
+      throw new LabError(`${where} was simulated.`);
+    }
+    if (/, (?:did nothing|text not in the field)$/.test(status)) {
+      throw new LabError(`${where} reported no effect.`);
+    }
+    if (status.endsWith(", typed into a secure field, not read back")) {
+      throw new LabError(`${where} reported a secure field. The lab has none.`);
+    }
+    if (status.endsWith(", stopped")) throw new LabError(`${where} stopped.`);
+    if (/^(?:denied|refused|skipped|not drawn|not run|not pressed):/.test(status)) {
+      throw new LabError(`${where} was refused or skipped.`);
+    }
+    if (/^(?:error:|unconfirmed:|sent, )/.test(status)) {
+      throw new LabError(`${where} was not acknowledged as successful. Do not retry.`);
+    }
+    if (!/^(?:click|press|type) /.test(line) || !ACKNOWLEDGED.test(status)) {
+      throw new LabError(`${where} has an unrecognized status.`);
+    }
+  }
+  if (replies.length > lines.length) throw new LabError("Freefall returned extra action replies.");
+}
 
 export function timings(values) {
   const sorted = values.toSorted((one, other) => one - other);
@@ -43,7 +96,9 @@ const ms = (value) => Math.round(value);
  */
 export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, openPage }) {
   const startedAt = performance.now();
-  const port = await findFreefall(home);
+  const options = { redact: true };
+  const port = await findFreefall(home, options);
+  const send = (request, timeout) => ask(home, port, request, timeout, options);
   const rows = [];
   const card = {
     freefallPort: port,
@@ -61,20 +116,20 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
   };
 
   const observe = async () => {
-    const { mode, seq, jpeg } = (await ask(home, port, { op: "observe" }, LOOK_MS)) ?? {};
+    const { mode, seq, jpeg } = (await send({ op: "observe" }, LOOK_MS)) ?? {};
     if (typeof mode !== "string" || !Number.isInteger(seq) || typeof jpeg !== "string") {
       throw new LabError("Freefall's look has no mode, number or picture.");
+    }
+    if (!ACTING_MODES.has(mode) && !POINT_MODES.has(mode)) {
+      throw new LabError("Freefall returned an unknown mode.");
     }
     card.mode ??= mode;
     if (mode !== card.mode) throw new LabError("Freefall's mode was changed during the run.");
     return { seq, jpeg };
   };
   const act = async (lines) => {
-    const replies = await ask(home, port, { op: "act", lines }, ACT_MS);
-    const ran = Array.isArray(replies) && replies.length === lines.length;
-    if (!ran || !replies.every((reply) => /\(ok(?:,[^()]*)?\)$/.test(reply))) {
-      throw new LabError(`Freefall did not run it all: ${[replies].flat().join("; ")}`);
-    }
+    const replies = await send({ op: "act", lines }, ACT_MS);
+    checkReceipts(lines, replies, card.mode);
   };
 
   const page = await startPage();
@@ -88,8 +143,8 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
     }
     return report;
   };
-  const aim = async (target) => {
-    const { seq, jpeg } = await observe();
+  const aim = async (target, frame) => {
+    const { seq, jpeg } = frame ?? (await observe());
     const picture = readPicture(jpeg);
     const report = await readyPage();
     return { seq, report, ...aimAt(picture, report, target) };
@@ -124,6 +179,10 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
         after ? "One click arrived more than once." : "The click did not reach the page's button.",
       );
     }
+    const { type, clientX, clientY } = after.lastClick ?? {};
+    if (type !== "click" || (card.mode === "drive" && ![clientX, clientY].every(Number.isFinite))) {
+      throw new LabError("The page returned an invalid click report.");
+    }
     // The number alone is not enough: the page's frame counter can raise it before the click does.
     const fresh = look.seq > target.seq && showsNewestClick(readPicture(look.jpeg), after);
     return { fresh, target, after };
@@ -155,8 +214,10 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
       const until = performance.now() + STEADY_MS;
       let last;
       for (;;) {
+        // A moving window can settle. A lost reply or a mode change must end the run.
+        const frame = await observe();
         try {
-          const now = await aim("button");
+          const now = await aim("button", frame);
           if (last && now.seq !== last.seq && now.x === last.x && now.y === last.y) {
             return `button at ${now.x} ${now.y} in Freefall's picture`;
           }
@@ -176,13 +237,12 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
         card.clickPass = false;
         const { target, after } = await clickButton();
         card.clickPass = true;
-        const { type, clientX, clientY } = after.lastClick;
+        // Background presses the button itself, with no place to report.
+        if (card.mode === "background") return "click reached the button";
+        const { clientX, clientY } = after.lastClick;
         const { x, y, width, height } = target.report.button;
         const off = Math.hypot(clientX - x - width / 2, clientY - y - height / 2);
-        // In Background Freefall presses the button itself, which has no place to report.
-        return card.mode === "drive"
-          ? `${type} landed ${off.toFixed(1)} CSS px from the middle`
-          : `${type} reached the button`;
+        return `click landed ${off.toFixed(1)} CSS px from the middle`;
       },
       { acts: true },
     );
@@ -231,8 +291,15 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
             held = word;
             continue;
           }
-          held = (await page.next(PAGE_MS))?.inputValue;
-          wrong.push(`batch ${number} does not hold "${word}" but ${JSON.stringify(held)}`);
+          // Only a missed Select All leaves this exact, fixture-generated value. Nothing
+          // else is safe to overwrite on the next trial or to print in the report.
+          const missed = held + "mahoraga-ok" + word;
+          const after = await page.next(PAGE_MS);
+          if (!after?.inputFocused || after.inputValue !== missed) {
+            throw new LabError(`Batch ${number} lost focus or left unexpected field contents.`);
+          }
+          held = missed;
+          wrong.push(`batch ${number} does not hold "${word}" but "${missed}"`);
         }
         const count = `${card.batchPassedCount} of ${batchRepeats}`;
         if (wrong.length > 0) throw new LabError(`${count} arrived: ${wrong.join("; ")}`);
