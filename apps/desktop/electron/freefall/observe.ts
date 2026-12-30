@@ -51,6 +51,37 @@ function record(value: unknown): value is Record<string, unknown> {
   );
 }
 
+/** Whether the bytes are one JPEG from its start marker to its end marker, and nothing else.
+ * A decoder stops at the first picture, so it cannot tell that more data follows. Reads forward
+ * only, and skips metadata by its length, so a thumbnail in there is not a second picture. */
+function singleJpeg(bytes: Buffer) {
+  if (bytes.length < 4 || bytes.readUInt16BE() !== 0xffd8) return false;
+  let at = 2;
+  let scanned = false;
+  while (bytes[at] === 0xff) {
+    while (bytes[at] === 0xff) at += 1;
+    const marker = bytes[at++];
+    if (marker === 0xd9) return scanned && at === bytes.length;
+    // The rest start with their length. A restart or a second start marker is out of place here.
+    if (marker === undefined || marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8)) return false;
+    if (at + 2 > bytes.length) return false;
+    const length = bytes.readUInt16BE(at);
+    if (length < 2) return false;
+    at += length;
+    if (marker !== 0xda) continue;
+    scanned = true;
+    // Image data runs to the next marker. 0xff00 is a plain 0xff, and 0xffd0 to 0xffd7 are restarts.
+    for (;;) {
+      at = bytes.indexOf(0xff, at);
+      if (at < 0) return false;
+      const next = bytes[at + 1];
+      if (next !== 0 && !(next !== undefined && next >= 0xd0 && next <= 0xd7)) break;
+      at += 2;
+    }
+  }
+  return false;
+}
+
 function picture(target: ScreenBinding["target"], answer?: Answer) {
   if (
     !record(answer) ||
@@ -82,13 +113,7 @@ function picture(target: ScreenBinding["target"], answer?: Answer) {
   )
     return;
   const bytes = Buffer.from(jpeg, "base64");
-  if (
-    bytes.length < 4 ||
-    bytes.readUInt16BE() !== 0xffd8 ||
-    bytes.readUInt16BE(bytes.length - 2) !== 0xffd9 ||
-    bytes.toString("base64") !== jpeg
-  )
-    return;
+  if (!singleJpeg(bytes) || bytes.toString("base64") !== jpeg) return;
   return { bytes, observation: { seq, jpeg } };
 }
 
