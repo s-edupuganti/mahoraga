@@ -137,7 +137,8 @@ async def wait_after_input(session, batch, *, after_seq, timeout, effect=None, s
         result.reason = batch.problem or "no-completion"
     while ended is not None and not matched and not stopped():
         frame = await next_frame()
-        if frame is None:
+        # The ring looks for a frame before it looks at the time, so it can hand over a late one.
+        if frame is None or loop.time() >= deadline:
             result.reason = "deadline"
             break
         # Another frame, a hold or Stop may have come while the wait was cleaned up.
@@ -150,6 +151,8 @@ async def wait_after_input(session, batch, *, after_seq, timeout, effect=None, s
     result.post_input = ended is not None and proven(newest)
     if ended is not None and stopped():
         result.reason = "stopped"
+    elif matched and loop.time() >= deadline:
+        result.reason = "deadline"
     elif matched and not (result.post_input and frame is newest):
         result.reason = "superseded"
     elif matched and effect is not None:

@@ -35,7 +35,9 @@ capture time makes the answer uncertain until a proven one arrives. The session'
 
 The frame that passed the check must still be the newest one when the answer is given. The adapter
 judges it after its own clean-up and gives the answer without yielding in between. A frame that
-is replaced or held before then is not judged. If Stop was pressed, the effect is never `verified`.
+is replaced or held before then is not judged. If Stop was pressed, or the deadline passed before
+the answer was ready, the effect is never `verified`. The ring can hand over a frame that arrived
+too late when the event loop was busy, so the adapter checks the time itself.
 
 `compare.py` sends seven clicks and a document change. One picture from before the last input
 ended is delivered late. Times are from one run:

@@ -4,6 +4,7 @@ import asyncio
 import math
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -227,6 +228,64 @@ class PostInputTests(unittest.IsolatedAsyncioTestCase):
 
         result = await self.wait(mac, batch, effect=stop_and_match, stop=stop)
         self.assertEqual((result.effect, result.reason), ("not-seen", "stopped"))
+
+    async def test_a_frame_from_after_the_deadline_is_not_the_answer(self):
+        # A busy loop delays the timeout, so the ring finds a frame that came too late.
+        for stop in (None, asyncio.Event()):
+            with self.subTest(stop=stop):
+                mac, batch = await self.start()
+                await self.send(mac)
+
+                async def stall():
+                    time.sleep(0.05)
+                    await mac.frame(FINAL)
+
+                mac.later(0.005, stall())
+                result = await self.wait(
+                    mac, batch, timeout=0.02, effect=shows(FINAL), stop=stop
+                )
+                self.assertEqual(mac.session.ring.newest().seq, 2, "the late frame arrived")
+                self.assertEqual((result.effect, result.reason), ("not-seen", "deadline"))
+                self.assertIsNone(result.seq, "a late frame was judged")
+
+    async def test_a_judgement_that_ends_too_late_is_not_verified(self):
+        mac, batch = await self.start()
+        await self.send(mac)
+        await mac.frame(FINAL)
+        stop = asyncio.Event()
+
+        def judge(frame, then=lambda: None):
+            time.sleep(0.03)
+            then()
+            return shows(FINAL)(frame)
+
+        result = await self.wait(mac, batch, timeout=0.02, effect=judge, stop=stop)
+        self.assertEqual((result.effect, result.reason), ("not-seen", "deadline"))
+        result = await self.wait(
+            mac, batch, timeout=0.02, effect=lambda f: judge(f, stop.set), stop=stop
+        )
+        self.assertEqual((result.effect, result.reason), ("not-seen", "stopped"))
+
+    async def test_frames_that_keep_being_replaced_do_not_outlast_the_deadline(self):
+        mac, batch = await self.start()
+        await self.send(mac)
+        await mac.frame(FINAL)
+        ring, wait_for = mac.session.ring, mac.session.ring.wait_for
+        end = asyncio.get_running_loop().time() + 0.3  # so a broken wait still ends
+
+        async def replace_each(*args):
+            frame = await wait_for(*args)
+            if frame and asyncio.get_running_loop().time() < end:
+                await asyncio.sleep(0.005)
+                await mac.frame(FINAL)
+            return frame
+
+        ring.wait_for = replace_each
+        result = await self.wait(
+            mac, batch, timeout=0.05, effect=shows(FINAL), stop=asyncio.Event()
+        )
+        self.assertEqual((result.effect, result.reason), ("not-seen", "deadline"))
+        self.assertLess(result.waited_ms, 150)
 
     async def test_another_session_is_refused(self):
         mac, _ = await self.start()
