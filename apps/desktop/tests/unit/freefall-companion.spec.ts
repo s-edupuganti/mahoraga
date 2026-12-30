@@ -1008,7 +1008,7 @@ test.describe("another Freefall on the same port", () => {
     expect(companion.mode()).not.toBe("background");
   });
 
-  test("a late mode from the old one is dropped once the new one's denial is known", async () => {
+  test("a late mode from the old one is dropped once the new one gave its own", async () => {
     const { mac, companion, hold } = await readyInDrive();
     mac.now += 15_000;
     const release = hold("observe");
@@ -1016,17 +1016,16 @@ test.describe("another Freefall on the same port", () => {
     mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
     mac.observe = { kind: "error", message: "held" };
     await companion.check();
-    const denied = { status: "needs-permission", missing: ["accessibility"] };
-    expect(companion.state()).toEqual(denied);
-    release();
-    await look;
-    expect(companion.state()).toEqual(denied);
+    expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
     mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
     mac.observe = { kind: "value", port: 8765, mode: "guide" };
     await companion.check();
-    expect(companion.state()).toEqual(READY);
-    expect(companion.mode()).toBeUndefined();
     await companion.refreshMode();
+    expect(companion.state()).toEqual(READY);
+    expect(companion.mode()).toBe("guide");
+    release();
+    await look;
+    expect(companion.state()).toEqual(READY);
     expect(companion.mode()).toBe("guide");
     expect(mac.did).toEqual([]);
   });

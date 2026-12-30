@@ -78,7 +78,7 @@ export async function makeFreefall(
     writeFile(file, JSON.stringify({ version: 1, screen_recording: true, accessibility }));
   await record();
   const probes: number[] = [];
-  let held: { op: string; taken: (answer: () => Promise<void>) => void } | undefined;
+  let swap: { op: string; now: () => void; answered: () => void } | undefined;
   const brain: Server = createServer((socket) => {
     socket.once("data", (chunk: Buffer) => {
       const { op, token: sent } = JSON.parse(chunk.toString()) as { op: string; token?: string };
@@ -93,18 +93,11 @@ export async function makeFreefall(
       const blind = op === "observe" && !asked.accessibility;
       const value = op === "observe" ? { mode: asked.mode } : [];
       const reply = `${JSON.stringify(blind ? { error: "held" } : { value })}\n`;
-      if (held?.op !== op) return void socket.end(reply);
-      const { taken } = held;
-      held = undefined;
-      let gone = false;
-      socket.once("close", () => (gone = true));
-      taken(
-        () =>
-          new Promise((sent, failed) => {
-            if (gone) return failed(new Error("Mahoraga gave up on the held answer"));
-            socket.end(reply, sent);
-          }),
-      );
+      if (swap?.op !== op) return void socket.end(reply);
+      const { now, answered } = swap;
+      swap = undefined;
+      now();
+      socket.end(reply, answered);
     });
   });
   const control = (at: number, kind: "sock" | "token") =>
@@ -145,25 +138,24 @@ export async function makeFreefall(
       await listen(next);
     },
     /**
-     * Holds back the next answer to one question. Resolves once it is asked, with what sends the
-     * answer from that moment, even when another Freefall has replaced this one by then. Sending
-     * fails when Mahoraga no longer waits for it.
+     * Another Freefall takes over the same port during the next request of one kind, with its own
+     * token and mode and without the Accessibility permission. The old one's answer to that request
+     * is sent right after the change. Resolves once it was sent.
      */
-    hold: (op: "tasks" | "observe") =>
-      new Promise<() => Promise<void>>((taken) => (held = { op, taken })),
-    /**
-     * Another Freefall takes over the same port, with its own token and mode and without the
-     * Accessibility permission. The change is one step, so there is no moment without a Freefall.
-     */
-    replace: async (next: { readonly mode: string }) => {
+    replaceDuring: async (op: "tasks" | "observe", next: { readonly mode: string }) => {
       const brainAfter = newBrain(next.mode);
       await record(`${readiness}~`, brainAfter);
       const token = control(port, "token");
       if (brainAfter.token) await writeFile(`${token}~`, `${brainAfter.token}\n`, { mode: 0o600 });
-      renameSync(`${readiness}~`, readiness);
-      if (brainAfter.token) renameSync(`${token}~`, token);
-      replaced = current;
-      current = brainAfter;
+      await new Promise<void>((answered) => {
+        const now = () => {
+          renameSync(`${readiness}~`, readiness);
+          if (brainAfter.token) renameSync(`${token}~`, token);
+          replaced = current;
+          current = brainAfter;
+        };
+        swap = { op, now, answered };
+      });
     },
     /** Its brain answers again after `quit`. */
     start: () => listen(port),

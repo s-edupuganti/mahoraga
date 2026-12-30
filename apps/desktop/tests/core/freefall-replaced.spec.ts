@@ -20,8 +20,8 @@ const WAITING = "Freefall is waiting for permission.";
 
 test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
 
-// "observe" is Setup's look for the mode, which overlaps the regular check: the new Freefall is
-// already known when the old answer comes. "tasks" is the regular check itself, which waits for it.
+// "observe" is Setup's look for the mode and "tasks" the regular check. What happens when the old
+// answer comes even later, with the new Freefall known, is in freefall-companion.spec.ts.
 for (const late of ["observe", "tasks"] as const) {
   test(`a late "${late}" answer from a replaced Freefall on the same port never brings Ready back`, async () => {
     test.setTimeout(180_000);
@@ -141,20 +141,7 @@ for (const late of ["observe", "tasks"] as const) {
       });
 
       await test.step("another takes its port, and the old answer comes after that", async () => {
-        const answer = await freefall.hold(late);
-        await freefall.replace({ mode: "background" });
-        // Known to the main process, so the old answer comes second. This asks Freefall nothing: a
-        // new look for the mode is not due yet. The old one is waited for five seconds, and sending
-        // it fails after that.
-        if (late === "observe") {
-          await expect
-            .poll(() => window.evaluate(() => globalThis.window.piApp?.getScreenSetup()), {
-              timeout: 10_000,
-              intervals: [50],
-            })
-            .toMatchObject({ status: "needs-permission" });
-        }
-        await answer();
+        await freefall.replaceDuring(late, { mode: "background" });
         await expect(setup.getByText(WAITING)).toBeVisible();
         const checks = freefall.probes.length;
         await expect
