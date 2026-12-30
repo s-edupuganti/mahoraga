@@ -228,6 +228,10 @@ function handle(request) {
         ],
       };
     case "tools/call": {
+      // Only the names, never the arguments. Tests can check actual dispatch independently of Pi.
+      if (options.includes("record-tools")) {
+        appendFileSync(join(markerDir, "tools.txt"), `${request.params.name}\n`);
+      }
       if (request.params?.name === OBSERVE_TOOL.name) return observe();
       if (request.params?.name === SET_MODE_TOOL.name) {
         return setMode(String(request.params.arguments?.mode ?? ""));

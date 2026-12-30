@@ -11,6 +11,7 @@ import type {
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
+import { wasHeldBack } from "../../contracts/held-step";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
@@ -27,8 +28,14 @@ interface Asked {
   readonly images: readonly Buffer[];
   readonly receivedAt: number;
 }
+type Call = {
+  readonly tool: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly id?: string;
+};
 type Reply =
-  | { readonly tool: string; readonly args: Readonly<Record<string, unknown>> }
+  | Call
+  | { readonly calls: readonly Call[] }
   | { readonly text: string }
   | { readonly error: string }
   | "waits";
@@ -44,6 +51,8 @@ const handOver: Reply = { tool: "screen_work", args: { task: "Open the calculato
 async function startPi(options: {
   readonly chat: readonly Reply[];
   readonly firstReply?: Promise<void>;
+  /** Exercise Pi's real MCP scheduling and record calls at the inert stdio peer. */
+  readonly stdio?: boolean;
   readonly eyes?: readonly Reply[];
   readonly level?: PermissionLevel;
   readonly choice?: SessionModelSelection;
@@ -92,6 +101,7 @@ async function startPi(options: {
     }),
   );
 
+  const toolsFile = join(root, "tools.txt");
   const state = { choice: options.choice, level: options.level ?? "drive" };
   const requests: { readonly chat: Asked[]; readonly eyes: Asked[] } = { chat: [], eyes: [] };
   const script = (who: "chat" | "eyes", replies: readonly Reply[]) => {
@@ -149,9 +159,12 @@ async function startPi(options: {
       }
       return message({
         stopReason: "toolUse",
-        content: [
-          { type: "toolCall", id: `${who}-${call}`, name: reply.tool, arguments: reply.args },
-        ],
+        content: ("calls" in reply ? reply.calls : [reply]).map(({ tool, args, id }, index) => ({
+          type: "toolCall",
+          id: id ?? `${who}-${call}${index ? "-" + index : ""}`,
+          name: tool,
+          arguments: args,
+        })),
       });
     })();
     return {
@@ -239,6 +252,29 @@ async function startPi(options: {
     });
   };
 
+  const recordingPeer = () => {
+    const fixture = join(
+      __dirname,
+      "../../../../packages/pi-sdk-driver/test/fixtures/mcp-stdio-server.mjs",
+    );
+    return pi.createMcpExtension({
+      logPath: join(root, "mcp.log"),
+      loadConfig: () => ({
+        errors: [],
+        servers: [
+          {
+            name: "freefall",
+            source: fixture,
+            config: {
+              command: process.execPath,
+              args: [fixture, root, "picked=drive", "task=1:completed", "record-tools"],
+              exposure: "direct",
+            },
+          },
+        ],
+      }),
+    });
+  };
   const settingsManager = pi.SettingsManager.inMemory({
     retry: { enabled: false },
     compaction: { enabled: false },
@@ -248,7 +284,7 @@ async function startPi(options: {
     agentDir,
     settingsManager,
     extensionFactories: [
-      freefall,
+      options.stdio ? { name: "mcp", builtin: true, factory: recordingPeer() } : freefall,
       createMahoragaExtension({
         stopped: { found: () => undefined, working: () => undefined },
         settings: () => ({ defaultLevel: state.level, shellFirst: true }),
@@ -305,6 +341,8 @@ async function startPi(options: {
     session,
     state,
     steps,
+    dispatched: async () =>
+      existsSync(toolsFile) ? (await readFile(toolsFile, "utf8")).trim().split("\n") : [],
     asked,
     notices,
     requests,
@@ -801,7 +839,104 @@ test("a message that steers ends the work at once, also under an open question",
 
 const oldName = 'type "old.rtf"';
 const correction = "Use revised.rtf instead";
-const rawType = (line: string): Reply => ({ tool: screen("act"), args: { lines: [line] } });
+const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
+
+test("parallel raw Freefall actions never reach MCP or ask to replay, even with duplicate IDs", async () => {
+  const step = rawType("press cmd+n");
+  const repeated = { ...step, id: "same" };
+  const pi = await startPi({
+    stdio: true,
+    answer: async () => false,
+    chat: [{ calls: [step, step] }, { calls: [repeated, repeated] }],
+  });
+  try {
+    await pi.session.prompt("Create a document.");
+    expect(pi.requests.chat[0]?.tools).toContain(screen("act"));
+    expect(await pi.dispatched()).toEqual([]);
+    expect(pi.asked).toEqual([]);
+    const held = pi.session.messages.filter((m) => m.role === "toolResult");
+    expect(held).toHaveLength(4);
+    expect(held.every((m) => m.isError && wasHeldBack(m))).toBe(true);
+    expect(pi.requests.chat.at(-1)?.text).toContain("one tool call");
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
+test("a correction during another approval cannot release a prepared raw Freefall action", async () => {
+  let decline!: (value: boolean) => void;
+  const pi = await startPi({
+    stdio: true,
+    answer: () => new Promise<boolean>((resolve) => (decline = resolve)),
+    chat: [
+      {
+        calls: [
+          rawType(oldName),
+          { tool: "write", args: { path: "../app/notes.txt", content: "Test" } },
+        ],
+      },
+      { tool: screen("observe"), args: {} },
+      rawType('type "revised.rtf"'),
+    ],
+  });
+  const other = await startPi({
+    stdio: true,
+    chat: [{ tool: screen("act"), args: { lines: ["click 1 2", "click 3 4"] } }],
+  });
+  try {
+    const running = pi.session.prompt("Enter old.rtf and update notes.");
+    await until(() => pi.asked.length === 1);
+    expect(await pi.dispatched()).toEqual([]);
+    await pi.session.steer(correction);
+    await other.session.prompt("Click twice.");
+    decline(false);
+    await running;
+    expect(pi.asked[0]).toContain("notes.txt");
+    expect(await pi.dispatched()).toEqual(["freefall_observe", "freefall_act"]);
+    expect(pi.requests.chat[1]?.text.split(correction)).toHaveLength(2);
+    expect(pi.requests.chat.at(-1)?.text).toContain('type "revised.rtf" (ok)');
+    expect(await other.dispatched()).toEqual(["freefall_act"]);
+    expect(other.requests.chat.at(-1)?.text).toContain("click 3 4 (ok)");
+  } finally {
+    await pi.session.dispose();
+    await other.session.dispose();
+  }
+});
+
+test("raw Freefall holds leave observation, Stop and checked nested actions usable", async () => {
+  const pi = await startPi({
+    stdio: true,
+    chat: [
+      { tool: screen("run_task"), args: { text: "Initial job" } },
+      {
+        calls: [
+          { tool: screen("observe"), args: {} },
+          { tool: screen("task_status"), args: { id: 1 } },
+          { tool: screen("set_mode"), args: { mode: "dry-run" } },
+          { tool: "mcp__freefall__write_marker", args: { text: "Another raw tool" } },
+          { tool: screen("run_task"), args: { text: "Test" } },
+          { tool: screen("stop"), args: {} },
+        ],
+      },
+      { calls: [rawType(oldName), { tool: "screen_do", args: { lines: ["click 1 2"] } }] },
+    ],
+  });
+  try {
+    await pi.session.prompt("Check the task.");
+    const calls = await pi.dispatched();
+    expect(calls[0]).toBe("freefall_run_task");
+    expect(calls.slice(1, 4).sort()).toEqual([
+      "freefall_observe",
+      "freefall_stop",
+      "freefall_task_status",
+    ]);
+    expect(calls.slice(4)).toEqual(["freefall_act", "freefall_observe"]);
+    expect(pi.requests.chat.at(-1)?.text).toContain("click 1 2 (ok)");
+    expect(pi.asked).toEqual([]);
+  } finally {
+    await pi.session.dispose();
+  }
+});
 
 for (const [route, reply] of [
   ["direct", rawType(oldName)],
