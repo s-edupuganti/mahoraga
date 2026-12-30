@@ -244,6 +244,18 @@ test("command spelling keeps the Drive recheck and requires the exact acknowledg
     [["`key command + n`"], ["key command + n"]],
     [["1. press rightcmd+n // blank"], ["press rightcmd+n"]],
     [
+      ["click 10 20", "dblclick(30,40)"],
+      ["click 10 20", "dblclick 30,40"],
+    ],
+    [
+      ["doubleclick 10 20", "double_click(30, 40)"],
+      ["doubleclick 10 20", "double_click 30, 40"],
+    ],
+    [
+      ["double click 10 20", "double-click 30 40"],
+      ["double click 10 20", "double-click 30 40"],
+    ],
+    [
       ["1) right_click(1,2)", "> click 30 40"],
       ["right_click 1,2", "click 30 40"],
     ],
@@ -262,6 +274,25 @@ test("command spelling keeps the Drive recheck and requires the exact acknowledg
   }
   const mismatch = await load("drive", "drive", acting("drive", ["press cmd+n (ok)"]));
   const result = await mismatch.run("screen_do", { lines: ["- hotkey(meta+n)"] });
+  expect(mismatch.steps).toEqual(["act", "observe"]);
+  expect(result).toMatchObject({ pictures: 0, outcome: "unclear" });
+});
+
+test("a rejected or mismatched double click never earns a second look", async () => {
+  const rejected = await load(
+    "drive",
+    "drive",
+    acting("drive", new Error("invalid command batch")),
+  );
+  await rejected.run("screen_do", { lines: ["click 10 20", "double click #٣"] });
+  expect(rejected.steps).toEqual(["act"]);
+
+  const mismatch = await load(
+    "drive",
+    "drive",
+    acting("drive", ack(["click 10 20", "double 30 40"])),
+  );
+  const result = await mismatch.run("screen_do", { lines: ["click 10 20", "dblclick(30,40)"] });
   expect(mismatch.steps).toEqual(["act", "observe"]);
   expect(result).toMatchObject({ pictures: 0, outcome: "unclear" });
 });

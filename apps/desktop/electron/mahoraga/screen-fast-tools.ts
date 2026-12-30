@@ -187,7 +187,9 @@ function needsLaterLook(lines: readonly string[]): boolean {
   return commands.length > 1
     ? commands.every(
         ({ verb, args }) =>
-          verb === "click" && /^(?:#\d+|\d+[\s,]+\d+)(?:\s+(?:left|right))?$/i.test(args),
+          // Freefall requires coordinates for a double click. An element id presses once.
+          (verb === "click" || (verb === "double" && !args.startsWith("#"))) &&
+          /^(?:#\d+|\d+[\s,]+\d+)(?:\s+(?:left|right))?$/i.test(args),
       )
     : commands[0]?.shortcut === "cmd+n";
 }
