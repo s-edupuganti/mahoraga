@@ -957,10 +957,12 @@ test("a failed mode save after the app disappeared cannot restore an old ready o
   expect(mac.launches).toBe(0);
 });
 
-// Freefall's answers carry a port and no identity, so these cannot be told apart yet. Each needs an
-// answer that names the running Freefall, as `session` and `generation` do in the status proposal
-// on #256. They are expected to fail: once one passes, drop its `fail`.
+// Freefall's answers carry a port and no identity, so two of these cases cannot be told apart yet.
+// They need an answer that names the running Freefall, as `session` and `generation` do in
+// contracts/screen-driver.ts. `test.fail` marks the one check that fails until then: remove it once
+// the check passes.
 test.describe("another Freefall on the same port", () => {
+  const NO_IDENTITY = "Freefall's answers do not say which Freefall gave them";
   const readyInDrive = async () => {
     const app = setUp();
     app.mac.tasks = { kind: "value", port: 8765 };
@@ -972,7 +974,7 @@ test.describe("another Freefall on the same port", () => {
     return app;
   };
 
-  test.fail("a late picture from the old one does not prove the new one's permission", async () => {
+  test("a late picture from the old one does not prove the new one's permission", async () => {
     const { mac, companion, hold } = setUp();
     mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
     mac.tasks = mac.observe = { kind: "value", port: 8765 };
@@ -982,10 +984,13 @@ test.describe("another Freefall on the same port", () => {
     mac.observe = { kind: "error", message: "held" };
     release();
     await check;
-    expect(companion.state().status).not.toBe("ready");
+    const { status } = companion.state();
+    expect(mac.observed).toBe(1);
+    test.fail(true, NO_IDENTITY);
+    expect(status).not.toBe("ready");
   });
 
-  test.fail("a late mode from the old one is not taken for the new one's", async () => {
+  test("a late mode from the old one is not taken for the new one's", async () => {
     const { mac, companion, hold } = await readyInDrive();
     mac.now += 15_000;
     mac.observe = { kind: "value", port: 8765, mode: "background" };
@@ -998,7 +1003,9 @@ test.describe("another Freefall on the same port", () => {
     expect(companion.state()).toEqual(READY);
     release();
     await look;
-    expect(companion.mode()).not.toBe("background");
+    const mode = companion.mode();
+    test.fail(true, NO_IDENTITY);
+    expect(mode).not.toBe("background");
   });
 
   test("a late mode from the old one is dropped once the new one gave its own", async () => {
