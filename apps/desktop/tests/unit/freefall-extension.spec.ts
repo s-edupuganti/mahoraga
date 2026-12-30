@@ -16,7 +16,11 @@ async function load(initial: FreefallState) {
   const handlers = new Map<string, (event?: unknown, ctx?: unknown) => void>();
   const notices: string[] = [];
   const servers = new Map<string, unknown>();
-  const now = { level: "drive" as PermissionLevel, runsTasks: true, lookups: 0 };
+  const now = {
+    level: "drive" as PermissionLevel,
+    runsTasks: true as boolean | Promise<boolean>,
+    lookups: 0,
+  };
   // Pi's registry: what each tool's exposure is, and which tools the model is told about.
   const tools = new Map<string, string>([["bash", "direct"]]);
   let active = ["bash"];
@@ -52,6 +56,14 @@ async function load(initial: FreefallState) {
     /** Registers tools as Pi does, which tells the model about them. */
     connect: (names: readonly string[], exposure = "direct") => {
       for (const name of names) tools.set(name, exposure);
+      active = [...new Set([...active, ...names])];
+    },
+    /** As Mahoraga offers the hand-over: Freefall's own tools stay declared to Pi. */
+    delegate: (on: boolean) => {
+      tools.set("screen_work", on ? "model-only" : "hidden");
+      if (on) tools.set("screen_task", "hidden");
+      else tools.set("screen_task", "direct");
+      const names = on ? ["screen_work"] : ["screen_task"];
       active = [...new Set([...active, ...names])];
     },
     drop: (...names: string[]) => {
@@ -217,6 +229,76 @@ test("a thread without screen tools does not look up what Freefall can do", asyn
   await session.message();
   expect(session.now.lookups).toBe(1);
   expect(session.offered()).not.toContain(screen("observe"));
+});
+
+/** Ends in under a second even though Freefall never answers. */
+const withoutWaiting = async (work: unknown) => {
+  const late = new Promise((done) => setTimeout(() => done("waited"), 500));
+  expect(await Promise.race([Promise.resolve(work).then(() => "went on"), late])).toBe("went on");
+};
+const never = () => new Promise<boolean>(() => undefined);
+
+test("another model at the screen never waits for what Freefall can do alone", async () => {
+  const session = await connected();
+  session.delegate(true);
+  session.now.runsTasks = never();
+  await withoutWaiting(session.message());
+  await withoutWaiting(session.step());
+  expect(session.now.lookups).toBe(0);
+  expect(session.offered()).toContain("screen_work");
+  expect(session.offered()).not.toContain(screen("run_task"));
+
+  // Back to one model: the very next request goes by a fresh answer.
+  session.delegate(false);
+  session.now.runsTasks = false;
+  await session.step();
+  expect(session.now.lookups).toBe(1);
+  for (const name of WHOLE_TASKS) expect(session.offered()).not.toContain(name);
+  session.now.runsTasks = true;
+  await session.step();
+  expect(session.offered()).toEqual(expect.arrayContaining(SCREEN));
+});
+
+test("a thread with another model at the screen, reopened, gets whole tasks back later", async () => {
+  const session = await connected();
+  session.delegate(true);
+  await session.message();
+  session.moveInTree();
+  await session.message();
+  expect(session.now.lookups).toBe(0);
+  session.delegate(false);
+  await session.message();
+  expect(session.offered()).toEqual(expect.arrayContaining(SCREEN));
+});
+
+test("without a whole-task tool, or at Talk, Freefall is not asked", async () => {
+  const session = await load(READY);
+  session.now.runsTasks = never();
+  session.connect(LOOK_AND_ACT);
+  await withoutWaiting(session.message());
+  expect(session.offered()).toEqual(["bash", ...LOOK_AND_ACT]);
+  session.connect(WHOLE_TASKS);
+  session.now.level = "talk";
+  await withoutWaiting(session.step());
+  expect(session.offered()).toEqual(["bash"]);
+  expect(session.now.lookups).toBe(0);
+});
+
+test("what changes while Freefall is asked counts, not what was true before", async () => {
+  for (const change of ["talk", "delegate"] as const) {
+    const session = await connected();
+    let answer = (_runs: boolean) => {};
+    session.now.runsTasks = new Promise((done) => (answer = done));
+    const message = session.message();
+    if (change === "talk") session.now.level = "talk";
+    else session.delegate(true);
+    answer(true);
+    await message;
+    expect(session.now.lookups).toBe(1);
+    const offered = session.offered();
+    if (change === "talk") expect(offered).toEqual(["bash"]);
+    else expect(offered).not.toContain(screen("run_task"));
+  }
 });
 
 test("a tool that comes while Freefall is asked is not lost", async () => {
