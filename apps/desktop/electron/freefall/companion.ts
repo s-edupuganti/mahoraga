@@ -210,7 +210,8 @@ export class FreefallCompanion implements ScreenCompanion {
       if (look === this.modeLook) this.modePendingAt = undefined;
     }
     if (look !== this.modeLook || (reply.kind === "replaced" && probe.through !== undefined)) {
-      if (reply.kind === "replaced") this.dropOldMode(state, look, probe);
+      // A newer mode read supersedes this look even before the next readiness check.
+      if (reply.kind === "replaced") this.dropOldMode(state, look);
       return;
     }
     if (reply.kind === "replaced") {
@@ -233,8 +234,8 @@ export class FreefallCompanion implements ScreenCompanion {
     return probe;
   }
 
-  private dropOldMode(state: FreefallState, look: number, probe: PendingProbe): void {
-    if (state === this.current) return this.forgetMode(probe.through ?? look);
+  private dropOldMode(state: FreefallState, look: number, through = look): void {
+    if (state === this.current) return this.forgetMode(through);
     // A state transition retired every earlier look. Preserve newer evidence
     // unless the host independently sees that its endpoint has also changed.
     if (this.lastMode) this.forgetMode(look);
@@ -317,7 +318,7 @@ export class FreefallCompanion implements ScreenCompanion {
     const state = this.current;
     const look = this.modeLook;
     const replaced = () => {
-      this.dropOldMode(state, look, probe);
+      this.dropOldMode(state, look, probe.through);
       return outdated() ? undefined : this.replacementState();
     };
     const brain = await this.host.ask("tasks");

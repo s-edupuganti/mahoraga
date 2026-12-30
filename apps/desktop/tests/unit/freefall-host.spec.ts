@@ -120,6 +120,59 @@ test("a readiness file that is damaged or from another version is no answer", as
   expect(host.readReadiness()).toBeUndefined();
 });
 
+function socketCompanion() {
+  return new FreefallCompanion({
+    ...createFreefallHost({ home }),
+    findApp: () => home,
+    readReadiness: () => ({ screenRecording: true, accessibility: true, microphone: false }),
+    launch: async () => {
+      throw Error("unexpected launch");
+    },
+    isRunning: async () => {
+      throw Error("unexpected app lookup");
+    },
+  });
+}
+
+async function rotate(token = "b") {
+  const path = join(home, ".freefall", "control-8765.token");
+  await writeFile(path + ".next", token.repeat(32), { mode: 0o600 });
+  await rename(path + ".next", path);
+}
+
+for (const timing of ["pending", "settled", "replaced again"]) {
+  test(`late mode replacement after a forced look started before Ready refresh: ${timing}`, async () => {
+    const first = holdReply();
+    const second = holdReply();
+    const asked = await listen(8765, (peer, count) => {
+      if (count === 2) first.hold(peer);
+      else if (count === 3) second.hold(peer);
+      else peer.end('{"value":[]}\n');
+    });
+    await writeToken("a".repeat(32));
+    const companion = socketCompanion();
+    await companion.check();
+    const old = companion.refreshMode();
+    const previous = await first.requested;
+    await rotate();
+    const fresh = companion.refreshMode({ force: true });
+    const next = await second.requested;
+    const finish = async () => {
+      next.end('{"value":{"mode":"guide"}}\n');
+      await fresh;
+    };
+    if (timing !== "pending") await finish();
+    await companion.check();
+    if (timing === "replaced again") await rotate("c");
+    previous.end('{"value":{"mode":"drive"}}\n');
+    await old;
+    if (timing === "pending") await finish();
+    expect(companion.state().status).toBe("ready");
+    expect(asked).toHaveLength(4);
+    expect(companion.mode()).toBe(timing === "replaced again" ? undefined : "guide");
+  });
+}
+
 for (const initial of ["Stopped", "Ready"]) {
   for (const changed of ["before", "after"]) {
     test(`${initial} to Ready with token rotation ${changed} a newer mode read`, async () => {
@@ -130,22 +183,7 @@ for (const initial of ["Stopped", "Ready"]) {
         else peer.end('{"value":{"mode":"drive"}}\n');
       });
       await writeToken("a".repeat(32));
-      const companion = new FreefallCompanion({
-        ...createFreefallHost({ home }),
-        findApp: () => home,
-        readReadiness: () => ({ screenRecording: true, accessibility: true, microphone: false }),
-        launch: async () => {
-          throw Error("unexpected launch");
-        },
-        isRunning: async () => {
-          throw Error("unexpected app lookup");
-        },
-      });
-      const rotate = async () => {
-        const path = join(home, ".freefall", "control-8765.token");
-        await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
-        await rename(path + ".next", path);
-      };
+      const companion = socketCompanion();
       if (initial === "Ready") await companion.check();
       const old = companion.check();
       const peer = await delayed.requested;
