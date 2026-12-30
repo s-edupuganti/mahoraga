@@ -18,7 +18,12 @@ import type {
   Surface,
 } from "../../contracts/mahoraga";
 import { FREEFALL_STOPPED_NOTE, foundFreefallStopped } from "../../contracts/screen-outcome";
-import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
+import {
+  SCREEN_ACT_TOOLS,
+  SCREEN_LOOK_TOOLS,
+  screenToolName,
+  withScreenMode,
+} from "../../contracts/screen-tools";
 import { screenRequestWords } from "../../contracts/screen-words";
 import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { everyTimeReason } from "./every-time";
@@ -36,6 +41,11 @@ import {
   screenModeFromResult,
   type ScreenMode,
 } from "./surface";
+
+const SUPERSEDED_STEP = notRunReason(
+  "screen",
+  "the person sent a new message. Do not retry the earlier step.",
+);
 
 /** Freefall loses the previous focus evidence on a switch, even if the batch waits. */
 function actRefusal(
@@ -159,6 +169,19 @@ export function createMahoragaExtension(options: {
     const granted = new Map<string, PermissionLevel>();
     let transition: Transition | undefined;
     let request = 0;
+    // Pi can still offer the old reply's tools after accepting a steer, before it
+    // takes up the new message. Keep the hold local to this thread and request.
+    let screenRequest = new AbortController();
+    let pendingSteers = 0;
+    pi.on("input", ({ streamingBehavior }, ctx) => {
+      // The desktop serializes inputs and clears Pi's queue before rebuilding
+      // it after edits. This event precedes insertion, including for follow-ups.
+      if (!ctx.hasPendingMessages()) pendingSteers = 0;
+      if (streamingBehavior === "steer") {
+        pendingSteers++;
+        screenRequest.abort();
+      }
+    });
     let lastQuestion: Promise<unknown> = Promise.resolve();
     // Nobody is there, so the rest of the run is not asked about: each question would wait again.
     let unanswered = false;
@@ -250,11 +273,15 @@ export function createMahoragaExtension(options: {
     }
     // Pi reports a user message when the agent takes it up: a prompt, a queued or steering message,
     // or one from another thread. A retry or a compaction starts the agent again without one.
-    pi.on("message_start", ({ message }) => {
+    pi.on("message_start", ({ message }, ctx) => {
       if (message.role !== "user") return;
       granted.clear();
       transition = undefined;
       request++;
+      // Pi removes each steer before this event and consumes steers first,
+      // usually one per turn. A follow-up left in the queue must not hold the correction.
+      if (pendingSteers) pendingSteers = ctx.hasPendingMessages() ? pendingSteers - 1 : 0;
+      if (!pendingSteers) screenRequest = new AbortController();
       unanswered = false;
     });
     pi.on("agent_start", () => {
@@ -266,6 +293,12 @@ export function createMahoragaExtension(options: {
       if (refusal) return { block: true, reason: refusal };
       const work = screenWork?.of(event);
       const { surface, kind } = classifyToolCall(event.toolName, event.input, screenMode);
+      // Stop and status checks must still reach a job that already started.
+      const steer =
+        surface === "screen" && !SCREEN_LOOK_TOOLS.has(screenToolName(event.toolName) ?? "")
+          ? screenRequest.signal
+          : undefined;
+      if (steer?.aborted) return { block: true, reason: SUPERSEDED_STEP };
       const yesFor = surface === "screen" ? surface : `${surface} ${kind}`;
       const ownSettings =
         surface === "screen" || kind === "read"
@@ -326,9 +359,10 @@ export function createMahoragaExtension(options: {
         };
       }
       // Read now: once this run is stopped, ctx no longer has the signal that says so.
-      const signal = work
-        ? AbortSignal.any([work.ended.signal, ...(ctx.signal ? [ctx.signal] : [])])
-        : ctx.signal;
+      const signals = [ctx.signal, work?.ended.signal, steer].filter(
+        (entry): entry is AbortSignal => entry !== undefined,
+      );
+      const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
       const confirm = async (title: string, message: string): Promise<boolean> => {
         const limitMs = options.answerLimitMs?.(ctx.sessionManager.getSessionId());
         if (limitMs === undefined) return ctx.ui.confirm(title, message, { signal });
@@ -347,6 +381,7 @@ export function createMahoragaExtension(options: {
       };
       /** Why the step may not run, or undefined once it may. */
       const askUntilCovered = async (agreed?: PermissionLevel): Promise<string | undefined> => {
+        if (steer?.aborted) return SUPERSEDED_STEP;
         const { level, needed, decision } = judge(agreed);
         // Lowered to Talk meanwhile, which a yes does not lift.
         if (decision === "block") return levelTooLowReason(surface, needed, level);
@@ -378,12 +413,14 @@ export function createMahoragaExtension(options: {
         try {
           approved = await confirm(title, message);
         } catch {
+          if (steer?.aborted) return SUPERSEDED_STEP;
           // A failed dialog must return an explicit block to Pi, just like a refusal.
           return notRunReason(
             surface,
             "approval was unavailable. Do not try another way to do it.",
           );
         }
+        if (steer?.aborted) return SUPERSEDED_STEP;
         if (approved !== true || signal?.aborted || unanswered) {
           return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
         }
@@ -395,6 +432,7 @@ export function createMahoragaExtension(options: {
       const askedAt = Date.now();
       const reason = await answer;
       if (work) work.waitedMs += Date.now() - askedAt;
+      if (reason === undefined && steer?.aborted) return { block: true, reason: SUPERSEDED_STEP };
       return reason === undefined ? undefined : { block: true, reason };
     });
   };
