@@ -478,3 +478,48 @@ test("an oversized screen_do shows one stopped row and returns the reason withou
     await app.server.close();
   }
 });
+
+test("Drive holds a combined edit and returns an observation between separate steps", async () => {
+  const text = "unsent-edit-225";
+  const unsafe = ['open "TextEdit"', "press cmd+shift+t", `type "${text}"`, "press cmd+s"];
+  const separate = ['open "TextEdit"', "press cmd+n", 'type "example"', "press cmd+s"];
+  const app = await setUp(["picked=drive"], (prompt) =>
+    prompt === "Separate steps"
+      ? separate.map((line) => ({ tool: "screen_do", args: { lines: [line] } }))
+      : [{ tool: prompt === "Direct" ? screen("act") : "screen_do", args: { lines: unsafe } }],
+  );
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Check keyboard focus");
+    for (const prompt of ["Combined", "Direct"]) {
+      await send(window, prompt);
+      await expect(window.getByTestId("transcript")).toContainText(`Finished: ${prompt}`);
+      const last = app.requestsFor(prompt).at(-1);
+      const reason = last && newestTurn(last).results.at(-1)?.content;
+      expect(reason).toMatch(/no input.*focus.*type separately/i);
+      expect(reason).not.toContain(text);
+      await expect(window.getByTestId("thread-surface-counts")).toHaveCount(0);
+    }
+    const log = await app.log();
+    expect(log.match(/ step\.finished .*freefall_act .*decision=blocked ok=false/g)).toHaveLength(
+      2,
+    );
+    expect(log).not.toMatch(/ step\.started .*freefall_observe/);
+    expect(log).not.toContain(text);
+
+    await send(window, "Separate steps");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Separate steps");
+    const requests = app.requestsFor("Separate steps");
+    expect(requests).toHaveLength(separate.length + 1);
+    for (const [i, request] of requests.slice(1).entries()) {
+      const reply = newestTurn(request).results.at(-1)?.content;
+      expect(reply).toContain(`${separate[i]} (ok)`);
+      expect(reply).toContain(`"seq":${i + 1},"mode":"drive"`);
+    }
+    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 4");
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});

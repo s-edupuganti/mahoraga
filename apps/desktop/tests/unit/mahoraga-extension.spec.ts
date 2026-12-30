@@ -1024,3 +1024,57 @@ test("a direct Freefall act over 12 lines is held before approval, even in Drive
     expect(harness.asked).toHaveLength(level === "look" ? 1 : 0);
   }
 });
+
+test("typing after a focus change is held before approval without repeating the text", async () => {
+  for (const level of ["look", "drive"] as const) {
+    const harness = await load(level);
+    for (const lines of [
+      ['open "TextEdit"', "wait 400", 'type "private"', "press cmd+s"],
+      ["press cmd+n", "wait 100", 'type #3 "private"'],
+      ["press cmd+shift+t", 'type "private"'],
+      [" PRESS Shift + Command + T ", "click 1 2", ' TYPE "private"'],
+      ["hotkey cmd+n", 'write "private"'],
+      ["1. key(⌘+⇧+t)", '2. type("private")'],
+    ]) {
+      const blocked = await harness.call(screen("act"), { lines });
+      expect(isHeld(blocked), lines.join(", ")).toBe(true);
+      expect(blocked).toMatchObject({
+        block: true,
+        reason: expect.stringMatching(/no input.*focus.*type separately/i) as string,
+      });
+      expect(JSON.stringify(blocked)).not.toContain("private");
+    }
+    expect(harness.asked).toEqual([]);
+    for (const lines of [
+      ['open "TextEdit"', "press cmd+n"],
+      ['type "open a new file"', "press tab", 'type "press cmd+n"'],
+      ["press cmd+l", 'type "address"', "press return"],
+      ['type "first"', "press cmd+shift+t"],
+      ["press cmd+shift+n", 'type "folder"'],
+    ]) {
+      expect(await harness.call(screen("act"), { lines })).toBeUndefined();
+    }
+    expect(harness.asked).toHaveLength(level === "look" ? 1 : 0);
+  }
+});
+
+test("dry-run typing keeps its approval rules and a change to Drive invalidates the batch", async () => {
+  const harness = await load("look");
+  const input = { lines: ['open "TextEdit"', 'type "example"'] };
+  await harness.result(screen("observe"), {}, '{"mode":"dry-run"}');
+  expect(await harness.call(screen("act"), input)).toBeUndefined();
+  expect(harness.asked).toHaveLength(1);
+  harness.say();
+  let approve!: (yes: boolean) => void;
+  harness.setAnswer(
+    new Promise<boolean>((resolve) => {
+      approve = resolve;
+    }),
+  );
+  const pending = harness.call(screen("act"), input);
+  await expect.poll(() => harness.asked.length).toBe(2);
+  await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+  approve(true);
+  expect(isHeld(await pending)).toBe(true);
+  expect(harness.asked).toHaveLength(2);
+});
