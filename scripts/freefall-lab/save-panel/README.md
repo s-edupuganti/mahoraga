@@ -19,6 +19,13 @@ closed. The real Python server uses fake providers, local risk checks and a priv
 socket. The synthetic peer supplies two fields on two sheets, images, focus and scripted
 answers. No actual confirmation is answered.
 
+The one-use consent guards in `binding.py` also have tests of their own. They need neither
+Freefall’s sources nor the packages above:
+
+```sh
+python3 -I -B -m unittest discover -v -s scripts/freefall-lab/save-panel
+```
+
 ## What the trial reproduced
 
 | Trial                                                    | Last command named by the fresh focus query | Declined Return |
