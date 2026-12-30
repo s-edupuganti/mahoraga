@@ -1573,7 +1573,60 @@ test("a Return batch only accepts complete typing reports for the corresponding 
   }
 });
 
-test("Return ends the input in a live batch, including across waits and before approval", async () => {
+test("Return needs aligned evidence even after a guide or dry-run observation", async () => {
+  const key = "press return";
+  const simulated = key + " (ok, simulated)";
+  const guided = key + " (refused: guide mode never acts)";
+  for (const [mode, lines, reply, held] of [
+    ["guide", [key], [guided], false],
+    ["guide", ["point 10 20", key], ["point 10 20 (ok)", guided], false],
+    ["guide", [key], ["press tab (refused: guide mode never acts)"], true],
+    ["guide", [key], ["press return (denied: not confirmed)"], true],
+    ["dry-run", [key], [simulated], false],
+    ["dry-run", [key], [key + " (ok, simulated, would ask user)"], false],
+    ["dry-run", [key], ["press tab (ok, simulated)"], true],
+    ["dry-run", [key], [simulated + " (denied: not confirmed)"], true],
+    ["dry-run", ['type "Drafts"', key], ['type "Drafts" (ok)', simulated], true],
+    ["dry-run", [key], [simulated, simulated], true],
+  ] as const) {
+    const h = await load("drive");
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    const input = { lines };
+    expect(await h.call(screen("act"), input, true, "select")).toBeUndefined();
+    expect(isHeld(await h.call(screen("act"), { lines: ["click 1 2"] }, true, "pending"))).toBe(
+      true,
+    );
+    await h.result(screen("act"), input, reply, false, "select");
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect(
+      isHeld(await h.call(screen("act"), { lines: ["click 1 2"] })),
+      JSON.stringify(reply),
+    ).toBe(held);
+  }
+});
+
+test("a stale mode cannot let a script combine Return with sibling input", async () => {
+  for (const [mode, line, next] of [
+    ["guide", "press return", "click 1 2"],
+    ["dry-run", "press return", "click 1 2"],
+    ["guide", "press cmd+shift+g", "press return"],
+    ["dry-run", "press cmd+shift+g", "press return"],
+  ] as const) {
+    const h = await load("drive");
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    await h.reply(["codemode", {}]);
+    await h.call("codemode", {}, true, "script");
+    const key = { lines: [line] };
+    expect(await h.call(screen("act"), key, true, "script/1", "script")).toBeUndefined();
+    await h.result(screen("act"), key, line + " (ok)", false, "script/1");
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect(isHeld(await h.call(screen("act"), { lines: [next] }, true, "script/2", "script"))).toBe(
+      true,
+    );
+  }
+});
+
+test("Return ends the input in any batch, including across waits and before approval", async () => {
   const h = await load("look");
   const act = (...lines: string[]) => h.call(screen("act"), { lines });
   for (const mode of [undefined, "drive", "background"]) {
@@ -1594,7 +1647,8 @@ test("Return ends the input in a live batch, including across waits and before a
   h.setLevel("drive");
   for (const mode of ["guide", "dry-run"]) {
     await h.result(screen("observe"), {}, JSON.stringify({ mode }));
-    expect(await act("press return", "click 1 2")).toBeUndefined();
+    expect(isHeld(await act("press return", "click 1 2"))).toBe(true);
+    expect(isHeld(await act("press cmd+shift+g", "press return"))).toBe(true);
   }
   await h.result(screen("observe"), {}, '{"mode":"drive"}');
   const lines = ['type "Drafts"', "press return", "wait 100", "sleep 20"];

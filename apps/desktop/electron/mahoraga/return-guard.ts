@@ -3,6 +3,7 @@ import { notRunReason } from "../../contracts/held-step";
 import { screenOutcomeOf } from "../../contracts/screen-outcome";
 import {
   isOwnScreenTool,
+  onlyPoints,
   SCREEN_DO,
   screenToolName,
   type ScreenMode,
@@ -48,9 +49,8 @@ function stepOf(line: string) {
     return "folder";
 }
 
-/** Freefall dispatches the whole batch before Pi receives any of its receipts. */
+/** Freefall dispatches the whole batch in its current mode, which can differ from our last look. */
 export function inputBatchRefusal(lines: readonly unknown[], mode: ScreenMode | undefined) {
-  if (mode === "guide" || mode === "dry-run") return;
   let boundary: "folder" | "return" | undefined;
   for (const line of lines) {
     const step = typeof line === "string" ? stepOf(line) : undefined;
@@ -60,13 +60,13 @@ export function inputBatchRefusal(lines: readonly unknown[], mode: ScreenMode | 
         "screen",
         "Return must be the last input in a batch. Nothing from this batch ran. Check its receipt and the screen before planning any further input.",
       );
-    if (boundary === "folder") {
+    if (boundary === "folder" && (step === "return" || mode === "drive" || mode === undefined)) {
       return notRunReason(
         "screen",
         "the folder shortcut changes focus. No input from this batch was sent. Open Go to Folder alone, then take a new look and verify the sheet and focus before typing. Recheck the path before pressing Return separately.",
       );
     }
-    if (step === "return" || (step === "folder" && mode !== "background")) boundary = step;
+    if (step === "return" || step === "folder") boundary = step;
   }
 }
 
@@ -87,20 +87,18 @@ function scriptGuard(scripts: number, competing: boolean) {
   let needsTurn = false;
   const nested = ({ parentToolCallId }: ToolCallEvent) =>
     parentToolCallId !== undefined && parents.has(parentToolCallId);
-  const boundary = ({ toolName, input }: ToolCallEvent, mode: ScreenMode | undefined) => {
+  const boundary = ({ toolName, input }: ToolCallEvent) => {
     const tool = screenToolName(toolName);
     // run_task can return while the job is active. Keep the rest of this
     // script read-only on screen, even after a task ID arrives.
     if (tool === "run_task") return true;
     return (
       tool === "act" &&
-      mode !== "guide" &&
-      mode !== "dry-run" &&
       "lines" in input &&
       Array.isArray(input.lines) &&
       input.lines.some((line: unknown) => {
         const step = typeof line === "string" && stepOf(line);
-        return step === "return" || (step === "folder" && mode !== "background");
+        return step === "return" || step === "folder";
       })
     );
   };
@@ -109,7 +107,7 @@ function scriptGuard(scripts: number, competing: boolean) {
     return (step.surface === "shell" && step.kind === "drive") || (tool && !READ_OR_STOP.has(tool));
   };
   return {
-    refusal(event: ToolCallEvent, step: ToolCallClass, mode: ScreenMode | undefined) {
+    refusal(event: ToolCallEvent, step: ToolCallClass) {
       // A sibling shell click can be approved before the script even starts.
       if (
         scripts &&
@@ -123,13 +121,13 @@ function scriptGuard(scripts: number, competing: boolean) {
         );
       if (!nested(event) || !(inputCall(event, step) || fastInput(event.toolName, event.input)))
         return;
-      if (needsTurn || scripts > 1 || competing || (running.size && boundary(event, mode)))
+      if (needsTurn || scripts > 1 || competing || (running.size && boundary(event)))
         return notRunReason(
           "screen",
           "this script cannot combine screen input with another action here. Stop the script. Do not replay input. Check the latest screen and receipts before choosing the next step.",
         );
     },
-    dispatched(event: ToolCallEvent, step: ToolCallClass, mode: ScreenMode | undefined) {
+    dispatched(event: ToolCallEvent, step: ToolCallClass) {
       if (!nested(event)) {
         if (event.toolName === "codemode") parents.add(event.toolCallId);
         return;
@@ -137,7 +135,7 @@ function scriptGuard(scripts: number, competing: boolean) {
       // A fast tool carries the script's identity. Reserve input at its actual raw call.
       parents.add(event.toolCallId);
       if (inputCall(event, step)) running.add(event.toolCallId);
-      needsTurn ||= boundary(event, mode);
+      needsTurn ||= boundary(event);
     },
     received(id: string) {
       running.delete(id);
@@ -184,7 +182,11 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
 const TYPED_INTO =
   /^ \(ok, into (?:textfield|textarea|searchfield|combobox)(?: "((?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\["\\]){1,80})")?\)$/u;
 
-function confirmed(lines: readonly string[], content: ToolResultEvent["content"]) {
+function confirmed(
+  lines: readonly string[],
+  content: ToolResultEvent["content"],
+  nonActing?: "guide" | "dry-run",
+) {
   return (
     content.length === lines.length &&
     lines.every((line, index) => {
@@ -196,6 +198,21 @@ function confirmed(lines: readonly string[], content: ToolResultEvent["content"]
       )
         return false;
       const status = part.text.slice(line.length);
+      // A whole non-acting batch must account for each line. A plain "ok" on
+      // another key or edit could have been a live action after a menu switch.
+      if (nonActing) {
+        if (status === " (ok)") return onlyPoints({ lines: [line] });
+        if (nonActing === "guide")
+          return (
+            status === " (refused: guide mode never acts)" ||
+            status === " (error: guide_mode: Guide never acts)"
+          );
+        return (
+          status === " (simulated)" ||
+          status === " (ok, simulated)" ||
+          status === " (ok, simulated, would ask user)"
+        );
+      }
       if (status === " (ok)") return true;
       if (stepOf(line) !== "type") return false;
       const match = TYPED_INTO.exec(status);
@@ -246,13 +263,7 @@ export function returnGuard() {
         );
     },
     dispatched({ toolCallId, toolName, input }: ToolCallEvent, mode: ScreenMode | undefined) {
-      if (
-        screenToolName(toolName) !== "act" ||
-        mode === "dry-run" ||
-        mode === "guide" ||
-        !("lines" in input) ||
-        !Array.isArray(input.lines)
-      )
+      if (screenToolName(toolName) !== "act" || !("lines" in input) || !Array.isArray(input.lines))
         return;
       const lines = input.lines.filter((line: unknown): line is string => typeof line === "string");
       const steps = lines.map(stepOf);
@@ -268,7 +279,9 @@ export function returnGuard() {
       const { lines, select, folder } = pending;
       pending = undefined;
       if (event.isError) return;
-      if (!confirmed(lines, event.content))
+      const nonActing =
+        select && (mode === "guide" || mode === "dry-run") && confirmed(lines, event.content, mode);
+      if (!nonActing && !confirmed(lines, event.content))
         return { refused: select && alignedRefusal(lines, event) };
       if (select) heldBy = undefined;
       if (folder && mode === "drive" && !notified) {

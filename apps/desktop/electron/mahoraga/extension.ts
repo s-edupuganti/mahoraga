@@ -62,11 +62,11 @@ function actRefusal(
   const { lines } = input;
   if (!Array.isArray(lines)) return undefined;
   const oversized = batchRefusal(lines.length);
-  if (oversized || mode === "dry-run" || lines.length < 2) return oversized;
+  if (oversized || lines.length < 2) return oversized;
 
   // A lost reply clears the cached mode. That does not rule out live Drive input.
   const split = inputBatchRefusal(lines, mode);
-  if (split) return split;
+  if (split || mode === "dry-run") return split;
 
   let needsLook = false;
   for (const line of lines) {
@@ -203,7 +203,7 @@ export function createMahoragaExtension(options: {
     let reply = screenReply();
     const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
       const { toolCallId, toolName, input } = event;
-      reply.script.dispatched(event, step, screenMode);
+      reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
@@ -360,7 +360,7 @@ export function createMahoragaExtension(options: {
           needed: requiredLevel(needs),
           returnHold:
             returns.refusal(screenToolName(event.toolName), step, reply.parallelScreenAction) ??
-            reply.script.refusal(event, step, screenMode) ??
+            reply.script.refusal(event, step) ??
             reply.refusal(event.toolName, event.input),
           decision: decision === "allow" && !remembered && !covered ? "ask" : decision,
         };

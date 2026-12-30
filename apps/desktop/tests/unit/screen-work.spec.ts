@@ -57,7 +57,7 @@ async function startPi(options: {
   readonly eyes?: readonly Reply[];
   readonly level?: PermissionLevel;
   readonly choice?: SessionModelSelection;
-  readonly mode?: string;
+  readonly mode?: string | ((look: number) => string);
   readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
   readonly freefall?: Freefall;
   readonly onReceipt?: () => void;
@@ -209,7 +209,16 @@ async function startPi(options: {
         const view = await options.onLook?.(looks, signal);
         return {
           content: [
-            { type: "text", text: JSON.stringify({ mode: options.mode ?? "drive", seq: looks }) },
+            {
+              type: "text",
+              text: JSON.stringify({
+                mode:
+                  typeof options.mode === "function"
+                    ? options.mode(looks)
+                    : (options.mode ?? "drive"),
+                seq: looks,
+              }),
+            },
             {
               type: "image",
               data: Buffer.from(view || `picture ${looks}`).toString("base64"),
@@ -902,6 +911,48 @@ test("a message that steers ends the work at once, also under an open question",
 const oldName = 'type "old.rtf"';
 const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
+
+for (const route of ["raw", "fast", "delegated"]) {
+  for (const initial of ["guide", "dry-run"]) {
+    test(`a stale ${initial} look cannot release a live Return on ${route} Pi`, async () => {
+      for (const result of ["denied", "mismatch", "lost"]) {
+        const action = route === "raw" ? rawType : act;
+        const steps = [
+          look,
+          action("press return"),
+          look,
+          action("click 1 2"),
+          action("press return"),
+        ];
+        const delegated = route === "delegated";
+        const pi = await startPi({
+          mode: (index) => (index === 1 ? initial : "drive"),
+          ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+          freefall: () => {
+            if (result === "lost") throw new Error("Lost receipt");
+            return [
+              result === "denied" ? "press return (denied: not confirmed)" : "press tab (ok)",
+            ];
+          },
+        });
+        try {
+          await pi.session.prompt("Choose the folder.");
+          expect(
+            pi.steps.filter((s) => s !== "look"),
+            result,
+          ).toEqual(["press return"]);
+          const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+          const text = requests.at(-1)!.text;
+          expect(text).toContain('"mode":"drive"');
+          expect(text).toContain("Return was not confirmed");
+          expect(pi.asked).toEqual([]);
+        } finally {
+          await pi.session.dispose();
+        }
+      }
+    });
+  }
+}
 
 test("a reused ID cannot give a raw Return the preceding call's nested results", async () => {
   const pi = await startPi({
