@@ -18,6 +18,7 @@ import { makeFreefall } from "../helpers/freefall";
 const ready = "Ready. Your chats can use the screen.";
 const unavailable = "We couldn’t check screen access. Close setup and try again.";
 const starting = "Starting Freefall…";
+const unconfirmed = /^Freefall is connected, but has not said which mode it is in/;
 
 async function launch(home: string, appPath?: string) {
   const userDataDir = await makeUserDataDir();
@@ -266,9 +267,19 @@ test("transitions take bounded early looks, discard stale answers and stop when 
     await expect(setup.getByText(starting)).toBeVisible();
     const waiting = await reads();
     for (let i = 0; i < 5; i++) await advance(250);
-    await expect(setup.getByText(ready)).toBeVisible();
+    await expect(setup.getByText(unconfirmed)).toBeVisible();
+    await expect(setup.getByText(ready)).toHaveCount(0);
     expect((await reads()) - waiting).toBeLessThanOrEqual(4);
-    await expect(badge).toHaveCount(0);
+    await expect(badge).toHaveText("");
+    // From here it reads once a second, as it does for a known mode.
+    const slow = await reads();
+    for (let i = 1; i <= 3; i++) {
+      await advance(1_000);
+      await expect.poll(reads).toBe(slow + i);
+      await expect(setup.getByText(unconfirmed)).toBeVisible();
+    }
+    await advance(900);
+    expect(await reads()).toBe(slow + 3);
     await answer({ status: "needs-permission" });
     await advance(1_000);
     await expect(setup.getByText("Freefall is waiting for permission.")).toBeVisible();

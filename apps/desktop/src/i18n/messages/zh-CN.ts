@@ -214,6 +214,8 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.outdated":
     "你的 Freefall 版本是 {version}。Mahoraga 适用于 {wanted} 或更高版本，请更新：退出 Freefall，然后用新版本替换“应用程序”中的旧版本。",
   "setup.screen.update": "获取 Freefall {wanted}",
+  "setup.screen.unconfirmed":
+    "Freefall 已连接，但尚未告知它处于哪种模式，因此你的对话可能无法使用屏幕。如果一直如此，请在下方选择一种模式。",
   "setup.screen.mode": "Freefall 的模式",
   "setup.screen.mode.why":
     "Drive（推荐）会使用你真实的鼠标和键盘，连按两次 Esc 即可停止。Background（后台）不占用它们，但并非在所有应用中都有效。",

@@ -429,11 +429,13 @@ function ScreenStep(props: {
   };
   const { needsChoice, status } = screen;
   const practising = screen.mode === "dry-run";
-  const usable = status === "ready" && !practising;
+  // Connected, but the setup gate's early looks brought no mode: it may refuse every step.
+  const unconfirmed = status === "ready" && screen.mode === undefined;
+  const usable = status === "ready" && !practising && !unconfirmed;
   const canOpen = status === "stopped" || status === "failed";
   const modes = (
     <>
-      {needsChoice || status === "failed" || screen.mode !== undefined ? (
+      {needsChoice || status === "failed" || status === "ready" ? (
         <ScreenModes
           api={api}
           mode={screen.mode}
@@ -477,7 +479,9 @@ function ScreenStep(props: {
             ? screen.message
             : practising
               ? t("setup.screen.practising")
-              : t(`setup.screen.status.${screen.status}`)}
+              : unconfirmed
+                ? t("setup.screen.unconfirmed")
+                : t(`setup.screen.status.${screen.status}`)}
         </span>
         {canOpen ? (
           <button
