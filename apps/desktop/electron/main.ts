@@ -1086,7 +1086,7 @@ app
     );
     screenCompanion.start();
     const screenBar = createScreenBar({
-      window: () => mainWindow,
+      windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
       workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
     });
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
@@ -1174,6 +1174,7 @@ app
         notificationManager?.trackWindow(window);
         notificationPermissionService?.trackWindow(window);
       },
+      onViewChanged: screenBar.windowsChanged,
     });
     writeLog("app.started", {
       version: app.getVersion(),
