@@ -1238,11 +1238,27 @@ test("a live mode change cannot authorize a pending Drive replay", async () => {
 test("a commented document shortcut still changes the target", async () => {
   const harness = await load("drive");
   harness.setAnswer(false);
-  for (const line of ["press cmd+n # blank", "key cmd+n // blank"]) {
+  for (const line of [
+    "press cmd+n # blank",
+    "key cmd+n // blank",
+    "hotkey(cmd+n) // blank",
+    "1. keypress(⌘+n); # blank",
+  ]) {
     harness.say();
     expect(isHeld(await harness.call(screen("act"), { lines: [line, 'type "draft"'] }))).toBe(true);
     await harness.call(screen("act"), { lines: [line] });
     expect(isHeld(await harness.call(screen("act"), { lines: ["click 20 30"] }))).toBe(true);
+  }
+});
+
+test("a numbered double click needs a fresh decision after New Document", async () => {
+  const harness = await load("drive");
+  harness.setAnswer(false);
+  for (const line of ["dblclick #3", "double_click #3", "double-click #3", "double click #3"]) {
+    harness.say();
+    await harness.call(screen("act"), { lines: ["press cmd+n"] });
+    expect(isHeld(await harness.call(screen("act"), { lines: [line] })), line).toBe(true);
+    expect(harness.asked.at(-1)).toContain("target");
   }
 });
 

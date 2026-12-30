@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { parseScreenCommandLine } from "../../contracts/screen-command";
 import { withScreenMode } from "../../contracts/screen-tools";
 import { screenRefusalWords, screenRowWords } from "../../contracts/screen-words";
 import type { TimelineToolStatus } from "../../contracts/timeline-types";
@@ -132,6 +133,16 @@ test("command spelling labels actions from their verb while keeping their origin
   ] as const) {
     expect(replied("act", { lines: [line] }, "drive", echo + " (ok)")).toBe(verb + ": " + line);
   }
+});
+
+test("a long backtick run in typed text stays literal without stalling the timeline", () => {
+  const typed = 'type "' + "`".repeat(150_000) + 'x"';
+  const start = performance.now();
+  const parsed = parseScreenCommandLine("```" + typed + "```");
+  const elapsed = performance.now() - start;
+  expect(parsed.echo).toBe(typed);
+  expect(parsed.verb).toBe("type");
+  expect(elapsed).toBeLessThan(1_000);
 });
 
 test("a step Freefall stopped reads as not done", () => {

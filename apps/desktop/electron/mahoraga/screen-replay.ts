@@ -6,9 +6,13 @@ import { MAX_ACT_LINES } from "./screen-fast-tools";
 /** Only the last risky step in this request. No pictures, typed text or saved approval. */
 export type Transition = { readonly clicks: readonly string[] } | { readonly newDocument: true };
 
+function isClick(verb: string): boolean {
+  return verb === "click" || verb === "double";
+}
+
 function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): string | undefined {
   // Element numbers are local to a frame. A later #3 can mean a different control.
-  if (verb !== "click" && verb !== "double") return;
+  if (!isClick(verb)) return;
   const click = /^\(?\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)\b/.exec(args);
   if (!click) return;
   // Freefall converts a fractional JPEG coordinate to the nearest pixel, with ties to even.
@@ -55,7 +59,7 @@ export function checkReplay(
     if (document) return { reason: "may repeat New Document", next };
     if (
       clicks.length ||
-      lines.some(({ verb, args }) => (verb === "click" || verb === "press") && args.startsWith("#"))
+      lines.some(({ verb, args }) => (isClick(verb) || verb === "press") && args.startsWith("#"))
     ) {
       return {
         reason: "may click a target that disappeared when the document changed",

@@ -240,6 +240,7 @@ test("a Drive transition can show a later frame in the same result without repla
 test("command spelling keeps the Drive recheck and requires the exact acknowledged step", async () => {
   for (const [lines, echo] of [
     [["- hotkey(meta+n)"], ["hotkey meta+n"]],
+    [["hotkey(cmd+n) // blank"], ["hotkey(cmd+n)"]],
     [["`key command + n`"], ["key command + n"]],
     [["1. press rightcmd+n // blank"], ["press rightcmd+n"]],
     [

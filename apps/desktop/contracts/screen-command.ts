@@ -47,7 +47,10 @@ const LOCATION = /^(?:#\d+|-?\d+(?:\.\d+)?[ \t,]+-?\d+(?:\.\d+)?)(?:[ \t]|$)/;
 
 // Right and left modifiers have the same effect on the document shortcuts we guard.
 function shortcut(args: string): string {
+  // A comment after hotkey(cmd+n) keeps Freefall from unwrapping it in _clean.
+  // Check the shortcut after the comment is gone, without changing its receipt.
   return args
+    .replace(/^\((.*)\)\s*;?$/, "$1")
     .toLowerCase()
     .replace(/\s/g, "")
     .split("+", 4)
@@ -79,10 +82,14 @@ function strip(text: string) {
 /** Read one leading command. Freefall validates the arguments. Text is never another command. */
 export function parseScreenCommandLine(line: string) {
   // Remove just one list prefix or run of backticks, then unwrap click(10,20).
-  const unlisted = strip(line)
-    .replace(/^(?:[-*•>]+|\p{Nd}+[.)](?=[\p{White_Space}\u001c-\u001f])|`+)/u, "")
-    .replace(/`+$/, "");
-  let echo = strip(unlisted).replace(/^([A-Za-z_]+)\((.*)\)\s*;?$/, "$1 $2");
+  const unlisted = strip(line).replace(
+    /^(?:[-*•>]+|\p{Nd}+[.)](?=[\p{White_Space}\u001c-\u001f])|`+)/u,
+    "",
+  );
+  // A suffix regex can rescan a long run inside a quoted text payload for every backtick.
+  let end = unlisted.length;
+  while (end > 0 && unlisted[end - 1] === "`") end--;
+  let echo = strip(unlisted.slice(0, end)).replace(/^([A-Za-z_]+)\((.*)\)\s*;?$/, "$1 $2");
   const word = /^[a-z_]+\b/i.exec(echo)?.[0] ?? "";
   const raw = word.toLowerCase();
   let verb = ALIASES.get(raw) ?? raw;

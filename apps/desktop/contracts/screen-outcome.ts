@@ -287,6 +287,8 @@ export function displayOnlyStep(asked: Step): "points" | "waits" | "tells" | und
   if (screenToolName(step.toolName) !== "act") return undefined;
   const lines = replyLines(step.output);
   const requested = askedLines(step.input);
+  // The timeline can describe decorated display steps. onlyPoints additionally requires
+  // plain syntax because it can lower the permission required before dispatch.
   const harmlessRequest =
     requested.length > 0 &&
     requested.every(
