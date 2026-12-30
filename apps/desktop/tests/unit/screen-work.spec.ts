@@ -16,12 +16,15 @@ import { undoMarkOf } from "../../contracts/undo-mark";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { screenGuide } from "../../electron/mahoraga/screen-guide";
+import { calculation, display, keypad } from "../helpers/scripted-keypad";
 
 interface Asked {
   readonly tools: readonly string[];
   readonly system: string;
   readonly text: string;
   readonly pictures: number;
+  readonly images: readonly Buffer[];
+  readonly receivedAt: number;
 }
 type Reply =
   | { readonly tool: string; readonly args: Readonly<Record<string, unknown>> }
@@ -45,7 +48,7 @@ async function startPi(options: {
   readonly mode?: string;
   readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
   readonly freefall?: Freefall;
-  readonly onLook?: (index: number, signal?: AbortSignal) => Promise<void>;
+  readonly onLook?: (index: number, signal?: AbortSignal) => Promise<void | string | Buffer>;
   /** Freefall connects only once the agent has begun its first step. */
   readonly connectsLate?: boolean;
   readonly cost?: number;
@@ -180,13 +183,13 @@ async function startPi(options: {
       execute: async (_id, _input, signal) => {
         steps.push("look");
         looks += 1;
-        await options.onLook?.(looks, signal);
+        const view = await options.onLook?.(looks, signal);
         return {
           content: [
             { type: "text", text: JSON.stringify({ mode: options.mode ?? "drive", seq: looks }) },
             {
               type: "image",
-              data: Buffer.from(`picture ${looks}`).toString("base64"),
+              data: Buffer.from(view || `picture ${looks}`).toString("base64"),
               mimeType: "image/jpeg",
             },
           ],
@@ -310,11 +313,11 @@ async function startPi(options: {
 function readRequest(messages: readonly never[]): Asked {
   const tools = new Set<string>();
   let system = "";
-  let pictures = 0;
+  const images: Buffer[] = [];
   const texts: string[] = [];
   for (const message of messages as unknown as readonly {
     role: string;
-    content: string | readonly { type: string; text?: string }[];
+    content: string | readonly { type: string; text?: string; data?: string }[];
     sections?: Record<string, string>;
     toolsAdded?: { name: string }[];
     toolsRemoved?: { name: string }[];
@@ -325,13 +328,22 @@ function readRequest(messages: readonly never[]): Asked {
       typeof message.content === "string"
         ? [{ type: "text", text: message.content }]
         : (message.content ?? []);
-    pictures += parts.filter(({ type }) => type === "image").length;
+    for (const part of parts) {
+      if (part.type === "image" && part.data) images.push(Buffer.from(part.data, "base64"));
+    }
     const text = parts.map((part) => part.text ?? "").join("\n");
     if (message.role === "system") {
       system += text + Object.values(message.sections ?? {}).join("\n");
     } else texts.push(text);
   }
-  return { tools: [...tools], system, text: texts.join("\n"), pictures };
+  return {
+    tools: [...tools],
+    system,
+    text: texts.join("\n"),
+    pictures: images.length,
+    images,
+    receivedAt: performance.now(),
+  };
 }
 
 function rowsOf(events: readonly AgentSessionEvent[]) {
@@ -806,4 +818,83 @@ test("Drive sends no part of a combined edit and checks each separately requeste
   const separate = await startPi({ chat: [look, ...actions.map((line) => act(line))] });
   await separate.session.prompt("Edit the document.");
   expect(separate.steps).toEqual(["look", ...actions.flatMap((line) => [line, "look"])]);
+});
+
+for (const delegated of [false, true]) {
+  test(`replay after an intermediate clear, ${delegated ? "delegated" : "direct"} Pi`, async () => {
+    const script = [
+      look,
+      act(...calculation),
+      look,
+      act(...calculation.slice(1)),
+      act(...calculation),
+      act("click 380 40"),
+    ];
+    const pad = keypad();
+    const pi = await startPi({
+      ...(delegated ? { chat: [handOver], choice: EYES, eyes: script } : { chat: script }),
+      ...pad,
+      answer: async () => false,
+    });
+    const start = performance.now();
+    await pi.session.prompt("Calculate it.");
+    const calls = delegated ? pi.requests.eyes : pi.requests.chat;
+    const { posted, value, firstCorrect } = pad.outcome();
+    expect(posted).toBe(7);
+    expect(value).toBe(31);
+    const verified = calls[2]?.receivedAt ?? 0;
+    expect(firstCorrect).toBeGreaterThanOrEqual(start);
+    expect(verified).toBeGreaterThan(firstCorrect);
+    expect(calls).toHaveLength(script.length + 1);
+    expect(calls[1]?.images.at(-1)).toEqual(display(12));
+    expect(calls[2]?.images.at(-1)).toEqual(display(31));
+    expect(calls.flatMap(({ images }) => images)).not.toContainEqual(display(0));
+    expect(calls.at(-1)?.text).toContain("user said no");
+    if (delegated) expect(pi.result()).toContain("3 not done");
+    const images = [...pi.requests.chat, ...pi.requests.eyes].flatMap((r) => r.images);
+    console.log({
+      posted,
+      firstCorrectMs: Math.round(firstCorrect - start),
+      verifiedMs: Math.round(verified - start),
+      turns: pi.requests.chat.length + pi.requests.eyes.length,
+      syntheticImageBytes: images.reduce((sum, view) => sum + view.length, 0),
+    });
+  });
+}
+
+test("a stale chooser cannot trigger a click, even after another read", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [look, act("press cmd+n"), look, act("click 30 40")],
+    onLook: async (index) => (index <= 3 ? "chooser" : "blank document"),
+    answer: async () => false,
+  });
+  await pi.session.prompt("Start a new document.");
+  expect(pi.steps).toEqual(["look", "press cmd+n", "look", "look", "look"]);
+  expect(pi.requests.eyes[2]?.images.at(-1)?.toString()).toEqual("chooser");
+  expect(pi.requests.eyes[3]?.images.at(-1)?.toString()).toEqual("blank document");
+  expect(pi.asked[0]).toMatch(/target.*click 30 40/i);
+});
+
+test("a lost reply never permits an automatic replay, even after another look", async () => {
+  const pi = await startPi({
+    chat: [look, act(...calculation), look, act(...calculation)],
+    freefall: () => {
+      throw new Error("lost reply");
+    },
+    answer: async () => false,
+  });
+  await pi.session.prompt("Calculate it.");
+  expect(pi.steps).toEqual(["look", calculation.join("; "), "look"]);
+  expect(pi.asked[0]).toContain("repeat");
+});
+
+test("a new request can intentionally repeat a completed action", async () => {
+  const job = [look, act(...calculation), { text: "Done." }];
+  const pi = await startPi({ chat: [...job, ...job] });
+  await pi.session.prompt("Calculate it.");
+  await pi.session.prompt("Do the same calculation again.");
+  expect(pi.steps.filter((step) => step !== "look")).toEqual(Array(2).fill(calculation.join("; ")));
+  expect(pi.asked).toEqual([]);
 });

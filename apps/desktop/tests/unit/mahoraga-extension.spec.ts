@@ -1078,3 +1078,181 @@ test("dry-run typing keeps its approval rules and a change to Drive invalidates 
   expect(isHeld(await pending)).toBe(true);
   expect(harness.asked).toHaveLength(2);
 });
+
+const burst = { lines: ["click 20 30", "click 80 30", "click 160 30"] };
+
+test("replay approval covers one step even under a remembered Drive grant", async () => {
+  const harness = await load("look");
+  await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+  const send = (lines: string[]) => harness.call(screen("act"), { lines });
+  expect(await send(burst.lines)).toBeUndefined();
+  expect(await send(["click(160, 30)"])).toBeUndefined();
+  expect(harness.asked).toHaveLength(2);
+  expect(harness.asked[1]).toMatch(/repeat.*click\(160, 30\)/i);
+  harness.setAnswer(false);
+  expect(isHeld(await send(["wait 100", "CLICK 160 30 left"]))).toBe(true);
+  expect(harness.asked).toHaveLength(3);
+  expect(isHeld(await harness.call(screen("act"), burst, false))).toBe(true);
+  harness.say();
+  harness.setAnswer(true);
+  expect(await send(burst.lines)).toBeUndefined();
+  expect(harness.asked).toHaveLength(4);
+  expect(harness.asked.at(-1)).toContain("needs the drive level");
+});
+
+test("expired replay evidence or a Stop while asking cannot release input", async () => {
+  for (const stale of ["message", "reconnect", "stop"]) {
+    const harness = await load("drive");
+    await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+    await harness.call(screen("act"), burst);
+    const stop = new AbortController();
+    harness.stopWith(stop.signal);
+    let approve!: (answer: boolean) => void;
+    harness.setAnswer(new Promise((yes) => (approve = yes)));
+    const request = harness.call(screen("act"), burst);
+    await expect.poll(() => harness.asked.length).toBe(1);
+    if (stale === "message") harness.say();
+    if (stale === "reconnect") harness.screenIs({ status: "stopped" });
+    if (stale === "stop") stop.abort();
+    approve(true);
+    expect(isHeld(await request)).toBe(true);
+  }
+});
+
+test("replay checks leave ordinary navigation, dense controls and separate threads alone", async () => {
+  const harness = await load("drive");
+  await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+  const send = (lines: string[]) => harness.call(screen("act"), { lines });
+  for (let i = 0; i < 3; i++) {
+    await send(["click 30 30"]);
+    await send(["press esc"]);
+  }
+  await send(burst.lines);
+  await send(["point 160 30"]);
+  await send(["wait 50"]);
+  await send(["click 20 30", "click 40 30", "click 60 30"]);
+  await send(["click 80 30", "click 100 30", "click 120 30"]);
+  const other = await harness.otherThread();
+  await other.call(screen("act"), { lines: ["click 120 30"] });
+  expect(other.asked).toEqual([]);
+  expect(harness.asked).toEqual([]);
+  await send(["press cmd+n"]);
+  await send(["press cmd+n"]);
+  expect(harness.asked).toHaveLength(1);
+  expect(harness.asked[0]).toMatch(/repeat.*cmd\+n/i);
+});
+
+test("replay guards mixed New Document, but not reused element numbers or ordinary toolbar visits", async () => {
+  const harness = await load("drive");
+  await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+  const send = (lines: string[]) => harness.call(screen("act"), { lines });
+  await send(["click #1", "click #2", "click #3"]);
+  await harness.result(screen("observe"), {}, '{"mode":"drive","seq":5}');
+  await send(["click #3"]);
+  await send(burst.lines);
+  await send(["click 160 30", "click 450 260"]);
+  await send(["click 450 260"]);
+  await send(["click 450 260"]);
+  expect(harness.asked).toEqual([]);
+  await send(['open "Editor"', "wait 300", "1. hotkey(⌘+n)"]);
+  harness.setAnswer(false);
+  expect(isHeld(await send(["click 90 45"]))).toBe(true);
+  expect(harness.asked[0]).toContain("target");
+});
+
+test("replay cannot take the approval of a concurrent batch or act after a different input", async () => {
+  const harness = await load("look");
+  await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+  let approve!: (answer: boolean) => void;
+  harness.setAnswer(new Promise((yes) => (approve = yes)));
+  const first = harness.call(screen("act"), burst, true, "1");
+  const duplicate = harness.call(screen("act"), burst, true, "2");
+  await expect.poll(() => harness.asked).toHaveLength(1);
+  approve(true);
+  expect(await first).toBeUndefined();
+  expect(isHeld(await duplicate)).toBe(true);
+  harness.setAnswer(new Promise((yes) => (approve = yes)));
+  const again = harness.call(screen("act"), burst, true, "3");
+  await expect.poll(() => harness.asked).toHaveLength(2);
+  await harness.call(screen("act"), { lines: ["press esc"] }, true, "4");
+  approve(true);
+  expect(isHeld(await again)).toBe(true);
+});
+
+test("replay matches command aliases and ordered clicks, never typed text", async () => {
+  const harness = await load("drive");
+  const send = (lines: string[]) => harness.call(screen("act"), { lines });
+  harness.setAnswer(false);
+  await send(["click(20, 30)", "click 80,30", "click 160 30 left"]);
+  await send(['type "click 160 30"']);
+  expect(harness.asked).toEqual([]);
+  expect(isHeld(await send(burst.lines))).toBe(true);
+  expect(harness.asked[0]).toContain("repeat");
+});
+
+test("a yes to a target after New Document cannot cover its retry after a lost reply", async () => {
+  const harness = await load("drive");
+  await harness.call(screen("act"), { lines: ["press cmd+n"] });
+  const click = { lines: ["click 20 30"] };
+  expect(await harness.call(screen("act"), click)).toBeUndefined();
+  await harness.result(screen("act"), click, "lost reply", true);
+  harness.setAnswer(false);
+  expect(isHeld(await harness.call(screen("act"), click))).toBe(true);
+  expect(harness.asked).toHaveLength(2);
+  expect(await harness.call(screen("act"), { lines: ["click 600 300"] })).toBeUndefined();
+});
+
+test("replay after a lost chooser reply cannot rely on a frame-local element number", async () => {
+  const harness = await load("drive");
+  await harness.call(screen("act"), { lines: ["press cmd+n"] });
+  const target = { lines: ["click #3"] };
+  await harness.call(screen("act"), target);
+  await harness.result(screen("act"), target, "lost reply", true);
+  harness.setAnswer(false);
+  for (const line of [
+    "press #4",
+    "click 100 300",
+    "double click 100 300",
+    "click 100.0 300.0",
+    "right-click 100 300",
+  ]) {
+    expect(isHeld(await harness.call(screen("act"), { lines: [line] })), line).toBe(true);
+  }
+});
+
+test("a live mode change cannot authorize a pending Drive replay", async () => {
+  const harness = await load("drive");
+  await harness.result(screen("observe"), {}, '{"mode":"background"}');
+  await harness.call(screen("act"), burst);
+  await harness.call(screen("act"), burst);
+  expect(harness.asked).toEqual([]);
+  await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+  await harness.call(screen("act"), burst);
+  await harness.result(screen("observe"), {}, '{"mode":"background"}');
+  harness.setAnswer(false);
+  expect(isHeld(await harness.call(screen("act"), burst))).toBe(true);
+});
+
+test("a commented document shortcut still changes the target", async () => {
+  const harness = await load("drive");
+  harness.setAnswer(false);
+  for (const line of ["press cmd+n # blank", "key cmd+n // blank"]) {
+    harness.say();
+    expect(isHeld(await harness.call(screen("act"), { lines: [line, 'type "draft"'] }))).toBe(true);
+    await harness.call(screen("act"), { lines: [line] });
+    expect(isHeld(await harness.call(screen("act"), { lines: ["click 20 30"] }))).toBe(true);
+  }
+});
+
+test("an expired batch question cannot grant Drive to the next request", async () => {
+  const harness = await load("look");
+  let approve!: (answer: boolean) => void;
+  harness.setAnswer(new Promise((yes) => (approve = yes)));
+  const pending = harness.call(screen("act"), burst);
+  await expect.poll(() => harness.asked).toHaveLength(1);
+  harness.say();
+  approve(true);
+  expect(isHeld(await pending)).toBe(true);
+  harness.setAnswer(false);
+  expect(isHeld(await harness.call(screen("act"), { lines: ["press esc"] }))).toBe(true);
+});
