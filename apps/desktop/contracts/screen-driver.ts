@@ -38,7 +38,7 @@ export type ScreenCaptureEvidence =
   | {
       readonly freshness: "cached" | "newer" | "post-command";
       readonly frameId: string;
-      /** Compare with dispatch only on the same controller clock. */
+      /** Controller monotonic clock. Compare only with postedAtMs from that clock. */
       readonly capturedAtMs: number;
     };
 
@@ -52,6 +52,7 @@ export interface ScreenStopReceipt {
 export interface ScreenStepReceipt {
   readonly binding: ScreenBinding;
   readonly dispatch: "not-sent" | "partial" | "sent" | "unknown";
+  /** Controller monotonic clock. Omit when the posting time is unknown. */
   readonly postedAtMs?: number;
   readonly lines: readonly ("acknowledged" | "refused" | "not-sent" | "unknown")[];
   readonly lastCompletedIndex: number | null;
@@ -68,7 +69,8 @@ export type ScreenDriverState =
   Exclude<ScreenCompanionState, { readonly status: "ready" }> | { readonly status: "ready" };
 
 /** Cached lifecycle never authorizes a step. Keep transient observation
- * payloads out of durable receipts. */
+ * payloads out of durable receipts. Aborted status and observe calls reject
+ * with the signal reason and discard any late reply. */
 export interface ScreenDriver<Observation> {
   state(): ScreenDriverState;
   subscribe(listener: (state: ScreenDriverState) => void): () => void;
@@ -87,12 +89,16 @@ export interface ScreenDriver<Observation> {
     readonly observation?: Observation;
   }>;
   /** Recheck policy and binding after approval and immediately before input.
-   * Dispatch once through Pi's hooks. Never replay uncertain input. */
+   * Dispatch once through Pi's hooks. Abort before dispatch rejects with the
+   * signal reason. Once dispatch may have begun, always resolve with a receipt,
+   * including on abort, timeout or lost acknowledgement. Preserve known line
+   * outcomes and mark uncertain ones unknown. Never replay uncertain input. */
   actAndObserve(
     step: ScreenStep,
     signal: AbortSignal,
   ): Promise<{ readonly receipt: ScreenStepReceipt; readonly observation?: Observation }>;
   /** Invalidate pending input first. Independent of the aborted step signal.
+   * deadlineMs is an absolute deadline on the caller's monotonic clock.
    * Only verified key and pointer release may produce "released". */
   stopInput(
     binding: ScreenBinding,
@@ -128,6 +134,8 @@ export interface ScreenStatusEvidence {
   readonly binding: ScreenBinding;
   readonly request: { readonly op: "status"; readonly probe: string };
   readonly port: number;
+  /** Entire round trip on the caller's monotonic clock, in nonnegative whole
+   * milliseconds. Round a fractional duration up with Math.ceil. */
   readonly elapsedMs: number;
   readonly reply: unknown;
   readonly unresolvedAction?: unknown;
@@ -189,12 +197,15 @@ export function checkDriveStatus(
   if (value.generation !== target.generation || value.probe !== request.probe) return "stale";
   if (value.build !== target.build) return "unknown";
   if (value.mode !== target.mode) return value.mode ? "wrong_mode" : "unknown";
-  const { frameAgeMs } = value;
-  if (!duration(frameAgeMs) || !duration(elapsedMs) || !duration(target.maxAgeMs)) return "unknown";
-  if (frameAgeMs + elapsedMs > target.maxAgeMs) return "stale";
-  // Only a current, matching probe can report a pending prompt.
+  if (!duration(elapsedMs) || !duration(target.maxAgeMs)) return "unknown";
+  if (elapsedMs > target.maxAgeMs) return "stale";
+  // A current controller can explain why it cannot produce a fresh frame.
   if (value.blockedReason === "permission_denied") return "denied";
   if (value.blockedReason === "held") return "held";
+  // Both a pending prompt and readiness still need a current frame.
+  const { frameAgeMs } = value;
+  if (!duration(frameAgeMs)) return "unknown";
+  if (frameAgeMs + elapsedMs > target.maxAgeMs) return "stale";
   if (value.pendingConfirmation === true) return "waiting";
   // Reject extra fields as well as omissions. A new protocol must be reviewed.
   const expected = {

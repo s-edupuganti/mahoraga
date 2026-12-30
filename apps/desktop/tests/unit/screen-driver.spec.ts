@@ -102,3 +102,77 @@ test("a replacement driver can be ready without a command or a port", () => {
   expect(port).toBe(evidence.port);
   expect(checkDriveStatus({ ...evidence, binding }, binding)).toBe("wrong_port");
 });
+
+test("the desktop status check agrees with all offline readiness examples", async () => {
+  // Use the same checked-in evidence as the disposable socket tests. Only this
+  // test imports the lab. The production contract has no dependency on it.
+  type Example = Omit<ScreenStatusEvidence, "binding"> & {
+    name: string;
+    expected: string;
+    target: ScreenBinding["target"];
+  };
+  const { examples } =
+    (await import("../../../../scripts/freefall-lab/readiness/examples.mjs")) as {
+      examples: Example[];
+    };
+  expect(examples.length).toBeGreaterThanOrEqual(23);
+  for (const { name, expected, target, ...probe } of examples) {
+    const binding = { ...sample("direct").binding, target };
+    expect(checkDriveStatus({ ...probe, binding }, binding), name).toBe(expected);
+  }
+});
+
+for (const [blockedReason, decision] of [
+  ["permission_denied", "denied"],
+  ["held", "held"],
+] as const) {
+  test(`a current ${decision} reply explains why even when no fresh frame exists`, () => {
+    const probe = sample("direct");
+    const { binding } = probe;
+    const blocked = { ...probe.reply.value, inputReady: false, blockedReason };
+    for (const frameAgeMs of [20, 500, null]) {
+      const reply = { value: { ...blocked, frameAgeMs } };
+      expect
+        .soft(checkDriveStatus({ ...probe, reply }, binding), String(frameAgeMs))
+        .toBe(decision);
+    }
+    const { frameAgeMs: _, ...withoutFrame } = blocked;
+    expect(checkDriveStatus({ ...probe, reply: { value: withoutFrame } }, binding)).toBe(decision);
+  });
+
+  test(`a ${decision} report must still come from the current controller in time`, () => {
+    const probe = sample("direct");
+    const { binding } = probe;
+    const value = { ...probe.reply.value, inputReady: false, blockedReason, frameAgeMs: null };
+    const evidence = { ...probe, reply: { value } };
+    const limit = binding.target.maxAgeMs;
+    expect(checkDriveStatus({ ...evidence, elapsedMs: limit }, binding)).toBe(decision);
+    expect(checkDriveStatus({ ...evidence, elapsedMs: limit + 1 }, binding)).toBe("stale");
+    expect(checkDriveStatus({ ...evidence, elapsedMs: 12.4 }, binding)).toBe("unknown");
+    expect(checkDriveStatus({ ...evidence, port: probe.port + 1 }, binding)).toBe("wrong_port");
+    expect(checkDriveStatus(evidence, undefined)).toBe("stale");
+    for (const [change, expected] of [
+      [{ generation: 2 }, "stale"],
+      [{ probe: "old" }, "stale"],
+      [{ session: "other" }, "wrong_session"],
+      [{ build: "other" }, "unknown"],
+      [{ mode: "guide" }, "wrong_mode"],
+      [{ capabilities: [] }, "unsupported"],
+    ] as const) {
+      const reply = { value: { ...value, ...change } };
+      expect(checkDriveStatus({ ...probe, reply }, binding)).toBe(expected);
+    }
+  });
+}
+
+test("an old or absent frame cannot sustain a pending confirmation", () => {
+  const probe = sample("direct");
+  for (const [frameAgeMs, expected] of [
+    [20, "waiting"],
+    [500, "stale"],
+    [null, "unknown"],
+  ] as const) {
+    const reply = { value: { ...probe.reply.value, pendingConfirmation: true, frameAgeMs } };
+    expect(checkDriveStatus({ ...probe, reply }, probe.binding)).toBe(expected);
+  }
+});
