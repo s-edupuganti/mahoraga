@@ -362,6 +362,8 @@ export const en = {
   "setup.screen.allow": "Open {name} settings",
   "setup.screen.open": "Open Freefall",
   "setup.screen.restart": "Restart Freefall",
+  "setup.screen.recover.chooseApps":
+    "If you see “Choose Apps” in macOS, select only the app you want Freefall to control.",
   "setup.screen.recover":
     "Is Freefall already on for {names}? An update may leave an old copy listed. Select Freefall, press −, then press + and choose the copy that Mahoraga opens. If MAHORAGA_FREEFALL_APP is set, use only that copy. Otherwise, Mahoraga checks the system Applications folder first, then Applications in your home folder.",
   "setup.screen.recover.reopen":

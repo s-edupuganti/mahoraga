@@ -544,6 +544,7 @@ function RecoverPermissions({ allowed }: Pick<ScreenSetup, "allowed">) {
   );
   return (
     <div className="setup__callout" data-testid="setup-recover">
+      {allowed.accessibility === false ? <p>{t("setup.screen.recover.chooseApps")}</p> : null}
       <p>{t("setup.screen.recover", { names })}</p>
       <p>{t("setup.screen.recover.reopen", { open: t("setup.screen.open") })}</p>
     </div>
