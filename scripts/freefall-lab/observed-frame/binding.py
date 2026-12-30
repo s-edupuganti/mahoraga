@@ -75,8 +75,9 @@ class OneEdit:
         def matches(e):
             return e.get("role") == f["role"] and e.get("title") == f["title"]
 
+        rows = [e for e in self.table.elements.values() if matches(e)]
         return (isinstance(expected, dict) and matches(expected)
-                and any(matches(e) for e in self.table.elements.values()))
+                and len(rows) == 1 and rows[0].get("enabled", True) is True)
 
     async def act(self, session, lines):
         if len(lines) != 1 or not isinstance(lines[0], str):

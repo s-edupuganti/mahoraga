@@ -33,9 +33,11 @@ that object to `SessionBrain.raw`, preserving the normal mode, freshness, elemen
 authorization checks. It also checks the evidence again at the existing `before_send`
 hook. The 1.5 s lab limit combines the reported capture-to-send interval with time
 since receipt, excluding transit between clocks. Missing capture timing or an AX table
-holds the edit. The trial requires matching focus evidence for a named AXTextArea.
-The pinned Swift client omits `secure` on ordinary fields. Null, zero, a secure role,
-an unknown role or a mismatched title all withhold typing.
+holds the edit. The trial requires exactly one matching AXTextArea in the observed
+table and rejects a disabled row. A unique title in one table cannot identify a
+window or document over time. The pinned Swift client omits `secure` on ordinary
+fields. Null, zero, a secure role, an unknown role or a mismatched title all
+withhold typing.
 
 **Keep this experiment offline.** Even a heartbeat with identical bytes can hide a
 different window. Refusing every replacement frame could block every live turn.

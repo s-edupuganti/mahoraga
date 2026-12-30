@@ -49,8 +49,12 @@ class Mac:
         age = {"old capture": 2, "future capture": -1, "negative capture": seq + 1}.get(self.case, 0.01)
         metadata = {} if self.case == "untimed" else {"captured": seq - age}
         await send(self.ws, "media.frame.meta", seq=seq, display=7, **metadata)
-        await send(self.ws, "ax.elements", table=f"t{seq}", frame_seq=seq, frame=[128, 96],
-                   elements=[dict(FOCUS, n=1, x=4, y=4, w=96, h=80)])
+        rows = [dict(FOCUS, n=1, x=4, y=4, w=52, h=80)]
+        if self.case == "ambiguous":
+            rows.append(dict(FOCUS, n=2, x=64, y=4, w=52, h=80))
+        if self.case == "disabled":
+            rows[0]["enabled"] = False
+        await send(self.ws, "ax.elements", table=f"t{seq}", frame_seq=seq, frame=[128, 96], elements=rows)
         while self.s.elements.latest is None or self.s.elements.latest.frame_seq != seq:
             await asyncio.sleep(0)
         return image
@@ -187,7 +191,7 @@ async def exercise(mac, guarded):
         assert mac.queries == mac.questions == 1, case
     if case in ("secure role", "null secure", "numeric secure", "unknown role", "missing title", "other control"):
         assert mac.queries == 1, case
-    if case in ("stable", "lost ack", "during query", "AX changed app") or not guarded:
+    if case in ("stable", "lost ack", "during query", "AX changed app", "ambiguous", "disabled") or not guarded:
         assert mac.queries == 1 and mac.questions == 0, case
     print(f"{'guarded' if guarded else 'baseline'} {case:16} "
           f"seen={18 if case != 'no observation' else '-'} newest={newest} "
@@ -201,7 +205,7 @@ async def check():
     for guarded in [False, True]:
         cases = ["stable", "same title", "other app"]
         if guarded:
-            cases += ["during query", "no observation", "untimed", "old capture", "expired", "held",
+            cases += ["ambiguous", "disabled", "during query", "no observation", "untimed", "old capture", "expired", "held",
                       "stopped", "mode", "lost ack", "table changed", "other session", "AX changed app",
                       "future capture", "negative capture", "cleared", "null secure", "numeric secure",
                       "unknown role", "missing title", "other control", "secure", "secure role"]
