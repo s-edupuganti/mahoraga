@@ -1,3 +1,4 @@
+import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type {
   AgentSession,
   AgentToolResult,
@@ -21,7 +22,6 @@ import {
   type ScreenWorkDetails,
 } from "../../contracts/screen-outcome";
 import {
-  drawsOnScreen,
   freefallToolName,
   SCREEN_DO,
   SCREEN_WORK,
@@ -100,10 +100,11 @@ function needsFreefallModel(toolName: string, input: Readonly<Record<string, unk
   return (
     tool === "act" &&
     Array.isArray(input.lines) &&
-    input.lines.some(
-      (line) =>
-        typeof line === "string" && /^\s*(?:point|task)\b/i.test(line) && !drawsOnScreen(line),
-    )
+    input.lines.some((line: unknown) => {
+      if (typeof line !== "string") return true;
+      const { verb, display } = parseScreenCommandLine(line);
+      return verb === "task" || (verb === "point" && display !== "points");
+    })
   );
 }
 

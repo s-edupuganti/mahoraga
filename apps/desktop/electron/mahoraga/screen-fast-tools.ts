@@ -1,3 +1,4 @@
+import { parseScreenCommandLine } from "../../contracts/screen-command";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
   AgentToolResult,
@@ -9,6 +10,7 @@ import { Type, type Static } from "typebox";
 import { notRunReason, wasHeldBack } from "../../contracts/held-step";
 import {
   foundFreefallStopped,
+  matchesScreenReply,
   screenOutcomeOf,
   screenReplyWords,
   type FastScreenDetails,
@@ -105,10 +107,12 @@ function withLook(
 
 /** The lines with a short wait wherever typing and a key press follow each other. */
 export function paceLines(lines: readonly string[]): readonly string[] {
-  const verb = (line = "") => /^\s*(type|press)\b/i.exec(line)?.[1]?.toLowerCase();
-  return lines.flatMap((line, index) => {
-    const [before, now] = [verb(lines[index - 1]), verb(line)];
-    return before && now && before !== now ? [`wait ${KEY_PACE_MS}`, line] : [line];
+  let before: string | undefined;
+  return lines.flatMap((line) => {
+    const { verb } = parseScreenCommandLine(line);
+    const wait = (before === "type" && verb === "press") || (before === "press" && verb === "type");
+    before = verb;
+    return wait ? [`wait ${KEY_PACE_MS}`, line] : [line];
   });
 }
 
@@ -119,9 +123,7 @@ function repliesTo(lines: readonly string[], paced: readonly string[], replies: 
     replies.length === paced.length &&
     replies.every(
       (part, index) =>
-        part.type === "text" &&
-        part.text.startsWith(`${paced[index]} (`) &&
-        screenReplyWords({ content: [part] }) === "simulated",
+        part.type === "text" && matchesScreenReply(paced[index], part.text, "simulated"),
     );
   let asked = 0;
   let unexpectedWait = false;
@@ -131,9 +133,11 @@ function repliesTo(lines: readonly string[], paced: readonly string[], replies: 
       asked += 1;
       return true;
     }
-    if (!line || part.type !== "text" || !part.text.startsWith(`${line} (`)) return true;
+    if (!line || part.type !== "text") return true;
     if (part.text === `${line} (ok)` || simulated) return false;
-    unexpectedWait = true;
+    // A simulated reply in this slot can also name a different wait.
+    if (part.text.startsWith(`${line} (`) || screenReplyWords({ content: [part] }) === "simulated")
+      unexpectedWait = true;
     return true;
   });
   return { content, unexpectedWait };
@@ -179,9 +183,17 @@ function deniedBeforeTyping(lines: readonly string[], replies: Content): boolean
 
 /** A burst of clicks or New Document can leave an intermediate frame in the cache. */
 function needsLaterLook(lines: readonly string[]): boolean {
-  return lines.length > 1
-    ? lines.every((line) => /^click\s+(?:#\d+|\d+\s+\d+)(?:\s+(?:left|right))?$/i.test(line.trim()))
-    : /^press\s+(?:cmd|command|⌘)\+n$/i.test(lines[0]?.trim() ?? "");
+  const commands = lines.map(parseScreenCommandLine);
+  return commands.length > 1
+    ? commands.every(
+        ({ verb, args }) =>
+          // Freefall requires coordinates for a double click. An element id presses once.
+          (verb === "click" || (verb === "double" && !args.startsWith("#"))) &&
+          /^(?:#\d+|-?\p{Nd}+(?:\.\p{Nd}+)?[\s,]+-?\p{Nd}+(?:\.\p{Nd}+)?)(?:\s+(?:left|right))?$/iu.test(
+            args,
+          ),
+      )
+    : commands[0]?.shortcut === "cmd+n";
 }
 
 function driveFrame(look: Outcome): number | undefined {
@@ -277,7 +289,8 @@ export async function runLines(
   if (foundFreefallStopped(reply)) return withoutLook(acted, true);
   if (unexpectedWait) {
     // A simulated wait, for example, cannot stand in for a missing key press.
-    if (screenOutcomeOf(reply) === "ran") {
+    const outcome = screenOutcomeOf(reply);
+    if (outcome === "ran" || outcome === "practised") {
       content.push(textPart("An unexpected wait reply leaves the requested input unconfirmed."));
     }
     return withoutLook(acted, true);
@@ -317,7 +330,9 @@ export async function runLines(
     seq === undefined ||
     signal?.aborted ||
     content.length !== lines.length ||
-    !content.every((part, index) => part.type === "text" && part.text === `${lines[index]} (ok)`)
+    !content.every(
+      (part, index) => part.type === "text" && matchesScreenReply(lines[index], part.text, "ok"),
+    )
   ) {
     return unverified();
   }

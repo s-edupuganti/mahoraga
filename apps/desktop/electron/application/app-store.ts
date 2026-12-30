@@ -207,6 +207,9 @@ export interface DesktopAppStoreOptions {
   ) => Promise<string | null | undefined>;
 }
 
+/** The selected permission level can change, but the extension enforcing it must always load. */
+export const PERMISSION_LEVELS_EXTENSION = "mahoraga-levels";
+
 export class DesktopAppStore {
   private state = createEmptyDesktopAppState();
   private readonly listeners = new Set<StateListener>();
@@ -315,7 +318,8 @@ export class DesktopAppStore {
       catalogStorage: this.catalogStore,
       ...(options.driverOptions ?? {}),
       accountModelsPath: join(options.userDataDir, "account-models.json"),
-      isBuiltinExtensionEnabled: (name) => !this.disabledBuiltinExtensions.has(name),
+      isBuiltinExtensionEnabled: (name) =>
+        name === PERMISSION_LEVELS_EXTENSION || !this.disabledBuiltinExtensions.has(name),
       extensionFlagValuesForSession: (sessionRef) =>
         this.sessionState.extensionFlagsBySession.get(sessionKey(sessionRef)),
       ...(options.generateThreadTitleOverride
@@ -1960,6 +1964,8 @@ export class DesktopAppStore {
     if (!ws) {
       return this.withError(`Unknown workspace: ${workspaceId}`);
     }
+    // Stale windows may still send a toggle request for the old switch.
+    if (name === PERMISSION_LEVELS_EXTENSION) return this.getState();
     const wasDisabled = this.disabledBuiltinExtensions.has(name);
     const setDisabled = (disabled: boolean) =>
       disabled
@@ -2394,7 +2400,7 @@ export class DesktopAppStore {
   private restorePersistedUiState(persisted: LegacyPersistedUiState): void {
     this.disabledBuiltinExtensions.clear();
     for (const name of persisted.disabledBuiltinExtensions ?? []) {
-      this.disabledBuiltinExtensions.add(name);
+      if (name !== PERMISSION_LEVELS_EXTENSION) this.disabledBuiltinExtensions.add(name);
     }
     this.taskWorkbenchTemplatesBySession.clear();
     for (const [key, template] of Object.entries(persisted.taskWorkbenchTemplatesBySession ?? {})) {

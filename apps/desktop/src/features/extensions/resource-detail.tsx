@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { SettingsSwitch } from "../settings/settings-controls";
+import { ResourceToggle } from "./resource-list";
 
 /** Drill-in page for one skill or extension, in the style of Codex's Hooks detail. */
 export function ResourceDetail({
@@ -8,6 +8,7 @@ export function ResourceDetail({
   title,
   subtitle,
   enabled,
+  alwaysOn,
   onToggle,
   actions,
   onBack,
@@ -18,6 +19,7 @@ export function ResourceDetail({
   readonly title: string;
   readonly subtitle: string;
   readonly enabled: boolean;
+  readonly alwaysOn?: boolean;
   /** Undefined when pi cannot change this item. */
   readonly onToggle?: (enabled: boolean) => void;
   readonly actions?: ReactNode;
@@ -59,11 +61,11 @@ export function ResourceDetail({
         </div>
         <div className="resource-detail__actions">
           {actions}
-          <SettingsSwitch
-            checked={enabled}
-            disabled={!onToggle}
+          <ResourceToggle
+            enabled={enabled}
+            alwaysOn={alwaysOn}
             label="Enabled"
-            onChange={(next) => onToggle?.(next)}
+            onToggle={onToggle}
           />
         </div>
       </div>

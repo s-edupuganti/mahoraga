@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useTranslation } from "../../i18n";
 import { SettingsSwitch } from "../settings/settings-controls";
 
 export interface ResourceListItem {
@@ -6,8 +7,27 @@ export interface ResourceListItem {
   readonly title: string;
   readonly description: string;
   readonly enabled: boolean;
-  /** Undefined when pi cannot change this item, such as a built-in extension. */
+  readonly alwaysOn?: boolean;
   readonly onToggle?: (enabled: boolean) => void;
+}
+
+export function ResourceToggle({
+  enabled,
+  alwaysOn,
+  onToggle,
+  label,
+}: Pick<ResourceListItem, "enabled" | "alwaysOn" | "onToggle"> & { readonly label: string }) {
+  const { t } = useTranslation();
+  return alwaysOn ? (
+    <span className="settings-row__value">{t("ui.alwaysOn")}</span>
+  ) : (
+    <SettingsSwitch
+      checked={enabled}
+      disabled={!onToggle}
+      label={label}
+      onChange={(next) => onToggle?.(next)}
+    />
+  );
 }
 
 export interface ResourceListGroup {
@@ -84,12 +104,7 @@ function ResourceGroup({
                 <span className="resource-row__description">{item.description}</span>
               </span>
             </button>
-            <SettingsSwitch
-              checked={item.enabled}
-              disabled={!item.onToggle}
-              label={`Enable ${item.title}`}
-              onChange={(enabled) => item.onToggle?.(enabled)}
-            />
+            <ResourceToggle {...item} label={`Enable ${item.title}`} />
           </div>
         ))}
       </div>

@@ -749,6 +749,33 @@ test("a line that a model inside Freefall would do is refused", async () => {
   expect(pi.requests.eyes[1]?.text).toContain("a model of its own");
 });
 
+test("command spelling cannot send a delegated picture to a model inside Freefall", async () => {
+  const refused = [
+    '- point "Save"',
+    '1. task add "Export"',
+    '`point "Save"`',
+    ">> point(“Save”)",
+    "2) TASK done 1",
+    '٤.\u00a0point "Save"',
+    '\u0085３)\u001c task add "Save"',
+    "point \uFEFF10 20",
+  ];
+  const literal = 'write "point Save, hotkey cmd+n, task add"';
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [...refused.map((line) => act(line)), act(literal), { text: "Done." }],
+  });
+  try {
+    await pi.session.prompt("Show me.");
+    expect(pi.steps).toEqual([literal, "look"]);
+    expect(pi.result()).toContain(`${refused.length} not done`);
+    expect(pi.requests.chat.at(-1)?.pictures).toBe(0);
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
 test("a picture from before the choice is not sent again to the chat's model", async () => {
   const pi = await startPi({ chat: [look, { text: "I see it." }, { text: "Fine." }] });
   await pi.session.prompt("Look.");

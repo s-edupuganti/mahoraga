@@ -23,7 +23,7 @@ export function summarize(rows, warmup) {
   };
 }
 
-export function runTrial() {
+export function runTrial(decide = verdict) {
   const ready = examples.find(({ name }) => name === "ready");
   const schedule = [...examples, ...Array(WARMUP + SAMPLES).fill(ready)];
   const worker = fileURLToPath(new URL("../connected/status_trial.py", import.meta.url));
@@ -40,7 +40,7 @@ export function runTrial() {
   const received = ({ index, error }) => (error === "disconnected" ? null : schedule[index]?.reply);
   const cases = examples.map((example, i) => ({
     name: example.name,
-    decision: verdict({ ...example, reply: received(rows[i]) }),
+    decision: decide({ ...example, reply: received(rows[i]) }),
   }));
   const samples = rows.slice(examples.length).map((row) => ({
     ...row,

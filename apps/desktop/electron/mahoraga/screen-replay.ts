@@ -1,35 +1,19 @@
+import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { screenToolName, type ScreenMode } from "../../contracts/screen-tools";
 import { MAX_ACT_LINES } from "./screen-fast-tools";
 
-export const screenCommand = (line: string) =>
-  line.trimStart().replace(/^(?:[-*•>]+\s*|\d+[.)]\s+|`+)/, "");
-
-export function shortcut(command: string): string | undefined {
-  const keys = /^(?:press|hotkey|key|keypress)\b(.*)/i.exec(command)?.[1];
-  if (!keys) return;
-  return keys
-    .replace(/\s+(?:#(?!\d)|\/\/).*$/, "")
-    .toLowerCase()
-    .replace(/[\s();`]/g, "")
-    .split("+", 4)
-    .map((key) => {
-      if (/^(?:command|meta|super|win|⌘|rightcmd|rightwin)$/.test(key)) return "cmd";
-      return key === "⇧" || key === "rightshift" ? "shift" : key;
-    })
-    .sort()
-    .join("+");
-}
-
 /** Only the last risky step in this request. No pictures, typed text or saved approval. */
 export type Transition = { readonly clicks: readonly string[] } | { readonly newDocument: true };
 
-function position(line: string): string | undefined {
+function isClick(verb: string): boolean {
+  return verb === "click" || verb === "double";
+}
+
+function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): string | undefined {
   // Element numbers are local to a frame. A later #3 can mean a different control.
-  const click =
-    /^(?:click|double|(?:double|right)[\s_-]*click|dblclick)\b\s*\(?\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)\b/i.exec(
-      line,
-    );
+  if (!isClick(verb)) return;
+  const click = /^\(?\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)\b/.exec(args);
   if (!click) return;
   // Freefall converts a fractional JPEG coordinate to the nearest pixel, with ties to even.
   const pixel = (n: number) => (n % 1 === 0.5 ? 2 * Math.round(n / 2) : Math.round(n));
@@ -66,14 +50,17 @@ export function checkReplay(
   if (!("lines" in input) || !Array.isArray(input.lines) || input.lines.length > MAX_ACT_LINES)
     return;
   const lines = input.lines.flatMap((line: unknown) =>
-    typeof line === "string" ? [screenCommand(line)] : [],
+    typeof line === "string" ? [parseScreenCommandLine(line)] : [],
   );
   const clicks = lines.map(position).filter((point) => point !== undefined);
-  const document = lines.some((line) => shortcut(line) === "cmd+n");
+  const document = lines.some(({ shortcut }) => shortcut === "cmd+n");
   const next = document ? ({ newDocument: true } as const) : { clicks };
   if (previous && "newDocument" in previous) {
     if (document) return { reason: "may repeat New Document", next };
-    if (clicks.length || lines.some((line) => /^(?:click|press)\s+#/i.test(line))) {
+    if (
+      clicks.length ||
+      lines.some(({ verb, args }) => (isClick(verb) || verb === "press") && args.startsWith("#"))
+    ) {
       return {
         reason: "may click a target that disappeared when the document changed",
         // An element number alone cannot identify the target of a later retry.

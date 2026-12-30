@@ -495,6 +495,7 @@ test("setup offers another model for the screen, folded away until someone wants
 test("the delegated worker cannot combine a focus change and typing", async () => {
   const app = await setUp([
     { tool: "screen_do", args: { lines: [] } },
+    { tool: "screen_do", args: { lines: ['- point "Save"'] } },
     { tool: "screen_do", args: { lines: ['open "Calculator"', "wait 400", 'type "7+5"'] } },
     { text: "Not done: I could not verify keyboard focus." },
   ]);
@@ -507,6 +508,7 @@ test("the delegated worker cannot combine a focus change and typing", async () =
     await expect(window.getByTestId("transcript")).toContainText("Finished: Add them");
     const last = app.eyes.requests.at(-1);
     const reason = last && toolResults(last).at(-1)?.content;
+    expect(last && toolResults(last).at(-2)?.content).toContain("a model of its own");
     expect(reason).toMatch(/no input.*focus.*type separately/i);
     expect(reason).not.toContain("7+5");
     await expect(rowLabels(window).first()).toContainText("Screen work not done");

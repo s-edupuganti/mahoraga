@@ -25,7 +25,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { augmentPosixPath } from "../scripts/augment-path.cjs";
-import { DesktopAppStore } from "./application/app-store";
+import { DesktopAppStore, PERMISSION_LEVELS_EXTENSION } from "./application/app-store";
 import { createLostScreen } from "./application/lost-screen";
 import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
@@ -1107,7 +1107,7 @@ app
       agentName: app.getName(),
       builtinExtensions: [
         {
-          name: "mahoraga-levels",
+          name: PERMISSION_LEVELS_EXTENSION,
           displayName: "Permission levels",
           description: "Asks before the agent does more than the current level allows",
           factory: createMahoragaExtension({
