@@ -248,6 +248,14 @@ test("command spelling keeps the Drive recheck and requires the exact acknowledg
       ["click 10 20", "dblclick 30,40"],
     ],
     [
+      ["click 10 20", "dblclick(30.5,40)"],
+      ["click 10 20", "dblclick 30.5,40"],
+    ],
+    [
+      ["right_click(1.4,2.5)", "click 10 20.5 right"],
+      ["right_click 1.4,2.5", "click 10 20.5 right"],
+    ],
+    [
       ["doubleclick 10 20", "double_click(30, 40)"],
       ["doubleclick 10 20", "double_click 30, 40"],
     ],
@@ -295,6 +303,20 @@ test("a rejected or mismatched double click never earns a second look", async ()
   const result = await mismatch.run("screen_do", { lines: ["click 10 20", "dblclick(30,40)"] });
   expect(mismatch.steps).toEqual(["act", "observe"]);
   expect(result).toMatchObject({ pictures: 0, outcome: "unclear" });
+});
+
+test("a fractional click needs the exact receipt before another look", async () => {
+  const lines = ["click 10 20", "dblclick(30.5,40)"];
+  for (const [reply, outcome] of [
+    ["dblclick 30,40 (ok)", "unclear"],
+    ["dblclick 30.5,40 (denied: no)", "partly"],
+  ] as const) {
+    const harness = await load("drive", "drive", acting("drive", ["click 10 20 (ok)", reply]));
+    const done = await harness.run("screen_do", { lines });
+    expect(harness.steps).toEqual(["act", "observe"]);
+    expect(done.outcome).toBe(outcome);
+    expect(done.texts).toContain(reply);
+  }
 });
 
 test("only processing the matching first receipt counts toward the recheck delay", async () => {
