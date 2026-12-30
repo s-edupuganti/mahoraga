@@ -1798,6 +1798,55 @@ test("a stale mode cannot let a script combine Return with sibling input", async
   }
 });
 
+test("persistent modifier holds are refused even alone and before a permission question", async () => {
+  const h = await load("look");
+  const modifiers =
+    "cmd command meta super win ⌘ rightcmd rightwin shift ⇧ rightshift fn control ctrl ctl ⌃ rightcontrol rightctrl option opt alt ⌥ rightoption rightalt";
+  for (const line of [
+    ...modifiers.split(" ").map((key) => "hold " + key),
+    "  - HOLD(RightCTRL); ",
+    "1. hold,  ⇧,2",
+    "hold⌘",
+    "hold ctrl // comment",
+    "`hold ctrl`",
+    "\u0085３)\u001chold\u0085CTRL\u001f1",
+  ]) {
+    const result = await h.call(screen("act"), { lines: [line] });
+    expect(isHeld(result), line).toBe(true);
+    expect(result, line).toMatchObject({ reason: expect.stringContaining("modifier") as string });
+  }
+  expect(h.asked).toEqual([]);
+  expect(await h.call(screen("act"), { lines: ["hotkey(cmd+a)"] })).toBeUndefined();
+  expect(h.asked).toHaveLength(1);
+});
+
+test("a mode change cannot enable a persistent modifier or disable explicit releases and Stop", async () => {
+  const h = await load("drive");
+  const act = (...lines: string[]) => h.call(screen("act"), { lines });
+  for (const mode of ["dry-run", "guide", "background", "drive"]) {
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    expect(isHeld(await act("hold cmd"))).toBe(true);
+    expect(isHeld(await act("press tab", "hold ctl", "press m", "release ctl"))).toBe(true);
+    expect(await h.call(screen("observe"), {})).toBeUndefined();
+    expect(await h.call(screen("stop"), {})).toBeUndefined();
+  }
+  for (const line of [
+    "release rightctrl",
+    "release all",
+    "hold mouse left",
+    "move 1 2",
+    "release mouse",
+    "hold tab",
+    "release tab",
+    "press cmd+a",
+    "press tab # hold cmd",
+    'type "hold ctrl"',
+    'write "hold(⌘)"',
+  ])
+    expect(await act(line), line).toBeUndefined();
+  expect(h.asked).toEqual([]);
+});
+
 test("Return ends the input in any batch, including across waits and before approval", async () => {
   const h = await load("look");
   const act = (...lines: string[]) => h.call(screen("act"), { lines });

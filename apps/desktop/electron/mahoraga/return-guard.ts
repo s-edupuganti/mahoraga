@@ -1,5 +1,6 @@
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { notRunReason } from "../../contracts/held-step";
+import { parseScreenCommandLine } from "../../contracts/screen-command";
 import { screenOutcomeOf } from "../../contracts/screen-outcome";
 import {
   isOwnScreenTool,
@@ -105,6 +106,22 @@ export function inputBatchRefusal(lines: readonly unknown[]) {
   }
 }
 
+// Freefall 0.4 commands.py takes the first comma/space-delimited key, even
+// when more arguments follow. act/keys.py aliases count on either side.
+const MODIFIERS =
+  /^(?:cmd|command|meta|super|win|⌘|rightcmd|rightwin|shift|⇧|rightshift|fn|control|ctrl|ctl|⌃|rightcontrol|rightctrl|option|opt|alt|⌥|rightoption|rightalt)$/i;
+function holdsModifier(name: string, input: Readonly<Record<string, unknown>>) {
+  if ((name !== SCREEN_DO && screenToolName(name) !== "act") || !Array.isArray(input.lines))
+    return false;
+  return input.lines.some((line: unknown) => {
+    if (typeof line !== "string") return false;
+    const { verb, args } = parseScreenCommandLine(line);
+    if (verb !== "hold") return false;
+    const key = /[^\p{White_Space}\u001c-\u001f,]+/u.exec(args)?.[0];
+    return key !== undefined && MODIFIERS.test(key);
+  });
+}
+
 function fastInput(name: string, args: Readonly<Record<string, unknown>>) {
   return (
     isOwnScreenTool(name) &&
@@ -188,6 +205,9 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
   const actions = multipleCalls
     ? calls.filter(({ name, arguments: args }) => fastInput(name, args))
     : [];
+  // A split shortcut may span sibling calls scheduled in either order.
+  const splitShortcut =
+    multipleCalls && calls.some(({ name, arguments: args }) => holdsModifier(name, args));
   const conflict =
     actions.length > 1 &&
     actions.some(
@@ -204,6 +224,13 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
     script: scriptGuard(calls.filter(({ name }) => name === "codemode").length, actions.length > 0),
     parallelScreenAction: actions.length > 0,
     refusal(name: string, args: Readonly<Record<string, unknown>>, topLevelId?: string) {
+      // Check the actual call too, including a single raw action inside a script.
+      // A mode change can make a simulated hold real before it reaches Freefall.
+      if (holdsModifier(name, args) || (splitShortcut && fastInput(name, args)))
+        return notRunReason(
+          "screen",
+          "Mahoraga cannot verify a held modifier key across steps. Check the screen and use one press command for the complete shortcut. Do not replay earlier input.",
+        );
       if (conflict && fastInput(name, args))
         return notRunReason(
           "screen",
