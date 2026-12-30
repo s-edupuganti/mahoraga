@@ -173,6 +173,18 @@ test("the tools are offered only while Freefall's own tools can be reached", asy
   expect([...harness.tools.values()].map(({ exposure }) => exposure)).toEqual(["hidden", "hidden"]);
 });
 
+test("both fast tools describe lagging pictures and a read-only check before further input", async () => {
+  const harness = await load("drive", "drive", acting("drive", CLICKED));
+  for (const name of ["screen_do", "screen_task"]) {
+    const description = harness.tools.get(name)?.description;
+    expect(description).not.toMatch(/fresh picture/i);
+    expect(description).toMatch(/picture.*(?:cached|lag)/i);
+    expect(description).toMatch(/read-only look.*screen_do.*no lines/i);
+    expect(description).toMatch(/stop/i);
+  }
+  expect(harness.steps).toEqual([]);
+});
+
 test("screen_do acts, looks and answers both in one result", async () => {
   const harness = await load("drive", "drive", acting("drive", CLICKED));
   expect(await harness.run("screen_do", CLICKS)).toEqual({
@@ -333,6 +345,63 @@ test("Freefall gets the lines with the waits, and the agent the replies to its o
 
   const own = ['type "a"', "wait 100", "press return"];
   expect((await harness.run("screen_do", { lines: own })).texts.slice(0, -1)).toEqual(answers(own));
+});
+
+test("a stop on the automatic wait keeps the reason without a look or a retry", async () => {
+  const lines = ['type "draft"', "press tab"];
+  const replies = ['type "draft" (ok)', "wait 100 (error: mode_unavailable)"];
+  const sent: unknown[] = [];
+  const harness = await load("drive", "drive", (tool, input) => {
+    if (tool !== "act") return JSON.stringify({ mode: "drive" });
+    sent.push(input.lines);
+    return replies;
+  });
+  const done = await harness.run("screen_do", { lines });
+  expect(sent).toEqual([['type "draft"', "wait 100", "press tab"]]);
+  expect(harness.steps).toEqual(["act"]);
+  expect(done.texts).toEqual([...replies, FREEFALL_STOPPED_NOTE, NOT_LOOKED]);
+  expect(done).toMatchObject({ outcome: "partly", pictures: 0, mark: "Acts in a live app" });
+});
+
+test("a fully simulated batch hides only its automatic wait and still reads as practice", async () => {
+  const lines = ['type "draft"', "press tab", "wait 100"];
+  for (const status of ["ok, simulated", "simulated"]) {
+    const answer = (line: string) => `${line} (${status})`;
+    const harness = await load("drive", "dry-run", acting("dry-run", paceLines(lines).map(answer)));
+    const done = await harness.run("screen_do", { lines });
+    expect(done.outcome).toBe("practised");
+    expect(done.texts.slice(0, -1)).toEqual(lines.map(answer));
+    expect(done.pictures).toBe(1);
+    expect(harness.steps).toEqual(["act", "observe"]);
+  }
+});
+
+test("an unexpected automatic wait reply cannot count as the next requested input", async () => {
+  const lines = ["press tab", 'type "draft"'];
+  for (const [reply, outcome] of [
+    ["wait 100 (denied: not confirmed)", "partly"],
+    ["wait 100 (error: lost acknowledgement)", "unclear"],
+    ["wait 100 (ok, did nothing)", "unclear"],
+    ["wait 100 (ok, simulated)", "unclear"],
+    ["wait 100 (ok", "unclear"],
+  ] as const) {
+    const replies = ["press tab (ok)", reply];
+    const harness = await load("drive", "drive", acting("drive", replies));
+    const done = await harness.run("screen_do", { lines });
+    expect(done.texts.slice(0, 2), reply).toEqual(replies);
+    expect(done.outcome, reply).toBe(outcome);
+    expect(done.texts.at(-1)).toBe(NOT_LOOKED);
+    expect(harness.steps).toEqual(["act"]);
+  }
+});
+
+test("a later acknowledgement cannot erase an uncertain wait", async () => {
+  const replies = ['type "a" (ok)', "wait 100 (unconfirmed: timed out)", "press tab (ok)"];
+  const harness = await load("drive", "drive", acting("drive", replies));
+  const done = await harness.run("screen_do", { lines: ['type "a"', "press tab"] });
+  expect(done.texts.slice(0, 3)).toEqual(replies);
+  expect(done.outcome).toBe("unclear");
+  expect(harness.steps).toEqual(["act"]);
 });
 
 test("a batch that ends early is not taken for whole because of the waits", async () => {
