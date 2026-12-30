@@ -35,7 +35,7 @@ export class FreefallCompanion implements ScreenCompanion {
   private seenRunning = false;
   private startingSince: number | undefined;
   private choicesMade: boolean | undefined;
-  private lastMode: string | undefined;
+  private lastMode: { value: string; look: number } | undefined;
   private modeAskedAt: number | undefined;
   /** Goes up with each look for the mode, and when the mode is forgotten: only the newest counts. */
   private modeLook = 0;
@@ -171,7 +171,9 @@ export class FreefallCompanion implements ScreenCompanion {
 
   /** The mode Freefall last said it is in. None while it is being closed and opened again. */
   mode(): string | undefined {
-    return this.current.status === "ready" && this.restarting === 0 ? this.lastMode : undefined;
+    return this.current.status === "ready" && this.restarting === 0
+      ? this.lastMode?.value
+      : undefined;
   }
 
   /**
@@ -189,7 +191,10 @@ export class FreefallCompanion implements ScreenCompanion {
     this.modeLook += 1;
     const look = this.modeLook;
     const reply = await this.host.ask("observe");
-    if (look !== this.modeLook) return;
+    if (look !== this.modeLook) {
+      if (reply.kind === "replaced") this.forgetMode(look);
+      return;
+    }
     if (reply.kind === "replaced") {
       // A check that started before this discovery cannot restore Ready.
       this.checkedThrough = this.checksStarted;
@@ -198,13 +203,16 @@ export class FreefallCompanion implements ScreenCompanion {
     if (reply.kind === "error") return;
     // The Freefall that gave the old mode is gone, or another one answered.
     if (reply.kind !== "value" || reply.port !== port) this.forgetMode();
-    else if (reply.mode !== undefined) this.lastMode = reply.mode;
+    else if (reply.mode !== undefined) this.lastMode = { value: reply.mode, look };
   }
 
-  private forgetMode(): void {
+  private forgetMode(through = this.modeLook): void {
+    // A newer look may have failed, leaving an older cached answer. Retire
+    // that answer without cancelling a newer look or erasing its result.
+    if (through === this.modeLook) this.modeLook += 1;
+    else if (!this.lastMode || this.lastMode.look > through) return;
     this.lastMode = undefined;
     this.modeAskedAt = undefined;
-    this.modeLook += 1;
   }
 
   async check(): Promise<void> {
@@ -251,14 +259,19 @@ export class FreefallCompanion implements ScreenCompanion {
     this.timer = setTimeout(() => this.watch(), this.startDelays.shift() ?? CHECK_INTERVAL_MS);
   }
 
-  /** Undefined once outdated, and then it also leaves what the companion remembers alone. */
+  /** A stale check can disqualify an old mode, but cannot publish readiness. */
   private async inspect(outdated: () => boolean): Promise<FreefallState | undefined> {
     const appPath = this.host.findApp();
     if (!appPath) return { status: "not-installed" };
 
+    const look = this.modeLook;
+    const replaced = () => {
+      this.forgetMode(look);
+      return outdated() ? undefined : this.replacementState();
+    };
     const brain = await this.host.ask("tasks");
+    if (brain.kind === "replaced") return replaced();
     if (outdated()) return undefined;
-    if (brain.kind === "replaced") return this.replacementState();
     // One that answers is set up. Another would open with its own welcome, so it is not opened.
     if (brain.kind === "value") this.choicesMade = true;
     else if (!this.choicesMade) {
@@ -276,8 +289,8 @@ export class FreefallCompanion implements ScreenCompanion {
       // since then shows first as a screen it can read.
       if (missing.length > 0) {
         const frame = await this.host.ask("observe");
+        if (frame.kind === "replaced") return replaced();
         if (outdated()) return undefined;
-        if (frame.kind === "replaced") return this.replacementState();
         if (frame.kind !== "value" || frame.port !== brain.port) {
           return { status: "needs-permission", missing };
         }
