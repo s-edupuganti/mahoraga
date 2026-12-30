@@ -954,6 +954,52 @@ for (const route of ["raw", "fast", "delegated"]) {
   }
 }
 
+for (const order of ["Return first", "look first", "scripted Return", "distinct IDs"]) {
+  test(`parallel Return and look keep their own receipts: ${order}`, async () => {
+    const distinct = order === "distinct IDs";
+    const script = order === "scripted Return";
+    const select = script
+      ? {
+          tool: "codemode",
+          id: "select",
+          args: { code: `await tools.${screen("act")}({lines:["press return"]});` },
+        }
+      : { ...act("press return"), id: "select" };
+    const read = { ...look, id: distinct ? "read" : select.id };
+    const pi = await startPi({
+      codemode: script,
+      chat: [look, { calls: order === "look first" ? [read, select] : [select, read] }],
+      // Finish the parallel look while the action is waiting for its own picture.
+      onLook: async (index) => {
+        if (index === 2) await delay(60);
+      },
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      const results = pi.session.messages.filter((m) => m.role === "toolResult").slice(1);
+      expect(results).toHaveLength(2);
+      if (distinct) {
+        expect(pi.steps.filter((s) => s !== "look")).toEqual(["press return"]);
+        expect(results[0]).toHaveProperty(
+          "details.nestedOutputs.1.content.0.text",
+          "press return (ok)",
+        );
+        expect(results[1]).not.toHaveProperty("details.nestedOutputs");
+      } else {
+        expect(pi.steps).toEqual(["look"]);
+        for (const result of results) {
+          expect(result).toMatchObject({ isError: true });
+          expect(result).not.toHaveProperty("details.nestedOutputs");
+        }
+        expect(pi.requests.chat.at(-1)?.text).toContain("same tool call ID");
+      }
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
 test("a reused ID cannot give a raw Return the preceding call's nested results", async () => {
   const pi = await startPi({
     chat: [look, { ...act("click 20 20"), id: "same" }, { ...rawType("press return"), id: "same" }],

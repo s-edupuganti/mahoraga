@@ -148,6 +148,8 @@ function scriptGuard(scripts: number, competing: boolean) {
 export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
   const calls = message?.content.filter((part) => part.type === "toolCall") ?? [];
   const multipleCalls = calls.length > 1;
+  const counts = new Map<string, number>();
+  for (const { id } of calls) counts.set(id, (counts.get(id) ?? 0) + 1);
   const actions = multipleCalls
     ? calls.filter(({ name, arguments: args }) => fastInput(name, args))
     : [];
@@ -166,11 +168,22 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
     multipleCalls,
     script: scriptGuard(calls.filter(({ name }) => name === "codemode").length, actions.length > 0),
     parallelScreenAction: actions.length > 0,
-    refusal(name: string, args: Readonly<Record<string, unknown>>) {
+    refusal(name: string, args: Readonly<Record<string, unknown>>, topLevelId?: string) {
       if (conflict && fastInput(name, args))
         return notRunReason(
           "screen",
           "you must separate screen actions when opening Go to Folder, pressing Return or handing off a job. Check the screen after each action before choosing the next.",
+        );
+      // Pi keys child receipts by the parent's ID. A sibling look could otherwise
+      // consume an action's receipts while the action waits for its own picture.
+      if (
+        topLevelId !== undefined &&
+        (counts.get(topLevelId) ?? 0) > 1 &&
+        (isOwnScreenTool(name) || name === "codemode")
+      )
+        return notRunReason(
+          "screen",
+          "calls in this reply share the same tool call ID. This call did not run. Check the screen before planning one call at a time.",
         );
     },
   };

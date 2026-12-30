@@ -361,7 +361,11 @@ export function createMahoragaExtension(options: {
           returnHold:
             returns.refusal(screenToolName(event.toolName), step, reply.parallelScreenAction) ??
             reply.script.refusal(event, step) ??
-            reply.refusal(event.toolName, event.input),
+            reply.refusal(
+              event.toolName,
+              event.input,
+              event.parentToolCallId === undefined ? event.toolCallId : undefined,
+            ),
           decision: decision === "allow" && !remembered && !covered ? "ask" : decision,
         };
       };
