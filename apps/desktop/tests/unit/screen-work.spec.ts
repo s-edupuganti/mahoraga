@@ -873,6 +873,64 @@ const oldName = 'type "old.rtf"';
 const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
 
+for (const [route, select] of [
+  ["raw", rawType("press return")],
+  ["fast", act("press return")],
+] as const) {
+  for (const [receipt, label, warn] of [
+    ["press tab (ok)", "Screen step", true],
+    ["", "Screen step", true],
+    ["press return (ok)", "done", false],
+    ["press return (denied: not confirmed)", "Not done", false],
+    ["press return (error: lost acknowledgement)", "Screen step", false],
+    ["press return (error: mode_unavailable)", "Not done", false],
+  ] as const) {
+    test(`direct ${route} Return reports ${receipt || "missing receipt"}`, async () => {
+      const pi = await startPi({
+        chat: [look, select],
+        freefall: () => (receipt ? [receipt] : []),
+      });
+      try {
+        await pi.session.prompt("Choose the folder.");
+        expect(pi.steps.filter((step) => step !== "look")).toEqual(["press return"]);
+        const text = pi.requests.chat.at(-1)!.text;
+        if (receipt) expect(text.split(receipt)).toHaveLength(2);
+        expect(text.split("Return was not confirmed")).toHaveLength(warn ? 2 : 1);
+        expect(text.includes(FREEFALL_STOPPED_NOTE)).toBe(receipt.includes("mode_unavailable"));
+        const words = label === "done" ? (route === "raw" ? "Acted" : "Did on screen") : label;
+        expect(pi.rows().at(-1)?.[1]).toBe(`${words}: press return`);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+}
+
+for (const [receipt, label] of [
+  ["press tab (ok)", "Screen step"],
+  ["press return (denied: not confirmed)", "Partly done"],
+] as const) {
+  test(`direct paced Return preserves ${receipt} without crediting missing input`, async () => {
+    const typed = 'type "Drafts"';
+    const pi = await startPi({
+      chat: [look, act(typed, "press return")],
+      freefall: () => [`${typed} (ok)`, receipt],
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      expect(pi.steps.filter((step) => step !== "look")).toEqual([
+        `${typed}; wait 100; press return`,
+      ]);
+      const text = pi.requests.chat.at(-1)!.text;
+      expect(text.split(receipt)).toHaveLength(2);
+      expect(text.includes("Return was not confirmed")).toBe(label === "Screen step");
+      expect(pi.rows().at(-1)?.[1]).toBe(`${label}: ${typed}; press return`);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
 test("codemode cannot treat a Freefall task ID as completed work", async () => {
   const code = `
     await tools.${screen("run_task")}({ text: "Check the window" });

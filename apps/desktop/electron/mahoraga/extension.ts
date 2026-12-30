@@ -17,7 +17,11 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import { FREEFALL_STOPPED_NOTE, foundFreefallStopped } from "../../contracts/screen-outcome";
+import {
+  FREEFALL_STOPPED_NOTE,
+  foundFreefallStopped,
+  screenOutcomeOf,
+} from "../../contracts/screen-outcome";
 import {
   SCREEN_ACT_TOOLS,
   SCREEN_LOOK_TOOLS,
@@ -30,7 +34,7 @@ import { everyTimeReason } from "./every-time";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
-import { inputBatchRefusal, returnGuard, screenReply } from "./return-guard";
+import { inputBatchRefusal, RETURN_UNCONFIRMED, returnGuard, screenReply } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, screenCommand, shortcut, type Transition } from "./screen-replay";
@@ -233,16 +237,27 @@ export function createMahoragaExtension(options: {
         if (start > modeSetAt) setMode(screenModeFromResult(event.content), start);
       }
       lookStarts.delete(event.toolCallId);
-      const stopped = foundFreefallStopped({
+      const step = {
         toolName: event.toolName,
         input: event.input,
         output: event,
         status: event.isError ? "error" : "success",
-      });
+      } as const;
+      const stopped = foundFreefallStopped(step);
       if (stopped) options.stopped.found(event.toolCallId);
       else if (stopped === false) options.stopped.working();
+      let note = stopped ? FREEFALL_STOPPED_NOTE : undefined;
+      if (!event.isError && screenTool === "act" && returns.heldBy(event.toolCallId)) {
+        // Classify the receipts alone. A missing pacing wait can look partial here but
+        // complete once screen_do removes the wait. Keep explicit refusals and errors.
+        const reported = screenOutcomeOf({ ...step, input: undefined });
+        if (reported === "ran" || reported === undefined) note = RETURN_UNCONFIRMED;
+      }
+      const content = note
+        ? [...event.content, { type: "text" as const, text: note }]
+        : event.content;
       if (event.parentToolCallId !== undefined) {
-        const output = innerStepOutput(event, stepMode);
+        const output = innerStepOutput({ ...event, content }, stepMode);
         if (output) innerOutputs.set(event.toolCallId, output);
       } else {
         const nestedOutputs = nestedOutputsOf(event.toolCallId, innerOutputs);
@@ -250,11 +265,9 @@ export function createMahoragaExtension(options: {
           return { details: { ...(event.details as object | undefined), nestedOutputs } };
         }
       }
-      if (!stepMode && !stopped) return undefined;
+      if (!stepMode && !note) return undefined;
       return {
-        ...(stopped
-          ? { content: [...event.content, { type: "text" as const, text: FREEFALL_STOPPED_NOTE }] }
-          : {}),
+        ...(note ? { content } : {}),
         ...(stepMode ? { details: withScreenMode(event.details, stepMode) } : {}),
       };
     });

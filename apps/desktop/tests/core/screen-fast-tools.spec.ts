@@ -687,6 +687,38 @@ test("Go to Folder gives one non-interactive hint about Freefall's own prompt", 
   }
 });
 
+test("a mismatched Return is unclear in the model result and every timeline row", async () => {
+  const app = await setUp(["picked=drive", "mismatched-return"], (prompt) => [
+    { tool: screen("observe"), args: {} },
+    { tool: prompt === "Raw" ? screen("act") : "screen_do", args: { lines: ["press return"] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Check Return");
+    for (const prompt of ["Raw", "Fast"]) {
+      await send(window, prompt);
+      await expect(window.getByTestId("transcript")).toContainText(`Finished: ${prompt}`);
+      const request = app.requestsFor(prompt).at(-1);
+      const reply = request && newestTurn(request).results.at(-1)?.content;
+      expect(reply?.split("press tab (ok)")).toHaveLength(2);
+      expect.soft(reply?.split("Return was not confirmed")).toHaveLength(2);
+    }
+    const rows = labels(window).filter({ hasText: "press return" });
+    await expect(rows.locator(".timeline-tool__label")).toHaveText(
+      Array(3).fill("Screen step: press return"),
+    );
+    await expect(rows.locator(".timeline-tool__meta-inline")).toHaveText([
+      /unclear$/,
+      /unclear$/,
+      /unclear$/,
+    ]);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
+
 test("Go to Folder holds combined input before raw and fast calls reach Freefall", async () => {
   const go = "press cmd+shift+g";
   const app = await setUp(["picked=drive", "record-tools"], () => [
