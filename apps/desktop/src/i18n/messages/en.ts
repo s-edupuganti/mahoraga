@@ -377,6 +377,7 @@ export const en = {
   "setup.screen.update": "Get Freefall {wanted}",
   "setup.screen.status.not-installed": "Freefall is not installed on this Mac.",
   "setup.screen.status.stopped": "Freefall is closed.",
+  "setup.screen.unavailable": "We couldn’t check screen access. Close setup and try again.",
   "setup.screen.status.starting": "Starting Freefall…",
   "setup.screen.status.needs-permission": "Freefall is waiting for permission.",
   "setup.screen.status.ready": "Ready. Your chats can use the screen.",

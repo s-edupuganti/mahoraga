@@ -35,7 +35,7 @@ const MODES: Readonly<Record<string, { readonly name: MessageKey; readonly why: 
 interface SetupViewProps {
   readonly api: PiDesktopApi;
   readonly state: DesktopAppState;
-  readonly screen: ScreenSetup;
+  readonly screen: ScreenSetup | null;
   readonly onState: (state: DesktopAppState) => void;
   /** Leaves setup for a view of the app, or for the one underneath. */
   readonly onClose: (view?: "new-thread" | "settings") => void;
@@ -143,10 +143,18 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
             )}
           </Step>
 
-          <ScreenStep api={api} screen={screen} />
+          {screen ? (
+            <ScreenStep api={api} screen={screen} />
+          ) : (
+            <Step number={3} title={t("setup.screen.title")}>
+              <p className="setup__error" role="alert">
+                {t("setup.screen.unavailable")}
+              </p>
+            </Step>
+          )}
 
           <Step number={4} title={t("permissionLevel.title")} body={t("permissionLevel.body")}>
-            {screen.mode && (screen.mode === "drive") !== (level === "drive") ? (
+            {screen?.mode && (screen.mode === "drive") !== (level === "drive") ? (
               <p className="setup__muted">{t("setup.level.apart")}</p>
             ) : null}
             {level === "drive" ? (
@@ -391,10 +399,13 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
   };
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string>();
+  // The mode controls disappear during a restart. Keep a rejected change visible here.
+  const [modeError, setModeError] = useState<string>();
   // Closes it first when it is open but not connected.
   const openApp = () => {
     setOpening(true);
     setOpenError(undefined);
+    setModeError(undefined);
     api
       .openScreenApp()
       .catch((cause: unknown) => setOpenError(ipcErrorText(cause)))
@@ -404,10 +415,18 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
   const practising = screen.mode === "dry-run";
   const usable = status === "ready" && !practising;
   const canOpen = status === "stopped" || status === "failed";
-  const modes =
-    needsChoice || status === "failed" || screen.mode !== undefined ? (
-      <ScreenModes api={api} mode={screen.mode} first={needsChoice} />
-    ) : null;
+  const modes = (
+    <>
+      {needsChoice || status === "failed" || screen.mode !== undefined ? (
+        <ScreenModes api={api} mode={screen.mode} first={needsChoice} onError={setModeError} />
+      ) : null}
+      {modeError ? (
+        <p className="setup__error" role="alert">
+          {modeError}
+        </p>
+      ) : null}
+    </>
+  );
   if (status === "not-installed") {
     return (
       <Step number={3} title={t("setup.screen.title")} body={t("setup.screen.install.body")}>
@@ -573,18 +592,18 @@ function ScreenModes(props: {
   readonly mode: string | undefined;
   /** Freefall was never set up: say where the pictures go instead of that it restarts. */
   readonly first: boolean;
+  readonly onError: (message?: string) => void;
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
   const mode = MODES[props.mode ?? ""];
   const picked = props.mode === "drive" || props.mode === "background";
   const use = (next: ScreenSetupMode) => {
     setBusy(true);
-    setError(undefined);
+    props.onError(undefined);
     props.api
       .useScreenMode(next)
-      .catch((cause: unknown) => setError(ipcErrorText(cause)))
+      .catch((cause: unknown) => props.onError(ipcErrorText(cause)))
       .finally(() => setBusy(false));
   };
   // One button fits beside the words; two go under them.
@@ -640,11 +659,6 @@ function ScreenModes(props: {
         {picked ? null : buttons}
       </div>
       {picked ? buttons : null}
-      {error ? (
-        <p className="setup__error" role="alert">
-          {error}
-        </p>
-      ) : null}
     </div>
   );
 }
