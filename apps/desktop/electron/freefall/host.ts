@@ -114,8 +114,12 @@ export function createFreefallHost(
     const first = askAt(preferred, "tasks", signal);
     // Recheck after the caller resumes too. Either endpoint may turn over
     // between selecting a reply here and publishing the port in ask().
-    const selection = (reply: BrainReply, alternate?: typeof first) => (): BrainReply =>
-      first.replaced() || alternate?.replaced() ? { kind: "replaced" } : reply;
+    const selection = (reply: BrainReply, alternate?: typeof first) => (): BrainReply => {
+      if (first.replaced() || alternate?.replaced()) return { kind: "replaced" };
+      // Only the selected endpoint backs this answer after discovery ends.
+      if (reply.kind === "value") turnover.set(reply, (alternate ?? first).replaced);
+      return reply;
+    };
     const others: (typeof first)[] = [];
     const probeOthers = () => {
       if (first.replaced()) return;

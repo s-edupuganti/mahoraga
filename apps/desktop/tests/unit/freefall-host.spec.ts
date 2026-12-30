@@ -140,6 +140,71 @@ async function rotate(token = "b") {
   await rename(path + ".next", path);
 }
 
+for (const port of [8765, 8766]) {
+  test(`a different controller cannot prove permission for the tasks reply on ${port}`, async () => {
+    const asked = await answer('{"value":{"mode":"drive"}}', port);
+    await writeToken("a".repeat(32), port);
+    const path = join(home, ".freefall", `control-${port}.token`);
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    let rotate = true;
+    const companion = new FreefallCompanion({
+      ...createFreefallHost({ home }),
+      findApp: () => home,
+      readReadiness: () => {
+        if (rotate) renameSync(path + ".next", path);
+        rotate = false;
+        return { screenRecording: false, accessibility: true, microphone: false };
+      },
+    });
+    await companion.check();
+    expect(companion.state()).toEqual({
+      status: "needs-permission",
+      missing: ["screen-recording"],
+    });
+    expect(asked).toHaveLength(1);
+    await companion.check();
+    expect(companion.state().status).toBe("ready");
+    expect(asked).toHaveLength(3);
+  });
+}
+
+test("a replacement after inspection cannot publish Ready", async () => {
+  const asked = await answer('{"value":[]}');
+  const path = join(home, ".freefall", "control-8765.token");
+  await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+  let first = true;
+  const companion = new FreefallCompanion({
+    ...createFreefallHost({ home }),
+    findApp: () => home,
+    readReadiness: () => {
+      if (first) queueMicrotask(() => renameSync(path + ".next", path));
+      first = false;
+      return { screenRecording: true, accessibility: true, microphone: false };
+    },
+  });
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(asked).toHaveLength(1);
+});
+
+test("the cached mode cannot survive a replacement between two stable checks", async () => {
+  const asked = await listen(8765, (peer, count) =>
+    peer.end(count === 2 ? '{"value":{"mode":"drive"}}\n' : '{"value":{"mode":"guide"}}\n'),
+  );
+  await writeToken("a".repeat(32));
+  const companion = socketCompanion();
+  await companion.check();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("drive");
+  await rotate();
+  await companion.check();
+  expect(companion.state().status).toBe("ready");
+  expect(companion.mode()).toBeUndefined();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("guide");
+  expect(asked).toHaveLength(4);
+});
+
 for (const timing of ["pending", "settled", "replaced again"]) {
   test(`late mode replacement after a forced look started before Ready refresh: ${timing}`, async () => {
     const first = holdReply();
