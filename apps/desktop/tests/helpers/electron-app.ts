@@ -83,6 +83,8 @@ export interface LaunchDesktopOptions {
   readonly scrubProviderEnv?: boolean;
   readonly envOverrides?: Readonly<Record<string, string | undefined>>;
   readonly inheritParentEnv?: boolean;
+  /** A CommonJS file that runs in the main process before the app's own code. */
+  readonly preload?: string;
   readonly recordVideoDir?: string;
   readonly recordVideoSize?: { readonly width: number; readonly height: number };
 }
@@ -163,7 +165,10 @@ export async function launchDesktop(
         }
       : {};
   const electronApp = await electron.launch({
-    args: electronCliArgs(desktopDir),
+    args: [
+      ...(normalized.preload ? ["-r", normalized.preload] : []),
+      ...electronCliArgs(desktopDir),
+    ],
     cwd: desktopDir,
     env,
     ...recordVideo,

@@ -25,7 +25,8 @@ export async function requestFromMacOs(
   for (let poll = 0; poll < POLLS; poll += 1) {
     await macOs.pause(POLL_MS);
     const status = await macOs.status();
-    if (status !== "default") return status;
+    // A status that cannot be read says nothing: the question may still be on the screen.
+    if (status === "granted" || status === "denied") return status;
   }
   return "default";
 }
