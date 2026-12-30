@@ -212,6 +212,7 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.mode.why":
     "Drive（推荐）会使用你真实的鼠标和键盘，连按两次 Esc 即可停止。Background（后台）不占用它们，但并非在所有应用中都有效。",
   "setup.screen.drive.why": "使用你真实的鼠标和键盘。连按两次 Esc 即可停止。",
+  "setup.screen.drive.switch": "Drive 会使用你真实的鼠标和键盘。连按两次 Esc 即可停止。",
   "setup.screen.guide.why": "会指出位置，但不会点击或输入。",
   "setup.screen.choose":
     "可选。Mahoraga 通过 Freefall 使用屏幕。选择工作方式，Mahoraga 会为你完成设置。",

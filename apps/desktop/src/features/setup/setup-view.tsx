@@ -469,9 +469,10 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
                 )}
               </span>
               {allowed ? (
-                usable ? null : (
-                  <span className="setup__muted">{t("setup.screen.allowed")}</span>
-                )
+                // The compact row shows only the tick, which a screen reader skips.
+                <span className={usable ? "sr-only" : "setup__muted"}>
+                  {t("setup.screen.allowed")}
+                </span>
               ) : (
                 <button
                   className="button button--ghost"
@@ -592,7 +593,6 @@ function ScreenModes(props: {
       {props.mode === "drive" ? null : (
         <button
           className={`button ${picked ? "button--ghost" : "button--primary"}`}
-          title={t("setup.screen.drive.why")}
           type="button"
           disabled={busy}
           onClick={() => use("drive")}
@@ -632,6 +632,10 @@ function ScreenModes(props: {
           {t(mode?.why ?? "setup.screen.mode.why")}{" "}
           {props.first ? null : t("setup.screen.restarts")}
         </p>
+        {/* Without a named mode, the line above already says what Drive does. */}
+        {mode && props.mode !== "drive" ? (
+          <p className="setup__muted">{t("setup.screen.drive.switch")}</p>
+        ) : null}
         {props.first ? <p className="setup__muted">{t("setup.screen.shares")}</p> : null}
         {picked ? null : buttons}
       </div>
