@@ -479,6 +479,40 @@ test("an oversized screen_do shows one stopped row and returns the reason withou
   }
 });
 
+test("a Drive click burst checks twice in one step and sends only the later picture", async () => {
+  const lines = Array.from({ length: 7 }, (_, index) => `click ${20 + index} 30`);
+  const app = await setUp(["picked=drive"], () => [
+    { tool: "screen_do", args: { lines: [] } },
+    { tool: "screen_do", args: { lines } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Click burst");
+    await send(window, "Add numbers");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Add numbers");
+    const requests = app.requestsFor("Add numbers");
+    expect(requests).toHaveLength(3);
+    const last = requests.at(-1);
+    const result = last && newestTurn(last).results.at(-1)?.content;
+    expect(result).toContain('"seq":3');
+    expect(result).not.toContain('"seq":2');
+    const pictures = last?.messages.flatMap(({ images }) => images);
+    expect(pictures).toHaveLength(2);
+    expect(Buffer.from(pictures?.at(-1)?.split(",")[1] ?? "", "base64").toString("latin1")).toMatch(
+      /look 3$/,
+    );
+    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 2");
+    const log = await app.log();
+    expect(log.match(/ step\.started .*freefall_act/g)).toHaveLength(1);
+    expect(log.match(/ step\.started .*freefall_observe/g)).toHaveLength(3);
+    expect(log).toMatch(/run\.finished .*screenSteps=2 /);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
+
 test("Drive holds a combined edit and returns an observation between separate steps", async () => {
   const text = "unsent-edit-225";
   const unsafe = ['open "TextEdit"', "press cmd+shift+t", `type "${text}"`, "press cmd+s"];
@@ -515,7 +549,8 @@ test("Drive holds a combined edit and returns an observation between separate st
     for (const [i, request] of requests.slice(1).entries()) {
       const reply = newestTurn(request).results.at(-1)?.content;
       expect(reply).toContain(`${separate[i]} (ok)`);
-      expect(reply).toContain(`"seq":${i + 1},"mode":"drive"`);
+      // New Document has one extra read-only check. Only the later frame reaches the model.
+      expect(reply).toContain(`"seq":${[1, 3, 4, 5][i]},"mode":"drive"`);
     }
     await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 4");
   } finally {

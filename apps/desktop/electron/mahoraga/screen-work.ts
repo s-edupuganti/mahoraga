@@ -249,10 +249,7 @@ export function createScreenWork(
       limit ??= overLimit(work, count, session);
       if (limit) throw new Error(`${limit} Take no more steps and answer with your report now.`);
       count.steps += 1;
-      const done = await runLines(params, stepSignal, {
-        executeTool: (tool, args) =>
-          ctx.executeTool(tool, args, stepSignal ? { signal: stepSignal } : {}),
-      });
+      const done = await runLines(params, stepSignal, ctx);
       const made = {
         toolName: SCREEN_DO,
         input: params,
