@@ -109,9 +109,13 @@ export function createFreefallHost(
   let lastPort = FIRST_PORT;
   let discoveriesStarted = 0;
   let lastDiscovery = 0;
-  const findBrain = async (signal: AbortSignal): Promise<BrainReply> => {
+  const findBrain = async (signal: AbortSignal) => {
     const preferred = lastPort;
     const first = askAt(preferred, "tasks", signal);
+    // Recheck after the caller resumes too. Either endpoint may turn over
+    // between selecting a reply here and publishing the port in ask().
+    const selection = (reply: BrainReply, alternate?: typeof first) => (): BrainReply =>
+      first.replaced() || alternate?.replaced() ? { kind: "replaced" } : reply;
     const others: (typeof first)[] = [];
     const probeOthers = () => {
       if (first.replaced()) return;
@@ -126,7 +130,8 @@ export function createFreefallHost(
     const fallback = setTimeout(probeOthers, ASK_TIMEOUT_MS / 2);
     const last = await first.reply;
     clearTimeout(fallback);
-    if (last.kind === "value" || last.kind === "replaced") return last;
+    if (first.replaced() || last.kind === "value" || last.kind === "replaced")
+      return selection(last);
     if (!others.length && !signal.aborted) probeOthers();
     // Start in parallel but inspect in port order. Never wait for a lower priority listener.
     let failure: BrainReply = last;
@@ -135,15 +140,16 @@ export function createFreefallHost(
       const reply = await pending.reply;
       // An alternate may have answered before the preferred probe finished.
       if (reply.kind === "replaced" || first.replaced() || pending.replaced())
-        return { kind: "replaced" };
-      if (reply.kind === "value") return reply;
+        return selection({ kind: "replaced" });
+      if (reply.kind === "value") return selection(reply, pending);
       if (failure.kind === "no-brain") {
         failure = reply;
         failedAlternate = pending;
       }
     }
     // The selected failure may have aged while a later alternate was answering.
-    return first.replaced() || failedAlternate?.replaced() ? { kind: "replaced" } : failure;
+    if (failedAlternate?.replaced()) return selection({ kind: "replaced" });
+    return selection(failure, failedAlternate);
   };
   const isRunning = async (appPath: string) => {
     const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
@@ -180,11 +186,13 @@ export function createFreefallHost(
         if (request === "observe") {
           const look = askAt(lastPort, request, probes.signal);
           const answer = await look.reply;
+          if (look.replaced()) return { kind: "replaced" };
           if (answer.kind === "value") turnover.set(answer, look.replaced);
           return answer;
         }
         const discovery = ++discoveriesStarted;
-        const reply = await findBrain(probes.signal);
+        const selected = await findBrain(probes.signal);
+        const reply = selected();
         // Each caller gets its own answer. Only a newer completed search can redirect
         // later looks, even when it kept the same port or found no working controller.
         if (discovery > lastDiscovery) {

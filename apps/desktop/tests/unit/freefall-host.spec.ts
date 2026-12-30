@@ -1,6 +1,6 @@
 import { renameSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server, type Socket } from "node:net";
+import { createServer, type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
@@ -548,24 +548,56 @@ test("a transient token at the fallback deadline retires the preferred reply", a
   }
 });
 
-test("turnover after timeout but before discovery resumes disqualifies the failure", async () => {
-  const host = createFreefallHost({ home });
-  const delayed = holdReply();
-  await listen(8765, delayed.hold);
-  const path = join(home, ".freefall", "control-8765.token");
-  await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
-  mock.timers.enable({ apis: ["setTimeout"] });
-  try {
-    const old = host.ask("tasks");
-    await delayed.requested;
-    mock.timers.tick(5_000);
-    // The preferred probe has settled, but the async search hasn't resumed.
-    renameSync(path + ".next", path);
-    expect(await old).toEqual({ kind: "replaced" });
-  } finally {
-    mock.timers.reset();
-  }
-});
+for (const op of ["observe", "tasks"] as const) {
+  test(`turnover after timeout but before ${op} resumes disqualifies the failure`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    await listen(8765, delayed.hold);
+    const path = join(home, ".freefall", "control-8765.token");
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const old = host.ask(op);
+      await delayed.requested;
+      mock.timers.tick(5_000);
+      // The socket promise settled, but its caller has not resumed.
+      renameSync(path + ".next", path);
+      expect(await old).toEqual({ kind: "replaced" });
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
+for (const timing of ["observe", "preferred", "publish", "alternate"] as const) {
+  test(`turnover before publishing a successful ${timing} reply`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    const port = timing === "alternate" ? 8766 : 8765;
+    await listen(port, delayed.hold);
+    const path = join(home, ".freefall", `control-${port}.token`);
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    const connect = mock.method(Socket.prototype, "connect");
+    try {
+      const old = host.ask(timing === "observe" ? "observe" : "tasks");
+      const peer = await delayed.requested;
+      const client = connect.mock.calls.at(-1)?.result;
+      if (!(client instanceof Socket)) throw new Error("missing fixture socket");
+      // The host's listener resolves the socket promise first. A microtask
+      // rotates after discovery's own continuation, before its caller resumes.
+      client.once("data", () => {
+        const replace = () => renameSync(path + ".next", path);
+        if (timing === "publish" || timing === "alternate") queueMicrotask(replace);
+        else replace();
+      });
+      peer.end('{"value":{"mode":"drive"}}\n');
+      expect(await old).toEqual({ kind: "replaced" });
+      if (timing === "alternate") expect(await host.ask("observe")).toEqual({ kind: "no-brain" });
+    } finally {
+      connect.mock.restore();
+    }
+  });
+}
 
 test("a vanished preferred listener cannot trigger a timed fallback", async () => {
   const host = createFreefallHost({ home });
