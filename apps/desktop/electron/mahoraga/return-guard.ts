@@ -11,10 +11,9 @@ import type { ToolCallClass } from "./surface";
 
 const HINT =
   "Freefall may ask outside this chat. Hover over its prompt to pause the countdown. Check the folder and action before choosing Now or Cancel.";
-const HOLD = notRunReason(
-  "screen",
-  "Return was not confirmed. Earlier input may have run. Stop and report what is uncertain. Do not repeat it or try another action.",
-);
+export const RETURN_UNCONFIRMED =
+  "Return was not confirmed. Earlier input may have run. Stop and report what is uncertain. Do not repeat it or try another action.";
+const HOLD = notRunReason("screen", RETURN_UNCONFIRMED);
 const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 
 // Match command verbs only. Text, comments and field labels aren't key presses.
@@ -208,13 +207,14 @@ function confirmed(lines: readonly string[], event: ToolResultEvent) {
 /** One Pi request, shared by raw actions, screen_do and delegated work. Reserve first
  * so a missing result is held too. No consent or target identity follows from an ack. */
 export function returnGuard() {
-  let held = false;
+  let heldBy: string | undefined;
   let notified = false;
   let pending: { id: string; lines: string[]; select: boolean; folder: boolean } | undefined;
   return {
+    heldBy: (id: string) => heldBy === id,
     refusal(tool: string | undefined, step: ToolCallClass, parallelScreenAction: boolean) {
       const shellInput = step.surface === "shell" && step.kind === "drive";
-      if (held && (shellInput || (tool && !READ_OR_STOP.has(tool)))) return HOLD;
+      if (heldBy !== undefined && (shellInput || (tool && !READ_OR_STOP.has(tool)))) return HOLD;
       if (shellInput && parallelScreenAction)
         return notRunReason(
           "shell",
@@ -235,7 +235,7 @@ export function returnGuard() {
       const select = steps.includes("return");
       const folder = mode === "drive" && !notified && steps.includes("folder");
       if (!select && !folder) return;
-      if (select) held = true;
+      if (select) heldBy = toolCallId;
       pending = { id: toolCallId, lines, select, folder };
     },
     received(event: ToolResultEvent, mode: ScreenMode | undefined) {
@@ -244,7 +244,7 @@ export function returnGuard() {
       const { lines, select, folder } = pending;
       pending = undefined;
       if (!confirmed(lines, event)) return;
-      if (select) held = false;
+      if (select) heldBy = undefined;
       if (folder && mode === "drive" && !notified) {
         notified = true;
         return HINT;

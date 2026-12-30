@@ -148,6 +148,7 @@ export function createMahoragaExtension(options: {
   options.screen.subscribe(() => setMode(undefined));
   return (pi) => {
     const fast = fastScreenTools(pi);
+    let returns = returnGuard();
     const screenWork =
       options.screenModel &&
       createScreenWork(
@@ -156,6 +157,7 @@ export function createMahoragaExtension(options: {
           ...options.screenModel,
           agentDir: options.ownFolders.agent,
           level: () => options.settings().defaultLevel,
+          heldReturn: (id) => returns.heldBy(id),
         },
         fast,
       );
@@ -174,7 +176,6 @@ export function createMahoragaExtension(options: {
     // its own kind only: a yes to a command that clicks says nothing about changing files.
     const granted = new Map<string, PermissionLevel>();
     let transition: Transition | undefined;
-    let returns = returnGuard();
     let request = 0;
     // Pi can still offer the old reply's tools after accepting a steer, before it
     // takes up the new message. Keep the hold local to this thread and request.

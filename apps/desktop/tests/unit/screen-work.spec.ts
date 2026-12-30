@@ -616,6 +616,35 @@ test("a focus denial reaches the acting model once and is checked without anothe
   }
 });
 
+for (const [receipt, counted, outcome] of [
+  ["press tab (ok)", "unclear", "unclear"],
+  ["press return (denied: not confirmed)", "not done", "unclear"],
+  ["press return (ok)", "done", "done"],
+] as const) {
+  test(`a worker's immediate Done after Return keeps the evidence for ${receipt}`, async () => {
+    const pi = await startPi({
+      choice: EYES,
+      chat: [handOver],
+      eyes: [look, act("press return"), { text: "Done." }],
+      freefall: () => [receipt],
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      expect(pi.steps).toEqual(["look", "press return", "look"]);
+      expect(pi.requests.eyes.at(-1)?.text.split(receipt)).toHaveLength(2);
+      const result = pi.result();
+      expect(result).toContain(`Mahoraga's result for Eyes One (Eyes Co): ${outcome}.`);
+      expect(result).toContain(`1 ${counted}.`);
+      expect(result).toContain("\nDone.\n");
+      expect(result.includes("Return was not confirmed")).toBe(counted !== "done");
+      expect(pi.requests.chat.at(-1)?.text).toContain(result);
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
 test("a worker's Done cannot erase a partly completed batch", async () => {
   const pi = await startPi({
     choice: EYES,
@@ -1375,6 +1404,7 @@ for (const delegated of [false, true]) {
     "lost",
     "contradictory",
     "mixed status",
+    "mismatched",
     "unnamed field",
     "ok",
   ]) {
@@ -1404,6 +1434,7 @@ for (const delegated of [false, true]) {
             ];
           const entered = [path + ' (ok, into textfield "PathTextField")', "wait 100 (ok)"];
           if (receipt === "partial") return entered;
+          if (receipt === "mismatched") return [...entered, "press tab (ok)"];
           return [
             ...entered,
             select +
