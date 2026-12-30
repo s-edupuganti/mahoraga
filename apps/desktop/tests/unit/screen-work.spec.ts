@@ -954,7 +954,14 @@ for (const route of ["raw", "fast", "delegated"]) {
   }
 }
 
-for (const order of ["Return first", "look first", "scripted Return", "distinct IDs"]) {
+for (const order of [
+  "Return first",
+  "look first",
+  "scripted Return",
+  "look parent",
+  "Return parent",
+  "distinct IDs",
+]) {
   test(`parallel Return and look keep their own receipts: ${order}`, async () => {
     const distinct = order === "distinct IDs";
     const script = order === "scripted Return";
@@ -964,8 +971,11 @@ for (const order of ["Return first", "look first", "scripted Return", "distinct 
           id: "select",
           args: { code: `await tools.${screen("act")}({lines:["press return"]});` },
         }
-      : { ...act("press return"), id: "select" };
-    const read = { ...look, id: distinct ? "read" : select.id };
+      : { ...act("press return"), id: order === "look parent" ? "select/1" : "select" };
+    const read = {
+      ...look,
+      id: distinct ? "select2/1" : order === "Return parent" ? "select/a/1" : "select",
+    };
     const pi = await startPi({
       codemode: script,
       chat: [look, { calls: order === "look first" ? [read, select] : [select, read] }],
@@ -991,7 +1001,7 @@ for (const order of ["Return first", "look first", "scripted Return", "distinct 
           expect(result).toMatchObject({ isError: true });
           expect(result).not.toHaveProperty("details.nestedOutputs");
         }
-        expect(pi.requests.chat.at(-1)?.text).toContain("same tool call ID");
+        expect(pi.requests.chat.at(-1)?.text).toContain("tool call ID");
       }
       expect(pi.asked).toEqual([]);
     } finally {
@@ -1620,6 +1630,40 @@ test("a new request can intentionally repeat a completed action", async () => {
 
 for (const delegated of [false, true]) {
   const route = delegated ? "delegated" : "direct";
+  test("Return aliases and normalized receipts on " + route + " Pi", async () => {
+    for (const line of ['type "Folder\\n"', "press ctrl+m"]) {
+      const steps = [
+        look,
+        act('type "It’s done"', "press return"),
+        act(line),
+        look,
+        act("click 1 2"),
+      ];
+      const pi = await startPi({
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+        freefall: (lines) =>
+          lines[0] === line
+            ? [line + " (denied: not confirmed)"]
+            : [
+                'type "It\'s done" (ok, into textarea "Message")',
+                "wait 100 (ok)",
+                "press return (ok)",
+              ],
+      });
+      try {
+        await pi.session.prompt("Check the folder.");
+        expect(pi.steps.filter((s) => s !== "look")).toEqual([
+          'type "It’s done"; wait 100; press return',
+          line,
+        ]);
+        const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+        expect(requests.at(-1)?.text).toContain("Return was not confirmed");
+        expect(pi.asked).toEqual([]);
+      } finally {
+        await pi.session.dispose();
+      }
+    }
+  });
   test(`Return does not dispatch later input from the same batch on ${route} Pi`, async () => {
     const steps = [look, act("press return", "click 600 420"), act("key ret", 'type "Drafts"')];
     const pi = await startPi({

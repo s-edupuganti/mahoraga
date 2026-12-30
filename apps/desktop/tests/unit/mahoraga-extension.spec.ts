@@ -1573,21 +1573,104 @@ test("a Return batch only accepts complete typing reports for the corresponding 
   }
 });
 
+test("Return includes Control chords and line breaks Freefall would type", async () => {
+  const act = screen("act");
+  for (const line of [
+    "press ctrl+m",
+    "key control+j",
+    "keypress ⌃+o",
+    "hotkey(rightctrl+shift+M)",
+    "press ctl + j",
+    "press o+rightcontrol",
+    'type "/Demo/Folder\\n"',
+    "write: ‘It’s done\\n’",
+    'type(#4 "abc\\n")',
+    'type #4 "abc\\n" on textfield',
+    'type "a\nb"',
+    'type "a\u2028b"',
+    'type "a\u0003b"',
+    'type "a\\\\\\nb"',
+  ]) {
+    const h = await load("drive");
+    const input = { lines: [line] };
+    expect(isHeld(await h.call(act, { lines: [line, "wait 100", "click 1 2"] })), line).toBe(true);
+    expect(await h.call(act, input), line).toBeUndefined();
+    await h.result(act, input, line + " (denied: not confirmed)");
+    expect(isHeld(await h.call(act, { lines: ["click 1 2"] })), line).toBe(true);
+  }
+});
+
+test("Return accepts Freefall's exact cleaned echo without rewriting the receipt", async () => {
+  const act = screen("act");
+  for (const [line, echo, held] of [
+    ["type “It’s done”", 'type "It\'s done" (ok, into textarea "Message")', false],
+    ["type „It’s  done”", 'type "It\'s done" (ok)', true],
+    ["type “Drafts”", 'write "Drafts" (ok)', true],
+    ['type "A"', "type “A” (ok)", true],
+    ["press #4", "press #4 (ok, its window came to the front first)", false],
+    ["press tab", "press tab (ok, its window came to the front first)", true],
+    ["press #4", "press #4 (ok, its window came to the front first) (denied)", true],
+    ["press tab # keep", "press tab (ok)", true],
+  ] as const) {
+    const h = await load("drive");
+    const input = { lines: [line, "wait 100", "  - press(return);  "] };
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, [echo, "wait 100 (ok)", "press return (ok)"]);
+    expect(isHeld(await h.call(act, { lines: ["click 1 2"] })), echo).toBe(held);
+  }
+});
+
 test("Return needs aligned evidence even after a guide or dry-run observation", async () => {
   const key = "press return";
   const simulated = key + " (ok, simulated)";
   const guided = key + " (refused: guide mode never acts)";
   for (const [mode, lines, reply, held] of [
     ["guide", [key], [guided], false],
+    [
+      "guide",
+      ["wait 100", "press tab", key],
+      ["wait 100 (ok)", "press tab (refused: guide mode never acts)"],
+      false,
+    ],
+    [
+      "guide",
+      ["press tab", "press space", key],
+      ["press tab (ok)", "press space (refused: guide mode never acts)"],
+      true,
+    ],
+    [
+      "guide",
+      ['type "Drafts"', "wait 100", key],
+      ['type "Drafts" (refused: guide mode never acts)'],
+      false,
+    ],
+    ["guide", ["press tab", key], ["press tab (ok)", guided], true],
+    [
+      "guide",
+      ["press tab", key],
+      ["press tab (refused: guide mode never acts)", key + " (ok)"],
+      true,
+    ],
+    ["guide", ["press tab", key], ["press tab (denied: not confirmed)"], true],
+    ["guide", ["press tab", key], ["press tab (error: guide_mode: Guide never acts)"], true],
     ["guide", ["point 10 20", key], ["point 10 20 (ok)", guided], false],
     ["guide", [key], ["press tab (refused: guide mode never acts)"], true],
     ["guide", [key], ["press return (denied: not confirmed)"], true],
     ["dry-run", [key], [simulated], false],
+    ["dry-run", [key], [key + " (ok, would ask user)"], false],
+    ["drive", [key], [key + " (ok, would ask user)"], true],
+    ["dry-run", [key], [key + " (ok, would ask user) (denied)"], true],
+    ["guide", [key], [key + " (ok, would ask user)"], true],
     ["dry-run", [key], [key + " (ok, simulated, would ask user)"], false],
     ["dry-run", [key], ["press tab (ok, simulated)"], true],
     ["dry-run", [key], [simulated + " (denied: not confirmed)"], true],
     ["dry-run", ['type "Drafts"', key], ['type "Drafts" (ok)', simulated], true],
     ["dry-run", [key], [simulated, simulated], true],
+    ["drive", ['type "Test\\n"'], ['type "Test\\n" (ok, into textarea)'], false],
+    ["drive", ['type #4 "abc\\n" on textfield'], ['type #4 "abc\\n" (ok)'], true],
+    ["drive", ["1. press(return);"], ["press tab (ok)"], true],
+    ["drive", ["- press return "], ["press return (ok)"], false],
+    ["drive", ["- press return "], ["press return (ok) (denied: not confirmed)"], true],
   ] as const) {
     const h = await load("drive");
     await h.result(screen("observe"), {}, JSON.stringify({ mode }));
@@ -1689,6 +1772,13 @@ test("Return checks do not trigger on typed text, commands in comments or unrela
     "hold tab return",
     "press cmd+r",
     "press cmd+l",
+    "press cmd+m",
+    "press ctrl+k",
+    'type "press ctrl+j"',
+    'type "literal \\\\n"',
+    'type #4 "safe" on textfield "not\\ninput"',
+    'write "literal \\r"',
+    "type raw\\n",
   ]) {
     const input = { lines: [line] };
     expect(await h.call(screen("act"), input)).toBeUndefined();

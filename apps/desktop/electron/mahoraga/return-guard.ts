@@ -19,15 +19,45 @@ export const RETURN_UNCONFIRMED =
 const HOLD = notRunReason("screen", RETURN_UNCONFIRMED);
 const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 
+// Freefall 0.4 commands.py _clean changes the issued line before echoing it.
+// Leave the receipt untouched, including all its punctuation and status text.
+function commandEcho(line: string) {
+  return line
+    .replace(/[“”„]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .trim()
+    .replace(/^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)/u, "")
+    .replace(/(?<!`)`+$/, "")
+    .trim()
+    .replace(/^([A-Za-z_]+)\((.*)\)\s*;?$/, "$1 $2");
+}
+
+// gate.py LINE_BREAKS and commands.py _unquote. In quotes, each pair of
+// backslashes is literal. Outside them, even a single backslash is literal.
+function typesReturn(args: string) {
+  const tail = args.trim();
+  const payload = tail
+    .replace(/^#\p{Nd}{1,6}/u, "")
+    .trimStart()
+    .replace(/^:/, "")
+    .trimStart();
+  // For type #N the controller may drop a repeated "on textfield ..." from
+  // its history. Only the quoted payload is typed. Keep the full expected echo.
+  const quoted =
+    tail.startsWith("#") && /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')(?=\s+on )/s.exec(payload);
+  const text = quoted ? quoted[0] : payload;
+  if (/[\n\r\u0003\v\f\u001c-\u001e\u0085\u2028\u2029]/u.test(text)) return true;
+  return /^["']/.test(text) && text.at(-1) === text[0] && text.replace(/\\\\/g, "").includes("\\n");
+}
+
 // Match command verbs only. Text, comments and field labels aren't key presses.
 function stepOf(line: string) {
-  const match =
-    /^\s*(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+\s*)?(press|key|hotkey|keypress|hold|type|write|wait|sleep)\b(.*)/iu.exec(
-      line,
-    );
+  const match = /^(press|key|hotkey|keypress|hold|type|write|wait|sleep)\b(.*)/isu.exec(
+    commandEcho(line),
+  );
   if (!match) return;
   const verb = match[1]?.toLowerCase();
-  if (verb === "type" || verb === "write") return "type";
+  if (verb === "type" || verb === "write") return typesReturn(match[2] ?? "") ? "return" : "type";
   if (verb === "wait" || verb === "sleep") return "wait";
   const args = (match[2] ?? "")
     .toLowerCase()
@@ -40,6 +70,11 @@ function stepOf(line: string) {
       ? args.replace(/\s/g, "").split("+")
       : [args.split(/[\s,]+/).find(Boolean) ?? ""];
   if (keys.some((key) => /^(?:return|enter|ret|↩)$/.test(key))) return "return";
+  if (
+    keys.some((key) => /^(?:control|ctrl|ctl|⌃|rightcontrol|rightctrl)$/.test(key)) &&
+    keys.some((key) => /^[mjo]$/.test(key))
+  )
+    return "return";
   if (
     keys.length === 3 &&
     keys.includes("g") &&
@@ -174,16 +209,21 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
           "screen",
           "you must separate screen actions when opening Go to Folder, pressing Return or handing off a job. Check the screen after each action before choosing the next.",
         );
-      // Pi keys child receipts by the parent's ID. A sibling look could otherwise
-      // consume an action's receipts while the action waits for its own picture.
+      // Pi keys child receipts as parent/1, parent/2, etc. A sibling look
+      // with the same or an ancestor ID could consume the action's receipts.
       if (
         topLevelId !== undefined &&
-        (counts.get(topLevelId) ?? 0) > 1 &&
-        (isOwnScreenTool(name) || name === "codemode")
+        (isOwnScreenTool(name) || name === "codemode") &&
+        ((counts.get(topLevelId) ?? 0) > 1 ||
+          calls.some(
+            ({ id }) =>
+              typeof id === "string" &&
+              (id.startsWith(topLevelId + "/") || topLevelId.startsWith(id + "/")),
+          ))
       )
         return notRunReason(
           "screen",
-          "calls in this reply share the same tool call ID. This call did not run. Check the screen before planning one call at a time.",
+          "calls in this reply have overlapping tool call IDs. This call did not run. Check the screen before planning one call at a time.",
         );
     },
   };
@@ -199,7 +239,20 @@ function confirmed(
   lines: readonly string[],
   content: ToolResultEvent["content"],
   nonActing?: "guide" | "dry-run",
-) {
+): boolean {
+  // dispatch.py ends the batch at the first hard Guide refusal. This
+  // exception never credits a missing action after a live or mixed reply.
+  if (nonActing === "guide" && content.length && content.length < lines.length) {
+    const end = content.length - 1;
+    const last = content[end];
+    return (
+      last?.type === "text" &&
+      !/[\r\n\u2028\u2029]/.test(last.text) &&
+      last.text === lines[end] + " (refused: guide mode never acts)" &&
+      lines.slice(0, end).every((line) => onlyPoints({ lines: [line] })) &&
+      confirmed(lines.slice(0, end), content.slice(0, end), nonActing)
+    );
+  }
   return (
     content.length === lines.length &&
     lines.every((line, index) => {
@@ -223,11 +276,14 @@ function confirmed(
         return (
           status === " (simulated)" ||
           status === " (ok, simulated)" ||
+          status === " (ok, would ask user)" ||
           status === " (ok, simulated, would ask user)"
         );
       }
       if (status === " (ok)") return true;
-      if (stepOf(line) !== "type") return false;
+      if (status === " (ok, its window came to the front first)")
+        return /^(?:press|click)\s+#\d{1,6}$/i.test(line);
+      if (!/^(?:type|write)\b/i.test(line)) return false;
       const match = TYPED_INTO.exec(status);
       return match !== null && (match[1] === undefined || match[1].trim() === match[1]);
     })
@@ -284,7 +340,7 @@ export function returnGuard() {
       const folder = mode === "drive" && !notified && steps.includes("folder");
       if (!select && !folder) return;
       if (select) heldBy = toolCallId;
-      pending = { id: toolCallId, lines, select, folder };
+      pending = { id: toolCallId, lines: lines.map(commandEcho), select, folder };
     },
     received(event: ToolResultEvent, mode: ScreenMode | undefined) {
       if (!pending || pending.id !== event.toolCallId || screenToolName(event.toolName) !== "act")
