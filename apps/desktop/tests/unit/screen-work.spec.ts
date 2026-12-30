@@ -344,6 +344,7 @@ async function startPi(options: {
     session,
     state,
     steps,
+    stopPeer: () => writeFile(join(root, "stopped-by-person"), ""),
     dispatched: async () =>
       existsSync(toolsFile) ? (await readFile(toolsFile, "utf8")).trim().split("\n") : [],
     asked,
@@ -733,6 +734,33 @@ test("a stopped Freefall reaches the chat with what the person can do", async ()
   expect(pi.result()).toContain(FREEFALL_STOPPED_NOTE);
   expect(pi.rows().at(-1)?.[1]).toBe("Screen work not done with Eyes One: Open the calculator");
 });
+
+for (const route of ["raw", "fast", "delegated"]) {
+  test(`stopped Freefall and uncertain Return both reach ${route} Pi once`, async () => {
+    const lines = ["point 10 20", "press return"];
+    const step = route === "raw" ? { tool: screen("act"), args: { lines } } : act(...lines);
+    const steps = [look, step, { text: "Stopped." }];
+    const delegated = route === "delegated";
+    const pi = await startPi({
+      stdio: true,
+      ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+    });
+    try {
+      await pi.stopPeer();
+      await pi.session.prompt("Show the field and choose the folder.");
+      expect(await pi.dispatched()).toEqual(["freefall_observe", "freefall_act"]);
+      const actor = (delegated ? pi.requests.eyes : pi.requests.chat).at(-1)!.text;
+      for (const line of lines)
+        expect(actor.split(`${line} (error: mode_unavailable)`)).toHaveLength(2);
+      for (const reply of delegated ? [actor, pi.result()] : [actor]) {
+        expect(reply.split("Return was not confirmed")).toHaveLength(2);
+        expect(reply.split(FREEFALL_STOPPED_NOTE)).toHaveLength(2);
+      }
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
 
 test("a stopped Freefall is still reported after a look or a wait, until it takes a step", async () => {
   for (const [later, reported] of [

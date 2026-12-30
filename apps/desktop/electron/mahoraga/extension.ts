@@ -246,15 +246,15 @@ export function createMahoragaExtension(options: {
       const stopped = foundFreefallStopped(step);
       if (stopped) options.stopped.found(event.toolCallId);
       else if (stopped === false) options.stopped.working();
-      let note = stopped ? FREEFALL_STOPPED_NOTE : undefined;
+      const notes = stopped ? [FREEFALL_STOPPED_NOTE] : [];
       if (!event.isError && screenTool === "act" && returns.heldBy(event.toolCallId)) {
         // Classify the receipts alone. A missing pacing wait can look partial here but
         // complete once screen_do removes the wait. Only aligned commands prove refusal.
         const reported = screenOutcomeOf({ ...step, input: undefined });
-        if (reported !== "unclear" && !receipt?.refused) note = RETURN_UNCONFIRMED;
+        if (reported !== "unclear" && !receipt?.refused) notes.push(RETURN_UNCONFIRMED);
       }
-      const content = note
-        ? [...event.content, { type: "text" as const, text: note }]
+      const content = notes.length
+        ? [...event.content, ...notes.map((text) => ({ type: "text" as const, text }))]
         : event.content;
       if (event.parentToolCallId !== undefined) {
         const output = innerStepOutput({ ...event, content }, stepMode);
@@ -265,9 +265,9 @@ export function createMahoragaExtension(options: {
           return { details: { ...(event.details as object | undefined), nestedOutputs } };
         }
       }
-      if (!stepMode && !note) return undefined;
+      if (!stepMode && !notes.length) return undefined;
       return {
-        ...(note ? { content } : {}),
+        ...(notes.length ? { content } : {}),
         ...(stepMode ? { details: withScreenMode(event.details, stepMode) } : {}),
       };
     });
