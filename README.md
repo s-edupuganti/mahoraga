@@ -2,92 +2,77 @@
 
 # Mahoraga
 
-One Mac app where an AI agent can chat, run terminal commands and act on your screen, all in a single thread. You choose how much it may do before it has to ask you.
+Mahoraga is a Mac app for the [Pi](https://github.com/earendil-works/pi) coding agent. When Pi runs a terminal command or clicks a button in your browser, that step shows up in the chat.
 
-**Status:** early and private. It runs on our own Macs from source. There is no public download yet.
+> Checkout won’t accept `02139`. Can you look at the error in my browser and find the ZIP code check in this repo?
 
-> **Mahoraga is built on [pi-gui](https://github.com/minghinmatthewlam/pi-gui) by Matthew Lam and its contributors.** The desktop app underneath, with its threads, composer, terminal, review tab and settings, is their work, used under the MIT licence. [What is ours and what is not](#what-is-ours-and-what-is-not) has the details.
+At the **Look** permission level, Pi can read the code and, with screen access, inspect the page. Say it finds that the form converts `02139` to the number `2139`.
 
-## What it does
+> Keep ZIP codes as strings. Add a test for `02139` and run it.
 
-- **One thread for everything.** Each step is marked chat, shell or screen, and the header counts the shell and screen steps.
-- **A permission level you choose.** The agent asks before any step above your level, and says what it wants to do.
-- **Screen control.** With [Freefall](https://github.com/walidboulanouar/freefall) installed, the agent can see your screen, point at things, and click or type if you let it.
-- **Marks on steps that cannot be undone,** such as deleting a file or clicking a live button.
-- **Threads that last.** Quit, reopen, and the thread and its steps are still there.
-- **Your choice of model.** Paste an API key, which is tested before it is saved, or sign in where the provider allows it.
+Now Pi needs your approval to edit the files. Press <kbd>⌘</kbd> <kbd>R</kbd> to review the diff.
 
-## Permission levels
+We forked [pi-gui](https://github.com/minghinmatthewlam/pi-gui) by Matthew Lam and contributors. They built the chat, terminal and review tab. We added permission levels and wired in [Freefall](https://github.com/walidboulanouar/freefall) for screen control.
 
-Each level can do everything the one before it can. New installs start at **Drive**. The agent can run commands, edit files and control the screen without asking first. Choose a lower level for more checks.
+## Run it on your Mac
 
-| Level     | What the agent may do without asking                    |
-| --------- | ------------------------------------------------------- |
-| Talk      | Chat only. Everything else is blocked, not asked about  |
-| Look      | Read files, run commands that only read, see the screen |
-| Point     | Point things out on the screen                          |
-| Write     | Change files, run other commands, use other tools       |
-| Act       | Click and type in apps in the background                |
-| **Drive** | Take over your mouse and keyboard                       |
+For now, you’ll need to run Mahoraga from source. On a Mac with Apple silicon, install Git, Node.js 22.19 or later and [pnpm](https://pnpm.io/installation) 10.25.0.
 
-Above Talk, Mahoraga asks each time it recognises a risky step, such as deleting files, publishing, sending a message or changing its own settings. A yes covers that step once. If approval is unavailable, the step stays blocked.
-
-Mahoraga checks shell commands, tool names and tool makers’ hints. For example, it asks about `make clean`, `docker push`, `create_pull_request` and moves that may replace a file. It asks before `bash cleanup.sh` without reading the file. It can miss actions hidden in scripts, aliases or tools with harmless names. Freefall handles its own on-screen confirmations.
-
-The levels are a check on each step, not a sandbox. [Using Mahoraga](docs/using-mahoraga.md#what-the-levels-do-not-do) explains the limits.
-
-## Run it
-
-You need a Mac with Apple silicon and Node 22.19 or newer. Freefall is optional and needs macOS 14 or later.
-
-```bash
-corepack enable
-pnpm install
+```sh
+git clone https://github.com/s-edupuganti/mahoraga.git
+cd mahoraga
+pnpm install --frozen-lockfile
+node scripts/ensure-electron.mjs
 pnpm dev
 ```
 
-To build an app you can double-click, for your own Mac:
+On first launch, pick a project folder and connect a model. Use an API key or sign in if your provider supports it.
 
-```bash
+**New installs start at Drive.** Pi can edit files and run commands without asking first. If you enable screen control, it can also use your mouse and keyboard. Choose **Look** in setup to try the example above.
+
+Screen control is optional and requires macOS 14 or later. Choose **Install Freefall** in setup, then give Freefall access to Screen Recording and Accessibility in macOS. Press <kbd>Esc</kbd> twice to stop it.
+
+<details>
+<summary>Build Mahoraga.app for your Mac</summary>
+
+```sh
 pnpm --filter @pi-gui/desktop run package:dir
 open apps/desktop/release/mac-arm64/Mahoraga.app
 ```
 
-The first launch helps you choose a folder, a model and a permission level, and allow screen access. [Using Mahoraga](docs/using-mahoraga.md) covers the rest.
+</details>
 
-## What is ours and what is not
+## Permission levels
 
-Mahoraga joins three open-source projects, all under the MIT licence:
+The level you choose in **Settings → General** applies to the next step in every chat. Each row shows what the next level adds.
 
-| Project                                                 | By                           | What it gives Mahoraga                                                        |
-| ------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------- |
-| [pi-gui](https://github.com/minghinmatthewlam/pi-gui)   | Matthew Lam and contributors | The desktop app this repo started from. Its code and history are in this repo |
-| [Pi](https://github.com/earendil-works/pi)              | Earendil Works               | The agent itself: models, sessions and tools. Installed as a package          |
-| [Freefall](https://github.com/walidboulanouar/freefall) | Freefall contributors        | Seeing and acting on the screen. A separate app, not included here            |
+| Level | What Pi can do without asking                           |
+| ----- | ------------------------------------------------------- |
+| Talk  | Chat only. All tools are blocked.                       |
+| Look  | Read files, run read-only commands and see your screen. |
+| Point | Point to something on your screen.                      |
+| Write | Edit files, run other commands and use other tools.     |
+| Act   | Click and type in supported apps in the background.     |
+| Drive | Use your mouse and keyboard.                            |
 
-What we added:
+Above Talk, Mahoraga asks before Pi goes beyond your level. Your approval can cover similar steps until your next message.
 
-- the permission levels, and the check on every step
-- the join with Freefall, so screen steps share the thread with chat and shell steps
-- the chat, shell and screen marks, the counts, and the "cannot be undone" mark
-- first-launch setup, and testing an API key before it is saved
-- Mahoraga's name, icon and own data folder
+Even at Drive, Mahoraga asks every time it recognises a step that deletes files, publishes something, sends a message or changes its own settings. For example, approving one `git push` won’t approve the next one. Freefall handles its own on-screen confirmations.
 
-The repo began at pi-gui commit [`faf8edd`](https://github.com/minghinmatthewlam/pi-gui/commit/faf8edd6d7a7e3bf3c508d6f600a22d3821ac108), with every earlier commit and its author kept. We still bring in pi-gui's later changes, so its internal package names (`@pi-gui/…`) stay as they are. Some docs are also still pi-gui's. Its website and release setup are not here.
+These checks [have limits](docs/using-mahoraga.md#what-the-levels-do-not-do). Mahoraga can miss actions hidden inside scripts, and a command you approve can affect files outside your project folder.
 
-To see only what changed since then:
+## Where your data goes
 
-```bash
-git diff --stat faf8edd6d7a7e3bf3c508d6f600a22d3821ac108 HEAD
-```
+Your model provider receives your messages and any file contents Pi reads. Screenshots go to the model you [choose for screen work](docs/using-mahoraga.md#another-model-for-the-screen). Mahoraga also saves them in a `.captures` folder beside the thread on your Mac.
 
-## Documentation
+Pi stores API keys in plain text in `~/.pi/agent/auth.json`. [See where Mahoraga stores your data](docs/using-mahoraga.md#where-your-data-is).
 
-- [Using Mahoraga](docs/using-mahoraga.md): setup, levels, the marks on steps, and where your data is kept
-- [How Mahoraga works](docs/how-mahoraga-works.md): what we added to pi-gui, for developers
-- [All docs](docs/README.md), with which are ours and which came with pi-gui
-- [Contributing](CONTRIBUTING.md) and the [repo guidelines](AGENTS.md)
+## Working on Mahoraga
 
-## Licence
+Pi runs inside Mahoraga. Freefall runs as a separate app. We started from pi-gui commit [`faf8edd`](https://github.com/minghinmatthewlam/pi-gui/commit/faf8edd6d7a7e3bf3c508d6f600a22d3821ac108) and kept its Git history and `@pi-gui` package names.
 
-[MIT](LICENSE). Copyright Matthew Lam (pi-gui), Sidharth Edupuganti and Sameer Hussain.
+- The [user guide](docs/using-mahoraga.md) covers setup, shortcuts and troubleshooting.
+- [How Mahoraga works](docs/how-mahoraga-works.md) explains what happens before Pi runs a tool.
+- [Contributing](CONTRIBUTING.md) and the [repo guidelines](AGENTS.md) cover branches, tests and pull requests.
+
+[All docs](docs/README.md) · [MIT licence](LICENSE) © Matthew Lam, Sidharth Edupuganti and Sameer Hussain.
