@@ -1,18 +1,17 @@
 import { expect, test } from "@playwright/test";
-import type { ScreenCompanionState } from "../../contracts/mahoraga";
-import { FreefallCompanion } from "../../electron/freefall/companion";
+import { FreefallCompanion, type FreefallState } from "../../electron/freefall/companion";
 import type { BrainReply } from "../../electron/freefall/host";
 import { StoppedScreen } from "../../electron/mahoraga/stopped-screen";
 
-const READY = { status: "ready", mcp: { command: "", args: [] } } as const;
+const READY = { status: "ready", port: 8765, mcp: { command: "", args: [] } } as const;
 
 /** A stopped-able Freefall in `mode`, as the companion tells of it. */
 function setUp(mode: string | undefined) {
-  const listeners = new Set<(state: ScreenCompanionState) => void>();
-  let state: ScreenCompanionState = READY;
+  const listeners = new Set<(state: FreefallState) => void>();
+  let state: FreefallState = READY;
   const restarts: string[] = [];
   const shown: (string | null)[] = [];
-  const becomes = (next: ScreenCompanionState) => {
+  const becomes = (next: FreefallState) => {
     state = next;
     for (const listener of [...listeners]) listener(next);
   };
@@ -58,6 +57,7 @@ test("a click opens Freefall again in the mode it is in, once", async () => {
     expect(screen.callId()).toBeNull();
     becomes(READY);
     expect(await Promise.all(clicks)).toEqual([true, true]);
+    expect(screen.callId()).toBeNull();
     expect(restarts).toEqual([mode]);
   }
 });
@@ -116,6 +116,94 @@ function pretendFreefall(
     ...host,
   });
 }
+
+test("a stopped step survives a lost connection only on the same port, without reopening", async () => {
+  let port = 8765;
+  let online = true;
+  const did: string[] = [];
+  const companion = pretendFreefall({
+    ask: async (request) => {
+      did.push(request);
+      return online ? { kind: "value", port } : { kind: "offline" };
+    },
+    isRunning: async () => false,
+    launch: async () => void did.push("launch"),
+  });
+  const shown: (string | null)[] = [];
+  const screen = new StoppedScreen(companion, (id) => shown.push(id));
+  await companion.check();
+  screen.found("point");
+  online = false;
+  await companion.check();
+  expect(screen.callId()).toBeNull();
+  expect(await screen.reopen()).toBe(false);
+  online = true;
+  await companion.check();
+  expect(screen.callId()).toBe("point");
+  expect(shown).toEqual(["point", null, "point"]);
+  expect(did).toEqual(["tasks", "tasks", "tasks"]);
+
+  port = 8766;
+  await companion.check();
+  expect(screen.callId()).toBeNull();
+  port = 8765;
+  await companion.check();
+  expect(screen.callId()).toBeNull();
+});
+
+test("a later step supersedes a stop even during a brief outage", () => {
+  const { screen, becomes, restarts } = setUp("drive");
+  screen.found("first");
+  becomes({ status: "starting" });
+  screen.found("second");
+  expect(screen.callId()).toBeNull();
+  becomes(READY);
+  expect(screen.callId()).toBe("second");
+  becomes({ status: "starting" });
+  screen.working();
+  becomes(READY);
+  expect(screen.callId()).toBeNull();
+  expect(restarts).toEqual([]);
+});
+
+test("a late mode answer cannot restart after newer evidence", async () => {
+  for (const next of ["working", "new stop", "reconnected"]) {
+    let finish!: (value: BrainReply) => void;
+    const answer = new Promise<BrainReply>((resolve) => {
+      finish = resolve;
+    });
+    const saved: string[] = [];
+    let online = true;
+    const companion = pretendFreefall(
+      {
+        ask: async (request) =>
+          request === "observe"
+            ? answer
+            : online
+              ? { kind: "value", port: 8765 }
+              : { kind: "offline" },
+      },
+      (mode) => saved.push(mode),
+    );
+    const screen = new StoppedScreen(companion, () => undefined);
+    await companion.check();
+    screen.found("first");
+    const click = screen.reopen();
+    if (next === "working") screen.working();
+    else if (next === "new stop") screen.found("new");
+    else {
+      online = false;
+      await companion.check();
+      online = true;
+      await companion.check();
+    }
+    finish({ kind: "value", port: 8765, mode: "drive" });
+    const waited = new Promise((resolve) => setTimeout(resolve, 1_000, "still waiting"));
+    expect(await Promise.race([click, waited]), next).toBe(false);
+    expect(saved).toEqual([]);
+    expect(screen.callId()).toBe(next === "working" ? null : next === "new stop" ? "new" : "first");
+  }
+});
 
 test("closing for the restart does not end the wait, and closing after it does", async () => {
   let running = true;
