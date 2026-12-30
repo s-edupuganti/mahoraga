@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { ScreenSetup } from "../../../contracts/setup";
@@ -8,6 +8,12 @@ import { SetupView } from "./setup-view";
 
 const DONE_KEY = "mahoraga.setup.done";
 const SCREEN_REFRESH_MS = 1_000;
+const REQUEST_TIMEOUT_MS = 5_000;
+// A restart can spend ten seconds just waiting for Freefall to quit.
+const RESTART_TIMEOUT_MS = 20_000;
+// Four early reads around launch, then back to idle even if Freefall never connects.
+const START_DELAYS = [125, 150, 250, 500];
+const MODE_DELAYS = [75, 150, 250];
 
 /** Shows setup over the app on a first launch with no usable model, or when it is asked for. */
 export function SetupGate({ api }: { readonly api: PiDesktopApi | undefined }) {
@@ -22,7 +28,8 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
     askedFor ? "open" : "deciding",
   );
   const [state, setState] = useState<DesktopAppState | null>(null);
-  const [screen, setScreen] = useState<ScreenSetup | null>(null);
+  // Undefined while deciding, null if the desktop could not report screen access.
+  const [screen, setScreen] = useState<ScreenSetup | null>();
 
   const accept = useCallback((next: DesktopAppState) => {
     setState((current) => (current && next.revision < current.revision ? current : next));
@@ -44,29 +51,96 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
     return unsubscribe;
   }, [accept, api, phase]);
 
+  const closed = phase === "closed";
+  const restart = useRef((action: Promise<void>) => action);
   useEffect(() => {
-    if (phase === "closed") return;
+    if (closed) return;
+    let timer: number | undefined;
     let live = true;
-    const read = () => {
-      api.getScreenSetup().then(
-        (next) => {
-          if (!live) return;
-          if (next) setScreen(next);
-          else setPhase("closed");
+    let reading = false;
+    let changing = 0;
+    let revision = 0;
+    let starts = 0;
+    let modeReads = 0;
+
+    // IPC cannot be cancelled. Retire a late answer and hide stale controls without
+    // stacking requests. The next read still waits for the outstanding one to settle.
+    const armDeadline = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(
+        () => {
+          revision++;
+          setScreen(null);
         },
-        (error: unknown) => console.error("[setup] getScreenSetup failed", error),
+        changing ? RESTART_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
       );
     };
-    read();
-    const timer = window.setInterval(read, SCREEN_REFRESH_MS);
+
+    const read = () => {
+      if (!live || reading || changing) return;
+      reading = true;
+      armDeadline();
+      const request = revision;
+      const finish = (next?: ScreenSetup | null) => {
+        reading = false;
+        if (!live || changing) return;
+        window.clearTimeout(timer);
+        if (request !== revision) return read();
+        if (next === null) return setPhase("closed");
+        // The first ready read asks for the mode but returns the previous cache. Check it
+        // again soon without guessing Drive or stranding older controllers with no mode.
+        const waiting = next?.status === "ready" && next.mode === undefined;
+        if (next?.status !== "starting") starts = 0;
+        if (!waiting) modeReads = 0;
+        const early = waiting
+          ? MODE_DELAYS[modeReads++]
+          : next?.status === "starting"
+            ? START_DELAYS[starts++]
+            : undefined;
+        setScreen(waiting && early ? { ...next, status: "starting" } : (next ?? null));
+        timer = window.setTimeout(read, early ?? SCREEN_REFRESH_MS);
+      };
+      api.getScreenSetup().then(finish, (error: unknown) => {
+        console.error("[setup] getScreenSetup failed", error);
+        finish();
+      });
+    };
+
+    // Retire both the previous mode and any reply sent before the person's choice.
+    restart.current = (action) => {
+      revision++;
+      changing++;
+      armDeadline();
+      starts = modeReads = 0;
+      setScreen((current) =>
+        current?.mode ? { ...current, status: "starting", mode: undefined } : current,
+      );
+      return action.finally(() => {
+        changing--;
+        if (!live || changing) return;
+        if (reading) armDeadline();
+        else read();
+      });
+    };
+    // Let Strict Mode retire its temporary mount before issuing the first request.
+    queueMicrotask(read);
     return () => {
       live = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [api, phase]);
+  }, [api, closed]);
+
+  const setupApi = useMemo<PiDesktopApi>(
+    () => ({
+      ...api,
+      openScreenApp: () => restart.current(api.openScreenApp()),
+      useScreenMode: (mode) => restart.current(api.useScreenMode(mode)),
+    }),
+    [api],
+  );
 
   useEffect(() => {
-    if (phase !== "deciding" || !state || !screen) return;
+    if (phase !== "deciding" || !state || screen === undefined) return;
     if (state.workspaces.length === 0) {
       setPhase("open");
       return;
@@ -77,10 +151,10 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
     setPhase(models.hasSelectableModels ? "closed" : "open");
   }, [phase, screen, state]);
 
-  if (phase !== "open" || !state || !screen) return null;
+  if (phase !== "open" || !state || screen === undefined) return null;
   return (
     <SetupView
-      api={api}
+      api={setupApi}
       state={state}
       screen={screen}
       onState={accept}

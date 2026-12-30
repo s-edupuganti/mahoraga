@@ -194,6 +194,7 @@ export const zhCN: Partial<Messages> = {
     "列表中是已连接且能识别图片的模型。要添加其他公司的模型，请在“设置 > 提供商”中连接。",
   "setup.screen.open": "打开 Freefall",
   "setup.screen.restart": "重新启动 Freefall",
+  "setup.screen.unavailable": "无法检查屏幕访问权限。请关闭设置向导后重试。",
   "setup.screen.status.starting": "正在启动 Freefall…",
   "setup.screen.install": "安装 Freefall",
   "setup.screen.install.body":
