@@ -27,6 +27,7 @@ import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
+import { checkReplay, screenCommand, shortcut, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import type { StoppedScreen } from "./stopped-screen";
 import {
@@ -35,24 +36,6 @@ import {
   screenModeFromResult,
   type ScreenMode,
 } from "./surface";
-
-/** Open, New Document and TextEdit's plain/rich text toggle, in Freefall's key notation. */
-function changesTypingTarget(command: string): boolean {
-  if (/^open\b/i.test(command)) return true;
-  const keys = /^(?:press|hotkey|key|keypress)\b(.*)/i.exec(command)?.[1];
-  if (!keys) return false;
-  const combo = keys
-    .toLowerCase()
-    .replace(/[\s();`]/g, "")
-    .split("+", 4)
-    .map((key) => {
-      if (/^(?:command|meta|super|win|⌘|rightcmd|rightwin)$/.test(key)) return "cmd";
-      return key === "⇧" || key === "rightshift" ? "shift" : key;
-    })
-    .sort()
-    .join("+");
-  return combo === "cmd+n" || combo === "cmd+shift+t";
-}
 
 /** Freefall loses the previous focus evidence on a switch, even if the batch waits. */
 function actRefusal(
@@ -69,14 +52,15 @@ function actRefusal(
   for (const line of lines) {
     if (typeof line !== "string") continue;
     // Match Freefall's command aliases and optional list prefixes, never words in typed text.
-    const command = line.trimStart().replace(/^(?:[-*•>]+\s*|\d+[.)]\s+|`+)/, "");
+    const command = screenCommand(line);
     if (needsLook && /^(?:type|write)\b/i.test(command)) {
       return notRunReason(
         "screen",
         "typing follows an app or document change. No input was sent. Make the change first. If a new look confirms the target and keyboard focus, type separately. Verify the text before saving.",
       );
     }
-    needsLook ||= changesTypingTarget(command);
+    const keys = shortcut(command);
+    needsLook ||= /^open\b/i.test(command) || keys === "cmd+n" || keys === "cmd+shift+t";
   }
   return undefined;
 }
@@ -137,7 +121,7 @@ export function createMahoragaExtension(options: {
 }): ExtensionFactory {
   // Unknown from the moment it may have changed until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
-  // Counts looks and mode changes, so a look cannot undo what is newer than its own start.
+  // Order looks, mode changes and inputs so evidence cannot outlive a later screen step.
   let clock = 0;
   let modeSetAt = 0;
   const setMode = (mode: ScreenMode | undefined, at = ++clock) => {
@@ -169,20 +153,25 @@ export function createMahoragaExtension(options: {
     // The level each yes was for. One for the screen covers its lesser steps too. Elsewhere it covers
     // its own kind only: a yes to a command that clicks says nothing about changing files.
     const granted = new Map<string, PermissionLevel>();
+    let transition: Transition | undefined;
+    let request = 0;
     let lastQuestion: Promise<unknown> = Promise.resolve();
     // Nobody is there, so the rest of the run is not asked about: each question would wait again.
     let unanswered = false;
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
-    const letRun = ({ toolCallId, toolName, input }: ToolCallEvent) => {
+    const letRun = ({ toolCallId, toolName, input }: ToolCallEvent, next?: Transition) => {
+      // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
+      if (next) transition = next;
       const screenTool = screenToolName(toolName);
       if (changesScreenMode(screenTool, input)) {
         setMode(undefined);
       } else if (screenTool === "observe") {
         lookStarts.set(toolCallId, ++clock);
-      } else if (screenMode && screenTool && SCREEN_ACT_TOOLS.has(screenTool)) {
-        stepModes.set(toolCallId, screenMode);
+      } else if (screenTool && SCREEN_ACT_TOOLS.has(screenTool)) {
+        ++clock;
+        if (screenMode) stepModes.set(toolCallId, screenMode);
       }
     };
     pi.on("tool_result", (event) => {
@@ -260,6 +249,8 @@ export function createMahoragaExtension(options: {
     pi.on("message_start", ({ message }) => {
       if (message.role !== "user") return;
       granted.clear();
+      transition = undefined;
+      request++;
       unanswered = false;
     });
     pi.on("agent_start", () => {
@@ -276,7 +267,13 @@ export function createMahoragaExtension(options: {
         surface === "screen" || kind === "read"
           ? undefined
           : ownSettingsHit(event.input, ctx.cwd, options.ownFolders);
-      const everyTime = everyTimeReason(event.toolName, event.input, () => pi.getAllTools());
+      const askedFor = request;
+      const previous = transition;
+      const check = checkReplay(previous, event, screenMode);
+      const askedAfter = clock;
+      const lastMode = modeSetAt;
+      const everyTime =
+        everyTimeReason(event.toolName, event.input, () => pi.getAllTools()) ?? check?.reason;
       // Never remembered: a yes to one settings change or delete must not open the next.
       const remembered = !ownSettings && !everyTime;
       // Judged afresh each time: the level and the screen's mode can change while a question waits or
@@ -300,8 +297,17 @@ export function createMahoragaExtension(options: {
         if (reason) return { block: true, reason };
       }
       if (first.decision === "allow") {
-        letRun(event);
+        letRun(event, check?.next);
         return undefined;
+      }
+      if (check?.reason && !ctx.hasUI && first.decision !== "block") {
+        return {
+          block: true,
+          reason: notRunReason(
+            "screen",
+            "the target may have changed or the action may already have happened. Nobody can confirm this step. Do not retry.",
+          ),
+        };
       }
       if (first.decision === "block" || !ctx.hasUI) {
         return {
@@ -343,9 +349,21 @@ export function createMahoragaExtension(options: {
         // A dry run can become real while an approval is pending.
         const reason = actRefusal(event, screenMode);
         if (reason) return reason;
+        const current = checkReplay(transition, event, screenMode);
+        if (
+          (check && askedFor !== request) ||
+          current?.reason !== check?.reason ||
+          (check?.reason &&
+            (previous !== transition || askedAfter !== clock || lastMode !== modeSetAt))
+        ) {
+          return notRunReason(
+            "screen",
+            "the screen or request changed while waiting. Do not retry.",
+          );
+        }
         if (agreed && remembered) granted.set(yesFor, agreed);
         if (decision === "allow") {
-          letRun(event);
+          letRun(event, current?.next);
           return undefined;
         }
         if (unanswered) return nobodyAnsweredReason(surface);

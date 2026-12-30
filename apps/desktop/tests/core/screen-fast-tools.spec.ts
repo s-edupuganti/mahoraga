@@ -558,3 +558,34 @@ test("Drive holds a combined edit and returns an observation between separate st
     await app.server.close();
   }
 });
+
+test("Drive asks once for a possible replay and never posts a declined click", async () => {
+  const lines = ["click 20 30", "click 70 80", "click 120 30"];
+  const app = await setUp(["picked=drive"], () => [
+    { tool: "screen_do", args: { lines: [] } },
+    { tool: "screen_do", args: { lines } },
+    { tool: screen("act"), args: { lines: ["click 120 30"] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Check a possible repeat");
+    await send(window, "Use the controls");
+    const dialog = window.getByTestId("extension-dialog");
+    const finished = window.getByText("Finished: Use the controls", { exact: true });
+    await expect(dialog.or(finished)).toBeVisible();
+    expect(await dialog.isVisible()).toBe(true);
+    await expect(dialog).toContainText("repeat");
+    await expect(dialog).toContainText("click 120 30");
+    await window.getByTestId("extension-dialog-cancel").click();
+    await expect(finished).toBeVisible();
+    const last = app.requestsFor("Use the controls").at(-1);
+    expect(last && newestTurn(last).results.at(-1)?.content).toContain("user said no");
+    const log = await app.log();
+    expect(log.match(/ step\.finished .*freefall_act .*outcome=ran /g)).toHaveLength(1);
+    expect(log).not.toContain("click 120 30");
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
