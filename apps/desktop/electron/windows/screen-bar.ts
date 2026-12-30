@@ -180,10 +180,10 @@ export class ScreenRuns {
     run.acted = false;
   }
 
-  dismiss(): void {
-    for (const run of this.runs.values()) {
-      if (makesRoom(run)) run.dismissed = true;
-    }
+  /** The person wants the full window for the rest of this run. */
+  dismiss(sessionRef: SessionRef): void {
+    const run = this.runs.get(sessionKey(sessionRef));
+    if (run) run.dismissed = true;
   }
 }
 
@@ -236,7 +236,7 @@ export function createScreenBar(options: {
     const zoom = window.webContents.getZoomFactor();
     const closed = () => {
       shrunk = undefined;
-      runs.dismiss();
+      update(() => runs.dismiss(sessionRef));
     };
     window.once("closed", closed);
     shrunk = {
@@ -318,7 +318,10 @@ export function createScreenBar(options: {
     sessionEvent: (event) => update(() => runs.sessionEvent(event)),
     stateChanged: (state) => update(() => runs.stateChanged(state)),
     windowsChanged: () => update(() => undefined),
-    leave: () => update(() => runs.dismiss()),
+    leave: () => {
+      const bar = shrunk;
+      if (bar) update(() => runs.dismiss(bar.sessionRef));
+    },
     stateFor: (window) => (shrunk?.window === window ? shrunk.state : null),
   };
 }

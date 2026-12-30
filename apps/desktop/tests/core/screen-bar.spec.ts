@@ -22,7 +22,11 @@ const screen = (tool: string) => `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_${too
 const LOOK = { tool: screen("observe"), args: {} };
 const LIVE = { tool: screen("set_mode"), args: { mode: "background" } };
 const ACT = { tool: screen("act"), args: { lines: ["open Calculator"] } };
-const COMMAND = { tool: "bash", args: { command: "sleep 4" } };
+/** A command that runs until `finishCommand` is told its name, or for about 30 s. */
+const commandUntil = (name: string) => ({
+  tool: "bash",
+  args: { command: `for i in $(seq 600); do [ -e ${name} ] && break; sleep 0.05; done` },
+});
 
 const placeOf = ({ electronApp }: DesktopHarness, id?: number) =>
   electronApp.evaluate(({ BrowserWindow, screen: displays }, windowId) => {
@@ -145,6 +149,7 @@ async function start(level: string, steps: readonly ScriptedReply[], held?: numb
     },
     launch,
     letReply,
+    finishCommand: (name: string) => writeFile(join(workspace, name), ""),
     sizes: () =>
       harness.electronApp.evaluate(
         () =>
@@ -237,20 +242,29 @@ test("a run that only looks never shrinks the window", async () => {
 
 test("terminal work gives the window back while the run goes on, and the next screen step shrinks it", async () => {
   test.setTimeout(120_000);
-  const app = await start("drive", [LOOK, LIVE, ACT, COMMAND, ACT, LOOK, COMMAND]);
-  const running = () => app.page.getByTestId("send").getAttribute("aria-label");
+  const app = await start("drive", [
+    ...[LOOK, LIVE, ACT, commandUntil("first-done")],
+    ...[ACT, LOOK, commandUntil("second-done")],
+  ]);
+  const expectStillRunning = async () => {
+    await expect(app.page.getByTestId("send")).not.toHaveAttribute("aria-label", "Send message");
+    await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
+  };
   try {
     await app.send("Open Calculator, then run a command.");
     await app.expectBar();
     await app.release();
     await app.expectBack();
-    expect(await running()).not.toBe("Send message");
-    await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
+    await expectStillRunning();
 
+    // The command ends only now, so the next action always finds the hold.
     await app.hold();
+    await app.finishCommand("first-done");
     await app.expectBar();
     await app.release();
     await app.expectBack();
+    await expectStillRunning();
+    await app.finishCommand("second-done");
     await expect(app.page.getByTestId("transcript")).toContainText(DONE);
   } finally {
     await app.close();

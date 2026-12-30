@@ -178,7 +178,7 @@ test("a person who opens the window keeps it for the rest of that run", () => {
   const runs = new ScreenRuns();
   runs.sessionEvent(started(screen("act")));
   settle(runs);
-  runs.dismiss();
+  runs.dismiss(first);
   runs.sessionEvent(started(screen("act"), "c2"));
   settle(runs);
   expect(runs.shown.at(-1)).toBeUndefined();
@@ -500,6 +500,32 @@ test("a window that goes to another thread comes back, and the bar follows the t
   bar.windowsChanged();
   expect(two.now().onTop).toBe(true);
   expect(one.now()).toEqual(AT_REST);
+});
+
+test("opening one bar leaves the other thread's window free to be one", () => {
+  const { one, two, bar, act } = setUpTwo();
+  act(second);
+  act(first);
+  expect(two.now().onTop).toBe(true);
+  bar.leave();
+  expect(two.now()).toEqual(AT_REST);
+  expect(one.now().onTop).toBe(true);
+  act(second);
+  bar.sessionEvent(failed(first));
+  expect(one.now()).toEqual(AT_REST);
+  expect(two.now()).toEqual(AT_REST);
+});
+
+test("closing one bar leaves the other thread's window free to be one", () => {
+  const { one, two, open, bar, act } = setUpTwo();
+  act(first);
+  act(second);
+  expect(one.now().onTop).toBe(true);
+  open.delete(one);
+  one.close();
+  expect(two.now().onTop).toBe(true);
+  bar.sessionEvent(failed(second));
+  expect(two.now()).toEqual(AT_REST);
 });
 
 test("a minimized bar stays one, and no minimized window becomes one", () => {
