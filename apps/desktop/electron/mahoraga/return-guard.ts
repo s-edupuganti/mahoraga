@@ -257,13 +257,11 @@ function confirmed(
     content.length === lines.length &&
     lines.every((line, index) => {
       const part = content[index];
-      if (
-        part?.type !== "text" ||
-        !part.text.startsWith(line) ||
-        /[\r\n\u2028\u2029]/.test(part.text)
-      )
-        return false;
+      if (part?.type !== "text" || !part.text.startsWith(line)) return false;
       const status = part.text.slice(line.length);
+      const typing = /^(?:type|write)\b/i.test(line);
+      // Only the exact text we asked to type may span lines. A status never can.
+      if (/[\r\n\u2028\u2029]/.test(typing ? status : part.text)) return false;
       // A whole non-acting batch must account for each line. A plain "ok" on
       // another key or edit could have been a live action after a menu switch.
       if (nonActing) {
@@ -283,7 +281,7 @@ function confirmed(
       if (status === " (ok)") return true;
       if (status === " (ok, its window came to the front first)")
         return /^(?:press|click)\s+#\d{1,6}$/i.test(line);
-      if (!/^(?:type|write)\b/i.test(line)) return false;
+      if (!typing) return false;
       const match = TYPED_INTO.exec(status);
       return match !== null && (match[1] === undefined || match[1].trim() === match[1]);
     })

@@ -1600,6 +1600,30 @@ test("Return includes Control chords and line breaks Freefall would type", async
   }
 });
 
+test("only an exact multiline typing echo can contain a line break in a Return receipt", async () => {
+  const act = screen("act");
+  const typed = 'type "first\nsecond"';
+  const pressed = "press return\nclick 1 2";
+  for (const [line, receipt, held] of [
+    [typed, typed + " (ok)", false],
+    [typed, typed + " (ok, into textarea)", false],
+    [typed, 'type "first second" (ok)', true],
+    [typed, 'type "first\nother" (ok)', true],
+    [typed, typed + " (denied: not confirmed)", true],
+    [typed, typed + " (denied: not confirmed) (ok)", true],
+    [typed, typed + " (ok)\n (ok)", true],
+    [typed, typed + ' (ok, into textarea "Bad\nField")', true],
+    [typed, typed + " (ok, into textarea)\n", true],
+    [pressed, pressed + " (ok)", true],
+  ] as const) {
+    const h = await load("drive");
+    const input = { lines: [line] };
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, receipt);
+    expect(isHeld(await h.call(act, { lines: ["press tab"] })), receipt).toBe(held);
+  }
+});
+
 test("Return accepts Freefall's exact cleaned echo without rewriting the receipt", async () => {
   const act = screen("act");
   for (const [line, echo, held] of [

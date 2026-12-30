@@ -1631,29 +1631,34 @@ test("a new request can intentionally repeat a completed action", async () => {
 for (const delegated of [false, true]) {
   const route = delegated ? "delegated" : "direct";
   test("Return aliases and normalized receipts on " + route + " Pi", async () => {
+    const multiline = "write “It’s\nready”";
     for (const line of ['type "Folder\\n"', "press ctrl+m"]) {
       const steps = [
         look,
         act('type "It’s done"', "press return"),
+        act(multiline),
         act(line),
         look,
         act("click 1 2"),
       ];
       const pi = await startPi({
         ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
-        freefall: (lines) =>
-          lines[0] === line
+        freefall: (lines) => {
+          if (lines[0] === multiline) return ['write "It\'s\nready" (ok, into textarea "Message")'];
+          return lines[0] === line
             ? [line + " (denied: not confirmed)"]
             : [
                 'type "It\'s done" (ok, into textarea "Message")',
                 "wait 100 (ok)",
                 "press return (ok)",
-              ],
+              ];
+        },
       });
       try {
         await pi.session.prompt("Check the folder.");
         expect(pi.steps.filter((s) => s !== "look")).toEqual([
           'type "It’s done"; wait 100; press return',
+          multiline,
           line,
         ]);
         const requests = delegated ? pi.requests.eyes : pi.requests.chat;
