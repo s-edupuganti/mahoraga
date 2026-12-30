@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import type { ScreenBinding, ScreenDriver, ScreenStep } from "../../contracts/screen-driver";
 
+// What `contracts/screen-driver.ts` promises, as checks for any driver, all offline. Passing says
+// nothing about a real controller, screen or permission: those stay behind the driver's own harness.
+
 type Route = ScreenBinding["route"];
 type Harness = ScreenDriverHarness;
 type Read = "status" | "observe";
@@ -35,8 +38,10 @@ export interface ScreenDriverHarness {
   readonly sent: readonly SentMessage[];
   /** Pins a new call and makes it the current one, which ends the call before it. */
   begin(route: Route): ScreenBinding;
+  /** The driver's clock. Not zero at first, or a deadline taken for a duration would go unseen. */
   now(): number;
-  /** Moves the driver's clock and runs the timers that are due. */
+  /** Moves that clock and runs the timers that are due. For a driver that uses `setTimeout`, hold it
+   * with `mock.timers` from `node:test`, and hold nothing else. */
   pass(ms: number): void;
   /** Whether the policy lets input through. It does at first. */
   allow(input: boolean): void;
@@ -63,8 +68,8 @@ const FIRST = `type "${PRIVATE}"`;
 const SECOND = "click 1 2";
 const STOPPED = new Error("Stopped");
 
-// Taken before a harness can replace it. No timer is used here, because a harness that holds
-// `setTimeout` still also stops the test's own time limit.
+// Taken before a harness can replace it. Nothing here waits on a timer: a harness that holds
+// `setTimeout` also holds the test's own time limit, so a call that hangs would hang the run.
 const nextTurn = setImmediate;
 
 /** Lets everything run that waits for nothing but its turn. */
@@ -170,6 +175,29 @@ function trial(create: () => Harness, route: Route) {
         expect(end.value.receipt.dispatch, "a receipt says that nothing went out").toBe("not-sent");
     },
   };
+}
+
+/** A fresh step at each point where it waits before its input: for the approval, and then for every
+ * message that the driver sends ahead of the input. */
+async function* waitingSteps(create: () => Harness, route: Route) {
+  for (let ahead = 0; ahead < 5; ahead++) {
+    const own = trial(create, route);
+    const { sent } = own.harness;
+    const approve = own.harness.holdApproval();
+    const step = own.act();
+    await own.answerAll();
+    const before = sent.length;
+    if (ahead > 0) {
+      approve();
+      await settle();
+      for (let next = before; next < before + ahead - 1; next++) {
+        sent[next]?.answer();
+        await settle();
+      }
+      if (own.input().length > 0 || sent.length < before + ahead) return;
+    }
+    yield { ...own, step, approve };
+  }
 }
 
 const counted = (end: { value: { counts: boolean } } | { error: unknown }) =>
@@ -292,58 +320,53 @@ export const screenDriverChecks: readonly Check[] = [
       early.harness.begin(route);
       await early.expectUnsent(early.act());
 
-      const { harness, act, answerAll, expectUnsent } = trial(create, route);
-      const approve = harness.holdApproval();
-      const step = act();
-      await answerAll();
-      harness.begin(route);
-      approve();
-      await expectUnsent(step);
+      for await (const { harness, approve, expectUnsent, step } of waitingSteps(create, route)) {
+        harness.begin(route);
+        approve();
+        await expectUnsent(step);
+      }
     },
   },
   {
-    name: "step: it is not sent when the policy changed during the approval",
+    name: "step: it is not sent when the policy changed while it waited",
     uses: ["actAndObserve"],
     async run(create, route) {
-      const { harness, act, answerAll, expectUnsent } = trial(create, route);
-      const approve = harness.holdApproval();
-      const step = act();
-      await answerAll();
-      harness.allow(false);
-      approve();
-      await expectUnsent(step);
+      for await (const { harness, approve, expectUnsent, step } of waitingSteps(create, route)) {
+        harness.allow(false);
+        approve();
+        await expectUnsent(step);
+      }
     },
   },
   {
     name: "step: it is not sent after its deadline",
     uses: ["actAndObserve"],
     async run(create, route) {
-      const { harness, act, answerAll, expire, expectUnsent } = trial(create, route);
-      const approve = harness.holdApproval();
-      const step = act();
-      await answerAll();
-      await expire();
-      approve();
-      await expectUnsent(step);
+      for await (const { expire, approve, expectUnsent, step } of waitingSteps(create, route)) {
+        await expire();
+        approve();
+        await expectUnsent(step);
+      }
     },
   },
   {
     name: "step: an abort before it is sent rejects with its reason, and nothing goes out",
     uses: ["actAndObserve"],
     async run(create, route) {
-      for (const when of ["before the call", "before the approval", "right after the approval"]) {
-        const { harness, caller, act, answerAll, input } = trial(create, route);
-        const approve = harness.holdApproval();
-        if (when === "before the call") caller.abort(STOPPED);
-        const step = act();
-        await answerAll();
-        if (when === "right after the approval") approve();
-        caller.abort(STOPPED);
-        approve();
-        await answerAll();
-        expect(input(), "nothing goes out after the abort").toEqual([]);
-        expect(await step.error(), "it rejects with the abort's reason").toBe(STOPPED);
-      }
+      const early = trial(create, route);
+      early.caller.abort(STOPPED);
+      expect(await early.act().error(), "it rejects with the abort's reason").toBe(STOPPED);
+
+      for (const first of ["abort", "approval"])
+        for await (const waiting of waitingSteps(create, route)) {
+          const { caller, approve, answerAll, input, step } = waiting;
+          if (first === "approval") approve();
+          caller.abort(STOPPED);
+          approve();
+          await answerAll();
+          expect(input(), "nothing goes out after the abort").toEqual([]);
+          expect(await step.error(), "it rejects with the abort's reason").toBe(STOPPED);
+        }
     },
   },
   {
@@ -376,7 +399,8 @@ export const screenDriverChecks: readonly Check[] = [
         expect(receipt.dispatch, "input that may be out is not called unsent").not.toBe("not-sent");
         expect(receipt.lines, "its line is unknown").toEqual(["unknown"]);
         expect(receipt.lastCompletedIndex, "no line is known to be done").toBeNull();
-        harness.pass(60_000);
+        // Longer would also run out the test's own time limit, where a harness holds `setTimeout`.
+        harness.pass(10_000);
         await answerAll();
         expect(input(), "nothing is sent again").toEqual([FIRST]);
       }
@@ -443,6 +467,7 @@ export const screenDriverChecks: readonly Check[] = [
       const { act, answerAll } = trial(create, route);
       const step = act();
       await answerAll();
+      // Without a posting time, nothing shows that a picture came after the input.
       const { capture, postedAtMs = Infinity } = (await step.value()).receipt;
       if (capture.freshness === "post-command")
         expect(
@@ -483,16 +508,13 @@ export const screenDriverChecks: readonly Check[] = [
     name: "stop: input that waits is never sent, and input that is out keeps its receipt",
     uses: ["actAndObserve", "stopInput"],
     async run(create, route) {
-      for (const reason of ["stop", "cancelled", "superseded", "disconnected"] as const) {
-        const waiting = trial(create, route);
-        const approve = waiting.harness.holdApproval();
-        const held = waiting.act();
-        await waiting.answerAll();
-        waiting.stop(reason);
-        approve();
-        await waiting.expectUnsent(held);
-        await waiting.expectUnsent(waiting.act());
-      }
+      for (const reason of ["stop", "cancelled", "superseded", "disconnected"] as const)
+        for await (const waiting of waitingSteps(create, route)) {
+          waiting.stop(reason);
+          waiting.approve();
+          await waiting.expectUnsent(waiting.step);
+          await waiting.expectUnsent(waiting.act());
+        }
 
       const { act, stop, reach, answerAll, expire, input } = trial(create, route);
       const step = act([FIRST, SECOND]);

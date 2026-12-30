@@ -64,7 +64,7 @@ const FAULTS = {
     "step: it goes out once, after its approval, and its receipt says so":
       "nothing goes out before the approval",
     "step: it is not sent for a call that has ended": "no input goes out",
-    "step: it is not sent when the policy changed during the approval": "no input goes out",
+    "step: it is not sent when the policy changed while it waited": "no input goes out",
     "step: it is not sent after its deadline": "no input goes out",
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
       "nothing goes out after the abort",
@@ -77,10 +77,16 @@ const FAULTS = {
       "no input goes out",
   },
   "the step does not look at the policy again": {
-    "step: it is not sent when the policy changed during the approval": "no input goes out",
+    "step: it is not sent when the policy changed while it waited": "no input goes out",
   },
   "the step does not look at the clock again": {
     "step: it is not sent after its deadline": "no input goes out",
+  },
+  "the step looks for the last time before its last wait": {
+    "step: it is not sent for a call that has ended": "no input goes out",
+    "step: it is not sent when the policy changed while it waited": "no input goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
   },
   "the step goes out after an abort": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
@@ -229,7 +235,8 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
 
   async function read(op: "status" | "observe", binding: ScreenBinding, signal: AbortSignal) {
     signal.throwIfAborted();
-    const untilMs = broken("status waits too long") ? Infinity : clock + binding.target.maxAgeMs;
+    const slow = op === "status" && broken("status waits too long");
+    const untilMs = slow ? Infinity : clock + binding.target.maxAgeMs;
     if (broken(`${op} sends input`)) await within(clock, send("input", "click 3 4"), signal);
     const shared = broken(`${op} hands a late answer to the next read`) ? reads[op] : undefined;
     const reply = await within(untilMs, (reads[op] = shared ?? send(op)), signal);
@@ -257,14 +264,17 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       const results = lines.map((): ScreenStepReceipt["lines"][number] => "not-sent");
       let postedAtMs: number | undefined;
       let look: Reply | undefined;
-      const seen = { current, allowed, clock };
+      const present = () => ({ current, allowed, clock });
+      let seen = present();
       const may = () => {
-        const call = broken("the step does not look at its call again") ? seen.current : current;
-        const policy = broken("the step does not look at the policy again")
-          ? seen.allowed
-          : allowed;
-        const time = broken("the step does not look at the clock again") ? seen.clock : clock;
-        return call === binding && (policy || granted.has(binding)) && time < deadlineMs;
+        const now = broken("the step looks for the last time before its last wait")
+          ? seen
+          : present();
+        const call = broken("the step does not look at its call again") ? seen : now;
+        const policy = broken("the step does not look at the policy again") ? seen : now;
+        const time = broken("the step does not look at the clock again") ? seen : now;
+        const permitted = policy.allowed || granted.has(binding);
+        return call.current === binding && permitted && time.clock < deadlineMs;
       };
       const end = () => {
         const done = results.lastIndexOf("acknowledged");
@@ -274,14 +284,13 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           results.fill("unknown");
         if (broken("the step makes up a posting time")) postedAtMs ??= clock;
         if (broken("the step calls any picture new")) postedAtMs = undefined;
-        const sentAll = results.includes("not-sent") ? "partial" : "sent";
+        let dispatch: ScreenStepReceipt["dispatch"] = "sent";
+        if (results.includes("not-sent")) dispatch = "partial";
+        if (results.includes("unknown")) dispatch = "unknown";
+        if (results[0] === "not-sent") dispatch = "not-sent";
         const receipt: ScreenStepReceipt = {
           binding,
-          dispatch: results.every((result) => result === "not-sent")
-            ? "not-sent"
-            : results.includes("unknown")
-              ? "unknown"
-              : sentAll,
+          dispatch,
           ...(postedAtMs === undefined ? {} : { postedAtMs }),
           lines: results,
           lastCompletedIndex: done < 0 ? null : done,
@@ -297,12 +306,18 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         return { receipt, observation: look?.picture };
       };
 
+      const early = broken("the step goes out after an abort") ? undefined : signal;
       if (!granted.has(binding) && !broken("the step asks for no approval"))
-        await within(deadlineMs, approval, signal);
+        await within(deadlineMs, approval, early);
+      if (broken("the step looks for the last time before its last wait")) seen = present();
+      const probeUntilMs = broken("the step does not look at the clock again")
+        ? Infinity
+        : deadlineMs;
+      const probe = own(binding, await within(probeUntilMs, send("status"), early));
       if (signal.aborted && broken("the step gives a receipt for an abort before it was sent"))
         return end();
-      if (!broken("the step goes out after an abort")) signal.throwIfAborted();
-      if (!may()) return end();
+      early?.throwIfAborted();
+      if (!probe || !may()) return end();
 
       for (const [index, line] of lines.entries()) {
         const goOn = may() || broken("the stop lets the next line go out");
