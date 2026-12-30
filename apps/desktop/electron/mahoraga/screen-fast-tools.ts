@@ -160,6 +160,23 @@ export function batchRefusal(count: number): string | undefined {
     : undefined;
 }
 
+/**
+ * Both pinned controllers echo this refusal before posting the edit. Require one plain
+ * quoted type line and its entire reply. A denied release, for example, can still send input.
+ */
+function deniedBeforeTyping(lines: readonly string[], replies: Content): boolean {
+  const [line] = lines;
+  const [reply] = replies;
+  return (
+    lines.length === 1 &&
+    line !== undefined &&
+    /^type "[^"\\\p{C}\p{Zl}\p{Zp}]+"$/u.test(line) &&
+    replies.length === 1 &&
+    reply?.type === "text" &&
+    reply.text === `${line} (denied: the focused element is unknown (not confirmed))`
+  );
+}
+
 /** A burst of clicks or New Document can leave an intermediate frame in the cache. */
 function needsLaterLook(lines: readonly string[]): boolean {
   return lines.length > 1
@@ -223,11 +240,12 @@ export async function runLines(
     }
     return withoutLook(acted, true);
   }
-  if (!onlyPoints({ lines })) {
+  const mode = screenModeOf(acted.result);
+  const refused = mode === "drive" && deniedBeforeTyping(lines, done.result.content);
+  if (!onlyPoints({ lines }) && !refused) {
     await delay(settleMs, undefined, signal ? { signal } : {}).catch(() => undefined);
   }
   const first = signal?.aborted ? undefined : await look();
-  const mode = screenModeOf(acted.result);
   if (
     !needsLaterLook(lines) ||
     (mode !== undefined && mode !== "drive") ||

@@ -1,3 +1,4 @@
+import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { PermissionLevel } from "../../contracts/mahoraga";
@@ -394,6 +395,136 @@ test("a step that may have changed the screen is given a moment before the look"
   expect(await waited(['point "the Save button"'])).toBe(true);
   expect(await waited([])).toBe(false);
   expect(await waited(["wait 1", 'point 1 2 "Here"'])).toBe(false);
+});
+
+// Both pinned controllers gave this exact reply in the separate TextEdit focus trial.
+const EDIT = 'type "Hello World!"';
+const denied = (line: string) => `${line} (denied: the focused element is unknown (not confirmed))`;
+
+async function checkAfter(
+  lines: string[],
+  replies: (string | typeof PICTURE)[],
+  { mode = "drive", error = false, stop = false } = {},
+) {
+  const calls: [string, number][] = [];
+  const abort = new AbortController();
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  try {
+    const pending = runLines({ lines }, abort.signal, {
+      executeTool: async (name, _args, options) => {
+        expect(options?.signal).toBe(abort.signal);
+        calls.push([name.slice(PREFIX.length), Date.now()]);
+        const act = name === `${PREFIX}act`;
+        if (act && stop) abort.abort();
+        const parts = act ? replies : [JSON.stringify({ mode, seq: 1 }), PICTURE];
+        return {
+          toolCall: { id: String(calls.length), type: "toolCall", name, arguments: {} },
+          isError: act && error,
+          result: {
+            content: parts.map((part) =>
+              typeof part === "string"
+                ? { type: "text" as const, text: part }
+                : { ...part, type: "image" as const },
+            ),
+            details: { screenMode: mode },
+          },
+        };
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(349);
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(1);
+    const result = await pending;
+    return { calls, result };
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+test("a single exact Drive focus denial checks once without a settle", async () => {
+  const { calls, result } = await checkAfter([EDIT], [denied(EDIT)]);
+  expect(calls).toEqual([
+    ["act", 0],
+    ["observe", 0],
+  ]);
+  expect(result.details).toEqual({
+    step: { status: "success", replies: 1 },
+    screenMode: "drive",
+    modeConfirmed: true,
+  });
+  expect(result.content).toEqual([
+    { type: "text", text: denied(EDIT) },
+    { type: "text", text: '{"mode":"drive","seq":1}' },
+    PICTURE,
+  ]);
+});
+
+test("only the known denial of a single unambiguous edit can omit the settle", async () => {
+  const cases: [string[], (string | typeof PICTURE)[], string?][] = [
+    [[EDIT], []],
+    [[EDIT], ["[]"]],
+    [[EDIT], [denied('type "Other text"')]],
+    [[EDIT], [denied(EDIT).slice(0, -1)]],
+    [[EDIT], [denied(EDIT) + "\n"]],
+    [[EDIT], [EDIT + " (ok)\n" + denied(EDIT)]],
+    [[EDIT], [denied(EDIT), PICTURE]],
+    [[EDIT], [denied(EDIT), denied(EDIT)]],
+    [[EDIT], [denied(EDIT)], "dry-run"],
+    [[EDIT], [denied(EDIT)], "background"],
+    [[EDIT], [denied(EDIT)], "unknown"],
+    [[EDIT], [EDIT + " (ok, simulated)"], "dry-run"],
+    [[EDIT], [EDIT + " (ok)"]],
+    [[EDIT], [EDIT + " (denied: risk 1.00 (not confirmed))"]],
+    [[EDIT], [EDIT + " (error: stale_target)"]],
+    [[EDIT], [EDIT + " (error: denied: the focused element is unknown (not confirmed))"]],
+    [[EDIT], [EDIT + " (unconfirmed: timed out)"]],
+    [[EDIT, "press return"], [denied(EDIT)]],
+    [["click 1 2", EDIT], [denied(EDIT)]],
+    [
+      [EDIT],
+      [
+        EDIT +
+          ' (denied: always asks: credentials: securetextfield "Untitled" is a password field (not confirmed))',
+      ],
+    ],
+    [
+      ["click 1 2", EDIT],
+      ["click 1 2 (ok)", denied(EDIT)],
+    ],
+    [
+      ["press return", EDIT],
+      ["press return (ok)", "wait 100 (ok)", denied(EDIT)],
+    ],
+  ];
+  for (const line of [
+    "release mouse",
+    "release all",
+    "1. Release mouse",
+    "click 1 2",
+    'type "bad',
+    'type ""',
+    'type "a" release mouse',
+    'type "a\\nb"',
+    'type "a\nb"',
+    'type "a\rb"',
+    'type "a\u2028b"',
+  ])
+    cases.push([[line], [denied(line)]]);
+  for (const [lines, replies, mode] of cases) {
+    const { calls } = await checkAfter(lines, replies, mode ? { mode } : {});
+    expect(calls, JSON.stringify([lines, replies, mode])).toEqual([
+      ["act", 0],
+      ["observe", 350],
+    ]);
+  }
+});
+
+test("an MCP error or Stop still prevents the post-denial observation", async () => {
+  for (const options of [{ stop: true }, { error: true }]) {
+    const { calls } = await checkAfter([EDIT], [denied(EDIT)], options);
+    expect(calls).toEqual([["act", 0]]);
+  }
 });
 
 test("a short wait goes between typing and a key press, and nowhere else", () => {
