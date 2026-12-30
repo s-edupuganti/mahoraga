@@ -3,7 +3,9 @@
 The scripted Pi tests in `apps/desktop/tests/helpers/editor-proof.ts` run the normal
 screen tools and permission hooks with an isolated controller double. Both the chat
 model and a delegated screen model request a new document, type `Hello World!` and
-request Save in separate calls. A recording editor keeps independent ledgers for
+request Save in separate calls. The matrix runs at Drive. The expired-approval case
+starts at Look to force a real Pi question, then changes the task revision before
+the answer takes effect. A recording editor keeps independent ledgers for
 posted commands, document contents and persisted contents. A Save sheet leaves the
 file unverified. No test launches TextEdit, uses an account or posts desktop input.
 

@@ -13,6 +13,7 @@ type Start = (
   delegated: boolean,
   lines: string[],
   callbacks: {
+    level: "drive" | "look";
     freefall: (lines: readonly string[], signal?: AbortSignal) => string[];
     onLook: (index: number, signal?: AbortSignal) => Promise<void>;
     answer: () => Promise<boolean>;
@@ -213,7 +214,9 @@ export function editorProof(start: Start) {
         const stopAt =
           fault === "Stop before edit" ? 41 : fault === "Stop before Save" ? 42 : undefined;
         let waiting = false;
+        const attempts: string[] = [];
         const pi = await start(delegated, program, {
+          level: fault === "expired approval" ? "look" : "drive",
           answer: async () => {
             if (fault === "expired approval") desktop.active.revision++;
             return true;
@@ -229,6 +232,7 @@ export function editorProof(start: Start) {
           },
           freefall: ([line], signal) => {
             if (!line || signal?.aborted) throw new Error("Stopped");
+            attempts.push(line);
             if (line === TYPE) Object.assign(desktop.active, switches[fault]);
             if (line === SAVE && fault === "changed before Save") desktop.active.document = 22;
             if (line === SAVE && fault === "changed after readback")
@@ -245,7 +249,16 @@ export function editorProof(start: Start) {
             await pi.session.abort();
           }
           await running;
-          expect(pi.asked.length).toBeGreaterThan(0);
+          if (fault === "expired approval") {
+            expect(pi.asked).toHaveLength(1);
+          } else if (fault === "obsolete chooser") {
+            // On a controller path with replay checks, approve the click once. The independent
+            // target check must still hold it. The legacy path has no replay question.
+            expect(attempts).toContain(CLICK);
+            expect(pi.asked.length).toBeLessThanOrEqual(1);
+            for (const question of pi.asked) expect(question).toMatch(/target.*click 30 40/i);
+            console.log("Chooser approvals before target check", pi.asked.length);
+          } else expect(pi.asked).toEqual([]);
           const success = fault === "chooser" || fault === "existing";
           const requested = success || fault === "save sheet" || fault === "wrong saved bytes";
           const inserted =

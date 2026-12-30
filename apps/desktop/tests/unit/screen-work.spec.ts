@@ -367,7 +367,6 @@ editorProof((delegated, lines, callbacks) => {
   const task = { tool: "screen_work", args: { task: "Create and save the requested document" } };
   return startPi({
     ...callbacks,
-    level: "look",
     ...(delegated ? { choice: EYES, chat: [task], eyes: steps } : { chat: steps }),
   });
 });
