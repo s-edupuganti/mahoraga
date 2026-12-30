@@ -345,6 +345,58 @@ test("a stale mode replacement preserves a new answer but not a preexisting one 
   }
 });
 
+for (const source of ["mode", "tasks"] as const) {
+  for (const result of ["replaced", "error", "abort"] as const) {
+    test(`late ${source} ${result} rechecks the listener behind the most recent Ready`, async () => {
+      for (const gone of [false, true]) {
+        const { host, mac, companion, hold, seen } = await driving();
+        const retired = new Set<BrainReply>();
+        host.replacedSince = (reply) => retired.has(reply);
+        const first = mac.tasks;
+        const op = source === "mode" ? "observe" : "tasks";
+        mac[op] = result === "replaced" ? { kind: "replaced" } : { kind: "error", message: "busy" };
+        const release = hold(op);
+        mac.now += 15_000;
+        const old = source === "mode" ? companion.refreshMode() : companion.check();
+        if (!gone) retired.add(first);
+        mac.tasks = { kind: "value", port: 8765 };
+        await companion.check();
+        expect(seen).toEqual([READY]);
+        if (gone) retired.add(mac.tasks);
+        else {
+          mac.observe = { kind: "value", port: 8765, mode: "guide" };
+          await companion.refreshMode({ force: true });
+        }
+        if (result === "abort") {
+          release(new Error("aborted"));
+          await expect(old).rejects.toThrow("aborted");
+        } else {
+          release();
+          await old;
+        }
+        expect(seen).toEqual(gone ? [READY, { status: "stopped" }] : [READY]);
+        expect(companion.mode()).toBe(gone ? undefined : "guide");
+        expect(mac.did).toEqual([]);
+      }
+    });
+  }
+}
+
+test("a retired permission frame invalidates Ready before another observation, even while throttled", async () => {
+  const { mac, companion, host } = await driving();
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+  const frame: BrainReply = { kind: "value", port: 8765 };
+  mac.observe = frame;
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
+  host.replacedSince = (reply) => reply === frame;
+  await companion.refreshMode();
+  expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+  expect(companion.mode()).toBeUndefined();
+  expect(mac.observed).toBe(2);
+  expect(mac.did).toEqual([]);
+});
+
 test("late mode turnover cannot retire a newer same-port Ready", async () => {
   const { mac, companion, hold } = await driving();
   mac.now += 15_000;

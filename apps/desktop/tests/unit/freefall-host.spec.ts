@@ -296,7 +296,7 @@ test("unreadable replies each retain their own endpoint", async () => {
   expect(host.replacedSince?.(fresh)).toBe(false);
 });
 
-test("refreshing a retired cached mode does not wait for the normal interval", async () => {
+test("a new listener needs its own readiness check and can refresh immediately", async () => {
   const asked = await listen(8765, (peer, n) =>
     peer.end(n === 2 ? '{"value":{"mode":"drive"}}\n' : '{"value":{"mode":"guide"}}\n'),
   );
@@ -306,8 +306,14 @@ test("refreshing a retired cached mode does not wait for the normal interval", a
   expect(companion.mode()).toBe("drive");
   await rotate();
   await companion.refreshMode();
+  expect(companion.state().status).toBe("stopped");
+  expect(companion.mode()).toBeUndefined();
+  expect(asked).toHaveLength(2);
+  await companion.check();
+  await companion.refreshMode();
+  expect(companion.state().status).toBe("ready");
   expect(companion.mode()).toBe("guide");
-  expect(asked).toHaveLength(3);
+  expect(asked).toHaveLength(4);
 });
 
 for (const reply of ['{"value":{"mode":"drive"}}', '{"error":"busy"}']) {
@@ -354,7 +360,7 @@ for (const timing of ["pending", "settled", "replaced again"]) {
     const second = holdReply();
     const asked = await listen(8765, (peer, count) => {
       if (count === 2) first.hold(peer);
-      else if (count === 3) second.hold(peer);
+      else if (count === 4) second.hold(peer);
       else peer.end('{"value":[]}\n');
     });
     await writeToken("a".repeat(32));
@@ -363,6 +369,7 @@ for (const timing of ["pending", "settled", "replaced again"]) {
     const old = companion.refreshMode();
     const previous = await first.requested;
     await rotate();
+    await companion.check();
     const fresh = companion.refreshMode({ force: true });
     const next = await second.requested;
     const finish = async () => {
@@ -375,8 +382,8 @@ for (const timing of ["pending", "settled", "replaced again"]) {
     previous.end('{"value":{"mode":"drive"}}\n');
     await old;
     if (timing === "pending") await finish();
-    expect(companion.state().status).toBe("ready");
-    expect(asked).toHaveLength(4);
+    expect(companion.state().status).toBe(timing === "replaced again" ? "stopped" : "ready");
+    expect(asked).toHaveLength(5);
     expect(companion.mode()).toBe(timing === "replaced again" ? undefined : "guide");
   });
 }
@@ -403,7 +410,7 @@ for (const initial of ["Stopped", "Ready"]) {
       peer.end('{"value":[]}\n');
       await old;
       expect(asked).toHaveLength(first + 3);
-      expect(companion.state().status).toBe("ready");
+      expect(companion.state().status).toBe(changed === "before" ? "ready" : "stopped");
       expect(companion.mode()).toBe(changed === "before" ? "drive" : undefined);
     });
   }

@@ -36,6 +36,7 @@ export type FreefallState =
  */
 export class FreefallCompanion implements ScreenCompanion {
   private current: FreefallState = { status: "stopped" };
+  private readyReplaced: (() => boolean) | undefined;
   private readonly listeners = new Set<(state: FreefallState) => void>();
   private timer: NodeJS.Timeout | undefined;
   private watching = false;
@@ -201,8 +202,9 @@ export class FreefallCompanion implements ScreenCompanion {
    * forced look is for acting on the answer, so the old mode is gone even when the look fails.
    */
   async refreshMode(options?: { readonly force?: boolean }): Promise<void> {
-    const now = this.host.now();
+    this.retireReplacedReady();
     if (this.current.status !== "ready") return;
+    const now = this.host.now();
     const state = this.current;
     const { port } = state;
     this.retireChangedMode();
@@ -220,6 +222,7 @@ export class FreefallCompanion implements ScreenCompanion {
     } finally {
       this.pending.delete(probe);
       if (look === this.modeLook) this.modePendingAt = undefined;
+      this.retireReplacedReady();
     }
     if (look !== this.modeLook || (reply.kind === "replaced" && probe.through !== undefined)) {
       // A newer mode read supersedes this look even before the next readiness check.
@@ -238,6 +241,13 @@ export class FreefallCompanion implements ScreenCompanion {
       this.lastMode = { value: reply.mode, look, reply };
       this.modeAskedAt = now;
     }
+  }
+
+  /** A late answer can retire Ready only if its current listener is itself gone. */
+  private retireReplacedReady(): void {
+    if (!this.readyReplaced?.()) return;
+    this.checkedThrough = this.checksStarted;
+    this.set(this.replacementState());
   }
 
   private beginProbe(): PendingProbe {
@@ -292,15 +302,18 @@ export class FreefallCompanion implements ScreenCompanion {
         this.startup = undefined;
         this.startDelays = [];
       }
-      this.set(next);
+      this.set(next, probe.replaced);
     } finally {
       this.pending.delete(probe);
       this.checking -= 1;
+      if (check !== this.checkedThrough) this.retireReplacedReady();
       this.schedule();
     }
   }
 
-  private set(next: FreefallState): void {
+  private set(next: FreefallState, replaced?: () => boolean): void {
+    // Another controller may answer on the same port with an identical state.
+    this.readyReplaced = next.status === "ready" ? replaced : undefined;
     if (isDeepStrictEqual(next, this.current)) return;
     this.tasksAsked = undefined;
     this.forgetMode();
