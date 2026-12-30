@@ -30,7 +30,7 @@ export const POLL_MS = 300;
 export const POST_ACT_SETTLE_MS = 350;
 // One capture interval plus 50 ms of margin. A 620 ms transition can outlast the first look.
 const RECHECK_AFTER_MS = 300;
-const RECHECK_BUDGET_MS = 800; // includes the wait
+const RECHECK_READ_MS = 500; // after the wait
 /** Right after typing, or right before it, Freefall may lose a key press and still answer ok. */
 export const KEY_PACE_MS = 100;
 /** Freefall 0.4 counts every line, including the waits added below. */
@@ -200,11 +200,53 @@ function driveFrame(look: Outcome): number | undefined {
   return typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 ? seq : undefined;
 }
 
+/** Pi normalizes images between tool_result and executeTool returning. Only count that
+ * time for the same nested observation, with its original content, in this Pi session. */
+function observationTimes(pi: ExtensionAPI) {
+  const times = new WeakMap<
+    Content,
+    { id: string; at: number; text: string; data: string; mime: string }
+  >();
+  pi.on("tool_result", ({ toolName, parentToolCallId, toolCallId, content, isError }) => {
+    if (isError || !parentToolCallId || !toolCallId || toolName !== freefallToolName("observe"))
+      return;
+    const [text, picture] = content;
+    if (content.length === 2 && text?.type === "text" && picture?.type === "image") {
+      times.set(content, {
+        id: toolCallId,
+        at: performance.now(),
+        text: text.text,
+        data: picture.data,
+        mime: picture.mimeType,
+      });
+    }
+  });
+  return ({ toolCall, result: { content } }: Outcome, started: number) => {
+    const saved = times.get(content);
+    times.delete(content);
+    const [text, picture] = content;
+    if (
+      saved &&
+      saved.at > started &&
+      saved.id === toolCall?.id &&
+      toolCall.name === freefallToolName("observe") &&
+      text?.type === "text" &&
+      text.text === saved.text &&
+      picture?.type === "image" &&
+      picture.data === saved.data &&
+      picture.mimeType === saved.mime
+    )
+      return saved.at;
+    return undefined;
+  };
+}
+
 export async function runLines(
   { lines }: Static<typeof DO_INPUT>,
   signal: AbortSignal | undefined,
   ctx: Pick<ExtensionToolContext, "executeTool">,
   settleMs = POST_ACT_SETTLE_MS,
+  receivedAt?: ReturnType<typeof observationTimes>,
 ): Promise<FastResult> {
   const look = (until = signal) =>
     ctx.executeTool(freefallToolName("observe"), {}, until ? { signal: until } : {});
@@ -245,6 +287,7 @@ export async function runLines(
   if (!onlyPoints({ lines }) && !refused) {
     await delay(settleMs, undefined, signal ? { signal } : {}).catch(() => undefined);
   }
+  const started = performance.now();
   const first = signal?.aborted ? undefined : await look();
   if (
     !needsLaterLook(lines) ||
@@ -267,7 +310,8 @@ export async function runLines(
       ],
       undefined,
     );
-  const seq = first && driveFrame(first);
+  if (!first) return unverified();
+  const seq = driveFrame(first);
   if (
     mode !== "drive" ||
     seq === undefined ||
@@ -279,9 +323,16 @@ export async function runLines(
   }
 
   // Cancel through Pi so even a timed-out look completes its hooks and cannot update mode later.
-  const limit = AbortSignal.timeout(RECHECK_BUDGET_MS);
+  const receipt = receivedAt?.(first, started);
+  const now = performance.now();
+  const due = (receipt ?? now) + RECHECK_AFTER_MS;
+  const remaining = () => Math.ceil(due - performance.now());
+  const limit = AbortSignal.timeout(Math.max(0, Math.floor(due - now)) + RECHECK_READ_MS);
   const until = signal ? AbortSignal.any([signal, limit]) : limit;
-  await delay(RECHECK_AFTER_MS, undefined, { signal: until }).catch(() => undefined);
+  // Timers can fire a fraction early. Never ask for the next frame before the deadline.
+  for (let ms = remaining(); ms > 0 && !until.aborted; ms = remaining()) {
+    await delay(ms, undefined, { signal: until }).catch(() => undefined);
+  }
   if (until.aborted) return unverified();
   const second = await look(until);
   const next = driveFrame(second);
@@ -373,14 +424,6 @@ async function runTask(
 const PICTURE_NOTE =
   "Freefall's latest picture may be cached and lag behind the action. If it surprises you, take a read-only look with screen_do and no lines before further input. Never replay uncertain input or look again after a stop.";
 
-export const screenDo: ToolDefinition<typeof DO_INPUT, FastScreenDetails> = {
-  name: SCREEN_DO,
-  label: "Do on screen",
-  description: `Run Freefall command lines on this Mac's screen. Returns the replies and, when available, the mode and picture. ${PICTURE_NOTE}`,
-  parameters: DO_INPUT,
-  execute: (_id, params, signal, _onUpdate, ctx) => runLines(params, signal, ctx),
-};
-
 const screenTask: ToolDefinition<typeof TASK_INPUT, FastScreenDetails> = {
   name: SCREEN_TASK,
   label: "Run a screen task",
@@ -389,13 +432,28 @@ const screenTask: ToolDefinition<typeof TASK_INPUT, FastScreenDetails> = {
   execute: (_id, params, signal, _onUpdate, ctx) => runTask(params, signal, ctx),
 };
 
-export function fastScreenTools(pi: ExtensionAPI): (reachable: boolean) => void {
+export function fastScreenTools(pi: ExtensionAPI) {
+  const receivedAt = observationTimes(pi);
+  const run = (
+    params: Static<typeof DO_INPUT>,
+    signal: AbortSignal | undefined,
+    ctx: Pick<ExtensionToolContext, "executeTool">,
+  ) => runLines(params, signal, ctx, POST_ACT_SETTLE_MS, receivedAt);
+  const screenDo: ToolDefinition<typeof DO_INPUT, FastScreenDetails> = {
+    name: SCREEN_DO,
+    label: "Do on screen",
+    description: `Run Freefall command lines on this Mac's screen. Returns the replies and, when available, the mode and picture. ${PICTURE_NOTE}`,
+    parameters: DO_INPUT,
+    execute: (_id, params, signal, _onUpdate, ctx) => run(params, signal, ctx),
+  };
+
   let offered = false;
-  return (reachable) => {
+  const offer = (reachable: boolean) => {
     if (reachable === offered) return;
     offered = reachable;
     const exposure = reachable ? "model-only" : "hidden";
     pi.registerTool({ ...screenDo, exposure });
     pi.registerTool({ ...screenTask, exposure });
   };
+  return { offer, run, screenDo };
 }

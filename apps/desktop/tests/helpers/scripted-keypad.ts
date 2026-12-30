@@ -16,9 +16,7 @@ const glyphs: Record<string, string> = {
   "2": "111001111100111",
 };
 
-export function display(value: number): Buffer {
-  const width = 80;
-  const height = 56;
+export function display(value: number, width = 80, height = 56): Buffer {
   const data = Buffer.alloc(width * height * 4, 255);
   for (const [digit, ch] of [...String(value)].entries()) {
     const glyph = glyphs[ch];

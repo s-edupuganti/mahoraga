@@ -49,6 +49,7 @@ async function startPi(options: {
   readonly mode?: string;
   readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
   readonly freefall?: Freefall;
+  readonly onReceipt?: () => void;
   readonly onLook?: (index: number, signal?: AbortSignal) => Promise<void | string | Buffer>;
   /** Freefall connects only once the agent has begun its first step. */
   readonly connectsLate?: boolean;
@@ -166,6 +167,11 @@ async function startPi(options: {
   const steps: string[] = [];
   let looks = 0;
   const freefall: ExtensionFactory = (api) => {
+    if (options.onReceipt) {
+      api.on("tool_result", ({ toolName }) => {
+        if (toolName === screen("observe")) options.onReceipt?.();
+      });
+    }
     if (!options.connectsLate) return connect(api);
     let connected = false;
     api.on("tool_execution_start", () => {
@@ -467,6 +473,52 @@ test("a no reaches the worker, and a claim of done is not repeated as fact", asy
   expect(pi.requests.eyes.at(-1)?.text).toContain("The user said no to this screen step");
   expect(pi.result()).toContain("1 not done");
   expect(pi.rows().at(-1)?.[1]).toBe("Screen work with Eyes One: Open the calculator");
+});
+
+test("Drive rechecks 300 ms after receiving the first frame, including Pi image processing", async () => {
+  const initial = display(1);
+  const first = display(0, 1280, 800);
+  const last = display(2, 1280, 800);
+  for (const delegated of [false, true]) {
+    for (const resize of [true, false]) {
+      const starts: number[] = [];
+      const received: number[] = [];
+      let input = 0;
+      const steps = [look, act("press cmd+n")];
+      const pi = await startPi({
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+        whenStarted: (session) => session.settingsManager.setImageAutoResize(resize),
+        freefall: () => {
+          input = performance.now();
+        },
+        onReceipt: () => received.push(performance.now()),
+        onLook: async (n) => {
+          starts.push(performance.now());
+          return n === 1 ? initial : n === 2 ? first : last;
+        },
+      });
+      try {
+        pi.session.settingsManager.setImageAutoResize(resize);
+        await pi.session.prompt("Make a new document.");
+        const calls = delegated ? pi.requests.eyes : pi.requests.chat;
+        expect(pi.steps).toEqual(["look", "press cmd+n", "look", "look"]);
+        expect(calls).toHaveLength(3);
+        expect(calls[2]?.images).toEqual([initial, last]);
+        if (delegated) expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0]);
+        const gap = starts[2]! - received[1]!;
+        console.log("Drive timing", {
+          delegated,
+          resize,
+          settle: starts[1]! - input,
+          gap,
+          toModel: calls[2]!.receivedAt - input,
+        });
+        expect(gap).toBeGreaterThanOrEqual(300);
+      } finally {
+        await pi.session.dispose();
+      }
+    }
+  }
 });
 
 test("a stalled delegated recheck is cancelled and never hands back the first picture", async () => {
