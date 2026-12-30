@@ -243,7 +243,13 @@ export function createMahoragaExtension(options: {
         ...(stepMode ? { details: withScreenMode(event.details, stepMode) } : {}),
       };
     });
+    // Pi can approve a raw call, pause for another tool's question, then dispatch
+    // both without rechecking a correction. Count calls because their IDs can repeat.
+    let multipleCalls = false;
     pi.on("message_end", async ({ message }, ctx) => {
+      if (message.role === "assistant") {
+        multipleCalls = message.content.filter((part) => part.type === "toolCall").length > 1;
+      }
       const sessionFile = ctx.sessionManager.getSessionFile();
       if (sessionFile && isScreenCapture(message)) {
         await saveCapture(sessionFile, message);
@@ -332,6 +338,21 @@ export function createMahoragaExtension(options: {
       if (first.decision !== "block") {
         const reason = actRefusal(event, screenMode);
         if (reason) return { block: true, reason };
+        // Nested actions (including screen_do) pass this hook at execution.
+        if (
+          multipleCalls &&
+          event.parentToolCallId === undefined &&
+          surface === "screen" &&
+          kind !== "observe"
+        ) {
+          return {
+            block: true,
+            reason: notRunReason(
+              "screen",
+              "this Freefall action needs its own reply. Other steps may have run. Do not replay them. Take a fresh look and follow the latest request with one tool call at a time.",
+            ),
+          };
+        }
       }
       if (first.decision === "allow") {
         letRun(event, check?.next);

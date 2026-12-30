@@ -32,6 +32,7 @@ ${LINES}
 - The person picks that mode in Mahoraga's setup, and you work in it. Do not call freefall_set_mode to choose another. Freefall answers "mode unavailable on this client".
 - To point something out, call freefall_act with the line \`point X Y "label"\`. It only draws, so it works in every mode.
 ${MODES}
+- Send Freefall actions alone, with no other tool calls in the same reply.
 - Prefer screen_do for act then check: it runs freefall_act \`lines\` and looks again.
 - If you have screen_task, it waits for Freefall to finish a multi-step job. Only "completed" means done. For "needs_input", ask the person its question. Never poll freefall_task_status and never wait with sleep in the shell.
 - Use these tools, never scripts or commands such as osascript, cliclick or screencapture, to click, type, control other apps' windows or see the screen.
