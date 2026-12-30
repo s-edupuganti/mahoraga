@@ -190,6 +190,11 @@ export class FreefallCompanion implements ScreenCompanion {
     const look = this.modeLook;
     const reply = await this.host.ask("observe");
     if (look !== this.modeLook) return;
+    if (reply.kind === "replaced") {
+      // A check that started before this discovery cannot restore Ready.
+      this.checkedThrough = this.checksStarted;
+      return this.set(this.replacementState());
+    }
     if (reply.kind === "error") return;
     // The Freefall that gave the old mode is gone, or another one answered.
     if (reply.kind !== "value" || reply.port !== port) this.forgetMode();
@@ -253,6 +258,7 @@ export class FreefallCompanion implements ScreenCompanion {
 
     const brain = await this.host.ask("tasks");
     if (outdated()) return undefined;
+    if (brain.kind === "replaced") return this.replacementState();
     // One that answers is set up. Another would open with its own welcome, so it is not opened.
     if (brain.kind === "value") this.choicesMade = true;
     else if (!this.choicesMade) {
@@ -270,6 +276,8 @@ export class FreefallCompanion implements ScreenCompanion {
       // since then shows first as a screen it can read.
       if (missing.length > 0) {
         const frame = await this.host.ask("observe");
+        if (outdated()) return undefined;
+        if (frame.kind === "replaced") return this.replacementState();
         if (frame.kind !== "value" || frame.port !== brain.port) {
           return { status: "needs-permission", missing };
         }
@@ -307,6 +315,14 @@ export class FreefallCompanion implements ScreenCompanion {
       this.launchedNow();
     }
     return this.startingUntil("Freefall did not open. Try to start it again.");
+  }
+
+  private replacementState(): FreefallState {
+    // An endpoint just disappeared. Do not start another app automatically,
+    // or use the old mode or frame to override current missing permissions.
+    this.seenRunning = true;
+    const missing = this.missingPermissions();
+    return missing.length ? { status: "needs-permission", missing } : { status: "stopped" };
   }
 
   private missingPermissions(): ScreenPermission[] {

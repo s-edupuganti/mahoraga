@@ -1,3 +1,4 @@
+import { renameSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -292,6 +293,152 @@ function holdReply() {
   const requested = new Promise<Socket>((resolve) => (hold = resolve));
   return { hold, requested };
 }
+
+for (const op of ["tasks", "observe"] as const) {
+  test(`a late ${op} reply cannot speak for another legacy socket at the same path`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    const first = await listen(8765, delayed.hold);
+    const other = await answer('{"value":[]}', 8766);
+    const old = host.ask(op);
+    const peer = await delayed.requested;
+    const path = join(home, ".freefall", "control-8765.sock");
+    await rename(path, path + ".retired");
+    const next = await answer('{"value":{"mode":"background"}}');
+    peer.end('{"value":{"mode":"drive"}}' + (op === "tasks" ? "\n" : ""));
+    expect(await old).toEqual({ kind: "replaced" });
+    expect(first).toEqual([JSON.stringify({ op }) + "\n"]);
+    expect(other).toHaveLength(0);
+    expect(next).toHaveLength(0);
+    expect(await host.ask(op)).toEqual({ kind: "value", port: 8765, mode: "background" });
+    expect(next).toEqual([JSON.stringify({ op }) + "\n"]);
+  });
+
+  test(`a fresh authenticated ${op} wins over the earlier reply after token rotation`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    const asked = await listen(8765, (socket, count) => {
+      if (count === 1) delayed.hold(socket);
+      else socket.end('{"value":{"mode":"background"}}\n');
+    });
+    const other = await answer('{"value":[]}', 8766);
+    const previous = "a".repeat(32);
+    const fresh = "b".repeat(32);
+    await writeToken(previous);
+    const old = host.ask(op);
+    const peer = await delayed.requested;
+    const path = join(home, ".freefall", "control-8765.token");
+    await writeFile(path + ".next", fresh, { mode: 0o600 });
+    await rename(path + ".next", path);
+    const current = host.ask(op);
+    peer.end('{"value":{"mode":"drive"}}' + (op === "observe" ? "\n" : ""));
+    expect(await current).toEqual({ kind: "value", port: 8765, mode: "background" });
+    expect(await old).toEqual({ kind: "replaced" });
+    expect(other).toHaveLength(0);
+    expect(asked).toEqual([previous, fresh].map((token) => JSON.stringify({ op, token }) + "\n"));
+  });
+}
+
+for (const change of ["sock", "token", "rewrite"] as const) {
+  test(`a missing endpoint or changed token retires a pending probe: ${change}`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    await listen(8765, delayed.hold);
+    await writeToken("a".repeat(32));
+    const other = await answer('{"value":[]}', 8766);
+    const old = host.ask("tasks");
+    const peer = await delayed.requested;
+    // A different length makes the metadata change visible even on coarse file clocks.
+    if (change === "rewrite") await writeToken("b".repeat(64));
+    else await rm(join(home, ".freefall", `control-8765.${change}`));
+    peer.end('{"value":[]}\n');
+    expect(await old).toEqual({ kind: "replaced" });
+    expect(other).toHaveLength(0);
+  });
+}
+
+test("a client cannot send a replacement token to the previous listener", async () => {
+  const host = createFreefallHost({ home });
+  const first = await answer('{"value":[]}');
+  const path = join(home, ".freefall", "control-8765.token");
+  await writeToken("a".repeat(32));
+  await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+  const old = host.ask("observe");
+  // Change identity before Node can deliver the pending connect event.
+  renameSync(path + ".next", path);
+  expect(await old).toEqual({ kind: "replaced" });
+  await close(servers[0]!);
+  expect(first).toHaveLength(0);
+});
+
+for (const port of [8765, 8766]) {
+  test(`an already answered fallback cannot win after port ${port} disappears`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    await listen(8765, delayed.hold);
+    let consumed!: () => void;
+    const done = new Promise<void>((resolve) => (consumed = resolve));
+    await listen(8766, (socket) => {
+      socket.once("close", consumed);
+      socket.end('{"value":[]}\n');
+    });
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const old = host.ask("tasks");
+      const peer = await delayed.requested;
+      mock.timers.tick(3000);
+      await done;
+      await rm(join(home, ".freefall", `control-${port}.sock`));
+      peer.end('{"offline":true}\n');
+      expect(await old).toEqual({ kind: "replaced" });
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
+test("a changed fallback stays disqualified if its old metadata returns before selection", async () => {
+  const host = createFreefallHost({ home });
+  const preferred = holdReply();
+  const other = holdReply();
+  await listen(8765, preferred.hold);
+  await listen(8766, other.hold);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const old = host.ask("tasks");
+    const first = await preferred.requested;
+    mock.timers.tick(3000);
+    const second = await other.requested;
+    await writeToken("a".repeat(32), 8766);
+    const done = new Promise<void>((resolve) => second.once("close", () => resolve()));
+    second.end('{"value":[]}\n');
+    await done;
+    await rm(join(home, ".freefall", "control-8766.token"));
+    first.end('{"offline":true}\n');
+    expect(await old).toEqual({ kind: "replaced" });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a vanished preferred listener cannot trigger a timed fallback", async () => {
+  const host = createFreefallHost({ home });
+  const delayed = holdReply();
+  await listen(8765, delayed.hold);
+  const other = await answer('{"value":[]}', 8766);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const old = host.ask("tasks");
+    await delayed.requested;
+    await rm(join(home, ".freefall", "control-8765.sock"));
+    mock.timers.tick(5000);
+    expect(await old).toEqual({ kind: "replaced" });
+    await close(servers[1]!);
+    expect(other).toHaveLength(0);
+  } finally {
+    mock.timers.reset();
+  }
+});
 
 for (const timeout of [false, true]) {
   test(`a late fallback ${timeout ? "timeout" : "success"} cannot redirect a newer selection`, async () => {

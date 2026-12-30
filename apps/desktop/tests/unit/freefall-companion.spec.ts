@@ -110,6 +110,90 @@ test("it opens Freefall once, then reports ready with the MCP command", async ()
   expect(mac.observed).toBe(0);
 });
 
+test("a replaced controller cannot trigger a first launch now or on a later check", async () => {
+  const { mac, companion } = setUp();
+  mac.tasks = { kind: "replaced" };
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "stopped" });
+  mac.tasks = { kind: "no-brain" };
+  await companion.check();
+  mac.now += 60_000;
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(mac.observed).toBe(0);
+  expect(mac.launches).toBe(0);
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
+  expect(mac.did).toEqual([]);
+});
+
+for (const probe of ["tasks", "permission", "mode"]) {
+  test(`replacement during a ${probe} check drops Drive and shows the current missing permission`, async () => {
+    const { mac, companion, hold } = setUp();
+    mac.tasks = { kind: "value", port: 8765 };
+    mac.observe = { kind: "value", port: 8765, mode: "drive" };
+    await companion.check();
+    await companion.refreshMode();
+    expect(companion.mode()).toBe("drive");
+    mac.now += 20_000;
+    if (probe === "permission")
+      mac.readiness = { screenRecording: false, accessibility: true, microphone: false };
+    const op = probe === "tasks" ? "tasks" : "observe";
+    mac[op] = { kind: "replaced" };
+    const release = hold(op);
+    const pending = probe === "mode" ? companion.refreshMode() : companion.check();
+    await settle();
+    mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    release();
+    await pending;
+    expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+    expect(companion.mode()).toBeUndefined();
+    expect(mac.observed).toBe(probe === "tasks" ? 1 : 2);
+    expect(mac.did).toEqual([]);
+    mac.tasks = { kind: "value", port: 8765 };
+    mac.observe = { kind: "value", port: 8765, mode: "background" };
+    await companion.check();
+    await companion.refreshMode();
+    expect(companion.state()).toEqual(READY);
+    expect(companion.mode()).toBe("background");
+  });
+}
+
+test("a mode probe that detects replacement retires overlapping readiness checks", async () => {
+  const { mac, companion, hold } = await driving();
+  const release = hold("tasks");
+  const pending = companion.check();
+  mac.observe = { kind: "replaced" };
+  await companion.refreshMode({ force: true });
+  expect(companion.state()).toEqual({ status: "stopped" });
+  release();
+  await pending;
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(companion.mode()).toBeUndefined();
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
+  expect(mac.did).toEqual([]);
+});
+
+test("a replaced picture from before a manual reopen cannot mark the new app as seen", async () => {
+  const { mac, companion, hold } = await ready();
+  mac.readiness = { screenRecording: false, accessibility: false, microphone: false };
+  mac.observe = { kind: "replaced" };
+  const release = hold("observe");
+  const pending = companion.check();
+  await settle();
+  expect(mac.observed).toBe(1);
+  mac.running = false;
+  mac.tasks = { kind: "no-brain" };
+  await companion.open();
+  release();
+  await pending;
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "starting" });
+  expect(mac.did).toEqual(["open"]);
+});
+
 test("a Freefall that is already open is not opened again", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
