@@ -35,6 +35,10 @@ function keyOf(line: string) {
     return "folder";
 }
 
+// screenReplyWords classifies the last group. Require exactly one after the command,
+// allowing parentheses in quoted field names without treating them as more receipts.
+const SINGLE_REPORT = /^ \(ok, (?:[^()"\\]|"(?:[^"\\]|\\.)*")+\)$/;
+
 function confirmed(lines: readonly string[], event: ToolResultEvent) {
   const { content } = event;
   return (
@@ -47,7 +51,8 @@ function confirmed(lines: readonly string[], event: ToolResultEvent) {
       return (
         !keyOf(line) &&
         !/[\n\r]/.test(part.text) &&
-        part.text.startsWith(line + " (") &&
+        part.text.startsWith(line) &&
+        SINGLE_REPORT.test(part.text.slice(line.length)) &&
         screenReplyWords({ content: [part] }) === "ok"
       );
     })

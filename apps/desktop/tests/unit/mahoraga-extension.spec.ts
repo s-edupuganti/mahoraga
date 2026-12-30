@@ -1352,6 +1352,25 @@ test("a missing or uncertain Return receipt holds alternatives across looks unti
   }
 });
 
+test("each command beside Return needs a single acknowledgement after its exact echo", async () => {
+  const path = 'type "Folder (denied) (ok)"';
+  const input = { lines: [path, "press return"] };
+  const act = screen("act");
+  for (const [outcome, held] of [
+    [" (ok)", false],
+    [' (ok, into textfield "Folder (work) (ok)")', false],
+    [" (denied: not confirmed) (ok)", true],
+    [' (ok, into textfield "PathTextField") (ok)', true],
+    [' (ok, into textfield "PathTextField") (denied: not confirmed) (ok)', true],
+    [" (ok) (ok)", true],
+  ] as const) {
+    const h = await load("drive");
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, [path + outcome, "press return (ok)"]);
+    expect(isHeld(await h.call(act, { lines: ["click 1 2"] })), outcome).toBe(held);
+  }
+});
+
 test("Return checks do not trigger on typed text, commands in comments or unrelated shortcuts", async () => {
   const h = await load("drive");
   for (const line of [

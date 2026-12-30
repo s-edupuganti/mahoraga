@@ -1240,7 +1240,7 @@ test("a new request can intentionally repeat a completed action", async () => {
 
 for (const delegated of [false, true]) {
   const route = delegated ? "delegated" : "direct";
-  for (const receipt of ["refused", "missing", "partial", "lost", "ok"]) {
+  for (const receipt of ["refused", "missing", "partial", "lost", "contradictory", "ok"]) {
     test(`Return guard on ${route} Pi with ${receipt} receipt`, async () => {
       const go = "press cmd+shift+g";
       const path = 'type "Private folder"';
@@ -1255,6 +1255,8 @@ for (const delegated of [false, true]) {
           expect(lines).toEqual([path, "wait 100", select]);
           if (receipt === "lost") throw new Error("No reply");
           if (receipt === "missing") return [];
+          if (receipt === "contradictory")
+            return [path + " (denied: not confirmed) (ok)", "wait 100 (ok)", select + " (ok)"];
           const entered = [path + ' (ok, into textfield "PathTextField")', "wait 100 (ok)"];
           if (receipt === "partial") return entered;
           return [
