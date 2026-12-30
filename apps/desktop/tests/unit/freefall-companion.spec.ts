@@ -956,3 +956,51 @@ test("a failed mode save after the app disappeared cannot restore an old ready o
   expect(companion.mode()).toBeUndefined();
   expect(mac.launches).toBe(0);
 });
+
+// Freefall's answers carry a port and no identity, so these cannot be told apart yet. Each needs an
+// answer that names the running Freefall, as `session` and `generation` do in the status proposal
+// on #256. They are expected to fail: once one passes, drop its `fail`.
+test.describe("another Freefall on the same port", () => {
+  const readyInDrive = async () => {
+    const app = setUp();
+    app.mac.tasks = { kind: "value", port: 8765 };
+    app.mac.observe = { kind: "value", port: 8765, mode: "drive" };
+    await app.companion.check();
+    await app.companion.refreshMode();
+    expect(app.companion.state()).toEqual(READY);
+    expect(app.companion.mode()).toBe("drive");
+    return app;
+  };
+
+  test.fail("a late picture from the old one does not prove the new one's permission", async () => {
+    const { mac, companion, hold } = setUp();
+    mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    mac.tasks = mac.observe = { kind: "value", port: 8765 };
+    const release = hold("observe");
+    const check = companion.check();
+    await settle();
+    mac.observe = { kind: "error", message: "held" };
+    release();
+    await check;
+    expect(companion.state().status).not.toBe("ready");
+  });
+
+  test.fail("a new one that holds every look is not ready", async () => {
+    const { mac, companion } = await readyInDrive();
+    mac.observe = { kind: "error", message: "held" };
+    await companion.check();
+    expect(companion.state().status).not.toBe("ready");
+  });
+
+  test.fail("a late mode from the old one is not taken for the new one's", async () => {
+    const { mac, companion, hold } = await readyInDrive();
+    mac.now += 15_000;
+    const release = hold("observe");
+    const look = companion.refreshMode();
+    mac.observe = { kind: "value", port: 8765, mode: "guide" };
+    await companion.check();
+    release();
+    await look;
+    expect(companion.mode()).not.toBe("drive");
+  });
+});

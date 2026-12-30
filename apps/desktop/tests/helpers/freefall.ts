@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -74,9 +74,11 @@ export async function makeFreefall(
       JSON.stringify({ version: 1, screen_recording: true, accessibility }),
     );
   await record();
-  const token = needsToken ? randomBytes(32).toString("hex") : undefined;
+  const newToken = () => (needsToken ? randomBytes(32).toString("hex") : undefined);
+  let token = newToken();
   const probes: number[] = [];
-  const brain: Server = createServer((socket) => {
+  let held: { op: string; asked: () => void; released: Promise<void> } | undefined;
+  const answerRequests = (socket: Socket) => {
     socket.once("data", (chunk: Buffer) => {
       const { op, token: sent } = JSON.parse(chunk.toString()) as { op: string; token?: string };
       if (op === "tasks") probes.push(Date.now());
@@ -85,11 +87,17 @@ export async function makeFreefall(
         socket.end(`${JSON.stringify({ error: "unauthorized" })}\n`);
         return;
       }
-      const held = op === "observe" && !accessibility;
+      const blind = op === "observe" && !accessibility;
       const value = op === "observe" ? { mode } : [];
-      socket.end(`${JSON.stringify(held ? { error: "held" } : { value })}\n`);
+      const reply = `${JSON.stringify(blind ? { error: "held" } : { value })}\n`;
+      if (held?.op !== op) return void socket.end(reply);
+      const { asked, released } = held;
+      held = undefined;
+      void released.then(() => socket.end(reply));
+      asked();
     });
-  });
+  };
+  let brain: Server = createServer(answerRequests);
   const control = (at: number, kind: "sock" | "token") =>
     join(home, ".freefall", `control-${at}.${kind}`);
   const listen = async (at: number) => {
@@ -124,6 +132,30 @@ export async function makeFreefall(
     moveTo: async (next: number) => {
       await quit();
       await listen(next);
+    },
+    /**
+     * Holds back the next answer to one question, already given, until it is let go. It still
+     * arrives when another Freefall has replaced this one by then.
+     */
+    hold: (op: "tasks" | "observe") => {
+      let asked = () => {};
+      let release = () => {};
+      const whenAsked = new Promise<void>((done) => (asked = done));
+      held = { op, asked, released: new Promise<void>((done) => (release = done)) };
+      return { whenAsked, release };
+    },
+    /**
+     * Another Freefall takes over the same port, with its own token and mode and without the
+     * Accessibility permission. Answers the old one still holds stay open.
+     */
+    replace: async (next: { readonly mode: string }) => {
+      brain.close();
+      accessibility = false;
+      mode = next.mode;
+      token = newToken();
+      await record();
+      brain = createServer(answerRequests);
+      await listen(port);
     },
     /** Its brain answers again after `quit`. */
     start: () => listen(port),
