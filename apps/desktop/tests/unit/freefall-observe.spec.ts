@@ -227,6 +227,118 @@ for (const [kind, make] of Object.entries(invalid)) {
   });
 }
 
+const SOI = Buffer.from([0xff, 0xd8]);
+const EOI = Buffer.from([0xff, 0xd9]);
+function picture(background: string, options: { progressive?: boolean } = {}) {
+  return sharp({ create: { width: 64, height: 48, channels: 3, background } })
+    .jpeg(options)
+    .toBuffer();
+}
+function segment(marker: number, content: Buffer) {
+  const head = Buffer.from([0xff, marker, 0, 0]);
+  head.writeUInt16BE(content.length + 2, 2);
+  return Buffer.concat([head, content]);
+}
+/** Puts bytes right after the start marker, where metadata goes. */
+const withHead = (jpeg: Buffer, head: Buffer) => Buffer.concat([SOI, head, jpeg.subarray(2)]);
+
+for (const route of ["raw", "direct", "delegated"] as const) {
+  test(`${route} drops a reply with two pictures instead of showing the first`, async () => {
+    const [first, second] = [await picture("#c22"), await picture("#22c")];
+    const both = Buffer.concat([first, second]);
+    // The decoder on its own accepts these bytes as the first picture.
+    const shown = await decodeJpeg(both, 1_000_000, signal);
+    expect(shown.rgba).toEqual((await decodeJpeg(first, 1_000_000, signal)).rgba);
+
+    const { binding, observe, calls } = fixture(pin(route));
+    const result = observe(binding, signal);
+    calls[0]!.resolve({
+      ...endpoint,
+      reply: { value: { ...value, jpeg: both.toString("base64") } },
+    });
+    expect(await result).toEqual(empty(binding));
+    expect(calls).toHaveLength(1);
+  });
+}
+
+test("one picture still arrives when progressive or with a thumbnail in its metadata", async () => {
+  const [plain, progressive] = [
+    await picture("#c22"),
+    await picture("#c22", { progressive: true }),
+  ];
+  const thumbnail = segment(0xe1, Buffer.concat([Buffer.from("Exif\0\0"), await picture("#22c")]));
+  // Any marker can have extra 0xff bytes before it.
+  const padded = Buffer.concat([plain.subarray(0, -2), Buffer.from([0xff, 0xff]), EOI]);
+  for (const bytes of [plain, progressive, withHead(plain, thumbnail), padded]) {
+    const { binding, observe, calls } = fixture();
+    const result = observe(binding, signal);
+    const jpeg = bytes.toString("base64");
+    calls[0]!.resolve({ ...endpoint, reply: { value: { ...value, jpeg } } });
+    expect(await result).toEqual({ ...empty(binding), observation: { seq: 1, jpeg } });
+    expect(calls).toHaveLength(1);
+  }
+});
+
+test("only one complete JPEG reaches the decoder, however lenient it is", async () => {
+  const plain = await picture("#c22");
+  const other = await picture("#22c");
+  const comment = (text: string) => segment(0xfe, Buffer.from(text));
+  const scan = Buffer.concat([segment(0xda, Buffer.alloc(6)), Buffer.from([1, 0xff, 0, 2])]);
+  const restart = Buffer.concat([scan, Buffer.from([0xff, 0xd0, 3, 0xff, 0xd7, 4])]);
+  const filled = (count: number) =>
+    Buffer.concat([scan, Buffer.alloc(count, 0xff), Buffer.from([0xff, 0xd0, 3])]);
+  const noLength = Buffer.from([0xff, 0xda, 0, 0, 1, 2]);
+  const cases: [string, Buffer, boolean][] = [
+    ["one picture", plain, true],
+    ["stuffed bytes and restart markers", Buffer.concat([SOI, restart, EOI]), true],
+    ["one fill byte before a restart", Buffer.concat([SOI, filled(1), EOI]), true],
+    ["fill bytes before a restart", Buffer.concat([SOI, filled(2), EOI]), true],
+    ["fill bytes and then a second picture", Buffer.concat([SOI, filled(2), plain]), false],
+    [
+      "fill bytes with no marker after them",
+      Buffer.concat([SOI, filled(2), Buffer.from([0xff])]),
+      false,
+    ],
+    [
+      "fill bytes before metadata",
+      withHead(plain, Buffer.concat([Buffer.alloc(2, 0xff), comment("x")])),
+      true,
+    ],
+    ["trailing data", Buffer.concat([plain, Buffer.from("extra")]), false],
+    ["trailing data that ends like a picture", Buffer.concat([plain, comment("x"), EOI]), false],
+    ["a second end marker", Buffer.concat([plain, EOI]), false],
+    ["three pictures", Buffer.concat([plain, other, plain]), false],
+    ["a second start before the first ends", withHead(plain, SOI), false],
+    ["a picture cut off by another", Buffer.concat([plain.subarray(0, -2), other]), false],
+    ["no image data", Buffer.concat([SOI, comment("x"), EOI]), false],
+    ["an end marker only inside metadata", Buffer.concat([SOI, scan, segment(0xe1, EOI)]), false],
+    [
+      "metadata longer than the reply",
+      withHead(plain, Buffer.from([0xff, 0xe1, 0xff, 0xff])),
+      false,
+    ],
+    ["metadata with an impossible length", withHead(plain, Buffer.from([0xff, 0xe1, 0, 1])), false],
+    ["bytes that are not a marker", withHead(plain, Buffer.from([1, 2])), false],
+    ["a restart marker outside image data", withHead(plain, segment(0xd0, SOI)), false],
+    ["a second start that looks like metadata", withHead(plain, segment(0xd8, EOI)), false],
+    ["image data with an impossible length", Buffer.concat([SOI, noLength, EOI]), false],
+  ];
+  for (const [name, bytes, accepted] of cases) {
+    const { source, binding, observe, calls } = fixture();
+    let decoded = 0;
+    source.decodeJpeg = async () => {
+      decoded += 1;
+      return { format: "jpeg", width: 1, height: 1, rgba: new Uint8Array(4) };
+    };
+    const result = observe(binding, signal);
+    const jpeg = bytes.toString("base64");
+    calls[0]!.resolve({ ...endpoint, reply: { value: { ...value, jpeg } } });
+    expect.soft((await result).observation !== undefined, name).toBe(accepted);
+    expect.soft(decoded, name).toBe(Number(accepted));
+    expect(calls).toHaveLength(1);
+  }
+});
+
 test("requires a decoder and a complete raster from the selected JPEG", async () => {
   const { binding, observe, source, calls } = fixture();
   Reflect.deleteProperty(source, "decodeJpeg");
