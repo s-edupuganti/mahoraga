@@ -99,10 +99,13 @@ export function parseScreenCommandLine(line: string) {
   let verb = ALIASES.get(raw) ?? raw;
   // Only strip trailing comments on non-text commands that need an exact acknowledgement.
   if (verb === "press" || verb === "click" || verb === "double" || verb === "right") {
-    // Searching for a whole run of spaces retries from each space when no comment follows.
-    const comment = echo.search(/[\p{White_Space}\u001c-\u001f](?:#(?!\d)|\/\/)/u);
+    // Freefall lets the first argument be a Unicode element id (click #٣).
+    // Only later words can start a comment, where # protects ASCII digits alone.
+    let first = word.length;
+    while (first < echo.length && SPACE.test(echo.charAt(first))) first++;
+    const comment = echo.slice(first).search(/[\p{White_Space}\u001c-\u001f](?:#(?!\d)|\/\/)/u);
     if (comment >= 0 && !/[\r\n]/.test(echo)) {
-      echo = strip(echo.slice(0, comment));
+      echo = strip(echo.slice(0, first + comment));
     }
   }
   let args = strip(echo.slice(word.length));

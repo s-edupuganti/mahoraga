@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { parseScreenCommandLine } from "../../contracts/screen-command";
+import { matchesScreenReply } from "../../contracts/screen-outcome";
 import { withScreenMode } from "../../contracts/screen-tools";
 import { screenRefusalWords, screenRowWords } from "../../contracts/screen-words";
 import type { TimelineToolStatus } from "../../contracts/timeline-types";
@@ -155,6 +156,19 @@ test("comment parsing preserves element numbers and long internal whitespace", (
   expect(parseScreenCommandLine(multiline).echo).toBe(multiline);
   const typed = 'type "left click #42 // note"';
   expect(parseScreenCommandLine(typed).echo).toBe(typed);
+});
+
+test("Unicode element numbers stay in the exact reply without lowering point permissions", () => {
+  for (const [line, echo, args] of [
+    ["click #٣ #３", "click #٣", "#٣"],
+    ["press #３ // target", "press #３", "#３"],
+    ["1. click(#𝟛 // target)", "click #𝟛", "#𝟛"],
+  ] as const) {
+    expect(parseScreenCommandLine(line), line).toMatchObject({ echo, args });
+    expect(matchesScreenReply(line, echo + " (ok)", "ok")).toBe(true);
+    expect(matchesScreenReply(line, echo.replace(args, "#3") + " (ok)", "ok")).toBe(false);
+    expect(parseScreenCommandLine("point " + args).plain).toBe(false);
+  }
 });
 
 test("a multiline command stays non-plain without rescanning whitespace", () => {

@@ -1246,6 +1246,7 @@ test("a commented document shortcut or extra punctuation still changes the targe
     "keypress rightcmd+(n); # blank",
     "press cmd+n\u2028// note",
     "press cmd+n # note\u2029more",
+    "press cmd+n #٣",
     "press cmd+n # blank",
     "key cmd+n // blank",
     "hotkey(cmd+n) // blank",
@@ -1263,6 +1264,9 @@ test("a numbered click needs a fresh decision after New Document", async () => {
   const harness = await load("drive");
   harness.setAnswer(false);
   for (const line of [
+    "click #٣",
+    "press #３",
+    "1. click(#𝟛 // target)",
     "dblclick #3",
     "double_click #3",
     "double-click #3",
