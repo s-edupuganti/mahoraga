@@ -30,6 +30,7 @@ import {
 import { surfaceOf } from "../../contracts/tool-surface";
 import { redact } from "../platform/run-log";
 import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./captures";
+import { screenReply } from "./return-guard";
 import type { fastScreenTools } from "./screen-fast-tools";
 import { screenWorkerPrompt } from "./screen-guide";
 
@@ -58,6 +59,7 @@ interface Work {
   readonly ended: AbortController;
   readonly end: (why: EndReason) => void;
   waitedMs: number;
+  parallelRefusal: string | undefined;
 }
 
 /** What Mahoraga saw of the steps itself, whatever the model says about them. */
@@ -233,6 +235,7 @@ export function createScreenWork(
       choice,
       startedAt: Date.now(),
       waitedMs: 0,
+      parallelRefusal: undefined,
       ended: new AbortController(),
       end: (why) => {
         endedBy ??= why;
@@ -254,6 +257,10 @@ export function createScreenWork(
       limit ??= overLimit(work, count, session);
       if (limit) throw new Error(`${limit} Take no more steps and answer with your report now.`);
       count.steps += 1;
+      // The worker has a separate assistant reply. Its sequential calls are still
+      // chosen together, before the model sees the first receipt.
+      const reply = session.messages.filter((message) => message.role === "assistant").at(-1);
+      work.parallelRefusal = screenReply(reply).refusal(SCREEN_DO, params);
       // The side session's screen_do ID does not appear in the person's thread.
       // Record the actual nested call IDs at this boundary, without copying their results.
       const ids: string[] = [];
@@ -384,7 +391,9 @@ export function createScreenWork(
       const { toolName, parentToolCallId = "" } = event;
       const input = event.input as Readonly<Record<string, unknown>>;
       const surface = surfaceOf(toolName);
-      if (running.has(parentToolCallId)) {
+      const work = running.get(parentToolCallId);
+      if (work) {
+        if (work.parallelRefusal) return work.parallelRefusal;
         return needsFreefallModel(toolName, input)
           ? notRunReason(
               surface,

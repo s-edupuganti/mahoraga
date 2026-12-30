@@ -19,9 +19,7 @@ import type {
 } from "../../contracts/mahoraga";
 import { FREEFALL_STOPPED_NOTE, foundFreefallStopped } from "../../contracts/screen-outcome";
 import {
-  isOwnScreenTool,
   SCREEN_ACT_TOOLS,
-  SCREEN_DO,
   SCREEN_LOOK_TOOLS,
   screenToolName,
   withScreenMode,
@@ -32,7 +30,7 @@ import { everyTimeReason } from "./every-time";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
-import { folderBatchRefusal, returnGuard } from "./return-guard";
+import { inputBatchRefusal, returnGuard, screenReply } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, screenCommand, shortcut, type Transition } from "./screen-replay";
@@ -62,10 +60,8 @@ function actRefusal(
   if (oversized || mode === "dry-run" || lines.length < 2) return oversized;
 
   // A lost reply clears the cached mode. That does not rule out live Drive input.
-  if (mode === "drive" || mode === undefined) {
-    const split = folderBatchRefusal(lines);
-    if (split) return split;
-  }
+  const split = inputBatchRefusal(lines, mode);
+  if (split) return split;
 
   let needsLook = false;
   for (const line of lines) {
@@ -259,22 +255,9 @@ export function createMahoragaExtension(options: {
     });
     // Pi can approve a raw call, pause for another tool's question, then dispatch
     // both without rechecking a correction. Count calls because their IDs can repeat.
-    let multipleCalls = false;
-    let parallelScreenAction = false;
+    let reply = screenReply();
     pi.on("message_end", async ({ message }, ctx) => {
-      if (message.role === "assistant") {
-        const calls = message.content.filter((part) => part.type === "toolCall");
-        multipleCalls = calls.length > 1;
-        // Pi can approve a shell click before screen_do reaches its nested Return.
-        // A screen_do with no lines only looks. Delegated jobs can send input.
-        parallelScreenAction =
-          multipleCalls &&
-          calls.some(
-            ({ name, arguments: args }) =>
-              isOwnScreenTool(name) &&
-              (name !== SCREEN_DO || !Array.isArray(args.lines) || args.lines.length > 0),
-          );
-      }
+      if (message.role === "assistant") reply = screenReply(message);
       const sessionFile = ctx.sessionManager.getSessionFile();
       if (sessionFile && isScreenCapture(message)) {
         await saveCapture(sessionFile, message);
@@ -356,7 +339,9 @@ export function createMahoragaExtension(options: {
         return {
           level,
           needed: requiredLevel(needs),
-          returnHold: returns.refusal(screenToolName(event.toolName), step, parallelScreenAction),
+          returnHold:
+            returns.refusal(screenToolName(event.toolName), step, reply.parallelScreenAction) ??
+            reply.refusal(event.toolName, event.input),
           decision: decision === "allow" && !remembered && !covered ? "ask" : decision,
         };
       };
@@ -366,7 +351,7 @@ export function createMahoragaExtension(options: {
         if (reason) return { block: true, reason };
         // Nested actions (including screen_do) pass this hook at execution.
         if (
-          multipleCalls &&
+          reply.multipleCalls &&
           event.parentToolCallId === undefined &&
           surface === "screen" &&
           kind !== "observe"

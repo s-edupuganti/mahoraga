@@ -1494,6 +1494,59 @@ test("a Return batch only accepts complete typing reports for the corresponding 
   }
 });
 
+test("Return ends the input in a live batch, including across waits and before approval", async () => {
+  const h = await load("look");
+  const act = (...lines: string[]) => h.call(screen("act"), { lines });
+  for (const mode of [undefined, "drive", "background"]) {
+    if (mode) await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    for (const after of [
+      "click 1 2",
+      'type "another"',
+      "press return",
+      "press cmd+shift+g",
+      "waiter",
+    ]) {
+      expect(isHeld(await act("press return", after)), after).toBe(true);
+      expect(isHeld(await act("1. hotkey(cmd+enter)", "wait 100", after)), after).toBe(true);
+      expect(isHeld(await act("hold ret 1", "sleep 10", after)), after).toBe(true);
+    }
+  }
+  expect(h.asked).toEqual([]);
+  h.setLevel("drive");
+  for (const mode of ["guide", "dry-run"]) {
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    expect(await act("press return", "click 1 2")).toBeUndefined();
+  }
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  const lines = ['type "Drafts"', "press return", "wait 100", "sleep 20"];
+  expect(await act(...lines)).toBeUndefined();
+  await h.result(
+    screen("act"),
+    { lines },
+    lines.map((line) => line + " (ok)"),
+  );
+  expect(await act("click 1 2")).toBeUndefined();
+});
+
+test("Return and Go to Folder are isolated from opaque jobs and duplicate fast input", async () => {
+  for (const shortcut of ["key enter", "hotkey(cmd+shift+g)"]) {
+    const action = ["screen_do", { lines: [shortcut] }] as const;
+    for (const other of [
+      action,
+      ["screen_task", { text: "Select a folder" }],
+      ["screen_work", { task: "Select a folder" }],
+    ] as const) {
+      const h = await load("drive");
+      await h.reply(action, other, ["screen_do", { lines: [] }]);
+      expect(isHeld(await h.call(...action))).toBe(true);
+      expect(isHeld(await h.call(other[0], other[1]))).toBe(true);
+      expect(await h.call("screen_do", { lines: [] })).toBeUndefined();
+      expect(await h.call(screen("stop"), {})).toBeUndefined();
+      expect(h.asked).toEqual([]);
+    }
+  }
+});
+
 test("Return checks do not trigger on typed text, commands in comments or unrelated shortcuts", async () => {
   const h = await load("drive");
   for (const line of [
@@ -1520,7 +1573,8 @@ test("Go to Folder recognizes spaced keys before comments without reading their 
   for (const marker of ["#", "//"]) {
     const folder = "hotkey(shift+cmd+g)  \t  " + marker + " cancel";
     expect(isHeld(await act(folder, "press return    " + marker + " tab"))).toBe(true);
-    expect(await act(folder, "press tab    " + marker + " return")).toBeUndefined();
+    expect(await act("press tab    " + marker + " return", folder)).toBeUndefined();
+    expect(await act(folder, "wait 100")).toBeUndefined();
   }
 });
 
@@ -1530,7 +1584,14 @@ test("Go to Folder separates later typing and Return when Drive is active or mod
   const act = (...lines: string[]) => h.call(screen("act"), { lines });
   expect(isHeld(await act(go, "press return"))).toBe(true);
   await h.result(screen("observe"), {}, '{"mode":"drive"}');
-  for (const after of ['- write "Drafts"', "key ret", "press cmd+enter", "hold return 1"]) {
+  for (const after of [
+    '- write "Drafts"',
+    "key ret",
+    "press cmd+enter",
+    "hold return 1",
+    "click 600 420",
+    "press cmd+v",
+  ]) {
     expect(isHeld(await act(go, "wait 100", after)), after).toBe(true);
   }
   expect(h.notices).toEqual([]);

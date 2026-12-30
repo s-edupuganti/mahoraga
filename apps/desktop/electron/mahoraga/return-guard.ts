@@ -1,6 +1,12 @@
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { notRunReason } from "../../contracts/held-step";
-import { screenToolName, type ScreenMode } from "../../contracts/screen-tools";
+import {
+  isOwnScreenTool,
+  SCREEN_DO,
+  screenToolName,
+  type ScreenMode,
+} from "../../contracts/screen-tools";
+import type { Message } from "./captures";
 import type { ToolCallClass } from "./surface";
 
 const HINT =
@@ -14,12 +20,13 @@ const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 // Match command verbs only. Text, comments and field labels aren't key presses.
 function stepOf(line: string) {
   const match =
-    /^\s*(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+\s*)?(press|key|hotkey|keypress|hold|type|write)\b(.*)/iu.exec(
+    /^\s*(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+\s*)?(press|key|hotkey|keypress|hold|type|write|wait|sleep)\b(.*)/iu.exec(
       line,
     );
   if (!match) return;
   const verb = match[1]?.toLowerCase();
   if (verb === "type" || verb === "write") return "type";
+  if (verb === "wait" || verb === "sleep") return "wait";
   const args = (match[2] ?? "")
     .toLowerCase()
     // The key split drops any earlier spaces. Matching the whole run backtracks on long chords.
@@ -40,20 +47,67 @@ function stepOf(line: string) {
     return "folder";
 }
 
-/** A notice from the shortcut receipt arrives too late for later input in the same call. */
-export function folderBatchRefusal(lines: readonly unknown[]) {
-  let opening = false;
+/** Freefall dispatches the whole batch before Pi receives any of its receipts. */
+export function inputBatchRefusal(lines: readonly unknown[], mode: ScreenMode | undefined) {
+  if (mode === "guide" || mode === "dry-run") return;
+  let boundary: "folder" | "return" | undefined;
   for (const line of lines) {
-    if (typeof line !== "string") continue;
-    const step = stepOf(line);
-    if (opening && (step === "type" || step === "return")) {
+    const step = typeof line === "string" ? stepOf(line) : undefined;
+    if (step === "wait") continue;
+    if (boundary === "return")
+      return notRunReason(
+        "screen",
+        "Return must be the last input in a batch. Nothing from this batch ran. Check its receipt and the screen before planning any further input.",
+      );
+    if (boundary === "folder") {
       return notRunReason(
         "screen",
         "the folder shortcut changes focus. No input from this batch was sent. Open Go to Folder alone, then take a new look and verify the sheet and focus before typing. Recheck the path before pressing Return separately.",
       );
     }
-    opening ||= step === "folder";
+    if (step === "return" || (step === "folder" && mode !== "background")) boundary = step;
   }
+}
+
+function fastInput(name: string, args: Readonly<Record<string, unknown>>) {
+  return (
+    isOwnScreenTool(name) &&
+    (name !== SCREEN_DO ||
+      !Array.isArray(args.lines) ||
+      args.lines.some((line: unknown) => typeof line !== "string" || stepOf(line) !== "wait"))
+  );
+}
+
+/** Inspect the complete reply before any sibling is approved. Even sequential execution
+ * cannot give the model a new look between calls it has already issued. */
+export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
+  const calls = message?.content.filter((part) => part.type === "toolCall") ?? [];
+  const multipleCalls = calls.length > 1;
+  const actions = multipleCalls
+    ? calls.filter(({ name, arguments: args }) => fastInput(name, args))
+    : [];
+  const conflict =
+    actions.length > 1 &&
+    actions.some(
+      ({ name, arguments: args }) =>
+        name !== SCREEN_DO ||
+        !Array.isArray(args.lines) ||
+        args.lines.some((line: unknown) => {
+          const step = typeof line === "string" && stepOf(line);
+          return step === "return" || step === "folder";
+        }),
+    );
+  return {
+    multipleCalls,
+    parallelScreenAction: actions.length > 0,
+    refusal(name: string, args: Readonly<Record<string, unknown>>) {
+      if (conflict && fastInput(name, args))
+        return notRunReason(
+          "screen",
+          "you must separate screen actions when opening Go to Folder, pressing Return or handing off a job. Check the screen after each action before choosing the next.",
+        );
+    },
+  };
 }
 
 // Freefall 0.4 verified_focus and element_describe report a role, optionally

@@ -43,8 +43,8 @@ type Freefall = (lines: readonly string[], signal: AbortSignal | undefined) => u
 
 const EYES: SessionModelSelection = { provider: "eyes", modelId: "eyes-1" };
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
-const look: Reply = { tool: "screen_do", args: { lines: [] } };
-const act = (...lines: string[]): Reply => ({ tool: "screen_do", args: { lines } });
+const look: Call = { tool: "screen_do", args: { lines: [] } };
+const act = (...lines: string[]): Call => ({ tool: "screen_do", args: { lines } });
 const handOver: Reply = { tool: "screen_work", args: { task: "Open the calculator" } };
 
 /** The installed Pi for the thread and for the screen work; only the models and Freefall are not. */
@@ -1240,6 +1240,48 @@ test("a new request can intentionally repeat a completed action", async () => {
 
 for (const delegated of [false, true]) {
   const route = delegated ? "delegated" : "direct";
+  test(`Return does not dispatch later input from the same batch on ${route} Pi`, async () => {
+    const steps = [look, act("press return", "click 600 420"), act("key ret", 'type "Drafts"')];
+    const pi = await startPi({
+      ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+    });
+    try {
+      await pi.session.prompt("Check the folder.");
+      expect(pi.steps).toEqual(["look"]);
+      expect(pi.asked).toEqual([]);
+      const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+      expect(requests.at(-1)?.text).toContain("Return must be the last input");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
+  test(`Go to Folder and Return cannot race parallel input on ${route} Pi`, async () => {
+    const folder = { ...act("press cmd+shift+g"), id: "same" };
+    const select = { ...act("press return"), id: "same" };
+    const steps = [
+      look,
+      { calls: [folder, act('type "Drafts"'), look] },
+      { calls: [select, folder] },
+      { calls: [act("click 600 420"), select] },
+      { calls: [look, folder] },
+    ];
+    const pi = await startPi({
+      ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+    });
+    try {
+      await pi.session.prompt("Check the folder.");
+      expect(pi.steps.filter((step) => step !== "look")).toEqual(["press cmd+shift+g"]);
+      expect(pi.steps.filter((step) => step === "look").length).toBeGreaterThanOrEqual(4);
+      expect(pi.asked).toEqual([]);
+      expect(pi.notices).toHaveLength(1);
+      const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+      expect(requests[2]?.text).toContain("separate screen actions");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
   for (const after of ['type "Private folder"', "press return"]) {
     test(`Go to Folder cannot send ${after} in the same Drive call on ${route} Pi`, async () => {
       const steps = [look, act("press cmd+shift+g", after)];
