@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { planSeries } from "./series.mjs";
 
 const script = fileURLToPath(new URL("./summary.mjs", import.meta.url));
+const jsonl = (rows) => rows.map((row) => JSON.stringify(row) + "\n").join("");
 const run = (rows) =>
   spawnSync(process.execPath, [script], {
-    input: rows.map((row) => JSON.stringify(row) + "\n").join(""),
+    input: jsonl(rows),
     encoding: "utf8",
   });
 
-function series() {
-  return planSeries(123).map((step, i) => ({
+function series(seed = 123) {
+  return planSeries(seed).map((step, i) => ({
     version: 1,
-    seed: 123,
+    seed,
     trial: i + 1,
     ...step,
     result: "ok",
@@ -190,4 +194,165 @@ test("invalid or mixed records and contradictory successes are rejected privatel
   });
   assert.equal(malformed.status, 2);
   assert.doesNotMatch(malformed.stdout + malformed.stderr, /PRIVATE_MARKER/);
+});
+
+function compare(t, baseline, candidate, expectedStatus) {
+  const dir = mkdtempSync(join(tmpdir(), "PRIVATE_MARKER-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const files = [baseline, candidate].map((rows, i) => {
+    const file = join(dir, i + ".jsonl");
+    if (rows !== undefined) writeFileSync(file, Array.isArray(rows) ? jsonl(rows) : rows);
+    return file;
+  });
+  const { status, stdout, stderr } = spawnSync(process.execPath, [script, "--compare", ...files], {
+    encoding: "utf8",
+  });
+  assert.doesNotMatch(stdout + stderr, /PRIVATE_MARKER/);
+  assert.equal(status, expectedStatus);
+  if (status === 2) return assert.equal(stdout, "");
+  assert.equal(stderr, "");
+  return JSON.parse(stdout);
+}
+
+test("pair by trial before computing signed visible deltas, independent of reply order", (t) => {
+  const a = series();
+  const b = series();
+  for (const [i, row] of b.slice(0, 20).entries()) {
+    row.visibleMs = 400 - i;
+    row.replyMs = row.ackMs = i % 2 ? 50 : 850;
+  }
+  const report = compare(t, a, b, 0);
+  assert.equal(report.seed, 123);
+  assert.deepEqual(report.clicks, {
+    planned: 20,
+    matched: 20,
+    baselineOnly: 0,
+    candidateOnly: 0,
+    neither: 0,
+  });
+  assert.deepEqual(report.visibleMs, {
+    pairs: 20,
+    baseline: { p50: 349.5, p95: 358 },
+    candidate: { p50: 390.5, p95: 399 },
+    candidateMinusBaseline: { p50: 41, p95: 58 },
+  });
+  assert.deepEqual(compare(t, b, a, 0).visibleMs.candidateMinusBaseline, { p50: -41, p95: -24 });
+});
+
+test("a fast survivor cannot borrow the other arm's slow trials or a visible but unacknowledged click", (t) => {
+  const a = series();
+  const b = series();
+  a[0].visibleMs = 100;
+  b[0].visibleMs = 115;
+  stop(b, 1, "unknown");
+  b[1].replyMs = b[1].ackMs = null;
+  const report = compare(t, a, b, 1);
+  assert.deepEqual(report.baseline, {
+    planned: 20,
+    verified: 20,
+    failed: 0,
+    unknown: 0,
+    skipped: 0,
+  });
+  assert.deepEqual(report.candidate, {
+    planned: 20,
+    verified: 1,
+    failed: 0,
+    unknown: 1,
+    skipped: 18,
+  });
+  assert.deepEqual(report.clicks, {
+    planned: 20,
+    matched: 1,
+    baselineOnly: 19,
+    candidateOnly: 0,
+    neither: 0,
+  });
+  assert.deepEqual(report.visibleMs, {
+    pairs: 1,
+    baseline: { p50: 100, p95: 100 },
+    candidate: { p50: 115, p95: 115 },
+    candidateMinusBaseline: { p50: 15, p95: 15 },
+  });
+  assert.deepEqual(compare(t, b, a, 1).clicks, {
+    planned: 20,
+    matched: 1,
+    baselineOnly: 0,
+    candidateOnly: 19,
+    neither: 0,
+  });
+});
+
+test("a wrong hit and refused input leave no matched observations, including their skips", (t) => {
+  const a = series();
+  const b = series();
+  stop(a, 0, "fail");
+  Object.assign(a[0], { hit: "PRIVATE_MARKER", visibleMs: null, visibleSeq: null });
+  stop(b, 0, "fail");
+  Object.assign(b[0], {
+    rejected: true,
+    ackMs: null,
+    hit: null,
+    eventMs: null,
+    visibleMs: null,
+    visibleSeq: null,
+  });
+  const report = compare(t, a, b, 1);
+  assert.deepEqual(report.candidate, {
+    planned: 20,
+    verified: 0,
+    failed: 1,
+    unknown: 0,
+    skipped: 19,
+  });
+  assert.deepEqual(report.clicks, {
+    planned: 20,
+    matched: 0,
+    baselineOnly: 0,
+    candidateOnly: 0,
+    neither: 20,
+  });
+  assert.deepEqual(report.visibleMs, {
+    pairs: 0,
+    baseline: null,
+    candidate: null,
+    candidateMinusBaseline: null,
+  });
+});
+
+test("scroll and drag have separate outcomes even with all 20 clicks verified", (t) => {
+  const a = series();
+  const b = series();
+  stop(a, 20, "fail");
+  stop(b, 21, "unknown");
+  b[21].ackMs = null;
+  const report = compare(t, a, b, 1);
+  assert.equal(report.visibleMs.pairs, 20);
+  assert.deepEqual(report.scroll, { baseline: "fail", candidate: "ok" });
+  assert.deepEqual(report.drag, { baseline: "skip", candidate: "unknown" });
+});
+
+test("reject incomplete, mismatched, malformed or unreadable pairs without reporting either side", (t) => {
+  const rows = series();
+  for (const bad of [
+    series(124),
+    rows.slice(0, -1),
+    rows.concat(rows),
+    "{PRIVATE_MARKER",
+    undefined,
+  ]) {
+    compare(t, rows, bad, 2);
+  }
+  compare(t, rows.slice(0, 20), rows.slice(0, 20), 2);
+  compare(t, [rows[1], rows[0], ...rows.slice(2)], rows, 2);
+  for (const changes of [
+    { trial: 21 },
+    { action: "scroll" },
+    { target: "PRIVATE_MARKER" },
+    { destination: "PRIVATE_MARKER" },
+    { ackMs: null },
+    { visibleSeq: null },
+  ]) {
+    compare(t, rows, rows.with(21, { ...rows[21], ...changes }), 2);
+  }
 });
