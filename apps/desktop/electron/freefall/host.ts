@@ -12,7 +12,11 @@ const execFileAsync = promisify(execFile);
 const ASK_TIMEOUT_MS = 5_000;
 // The lab's control client allows a picture of this size too.
 const MAX_REPLY_BYTES = 32 * 1024 * 1024;
-const UNREADABLE = { kind: "error", message: "Freefall sent an unreadable answer" } as const;
+// The reply object owns the endpoint check, including for malformed answers.
+const unreadable = (): BrainReply => ({
+  kind: "error",
+  message: "Freefall sent an unreadable answer",
+});
 const QUIT_TIMEOUT_MS = 10_000;
 /** The port Freefall's brain uses, and the ones after it that it moves to while another program has it. */
 const FIRST_PORT = 8765;
@@ -103,7 +107,7 @@ export function createFreefallHost(
     const reply = listener
       ? askBrain(port, socket, token, request, signal, replaced)
       : Promise.resolve<BrainReply>({ kind: "no-brain" });
-    return { reply, replaced };
+    return { reply, replaced, listener };
   };
   // Kept while it works, so a second Freefall that answers too changes nothing.
   let lastPort = FIRST_PORT;
@@ -117,7 +121,8 @@ export function createFreefallHost(
     const selection = (reply: BrainReply, alternate?: typeof first) => (): BrainReply => {
       if (first.replaced() || alternate?.replaced()) return { kind: "replaced" };
       // Only the selected endpoint backs this answer after discovery ends.
-      if (reply.kind === "value") turnover.set(reply, (alternate ?? first).replaced);
+      const selected = alternate ?? first;
+      if (selected.listener) turnover.set(reply, selected.replaced);
       return reply;
     };
     const others: (typeof first)[] = [];
@@ -191,7 +196,7 @@ export function createFreefallHost(
           const look = askAt(lastPort, request, probes.signal);
           const answer = await look.reply;
           if (look.replaced()) return { kind: "replaced" };
-          if (answer.kind === "value") turnover.set(answer, look.replaced);
+          if (look.listener) turnover.set(answer, look.replaced);
           return answer;
         }
         const discovery = ++discoveriesStarted;
@@ -295,7 +300,7 @@ function askBrain(
       const newline = chunk.indexOf(10);
       const part = newline < 0 ? chunk : chunk.subarray(0, newline);
       bytes += part.length;
-      if (bytes > MAX_REPLY_BYTES) return finish(UNREADABLE);
+      if (bytes > MAX_REPLY_BYTES) return finish(unreadable());
       chunks.push(part);
       if (newline >= 0) answer();
     });
@@ -311,7 +316,7 @@ function parseReply(port: number, bytes: Buffer): BrainReply {
   try {
     reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
-    return UNREADABLE;
+    return unreadable();
   }
   if (isRecord(reply)) {
     if (typeof reply.error === "string") return { kind: "error", message: reply.error };
@@ -323,7 +328,7 @@ function parseReply(port: number, bytes: Buffer): BrainReply {
         : { kind: "value", port };
     }
   }
-  return UNREADABLE;
+  return unreadable();
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

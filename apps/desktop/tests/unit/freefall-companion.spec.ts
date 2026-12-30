@@ -89,7 +89,7 @@ function setUp() {
   const companion = new FreefallCompanion(host);
   const seen: FreefallState[] = [];
   companion.subscribe((state) => seen.push(state));
-  return { mac, companion, seen, hold };
+  return { mac, companion, seen, hold, host };
 }
 
 test("without Freefall on the Mac it says so and launches nothing", async () => {
@@ -896,6 +896,43 @@ test("an older settings read cannot undo setup while a new controller proves its
   expect(companion.state()).toEqual(READY);
   expect(companion.needsChoice()).toBe(false);
   expect(mac.did).toEqual([]);
+});
+
+test("a pending frame cannot settle a first choice before validation", async () => {
+  const { mac, companion, hold } = setUp();
+  mac.choicesMade = false;
+  await companion.check();
+  expect(companion.needsChoice()).toBe(true);
+  mac.tasks = mac.observe = { kind: "value", port: 8765 };
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+  const release = hold("observe");
+  const pending = companion.check();
+  await settle();
+  expect(mac.observed).toBe(1);
+  expect.soft(companion.needsChoice()).toBe(true);
+  release();
+  await pending;
+  expect(companion.needsChoice()).toBe(false);
+  expect(companion.state()).toEqual(READY);
+});
+
+test("an outdated frame can retire Drive without undoing a newer Ready", async () => {
+  const { host, mac, companion, hold } = await driving();
+  const frame: BrainReply = { kind: "error", message: "retired" };
+  host.replacedSince = (reply) => reply === frame;
+  mac.observe = frame;
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+  const release = hold("observe");
+  const old = companion.check();
+  await settle();
+  expect(mac.observed).toBe(2);
+  mac.readiness = undefined;
+  await companion.check();
+  expect(companion.mode()).toBe("drive");
+  release();
+  await old;
+  expect(companion.state()).toEqual(READY);
+  expect(companion.mode()).toBeUndefined();
 });
 
 test("slow checks can make progress while a newer check is pending", async () => {

@@ -17,7 +17,9 @@ interface PendingProbe {
   readonly checksAtStart: number;
   /** Last mode look when the first newer applied check began. */
   through?: number;
-  /** Recheck both replies across the final await before publishing Ready. */
+  /** Only a tasks answer that survives the final check proves setup. */
+  answered?: boolean;
+  /** A retired listener cannot prove readiness or failure. */
   replaced?: () => boolean;
 }
 
@@ -214,7 +216,7 @@ export class FreefallCompanion implements ScreenCompanion {
     let reply: BrainReply;
     try {
       reply = await this.host.ask("observe");
-      if (reply.kind === "value" && this.host.replacedSince?.(reply)) reply = { kind: "replaced" };
+      if (this.host.replacedSince?.(reply)) reply = { kind: "replaced" };
     } finally {
       this.pending.delete(probe);
       if (look === this.modeLook) this.modePendingAt = undefined;
@@ -276,7 +278,8 @@ export class FreefallCompanion implements ScreenCompanion {
       const outdated = () => check <= this.checkedThrough;
       let next = await this.inspect(outdated, probe);
       if (!next || outdated()) return;
-      if (next.status === "ready" && probe.replaced?.()) next = this.replacementState();
+      if (probe.replaced?.()) next = this.replacementState();
+      else if (probe.answered) this.choicesMade = true;
       // Starting a later check must not starve a slow one. Only a completed check supersedes
       // earlier ones, even if its result agrees with the state we are already showing.
       this.checkedThrough = check;
@@ -329,29 +332,20 @@ export class FreefallCompanion implements ScreenCompanion {
     const state = this.current;
     const look = this.modeLook;
     const replaced = () => {
+      probe.replaced = undefined;
       this.dropOldMode(state, look, probe.through);
       return outdated() ? undefined : this.replacementState();
     };
     const brain = await this.host.ask("tasks");
-    if (brain.kind === "replaced") return replaced();
+    let frame: BrainReply | undefined;
+    probe.replaced = () =>
+      !!this.host.replacedSince?.(brain) || (!!frame && !!this.host.replacedSince?.(frame));
+    if (brain.kind === "replaced" || probe.replaced()) return replaced();
     if (outdated()) return undefined;
-    // One that answers is set up. Another would open with its own welcome, so it is not opened.
-    if (brain.kind === "value") this.choicesMade = true;
-    else if (!this.choicesMade) {
-      const made = await this.host.choices.made();
-      if (outdated()) return undefined;
-      // Another check can have reached Freefall while this settings read was waiting.
-      this.choicesMade ||= made;
-    }
-    if (!this.choicesMade) return { status: "stopped" };
-
     if (brain.kind === "value") {
       // During startup the listener can still belong to the previous copy.
       // Wait for any required frame check before counting it as running.
       const missing = this.missingPermissions();
-      let frame: BrainReply | undefined;
-      probe.replaced = () =>
-        !!this.host.replacedSince?.(brain) || (!!frame && !!this.host.replacedSince?.(frame));
       if (probe.replaced()) return replaced();
       if (!missing.length || this.current.status !== "starting") this.seenRunning = true;
       // Freefall rewrites its file only when it opens or gets a request, so a permission granted
@@ -361,9 +355,10 @@ export class FreefallCompanion implements ScreenCompanion {
         if (frame.kind === "replaced" || probe.replaced()) return replaced();
         if (outdated()) return undefined;
         this.seenRunning = true;
-        if (frame.kind !== "value" || frame.port !== brain.port) {
-          return { status: "needs-permission", missing };
-        }
+      }
+      probe.answered = true;
+      if (frame && (frame.kind !== "value" || frame.port !== brain.port)) {
+        return { status: "needs-permission", missing };
       }
       return {
         status: "ready",
@@ -372,7 +367,16 @@ export class FreefallCompanion implements ScreenCompanion {
       };
     }
 
+    // An unanswered first choice would open Freefall's own welcome.
+    if (!this.choicesMade) {
+      const made = await this.host.choices.made();
+      if (probe.replaced()) return replaced();
+      if (outdated()) return undefined;
+      this.choicesMade ||= made;
+      if (!this.choicesMade) return { status: "stopped" };
+    }
     const running = await this.host.isRunning(appPath);
+    if (probe.replaced()) return replaced();
     if (outdated()) return undefined;
     if (running) {
       this.seenRunning = true;
@@ -395,6 +399,8 @@ export class FreefallCompanion implements ScreenCompanion {
         return { status: "failed", message: `Freefall could not be opened: ${reason}` };
       }
       if (outdated()) return undefined;
+      // Our own successful launch may itself replace that listener.
+      probe.replaced = undefined;
       this.launchedNow();
     }
     return this.startingUntil("Freefall did not open. Try to start it again.");

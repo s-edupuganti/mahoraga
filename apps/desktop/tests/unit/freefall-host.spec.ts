@@ -187,6 +187,149 @@ test("a replacement after inspection cannot publish Ready", async () => {
   expect(asked).toHaveLength(1);
 });
 
+for (const stage of ["before frame", "after frame", "at publication"]) {
+  test(`retired tasks cannot complete setup ${stage}`, async () => {
+    await listen(8765, (peer, n) => peer.end(n === 1 ? '{"value":[]}\n' : '{"offline":true}\n'));
+    const host = createFreefallHost({ home });
+    const path = join(home, ".freefall", "control-8765.token");
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    let changed = false;
+    let reads = 0;
+    const companion = new FreefallCompanion({
+      ...host,
+      findApp: () => home,
+      choices: {
+        ...host.choices,
+        made: async () => {
+          reads++;
+          return false;
+        },
+      },
+      isRunning: async () => false,
+      launch: async () => {
+        throw Error("unexpected launch");
+      },
+      readReadiness: () => {
+        if (!changed && stage !== "after frame") {
+          changed = true;
+          const replace = () => renameSync(path + ".next", path);
+          if (stage === "before frame") replace();
+          else queueMicrotask(replace);
+        }
+        return {
+          screenRecording: stage === "at publication",
+          accessibility: true,
+          microphone: false,
+        };
+      },
+      ask: async (request) => {
+        const reply = await host.ask(request);
+        if (request === "observe" && stage === "after frame") await rotate();
+        return reply;
+      },
+    });
+    await companion.check();
+    expect(companion.state().status).not.toBe("ready");
+    await companion.check();
+    expect(companion.needsChoice()).toBe(true);
+    expect(reads).toBe(1);
+  });
+}
+
+for (const stage of ["settings", "process", "publication", "launch"]) {
+  test(`a failed listener replaced during ${stage} cannot drive startup`, async () => {
+    const port = stage === "settings" ? 8766 : 8765;
+    await answer(port === 8766 ? '{"offline":true}' : '{"error":"retired"}', port);
+    const host = createFreefallHost({ home });
+    const path = join(home, ".freefall", `control-${port}.token`);
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    const replace = () => renameSync(path + ".next", path);
+    const events: string[] = [];
+    let first = true;
+    const companion = new FreefallCompanion({
+      ...host,
+      findApp: () => home,
+      choices: {
+        ...host.choices,
+        made: async () => {
+          events.push("settings");
+          if (stage === "settings") replace();
+          return true;
+        },
+      },
+      isRunning: async () => {
+        events.push("process");
+        if (stage === "process") replace();
+        return stage === "publication";
+      },
+      readReadiness: () => {
+        if (stage === "publication" && first) queueMicrotask(replace);
+        first = false;
+        return { screenRecording: true, accessibility: true, microphone: false };
+      },
+      launch: async () => {
+        events.push("launch");
+        if (stage === "launch") replace();
+      },
+    });
+    await companion.check();
+    expect(events).toEqual(
+      stage === "settings"
+        ? ["settings"]
+        : stage === "launch"
+          ? ["settings", "process", "launch"]
+          : ["settings", "process"],
+    );
+    expect(companion.state().status).toBe(stage === "launch" ? "starting" : "stopped");
+  });
+}
+
+test("unreadable replies each retain their own endpoint", async () => {
+  await answer("not-json");
+  const host = createFreefallHost({ home });
+  const old = await host.ask("tasks");
+  await rotate();
+  const fresh = await host.ask("observe");
+  expect(old.kind).toBe("error");
+  expect(fresh.kind).toBe("error");
+  expect(host.replacedSince?.(old)).toBe(true);
+  expect(host.replacedSince?.(fresh)).toBe(false);
+});
+
+test("refreshing a retired cached mode does not wait for the normal interval", async () => {
+  const asked = await listen(8765, (peer, n) =>
+    peer.end(n === 2 ? '{"value":{"mode":"drive"}}\n' : '{"value":{"mode":"guide"}}\n'),
+  );
+  const companion = socketCompanion();
+  await companion.check();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("drive");
+  await rotate();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("guide");
+  expect(asked).toHaveLength(3);
+});
+
+for (const reply of ['{"value":{"mode":"drive"}}', '{"error":"busy"}']) {
+  test(`a mode reply replaced before the companion resumes cannot keep Ready: ${reply}`, async () => {
+    await listen(8765, (peer, n) => peer.end((n === 1 ? '{"value":[]}' : reply) + "\n"));
+    const host = createFreefallHost({ home });
+    const companion = new FreefallCompanion({
+      ...host,
+      findApp: () => home,
+      ask: async (request) => {
+        const answer = await host.ask(request);
+        if (request === "observe") await rotate();
+        return answer;
+      },
+    });
+    await companion.check();
+    expect(companion.state().status).toBe("ready");
+    await companion.refreshMode();
+    expect(companion.state().status).toBe("stopped");
+  });
+}
+
 test("the cached mode cannot survive a replacement between two stable checks", async () => {
   const asked = await listen(8765, (peer, count) =>
     peer.end(count === 2 ? '{"value":{"mode":"drive"}}\n' : '{"value":{"mode":"guide"}}\n'),
