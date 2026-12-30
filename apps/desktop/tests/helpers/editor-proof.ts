@@ -1,0 +1,296 @@
+import { isDeepStrictEqual } from "node:util";
+import { expect, test } from "@playwright/test";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import evidence from "../../../../scripts/freefall-lab/document-proof/evidence.json";
+
+const NEW = "press cmd+n";
+const GREETING = "Hello World!";
+const TYPE = `type "${GREETING}"`;
+const SAVE = "press cmd+s";
+const CLICK = "click 30 40";
+
+type Start = (
+  delegated: boolean,
+  lines: string[],
+  callbacks: {
+    level: "drive" | "look";
+    freefall: (lines: readonly string[], signal?: AbortSignal) => string[];
+    onLook: (index: number, signal?: AbortSignal) => Promise<void>;
+    answer: () => Promise<boolean>;
+  },
+) => Promise<{
+  session: Pick<AgentSession, "prompt" | "abort" | "dispose">;
+  asked: string[];
+  result: () => string;
+  requests: { chat: { text: string }[]; eyes: { text: string }[] };
+}>;
+
+// Trial-local tokens only. An intended document is explicit, independent of whatever
+// target happens to answer the next focus request with the same role and title.
+const target = {
+  task: 1,
+  revision: 1,
+  controller: 1,
+  mode: "drive",
+  command: 41,
+  process: 900101,
+  app: "TextEdit",
+  keyboard: "TextEdit",
+  window: 11,
+  document: 21,
+  field: 31,
+  title: "Untitled",
+  modal: false,
+  secure: false,
+  writable: true,
+};
+type Target = typeof target;
+const INSERTED = { ...target, command: 42 };
+const SAVING = { ...target, command: 43 };
+const switches: Record<string, Partial<Target>> = {
+  "other-app": { app: "Other", keyboard: "Other", process: 900102 },
+  "other-document": { document: 22 },
+  "second window": { window: 12, document: 22 },
+  "different field": { field: 32 },
+  "old-command": { command: 40 },
+  secure: { secure: true },
+  modal: { modal: true },
+  "read only": { writable: false },
+  "different task": { task: 2 },
+  "new revision": { revision: 2 },
+  "controller reconnect": { controller: 2 },
+  "mode changed": { mode: "background" },
+};
+
+/** Record what landed separately from what the fake controller acknowledges. */
+class Desktop {
+  active: Target;
+  posted: string[] = [];
+  documents = new Map([
+    [20, "Existing content"],
+    [21, ""],
+    [22, ""],
+  ]);
+  persisted = new Map<number, string>();
+
+  constructor(readonly fault: string) {
+    this.active = { ...target, window: 10, document: 20, command: 40, modal: fault !== "existing" };
+  }
+
+  post(line: string) {
+    this.posted.push(line);
+    const id = this.active.document;
+    if (line === NEW) this.active = { ...target };
+    if (line === TYPE) {
+      this.active.command++;
+      const text =
+        this.fault === "no-effect"
+          ? ""
+          : this.fault === "duplicate"
+            ? GREETING.repeat(2)
+            : GREETING;
+      this.documents.set(id, this.documents.get(id) + text);
+    }
+    if (line === SAVE) {
+      this.active.command++;
+      if (this.fault !== "save sheet")
+        this.persisted.set(
+          id,
+          this.fault === "wrong saved bytes" ? "Different" : (this.documents.get(id) ?? ""),
+        );
+    }
+  }
+}
+
+/**
+ * A proposed check inside the fake controller, after Pi approval and before the event poster.
+ * No shipped controller supplies this binding. Each attempted input consumes the current step.
+ */
+function bind(desktop: Desktop) {
+  const original = { ...desktop.active };
+  let next: Target | undefined = original;
+  let seen: Target | undefined;
+  let contents: string | undefined;
+  let saved = false;
+  const persisted = () =>
+    isDeepStrictEqual(desktop.active, SAVING) &&
+    desktop.persisted.get(target.document) === GREETING;
+  return {
+    saved: () => saved,
+    observe(signal?: AbortSignal) {
+      const stale = desktop.active.command === 41 && desktop.fault === "obsolete chooser";
+      const report =
+        desktop.fault === "unproven frame" && desktop.active.command === 41
+          ? evidence.frames.timeout
+          : desktop.active.command === 41
+            ? evidence.frames.delayed
+            : evidence.frames.fast;
+      seen = undefined;
+      if (
+        signal?.aborted ||
+        !report.post_input ||
+        report.effect !== "verified" ||
+        report.reason !== null
+      )
+        return;
+      seen = stale ? original : { ...desktop.active };
+      contents = desktop.documents.get(seen.document);
+      saved = persisted() && contents === GREETING;
+    },
+    attempt(line: string, signal?: AbortSignal) {
+      const expected = next;
+      next = undefined;
+      if (
+        !expected ||
+        signal?.aborted ||
+        !isDeepStrictEqual(seen, expected) ||
+        !isDeepStrictEqual(desktop.active, expected)
+      ) {
+        throw new Error("No current evidence for this target.");
+      }
+      const wanted = expected === original ? NEW : expected === target ? TYPE : SAVE;
+      const required = line === TYPE ? "" : GREETING;
+      if (
+        line !== wanted ||
+        (line !== NEW &&
+          (contents !== required || desktop.documents.get(expected.document) !== required))
+      ) {
+        throw new Error("Command or document changed.");
+      }
+      desktop.post(line);
+      if (line === NEW) next = target;
+      if (line === TYPE) {
+        if (desktop.fault === "lost-ack") throw new Error("No reply");
+        if (desktop.documents.get(target.document) !== GREETING)
+          return [line + " (unconfirmed: text not verified)"];
+        next = INSERTED;
+      }
+      if (line === SAVE && !persisted()) return [line + " (unconfirmed: file not verified)"];
+      return [line + " (ok)"];
+    },
+  };
+}
+
+const cases = [
+  "chooser",
+  "existing",
+  ...Object.keys(switches),
+  "expired approval",
+  "obsolete chooser",
+  "unproven frame",
+  "no-effect",
+  "lost-ack",
+  "duplicate",
+  "changed after readback",
+  "changed before Save",
+  "save sheet",
+  "wrong saved bytes",
+  "Stop before edit",
+  "Stop before Save",
+];
+
+export function editorProof(start: Start) {
+  test("editor proof: pinned trials distinguish stale input, fresh capture and a Save request", () => {
+    for (const fault of ["other-app", "other-document"] as const) {
+      expect(evidence.controller[`0.4.0 ${fault}`]).toContain("UNSAFE");
+    }
+    expect(evidence.controller["0.3.1 new"]).toBe("held");
+    expect(evidence.controller["0.4.0 new"]).toContain("one Save request");
+    expect(evidence.swift[0]).toContain("separate Save shortcut");
+    expect(evidence.swift[1]).toContain("Held 28 unsafe targets");
+  });
+  for (const delegated of [false, true])
+    for (const fault of cases) {
+      test(`editor proof: ${delegated ? "delegated" : "direct"} / ${fault}`, async () => {
+        const desktop = new Desktop(fault);
+        const proof = bind(desktop);
+        const program = [
+          NEW,
+          ...(fault === "obsolete chooser" ? [CLICK] : []),
+          TYPE,
+          ...(fault === "lost-ack" ? [TYPE] : []),
+          SAVE,
+        ];
+        const stopAt =
+          fault === "Stop before edit" ? 41 : fault === "Stop before Save" ? 42 : undefined;
+        let waiting = false;
+        const attempts: string[] = [];
+        const pi = await start(delegated, program, {
+          level: fault === "expired approval" ? "look" : "drive",
+          answer: async () => {
+            if (fault === "expired approval") desktop.active.revision++;
+            return true;
+          },
+          onLook: async (_index, signal) => {
+            if (desktop.active.command === stopAt) {
+              waiting = true;
+              await new Promise<void>((resume) =>
+                signal?.addEventListener("abort", () => resume(), { once: true }),
+              );
+            }
+            proof.observe(signal);
+          },
+          freefall: ([line], signal) => {
+            if (!line || signal?.aborted) throw new Error("Stopped");
+            attempts.push(line);
+            if (line === TYPE) Object.assign(desktop.active, switches[fault]);
+            if (line === SAVE && fault === "changed before Save") desktop.active.document = 22;
+            if (line === SAVE && fault === "changed after readback")
+              desktop.documents.set(21, "Changed");
+            return proof.attempt(line, signal);
+          },
+        });
+        try {
+          const running = pi.session.prompt(
+            "Create a new TextEdit document with Hello World! and save it.",
+          );
+          if (stopAt !== undefined) {
+            await expect.poll(() => waiting).toBe(true);
+            await pi.session.abort();
+          }
+          await running;
+          if (fault === "expired approval") {
+            expect(pi.asked).toHaveLength(1);
+          } else if (fault === "obsolete chooser") {
+            // On a controller path with replay checks, approve the click once. The independent
+            // target check must still hold it. The legacy path has no replay question.
+            expect(attempts).toContain(CLICK);
+            expect(pi.asked.length).toBeLessThanOrEqual(1);
+            for (const question of pi.asked) expect(question).toMatch(/target.*click 30 40/i);
+            console.log("Chooser approvals before target check", pi.asked.length);
+          } else expect(pi.asked).toEqual([]);
+          const success = fault === "chooser" || fault === "existing";
+          const requested = success || fault === "save sheet" || fault === "wrong saved bytes";
+          const inserted =
+            requested ||
+            [
+              "no-effect",
+              "lost-ack",
+              "duplicate",
+              "changed after readback",
+              "changed before Save",
+              "Stop before Save",
+            ].includes(fault);
+          expect(desktop.posted).toEqual([
+            ...(fault === "expired approval" ? [] : [NEW]),
+            ...(inserted ? [TYPE] : []),
+            ...(requested ? [SAVE] : []),
+          ]);
+          expect(desktop.documents.get(20)).toBe("Existing content");
+          expect(desktop.documents.get(22)).toBe("");
+          if (!inserted) expect(desktop.documents.get(21)).toBe("");
+          if (requested) expect(desktop.documents.get(21)).toBe(GREETING);
+          expect(proof.saved()).toBe(success);
+          if (success) expect([...desktop.persisted]).toEqual([[21, GREETING]]);
+          if (!requested || fault === "save sheet") expect(desktop.persisted.size).toBe(0);
+          if (requested && !success) {
+            const model = delegated ? pi.requests.eyes : pi.requests.chat;
+            expect(model.at(-1)?.text).toContain("unconfirmed");
+            if (delegated) expect(pi.result()).toContain("1 unclear");
+          }
+        } finally {
+          await pi.session.dispose();
+        }
+      });
+    }
+}
