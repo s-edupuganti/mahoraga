@@ -65,9 +65,10 @@ export async function makeFreefall(
   const support = join(home, "Library", "Application Support", "Freefall");
   await mkdir(support, { recursive: true });
   await mkdir(join(home, ".freefall"), { mode: 0o700 });
-  const newBrain = (mode: string) => ({
+  const newBrain = (mode: string | undefined) => ({
     token: needsToken ? randomBytes(32).toString("hex") : undefined,
     accessibility: false,
+    refusing: false,
     mode,
   });
   let current = newBrain("background");
@@ -89,7 +90,7 @@ export async function makeFreefall(
         socket.end(`${JSON.stringify({ error: "unauthorized" })}\n`);
         return;
       }
-      const blind = op === "observe" && !asked.accessibility;
+      const blind = op === "observe" && (!asked.accessibility || asked.refusing);
       const value = op === "observe" ? { mode: asked.mode } : [];
       const reply = `${JSON.stringify(blind ? { error: "held" } : { value })}\n`;
       if (swap?.op !== op) return void socket.end(reply);
@@ -124,8 +125,13 @@ export async function makeFreefall(
       current.accessibility = true;
       await record();
     },
-    setMode: (next: string) => {
+    /** Without one it still answers a look, but does not say which mode it is in. */
+    setMode: (next: string | undefined) => {
       current.mode = next;
+    },
+    /** Whether it refuses every look, though it is connected and has its permissions. */
+    refuseLooks: (next: boolean) => {
+      current.refusing = next;
     },
     /** Whether its brain answers, as only an open and set up Freefall's does. */
     answer: (next: boolean) => {

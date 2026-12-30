@@ -18,6 +18,7 @@ import { makeFreefall } from "../helpers/freefall";
 const ready = "Ready. Your chats can use the screen.";
 const unavailable = "We couldn’t check screen access. Close setup and try again.";
 const starting = "Starting Freefall…";
+const unconfirmed = /^Freefall is connected, but has not said which mode it is in/;
 
 async function launch(home: string, appPath?: string) {
   const userDataDir = await makeUserDataDir();
@@ -145,6 +146,8 @@ test("transitions take bounded early looks, discard stale answers and stop when 
     const page = await harness.firstWindow();
     const setup = page.getByTestId("setup");
     const badge = setup.getByTestId("setup-drive").getByRole("status");
+    const done = setup.getByRole("img", { name: "Step 3, done", exact: true });
+    const apart = setup.getByText(/^Freefall’s mode above is how it clicks/);
     const close = setup.getByRole("button", { name: "Skip for now" });
     await close.click();
     await page.keyboard.press(desktopShortcut(","));
@@ -266,9 +269,39 @@ test("transitions take bounded early looks, discard stale answers and stop when 
     await expect(setup.getByText(starting)).toBeVisible();
     const waiting = await reads();
     for (let i = 0; i < 5; i++) await advance(250);
-    await expect(setup.getByText(ready)).toBeVisible();
+    await expect(setup.getByText(unconfirmed)).toBeVisible();
+    await expect(setup.getByText(ready)).toHaveCount(0);
     expect((await reads()) - waiting).toBeLessThanOrEqual(4);
-    await expect(badge).toHaveCount(0);
+    await expect(badge).toHaveText("");
+    // From here it reads once a second, as it does for a known mode.
+    const slow = await reads();
+    for (let i = 1; i <= 3; i++) {
+      await advance(1_000);
+      await expect.poll(reads).toBe(slow + i);
+      await expect(setup.getByText(unconfirmed)).toBeVisible();
+    }
+    await advance(900);
+    expect(await reads()).toBe(slow + 3);
+
+    // A mode in a word Mahoraga does not know is no mode either, also after a known one.
+    for (const mode of ["", "unknown"]) {
+      await answer({ status: "ready", mode: "guide" });
+      await advance(1_000);
+      await expect(badge).toHaveText("Guide is on");
+      await expect(setup.getByText(ready)).toBeVisible();
+      await expect(done).toBeVisible();
+      await expect(apart).toBeVisible();
+      await answer({ status: "ready", mode });
+      await advance(1_000);
+      for (let i = 0; i < 5; i++) await advance(250);
+      await expect(setup.getByText(unconfirmed)).toBeVisible();
+      await expect(setup.getByText(ready)).toHaveCount(0);
+      await expect(done).toHaveCount(0);
+      await expect(apart).toHaveCount(0);
+      await expect(badge).toHaveText("");
+      await expect(setup.getByRole("button", { name: "Turn on Drive" })).toBeEnabled();
+      await expect(setup.getByRole("button", { name: "Use Background" })).toBeEnabled();
+    }
     await answer({ status: "needs-permission" });
     await advance(1_000);
     await expect(setup.getByText("Freefall is waiting for permission.")).toBeVisible();

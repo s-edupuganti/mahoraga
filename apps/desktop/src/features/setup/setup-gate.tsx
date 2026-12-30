@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
+import { asScreenMode } from "../../../contracts/screen-tools";
 import type { ScreenSetup } from "../../../contracts/setup";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
 import { onOpenSetup } from "./open-setup";
@@ -81,7 +82,9 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
       reading = true;
       armDeadline();
       const request = revision;
-      const finish = (next?: ScreenSetup | null) => {
+      const finish = (reply?: ScreenSetup | null) => {
+        // The mode is Freefall's own word. One Mahoraga does not know counts as none.
+        const next = reply && { ...reply, mode: asScreenMode(reply.mode) };
         reading = false;
         if (!live || changing) return;
         window.clearTimeout(timer);

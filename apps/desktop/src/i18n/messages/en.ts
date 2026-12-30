@@ -389,6 +389,8 @@ export const en = {
   "setup.screen.status.ready": "Ready. Your chats can use the screen.",
   "setup.screen.practising":
     "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, pick a mode below.",
+  "setup.screen.unconfirmed":
+    "Freefall is connected, but has not said which mode it is in, so your chats may not be able to use the screen. If this stays, pick a mode below.",
   "setup.screen.mode": "Freefall’s mode",
   "setup.screen.mode.why":
     "Drive (recommended) uses your real mouse and keyboard; Esc twice stops it. Background leaves them to you, but does not work in every app.",
