@@ -1,7 +1,8 @@
 import type { DesktopNotificationPermissionStatus } from "../../contracts/ipc";
 
 const POLL_MS = 500;
-const POLLS = 10;
+/** For the whole wait, however slow each read of the status is. */
+const WAIT_MS = 5_000;
 
 export interface MacOsNotifications {
   /** Asks through the status helper; undefined when there is none. */
@@ -22,11 +23,12 @@ export async function requestFromMacOs(
   const answer = await macOs.ask();
   if (answer !== "default") return answer;
   macOs.connect();
-  for (let poll = 0; poll < POLLS; poll += 1) {
-    await macOs.pause(POLL_MS);
-    const status = await macOs.status();
+  const over = macOs.pause(WAIT_MS).then(() => "over" as const);
+  for (;;) {
+    if ((await Promise.race([over, macOs.pause(POLL_MS)])) === "over") return "default";
+    const status = await Promise.race([over, macOs.status().catch(() => undefined)]);
+    if (status === "over") return "default";
     // A status that cannot be read says nothing: the question may still be on the screen.
     if (status === "granted" || status === "denied") return status;
   }
-  return "default";
 }
