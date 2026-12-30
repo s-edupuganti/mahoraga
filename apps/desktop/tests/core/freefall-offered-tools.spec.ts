@@ -29,13 +29,16 @@ const WHOLE_TASKS = [screen("run_task"), "screen_task"];
 /** Stands in for Ollama: it has no model until one is added. */
 async function startLocalModels() {
   const models: string[] = [];
+  let lookups = 0;
   const server = createServer((_request, response) => {
+    lookups += 1;
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   return {
     models,
+    lookups: () => lookups,
     address: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     close: () => new Promise((done) => server.close(done)),
   };
@@ -105,7 +108,7 @@ test("the model is offered only the screen tools that can work", async () => {
           baseUrl: server.baseUrl,
           api: "openai-completions",
           apiKey: "unused",
-          models: [{ id: "scripted" }],
+          models: [{ id: "scripted" }, { id: "eyes", input: ["text", "image"] }],
         },
       },
     }),
@@ -150,7 +153,10 @@ test("the model is offered only the screen tools that can work", async () => {
       const window = await firstRun.firstWindow();
       const setLevel = (level: PermissionLevel) =>
         window.evaluate((next) => globalThis.window.piApp?.setPermissionLevel(next), level);
+      const setScreenModel = (model: { provider: string; modelId: string } | null) =>
+        window.evaluate((next) => globalThis.window.piApp?.setScreenModel(next), model);
       await createNamedThread(window, TITLE);
+      await setScreenModel({ provider: "scripted-test", modelId: "eyes" });
       // The first message waits for Freefall's tools only once Freefall is ready.
       await expect
         .poll(
@@ -162,9 +168,17 @@ test("the model is offered only the screen tools that can work", async () => {
         )
         .toBeGreaterThan(0);
 
+      await test.step("another model at the screen does not wait for the local model", async () => {
+        const offered = await (await send(window, "Handed over")).offered();
+        expect(offered).toEqual([["screen_work"]]);
+        expect(local.lookups()).toBe(0);
+        await setScreenModel(null);
+      });
+
       await test.step("a local model that is not there leaves out whole tasks", async () => {
         const [offered] = await (await send(window, "No local model")).offered();
-        expectOnly(offered, LOOK_AND_ACT, [...WHOLE_TASKS, screen("point")]);
+        expectOnly(offered, LOOK_AND_ACT, [...WHOLE_TASKS, screen("point"), "screen_work"]);
+        expect(local.lookups()).toBe(1);
       });
 
       await test.step("they are back once the model is on this Mac", async () => {

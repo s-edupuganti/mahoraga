@@ -4,6 +4,7 @@ import {
   freefallToolName,
   SCREEN_ACT_TOOLS,
   SCREEN_TASK,
+  SCREEN_WORK,
   screenToolName,
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
@@ -58,22 +59,36 @@ export function createFreefallExtension(
     // The tools this took from the model. Unknown when Pi has just restored a thread's own list,
     // which lacks what an earlier run took.
     let taken: Set<string> | undefined;
-    // The server stays connected, so a change counts from the very next request.
-    const offer = async () => {
-      const talk = level() === "talk";
-      const tools = pi
+    const screenTools = () =>
+      pi
         .getAllTools()
         .filter(
           ({ name, exposure }) =>
             surfaceOf(name) === "screen" && (exposure === "direct" || exposure === "model-only"),
         )
         .map(({ name }) => name);
+    // The hand-over is offered only while another model works the screen, and that one never does
+    // whole tasks. Mahoraga's own handlers run before these, so this is about the next request.
+    const mayRunTasks = (tools: readonly string[]) =>
+      level() !== "talk" &&
+      !tools.includes(SCREEN_WORK) &&
+      tools.some((name) => WHOLE_TASKS.has(name));
+    // The server stays connected, so a change counts from the very next request.
+    const offer = async () => {
+      let tools = screenTools();
       if (!taken) {
         const offered = new Set(pi.getActiveTools());
         taken = new Set(tools.filter((name) => !offered.has(name)));
       }
       if (tools.length === 0) return;
-      const runsTasks = !talk && (await companion.runsTasks());
+      let runsTasks = false;
+      // Asking can take a second or more, so only when the answer matters.
+      if (mayRunTasks(tools)) {
+        const answer = await companion.runsTasks();
+        tools = screenTools();
+        runsTasks = answer && mayRunTasks(tools);
+      }
+      const talk = level() === "talk";
       // Read after the wait, so nothing that changed meanwhile is undone.
       const active = new Set(pi.getActiveTools());
       let changed = false;
