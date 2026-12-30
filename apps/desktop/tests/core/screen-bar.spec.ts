@@ -22,10 +22,12 @@ const screen = (tool: string) => `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_${too
 const LOOK = { tool: screen("observe"), args: {} };
 const LIVE = { tool: screen("set_mode"), args: { mode: "background" } };
 const ACT = { tool: screen("act"), args: { lines: ["open Calculator"] } };
+const COMMAND = { tool: "bash", args: { command: "sleep 4" } };
 
-const placeOf = ({ electronApp }: DesktopHarness) =>
-  electronApp.evaluate(({ BrowserWindow, screen: displays }) => {
-    const window = BrowserWindow.getAllWindows()[0]!;
+const placeOf = ({ electronApp }: DesktopHarness, id?: number) =>
+  electronApp.evaluate(({ BrowserWindow, screen: displays }, windowId) => {
+    const window =
+      windowId === undefined ? BrowserWindow.getAllWindows()[0]! : BrowserWindow.fromId(windowId)!;
     const bounds = window.getBounds();
     const area = displays.getDisplayMatching(bounds).workArea;
     return {
@@ -38,7 +40,26 @@ const placeOf = ({ electronApp }: DesktopHarness) =>
         bounds.x + bounds.width <= area.x + area.width &&
         bounds.y + bounds.height <= area.y + area.height,
     };
-  });
+  }, id);
+
+async function openSecondWindow({ electronApp }: DesktopHarness) {
+  const ids = () =>
+    electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(({ id }) => id));
+  const known = new Set(electronApp.windows());
+  const [firstId = 0] = await ids();
+  await electronApp.evaluate(({ BrowserWindow }, id) => {
+    BrowserWindow.fromId(id)!.webContents.sendInputEvent({
+      type: "keyDown",
+      keyCode: "n",
+      modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"],
+    });
+  }, firstId);
+  await expect.poll(() => electronApp.windows().length).toBe(2);
+  const page = electronApp.windows().find((candidate) => !known.has(candidate))!;
+  await expect(page.getByTestId("composer")).toBeVisible();
+  const secondId = (await ids()).find((id) => id !== firstId)!;
+  return { page, firstId, secondId };
+}
 
 async function start(level: string, steps: readonly ScriptedReply[]) {
   const userDataDir = await makeUserDataDir();
@@ -109,6 +130,7 @@ async function start(level: string, steps: readonly ScriptedReply[]) {
     harness,
     page,
     before,
+    freefall,
     bar: page.getByTestId("screen-bar"),
     send: async (message: string) => {
       const composer = page.getByTestId("composer");
@@ -201,6 +223,87 @@ test("a run that only looks never shrinks the window", async () => {
         (globalThis as { __screenBarSizes?: { width: number; onTop: boolean }[] }).__screenBarSizes,
     );
     expect(sizes?.filter(({ width, onTop }) => width < 560 || onTop)).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("terminal work gives the window back while the run goes on, and the next screen step shrinks it", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT, COMMAND, ACT, LOOK, COMMAND]);
+  const running = () => app.page.getByTestId("send").getAttribute("aria-label");
+  try {
+    await app.send("Open Calculator, then run a command.");
+    await app.expectBar();
+    await app.release();
+    await app.expectBack();
+    expect(await running()).not.toBe("Send message");
+    await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
+
+    await app.hold();
+    await app.expectBar();
+    await app.release();
+    await app.expectBack();
+    await expect(app.page.getByTestId("transcript")).toContainText(DONE);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a stopped Freefall gives the window back with its Reopen button, while the run goes on", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT, ACT, COMMAND]);
+  try {
+    await app.send("Open Calculator twice.");
+    await app.expectBar();
+    await app.freefall.stop();
+    await app.release();
+    await app.expectBack();
+    await expect(
+      app.page.getByRole("button", { name: "Reopen Freefall to continue" }),
+    ).toBeVisible();
+    await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
+    await expect(app.page.getByTestId("transcript")).toContainText(DONE);
+  } finally {
+    await app.close();
+  }
+});
+
+test("only the window that shows the thread shrinks, and none does when no window shows it", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  try {
+    const other = await getDesktopState(app.page);
+    await createNamedThread(app.page, "Acting thread");
+    const { page, firstId, secondId } = await openSecondWindow(app.harness);
+    const show = (window: typeof page) =>
+      window.evaluate((target) => globalThis.window.piApp?.selectSession(target), {
+        workspaceId: other.selectedWorkspaceId,
+        sessionId: other.selectedSessionId,
+      });
+    // The second window opened last, so it is the active one. It shows another thread.
+    await show(page);
+    const secondBefore = await placeOf(app.harness, secondId);
+    await app.send("Open Calculator.");
+    await expect
+      .poll(() => placeOf(app.harness, firstId))
+      .toMatchObject({ bounds: { width: 420, height: 64 }, onTop: true });
+    expect((await placeOf(app.harness, secondId)).bounds).toEqual(secondBefore.bounds);
+    await expect(page.getByTestId("screen-bar")).toHaveCount(0);
+    await app.release();
+    await expect
+      .poll(() => placeOf(app.harness, firstId))
+      .toMatchObject({ bounds: app.before.bounds, onTop: false });
+
+    await app.hold();
+    await app.send("Do it again.");
+    await show(app.page);
+    await expect(app.bar).toHaveCount(0);
+    await app.page.waitForTimeout(3_000);
+    for (const id of [firstId, secondId]) {
+      expect(await placeOf(app.harness, id)).toMatchObject({ onTop: false });
+    }
+    await app.release();
   } finally {
     await app.close();
   }

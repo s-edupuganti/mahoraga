@@ -2,12 +2,21 @@ import type { BrowserWindow, Rectangle } from "electron";
 import { sessionKey, type SessionDriverEvent, type SessionRef } from "@pi-gui/session-driver";
 import type { DesktopAppState } from "../../contracts/desktop-state";
 import { desktopIpc, type ScreenBarState } from "../../contracts/ipc";
-import { SCREEN_ACT_TOOLS, screenToolName } from "../../contracts/screen-tools";
+import {
+  foundFreefallStopped,
+  freefallStepOf,
+  screenOutcomeOf,
+  type ScreenOutcome,
+} from "../../contracts/screen-outcome";
+import { SCREEN_ACT_TOOLS, SCREEN_LOOK_TOOLS, screenToolName } from "../../contracts/screen-tools";
 import { screenRowWords } from "../../contracts/screen-words";
+import { surfaceOf } from "../../contracts/tool-surface";
 
 export const SCREEN_BAR_SIZE = { width: 420, height: 64 } as const;
 const EDGE_GAP = 12;
 const SETTLE_MS = 250;
+/** How long the bar waits for another screen step once the agent does something else. */
+const LEAVE_MS = 1_000;
 
 export function barBounds(area: Rectangle): Rectangle {
   const width = Math.min(SCREEN_BAR_SIZE.width, area.width);
@@ -32,61 +41,98 @@ export function reachableBounds(bounds: Rectangle, area: Rectangle): Rectangle {
 interface ScreenRun {
   readonly sessionRef: SessionRef;
   readonly unsettled: Set<string>;
+  /** Screen steps still running, by call. */
+  readonly onScreen: Map<string, { readonly toolName: string; readonly input: unknown }>;
+  /** Other steps still running, without the scripts that make screen steps. */
+  readonly offScreen: Set<string>;
   acted: boolean;
+  /** The agent went on to something other than the screen. */
+  leaving: boolean;
   asking: boolean;
   dismissed: boolean;
-  step: { readonly callId: string; readonly toolName: string; readonly input: unknown };
-  words: string | undefined;
+  /** The last action's call and words; a look at its result does not replace them. */
+  named: { readonly callId: string; readonly words: string | undefined } | undefined;
 }
 
 const makesRoom = (run: ScreenRun) => run.acted && !run.asking && !run.dismissed;
 const isUnsettled = (run: ScreenRun) =>
   run.unsettled.size > 0 && !run.acted && !run.asking && !run.dismissed;
 
+const NOT_DONE: ReadonlySet<ScreenOutcome | undefined> = new Set<ScreenOutcome>([
+  "stopped",
+  "failed",
+  "partly",
+]);
+
+const looks = (step: { readonly toolName: string; readonly input: unknown }) =>
+  SCREEN_LOOK_TOOLS.has(screenToolName(freefallStepOf(step).toolName) ?? "");
+
 export class ScreenRuns {
   private readonly runs = new Map<string, ScreenRun>();
 
-  get shown(): Pick<ScreenRun, "sessionRef" | "words"> | undefined {
-    return [...this.runs.values()].filter(makesRoom).at(-1);
+  /** The runs that want their window small, oldest first. */
+  get shown(): readonly { readonly sessionRef: SessionRef; readonly words: string | undefined }[] {
+    return [...this.runs.values()]
+      .filter(makesRoom)
+      .map(({ sessionRef, named }) => ({ sessionRef, words: named?.words }));
   }
 
   get unsettled(): boolean {
     return [...this.runs.values()].some(isUnsettled);
   }
 
+  get leaving(): boolean {
+    return [...this.runs.values()].some((run) => run.leaving);
+  }
+
   sessionEvent(event: SessionDriverEvent): void {
     const key = sessionKey(event.sessionRef);
     switch (event.type) {
       case "toolStarted": {
-        const { callId, toolName, input, sessionRef } = event;
-        const step = { callId, toolName, input };
-        const words = screenRowWords({ toolName, input, status: "running" });
-        const run = this.runs.get(key) ?? {
+        const { callId, toolName, input, parentCallId, sessionRef } = event;
+        const run: ScreenRun = this.runs.get(key) ?? {
           sessionRef,
-          unsettled: new Set<string>(),
+          unsettled: new Set(),
+          onScreen: new Map(),
+          offScreen: new Set(),
           acted: false,
+          leaving: false,
           asking: false,
           dismissed: false,
-          step,
-          words,
+          named: undefined,
         };
-        run.step = step;
-        run.words = words;
-        if (SCREEN_ACT_TOOLS.has(screenToolName(toolName) ?? "")) run.unsettled.add(callId);
         this.runs.set(key, run);
+        if (surfaceOf(toolName) !== "screen") {
+          run.offScreen.add(callId);
+          run.leaving = run.acted && run.onScreen.size === 0;
+          break;
+        }
+        const step = { toolName, input };
+        run.onScreen.set(callId, step);
+        if (parentCallId !== undefined) run.offScreen.delete(parentCallId);
+        run.leaving = false;
+        if (!looks(step)) {
+          run.named = { callId, words: screenRowWords({ ...step, status: "running" }) };
+        }
+        if (SCREEN_ACT_TOOLS.has(screenToolName(toolName) ?? "")) run.unsettled.add(callId);
         break;
       }
       case "toolFinished": {
+        const { callId, success, output } = event;
         const run = this.runs.get(key);
         if (!run) break;
-        if (run.unsettled.delete(event.callId) && event.success) run.acted = true;
-        if (run.step.callId === event.callId) {
-          run.words = screenRowWords({
-            ...run.step,
-            status: event.success ? "success" : "error",
-            output: event.output,
-          });
-        }
+        run.offScreen.delete(callId);
+        const asked = run.onScreen.get(callId);
+        if (!asked) break;
+        run.onScreen.delete(callId);
+        const step = { ...asked, status: success ? "success" : "error", output } as const;
+        const mayHaveActed = run.unsettled.delete(callId) && success;
+        if (!success || NOT_DONE.has(screenOutcomeOf(step)) || foundFreefallStopped(step)) {
+          // What went wrong, and the button that helps, are in the full window.
+          run.acted = false;
+        } else if (mayHaveActed) run.acted = true;
+        run.leaving = run.acted && run.onScreen.size === 0 && run.offScreen.size > 0;
+        if (run.named?.callId === callId) run.named = { callId, words: screenRowWords(step) };
         break;
       }
       case "sessionUpdated":
@@ -122,6 +168,14 @@ export class ScreenRuns {
     }
   }
 
+  leave(): void {
+    for (const run of this.runs.values()) {
+      if (!run.leaving) continue;
+      run.leaving = false;
+      run.acted = false;
+    }
+  }
+
   dismiss(): void {
     for (const run of this.runs.values()) {
       if (makesRoom(run)) run.dismissed = true;
@@ -138,6 +192,7 @@ export interface ScreenBar {
 }
 
 interface ShrunkWindow {
+  readonly sessionRef: SessionRef;
   readonly window: BrowserWindow;
   readonly bounds: Rectangle;
   readonly minimumSize: readonly number[];
@@ -146,12 +201,12 @@ interface ShrunkWindow {
 }
 
 export function createScreenBar(options: {
-  readonly window: () => BrowserWindow | null;
+  /** The window that shows this thread, if one does. */
+  readonly windowShowing: (sessionRef: SessionRef) => BrowserWindow | null;
   readonly workAreaOf: (bounds: Rectangle) => Rectangle;
 }): ScreenBar {
   const runs = new ScreenRuns();
   let shrunk: ShrunkWindow | undefined;
-  let settling: ReturnType<typeof setTimeout> | undefined;
 
   const publish = (window: BrowserWindow, state: ScreenBarState | null) => {
     const { webContents } = window;
@@ -166,8 +221,8 @@ export function createScreenBar(options: {
     if (process.platform === "darwin") window.setWindowButtonVisibility(!on);
   };
 
-  const shrink = (words: string | undefined) => {
-    const window = options.window();
+  const shrink = ({ sessionRef, words }: ScreenRuns["shown"][number]) => {
+    const window = options.windowShowing(sessionRef);
     if (!window || window.isDestroyed() || window.isMinimized() || window.isFullScreen()) return;
     const bounds = window.getBounds();
     const [width = bounds.width, height = bounds.height] = window.getContentSize();
@@ -178,6 +233,7 @@ export function createScreenBar(options: {
     };
     window.once("closed", closed);
     shrunk = {
+      sessionRef,
       window,
       bounds,
       minimumSize: window.getMinimumSize(),
@@ -202,23 +258,40 @@ export function createScreenBar(options: {
     publish(window, null);
   };
 
+  const after = (ms: number, change: () => void) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return (wanted: boolean) => {
+      if (!wanted) {
+        clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        update(change);
+      }, ms);
+    };
+  };
+  const settleSoon = after(SETTLE_MS, () => runs.settle());
+  const leaveSoon = after(LEAVE_MS, () => runs.leave());
+
   const update = (change: () => void) => {
     try {
       change();
-      if (!runs.unsettled) {
-        clearTimeout(settling);
-        settling = undefined;
-      } else {
-        settling ??= setTimeout(() => {
-          settling = undefined;
-          update(() => runs.settle());
-        }, SETTLE_MS);
-      }
-      const run = runs.shown;
-      if (!run) restore();
-      else if (!shrunk) shrink(run.words);
-      else if (shrunk.state.words !== run.words) {
-        shrunk.state = { ...shrunk.state, words: run.words };
+      settleSoon(runs.unsettled);
+      leaveSoon(runs.leaving);
+      const { shown } = runs;
+      const key = shrunk && sessionKey(shrunk.sessionRef);
+      const current = shown.find(({ sessionRef }) => sessionKey(sessionRef) === key);
+      if (!current) {
+        restore();
+        // Only one window is a bar at a time, as they would cover each other.
+        for (const run of [...shown].reverse()) {
+          shrink(run);
+          if (shrunk) break;
+        }
+      } else if (shrunk && shrunk.state.words !== current.words) {
+        shrunk.state = { ...shrunk.state, words: current.words };
         publish(shrunk.window, shrunk.state);
       }
     } catch (error) {
@@ -231,6 +304,6 @@ export function createScreenBar(options: {
     stateChanged: (state) => update(() => runs.stateChanged(state)),
     leave: () => update(() => runs.dismiss()),
     stateFor: (window) => (shrunk?.window === window ? shrunk.state : null),
-    runIn: (window) => (shrunk?.window === window ? runs.shown?.sessionRef : undefined),
+    runIn: (window) => (shrunk?.window === window ? shrunk.sessionRef : undefined),
   };
 }

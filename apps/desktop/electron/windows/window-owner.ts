@@ -206,24 +206,29 @@ export class WindowOwner {
   }
 
   isSessionVisibleInAnotherWindow(sessionRef: SessionRef): boolean {
-    for (const window of this.windows) {
-      if (!canPublishToWindow(window) || window.isMinimized() || !window.isVisible()) {
-        continue;
-      }
-      const webContentsId = window.webContents.id;
-      if (webContentsId === this.activeActionWebContentsId) {
-        continue;
-      }
-      const view = this.views.get(webContentsId);
-      if (
-        view?.activeView === "threads" &&
-        view.selectedWorkspaceId === sessionRef.workspaceId &&
-        view.selectedSessionId === sessionRef.sessionId
-      ) {
-        return true;
-      }
-    }
-    return false;
+    return [...this.windows].some(
+      (window) =>
+        this.showsSession(window, sessionRef) &&
+        window.isVisible() &&
+        window.webContents.id !== this.activeActionWebContentsId,
+    );
+  }
+
+  /** The window that has this thread open, the active one first; never a minimized one. */
+  windowShowing(sessionRef: SessionRef): BrowserWindow | null {
+    const shows = (window: BrowserWindow) => this.showsSession(window, sessionRef);
+    const active = this.active();
+    return active && shows(active) ? active : ([...this.windows].find(shows) ?? null);
+  }
+
+  private showsSession(window: BrowserWindow, sessionRef: SessionRef): boolean {
+    if (!canPublishToWindow(window) || window.isMinimized()) return false;
+    const view = this.views.get(window.webContents.id);
+    return (
+      view?.activeView === "threads" &&
+      view.selectedWorkspaceId === sessionRef.workspaceId &&
+      view.selectedSessionId === sessionRef.sessionId
+    );
   }
 
   activate(window: BrowserWindow): void {

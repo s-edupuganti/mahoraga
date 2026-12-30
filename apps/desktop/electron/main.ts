@@ -1086,7 +1086,7 @@ app
     );
     screenCompanion.start();
     const screenBar = createScreenBar({
-      window: () => mainWindow,
+      windowShowing: (sessionRef) => windowOwner.windowShowing(sessionRef),
       workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
     });
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);

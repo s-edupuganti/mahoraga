@@ -67,10 +67,10 @@ for (const tool of ["act", "point", "run_task"]) {
   test(`${tool} makes room once it is known to run`, () => {
     const runs = new ScreenRuns();
     runs.sessionEvent(started(screen(tool)));
-    expect(runs.shown).toBeUndefined();
+    expect(runs.shown.at(-1)).toBeUndefined();
     expect(runs.unsettled).toBe(true);
     runs.settle();
-    expect(runs.shown?.sessionRef).toEqual(first);
+    expect(runs.shown.at(-1)?.sessionRef).toEqual(first);
   });
 }
 
@@ -82,7 +82,7 @@ test("looking, asking about the screen and other tools never make room", () => {
     expect(runs.unsettled).toBe(false);
     runs.settle();
     runs.sessionEvent(finished(true));
-    expect(runs.shown).toBeUndefined();
+    expect(runs.shown.at(-1)).toBeUndefined();
   }
 });
 
@@ -91,12 +91,12 @@ test("a quick step that succeeds makes room, and a blocked or failed one does no
   blocked.sessionEvent(started(screen("act")));
   blocked.sessionEvent(finished(false, "c1", text(levelTooLowReason("screen", "act", "talk"))));
   blocked.settle();
-  expect(blocked.shown).toBeUndefined();
+  expect(blocked.shown.at(-1)).toBeUndefined();
 
   const quick = new ScreenRuns();
   quick.sessionEvent(started(screen("act")));
   quick.sessionEvent(finished(true));
-  expect(quick.shown).toBeDefined();
+  expect(quick.shown.at(-1)).toBeDefined();
 });
 
 test("a question holds the window at full size, and only a yes shrinks it", () => {
@@ -106,12 +106,12 @@ test("a question holds the window at full size, and only a yes shrinks it", () =
     runs.stateChanged(appState({ asking: true }));
     expect(runs.unsettled).toBe(false);
     runs.settle();
-    expect(runs.shown).toBeUndefined();
+    expect(runs.shown.at(-1)).toBeUndefined();
     runs.stateChanged(appState());
     expect(runs.unsettled).toBe(true);
     if (!yes) runs.sessionEvent(finished(false));
     runs.settle();
-    expect(runs.shown !== undefined).toBe(yes);
+    expect(runs.shown.at(-1) !== undefined).toBe(yes);
   }
 });
 
@@ -120,9 +120,9 @@ test("a later question brings the window back until it is answered", () => {
   runs.sessionEvent(started(screen("act")));
   runs.settle();
   runs.stateChanged(appState({ asking: true }));
-  expect(runs.shown).toBeUndefined();
+  expect(runs.shown.at(-1)).toBeUndefined();
   runs.stateChanged(appState());
-  expect(runs.shown).toBeDefined();
+  expect(runs.shown.at(-1)).toBeDefined();
 });
 
 const endings: readonly (readonly [string, (runs: ScreenRuns) => void])[] = [
@@ -160,12 +160,12 @@ for (const [how, end] of endings) {
     const runs = new ScreenRuns();
     runs.sessionEvent(started(screen("act")));
     runs.settle();
-    expect(runs.shown).toBeDefined();
+    expect(runs.shown.at(-1)).toBeDefined();
     end(runs);
-    expect(runs.shown).toBeUndefined();
+    expect(runs.shown.at(-1)).toBeUndefined();
     runs.sessionEvent(started(screen("act"), "c2"));
     runs.settle();
-    expect(runs.shown).toBeDefined();
+    expect(runs.shown.at(-1)).toBeDefined();
   });
 }
 
@@ -176,11 +176,11 @@ test("a person who opens the window keeps it for the rest of that run", () => {
   runs.dismiss();
   runs.sessionEvent(started(screen("act"), "c2"));
   runs.settle();
-  expect(runs.shown).toBeUndefined();
+  expect(runs.shown.at(-1)).toBeUndefined();
   runs.sessionEvent(failed());
   runs.sessionEvent(started(screen("act"), "c3"));
   runs.settle();
-  expect(runs.shown).toBeDefined();
+  expect(runs.shown.at(-1)).toBeDefined();
 });
 
 test("the window waits for every run that uses the screen", () => {
@@ -190,22 +190,117 @@ test("the window waits for every run that uses the screen", () => {
   runs.sessionEvent(started(screen("act"), "c1", second));
   runs.settle();
   runs.sessionEvent(failed(first));
-  expect(runs.shown?.sessionRef).toEqual(second);
+  expect(runs.shown.at(-1)?.sessionRef).toEqual(second);
   runs.sessionEvent(failed(second));
-  expect(runs.shown).toBeUndefined();
+  expect(runs.shown.at(-1)).toBeUndefined();
 });
 
 test("the bar says what the thread's row says", () => {
   const runs = new ScreenRuns();
   runs.sessionEvent(started(screen("act")));
   runs.settle();
-  expect(runs.shown?.words).toBe("Screen step: open Calculator");
+  expect(runs.shown.at(-1)?.words).toBe("Screen step: open Calculator");
   runs.sessionEvent(
     finished(true, "c1", { ...text("open Calculator (ok)"), details: { screenMode: "drive" } }),
   );
-  expect(runs.shown?.words).toBe("Acted: open Calculator");
+  expect(runs.shown.at(-1)?.words).toBe("Acted: open Calculator");
+});
+
+test("the bar keeps naming the last action while the agent looks at the result", () => {
+  const runs = new ScreenRuns();
+  runs.sessionEvent(started(screen("act")));
+  runs.sessionEvent(
+    finished(true, "c1", { ...text("open Calculator (ok)"), details: { screenMode: "drive" } }),
+  );
+  for (const [index, tool] of ["observe", "decide", "task_status", "tasks"].entries()) {
+    const callId = `look-${index}`;
+    runs.sessionEvent(started(screen(tool), callId));
+    expect(runs.shown.at(-1)?.words).toBe("Acted: open Calculator");
+    runs.sessionEvent(finished(true, callId, text("{}")));
+    expect(runs.shown.at(-1)?.words).toBe("Acted: open Calculator");
+  }
+  runs.sessionEvent({ ...started("screen_do", "look"), input: {} } as SessionDriverEvent);
+  expect(runs.shown.at(-1)?.words).toBe("Acted: open Calculator");
+});
+
+const UNFINISHED: readonly (readonly [string, boolean, unknown])[] = [
+  ["finds Freefall stopped", true, text("open Calculator (error: mode_unavailable)")],
+  ["is refused", true, text("open Calculator (denied: needs a yes)")],
+  ["fails", false, text("Connection closed")],
+];
+for (const [how, success, output] of UNFINISHED) {
+  test(`the window comes back at once when a screen step ${how}, until one works again`, () => {
+    const runs = new ScreenRuns();
+    runs.sessionEvent(started(screen("act")));
+    runs.sessionEvent(finished(true));
+    expect(runs.shown.at(-1)).toBeDefined();
+    runs.sessionEvent(started(screen("act"), "c2"));
+    runs.sessionEvent(finished(success, "c2", output));
+    expect(runs.shown.at(-1)).toBeUndefined();
+    expect(runs.unsettled).toBe(false);
+    runs.sessionEvent(started(screen("act"), "c3"));
+    runs.sessionEvent(finished(true, "c3"));
+    expect(runs.shown.at(-1)).toBeDefined();
+  });
+}
+
+test("a screen step that never worked does not shrink the window, though its reply came", () => {
+  const runs = new ScreenRuns();
+  runs.sessionEvent(started(screen("act")));
+  runs.sessionEvent(finished(true, "c1", text("open Calculator (error: mode_unavailable)")));
+  runs.settle();
+  expect(runs.shown.at(-1)).toBeUndefined();
+});
+
+for (const tool of ["bash", "read", "codemode"]) {
+  test(`moving on to ${tool} gives the window back, unless a screen step follows in time`, () => {
+    const runs = new ScreenRuns();
+    runs.sessionEvent(started(screen("act")));
+    runs.sessionEvent(finished(true));
+    expect(runs.leaving).toBe(false);
+
+    runs.sessionEvent(started(tool, "c2"));
+    expect(runs.leaving).toBe(true);
+    expect(runs.shown.at(-1)?.words).toBe("Screen step: open Calculator");
+    runs.sessionEvent(started(screen("observe"), "c3"));
+    expect(runs.leaving).toBe(false);
+    runs.sessionEvent(finished(true, "c3", text("{}")));
+
+    // A quick command ends before the delay does, and still counts as moving on.
+    runs.sessionEvent(started(tool, "c4"));
+    runs.sessionEvent(finished(true, "c4", text("")));
+    expect(runs.leaving).toBe(true);
+    runs.leave();
+    expect(runs.shown.at(-1)).toBeUndefined();
+    expect(runs.leaving).toBe(false);
+
+    runs.sessionEvent(started(screen("act"), "c5"));
+    runs.sessionEvent(finished(true, "c5"));
+    expect(runs.shown.at(-1)).toBeDefined();
+  });
+}
+
+test("a command beside a screen step gives the window back once the screen step is over", () => {
+  const runs = new ScreenRuns();
+  runs.sessionEvent(started(screen("act")));
   runs.sessionEvent(started("bash", "c2"));
-  expect(runs.shown?.words).toBeUndefined();
+  runs.settle();
+  expect(runs.leaving).toBe(false);
+  runs.sessionEvent(finished(true));
+  expect(runs.leaving).toBe(true);
+});
+
+test("a script that works the screen keeps the bar between its steps", () => {
+  const runs = new ScreenRuns();
+  const inner = (tool: string, callId: string) =>
+    ({ ...started(tool, `s/${callId}`), parentCallId: "s" }) as SessionDriverEvent;
+  runs.sessionEvent(started("codemode", "s"));
+  runs.sessionEvent(inner(screen("act"), "1"));
+  runs.sessionEvent(finished(true, "s/1"));
+  expect(runs.shown.at(-1)).toBeDefined();
+  expect(runs.leaving).toBe(false);
+  runs.sessionEvent(inner("bash", "2"));
+  expect(runs.leaving).toBe(true);
 });
 
 test("the bar sits at the top right inside its display's work area", () => {
@@ -291,10 +386,11 @@ function fakeWindow() {
   };
 }
 
-function setUp() {
+function setUp(showing = first) {
   const fake = fakeWindow();
   const bar = createScreenBar({
-    window: () => (fake.window.isDestroyed() ? null : fake.window),
+    windowShowing: ({ sessionId }) =>
+      sessionId === showing.sessionId && !fake.window.isDestroyed() ? fake.window : null,
     workAreaOf: () => ({ x: 0, y: 25, width: 1512, height: 900 }),
   });
   const act = (callId = "c1") => {
@@ -335,4 +431,46 @@ test("a window closed as a bar is left alone, and a full-screen one is not shrun
   fullScreen.setFullScreen(true);
   fullScreen.act();
   expect(fullScreen.now()).toEqual({ bounds: FULL, onTop: false });
+});
+
+test("a run whose thread no window shows leaves every window alone", () => {
+  const { act, now, sent } = setUp(second);
+  act();
+  expect(now()).toEqual({ bounds: FULL, onTop: false });
+  expect(sent).toEqual([]);
+});
+
+test("each thread shrinks its own window, one at a time", () => {
+  const one = fakeWindow();
+  const two = fakeWindow();
+  const bar = createScreenBar({
+    windowShowing: ({ sessionId }) => (sessionId === "one" ? one.window : two.window),
+    workAreaOf: () => ({ x: 0, y: 25, width: 1512, height: 900 }),
+  });
+  bar.sessionEvent(started(screen("act")));
+  bar.sessionEvent(finished(true));
+  bar.sessionEvent(started(screen("act"), "c1", second));
+  bar.sessionEvent({ ...finished(true), sessionRef: second } as SessionDriverEvent);
+  expect(one.now().onTop).toBe(true);
+  expect(two.now()).toEqual({ bounds: FULL, onTop: false });
+  expect(bar.runIn(one.window)).toEqual(first);
+  bar.sessionEvent(failed(first));
+  expect(one.now()).toEqual({ bounds: FULL, onTop: false });
+  expect(two.now().onTop).toBe(true);
+  expect(bar.runIn(two.window)).toEqual(second);
+  bar.sessionEvent(failed(second));
+  expect(two.now()).toEqual({ bounds: FULL, onTop: false });
+});
+
+test("a quick command between screen steps does not move the window, and a longer one does", async () => {
+  const { bar, act, now } = setUp();
+  act();
+  bar.sessionEvent(started("bash", "c2"));
+  expect(now().onTop).toBe(true);
+  bar.sessionEvent(started(screen("observe"), "c3"));
+  await new Promise((done) => setTimeout(done, 1_100));
+  expect(now().onTop).toBe(true);
+  bar.sessionEvent(finished(true, "c3", text("{}")));
+  bar.sessionEvent(started("bash", "c4"));
+  await expect.poll(now).toEqual({ bounds: FULL, onTop: false });
 });
