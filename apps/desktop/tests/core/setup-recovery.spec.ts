@@ -78,6 +78,11 @@ test("setup helps when a missing permission already looks on, and only then", as
       await expect(help).not.toContainText("Microphone");
     });
 
+    await test.step("it points to the copy Mahoraga opens, in either Applications folder", async () => {
+      await expect(help).toContainText("the copy that Mahoraga opens");
+      await expect(help).toContainText("Applications in your home folder");
+    });
+
     await test.step("it fits the smallest window", async () => {
       await harness.electronApp.evaluate(({ BrowserWindow }) => {
         const window = BrowserWindow.getAllWindows()[0]!;
