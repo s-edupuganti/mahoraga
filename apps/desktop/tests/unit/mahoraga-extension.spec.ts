@@ -55,6 +55,7 @@ async function load(
     getAllTools: () => tools,
   } as unknown as ExtensionAPI;
   await app.extension(pi);
+  const notices: string[] = [];
   const asked: string[] = [];
   let answer: boolean | Promise<boolean> = true;
   let runSignal: AbortSignal | undefined;
@@ -68,6 +69,7 @@ async function load(
     },
     sessionManager: { getSessionId: () => "thread-1" },
     ui: {
+      notify: (message: string) => notices.push(message),
       // As the app does it: a stopped run answers its question with a no.
       confirm: (title: string, message: string, { signal }: { signal?: AbortSignal } = {}) => {
         if (signal?.aborted) return Promise.resolve(false);
@@ -81,6 +83,7 @@ async function load(
   });
   return {
     asked,
+    notices,
     screenIs: app.screenIs,
     setLevel: app.setLevel,
     stops: app.stops,
@@ -1310,4 +1313,78 @@ test("a steer between the final approval check and the answer to Pi still holds 
   rechecking = true;
   yes(true);
   expect(isHeld(await pending)).toBe(true);
+});
+
+test("a missing or uncertain Return receipt holds alternatives across looks until a new message", async () => {
+  const act = screen("act");
+  const retry = { lines: ["click 1 2"] };
+  for (const [line, reply] of [
+    ["press return", undefined],
+    ["1. hotkey(enter)", "press enter (unconfirmed: timed out)"],
+    ["key ret", "press tab (ok)"],
+    ["keypress ↩", "keypress ↩ (ok, simulated)"],
+    ["press cmd+return", "press cmd+return (denied: not confirmed)"],
+    ["press return", "press return (ok)\npress return (denied: not confirmed)"],
+  ] as const) {
+    const h = await load("drive");
+    const input = { lines: [line] };
+    expect(await h.call(act, input, true, "first")).toBeUndefined();
+    if (reply !== undefined) await h.result(act, input, reply, false, "first");
+    expect(await h.call(screen("observe"), {})).toBeUndefined();
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect(await h.call(screen("stop"), {})).toBeUndefined();
+    for (const tool of ["act", "run_task", "decide", "point"])
+      expect(isHeld(await h.call(screen(tool), retry)), line).toBe(true);
+    expect(h.asked).toEqual([]);
+    await h.say();
+    expect(await h.call(act, retry)).toBeUndefined();
+  }
+});
+
+test("Return checks do not trigger on typed text, commands in comments or unrelated shortcuts", async () => {
+  const h = await load("drive");
+  for (const line of ['type "press return"', "press tab # return", "press cmd+r", "press cmd+l"]) {
+    const input = { lines: [line] };
+    expect(await h.call(screen("act"), input)).toBeUndefined();
+    await h.result(screen("act"), input, line + " (denied: not confirmed)");
+  }
+  expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
+});
+
+test("only an acknowledged Drive shortcut gives a folder hint, at most once per request", async () => {
+  const h = await load("drive");
+  const go = "hotkey Shift + Command + G";
+  const action = async (line: string, status: string) => {
+    const input = { lines: [line] };
+    expect(await h.call(screen("act"), input)).toBeUndefined();
+    await h.result(screen("act"), input, line + " (" + status + ")");
+  };
+  await action(go, "ok");
+  for (const mode of ["dry-run", "guide", "background"]) {
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    await action(go, "ok");
+  }
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  await action(go, "denied: not confirmed");
+  await action('type "press cmd+shift+g"', "ok");
+  expect(h.notices).toEqual([]);
+  await action(go, "ok");
+  await action(go, "ok");
+  expect(h.notices).toHaveLength(1);
+  await h.say();
+  await action(go, "ok");
+  expect(h.notices).toHaveLength(2);
+});
+
+test("a late receipt after a denied Return cannot release the hold", async () => {
+  const h = await load("drive");
+  const input = { lines: ["press return"] };
+  expect(await h.call(screen("act"), input)).toBeUndefined();
+  await h.result(screen("act"), input, "press return (denied: not confirmed)");
+  await h.result(screen("act"), input, "press return (ok)");
+  expect(isHeld(await h.call(screen("act"), input))).toBe(true);
+  await h.say();
+  expect(await h.call(screen("act"), input)).toBeUndefined();
+  await h.result(screen("act"), input, "press return (ok)");
+  expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
 });

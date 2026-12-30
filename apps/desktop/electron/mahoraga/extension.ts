@@ -30,6 +30,7 @@ import { everyTimeReason } from "./every-time";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
+import { returnGuard } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, screenCommand, shortcut, type Transition } from "./screen-replay";
@@ -168,6 +169,7 @@ export function createMahoragaExtension(options: {
     // its own kind only: a yes to a command that clicks says nothing about changing files.
     const granted = new Map<string, PermissionLevel>();
     let transition: Transition | undefined;
+    let returns = returnGuard();
     let request = 0;
     // Pi can still offer the old reply's tools after accepting a steer, before it
     // takes up the new message. Keep the hold local to this thread and request.
@@ -188,7 +190,9 @@ export function createMahoragaExtension(options: {
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
-    const letRun = ({ toolCallId, toolName, input }: ToolCallEvent, next?: Transition) => {
+    const letRun = (event: ToolCallEvent, next?: Transition) => {
+      const { toolCallId, toolName, input } = event;
+      returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
       const screenTool = screenToolName(toolName);
@@ -201,11 +205,13 @@ export function createMahoragaExtension(options: {
         if (screenMode) stepModes.set(toolCallId, screenMode);
       }
     };
-    pi.on("tool_result", (event) => {
+    pi.on("tool_result", (event, ctx) => {
       const screenTool = screenToolName(event.toolName);
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
       const stepMode = startMode === screenMode ? startMode : undefined;
+      const hint = returns.received(event, stepMode);
+      if (hint && ctx.hasUI) ctx.ui.notify(hint, "info");
       if (screenTool && event.isError) {
         // Freefall may be gone, or back in another mode.
         setMode(undefined);
@@ -283,6 +289,7 @@ export function createMahoragaExtension(options: {
       if (message.role !== "user") return;
       granted.clear();
       transition = undefined;
+      returns = returnGuard();
       request++;
       // Pi removes each steer before this event and consumes steers first,
       // usually one per turn. A follow-up left in the queue must not hold the correction.
@@ -336,7 +343,8 @@ export function createMahoragaExtension(options: {
       };
       const first = judge();
       if (first.decision !== "block") {
-        const reason = actRefusal(event, screenMode);
+        const reason =
+          returns.refusal(screenToolName(event.toolName)) ?? actRefusal(event, screenMode);
         if (reason) return { block: true, reason };
         // Nested actions (including screen_do) pass this hook at execution.
         if (
@@ -407,7 +415,8 @@ export function createMahoragaExtension(options: {
         // Lowered to Talk meanwhile, which a yes does not lift.
         if (decision === "block") return levelTooLowReason(surface, needed, level);
         // A dry run can become real while an approval is pending.
-        const reason = actRefusal(event, screenMode);
+        const reason =
+          returns.refusal(screenToolName(event.toolName)) ?? actRefusal(event, screenMode);
         if (reason) return reason;
         const current = checkReplay(transition, event, screenMode);
         if (

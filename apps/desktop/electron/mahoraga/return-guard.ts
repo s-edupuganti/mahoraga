@@ -1,0 +1,93 @@
+import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import { notRunReason } from "../../contracts/held-step";
+import { screenReplyWords } from "../../contracts/screen-outcome";
+import { screenToolName, type ScreenMode } from "../../contracts/screen-tools";
+
+const HINT =
+  "Freefall may ask outside this chat. Hover over its prompt to pause the countdown. Check the folder and action before choosing Now or Cancel.";
+const HOLD = notRunReason(
+  "screen",
+  "Return was not confirmed. Earlier input may have run. Stop and report what is uncertain. Do not repeat it or try another action.",
+);
+const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
+
+// Match keyboard commands only. Text, comments and field labels aren't key presses.
+function keyOf(line: string) {
+  const match =
+    /^\s*(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+\s*)?(?:press|key|hotkey|keypress|hold)\b(.*)/iu.exec(line);
+  if (!match) return;
+  const keys = match[1]
+    ?.replace(/\s+(?:#|\/\/).*$/, "")
+    .toLowerCase()
+    .replace(/[\s();`]/g, "")
+    .split("+");
+  if (keys?.some((key) => /^(?:return|enter|ret|↩)$/.test(key))) return "return";
+  if (
+    keys?.length === 3 &&
+    keys.includes("g") &&
+    keys.some((key) => /^(?:cmd|command|meta|super|win|⌘|rightcmd|rightwin)$/.test(key)) &&
+    keys.some((key) => /^(?:shift|⇧|rightshift)$/.test(key))
+  )
+    return "folder";
+}
+
+function confirmed(lines: readonly string[], event: ToolResultEvent) {
+  const { content } = event;
+  return (
+    !event.isError &&
+    content.length === lines.length &&
+    lines.every((line, index) => {
+      const part = content[index];
+      if (part?.type !== "text") return false;
+      if (part.text === line + " (ok)") return true;
+      return (
+        !keyOf(line) &&
+        !/[\n\r]/.test(part.text) &&
+        part.text.startsWith(line + " (") &&
+        screenReplyWords({ content: [part] }) === "ok"
+      );
+    })
+  );
+}
+
+/** One Pi request, shared by raw actions, screen_do and delegated work. Reserve first
+ * so a missing result is held too. No consent or target identity follows from an ack. */
+export function returnGuard() {
+  let held = false;
+  let notified = false;
+  let pending: { id: string; lines: string[]; select: boolean; folder: boolean } | undefined;
+  return {
+    refusal(tool: string | undefined) {
+      return held && tool && !READ_OR_STOP.has(tool) ? HOLD : undefined;
+    },
+    dispatched({ toolCallId, toolName, input }: ToolCallEvent, mode: ScreenMode | undefined) {
+      if (
+        screenToolName(toolName) !== "act" ||
+        mode === "dry-run" ||
+        mode === "guide" ||
+        !("lines" in input) ||
+        !Array.isArray(input.lines)
+      )
+        return;
+      const lines = input.lines.filter((line: unknown): line is string => typeof line === "string");
+      const keys = lines.map(keyOf);
+      const select = keys.includes("return");
+      const folder = mode === "drive" && !notified && keys.includes("folder");
+      if (!select && !folder) return;
+      if (select) held = true;
+      pending = { id: toolCallId, lines, select, folder };
+    },
+    received(event: ToolResultEvent, mode: ScreenMode | undefined) {
+      if (!pending || pending.id !== event.toolCallId || screenToolName(event.toolName) !== "act")
+        return;
+      const { lines, select, folder } = pending;
+      pending = undefined;
+      if (!confirmed(lines, event)) return;
+      if (select) held = false;
+      if (folder && mode === "drive" && !notified) {
+        notified = true;
+        return HINT;
+      }
+    },
+  };
+}

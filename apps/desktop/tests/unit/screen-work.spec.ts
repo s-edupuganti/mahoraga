@@ -1237,3 +1237,54 @@ test("a new request can intentionally repeat a completed action", async () => {
   expect(pi.steps.filter((step) => step !== "look")).toEqual(Array(2).fill(calculation.join("; ")));
   expect(pi.asked).toEqual([]);
 });
+
+for (const delegated of [false, true]) {
+  const route = delegated ? "delegated" : "direct";
+  for (const receipt of ["refused", "missing", "partial", "lost", "ok"]) {
+    test(`Return guard on ${route} Pi with ${receipt} receipt`, async () => {
+      const go = "press cmd+shift+g";
+      const path = 'type "Private folder"';
+      const select = "press return";
+      const save = "click 600 420";
+      const steps = [look, act(go), act(path, select), look, act(select), act(save)];
+      const pi = await startPi({
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+        answer: async () => true,
+        freefall: (lines) => {
+          if (lines[0] !== path) return;
+          expect(lines).toEqual([path, "wait 100", select]);
+          if (receipt === "lost") throw new Error("No reply");
+          if (receipt === "missing") return [];
+          const entered = [path + ' (ok, into textfield "PathTextField")', "wait 100 (ok)"];
+          if (receipt === "partial") return entered;
+          return [
+            ...entered,
+            select +
+              (receipt === "ok"
+                ? " (ok)"
+                : ' (denied: the focused element is textfield "save", where Return may send (not confirmed))'),
+          ];
+        },
+      });
+      try {
+        await pi.session.prompt("Save in the requested folder.");
+        const ran = [go, [path, "wait 100", select].join("; ")];
+        expect(pi.steps.filter((step) => step !== "look")).toEqual(
+          receipt === "ok" ? [...ran, select, save] : ran,
+        );
+        expect(pi.steps.at(-1)).toBe("look");
+        expect(pi.asked).toEqual([]);
+        expect(pi.notices).toHaveLength(1);
+        expect(pi.notices[0]).toContain("Freefall may ask outside this chat");
+        expect(pi.notices[0]).not.toContain("Private");
+        if (receipt !== "ok") {
+          const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+          expect(requests.at(-1)?.text).toContain("Return was not confirmed");
+          if (delegated) expect(pi.result()).not.toContain("(Eyes Co): done.");
+        }
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+}

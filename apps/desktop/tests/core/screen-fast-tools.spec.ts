@@ -664,3 +664,25 @@ test("steering in the composer holds the old Save As reply before it reaches Fre
     await app.server.close();
   }
 });
+
+test("Go to Folder gives one non-interactive hint about Freefall's own prompt", async () => {
+  const app = await setUp(["picked=drive"], () => [
+    { tool: screen("observe"), args: {} },
+    { tool: "screen_do", args: { lines: ["press cmd+shift+g"] } },
+    { tool: screen("act"), args: { lines: ["press cmd+shift+g"] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Folder selection");
+    await send(window, "Choose a folder");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Choose a folder");
+    await expect(window.getByTestId("extension-notice")).toHaveText([
+      "Freefall may ask outside this chat. Hover over its prompt to pause the countdown. Check the folder and action before choosing Now or Cancel.",
+    ]);
+    await expect(window.getByTestId("extension-dialog")).toHaveCount(0);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
