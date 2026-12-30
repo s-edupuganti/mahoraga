@@ -12,7 +12,7 @@ function fixture(host, extra = {}) {
       compilerOptions: {
         moduleResolution: "Bundler",
         baseUrl: ".",
-        paths: { "@renderer/*": ["src/*"] },
+        paths: { "@renderer/*": ["src/*"], "@host/*": ["electron/*"] },
       },
     }),
     "apps/desktop/electron/main.ts": host,
@@ -60,6 +60,40 @@ test("host rejects test fixture dependencies", () => {
 test("host accepts contracts and Node APIs", () => {
   assert.deepEqual(
     fixture('import fs from "node:fs"; import type { Request } from "../contracts/types";'),
+    [],
+  );
+});
+
+for (const [from, to, source] of [
+  ["mahoraga", "freefall", 'import type { Companion } from "../freefall/api";'],
+  ["freefall", "mahoraga", 'import { mode } from "../mahoraga/api";'],
+  ["mahoraga", "freefall", 'export * from "@host/freefall/api";'],
+  ["freefall", "mahoraga", 'void import("@host/mahoraga/api");'],
+  ["mahoraga", "freefall", 'require("../freefall/api");'],
+]) {
+  test(`${from} rejects ${source}`, () => {
+    const failures = fixture("export {};", {
+      [`apps/desktop/electron/${from}/client.ts`]: source,
+      [`apps/desktop/electron/${to}/api.ts`]:
+        "export type Companion = string; export const mode = 1;",
+    });
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /Core and Shell cannot import each other/);
+    assert.ok(failures[0].includes(path.join(from, "client.ts") + ":1:"));
+    assert.ok(failures[0].includes(path.join(to, "api.ts")));
+  });
+}
+
+test("host wiring can import both sides and each side can use contracts and near names", () => {
+  assert.deepEqual(
+    fixture('import "./mahoraga/core"; import "./freefall/shell";', {
+      "apps/desktop/electron/mahoraga/core.ts":
+        'import type { Request } from "../../contracts/types"; import "../freefall-extra/api";',
+      "apps/desktop/electron/freefall/shell.ts":
+        'import type { Request } from "../../contracts/types"; import "../mahoraga-extra/api";',
+      "apps/desktop/electron/freefall-extra/api.ts": 'import "../mahoraga/core";',
+      "apps/desktop/electron/mahoraga-extra/api.ts": 'import "../freefall/shell";',
+    }),
     [],
   );
 });
