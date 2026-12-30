@@ -386,6 +386,7 @@ export const en = {
   "setup.screen.mode.why":
     "Drive (recommended) uses your real mouse and keyboard; Esc twice stops it. Background leaves them to you, but does not work in every app.",
   "setup.screen.drive.why": "Uses your real mouse and keyboard. Esc twice stops it.",
+  "setup.screen.drive.switch": "Drive uses your real mouse and keyboard. Esc twice stops it.",
   "setup.screen.background.why":
     "Leaves your mouse and keyboard to you, but does not work in every app.",
   "setup.screen.guide.why": "Points at things, but never clicks or types.",

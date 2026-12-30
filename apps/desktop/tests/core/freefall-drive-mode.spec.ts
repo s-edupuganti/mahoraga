@@ -39,6 +39,14 @@ test("setup puts Freefall in Drive without anyone opening Freefall", async () =>
     const useBackground = drive.getByRole("button", { name: "Use Background" });
     const becomes = (text: string) =>
       expect(drive.getByRole("status")).toContainText(text, { timeout: 20_000 });
+    // What Drive does must be readable, not only in the button's hover title.
+    const warnsAboutDrive = async () => {
+      await expect(useDrive).toBeEnabled();
+      const warning = drive.getByText(
+        /Drive uses your real mouse and keyboard\. Esc twice stops it/,
+      );
+      await expect(warning).toBeVisible();
+    };
     const capture = async (name: string) => {
       await setup.getByRole("heading", { name: "Permission level" }).scrollIntoViewIfNeeded();
       for (const theme of ["light", "dark"] as const) {
@@ -93,6 +101,12 @@ test("setup puts Freefall in Drive without anyone opening Freefall", async () =>
       await expect(drive).toHaveAttribute("data-allowed", "true");
       await expect(useDrive).toHaveCount(0);
       await expect(setup.getByText("Ready. Your chats can use the screen.")).toBeVisible();
+      await expect(setup.locator(".setup__permissions")).toHaveAttribute("data-compact", "true");
+      await expect(setup.locator(".setup__permissions")).toMatchAriaSnapshot(`
+        - list:
+          - listitem: /Screen Recording.*Allowed/
+          - listitem: /Accessibility.*Allowed/
+      `);
       await capture("drive");
     });
 
@@ -104,13 +118,15 @@ test("setup puts Freefall in Drive without anyone opening Freefall", async () =>
       freefall.setMode("background");
       await becomes("Background is on");
       await expect(useBackground).toHaveCount(0);
-      await expect(useDrive).toBeEnabled();
+      await warnsAboutDrive();
       await capture("background");
     });
 
     await test.step("Guide and practice mode are named", async () => {
       freefall.setMode("guide");
       await becomes("Guide is on");
+      await warnsAboutDrive();
+      await capture("guide");
       freefall.setMode("dry-run");
       await expect(setup.getByText(/^Freefall is in practice mode/)).toBeVisible({
         timeout: 20_000,
