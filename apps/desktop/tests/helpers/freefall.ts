@@ -93,7 +93,7 @@ export async function makeFreefall(
       if (held?.op !== op) return void socket.end(reply);
       const { asked, released } = held;
       held = undefined;
-      void released.then(() => socket.end(reply));
+      released.then(() => socket.end(reply)).catch(() => socket.destroy());
       asked();
     });
   };

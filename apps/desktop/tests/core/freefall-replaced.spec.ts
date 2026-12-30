@@ -121,9 +121,12 @@ for (const late of ["observe", "tasks"] as const) {
         const { piApp, sawScreen } = globalThis.window as typeof globalThis.window & {
           sawScreen: (state: string) => Promise<void>;
         };
-        setInterval(async () => {
+        const look = async () => {
           const now = await piApp?.getScreenSetup();
           await sawScreen(`${now?.status} ${now?.mode ?? "no mode"}`);
+        };
+        setInterval(() => {
+          look().catch(console.error);
         }, 25);
       });
 
