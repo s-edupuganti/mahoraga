@@ -9,6 +9,8 @@ func check(_ result: Bool, _ label: String = "", line: Int = #line) {
     }
 }
 
+fenceAppKit()
+
 // A deadlock fails the trial.
 DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
     print("Failed: still running after a minute")
@@ -25,6 +27,7 @@ final class Desk: EventPoster {
     private var typed = ""
     /// Runs in the middle of delivery, on the thread that posts.
     var onEvent: ((OSEvent, Int) -> Void)?
+    var onRead: (() -> Void)?  // on the thread that reads
     var refusesUp: Set<String> = []  // posting the release fails
     var sticks: Set<String> = []  // the release is accepted, but the input stays down
     var unreadable: Set<String> = []
@@ -42,7 +45,10 @@ final class Desk: EventPoster {
     var kinds: [OSEvent.Kind] { log.map(\.kind) }
     var drop: OSEvent? { log.last { $0.kind == .mouseUp } }
 
-    func read(_ name: String) -> Bool? { unreadable.contains(name) ? nil : down.contains(name) }
+    func read(_ name: String) -> Bool? {
+        onRead?()
+        return unreadable.contains(name) ? nil : down.contains(name)
+    }
 
     func post(_ e: OSEvent, to target: PostTarget) throws {
         if e.kind == .sleep {
@@ -71,7 +77,8 @@ let drag = Command.drag(x1: 10, y1: 20, x2: 90, y2: 80)
 let line = String(repeating: "abcdefghij", count: 40)  // 20 typed segments
 let save = Command.press(keys: ["cmd", "shift", "s"])
 
-/// The pinned Drive executor. Every reading that would touch the real Mac is replaced.
+/// The pinned Drive executor. Every default these commands reach that would read the real Mac is
+/// replaced; `Fence.swift` fails the trial if one was missed.
 func driver(_ poster: EventPoster, desk: Desk) -> Executor {
     let e = Executor(mode: .drive, poster: poster)
     e.frontmostPID = { 900_101 }
@@ -80,6 +87,17 @@ func driver(_ poster: EventPoster, desk: Desk) -> Executor {
     e.commandBoxHasKeyboard = { false }
     e.typesIntoSecureField = { false }
     e.pointerLocation = { (0, 0) }
+    e.ownWindowAt = { _ in false }
+    e.ownPillAt = { _ in false }
+    e.ownOverlayOnlyAt = { _ in false }
+    e.ownWindowKindAt = { _ in nil }
+    e.windowStack = { [] }
+    e.windowUnder = { _, _ in nil }
+    e.menuBarPanelPID = { nil }
+    e.openMenuItemAt = { _ in nil }
+    e.mailComposeBody = { _ in false }
+    e.targetAlive = { _ in false }
+    e.bringForward = { _ in }
     e.focusSleep = { _ in }
     e.readElementAt = { _, _ in .unreadable }
     e.readFocus = { _ in
@@ -298,6 +316,52 @@ do {
     for _ in 0..<50 { go.signal() }
     check(end() == .stopped && b.desk.log.isEmpty)
     check(b.gate.resume())
+}
+
+// A Stop pressed while a resume is still reading the keys wins, and its acknowledgement holds.
+for whole in [false, true] {
+    let b = Bench(), reading = DispatchSemaphore(value: 0), go = DispatchSemaphore(value: 0)
+    check(b.run([.hold(key: "shift")]) == .finished)
+    check(b.gate.stop() == .init(released: ["shift"], unknown: []))
+    b.desk.onRead = { reading.signal(); go.wait() }
+    let resumed = inBackground { b.gate.resume() }
+    reading.wait()
+    b.desk.onRead = nil
+    var second: (() -> StopGate.Ack)?
+    if whole {
+        second = inBackground { b.gate.stop() }
+        usleep(20_000)  // it now waits for the resume
+    } else {
+        b.gate.requestStop()
+    }
+    go.signal()
+    let opened = resumed()
+    let ack = second?() ?? b.gate.stop()
+    check(ack.unknown.isEmpty)
+    b.staysQuiet("a newer Stop was lost")
+    check(!opened, "a resume that lost to a Stop says it opened the gate")
+    check(b.desk.down.isEmpty)
+    // Only a later resume opens it, and Stop then works as before.
+    check(b.gate.resume() && b.run([.hold(key: "cmd")]) == .finished)
+    check(b.gate.stop() == .init(released: ["cmd"], unknown: []) && b.desk.down.isEmpty)
+}
+
+// Two limits, kept here so the README stays true. A release that is accepted but does not land is
+// noticed at Stop, not when an ordinary line sends it.
+do {
+    let b = Bench()
+    b.desk.sticks = ["shift"]
+    check(b.run([.hold(key: "shift"), .release(key: "shift"), .hold(key: "s")]) == .finished)
+    check(b.desk.down == ["shift", "s"])
+    check(b.gate.stop() == .init(released: ["s"], unknown: ["shift"]) && !b.gate.resume())
+    b.staysQuiet()
+}
+// And one keyboard has one shift key: a gate that lets go of it does so for every other gate too.
+do {
+    let desk = Desk()
+    let a = StopGate(desk, settle: 0.05, isDown: desk.read), b = StopGate(desk, settle: 0.05, isDown: desk.read)
+    for gate in [a, b] { try gate.post(OSEvent(.keyDown, key: "shift"), to: .system) }
+    check(a.stop() == .init(released: ["shift"], unknown: []) && desk.down.isEmpty && !b.stopRequested)
 }
 
 // Stop from another thread at any moment.

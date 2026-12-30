@@ -19,6 +19,9 @@ source needs Swift 6 and the macOS 15.4 SDK. With Swift 5.9 or the macOS 14 SDK,
 in the temporary copy only, it leaves out `UpdateInstall.swift`, removes `nonisolated(unsafe)` and
 keeps the older branch of one app name lookup. None of these is input code.
 
+`Fence.swift` ends the trial if anything asks the real Mac for its windows, pointer, focus, clipboard
+or running apps, so a default of the pinned executor that was not replaced cannot go unnoticed.
+
 ## What it found
 
 The pinned `ClientSession.halt` waits for the executor's queue, then calls `releaseAll`. So a
@@ -42,10 +45,11 @@ Freefall change. Times are from one run:
   the poster, and then acknowledges. After that it posts nothing, not even a release.
 - Anything not read as up is `unknown`. The gate then stays paused. It never tries again by itself.
 - `resume()` is for a person. It sends nothing. It refuses while anything may still be down or the
-  stopped command has not returned.
+  stopped command has not returned. A Stop pressed while a resume is under way wins: the gate stays
+  closed until someone resumes again.
 - A yes given after Stop starts nothing, even if a person has resumed in between.
-- Another job's keys are neither released nor judged.
-- If an ordinary line cannot release a key, the gate stops by itself.
+- Keys that only another job pressed are neither released nor judged.
+- If posting a release fails on an ordinary line, the gate stops by itself.
 
 Without Stop the events, their order and the 100 ms typing pause are the same as without the gate.
 
@@ -57,6 +61,10 @@ Without Stop the events, their order and the 100 ms typing pause are the same as
   person holds down also reads as down, so it can keep the gate paused.
 - **Stop reaching the gate.** The trial calls the gate directly. It does not run `ClientSession`,
   Freefall's Python side or Mahoraga's Stop button.
+- **Two jobs on one key.** A keyboard has one shift key. If two gates hold it, the first to stop
+  lets go of it for both. Real use needs one owner for the keyboard and pointer at a time.
+- **A release that is accepted but does not land.** On an ordinary line nothing notices, and the next
+  lines still run. Only Stop reads the keys; it then reports that key as unknown and stays paused.
 - **Undo.** Letting go where a drag began can still count as a click there. A click that is already
   down is completed. Text that was typed stays.
 - **Accessibility actions and `open`.** They post no events, so the gate cannot interrupt them.

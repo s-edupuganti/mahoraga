@@ -20,6 +20,7 @@ final class StopGate: EventPoster {
 
     private let flag = NSLock()
     private var requested = false
+    private var stops = 0  // how often Stop was pressed
 
     // Everything below is guarded by `lock`, which is held while an event is posted.
     private let lock = NSLock()
@@ -111,15 +112,14 @@ final class StopGate: EventPoster {
         return requested
     }
 
-    private func setRequested(_ value: Bool) {
-        flag.lock()
-        requested = value
-        flag.unlock()
-    }
-
     /// Stop was pressed. Never waits: at most the event being posted right now still goes out.
     /// What is held stays down until `stop()`, so call that next.
-    func requestStop() { setRequested(true) }
+    func requestStop() {
+        flag.lock()
+        requested = true
+        stops += 1
+        flag.unlock()
+    }
 
     /// Stop, let go of what this gate pressed, and say what is known. Safe to call again.
     func stop() -> Ack {
@@ -146,14 +146,21 @@ final class StopGate: EventPoster {
     }
 
     /// Only for a person. Sends nothing, and refuses while anything may still be down or the
-    /// stopped command has not returned.
+    /// stopped command has not returned. A Stop pressed since this began wins: the gate stays
+    /// closed, and what was acknowledged still stands because nothing was posted.
     func resume() -> Bool {
-        locked {
+        flag.lock()
+        let seen = stops
+        flag.unlock()
+        return locked {
             guard ack != nil, !busy, notUp().isEmpty else { return false }
             executor?.releaseAll()  // still closed, so this only clears what it believes is held
+            flag.lock()
+            defer { flag.unlock() }
+            guard stops == seen else { return false }
             pressed = [:]
             ack = nil
-            setRequested(false)
+            requested = false
             return true
         }
     }

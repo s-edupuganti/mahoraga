@@ -59,6 +59,6 @@ with TemporaryDirectory() as home:
             raise SystemExit(f"Expected {module} from Freefall 07f94626")
         run(swift + ["-module-name", module, "-emit-module", "-emit-library", "-static", "-parse-as-library",
                      "-enable-testing", "-o", f"lib{module}.a", *sources], cwd=work, env=env, check=True)
-    run(swift + ["-lFreefallClient", "-lFreefallCore", kit / "Gate.swift", kit / "main.swift",
+    run(swift + ["-lFreefallClient", "-lFreefallCore", kit / "Fence.swift", kit / "Gate.swift", kit / "main.swift",
                  "-o", "check"], cwd=work, env=env, check=True)
     run([work / "check"], cwd=work, env=env, check=True)
