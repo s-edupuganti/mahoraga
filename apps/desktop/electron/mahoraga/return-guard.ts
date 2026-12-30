@@ -1,6 +1,7 @@
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { notRunReason } from "../../contracts/held-step";
 import { screenToolName, type ScreenMode } from "../../contracts/screen-tools";
+import type { ToolCallClass } from "./surface";
 
 const HINT =
   "Freefall may ask outside this chat. Hover over its prompt to pause the countdown. Check the folder and action before choosing Now or Cancel.";
@@ -90,8 +91,9 @@ export function returnGuard() {
   let notified = false;
   let pending: { id: string; lines: string[]; select: boolean; folder: boolean } | undefined;
   return {
-    refusal(tool: string | undefined) {
-      return held && tool && !READ_OR_STOP.has(tool) ? HOLD : undefined;
+    refusal(tool: string | undefined, step: ToolCallClass) {
+      const shellInput = step.surface === "shell" && step.kind === "drive";
+      return held && (shellInput || (tool && !READ_OR_STOP.has(tool))) ? HOLD : undefined;
     },
     dispatched({ toolCallId, toolName, input }: ToolCallEvent, mode: ScreenMode | undefined) {
       if (

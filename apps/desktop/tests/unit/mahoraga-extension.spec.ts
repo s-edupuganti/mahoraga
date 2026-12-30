@@ -1352,6 +1352,39 @@ test("a missing or uncertain Return receipt holds alternatives across looks unti
   }
 });
 
+const shellClick = {
+  command: `osascript -e 'tell application "System Events" to click button 1 of window 1'`,
+};
+
+test("an uncertain Return holds shell screen input but allows ordinary commands, looks and Stop", async () => {
+  const h = await load("drive");
+  const input = { lines: ["press return"] };
+  expect(await h.call(screen("act"), input)).toBeUndefined();
+  await h.result(screen("act"), input, "press return (denied: not confirmed)");
+  for (const command of ["pwd", "npm test", "screencapture a.png"])
+    expect(await h.call("bash", { command })).toBeUndefined();
+  expect(await h.call(screen("observe"), {})).toBeUndefined();
+  expect(await h.call(screen("stop"), {})).toBeUndefined();
+  expect(isHeld(await h.call("bash", shellClick))).toBe(true);
+  expect(h.asked).toEqual([]);
+  await h.say();
+  expect(await h.call("bash", shellClick)).toBeUndefined();
+});
+
+test("a pending shell screen approval cannot override a new Return hold", async () => {
+  const h = await load("look");
+  const approve = openAnswer(h);
+  const pending = h.call("bash", shellClick, true, "shell");
+  await expect.poll(() => h.asked.length).toBe(1);
+  h.setLevel("drive");
+  const input = { lines: ["press return"] };
+  expect(await h.call(screen("act"), input, true, "return")).toBeUndefined();
+  await h.result(screen("act"), input, "press return (denied: not confirmed)", false, "return");
+  approve(true);
+  expect(isHeld(await pending)).toBe(true);
+  expect(h.asked).toHaveLength(1);
+});
+
 test("each command beside Return needs a single acknowledgement after its exact echo", async () => {
   const path = 'type "Folder (denied) (ok)"';
   const input = { lines: [path, "press return"] };

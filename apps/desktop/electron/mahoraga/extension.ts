@@ -336,21 +336,20 @@ export function createMahoragaExtension(options: {
       // is open.
       const judge = (saidYes = remembered ? granted.get(yesFor) : undefined) => {
         const level = options.settings().defaultLevel;
-        const needs = ownSettings
-          ? "drive"
-          : classifyToolCall(event.toolName, event.input, screenMode).kind;
+        const step = classifyToolCall(event.toolName, event.input, screenMode);
+        const needs = ownSettings ? "drive" : step.kind;
         const covered = saidYes !== undefined && decide(saidYes, needs) === "allow";
         const decision = decide(level, needs, covered);
         return {
           level,
           needed: requiredLevel(needs),
+          returnHold: returns.refusal(screenToolName(event.toolName), step),
           decision: decision === "allow" && !remembered && !covered ? "ask" : decision,
         };
       };
       const first = judge();
       if (first.decision !== "block") {
-        const reason =
-          returns.refusal(screenToolName(event.toolName)) ?? actRefusal(event, screenMode);
+        const reason = first.returnHold ?? actRefusal(event, screenMode);
         if (reason) return { block: true, reason };
         // Nested actions (including screen_do) pass this hook at execution.
         if (
@@ -417,12 +416,11 @@ export function createMahoragaExtension(options: {
       /** Why the step may not run, or undefined once it may. */
       const askUntilCovered = async (agreed?: PermissionLevel): Promise<string | undefined> => {
         if (steer?.aborted) return SUPERSEDED_STEP;
-        const { level, needed, decision } = judge(agreed);
+        const { level, needed, decision, returnHold } = judge(agreed);
         // Lowered to Talk meanwhile, which a yes does not lift.
         if (decision === "block") return levelTooLowReason(surface, needed, level);
         // A dry run can become real while an approval is pending.
-        const reason =
-          returns.refusal(screenToolName(event.toolName)) ?? actRefusal(event, screenMode);
+        const reason = returnHold ?? actRefusal(event, screenMode);
         if (reason) return reason;
         const current = checkReplay(transition, event, screenMode);
         if (
