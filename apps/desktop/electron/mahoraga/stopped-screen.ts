@@ -1,6 +1,15 @@
-import type { ScreenCompanionState } from "../../contracts/mahoraga";
-import { SCREEN_SETUP_MODES } from "../../contracts/setup";
-import type { FreefallCompanion } from "../freefall/companion";
+import type { ScreenCompanion, ScreenCompanionState } from "../../contracts/mahoraga";
+import { SCREEN_SETUP_MODES, type ScreenSetupMode } from "../../contracts/setup";
+
+type Ready = Extract<ScreenCompanionState, { status: "ready" }>;
+
+interface ReopenCompanion extends ScreenCompanion {
+  /** Return the current object unchanged until the connection changes, even on the same port. */
+  state(): Exclude<ScreenCompanionState, Ready> | (Ready & { readonly port: number });
+  mode(): string | undefined;
+  refreshMode(options: { readonly force: true }): Promise<void>;
+  use(mode: ScreenSetupMode): Promise<void>;
+}
 
 /** Freefall gets 40 seconds to open before the companion calls it failed. */
 const REOPEN_LIMIT_MS = 60_000;
@@ -18,10 +27,7 @@ export class StoppedScreen {
   private reopening: Promise<boolean> | undefined;
 
   constructor(
-    private readonly companion: Pick<
-      FreefallCompanion,
-      "state" | "subscribe" | "mode" | "refreshMode" | "use"
-    >,
+    private readonly companion: ReopenCompanion,
     private readonly onChange: (callId: string | null) => void,
   ) {
     this.update();
