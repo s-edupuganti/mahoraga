@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
 import type {
   AgentSession,
@@ -44,6 +45,7 @@ async function startPi(options: {
   readonly mode?: string;
   readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
   readonly freefall?: Freefall;
+  readonly onLook?: (index: number, signal?: AbortSignal) => Promise<void>;
   /** Freefall connects only once the agent has begun its first step. */
   readonly connectsLate?: boolean;
   readonly cost?: number;
@@ -175,12 +177,13 @@ async function startPi(options: {
       label,
       description: "Looks.",
       parameters,
-      execute: async () => {
+      execute: async (_id, _input, signal) => {
         steps.push("look");
         looks += 1;
+        await options.onLook?.(looks, signal);
         return {
           content: [
-            { type: "text", text: JSON.stringify({ mode: options.mode ?? "drive" }) },
+            { type: "text", text: JSON.stringify({ mode: options.mode ?? "drive", seq: looks }) },
             {
               type: "image",
               data: Buffer.from(`picture ${looks}`).toString("base64"),
@@ -442,6 +445,31 @@ test("a no reaches the worker, and a claim of done is not repeated as fact", asy
   expect(pi.requests.eyes.at(-1)?.text).toContain("The user said no to this screen step");
   expect(pi.result()).toContain("1 not done");
   expect(pi.rows().at(-1)?.[1]).toBe("Screen work with Eyes One: Open the calculator");
+});
+
+test("a stalled delegated recheck is cancelled and never hands back the first picture", async () => {
+  let aborted = false;
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [look, act("press cmd+n"), { text: "Done." }],
+    onLook: async (index, signal) => {
+      if (index !== 3) return;
+      try {
+        await delay(2_000, undefined, { signal });
+      } finally {
+        aborted = signal?.aborted === true;
+      }
+    },
+  });
+  await pi.session.prompt("Make a new document.");
+  expect(pi.steps).toEqual(["look", "press cmd+n", "look", "look"]);
+  expect(aborted).toBe(true);
+  expect(pi.requests.eyes).toHaveLength(3);
+  expect(pi.requests.eyes.at(-1)?.text).toMatch(/unverified/i);
+  expect(pi.requests.eyes.at(-1)?.text).not.toContain('"seq":2');
+  expect(pi.result()).toContain("1 unclear");
+  expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0]);
 });
 
 test("a worker's Done cannot erase a partly completed batch", async () => {

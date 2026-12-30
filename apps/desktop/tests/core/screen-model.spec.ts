@@ -48,7 +48,7 @@ const newestPrompt = ({ messages }: ScriptedChatRequest) =>
   messages.filter(asked).at(-1)?.content ?? "";
 
 /** Two companies' stand-in models, each on a server of its own, and a stand-in Freefall. */
-async function setUp(steps: readonly ScriptedReply[] = EYES_STEPS) {
+async function setUp(steps: readonly ScriptedReply[] = EYES_STEPS, mode = "background") {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("screen-model");
@@ -108,7 +108,7 @@ async function setUp(steps: readonly ScriptedReply[] = EYES_STEPS) {
       mcpServers: {
         [SCREEN_MCP_SERVER_NAME]: {
           command: process.execPath,
-          args: [MCP_FIXTURE, markers, "picked=background"],
+          args: [MCP_FIXTURE, markers, `picked=${mode}`],
           exposure: "direct",
         },
       },
@@ -192,6 +192,41 @@ async function screenshots(window: Page, name: string) {
     await window.screenshot({ path: join(ARTIFACTS, `${name}-${colorScheme}.png`) });
   }
 }
+
+test("a delegated Drive shortcut sends only the later picture to the screen model", async () => {
+  const app = await setUp(
+    [
+      { tool: "screen_do", args: { lines: [] } },
+      { tool: "screen_do", args: { lines: ["press cmd+n"] } },
+    ],
+    "drive",
+  );
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Check document");
+    await chooseEyes(window);
+    await send(window, "New document");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: New document");
+    expect(app.eyes.requests).toHaveLength(3);
+    const last = app.eyes.requests.at(-1);
+    const result = last && toolResults(last).at(-1)?.content;
+    expect(result).toContain('"seq":3');
+    expect(result).not.toContain('"seq":2');
+    const pictures = last?.messages.flatMap(({ images }) => images);
+    expect(pictures).toHaveLength(2);
+    expect(Buffer.from(pictures?.at(-1)?.split(",")[1] ?? "", "base64").toString("latin1")).toMatch(
+      /look 3$/,
+    );
+    expect(app.chatPictures()).toEqual([]);
+    expect((await app.log()).match(/ step\.started .*freefall_act/g)).toHaveLength(1);
+    // Delegated calls retain every physical evidence row under screen_work.
+    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 4");
+  } finally {
+    await harness.close();
+    await app.close();
+  }
+});
 
 test("a worker's Done leaves a partial batch visible in the parent row and log", async () => {
   const app = await setUp([

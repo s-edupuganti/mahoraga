@@ -199,6 +199,94 @@ test("screen_do acts, looks and answers both in one result", async () => {
   expect(harness.steps).toEqual(["act", "observe"]);
 });
 
+const BURST = Array.from({ length: 7 }, (_, i) => `click ${i + 1} 20`);
+const ack = (lines: readonly string[]) => lines.map((line) => `${line} (ok)`);
+const frame = (seq: number, mode = "drive") =>
+  JSON.stringify({ seq, mode, label: "Listening", tasks: [] });
+
+test("a Drive transition can show a later frame in the same result without replay", async () => {
+  for (const [lines, intermediate, final] of [
+    [BURST, "0", "sum"],
+    [["press cmd+n"], "file chooser", "document"],
+  ] as const) {
+    const times: number[] = [];
+    const started = performance.now();
+    const harness = await load("drive", "drive", (tool, input) => {
+      if (tool === "act") {
+        expect(input.lines).toEqual(lines);
+        return ack(lines);
+      }
+      times.push(performance.now() - started);
+      return JSON.stringify({
+        mode: "drive",
+        seq: times.length,
+        label: "Listening",
+        view: times.length === 1 || performance.now() - started < 620 ? intermediate : final,
+      });
+    });
+    const done = await harness.run("screen_do", { lines });
+    expect(harness.steps).toEqual(["act", "observe", "observe"]);
+    expect(times[1]).toBeGreaterThanOrEqual(620);
+    expect(done.texts.slice(0, lines.length)).toEqual(ack(lines));
+    expect(done.texts.join(" ")).toContain(`"view":"${final}"`);
+    expect(done.texts.join(" ")).not.toContain(`"view":"${intermediate}"`);
+    expect(done.texts.join(" ")).toMatch(/may still lag/i);
+    expect(done).toMatchObject({ outcome: "ran", pictures: 1 });
+  }
+});
+
+test("only ordered, fully acknowledged Drive transitions with usable evidence qualify", async () => {
+  for (const [mode, replies, first] of [
+    ["background", ack(BURST), frame(1, "background")],
+    ["dry-run", ack(BURST), frame(1, "dry-run")],
+    ["unknown", ack(BURST), frame(1)],
+    ["drive", ack(BURST).reverse(), frame(1)],
+    ["drive", ack(BURST).slice(1), frame(1)],
+    ["drive", ["click 1 20 (denied: no)"], frame(1)],
+    ["drive", ack(BURST), frame(1, "background")],
+    ["drive", ack(BURST), '{"mode":"drive"}'],
+    ["drive", ack(BURST), '{"mode":"drive","seq":3,"label":"Paused"}'],
+    ["drive", ack(BURST), new Error("No frame")],
+  ] as const) {
+    const harness = await load("drive", mode, (tool) => (tool === "act" ? replies : first));
+    const result = await harness.run("screen_do", { lines: BURST });
+    expect(harness.steps).toEqual(["act", "observe"]);
+    if (mode === "unknown") expect(result).toMatchObject({ outcome: "unclear", pictures: 0 });
+  }
+});
+
+test("static, missing and contradictory later frames leave the result unverified", async () => {
+  for (const later of [
+    frame(1),
+    frame(0),
+    frame(2, "background"),
+    '{"mode":"drive","seq":"2"}',
+    new Error("No frame"),
+  ]) {
+    let looks = 0;
+    const harness = await load("drive", "drive", (tool) => {
+      if (tool === "act") return ack(BURST);
+      return ++looks === 1 ? frame(1) : later;
+    });
+    const done = await harness.run("screen_do", { lines: BURST });
+    expect(harness.steps).toEqual(["act", "observe", "observe"]);
+    expect(done.pictures).toBe(0);
+    expect(done.texts.join(" ")).toMatch(/unverified.*do not repeat/i);
+    expect(done.outcome).toBe("unclear");
+  }
+});
+
+test("Stop during the extra settle prevents another observation", async () => {
+  const harness = await load("drive", "drive", (tool) => {
+    if (tool === "act") return ack(BURST);
+    setTimeout(() => harness.abort.abort(), 10);
+    return frame(1);
+  });
+  const done = await harness.run("screen_do", { lines: BURST });
+  expect(harness.steps).toEqual(["act", "observe"]);
+  expect(done.pictures).toBe(0);
+});
+
 test("screen_do with no lines only looks", async () => {
   const harness = await load("look", "drive", acting("drive", CLICKED));
   expect(await harness.run("screen_do", { lines: [] })).toMatchObject({

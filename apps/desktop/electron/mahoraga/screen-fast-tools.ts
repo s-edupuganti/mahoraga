@@ -28,6 +28,9 @@ export const POLL_MS = 300;
  * (`scripts/freefall-lab`) half the looks after 200 ms were from before the step, and none after 350.
  */
 export const POST_ACT_SETTLE_MS = 350;
+// One capture interval plus 50 ms of margin. A 620 ms transition can outlast the first look.
+const RECHECK_AFTER_MS = 300;
+const RECHECK_BUDGET_MS = 800; // includes the wait
 /** Right after typing, or right before it, Freefall may lose a key press and still answer ok. */
 export const KEY_PACE_MS = 100;
 /** Freefall 0.4 counts every line, including the waits added below. */
@@ -157,13 +160,37 @@ export function batchRefusal(count: number): string | undefined {
     : undefined;
 }
 
+/** A burst of clicks or New Document can leave an intermediate frame in the cache. */
+function needsLaterLook(lines: readonly string[]): boolean {
+  return lines.length > 1
+    ? lines.every((line) => /^click\s+(?:#\d+|\d+\s+\d+)(?:\s+(?:left|right))?$/i.test(line.trim()))
+    : /^press\s+(?:cmd|command|⌘)\+n$/i.test(lines[0]?.trim() ?? "");
+}
+
+function driveFrame(look: Outcome): number | undefined {
+  const { content } = look.result;
+  if (look.isError || content.length !== 2 || screenModeFromResult(content) !== "drive") return;
+  if (
+    !content.some(
+      (part) =>
+        part.type === "image" && typeof part.data === "string" && part.data.trim().length > 0,
+    )
+  )
+    return;
+  const label = replyField(content, "label");
+  if (label !== undefined && label !== "Listening" && label !== "Idle") return;
+  const seq = replyField(content, "seq");
+  return typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 ? seq : undefined;
+}
+
 export async function runLines(
   { lines }: Static<typeof DO_INPUT>,
   signal: AbortSignal | undefined,
   ctx: Pick<ExtensionToolContext, "executeTool">,
   settleMs = POST_ACT_SETTLE_MS,
 ): Promise<FastResult> {
-  const look = () => ctx.executeTool(freefallToolName("observe"), {});
+  const look = (until = signal) =>
+    ctx.executeTool(freefallToolName("observe"), {}, until ? { signal: until } : {});
   if (lines.length === 0) {
     const seen = await look();
     return withLook(seen, seen.result.content, undefined);
@@ -177,7 +204,7 @@ export async function runLines(
       details: { step: { status: "error", replies: 1 } },
     };
   }
-  const done = await ctx.executeTool(act, { lines: paced });
+  const done = await ctx.executeTool(act, { lines: paced }, signal ? { signal } : {});
   // A step that was held back is an error too.
   if (done.isError) return withoutLook(done);
   const { content, unexpectedWait } = repliesTo(lines, paced, done.result.content);
@@ -199,7 +226,55 @@ export async function runLines(
   if (!onlyPoints({ lines })) {
     await delay(settleMs, undefined, signal ? { signal } : {}).catch(() => undefined);
   }
-  return withLook(acted, acted.result.content, signal?.aborted ? undefined : await look());
+  const first = signal?.aborted ? undefined : await look();
+  const mode = screenModeOf(acted.result);
+  if (
+    !needsLaterLook(lines) ||
+    (mode !== undefined && mode !== "drive") ||
+    screenOutcomeOf(reply) !== "ran"
+  ) {
+    return withLook(acted, content, first);
+  }
+
+  // Keep the actual replies once. The extra line records that the effect is unclear, including
+  // when the delegated model says "Done". Both observations remain in the thread as child steps.
+  const unverified = () =>
+    withLook(
+      acted,
+      [
+        ...content,
+        textPart(
+          "The change on screen is unverified. Do not repeat the input or act on an earlier picture.",
+        ),
+      ],
+      undefined,
+    );
+  const seq = first && driveFrame(first);
+  if (
+    mode !== "drive" ||
+    seq === undefined ||
+    signal?.aborted ||
+    content.length !== lines.length ||
+    !content.every((part, index) => part.type === "text" && part.text === `${lines[index]} (ok)`)
+  ) {
+    return unverified();
+  }
+
+  // Cancel through Pi so even a timed-out look completes its hooks and cannot update mode later.
+  const limit = AbortSignal.timeout(RECHECK_BUDGET_MS);
+  const until = signal ? AbortSignal.any([signal, limit]) : limit;
+  await delay(RECHECK_AFTER_MS, undefined, { signal: until }).catch(() => undefined);
+  if (until.aborted) return unverified();
+  const second = await look(until);
+  const next = driveFrame(second);
+  if (until.aborted || next === undefined || next <= seq) return unverified();
+  const result = withLook(acted, content, second);
+  result.content.push(
+    textPart(
+      "This later picture may still lag. Check the result and focus. Do not repeat uncertain input.",
+    ),
+  );
+  return result;
 }
 
 async function followTask(
