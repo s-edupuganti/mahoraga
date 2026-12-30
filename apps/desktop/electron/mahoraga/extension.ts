@@ -41,6 +41,7 @@ import {
   classifyToolCall,
   screenModeFromResult,
   type ScreenMode,
+  type ToolCallClass,
 } from "./surface";
 
 const SUPERSEDED_STEP = notRunReason(
@@ -194,8 +195,10 @@ export function createMahoragaExtension(options: {
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
-    const letRun = (event: ToolCallEvent, next?: Transition) => {
+    let reply = screenReply();
+    const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
       const { toolCallId, toolName, input } = event;
+      reply.script.dispatched(event, step, screenMode);
       returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
@@ -210,6 +213,7 @@ export function createMahoragaExtension(options: {
       }
     };
     pi.on("tool_result", (event, ctx) => {
+      reply.script.received(event.toolCallId);
       const screenTool = screenToolName(event.toolName);
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
@@ -255,7 +259,6 @@ export function createMahoragaExtension(options: {
     });
     // Pi can approve a raw call, pause for another tool's question, then dispatch
     // both without rechecking a correction. Count calls because their IDs can repeat.
-    let reply = screenReply();
     pi.on("message_end", async ({ message }, ctx) => {
       if (message.role === "assistant") reply = screenReply(message);
       const sessionFile = ctx.sessionManager.getSessionFile();
@@ -338,9 +341,11 @@ export function createMahoragaExtension(options: {
         const decision = decide(level, needs, covered);
         return {
           level,
+          step,
           needed: requiredLevel(needs),
           returnHold:
             returns.refusal(screenToolName(event.toolName), step, reply.parallelScreenAction) ??
+            reply.script.refusal(event, step, screenMode) ??
             reply.refusal(event.toolName, event.input),
           decision: decision === "allow" && !remembered && !covered ? "ask" : decision,
         };
@@ -366,7 +371,7 @@ export function createMahoragaExtension(options: {
         }
       }
       if (first.decision === "allow") {
-        letRun(event, check?.next);
+        letRun(event, first.step, check?.next);
         return undefined;
       }
       if (check?.reason && !ctx.hasUI && first.decision !== "block") {
@@ -414,7 +419,7 @@ export function createMahoragaExtension(options: {
       /** Why the step may not run, or undefined once it may. */
       const askUntilCovered = async (agreed?: PermissionLevel): Promise<string | undefined> => {
         if (steer?.aborted) return SUPERSEDED_STEP;
-        const { level, needed, decision, returnHold } = judge(agreed);
+        const { level, needed, decision, returnHold, step } = judge(agreed);
         // Lowered to Talk meanwhile, which a yes does not lift.
         if (decision === "block") return levelTooLowReason(surface, needed, level);
         // A dry run can become real while an approval is pending.
@@ -434,7 +439,7 @@ export function createMahoragaExtension(options: {
         }
         if (agreed && remembered) granted.set(yesFor, agreed);
         if (decision === "allow") {
-          letRun(event, current?.next);
+          letRun(event, step, current?.next);
           return undefined;
         }
         if (unanswered) return nobodyAnsweredReason(surface);

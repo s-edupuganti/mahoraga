@@ -78,6 +78,65 @@ function fastInput(name: string, args: Readonly<Record<string, unknown>>) {
   );
 }
 
+/** A script cannot give its model a new turn by looking, or by awaiting an
+ * acknowledgement. Track actual calls and their descendants, never script text. */
+function scriptGuard(scripts: number, competing: boolean) {
+  const parents = new Set<string>();
+  const running = new Set<string>();
+  let needsTurn = false;
+  const nested = ({ parentToolCallId }: ToolCallEvent) =>
+    parentToolCallId !== undefined && parents.has(parentToolCallId);
+  const boundary = ({ toolName, input }: ToolCallEvent, mode: ScreenMode | undefined) =>
+    screenToolName(toolName) === "act" &&
+    mode !== "guide" &&
+    mode !== "dry-run" &&
+    "lines" in input &&
+    Array.isArray(input.lines) &&
+    input.lines.some((line: unknown) => {
+      const step = typeof line === "string" && stepOf(line);
+      return step === "return" || (step === "folder" && mode !== "background");
+    });
+  const inputCall = ({ toolName }: ToolCallEvent, step: ToolCallClass) => {
+    const tool = screenToolName(toolName);
+    return (step.surface === "shell" && step.kind === "drive") || (tool && !READ_OR_STOP.has(tool));
+  };
+  return {
+    refusal(event: ToolCallEvent, step: ToolCallClass, mode: ScreenMode | undefined) {
+      // A sibling shell click can be approved before the script even starts.
+      if (
+        scripts &&
+        event.parentToolCallId === undefined &&
+        step.surface === "shell" &&
+        step.kind === "drive"
+      )
+        return notRunReason(
+          "shell",
+          "screen input cannot run beside a script. Check the screen before planning further input.",
+        );
+      if (!nested(event) || !(inputCall(event, step) || fastInput(event.toolName, event.input)))
+        return;
+      if (needsTurn || scripts > 1 || competing || (running.size && boundary(event, mode)))
+        return notRunReason(
+          "screen",
+          "this script cannot combine screen input with another action here. Stop the script. Do not replay input. Check the latest screen and receipts before choosing the next step.",
+        );
+    },
+    dispatched(event: ToolCallEvent, step: ToolCallClass, mode: ScreenMode | undefined) {
+      if (!nested(event)) {
+        if (event.toolName === "codemode") parents.add(event.toolCallId);
+        return;
+      }
+      // A fast tool carries the script's identity. Reserve input at its actual raw call.
+      parents.add(event.toolCallId);
+      if (inputCall(event, step)) running.add(event.toolCallId);
+      needsTurn ||= boundary(event, mode);
+    },
+    received(id: string) {
+      running.delete(id);
+    },
+  };
+}
+
 /** Inspect the complete reply before any sibling is approved. Even sequential execution
  * cannot give the model a new look between calls it has already issued. */
 export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
@@ -99,6 +158,7 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
     );
   return {
     multipleCalls,
+    script: scriptGuard(calls.filter(({ name }) => name === "codemode").length, actions.length > 0),
     parallelScreenAction: actions.length > 0,
     refusal(name: string, args: Readonly<Record<string, unknown>>) {
       if (conflict && fastInput(name, args))

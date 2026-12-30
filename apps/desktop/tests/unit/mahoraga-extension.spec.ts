@@ -108,8 +108,17 @@ async function load(
         { type: "message_start", message: { role: "user", content: "Next." } },
         ctx(true),
       ),
-    call: (toolName: string, input: Record<string, unknown>, hasUI = true, toolCallId = "t1") =>
-      handlers.get("tool_call")?.({ type: "tool_call", toolCallId, toolName, input }, ctx(hasUI)),
+    call: (
+      toolName: string,
+      input: Record<string, unknown>,
+      hasUI = true,
+      toolCallId = "t1",
+      parentToolCallId?: string,
+    ) =>
+      handlers.get("tool_call")?.(
+        { type: "tool_call", toolCallId, toolName, input, parentToolCallId },
+        ctx(hasUI),
+      ),
     result: (
       toolName: string,
       input: Record<string, unknown>,
@@ -1362,6 +1371,57 @@ test("a missing or uncertain Return receipt holds alternatives across looks unti
 const shellClick = {
   command: `osascript -e 'tell application "System Events" to click button 1 of window 1'`,
 };
+
+test("a codemode boundary survives nested fast actions, a good receipt and a look", async () => {
+  for (const line of ["hotkey(cmd+shift+g)", "key enter"]) {
+    const h = await load("drive");
+    await h.reply(["codemode", {}]);
+    expect(await h.call("codemode", {}, true, "script")).toBeUndefined();
+    const nested = (name: string, args: Record<string, unknown>, id = "child") =>
+      h.call(name, args, true, id, "script");
+    const input = { lines: [line] };
+    expect(await nested("screen_do", input, "fast")).toBeUndefined();
+    expect(await h.call(screen("act"), input, true, "raw", "fast")).toBeUndefined();
+    await h.result(screen("act"), input, line + " (ok)", false, "raw");
+    expect(await nested(screen("observe"), {})).toBeUndefined();
+    expect(await nested("screen_do", { lines: [] })).toBeUndefined();
+    expect(await nested(screen("stop"), {})).toBeUndefined();
+    expect(await nested("bash", { command: "pwd" })).toBeUndefined();
+    expect(isHeld(await nested("bash", shellClick))).toBe(true);
+    expect(isHeld(await nested("screen_do", { lines: ["press return"] }))).toBe(true);
+    expect(isHeld(await nested(screen("act"), { lines: ['type "Drafts"'] }))).toBe(true);
+    expect(h.asked).toEqual([]);
+  }
+});
+
+test("codemode siblings cannot preapprove shell or script screen input in the same reply", async () => {
+  const script = ["codemode", {}] as const;
+  const h = await load("drive");
+  await h.reply(["bash", shellClick], script);
+  expect(isHeld(await h.call("bash", shellClick))).toBe(true);
+  for (const other of [script, ["screen_do", { lines: ["press return"] }]] as const) {
+    await h.reply(script, other);
+    expect(await h.call(...script, true, "one")).toBeUndefined();
+    expect(await h.call("bash", { command: "pwd" }, true, "one/1", "one")).toBeUndefined();
+    expect(await h.call(screen("observe"), {}, true, "one/2", "one")).toBeUndefined();
+    expect(
+      isHeld(await h.call(screen("act"), { lines: ["click 1 2"] }, true, "one/3", "one")),
+    ).toBe(true);
+    expect(isHeld(await h.call("bash", shellClick, true, "one/4", "one"))).toBe(true);
+  }
+  expect(h.asked).toEqual([]);
+});
+
+test("codemode holds Return if a prior nested screen input is still running", async () => {
+  const h = await load("drive");
+  await h.reply(["codemode", {}]);
+  await h.call("codemode", {}, true, "script");
+  expect(await h.call("bash", shellClick, true, "click", "script")).toBeUndefined();
+  const input = { lines: ["press return"] };
+  expect(isHeld(await h.call(screen("act"), input, true, "early", "script"))).toBe(true);
+  await h.result("bash", shellClick, "done", false, "click");
+  expect(await h.call(screen("act"), input, true, "later", "script")).toBeUndefined();
+});
 
 test("a fast Return cannot preapprove parallel shell input in either order", async () => {
   const click = ["bash", shellClick] as const;

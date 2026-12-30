@@ -50,6 +50,7 @@ const handOver: Reply = { tool: "screen_work", args: { task: "Open the calculato
 /** The installed Pi for the thread and for the screen work; only the models and Freefall are not. */
 async function startPi(options: {
   readonly chat: readonly Reply[];
+  readonly codemode?: boolean;
   readonly firstReply?: Promise<void>;
   /** Exercise Pi's real MCP scheduling and record calls at the inert stdio peer. */
   readonly stdio?: boolean;
@@ -284,6 +285,7 @@ async function startPi(options: {
     agentDir,
     settingsManager,
     extensionFactories: [
+      ...(options.codemode ? [pi.createCodemodeExtension()] : []),
       options.stdio ? { name: "mcp", builtin: true, factory: recordingPeer() } : freefall,
       createMahoragaExtension({
         stopped: { found: () => undefined, working: () => undefined },
@@ -308,6 +310,7 @@ async function startPi(options: {
   const { session } = await pi.createAgentSession({
     cwd,
     agentDir,
+    ...(options.codemode ? { tools: ["+codemode"] } : {}),
     settingsManager,
     resourceLoader,
     modelRuntime: await pi.ModelRuntime.create({
@@ -840,6 +843,39 @@ test("a message that steers ends the work at once, also under an open question",
 const oldName = 'type "old.rtf"';
 const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
+
+test("codemode leaves input after a folder shortcut or acknowledged Return to the next reply", async () => {
+  const script = (line: string): Call => ({
+    tool: "codemode",
+    args: {
+      code: `
+        await tools.${screen("act")}({lines: [${JSON.stringify(line)}]});
+        await tools.${screen("observe")}({});
+        await tools.${screen("act")}({lines: ["click 600 420"]});
+      `,
+    },
+  });
+  const pi = await startPi({
+    codemode: true,
+    chat: [look, script("press cmd+shift+g"), script("press return"), act("click 3 4")],
+  });
+  try {
+    await pi.session.prompt("Choose a folder.");
+    expect(pi.steps).toEqual([
+      "look",
+      "press cmd+shift+g",
+      "look",
+      "press return",
+      "look",
+      "click 3 4",
+      "look",
+    ]);
+    expect(pi.asked).toEqual([]);
+    expect(pi.notices).toHaveLength(1);
+  } finally {
+    await pi.session.dispose();
+  }
+});
 
 test("parallel raw Freefall actions never reach MCP or ask to replay, even with duplicate IDs", async () => {
   const step = rawType("press cmd+n");
