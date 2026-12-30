@@ -32,7 +32,7 @@ class PostInputTests(unittest.IsolatedAsyncioTestCase):
 
     async def wait(self, mac, batch, timeout=0.3, **options):
         result = await wait_after_input(
-            mac.session.ring, batch, after_seq=self.before, timeout=timeout, **options
+            mac.session, batch, after_seq=self.before, timeout=timeout, **options
         )
         self.assertEqual(len(mac.received), len(set(mac.received)), "a command was sent twice")
         self.assertFalse(mac.session.ring._waiters, "a reader was left behind")
@@ -103,10 +103,9 @@ class PostInputTests(unittest.IsolatedAsyncioTestCase):
         await self.send(mac)
         await mac.frame(FINAL)
         await mac.frame(PARTIAL)
-        await mac.frame(SPINNER, timed=False)
         result = await self.wait(mac, batch, timeout=0.05, effect=shows(FINAL))
         self.assertEqual((result.effect, result.seq), ("not-seen", 3))
-        self.assertEqual(result.counts, {"eligible": 2, "untimed": 1})
+        self.assertEqual(result.counts, {"eligible": 1})
 
     async def test_static_screen_counts_as_new_pixels_only(self):
         mac, batch = await self.start()
@@ -123,11 +122,59 @@ class PostInputTests(unittest.IsolatedAsyncioTestCase):
         await self.send(mac)
         result = await self.wait(mac, batch, timeout=0.05)
         self.assertEqual((result.post_input, result.counts), (False, {}))
-        mac.session._frame_generation = 1
-        mac.session.frames_held = ("fixture", 0.0)
+        mac.session.note_frames_held("fixture")
         mac.later(0, mac.frame(FINAL))
         result = await self.wait(mac, batch, timeout=0.05, effect=shows(FINAL))
         self.assertEqual((result.post_input, result.counts), (False, {"held": 1}))
+
+    async def test_a_hold_after_the_match_makes_it_uncertain(self):
+        for name, notes in {"held": ("fixture",), "resumed": ("fixture", None)}.items():
+            with self.subTest(name):
+                mac, batch = await self.start()
+                await self.send(mac)
+                await mac.frame(FINAL)
+                for note in notes:
+                    mac.session.note_frames_held(note)
+                self.assertIsNotNone(mac.session.frame_hold(mac.session.ring.newest()))
+                result = await self.wait(mac, batch, timeout=0.05, effect=shows(FINAL))
+                self.assertEqual((result.post_input, result.effect), (False, "not-seen"))
+                self.assertEqual((result.reason, result.counts), ("deadline", {"held": 1}))
+                # Only a new frame, after the hold ended, settles it.
+                mac.session.note_frames_held(None)
+                mac.later(0.03, mac.frame(FINAL))
+                result = await self.wait(mac, batch, effect=shows(FINAL))
+                self.assertEqual((result.effect, result.seq), ("verified", 3))
+
+    async def test_an_unproven_newest_frame_hides_an_older_match(self):
+        mac, batch = await self.start()
+        await self.send(mac)
+        await mac.frame(FINAL)
+        await mac.frame(PARTIAL, timed=False)
+        result = await self.wait(mac, batch, timeout=0.05, effect=shows(FINAL))
+        self.assertEqual((result.post_input, result.effect), (False, "not-seen"))
+        self.assertEqual(result.counts, {"untimed": 1})
+        mac.later(0.03, mac.frame(FINAL))
+        result = await self.wait(mac, batch, effect=shows(FINAL))
+        self.assertEqual((result.effect, result.seq), ("verified", 4))
+
+    async def test_a_hold_while_judging_is_not_verified(self):
+        mac, batch = await self.start()
+        await self.send(mac)
+        await mac.frame(FINAL)
+
+        def hold_and_match(frame):
+            mac.session.note_frames_held("fixture")
+            return shows(FINAL)(frame)
+
+        result = await self.wait(mac, batch, effect=hold_and_match)
+        self.assertEqual((result.post_input, result.effect), (False, "not-seen"))
+        self.assertEqual(result.reason, "superseded")
+
+    async def test_another_session_is_refused(self):
+        mac, _ = await self.start()
+        other, batch = await self.start()
+        with self.assertRaisesRegex(ValueError, "another session"):
+            await self.wait(mac, batch)
 
     async def test_arrival_time_is_never_proof(self):
         mac, batch = await self.start()

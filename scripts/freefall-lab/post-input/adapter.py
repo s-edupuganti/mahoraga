@@ -6,8 +6,6 @@ import math
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 
-EVERY = 1000  # more frames than the ring keeps
-
 
 def _time(value):
     number = isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -22,7 +20,7 @@ class Batch:
     """
 
     def __init__(self, session_id, cmd_ids):
-        self._session_id = session_id
+        self.session_id = session_id
         self._ended = dict.fromkeys(cmd_ids)
         self.problem = None
 
@@ -31,7 +29,7 @@ class Batch:
         if (
             not isinstance(envelope, dict)
             or envelope.get("type") != "computer.command.results"
-            or envelope.get("session") != self._session_id
+            or envelope.get("session") != self.session_id
         ):
             return
         data = envelope.get("data")
@@ -71,7 +69,7 @@ def keep_completions(session, batch):
 class Result:
     """Timing and counts only. A post-input frame alone does not prove the effect."""
 
-    post_input: bool = False
+    post_input: bool = False  # the newest frame was captured after the input
     effect: str = "not-checked"  # or "verified", "not-seen"
     reason: str | None = None  # why it is not settled
     waited_ms: int = 0
@@ -81,50 +79,50 @@ class Result:
     report = asdict
 
 
-async def wait_after_input(ring, batch, *, after_seq, timeout, effect=None, stop=None):
-    """Wait for the newest frame captured after `batch` ended.
+async def wait_after_input(session, batch, *, after_seq, timeout, effect=None, stop=None):
+    """Wait until the newest frame was captured after `batch` ended.
 
     `effect(frame)` says whether the frame shows what the input was for. With it, the wait goes
     on past frames that do not. `after_seq` is the ring's `seq` from before the first input.
-    `stop` is an asyncio.Event. Missing evidence is reported, never guessed from arrival time.
+    `stop` is an asyncio.Event. Only the newest frame counts: an older match may already be
+    replaced. Missing evidence is reported, never guessed from arrival time.
     """
+    if batch.session_id != session.id:
+        raise ValueError("the batch belongs to another session")
+    ring = session.ring
     loop = asyncio.get_running_loop()
     started = loop.time()
     result = Result(effect="not-checked" if effect is None else "not-seen")
     kinds = {}
-    judged = after_seq
     ended = batch.completed_at
 
-    def eligible(frame):
-        if frame.seq <= after_seq:
+    def proven(frame):
+        if frame is None or frame.seq <= after_seq:
             return False
         captured = _time(frame.meta.get("captured"))
-        if frame.meta.get("hold_generation") == -1:
+        # The session's own rule: held now, or captured before the last hold ended.
+        if session.frame_hold(frame) is not None:
             kind = "held"
         elif captured is None:
             kind = "untimed"
         else:
             kind = "eligible" if captured > ended else "before"
         kinds[frame.seq] = kind
-        return kind == "eligible" and frame.seq > judged
+        return kind == "eligible"
+
+    def unjudged(frame):
+        # The ring calls this under its lock, so read its newest frame directly.
+        return frame is ring._frames[-1] and proven(frame) and frame.seq != result.seq
 
     async def look():
-        nonlocal judged
-        while True:
-            left = started + timeout - loop.time()
-            if await ring.wait_for(eligible, left) is None:
-                return "deadline"
-            # A burst can hold several: judge the newest, so a passing picture is not the answer.
-            frames = [frame for frame in ring.latest(EVERY) if eligible(frame)]
-            if not frames:
-                continue
-            judged = result.seq = frames[-1].seq
-            result.post_input = True
+        while frame := await ring.wait_for(unjudged, started + timeout - loop.time()):
+            result.seq = frame.seq
             if effect is None:
                 return None
-            if effect(frames[-1]):
+            if effect(frame):
                 result.effect = "verified"
                 return None
+        return "deadline"
 
     if ended is None:
         result.reason = batch.problem or "no-completion"
@@ -141,6 +139,11 @@ async def wait_after_input(ring, batch, *, after_seq, timeout, effect=None, stop
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+    # What is true now: a hold or an untimed frame may have followed the one judged.
+    result.post_input = ended is not None and proven(ring.newest())
+    if not result.post_input:
+        result.effect = "not-checked" if effect is None else "not-seen"
+        result.reason = result.reason or "superseded"
     result.waited_ms = round((loop.time() - started) * 1000)
     result.counts = dict(Counter(kinds.values()))
     return result

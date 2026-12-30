@@ -39,7 +39,7 @@ async def run_trace(name):
             }
 
         adapter = wait_after_input(
-            ring, batch, after_seq=before, timeout=DEADLINE_S, effect=shows(FINAL)
+            mac.session, batch, after_seq=before, timeout=DEADLINE_S, effect=shows(FINAL)
         )
         old, new = await asyncio.gather(fixed(), adapter)
         return {"trace": name, "commands": len(mac.received), "fixed": old, "adapter": new.report()}

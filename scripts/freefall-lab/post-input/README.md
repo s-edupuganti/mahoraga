@@ -29,24 +29,28 @@ The adapter keeps `ts` for every command of a batch. A frame counts only if its 
 later than the last of those times and its number is newer than before the batch. Swift and the
 wire protocol stay as they are.
 
+Only the newest frame counts. An older match may already be replaced, so a newer frame without a
+capture time makes the answer uncertain until a proven one arrives. The session's own
+`frame_hold` decides whether a frame is held, or dates from before the last hold ended.
+
 `compare.py` sends seven clicks and a document change. One picture from before the last input
 ended is delivered late. Times are from one run:
 
 | Final picture | Fixed 350 ms wait         | Adapter, 1 s deadline   |
 | ------------- | ------------------------- | ----------------------- |
 | after 60 ms   | final                     | verified after 61 ms    |
-| after 620 ms  | intermediate, as if final | verified after 623 ms   |
+| after 620 ms  | intermediate, as if final | verified after 621 ms   |
 | never         | intermediate, as if final | uncertain after 1001 ms |
 
 ## Reading a result
 
-- `post_input`: a frame captured after the batch ended was seen. This alone says nothing about
+- `post_input`: the newest frame was captured after the batch ended. This alone says nothing about
   the effect: an unrelated animation or an unchanged screen gives one too.
 - `effect`: `verified` only if the caller's own check passed on such a frame. Otherwise `not-seen`,
   or `not-checked` without a check.
-- `reason`: why it is not settled. `deadline`, `stopped`, `no-completion`, `bad-completion` or
-  `refused`. The last three return at once, since no later frame can fill in a missing time.
-- `counts`: the frames looked at, as `before`, `untimed`, `held` or `eligible`.
+- `reason`: why it is not settled. `deadline`, `stopped`, `superseded` (the frame stopped
+  counting while it was judged), `no-completion`, `bad-completion` or `refused`. The last three return at once, since no later frame can fill in a missing time.
+- `counts`: the frames looked at while they were the newest, as `before`, `untimed`, `held` or `eligible`.
 
 It returns timing and counts only, and never sends or repeats a command.
 
