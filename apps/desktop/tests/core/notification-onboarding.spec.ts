@@ -233,6 +233,40 @@ test("does not request notification permission again after macOS already decided
   }
 });
 
+test("leaves macOS's notification system alone until there is something to say", async () => {
+  test.skip(process.platform !== "darwin", "Only macOS asks for permission when an app connects");
+  const harness = await launchDesktop(await makeUserDataDir(), {
+    initialWorkspaces: [await makeWorkspace("notification-connection")],
+    testMode: "background",
+    envOverrides: { PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default" },
+  });
+  try {
+    const window = await harness.firstWindow();
+    // Electron connects to it to answer this, and on a new Mac that alone shows the prompt. The
+    // app looked at every change of its window and state, so it asked at launch too.
+    const asked = await harness.electronApp.evaluateHandle(({ Notification }) => {
+      const calls = { count: 0 };
+      const isSupported = Notification.isSupported.bind(Notification);
+      Notification.isSupported = () => {
+        calls.count += 1;
+        return isSupported();
+      };
+      return calls;
+    });
+    await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      const [first] = BrowserWindow.getAllWindows();
+      first?.emit("blur");
+      first?.emit("focus");
+    });
+    await openNotificationSettings(window);
+    await returnToThreads(window);
+    await expect(window.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+    expect(await asked.evaluate(({ count }) => count)).toBe(0);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("does not request notification permission on launch before any work is backgrounded", async () => {
   const userDataDir = await makeUserDataDir();
   const requestLogPath = join(userDataDir, "notification-onboarding-startup.log");

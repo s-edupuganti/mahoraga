@@ -13,6 +13,12 @@ const MAX_COMPLETED_RUN_KEYS = 500;
 // An extension that throws on a frequent event repeats the same error notice; notify once per window.
 const REPEATED_NOTICE_WINDOW_MS = 30_000;
 
+/**
+ * A Mac always has notifications. To answer there, Electron connects the app to macOS's notification
+ * system, and on a Mac that has not seen the app before that alone shows the permission prompt.
+ */
+const canNotify = () => process.platform === "darwin" || Notification.isSupported();
+
 export class NotificationManager {
   private readonly completedRunKeys = new Set<string>();
   private readonly activeBySession = new Map<string, Electron.Notification>();
@@ -125,7 +131,7 @@ export class NotificationManager {
     if (event.type === "sessionClosed") {
       this.lastNoticeBySession.delete(sessionKey(event.sessionRef));
     }
-    if (!Notification.isSupported()) {
+    if (!canNotify()) {
       return;
     }
     if (!this.shouldNotify(event)) {
@@ -229,7 +235,7 @@ export class NotificationManager {
     if (syncWindow && this.syncWindowTracking()) {
       return;
     }
-    if (!Notification.isSupported()) {
+    if (!canNotify()) {
       this.lastActivelyViewedSession = undefined;
       this.backgroundCandidateSessions = [];
       return;
