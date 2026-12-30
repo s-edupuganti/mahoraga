@@ -110,11 +110,7 @@ function ExtensionDetail({
       subtitle={selected.sourceInfo.source}
       title={selected.displayName}
       onBack={() => onSelect(undefined)}
-      onToggle={
-        isToggleableExtension(selected)
-          ? (enabled) => onToggleExtension(selected.path, enabled)
-          : undefined
-      }
+      {...extensionControl(selected, onToggleExtension)}
     >
       {selected.description ? (
         <p className="resource-detail__description">{selected.description}</p>
@@ -167,9 +163,7 @@ function groupExtensions(
         title: extension.displayName,
         description: describeExtension(extension),
         enabled: extension.enabled,
-        onToggle: isToggleableExtension(extension)
-          ? (enabled: boolean) => onToggleExtension(extension.path, enabled)
-          : undefined,
+        ...extensionControl(extension, onToggleExtension),
       })),
   })).filter((group) => group.items.length > 0);
 }
@@ -196,12 +190,21 @@ function isFolderExtension(extension: RuntimeExtensionRecord): boolean {
   );
 }
 
-function isToggleableExtension(extension: RuntimeExtensionRecord): boolean {
-  return (
+function extensionControl(
+  extension: RuntimeExtensionRecord,
+  onToggle: ExtensionsTabProps["onToggleExtension"],
+) {
+  if (isPiGuiBuiltinExtension(extension) && extension.path === "<inline:mahoraga-levels>") {
+    return { alwaysOn: true };
+  }
+  if (
     isFolderExtension(extension) ||
     isPiAddonExtension(extension) ||
     isPiGuiBuiltinExtension(extension)
-  );
+  ) {
+    return { onToggle: (enabled: boolean) => onToggle(extension.path, enabled) };
+  }
+  return {};
 }
 
 function ExtensionContributionSection({

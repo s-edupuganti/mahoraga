@@ -40,8 +40,7 @@ async function closeSettings(window: Page) {
   await expect(window.getByTestId("settings-surface")).toHaveCount(0);
 }
 
-test("the level chosen in Settings applies to the next step of an open chat and is kept", async () => {
-  test.setTimeout(120_000);
+async function scriptedApp() {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("permission-level-setting");
@@ -85,6 +84,84 @@ test("the level chosen in Settings applies to the next step of an open chat and 
     await composer.fill(`Create ${file}`);
     await composer.press("Enter");
   };
+  return { userDataDir, workspace, server, launch, ask };
+}
+
+test("the Permission levels extension stays on through legacy preferences, direct changes, reload and restart", async () => {
+  const { userDataDir, workspace, server, launch, ask } = await scriptedApp();
+  const statePath = join(userDataDir, "ui-state.json");
+  const levelPath = "<inline:mahoraga-levels>";
+  await writeFile(
+    statePath,
+    JSON.stringify({
+      version: 19,
+      permissionLevel: "look",
+      disabledBuiltinExtensions: ["mahoraga-levels", "pi-gui-scheduled-tasks"],
+    }),
+  );
+  const expectAsks = async (window: Page, file: string) => {
+    await ask(window, file);
+    const dialog = window.getByTestId("extension-dialog");
+    await expect(dialog).toContainText(
+      `“touch ${file}” needs the write level and you are at look.`,
+    );
+    await dialog.getByTestId("extension-dialog-cancel").click();
+    await expect(window.getByTestId("transcript")).toContainText(`Left ${file} alone.`);
+    expect(existsSync(join(workspace, file))).toBe(false);
+  };
+  let harness = await launch();
+  try {
+    let window = await harness.firstWindow();
+    await createNamedThread(window, "Enforced levels");
+    await expectAsks(window, "legacy.txt");
+    await window.getByRole("button", { name: "Extensions", exact: true }).click();
+    const list = window.getByTestId("extensions-list");
+    const row = list.locator(".resource-row").filter({ hasText: "Permission levels" });
+    await expect(row.getByText("Always on", { exact: true })).toBeVisible();
+    await expect(row.getByRole("switch")).toHaveCount(0);
+    await row.screenshot({ path: test.info().outputPath("permission-levels-row.png") });
+    await row.getByRole("button").click();
+    const detail = window.locator(".resource-detail");
+    await expect(detail.getByText("Always on", { exact: true })).toBeVisible();
+    await expect(detail.getByRole("switch")).toHaveCount(0);
+    await detail.screenshot({ path: test.info().outputPath("permission-levels-detail.png") });
+    await detail.getByRole("button", { name: "All extensions" }).click();
+    // A stale renderer can still call the public API directly.
+    const enabled = await window.evaluate(async (path) => {
+      const app = globalThis.window.piApp!;
+      const id = (await app.getState()).selectedWorkspaceId!;
+      const next = await app.setExtensionEnabled(id, path, false);
+      return next.runtimeByWorkspace[id]?.extensions.find((entry) => entry.path === path)?.enabled;
+    }, levelPath);
+    expect(enabled).toBe(true);
+    const toggle = list.getByRole("switch", { name: "Enable Scheduled tasks" });
+    await expect(toggle).not.toBeChecked();
+    await toggle.click(); // The app reloads extensions in open sessions.
+    await expect(toggle).toBeChecked();
+    await closeSettings(window);
+    await expect(window.getByTestId("transcript")).toContainText("Left legacy.txt alone.");
+    await expectAsks(window, "reloaded.txt");
+    await harness.close();
+    const saved = JSON.parse(await readFile(statePath, "utf8")) as {
+      disabledBuiltinExtensions?: string[];
+    };
+    expect(saved.disabledBuiltinExtensions ?? []).not.toContain("mahoraga-levels");
+
+    harness = await launch();
+    window = await harness.firstWindow();
+    await expect(window.getByTestId("level-button")).toHaveText("Look: asks before any change");
+    await expectAsks(window, "restarted.txt");
+    await createNamedThread(window, "New levels thread");
+    await expectAsks(window, "newsession.txt");
+  } finally {
+    await harness.close();
+    await server.close();
+  }
+});
+
+test("the level chosen in Settings applies to the next step of an open chat and is kept", async () => {
+  test.setTimeout(120_000);
+  const { userDataDir, workspace, server, launch, ask } = await scriptedApp();
   const expectRunsWithoutAsking = async (window: Page, file: string) => {
     await ask(window, file);
     // A step that asked would wait for an answer, so the reply only comes if it did not.
