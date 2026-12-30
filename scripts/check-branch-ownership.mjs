@@ -7,7 +7,36 @@ export const ownedPaths = {
   core: ["apps/desktop/electron/mahoraga/"],
 };
 
-export const contractFile = "apps/desktop/contracts/mahoraga.ts";
+const contracts = "apps/desktop/contracts/";
+// pi-gui at faf8edd6. Keep exact relative paths here so CI needs no upstream remote.
+const upstreamContracts = new Set([
+  "composer-attachments.ts",
+  "composer-commands.ts",
+  "desktop-state.ts",
+  "editors.ts",
+  "extension-actions.ts",
+  "extension-views.ts",
+  "ipc.ts",
+  "review.ts",
+  "scheduled-tasks.ts",
+  "terminal-model.ts",
+  "theme.ts",
+  "thread-message.ts",
+  "thread-recency.ts",
+  "timeline-types.ts",
+  "tool-labels.ts",
+  "tool-output-images.ts",
+  "workbench.ts",
+  "workspace-roots.ts",
+]);
+
+function isMahoragaContract(file) {
+  return (
+    file.startsWith(contracts) &&
+    /\.(?:[jt]sx?|[cm][jt]s)$/i.test(file) &&
+    !upstreamContracts.has(file.slice(contracts.length))
+  );
+}
 
 export function branchOwner(branch) {
   const slash = branch.indexOf("/");
@@ -23,7 +52,7 @@ export function ownershipErrors(branch, changedFiles) {
   const owner = branchOwner(branch);
   const errors = [];
   for (const file of changedFiles) {
-    if (file === contractFile && !owner) {
+    if (!owner && isMahoragaContract(file)) {
       errors.push(
         `${file}: only a shell/ or core/ branch may change the contract, and this branch is ${branch}.`,
       );
@@ -55,9 +84,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exitCode = 1;
   } else {
     console.log(`Branch ownership passed for ${branch} (${changedFiles.length} changed files).`);
-    if (changedFiles.includes(contractFile)) {
+    const changedContracts = changedFiles.filter(isMahoragaContract);
+    if (changedContracts.length) {
       console.log(
-        `${contractFile} changed: start the pull request title with "contract:" and request the other person's review.`,
+        `${changedContracts.join(", ")} changed: start the pull request title with "contract:" and request the other person's review.`,
       );
     }
   }
