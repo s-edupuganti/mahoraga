@@ -196,6 +196,9 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.restart": "重新启动 Freefall",
   "setup.screen.unavailable": "无法检查屏幕访问权限。请关闭设置向导后重试。",
   "setup.screen.status.starting": "正在启动 Freefall…",
+  "setup.screen.recover":
+    "{names}中的 Freefall 是否已经开启？更新后，该开关可能仍属于旧版本。请在该列表中选择 Freefall 并点按 −，然后点按 +，选择 Mahoraga 打开的那个 Freefall。它位于“应用程序”文件夹；如果只为自己安装，则位于个人文件夹里的“应用程序”中。",
+  "setup.screen.recover.reopen": "然后退出 Freefall，并在这里点按“{open}”。无需允许其他权限。",
   "setup.screen.install": "安装 Freefall",
   "setup.screen.install.body":
     "可选。Mahoraga 通过 Freefall 使用屏幕，这是一款独立的免费开源应用。",

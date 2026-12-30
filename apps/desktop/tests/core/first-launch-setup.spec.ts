@@ -62,8 +62,10 @@ test("a first launch goes from no model to a working chat", async () => {
         "true",
       );
       await expect(accessibility).toHaveAttribute("data-allowed", "false");
+      await expect(setup.getByTestId("setup-recover")).toContainText("Accessibility");
       await freefall.allow();
       await expect(accessibility).toHaveAttribute("data-allowed", "true", { timeout: 20_000 });
+      await expect(setup.getByTestId("setup-recover")).toHaveCount(0);
       await expect(setup.getByText("Ready. Your chats can use the screen.")).toBeVisible();
     });
 
