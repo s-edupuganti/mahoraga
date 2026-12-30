@@ -381,12 +381,15 @@ test("only processing the matching first receipt counts toward the recheck delay
               content: [{ type: "text", text: input + " (ok)" }],
             },
           };
-        if (starts.length === 3)
+        if (starts.length === 3) {
+          // Even when normalization outlasts the wait, the full read budget remains.
+          if (kind === "slow") mock.timers.tick(499);
           return {
             toolCall,
             isError: false,
             result: { content: [{ type: "text", text: frame(2) }, PICTURE] },
           };
+        }
         mock.timers.tick(120); // queue, permission and controller time are never credited
         if (kind === "other session") make().record(content);
         else if (kind === "wrong id") here.record(content, "step/3");
@@ -404,7 +407,8 @@ test("only processing the matching first receipt counts toward the recheck delay
       mock.timers.tick(260);
       await flush();
       mock.timers.tick(40);
-      await pending;
+      const result = await pending;
+      expect(result.content, kind).toContainEqual(PICTURE);
       const wait = kind === "match" ? 260 : kind === "slow" ? 0 : 300;
       expect(starts, kind).toEqual([0, 350, 470 + (kind === "slow" ? 340 : 40) + wait]);
       expect(budgets.pop(), kind).toBe(500 + wait);
@@ -413,6 +417,50 @@ test("only processing the matching first receipt counts toward the recheck delay
     mock.reset();
   }
 });
+
+for (const lines of [BURST, ["press cmd+n"]]) {
+  test(`Drive recheck deadline holds even before the timer callback for ${lines[0]}`, async () => {
+    mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+    mock.method(performance, "now", () => Date.now());
+    // The event loop can return a frame before running an already-due timeout callback.
+    mock.method(AbortSignal, "timeout", () => new AbortController().signal);
+    const flush = () => new Promise((done) => setImmediate(done));
+    try {
+      for (const kind of ["timely", "boundary", "late", "overslept", "Stop"]) {
+        let looks = 0;
+        const harness = await load("drive", "drive", (tool, _, signal) => {
+          if (tool === "act") return ack(lines);
+          if (++looks === 2) {
+            if (kind === "Stop") harness.abort.abort();
+            expect(signal?.aborted, kind).toBe(kind === "Stop");
+            if (kind !== "Stop")
+              mock.timers.tick(kind === "timely" ? 499 : kind === "boundary" ? 500 : 501);
+          }
+          return frame(looks);
+        });
+        const pending = harness.run("screen_do", { lines });
+        await flush();
+        mock.timers.tick(POST_ACT_SETTLE_MS);
+        await flush();
+        mock.timers.tick(kind === "overslept" ? 801 : 300);
+        const result = await pending;
+        expect(harness.steps, kind).toEqual(
+          kind === "overslept" ? ["act", "observe"] : ["act", "observe", "observe"],
+        );
+        expect(result.texts.slice(0, lines.length), kind).toEqual(ack(lines));
+        if (kind === "timely") {
+          expect(result, kind).toMatchObject({ pictures: 1, outcome: "ran" });
+          expect(result.texts, kind).toContain(frame(2));
+        } else {
+          expect(result, kind).toMatchObject({ pictures: 0, outcome: "unclear" });
+          expect(result.texts.join(" "), kind).toMatch(/unverified.*do not repeat/i);
+        }
+      }
+    } finally {
+      mock.reset();
+    }
+  });
+}
 
 test("only ordered, fully acknowledged Drive transitions with usable evidence qualify", async () => {
   for (const [mode, replies, first] of [

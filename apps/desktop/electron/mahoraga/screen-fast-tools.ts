@@ -342,16 +342,20 @@ export async function runLines(
   const now = performance.now();
   const due = (receipt ?? now) + RECHECK_AFTER_MS;
   const remaining = () => Math.ceil(due - performance.now());
-  const limit = AbortSignal.timeout(Math.max(0, Math.floor(due - now)) + RECHECK_READ_MS);
+  const budget = Math.max(0, Math.floor(due - now)) + RECHECK_READ_MS;
+  const deadline = now + budget;
+  const limit = AbortSignal.timeout(budget);
   const until = signal ? AbortSignal.any([signal, limit]) : limit;
+  // A busy event loop can resume a wait or deliver a frame before running the timeout callback.
+  const expired = () => until.aborted || performance.now() >= deadline;
   // Timers can fire a fraction early. Never ask for the next frame before the deadline.
   for (let ms = remaining(); ms > 0 && !until.aborted; ms = remaining()) {
     await delay(ms, undefined, { signal: until }).catch(() => undefined);
   }
-  if (until.aborted) return unverified();
+  if (expired()) return unverified();
   const second = await look(until);
   const next = driveFrame(second);
-  if (until.aborted || next === undefined || next <= seq) return unverified();
+  if (expired() || next === undefined || next <= seq) return unverified();
   const result = withLook(acted, content, second);
   result.content.push(
     textPart(
