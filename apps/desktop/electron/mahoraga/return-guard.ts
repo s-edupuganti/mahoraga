@@ -85,7 +85,7 @@ function stepOf(line: string) {
 }
 
 /** Freefall dispatches the whole batch in its current mode, which can differ from our last look. */
-export function inputBatchRefusal(lines: readonly unknown[], mode: ScreenMode | undefined) {
+export function inputBatchRefusal(lines: readonly unknown[]) {
   let boundary: "folder" | "return" | undefined;
   for (const line of lines) {
     const step = typeof line === "string" ? stepOf(line) : undefined;
@@ -95,7 +95,7 @@ export function inputBatchRefusal(lines: readonly unknown[], mode: ScreenMode | 
         "screen",
         "Return must be the last input in a batch. Nothing from this batch ran. Check its receipt and the screen before planning any further input.",
       );
-    if (boundary === "folder" && (step === "return" || mode === "drive" || mode === undefined)) {
+    if (boundary === "folder") {
       return notRunReason(
         "screen",
         "the folder shortcut changes focus. No input from this batch was sent. Open Go to Folder alone, then take a new look and verify the sheet and focus before typing. Recheck the path before pressing Return separately.",

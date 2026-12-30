@@ -1087,9 +1087,19 @@ test("typing after a focus change is held before approval without repeating the 
   }
 });
 
-test("dry-run typing keeps its approval rules and a change to Drive invalidates the batch", async () => {
+test("a cached dry-run cannot waive the focus check before typing", async () => {
+  const h = await load("look");
+  await h.result(screen("observe"), {}, '{"mode":"dry-run"}');
+  for (const change of ['open "TextEdit"', "press cmd+n", "press cmd+shift+t"]) {
+    const input = { lines: [change, "wait 100", 'type "example"'] };
+    expect(isHeld(await h.call(screen("act"), input)), change).toBe(true);
+  }
+  expect(h.asked).toEqual([]);
+});
+
+test("dry-run typing keeps its approval rules and a change to Drive needs a new approval", async () => {
   const harness = await load("look");
-  const input = { lines: ['open "TextEdit"', 'type "example"'] };
+  const input = { lines: ['type "example"', "wait 100"] };
   await harness.result(screen("observe"), {}, '{"mode":"dry-run"}');
   expect(await harness.call(screen("act"), input)).toBeUndefined();
   expect(harness.asked).toHaveLength(1);
@@ -1103,9 +1113,11 @@ test("dry-run typing keeps its approval rules and a change to Drive invalidates 
   const pending = harness.call(screen("act"), input);
   await expect.poll(() => harness.asked.length).toBe(2);
   await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+  harness.setAnswer(false);
   approve(true);
   expect(isHeld(await pending)).toBe(true);
-  expect(harness.asked).toHaveLength(2);
+  expect(harness.asked).toHaveLength(3);
+  expect(harness.asked.at(-1)).toContain("needs the drive level");
 });
 
 const burst = { lines: ["click 20 30", "click 80 30", "click 160 30"] };
@@ -1825,7 +1837,7 @@ test("Go to Folder recognizes spaced keys before comments without reading their 
   }
 });
 
-test("Go to Folder separates later typing and Return when Drive is active or mode is unknown", async () => {
+test("Go to Folder separates later input regardless of the last observed mode", async () => {
   const h = await load("drive");
   const go = "1. hotkey(⇧+⌘+g) // choose a folder";
   const act = (...lines: string[]) => h.call(screen("act"), { lines });
@@ -1849,7 +1861,9 @@ test("Go to Folder separates later typing and Return when Drive is active or mod
   expect(await act(go)).toBeUndefined();
   for (const mode of ["background", "guide", "dry-run"]) {
     await h.result(screen("observe"), {}, JSON.stringify({ mode }));
-    expect(await act(go, 'type "Drafts"'), mode).toBeUndefined();
+    expect(isHeld(await act(go, 'type "Drafts"')), mode).toBe(true);
+    expect(isHeld(await act(go, "sleep 10", "press cmd+v")), mode).toBe(true);
+    expect(await act(go, "wait 100"), mode).toBeUndefined();
   }
 });
 

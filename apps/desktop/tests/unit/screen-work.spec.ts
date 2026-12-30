@@ -913,6 +913,29 @@ const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
 
 for (const route of ["raw", "fast", "delegated"]) {
+  for (const initial of ["guide", "dry-run", "background"]) {
+    test(`a stale ${initial} look cannot batch Go to Folder with typing on ${route} Pi`, async () => {
+      const go = "press cmd+shift+g";
+      const lines = [go, 'type "Drafts"'];
+      const batch = route === "raw" ? { tool: screen("act"), args: { lines } } : act(...lines);
+      const steps = [look, batch, look, act(go)];
+      const delegated = route === "delegated";
+      const pi = await startPi({
+        mode: (index) => (index === 1 ? initial : "drive"),
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+      });
+      try {
+        await pi.session.prompt("Choose the folder.");
+        expect(pi.steps.filter((s) => s !== "look")).toEqual([go]);
+        const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+        expect(requests.at(-1)?.text).toContain("Open Go to Folder alone");
+        expect(requests.at(-1)?.text).toContain('"mode":"drive"');
+        expect(pi.asked).toEqual([]);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
   for (const initial of ["guide", "dry-run"]) {
     test(`a stale ${initial} look cannot release a live Return on ${route} Pi`, async () => {
       for (const result of ["denied", "mismatch", "lost"]) {

@@ -54,19 +54,17 @@ const SUPERSEDED_STEP = notRunReason(
 );
 
 /** Freefall loses the previous focus evidence on a switch, even if the batch waits. */
-function actRefusal(
-  { toolName, input }: ToolCallEvent,
-  mode: ScreenMode | undefined,
-): string | undefined {
+function actRefusal({ toolName, input }: ToolCallEvent): string | undefined {
   if (screenToolName(toolName) !== "act" || !("lines" in input)) return undefined;
   const { lines } = input;
   if (!Array.isArray(lines)) return undefined;
   const oversized = batchRefusal(lines.length);
   if (oversized || lines.length < 2) return oversized;
 
-  // A lost reply clears the cached mode. That does not rule out live Drive input.
-  const split = inputBatchRefusal(lines, mode);
-  if (split || mode === "dry-run") return split;
+  // The user can switch Freefall to Drive after the last look. Even a cached
+  // dry run cannot guarantee that typing after a focus change is simulated.
+  const split = inputBatchRefusal(lines);
+  if (split) return split;
 
   let needsLook = false;
   for (const line of lines) {
@@ -371,7 +369,7 @@ export function createMahoragaExtension(options: {
       };
       const first = judge();
       if (first.decision !== "block") {
-        const reason = first.returnHold ?? actRefusal(event, screenMode);
+        const reason = first.returnHold ?? actRefusal(event);
         if (reason) return { block: true, reason };
         // Nested actions (including screen_do) pass this hook at execution.
         if (
@@ -442,7 +440,7 @@ export function createMahoragaExtension(options: {
         // Lowered to Talk meanwhile, which a yes does not lift.
         if (decision === "block") return levelTooLowReason(surface, needed, level);
         // A dry run can become real while an approval is pending.
-        const reason = returnHold ?? actRefusal(event, screenMode);
+        const reason = returnHold ?? actRefusal(event);
         if (reason) return reason;
         const current = checkReplay(transition, event, screenMode);
         if (
