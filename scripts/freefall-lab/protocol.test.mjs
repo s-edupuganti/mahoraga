@@ -15,6 +15,7 @@ import { COLORS } from "./picture.mjs";
 import { planSeries, runSeries } from "./series.mjs";
 
 const { jpegjs } = createRequire(import.meta.url)("playwright-core/lib/utilsBundle");
+const PRIVATE = "PRIVATE_MARKER /Users/fake/private.txt\nsecond line";
 const TOKEN = "a1".repeat(16);
 const unix = { skip: process.platform === "win32" && "Freefall's control socket is a Unix socket" };
 
@@ -270,14 +271,18 @@ async function fakeMac(t, { mode = "drive", ...faults } = {}) {
 
   let looks = 0;
   const requests = await mockFreefall(t, home, async ({ op, lines }) => {
+    if (op === faults.errorAt) return { error: PRIVATE };
     if (op === "tasks") return { value: [] };
     if (op === "act") {
       const value = lines.map(run);
+      // Change the evidence after the page has received the input.
+      const answer = faults.reply?.({ lines, value, page }) ?? { value };
       await report();
-      return { value };
+      return answer;
     }
     looks += 1;
     if (looks === faults.modeChangesAt) mode = "background";
+    if (looks === faults.badLookAt) return { error: PRIVATE };
     // The page's own frame counter moves on, until a click is what should be seen.
     if (looks <= 5) seq += 1;
     const jpeg = jpegs[(page.clicks + (faults.oldPictures ? 1 : 0)) % 2];
@@ -416,6 +421,164 @@ describe("the checks", { concurrency: true }, () => {
   });
 });
 
+function assertPrivate(result) {
+  assert.doesNotMatch(
+    table(result) + JSON.stringify(result),
+    /PRIVATE_MARKER|private\.txt|second line/,
+  );
+}
+
+describe("lab receipts", { concurrency: 3 }, () => {
+  for (const [fault, options, reason] of [
+    ["wrong target", { reply: () => ({ value: ["click 1 2 (ok)"] }) }, /different command/],
+    ["simulated click", { says: "ok, simulated, would ask user" }, /simulated/],
+    ["no effect", { says: "ok, did nothing" }, /no effect/],
+    ["unknown note", { says: "ok, PRIVATE_MARKER" }, /unrecognized/],
+    ["lost acknowledgement", { says: "error: no acknowledgement" }, /acknowledg/i],
+    ["unverified", { says: "sent, not verified (PRIVATE_MARKER)" }, /acknowledg/i],
+    ["denial", { says: "denied: PRIVATE_MARKER" }, /refused/],
+    ["absent reply", { reply: () => ({ value: [] }) }, /missing/i],
+    ["disconnect", { reply: () => ({ chunks: [] }) }, /unreadable/i],
+    ["malformed", { reply: () => ({ value: [[PRIVATE + " (ok)"]] }) }, /malformed/i],
+    ["extra line", { reply: ({ value }) => ({ value: [...value, PRIVATE] }) }, /extra/i],
+  ]) {
+    test("a visible click cannot override " + fault, unix, async (t) => {
+      const mac = await fakeMac(t, options);
+      const result = await mac.lab();
+      assert.equal(result.passed, false);
+      assert.equal(result.card.clickPass, false);
+      assert.match(noteOf(result, "click"), reason);
+      assert.equal(mac.lines().length, 1);
+      assertPrivate(result);
+    });
+  }
+
+  for (const [fault, alter, reason] of [
+    [
+      "shifted waits",
+      (value) => [value[0], value[1], value[3], value[2], ...value.slice(4)],
+      /line 3.*different command/i,
+    ],
+    ["wrong pace", (value) => value.with(4, "wait 99 (ok)"), /line 5.*different command/i],
+    ["missing last line", (value) => value.slice(0, -1), /missing/i],
+    [
+      "failed readback",
+      (value) =>
+        value.with(
+          5,
+          'type "verified" (ok, into textfield "PRIVATE_MARKER (ok)", text not in the field)',
+        ),
+      /no effect/,
+    ],
+    [
+      "secure field",
+      (value) => value.with(5, 'type "verified" (ok, typed into a secure field, not read back)'),
+      /secure field/,
+    ],
+    ["interruption", (value) => value.with(3, "press cmd+a (ok, stopped)"), /stopped/],
+    ["simulated key", (value) => value.with(3, "press cmd+a (ok, would ask user)"), /simulated/],
+  ]) {
+    test("repeated typing stops on " + fault + " even if the word arrived", unix, async (t) => {
+      const mac = await fakeMac(t, {
+        mode: "background",
+        reply: ({ value }) => (value.length > 1 ? { value: alter(value) } : undefined),
+      });
+      const result = await mac.lab({ batchRepeats: 2 });
+      assert.equal(result.card.batchPass, false);
+      assert.equal(result.card.batchPassedCount, 0);
+      assert.match(noteOf(result, "batch"), reason);
+      assert.equal(mac.requests.filter(({ lines }) => lines?.length > 1).length, 1);
+      assert.equal(results(result)["point only"], "skip");
+      assertPrivate(result);
+    });
+  }
+
+  test("known success notes can quote a field name without sharing it", unix, async (t) => {
+    const mac = await fakeMac(t, {
+      reply({ value }) {
+        if (value.length === 1) return;
+        value[0] = value[0].replace("(ok)", "(ok, its window came to the front first)");
+        value[1] = value[1].replace(
+          "(ok)",
+          '(ok, into textfield "PRIVATE_MARKER (work), stopped")',
+        );
+        value[3] = value[3].replace("(ok)", "(ok, its menu is open now: press an item of it)");
+        value[5] = value[5].replace("(ok)", "(ok, into textfield)");
+      },
+    });
+    const result = await mac.lab();
+    assert.equal(result.passed, true, table(result));
+    assertPrivate(result);
+  });
+
+  test("simulated points still require an untouched page in non-acting modes", unix, async (t) => {
+    for (const mode of ["guide", "dry-run"]) {
+      const mac = await fakeMac(t, { mode, says: "ok, simulated" });
+      const result = await mac.lab();
+      assert.equal(result.passed, true, table(result));
+      assert.equal(results(result).untouched, "ok");
+      assert.equal(mac.lines().length, 1);
+    }
+  });
+
+  test("discovery, look and action errors never reveal controller text", unix, async (t) => {
+    const discovery = await fakeMac(t, { errorAt: "tasks" });
+    await assert.rejects(discovery.lab(), {
+      message: /^Freefall returned an error for "tasks"\.$/,
+    });
+    for (const errorAt of ["observe", "act"]) {
+      const mac = await fakeMac(t, { errorAt });
+      const result = await mac.lab();
+      assert.equal(result.passed, false);
+      assert.match(table(result), new RegExp(errorAt));
+      assertPrivate(result);
+    }
+  });
+
+  test("a lost look while locating the page stops the lab", unix, async (t) => {
+    const mac = await fakeMac(t, { badLookAt: 4 });
+    const result = await mac.lab();
+    assert.equal(results(result)["find page"], "FAIL");
+    assert.match(noteOf(result, "find page"), /observe/);
+    assert.equal(mac.requests.filter(({ op }) => op === "observe").length, 4);
+    assert.deepEqual(mac.lines(), []);
+    assertPrivate(result);
+  });
+
+  test("a malformed click report never reaches the scorecard", unix, async (t) => {
+    const mac = await fakeMac(t, {
+      reply({ page }) {
+        page.lastClick.type = PRIVATE;
+      },
+    });
+    const result = await mac.lab();
+    assert.equal(result.card.clickPass, false);
+    assert.equal(mac.lines().length, 1);
+    assertPrivate(result);
+  });
+
+  test("an unknown mode cannot become a point-only pass or reach the card", unix, async (t) => {
+    const mac = await fakeMac(t, { mode: PRIVATE });
+    const result = await mac.lab();
+    assert.equal(result.passed, false);
+    assert.deepEqual(mac.lines(), []);
+    assertPrivate(result);
+  });
+
+  test("unexpected field contents end repeated typing without being printed", unix, async (t) => {
+    const mac = await fakeMac(t, {
+      reply({ value, page }) {
+        if (value.length > 1) page.inputValue = PRIVATE;
+      },
+    });
+    const result = await mac.lab({ batchRepeats: 2 });
+    assert.equal(result.card.batchPass, false);
+    assert.match(noteOf(result, "batch"), /unexpected/i);
+    assertPrivate(result);
+    assert.equal(mac.requests.filter(({ lines }) => lines?.length > 1).length, 1);
+  });
+});
+
 describe("repeated batches", { concurrency: true }, () => {
   test("each one types a word of its own, and all of them must arrive", unix, async (t) => {
     const mac = await fakeMac(t);
@@ -474,8 +637,6 @@ test("the Drive series varies by seed and always exercises the same tasks", () =
     assert.ok(targets.includes(target));
   assert.equal(targets.indexOf("close"), targets.indexOf("open") + 1);
 });
-
-const PRIVATE = "PRIVATE_MARKER /Users/fake/private.txt\nsecond line";
 
 // A small display, fake browser and fake control socket. The fake browser learns what
 // was clicked from the coordinates alone, without seeing the seed or expected target.
