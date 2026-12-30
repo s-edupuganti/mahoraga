@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:net";
+import { createConnection, createServer, type Server } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -65,29 +65,38 @@ export async function makeFreefall(
   const support = join(home, "Library", "Application Support", "Freefall");
   await mkdir(support, { recursive: true });
   await mkdir(join(home, ".freefall"), { mode: 0o700 });
-  let accessibility = false;
-  let mode = "background";
+  const newBrain = (mode: string) => ({
+    token: needsToken ? randomBytes(32).toString("hex") : undefined,
+    accessibility: false,
+    mode,
+  });
+  let current = newBrain("background");
   let answering = true;
-  const record = () =>
-    writeFile(
-      join(support, "readiness.json"),
-      JSON.stringify({ version: 1, screen_recording: true, accessibility }),
-    );
+  const readiness = join(support, "readiness.json");
+  const record = (file = readiness, { accessibility } = current) =>
+    writeFile(file, JSON.stringify({ version: 1, screen_recording: true, accessibility }));
   await record();
-  const token = needsToken ? randomBytes(32).toString("hex") : undefined;
   const probes: number[] = [];
+  let swap: { op: string; now: () => void; answered: () => void } | undefined;
   const brain: Server = createServer((socket) => {
+    // A connection belongs to the Freefall that accepted it, also when one replaces another.
+    const asked = current;
     socket.once("data", (chunk: Buffer) => {
       const { op, token: sent } = JSON.parse(chunk.toString()) as { op: string; token?: string };
       if (op === "tasks") probes.push(Date.now());
       if (!answering) return void socket.destroy();
-      if (sent !== token) {
+      if (sent !== asked.token) {
         socket.end(`${JSON.stringify({ error: "unauthorized" })}\n`);
         return;
       }
-      const held = op === "observe" && !accessibility;
-      const value = op === "observe" ? { mode } : [];
-      socket.end(`${JSON.stringify(held ? { error: "held" } : { value })}\n`);
+      const blind = op === "observe" && !asked.accessibility;
+      const value = op === "observe" ? { mode: asked.mode } : [];
+      const reply = `${JSON.stringify(blind ? { error: "held" } : { value })}\n`;
+      if (swap?.op !== op) return void socket.end(reply);
+      const { now, answered } = swap;
+      swap = undefined;
+      now();
+      socket.end(reply, answered);
     });
   });
   const control = (at: number, kind: "sock" | "token") =>
@@ -95,7 +104,9 @@ export async function makeFreefall(
   const listen = async (at: number) => {
     // Freefall also replaces a socket file that was left there.
     await rm(control(at, "sock"), { force: true });
-    if (token) await writeFile(control(at, "token"), `${token}\n`, { mode: 0o600 });
+    if (current.token) {
+      await writeFile(control(at, "token"), `${current.token}\n`, { mode: 0o600 });
+    }
     await new Promise<void>((done) => brain.listen(control(at, "sock"), done));
   };
   const quit = () => new Promise<void>((done) => brain.close(() => done()));
@@ -110,11 +121,11 @@ export async function makeFreefall(
       await writeFile(stopped, "");
     },
     allow: async () => {
-      accessibility = true;
+      current.accessibility = true;
       await record();
     },
     setMode: (next: string) => {
-      mode = next;
+      current.mode = next;
     },
     /** Whether its brain answers, as only an open and set up Freefall's does. */
     answer: (next: boolean) => {
@@ -125,6 +136,36 @@ export async function makeFreefall(
       await quit();
       await listen(next);
     },
+    /**
+     * Another Freefall takes over the same port during the next request of one kind, with its own
+     * token and mode and without the Accessibility permission. The old one's answer to that request
+     * is sent right after the change. Resolves once it was sent.
+     */
+    replaceDuring: async (op: "tasks" | "observe", next: { readonly mode: string }) => {
+      const brainAfter = newBrain(next.mode);
+      await record(`${readiness}~`, brainAfter);
+      const token = control(port, "token");
+      if (brainAfter.token) await writeFile(`${token}~`, `${brainAfter.token}\n`, { mode: 0o600 });
+      await new Promise<void>((answered) => {
+        const now = () => {
+          renameSync(`${readiness}~`, readiness);
+          if (brainAfter.token) renameSync(`${token}~`, token);
+          current = brainAfter;
+        };
+        swap = { op, now, answered };
+      });
+    },
+    /** The token its requests need now. */
+    token: () => current.token,
+    /** Its answer to one request, as any program on this Mac would get it. */
+    ask: (op: "tasks" | "observe", token: string | undefined) =>
+      new Promise<unknown>((answered, failed) => {
+        const socket = createConnection(control(port, "sock"), () =>
+          socket.write(`${JSON.stringify({ op, token })}\n`),
+        );
+        socket.once("data", (line: Buffer) => answered(JSON.parse(line.toString())));
+        socket.once("error", failed);
+      }),
     /** Its brain answers again after `quit`. */
     start: () => listen(port),
     /** Leaves a socket file nobody listens on, as a brain that was killed does. */

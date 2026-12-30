@@ -956,3 +956,80 @@ test("a failed mode save after the app disappeared cannot restore an old ready o
   expect(companion.mode()).toBeUndefined();
   expect(mac.launches).toBe(0);
 });
+
+// Freefall's answers carry a port and no identity, so two of these cases cannot be told apart yet.
+// They need an answer that names the running Freefall, as `session` and `generation` do in
+// contracts/screen-driver.ts. `test.fail` marks the one check that fails until then: remove it once
+// the check passes.
+test.describe("another Freefall on the same port", () => {
+  const NO_IDENTITY = "Freefall's answers do not say which Freefall gave them";
+  const readyInDrive = async () => {
+    const app = setUp();
+    app.mac.tasks = { kind: "value", port: 8765 };
+    app.mac.observe = { kind: "value", port: 8765, mode: "drive" };
+    await app.companion.check();
+    await app.companion.refreshMode();
+    expect(app.companion.state()).toEqual(READY);
+    expect(app.companion.mode()).toBe("drive");
+    return app;
+  };
+
+  test("a late picture from the old one does not prove the new one's permission", async () => {
+    const { mac, companion, hold } = setUp();
+    mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    mac.tasks = mac.observe = { kind: "value", port: 8765 };
+    const release = hold("observe");
+    const check = companion.check();
+    await settle();
+    mac.observe = { kind: "error", message: "held" };
+    release();
+    await check;
+    const { status } = companion.state();
+    expect(mac.observed).toBe(1);
+    test.fail(true, NO_IDENTITY);
+    expect(status).not.toBe("ready");
+  });
+
+  test("a late mode from the old one is not taken for the new one's", async () => {
+    const { mac, companion, hold } = await readyInDrive();
+    mac.now += 15_000;
+    mac.observe = { kind: "value", port: 8765, mode: "background" };
+    const release = hold("observe");
+    const look = companion.refreshMode();
+    mac.observe = { kind: "value", port: 8765, mode: "guide" };
+    const checks = mac.probes.length;
+    await companion.check();
+    expect(mac.probes).toHaveLength(checks + 1);
+    expect(companion.state()).toEqual(READY);
+    release();
+    await look;
+    const mode = companion.mode();
+    test.fail(true, NO_IDENTITY);
+    expect(mode).not.toBe("background");
+  });
+
+  test("a late mode from the old one is dropped once the new one gave its own", async () => {
+    const { mac, companion, hold } = await readyInDrive();
+    mac.now += 15_000;
+    const release = hold("observe");
+    const look = companion.refreshMode();
+    mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    mac.observe = { kind: "error", message: "held" };
+    const looks = mac.observed;
+    await companion.check();
+    expect(mac.observed).toBe(looks + 1);
+    expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+    expect(companion.mode()).toBeUndefined();
+    mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
+    mac.observe = { kind: "value", port: 8765, mode: "guide" };
+    await companion.check();
+    await companion.refreshMode();
+    expect(companion.state()).toEqual(READY);
+    expect(companion.mode()).toBe("guide");
+    release();
+    await look;
+    expect(companion.state()).toEqual(READY);
+    expect(companion.mode()).toBe("guide");
+    expect(mac.did).toEqual([]);
+  });
+});
