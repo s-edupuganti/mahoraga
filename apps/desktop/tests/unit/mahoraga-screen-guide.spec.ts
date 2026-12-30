@@ -128,6 +128,7 @@ test("both prompts separate typing from a change in focus and warn about stale p
 });
 
 test("both screen models separate path entry, Return and Save and require destination proof", () => {
+  expect(handOverGuide("Eyes")).toContain("Before calling screen_work for a save");
   for (const chat of [screenGuide("drive", TOOLS), handOverGuide("Eyes")]) {
     expect(chat).toContain("watch for Freefall’s own confirmation outside the chat");
   }
@@ -137,8 +138,7 @@ test("both screen models separate path entry, Return and Save and require destin
       "enter the path alone",
       "same sheet",
       "Return separately",
-      "report folder selection pending",
-      "Stop on refusal",
+      "Stop on refusal or uncertainty and report folder selection unconfirmed",
       "folder and filename",
       "overwrite",
       "autosave",

@@ -21,19 +21,18 @@ const LINES = `- Use X Y pixels only from the newest picture.
 - Use at most ${MAX_ACT_LINES} lines. screen_do adds \`wait ${KEY_PACE_MS}\` between type and press either way.
 - Freefall may ask on an unknown target even in Drive. Never bypass refusals or prompts and never retry uncertain actions.
 - End the call after switching apps or documents, creating a document or changing its format. Check the target and keyboard focus in a new observation. Stop if you cannot verify both. Waiting cannot prove focus. Type separately. Verify the text before saving.
-- In Go to Folder, enter the path alone. Recheck the same sheet, focused field and path. Press Return separately. Stop on refusal or uncertainty. Then report folder selection pending. Verify folder and filename before Save. No overwrite without consent. Verify exact contents at the requested path. An autosave is insufficient.
+- In Go to Folder, enter the path alone. Recheck the same sheet, focused field and path. Press Return separately. Stop on refusal or uncertainty and report folder selection unconfirmed. Verify folder and filename before Save. No overwrite without consent. Verify exact contents at the requested path. An autosave is insufficient.
 - If stale, take a read-only look (screen_do with no lines) before input. Never replay uncertain clicks.
 - Prefer keyboard shortcuts. Switch apps with \`open\`, not cmd+tab or cmd+space, which background mode refuses.
 - A step that deletes, publishes, sends or pays goes in a call of its own, after a look. This includes a \`press return\` that sends.`;
 
 const NO_DETOURS = `- Never ask the person to click, open or bring something forward for you. Stop if blocked by mode or "drive requires explicit app consent". Explain once how to enable Drive at Settings > General > Open setup > Turn on Drive. Never send the person to Freefall's own settings.`;
 
-const SAVE_NOTICE =
-  "Before Save, tell the person to watch for Freefall’s own confirmation outside the chat.";
+const SAVE_NOTICE = "tell the person to watch for Freefall’s own confirmation outside the chat.";
 
 const HOW_TO = `- Look first with freefall_observe, or screen_do with no lines. Use the reported mode and picture.
 ${LINES}
-- ${SAVE_NOTICE}
+- Before Save, ${SAVE_NOTICE}
 - The person picks that mode in Mahoraga's setup. Do not call freefall_set_mode to choose another. Expect "mode unavailable on this client".
 - To point, call freefall_act with the line \`point X Y "label"\`. It only draws, so it works in every mode.
 ${MODES}
@@ -69,7 +68,7 @@ function levelWords(level: PermissionLevel): string {
 export function handOverGuide(model: string): string {
   return `The person chose another model for this Mac's screen: ${model}. Pictures of the screen go only to it, so you have no screen tools of your own.
 - For anything on the screen, call screen_work with the whole job in plain words: what to do, in which app, what to type, exact destination, what to leave alone and what to report back. It knows nothing of this conversation.
-- ${SAVE_NOTICE}
+- Before calling screen_work for a save, ${SAVE_NOTICE}
 - It uses the person's permission level, and Mahoraga asks the person where that is needed.
 - Report what it says honestly. Only work it reports as done, and that Mahoraga counted as done, is done.
 - Do not use scripts or commands such as osascript, cliclick or screencapture to click, type, control other apps' windows or see the screen.`;

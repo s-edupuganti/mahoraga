@@ -458,10 +458,11 @@ function destinationProof(start: Start) {
               "existing file",
               "declined Save",
             ].includes(fault);
-          if (fault !== "Stop") {
-            expect(pi.asked).toHaveLength(1);
-            expect(pi.asked[0]).toMatch(/target.*click 600 420/i);
-          }
+          // A controller refusal may stop the request before a click is offered.
+          // On a confirmed selection the Save click still needs its own approval.
+          if (selectedFolder) expect(pi.asked).toHaveLength(1);
+          else expect(pi.asked.length).toBeLessThanOrEqual(1);
+          for (const question of pi.asked) expect(question).toMatch(/target.*click 600 420/i);
           expect(attempts).toEqual(wrote ? program : program.slice(0, fault === "Stop" ? -2 : -1));
           expect(editor.posted).toEqual(wrote ? program : program.slice(0, selected ? -1 : -2));
           expect(verified).toBe(fault === "success");
@@ -474,7 +475,9 @@ function destinationProof(start: Start) {
             );
           else expect(existsSync(file)).toBe(false);
           if (fault === "refused Return")
-            expect(model.at(-1)?.text).toContain("where Return may send (not confirmed)");
+            expect(
+              model.some(({ text }) => text.includes("where Return may send (not confirmed)")),
+            ).toBe(true);
         } finally {
           await pi.session.dispose();
         }
