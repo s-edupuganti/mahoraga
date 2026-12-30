@@ -1,4 +1,4 @@
-import type { ScreenCompanion } from "./mahoraga";
+import type { ScreenCompanionState } from "./mahoraga";
 import type { ScreenMode } from "./screen-tools";
 import type { ScreenSetupMode } from "./setup";
 
@@ -13,7 +13,8 @@ export interface ScreenBinding {
   readonly requestId: string;
   readonly callId: string;
   readonly target: {
-    readonly port: number;
+    /** Required by the current socket adapter, absent on a portless driver. */
+    readonly port?: number;
     readonly build: string;
     readonly session: string;
     readonly generation: number;
@@ -61,9 +62,16 @@ export interface ScreenStepReceipt {
     "cancelled" | "stale" | "timeout" | "lost-ack" | "denied" | "unsupported" | "unknown";
 }
 
-/** Cached lifecycle from ScreenCompanion never authorizes a step. Keep
- * transient observation payloads out of durable receipts. */
-export interface ScreenDriver<Observation> extends ScreenCompanion {
+/** The current adapter owns its MCP launch configuration. Other drivers
+ * should not need a dummy subprocess to report readiness. */
+export type ScreenDriverState =
+  Exclude<ScreenCompanionState, { readonly status: "ready" }> | { readonly status: "ready" };
+
+/** Cached lifecycle never authorizes a step. Keep transient observation
+ * payloads out of durable receipts. */
+export interface ScreenDriver<Observation> {
+  state(): ScreenDriverState;
+  subscribe(listener: (state: ScreenDriverState) => void): () => void;
   readonly routes: ReadonlySet<ScreenBinding["route"]>;
   status(
     binding: ScreenBinding,

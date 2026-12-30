@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   checkDriveStatus,
   type ScreenBinding,
+  type ScreenDriver,
   type ScreenStatusEvidence,
 } from "../../contracts/screen-driver";
 
@@ -88,4 +89,16 @@ test("Drive fails closed on bad clocks, unsupported modes and mismatched control
       checkDriveStatus({ ...evidence, reply: { value: { ...value, ...change } } }, binding),
     ).not.toBe("check_permission");
   }
+});
+
+test("a replacement driver can be ready without a command or a port", () => {
+  const ready: ReturnType<ScreenDriver<unknown>["state"]> = { status: "ready" };
+  expect(ready).toEqual({ status: "ready" });
+  const evidence = sample("direct");
+  const { port, ...target } = evidence.binding.target;
+  const binding: ScreenBinding = { ...evidence.binding, target };
+  // A portless driver must supply its own status proof. The current adapter
+  // cannot accept a reply from an arbitrary port.
+  expect(port).toBe(evidence.port);
+  expect(checkDriveStatus({ ...evidence, binding }, binding)).toBe("wrong_port");
 });
