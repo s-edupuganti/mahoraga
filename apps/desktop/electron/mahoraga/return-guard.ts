@@ -56,11 +56,11 @@ export function folderBatchRefusal(lines: readonly unknown[]) {
   }
 }
 
-// Freefall 0.4 verified_focus and element_describe can add one quoted field name
-// (80 characters) after typing. Only accept the known editable Mac roles. The
+// Freefall 0.4 verified_focus and element_describe report a role, optionally
+// followed by a quoted name (80 characters). Only accept known editable Mac roles. The
 // timeline's broader outcome labels cannot establish that the entire reply succeeded.
 const TYPED_INTO =
-  /^ \(ok, into (?:textfield|textarea|searchfield|combobox) "((?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\["\\]){1,80})"\)$/u;
+  /^ \(ok, into (?:textfield|textarea|searchfield|combobox)(?: "((?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\["\\]){1,80})")?\)$/u;
 
 function confirmed(lines: readonly string[], event: ToolResultEvent) {
   const { content } = event;
@@ -78,8 +78,8 @@ function confirmed(lines: readonly string[], event: ToolResultEvent) {
       const status = part.text.slice(line.length);
       if (status === " (ok)") return true;
       if (stepOf(line) !== "type") return false;
-      const name = TYPED_INTO.exec(status)?.[1];
-      return name !== undefined && name.trim() === name;
+      const match = TYPED_INTO.exec(status);
+      return match !== null && (match[1] === undefined || match[1].trim() === match[1]);
     })
   );
 }
@@ -91,9 +91,14 @@ export function returnGuard() {
   let notified = false;
   let pending: { id: string; lines: string[]; select: boolean; folder: boolean } | undefined;
   return {
-    refusal(tool: string | undefined, step: ToolCallClass) {
+    refusal(tool: string | undefined, step: ToolCallClass, parallelScreenAction: boolean) {
       const shellInput = step.surface === "shell" && step.kind === "drive";
-      return held && (shellInput || (tool && !READ_OR_STOP.has(tool))) ? HOLD : undefined;
+      if (held && (shellInput || (tool && !READ_OR_STOP.has(tool)))) return HOLD;
+      if (shellInput && parallelScreenAction)
+        return notRunReason(
+          "shell",
+          "another screen action in this reply may have run. Do not replay it. Check the screen before planning further input.",
+        );
     },
     dispatched({ toolCallId, toolName, input }: ToolCallEvent, mode: ScreenMode | undefined) {
       if (

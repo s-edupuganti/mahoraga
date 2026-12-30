@@ -19,7 +19,9 @@ import type {
 } from "../../contracts/mahoraga";
 import { FREEFALL_STOPPED_NOTE, foundFreefallStopped } from "../../contracts/screen-outcome";
 import {
+  isOwnScreenTool,
   SCREEN_ACT_TOOLS,
+  SCREEN_DO,
   SCREEN_LOOK_TOOLS,
   screenToolName,
   withScreenMode,
@@ -258,9 +260,20 @@ export function createMahoragaExtension(options: {
     // Pi can approve a raw call, pause for another tool's question, then dispatch
     // both without rechecking a correction. Count calls because their IDs can repeat.
     let multipleCalls = false;
+    let parallelScreenAction = false;
     pi.on("message_end", async ({ message }, ctx) => {
       if (message.role === "assistant") {
-        multipleCalls = message.content.filter((part) => part.type === "toolCall").length > 1;
+        const calls = message.content.filter((part) => part.type === "toolCall");
+        multipleCalls = calls.length > 1;
+        // Pi can approve a shell click before screen_do reaches its nested Return.
+        // A screen_do with no lines only looks. Delegated jobs can send input.
+        parallelScreenAction =
+          multipleCalls &&
+          calls.some(
+            ({ name, arguments: args }) =>
+              isOwnScreenTool(name) &&
+              (name !== SCREEN_DO || !Array.isArray(args.lines) || args.lines.length > 0),
+          );
       }
       const sessionFile = ctx.sessionManager.getSessionFile();
       if (sessionFile && isScreenCapture(message)) {
@@ -343,7 +356,7 @@ export function createMahoragaExtension(options: {
         return {
           level,
           needed: requiredLevel(needs),
-          returnHold: returns.refusal(screenToolName(event.toolName), step),
+          returnHold: returns.refusal(screenToolName(event.toolName), step, parallelScreenAction),
           decision: decision === "allow" && !remembered && !covered ? "ask" : decision,
         };
       };

@@ -67,7 +67,7 @@ async function load(
     get signal() {
       return runSignal;
     },
-    sessionManager: { getSessionId: () => "thread-1" },
+    sessionManager: { getSessionId: () => "thread-1", getSessionFile: () => undefined },
     ui: {
       notify: (message: string) => notices.push(message),
       // As the app does it: a stopped run answers its question with a no.
@@ -95,6 +95,13 @@ async function load(
       runSignal = signal;
     },
     steer: () => handlers.get("input")?.({ type: "input", streamingBehavior: "steer" }, ctx(true)),
+    reply: (...calls: (readonly [string, Record<string, unknown>])[]) => {
+      const content = calls.map(([name, args]) => ({ type: "toolCall", name, arguments: args }));
+      return handlers.get("message_end")?.(
+        { type: "message_end", message: { role: "assistant", content } },
+        ctx(true),
+      );
+    },
     /** A new message from the person, as Pi reports it when the agent takes it up. */
     say: () =>
       handlers.get("message_start")?.(
@@ -1356,6 +1363,43 @@ const shellClick = {
   command: `osascript -e 'tell application "System Events" to click button 1 of window 1'`,
 };
 
+test("a fast Return cannot preapprove parallel shell input in either order", async () => {
+  const click = ["bash", shellClick] as const;
+  for (const action of [
+    ["screen_do", { lines: ["press return"] }],
+    ["screen_work", { task: "Select a folder" }],
+    ["screen_task", { text: "Select a folder" }],
+  ] as const) {
+    const h = await load("drive");
+    for (const calls of [
+      [action, click],
+      [click, action],
+    ]) {
+      await h.reply(...calls);
+      for (const [name, args] of calls) {
+        const result = await h.call(name, args);
+        if (name === "bash") expect(isHeld(result)).toBe(true);
+        else expect(result).toBeUndefined();
+      }
+    }
+    await h.reply(click);
+    expect(await h.call(...click)).toBeUndefined();
+    expect(h.asked).toEqual([]);
+  }
+});
+
+test("parallel looks and ordinary shell calls stay available beside a fast Return", async () => {
+  const h = await load("drive");
+  const click = ["bash", shellClick] as const;
+  await h.reply(["screen_do", { lines: [] }], click);
+  expect(await h.call(...click)).toBeUndefined();
+  for (const command of ["pwd", "npm test", "screencapture a.png"]) {
+    await h.reply(["screen_do", { lines: ["press return"] }], ["bash", { command }]);
+    expect(await h.call("bash", { command })).toBeUndefined();
+  }
+  expect(h.asked).toEqual([]);
+});
+
 test("an uncertain Return holds shell screen input but allows ordinary commands, looks and Stop", async () => {
   const h = await load("drive");
   const input = { lines: ["press return"] };
@@ -1410,6 +1454,16 @@ test("a Return batch only accepts complete typing reports for the corresponding 
   const focus = ' (ok, into textfield "Path")';
   for (const [line, reply, held] of [
     [path, path + ' (ok, into textfield "Path", denied: not confirmed)', true],
+    [path, path + " (ok, into textfield, denied: not confirmed)", true],
+    [path, path + " (ok, into textfield) (denied: not confirmed)", true],
+    [path, path + " (ok, into textfield )", true],
+    [path, path + " (ok, into textfield2)", true],
+    [path, path + " (ok, into securetextfield)", true],
+    ["wait 100", "wait 100 (ok, into textfield)", true],
+    [path, path + " (ok, into textfield)", false],
+    [path, path + " (ok, into textarea)", false],
+    [path, path + " (ok, into searchfield)", false],
+    [path, path + " (ok, into combobox)", false],
     [path, path + ' (ok, into textfield "Path" stopped)', true],
     [path, path + ' (ok, into textfield "Path" "Other")', true],
     [path, path + ' (ok, into textfield "Path", ok)', true],

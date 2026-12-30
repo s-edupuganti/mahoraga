@@ -1265,6 +1265,7 @@ for (const delegated of [false, true]) {
     "lost",
     "contradictory",
     "mixed status",
+    "unnamed field",
     "ok",
   ]) {
     test(`Return guard on ${route} Pi with ${receipt} receipt`, async () => {
@@ -1281,6 +1282,8 @@ for (const delegated of [false, true]) {
           expect(lines).toEqual([path, "wait 100", select]);
           if (receipt === "lost") throw new Error("No reply");
           if (receipt === "missing") return [];
+          if (receipt === "unnamed field")
+            return [path + " (ok, into textfield)", "wait 100 (ok)", select + " (ok)"];
           if (receipt === "contradictory")
             return [path + " (denied: not confirmed) (ok)", "wait 100 (ok)", select + " (ok)"];
           if (receipt === "mixed status")
@@ -1303,15 +1306,16 @@ for (const delegated of [false, true]) {
       try {
         await pi.session.prompt("Save in the requested folder.");
         const ran = [go, [path, "wait 100", select].join("; ")];
+        const accepted = receipt === "ok" || receipt === "unnamed field";
         expect(pi.steps.filter((step) => step !== "look")).toEqual(
-          receipt === "ok" ? [...ran, select, save] : ran,
+          accepted ? [...ran, select, save] : ran,
         );
         expect(pi.steps.at(-1)).toBe("look");
         expect(pi.asked).toEqual([]);
         expect(pi.notices).toHaveLength(1);
         expect(pi.notices[0]).toContain("Freefall may ask outside this chat");
         expect(pi.notices[0]).not.toContain("Private");
-        if (receipt !== "ok") {
+        if (!accepted) {
           const requests = delegated ? pi.requests.eyes : pi.requests.chat;
           expect(requests.at(-1)?.text).toContain("Return was not confirmed");
           if (delegated) expect(pi.result()).not.toContain("(Eyes Co): done.");
