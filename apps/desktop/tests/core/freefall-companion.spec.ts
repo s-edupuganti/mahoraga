@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { createFreefallChoices } from "../../electron/freefall/choices";
 import {
   createNamedThread,
   launchDesktop,
@@ -113,6 +114,75 @@ test("an open chat gains screen tools when Freefall is allowed, and loses them w
   } finally {
     await harness.close();
     await server.close();
+    await freefall.quit();
+  }
+});
+
+test("a launch, an explicit reopen and a mode switch pick up a fresh reply", async () => {
+  test.skip(process.platform !== "darwin", "Uses a temporary macOS test bundle and preferences");
+  const home = await mkdtemp(join(tmpdir(), "fw-"));
+  const freefall = await makeFreefall(home, { needsToken: true });
+  freefall.answer(false);
+  await freefall.allow();
+  await createFreefallChoices(home).save("background");
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  const harness = await launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [await makeWorkspace("freefall-start")],
+    scrubProviderEnv: true,
+    testMode: "background",
+    envOverrides: { HOME: home, MAHORAGA_FREEFALL_APP: freefall.appPath, MAHORAGA_SETUP: "1" },
+  });
+  try {
+    const window = await harness.firstWindow();
+    const setup = window.getByTestId("setup");
+    const logs = join(userDataDir, "logs");
+    const readyTimes = async () => {
+      const files = await readdir(logs);
+      const lines = (
+        await Promise.all(files.map((file) => readFile(join(logs, file), "utf8")))
+      ).join("");
+      return [...lines.matchAll(/^(\S+) freefall\.state status=ready /gm)].map((match) =>
+        Date.parse(match[1]!),
+      );
+    };
+    const connect = async (action: string, opens: number) => {
+      await expect
+        .poll(async () =>
+          existsSync(freefall.opened)
+            ? (await readFile(freefall.opened, "utf8")).trim().split("\n").length
+            : 0,
+        )
+        .toBe(opens);
+      // The companion records ready before setup's next render. Report that time without
+      // putting a wall-clock speed threshold on the UI or counting time waiting for the app.
+      const healthyAt = Date.now();
+      freefall.answer(true);
+      await expect.poll(readyTimes).toHaveLength(opens);
+      const readyAt = (await readyTimes()).at(-1)!;
+      const probes = freefall.probes.filter((at) => at >= healthyAt && at <= readyAt).length;
+      console.log(
+        "Freefall Electron",
+        JSON.stringify({ action, latency: readyAt - healthyAt, probes }),
+      );
+      expect(probes).toBeGreaterThan(0);
+      await expect(setup.getByText("Ready. Your chats can use the screen.")).toBeVisible();
+    };
+    await connect("launch", 1);
+    freefall.answer(false);
+    await setup.getByRole("button", { name: "Open Freefall" }).click();
+    await connect("reopen", 2);
+    await expect(setup.getByText("Background is on")).toBeVisible();
+    freefall.answer(false);
+    await setup.getByRole("button", { name: "Turn on Drive" }).click();
+    await expect.poll(freefall.settings).toMatchObject({ mode: "drive" });
+    freefall.setMode("drive");
+    await connect("switch", 3);
+    await expect(setup.getByText("Drive is on")).toBeVisible();
+  } finally {
+    await harness.close();
     await freefall.quit();
   }
 });

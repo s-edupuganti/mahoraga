@@ -1,3 +1,4 @@
+import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import { FreefallCompanion, type FreefallState } from "../../electron/freefall/companion";
 import type { BrainReply, FreefallHost, FreefallReadiness } from "../../electron/freefall/host";
@@ -21,7 +22,9 @@ function setUp() {
     tasks: { kind: "no-brain" } as BrainReply,
     observe: { kind: "error", message: "held" } as BrainReply,
     launches: 0,
+    probes: [] as number[],
     launchError: undefined as Error | undefined,
+    saveError: undefined as Error | undefined,
     quitError: undefined as Error | undefined,
     choicesMade: true,
     did: [] as string[],
@@ -61,6 +64,7 @@ function setUp() {
     choices: {
       made: () => answer("made", mac.choicesMade),
       save: (mode) => {
+        if (mac.saveError) return Promise.reject(mac.saveError);
         mac.choicesMade = true;
         mac.did.push(`save ${mode}`);
         return Promise.resolve();
@@ -72,6 +76,7 @@ function setUp() {
     },
     ask: (request) => {
       if (request === "observe") mac.observed += 1;
+      else mac.probes.push(mac.now);
       return answer(request, mac[request]);
     },
     now: () => mac.now,
@@ -754,4 +759,200 @@ test("there is no mode to act on while Freefall is being put in another one", as
   expect(companion.mode()).toBeUndefined();
   letGo();
   await change;
+});
+
+/** Advance the host clock and let each check finish before the next timer fires. */
+async function watching(
+  app: ReturnType<typeof setUp>,
+  run: (advance: (ms: number) => Promise<void>) => Promise<void>,
+) {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    app.companion.start();
+    await settle();
+    await run(async (ms) => {
+      app.mac.now += ms;
+      mock.timers.tick(ms);
+      await settle();
+    });
+  } finally {
+    app.companion.stop();
+    mock.timers.reset();
+  }
+}
+
+for (const action of ["launch", "reopen", "switch"] as const) {
+  for (const [healthyAt, expectedAt] of [
+    [75, 125],
+    [725, 1_000],
+    [5_225, 6_000],
+    [undefined, 40_000],
+  ] as const) {
+    const when = healthyAt === undefined ? "no listener" : `a listener after ${healthyAt} ms`;
+    test(`${action} with ${when} backs off to the idle watch`, async () => {
+      const app = action === "launch" ? setUp() : await ready();
+      const { mac, companion } = app;
+      if (action === "reopen") {
+        mac.running = false;
+        mac.tasks = { kind: "no-brain" };
+      }
+      await watching(app, async (advance) => {
+        if (action !== "launch") {
+          mac.probes.length = 0;
+          mac.tasks = { kind: "no-brain" };
+          if (action === "reopen") await companion.open();
+          else await companion.use("background");
+        }
+        expect(companion.state().status).toBe("starting");
+        while (mac.now < 44_000 && companion.state().status === "starting") {
+          if (mac.now + 25 === healthyAt) mac.tasks = { kind: "value", port: 8765 };
+          await advance(25);
+        }
+        const probes = mac.probes.length;
+        console.log(
+          "Freefall watch",
+          JSON.stringify({
+            action,
+            healthyAt: healthyAt ?? null,
+            detectedAt: mac.now,
+            latency: healthyAt === undefined ? null : mac.now - healthyAt,
+            probes,
+          }),
+        );
+        expect(companion.state().status).toBe(healthyAt === undefined ? "failed" : "ready");
+        expect(mac.now).toBe(expectedAt);
+        expect(mac.probes).toEqual([
+          ...(action === "launch" ? [0] : []),
+          ...[125, 250, 500, 1_000].filter((at) => at <= mac.now),
+          ...Array.from({ length: Math.floor(mac.now / 2_000) }, (_, i) => (i + 1) * 2_000),
+        ]);
+        await advance(1_999);
+        expect(mac.probes).toHaveLength(probes);
+        await advance(1);
+        await advance(2_000);
+        expect(mac.probes).toHaveLength(probes + 2);
+        expect(mac.launches).toBe(1);
+        expect(mac.observed).toBe(0);
+        expect(companion.mode()).toBeUndefined();
+      });
+    });
+  }
+}
+
+test("a late check cannot revive a stopped watch or launch Freefall", async () => {
+  const app = setUp();
+  const { mac, companion, hold } = app;
+  const release = hold("tasks");
+  await watching(app, async (advance) => {
+    companion.start();
+    companion.stop();
+    release();
+    await settle();
+    await advance(5_000);
+    expect(mac.probes).toEqual([0]);
+    expect(mac.launches).toBe(0);
+    expect(companion.state().status).toBe("stopped");
+  });
+});
+
+test("a slow watch never overlaps a restart or creates a second polling loop", async () => {
+  const app = await driving();
+  const { mac, companion, hold } = app;
+  const release = hold("tasks");
+  await watching(app, async (advance) => {
+    const before = mac.probes.length;
+    mac.tasks = { kind: "no-brain" };
+    const launch = hold("launch");
+    const change = companion.use("background");
+    await settle();
+    await advance(3_000);
+    launch();
+    await change;
+    await advance(3_000);
+    expect(mac.probes).toHaveLength(before);
+    release();
+    await settle();
+    expect(companion.state().status).toBe("starting");
+    expect(companion.mode()).toBeUndefined();
+    mac.tasks = { kind: "value", port: 8766 };
+    await advance(125);
+    expect(companion.state()).toEqual({ ...READY, port: 8766 });
+    expect(companion.mode()).toBeUndefined();
+    expect(mac.did).toEqual(["quit", "save background", "open"]);
+    await advance(2_000);
+    expect(mac.probes).toHaveLength(before + 2);
+  });
+});
+
+test("an early answer from the wrong listener cannot prove permissions or reopen after quit", async () => {
+  const app = setUp();
+  const { mac, companion } = app;
+  await watching(app, async (advance) => {
+    mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    mac.tasks = { kind: "value", port: 8765 };
+    mac.observe = { kind: "value", port: 8766 };
+    await advance(125);
+    expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+    await advance(1_999);
+    expect(mac.observed).toBe(1);
+    mac.tasks = { kind: "no-brain" };
+    await advance(1);
+    await advance(2_000);
+    expect(companion.state()).toEqual({ status: "stopped" });
+    expect(mac.launches).toBe(1);
+  });
+});
+
+test("a failed restart discards the old ready answer and its mode and skips fast probes", async () => {
+  const app = await driving();
+  const { mac, companion, hold } = app;
+  const release = hold("tasks");
+  await watching(app, async (advance) => {
+    const before = mac.probes.length;
+    mac.tasks = { kind: "no-brain" };
+    mac.launchError = new Error("not allowed");
+    await expect(companion.use("background")).rejects.toThrow("not allowed");
+    release();
+    await settle();
+    await advance(1_999);
+    expect(mac.probes).toHaveLength(before);
+    expect(companion.state().status).not.toBe("ready");
+    expect(companion.mode()).toBeUndefined();
+    await advance(1);
+    expect(mac.probes).toHaveLength(before + 1);
+    expect(mac.launches).toBe(1);
+  });
+});
+
+test("stop and start during a check never duplicate the watch or accept a stale ready", async () => {
+  const app = setUp();
+  const { mac, companion, hold, seen } = app;
+  mac.tasks = { kind: "value", port: 8765 };
+  const release = hold("tasks");
+  await watching(app, async (advance) => {
+    companion.stop();
+    mac.tasks = { kind: "value", port: 8766 };
+    companion.start();
+    await advance(500);
+    expect(mac.probes).toHaveLength(1);
+    release();
+    await settle();
+    await advance(2_000);
+    await advance(2_000);
+    expect(mac.probes).toHaveLength(3);
+    expect(seen).toEqual([{ ...READY, port: 8766 }]);
+    companion.stop();
+    await advance(2_000);
+    expect(mac.probes).toHaveLength(3);
+  });
+});
+
+test("a failed mode save after the app disappeared cannot restore an old ready or Drive", async () => {
+  const { mac, companion } = await driving();
+  mac.running = false;
+  mac.saveError = new Error("cannot write");
+  await expect(companion.use("background")).rejects.toThrow("cannot write");
+  expect(companion.state().status).not.toBe("ready");
+  expect(companion.mode()).toBeUndefined();
+  expect(mac.launches).toBe(0);
 });
