@@ -81,6 +81,7 @@ test("setup helps when a missing permission already looks on, and only then", as
         .toBeGreaterThanOrEqual(reads + 2);
     };
     const help = setup.getByTestId("setup-recover");
+    const chooseApps = setup.getByText(/Choose Apps/);
 
     await test.step("it names only the required permissions that are missing", async () => {
       await answer("needs-permission", ["screen-recording"]);
@@ -92,6 +93,7 @@ test("setup helps when a missing permission already looks on, and only then", as
       await answer("needs-permission", []);
       await expect(help).toContainText("Screen Recording and Accessibility");
       await expect(help).not.toContainText("Microphone");
+      await expect(chooseApps).toBeVisible();
     });
 
     await test.step("both languages explain which copy to choose in the smallest window", async () => {
@@ -118,7 +120,33 @@ test("setup helps when a missing permission already looks on, and only then", as
       await setLanguage("en");
     });
 
-    await test.step("showing it asks for nothing", async () => {
+    await test.step("Choose Apps is reachable only for missing control, in both languages", async () => {
+      for (const locale of ["en", "zh-CN"] as const) {
+        await setLanguage(locale);
+        await answer("needs-permission", ["screen-recording", "microphone"]);
+        await expect(chooseApps).toHaveText(
+          locale === "en"
+            ? "If you see “Choose Apps” in macOS, select only the app you want Freefall to control."
+            : "如果 macOS 提示你选择应用（Choose Apps），请只选择要让 Freefall 控制的那个应用。",
+        );
+        await chooseApps.scrollIntoViewIfNeeded();
+        await expect(chooseApps).toBeInViewport({ ratio: 1 });
+        const control = setup.getByTestId("setup-accessibility");
+        await expect(control).toHaveAttribute("data-allowed", "false");
+        const button = control.getByRole("button");
+        if (locale === "en")
+          await expect(button).toHaveAccessibleName("Open Accessibility settings");
+        await button.focus();
+        await expect(button).toBeFocused();
+        await answer("needs-permission", ["accessibility", "microphone"]);
+        await expect(control).toHaveAttribute("data-allowed", "true");
+        await expect(setup.getByTestId("setup-screen-recording")).toHaveAttribute(
+          "data-allowed",
+          "false",
+        );
+        await expect(chooseApps).toHaveCount(0);
+      }
+      await setLanguage("en");
       expect(await requests()).toEqual([]);
     });
 
@@ -126,23 +154,28 @@ test("setup helps when a missing permission already looks on, and only then", as
       await expect(help).toContainText("Open Freefall");
       await answer("stopped", []);
       await expect(help).toHaveCount(0);
+      await expect(chooseApps).toHaveCount(0);
       await setup.getByRole("button", { name: "Open Freefall" }).click();
       await expect.poll(requests).toEqual(["openScreenApp"]);
       await answer("ready", ["screen-recording", "accessibility"], { mode: "background" });
       await expect(setup.getByText("Ready. Your chats can use the screen.")).toBeVisible();
       await expect(help).toHaveCount(0);
+      await expect(chooseApps).toHaveCount(0);
     });
 
     await test.step("it goes for every other state", async () => {
       await answer("starting", []);
       await expect(setup.getByText("Starting Freefall…")).toBeVisible();
       await expect(help).toHaveCount(0);
+      await expect(chooseApps).toHaveCount(0);
       await answer("failed", [], { message: "Not connected" });
       await expect(setup.getByText("Not connected", { exact: true })).toBeVisible();
       await expect(help).toHaveCount(0);
+      await expect(chooseApps).toHaveCount(0);
       await answer("needs-permission", ["screen-recording", "accessibility"]);
       await expect(setup.getByText("Freefall is waiting for permission.")).toBeVisible();
       await expect(help).toHaveCount(0);
+      await expect(chooseApps).toHaveCount(0);
       expect(await requests()).toEqual(["openScreenApp"]);
     });
   } finally {

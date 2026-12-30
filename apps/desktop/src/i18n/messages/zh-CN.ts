@@ -196,6 +196,8 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.restart": "重新启动 Freefall",
   "setup.screen.unavailable": "无法检查屏幕访问权限。请关闭设置向导后重试。",
   "setup.screen.status.starting": "正在启动 Freefall…",
+  "setup.screen.recover.chooseApps":
+    "如果 macOS 提示你选择应用（Choose Apps），请只选择要让 Freefall 控制的那个应用。",
   "setup.screen.recover":
     "{names}中的 Freefall 已经开启了吗？更新后，列表中可能仍是旧版本。选中 Freefall，点按 −，再点按 +，选择 Mahoraga 打开的副本。如果设置了 MAHORAGA_FREEFALL_APP，Mahoraga 只使用它指定的副本。否则，Mahoraga 会先检查系统的“应用程序”文件夹，再检查个人文件夹里的“应用程序”。",
   "setup.screen.recover.reopen": "然后退出 Freefall，并在这里点按“{open}”。无需允许其他权限。",
