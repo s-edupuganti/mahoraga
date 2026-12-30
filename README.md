@@ -2,9 +2,9 @@
 
 Mahoraga is a standalone Mac app that brings chat, a terminal and screen control into one thread. You decide when the AI agent can act on its own and when it has to ask.
 
-![In one Mahoraga thread, the agent runs a terminal command to turn a silver wheel gold, then clicks Spin in the browser.](docs/assets/mahoraga-demo.gif)
+![Mahoraga connects a model, fixes a ZIP code bug in the terminal, then checks out with 02139 in a local camera shop.](docs/assets/mahoraga-demo.gif)
 
-_The model replies are scripted. Mahoraga builds the wheel and clicks **Spin** in an isolated browser._
+_Concept demo. We animated the interface and cursor around a local checkout test that Mahoraga ran with scripted model replies._
 
 Mahoraga includes the [Pi](https://github.com/earendil-works/pi) coding agent, so you don’t need to install Pi separately.
 
@@ -22,7 +22,7 @@ node scripts/ensure-electron.mjs
 pnpm dev
 ```
 
-On first launch, pick a project folder and connect a model. Use an API key or sign in if your provider supports it.
+On first launch, pick a project folder and connect a model. Setup offers OpenAI, Google, OpenRouter and Anthropic. Use your own API key or sign in if your provider supports it. You’ll find more providers in **Settings → Models**.
 
 **New installs start at Drive.** The agent can edit files and run commands without asking first. If you enable screen control, it can also use your mouse and keyboard. Choose **Look** in setup if you’d like to approve edits first.
 
