@@ -5,10 +5,11 @@ import {
   SCREEN_ACT_TOOLS,
   SCREEN_TASK,
   SCREEN_WORK,
+  screenModeFromResult,
   screenToolName,
+  type ScreenMode,
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
-import { screenModeFromResult, type ScreenMode } from "../mahoraga/surface";
 import type { FreefallCompanion, FreefallState } from "./companion";
 
 const PRACTISING =
