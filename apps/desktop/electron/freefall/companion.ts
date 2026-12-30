@@ -5,7 +5,7 @@ import type {
   ScreenPermission,
 } from "../../contracts/mahoraga";
 import type { ScreenSetupMode } from "../../contracts/setup";
-import { createFreefallHost, freefallPython, type FreefallHost } from "./host";
+import { createFreefallHost, freefallPython, type BrainReply, type FreefallHost } from "./host";
 
 const CHECK_INTERVAL_MS = 2_000;
 const MODE_INTERVAL_MS = 15_000;
@@ -37,6 +37,8 @@ export class FreefallCompanion implements ScreenCompanion {
   private choicesMade: boolean | undefined;
   private lastMode: { value: string; look: number } | undefined;
   private modeAskedAt: number | undefined;
+  /** A surviving newer look still owns its interval when the old cache is discarded. */
+  private modePendingAt: number | undefined;
   /** Goes up with each look for the mode, and when the mode is forgotten: only the newest counts. */
   private modeLook = 0;
   private tasksAsked: { readonly at: number; readonly answer: Promise<boolean> } | undefined;
@@ -188,12 +190,18 @@ export class FreefallCompanion implements ScreenCompanion {
     if (this.current.status !== "ready") return;
     const state = this.current;
     const { port } = state;
+    const askedAt = this.modePendingAt ?? this.modeAskedAt;
     if (options?.force) this.forgetMode();
-    else if (this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS) return;
+    else if (askedAt !== undefined && now - askedAt < MODE_INTERVAL_MS) return;
     this.modeAskedAt = now;
-    this.modeLook += 1;
-    const look = this.modeLook;
-    const reply = await this.host.ask("observe");
+    this.modePendingAt = now;
+    const look = ++this.modeLook;
+    let reply: BrainReply;
+    try {
+      reply = await this.host.ask("observe");
+    } finally {
+      if (look === this.modeLook) this.modePendingAt = undefined;
+    }
     if (look !== this.modeLook) {
       if (reply.kind === "replaced") this.dropOldMode(state, look);
       return;
@@ -206,7 +214,10 @@ export class FreefallCompanion implements ScreenCompanion {
     if (reply.kind === "error") return;
     // The Freefall that gave the old mode is gone, or another one answered.
     if (reply.kind !== "value" || reply.port !== port) this.forgetMode();
-    else if (reply.mode !== undefined) this.lastMode = { value: reply.mode, look };
+    else if (reply.mode !== undefined) {
+      this.lastMode = { value: reply.mode, look };
+      this.modeAskedAt = now;
+    }
   }
 
   private dropOldMode(state: FreefallState, look: number): void {
@@ -218,8 +229,10 @@ export class FreefallCompanion implements ScreenCompanion {
   private forgetMode(through = this.modeLook): void {
     // A newer look may have failed, leaving an older cached answer. Retire
     // that answer without cancelling a newer look or erasing its result.
-    if (through === this.modeLook) this.modeLook += 1;
-    else if (!this.lastMode || this.lastMode.look > through) return;
+    if (through === this.modeLook) {
+      this.modeLook += 1;
+      this.modePendingAt = undefined;
+    } else if (this.lastMode && this.lastMode.look > through) return;
     this.lastMode = undefined;
     this.modeAskedAt = undefined;
   }

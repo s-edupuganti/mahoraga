@@ -35,9 +35,14 @@ function setUp() {
   const held = new Map<string, Promise<void>>();
   /** Holds back the next answer to one question, already given, until it is let go. */
   const hold = (question: "tasks" | "observe" | "isRunning" | "made" | "quit" | "launch") => {
-    let letGo = () => {};
-    held.set(question, new Promise((resolve) => (letGo = resolve)));
-    return () => letGo();
+    let letGo!: (failure?: Error) => void;
+    held.set(
+      question,
+      new Promise<void>((resolve, reject) => {
+        letGo = (failure) => (failure ? reject(failure) : resolve());
+      }),
+    );
+    return letGo;
   };
   const answer = async <T>(question: string, value: T): Promise<T> => {
     const wait = held.get(question);
@@ -200,8 +205,15 @@ for (const phase of ["tasks", "observe"] as const) {
       } else {
         expect.soft(companion.mode(), look).toBeUndefined();
         if (finish) {
+          const count = mac.observed;
+          mac.observe = { kind: "error", message: "busy" };
+          await companion.refreshMode();
+          expect.soft(mac.observed).toBe(count);
           finish();
           await pending;
+          mac.now += 14_999;
+          await companion.refreshMode();
+          expect.soft(mac.observed).toBe(count);
         } else {
           mac.observe = { kind: "value", port: 8765, mode };
           await companion.refreshMode();
@@ -212,6 +224,46 @@ for (const phase of ["tasks", "observe"] as const) {
     }
   });
 }
+
+test("a newer forced look may supersede a pending one and a failed replacement look can retry", async () => {
+  for (const result of ["success", "error", "rejected"]) {
+    const { mac, companion, hold } = await driving();
+    mac.tasks = { kind: "replaced" };
+    const finishCheck = hold("tasks");
+    const old = companion.check();
+    mac.tasks = { kind: "value", port: 8765 };
+    await companion.check();
+    mac.now += 15_000;
+    const finishPending = hold("observe");
+    const pending = companion.refreshMode();
+    mac.observe =
+      result === "error"
+        ? { kind: "error", message: "busy" }
+        : { kind: "value", port: 8765, mode: "guide" };
+    const finishForced = hold("observe");
+    const forced = companion.refreshMode({ force: true });
+    const count = mac.observed;
+    expect(count).toBe(3);
+    finishCheck();
+    await old;
+    finishPending();
+    await pending;
+    await companion.refreshMode();
+    expect(mac.observed).toBe(count);
+    expect(companion.mode()).toBeUndefined();
+    if (result === "rejected") {
+      finishForced(new Error("disconnected"));
+      await expect(forced).rejects.toThrow("disconnected");
+    } else {
+      finishForced();
+      await forced;
+    }
+    mac.observe = { kind: "value", port: 8765, mode: "background" };
+    await companion.refreshMode();
+    expect.soft(companion.mode()).toBe(result === "success" ? "guide" : "background");
+    expect.soft(mac.observed).toBe(result === "success" ? count : count + 1);
+  }
+});
 
 test("a mode read during the old check still belongs to the replaced controller", async () => {
   for (const phase of ["tasks", "observe"] as const) {
