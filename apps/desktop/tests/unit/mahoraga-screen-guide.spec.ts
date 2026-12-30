@@ -2,7 +2,11 @@ import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { PERMISSION_LEVELS, type PermissionLevel } from "../../contracts/mahoraga";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
-import { screenGuide, screenWorkerPrompt } from "../../electron/mahoraga/screen-guide";
+import {
+  handOverGuide,
+  screenGuide,
+  screenWorkerPrompt,
+} from "../../electron/mahoraga/screen-guide";
 
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
 const TOOLS = ["bash", ...["observe", "act", "point", "set_mode"].map(screen)];
@@ -105,7 +109,7 @@ test("both prompts separate typing from a change in focus and warn about stale p
       "Never replay uncertain clicks",
       "Type separately",
       "Verify the text before saving",
-      "take a read-only look",
+      "take a read-only look (screen_do with no lines)",
       "at most 12 lines",
       "wait 100",
       "unknown target",
@@ -120,6 +124,28 @@ test("both prompts separate typing from a change in focus and warn about stale p
     expect(prompt).not.toContain("a fresh picture");
     expect(prompt).not.toContain('`wait 400`, `type "7+5"`');
     expect(prompt.split("scroll X Y").length - 1).toBe(1);
+  }
+});
+
+test("both screen models separate path entry, Return and Save and require destination proof", () => {
+  expect(handOverGuide("Eyes")).toContain("Before calling screen_work for a save");
+  for (const chat of [screenGuide("drive", TOOLS), handOverGuide("Eyes")]) {
+    expect(chat).toContain("watch for Freefall’s own confirmation outside the chat");
+  }
+  for (const prompt of [screenGuide("drive", TOOLS) ?? "", screenWorkerPrompt("drive")]) {
+    for (const part of [
+      "Go to Folder",
+      "enter the path alone",
+      "same sheet",
+      "Return separately",
+      "Stop on refusal or uncertainty and report folder selection unconfirmed",
+      "folder and filename",
+      "overwrite",
+      "autosave",
+      "exact contents at the requested path",
+    ]) {
+      expect(prompt).toContain(part);
+    }
   }
 });
 
