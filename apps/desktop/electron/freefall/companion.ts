@@ -43,6 +43,8 @@ export class FreefallCompanion implements ScreenCompanion {
   private checksStarted = 0;
   /** Ignore checks through this number once a result is applied or Freefall restarts. */
   private checkedThrough = 0;
+  /** Last mode look started before the most recently applied readiness check began. */
+  private checkedLook = 0;
   /** Above zero while Freefall is being closed and opened again, when it is not really stopped. */
   private restarting = 0;
 
@@ -184,7 +186,8 @@ export class FreefallCompanion implements ScreenCompanion {
   async refreshMode(options?: { readonly force?: boolean }): Promise<void> {
     const now = this.host.now();
     if (this.current.status !== "ready") return;
-    const { port } = this.current;
+    const state = this.current;
+    const { port } = state;
     if (options?.force) this.forgetMode();
     else if (this.modeAskedAt !== undefined && now - this.modeAskedAt < MODE_INTERVAL_MS) return;
     this.modeAskedAt = now;
@@ -192,7 +195,7 @@ export class FreefallCompanion implements ScreenCompanion {
     const look = this.modeLook;
     const reply = await this.host.ask("observe");
     if (look !== this.modeLook) {
-      if (reply.kind === "replaced") this.forgetMode(look);
+      if (reply.kind === "replaced") this.dropOldMode(state, look);
       return;
     }
     if (reply.kind === "replaced") {
@@ -204,6 +207,12 @@ export class FreefallCompanion implements ScreenCompanion {
     // The Freefall that gave the old mode is gone, or another one answered.
     if (reply.kind !== "value" || reply.port !== port) this.forgetMode();
     else if (reply.mode !== undefined) this.lastMode = { value: reply.mode, look };
+  }
+
+  private dropOldMode(state: FreefallState, look: number): void {
+    // Ready can compare equal across a replacement. The old controller could
+    // still supply a mode until the newer check began. Reopening changes state.
+    if (state === this.current) this.forgetMode(Math.max(look, this.checkedLook));
   }
 
   private forgetMode(through = this.modeLook): void {
@@ -221,12 +230,14 @@ export class FreefallCompanion implements ScreenCompanion {
     this.checking += 1;
     try {
       const check = ++this.checksStarted;
+      const look = this.modeLook;
       const outdated = () => check <= this.checkedThrough;
       const next = await this.inspect(outdated);
       if (!next || outdated()) return;
       // Starting a later check must not starve a slow one. Only a completed check supersedes
       // earlier ones, even if its result agrees with the state we are already showing.
       this.checkedThrough = check;
+      this.checkedLook = look;
       if (next.status !== "starting") {
         this.startingSince = undefined;
         this.startDelays = [];
@@ -264,9 +275,10 @@ export class FreefallCompanion implements ScreenCompanion {
     const appPath = this.host.findApp();
     if (!appPath) return { status: "not-installed" };
 
+    const state = this.current;
     const look = this.modeLook;
     const replaced = () => {
-      this.forgetMode(look);
+      this.dropOldMode(state, look);
       return outdated() ? undefined : this.replacementState();
     };
     const brain = await this.host.ask("tasks");

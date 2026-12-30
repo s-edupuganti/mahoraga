@@ -213,6 +213,44 @@ for (const phase of ["tasks", "observe"] as const) {
   });
 }
 
+test("a mode read during the old check still belongs to the replaced controller", async () => {
+  for (const phase of ["tasks", "observe"] as const) {
+    for (const after of ["none", "error", "reopen"]) {
+      const { mac, companion, hold } = await driving();
+      if (phase === "observe")
+        mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+      mac[phase] = { kind: "replaced" };
+      const release = hold(phase);
+      const old = companion.check();
+      await settle();
+      mac.observe = { kind: "value", port: 8765, mode: "drive" };
+      await companion.refreshMode({ force: true });
+      expect(companion.mode()).toBe("drive");
+
+      mac.tasks = { kind: "value", port: 8765 };
+      mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
+      if (after === "reopen") await companion.open();
+      await companion.check();
+      if (after === "error") {
+        mac.now += 15_000;
+        mac.observe = { kind: "error", message: "busy" };
+        await companion.refreshMode();
+      }
+      mac.observe = { kind: "value", port: 8765, mode: "guide" };
+      if (after === "reopen") {
+        await companion.refreshMode();
+        await companion.check();
+      }
+      release();
+      await old;
+      expect(companion.state()).toEqual(READY);
+      expect.soft(companion.mode()).toBe(after === "reopen" ? "guide" : undefined);
+      await companion.refreshMode();
+      expect.soft(companion.mode()).toBe("guide");
+    }
+  }
+});
+
 test("a late successful mode answer cannot survive evidence of a replacement during a check", async () => {
   const { mac, companion, hold } = await driving();
   mac.now += 15_000;
