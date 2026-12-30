@@ -35,6 +35,10 @@ for (const late of ["observe", "tasks"] as const) {
       if (!toolNames.includes("bash")) return { text: "Thread title" };
       const last = messages.at(-1);
       if (last?.role === "tool") return { text: `Screen said: ${last.content}` };
+      // Asks only whether the screen is offered, and never uses it.
+      if (last?.content.startsWith("Offered")) {
+        return { text: `${last.content}: ${toolNames.includes(SCREEN_TOOL) ? "yes" : "no"}` };
+      }
       // It uses the screen whenever it is offered, so a wrong Ready would show as input.
       return toolNames.includes(SCREEN_TOOL)
         ? { tool: SCREEN_TOOL, args: { text: last?.content ?? "" } }
@@ -190,6 +194,14 @@ for (const late of ["observe", "tasks"] as const) {
         await expect(setup.getByText(READY)).toBeVisible();
         await expect(setup.getByText("Background is on")).toBeVisible();
         await backToChat();
+        // The tools start before their list reaches the chat, so ask until it is there.
+        let asks = 0;
+        await expect(async () => {
+          const probe = `Offered ${(asks += 1)}`;
+          await send(probe);
+          await expect(transcript).toContainText(`${probe}: yes`, { timeout: 2_000 });
+        }).toPass({ timeout: 30_000 });
+        expect(await input()).toBe(inputBefore);
         await send("After");
         await expect(transcript).toContainText("Screen said: wrote After");
         expect(existsSync(freefall.opened)).toBe(false);
