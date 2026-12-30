@@ -17,10 +17,13 @@ final class StopGate: EventPoster {
     private let inner: EventPoster
     private let settle: TimeInterval
     private let isDown: (String) -> Bool?
+    /// For the trial: runs in `stop()` after it has asked, before it has the lock.
+    var beforeStopLocks: (() -> Void)?
 
     private let flag = NSLock()
     private var requested = false
     private var stops = 0  // how often Stop was pressed
+    private var pending = 0  // calls of `stop()` that have not acknowledged yet
 
     // Everything below is guarded by `lock`, which is held while an event is posted.
     private let lock = NSLock()
@@ -31,6 +34,7 @@ final class StopGate: EventPoster {
     private var lastPoint: (x: Double, y: Double)?
     private var pressed: [String: PostTarget] = [:]  // all input pressed since the last resume
     private var ack: Ack?
+    private var covered = 0  // `ack` answers every Stop up to this one
 
     /// `isDown` reads one key or button ("shift", "mouse_left") from somewhere other than the
     /// poster. nil: it cannot be read. `settle`: how long a release may take to show there.
@@ -106,25 +110,27 @@ final class StopGate: EventPoster {
 
     // MARK: - Stop
 
-    var stopRequested: Bool {
-        flag.lock()
-        defer { flag.unlock() }
-        return requested
-    }
+    var stopRequested: Bool { flagged { requested } }
 
     /// Stop was pressed. Never waits: at most the event being posted right now still goes out.
     /// What is held stays down until `stop()`, so call that next.
-    func requestStop() {
-        flag.lock()
+    func requestStop() { flagged { ask() } }
+
+    private func ask() {
         requested = true
         stops += 1
-        flag.unlock()
     }
 
     /// Stop, let go of what this gate pressed, and say what is known. Safe to call again.
     func stop() -> Ack {
-        requestStop()
+        flagged {
+            ask()
+            pending += 1
+        }
+        beforeStopLocks?()
         return locked {
+            covered = flagged { stops }
+            defer { flagged { pending -= 1 } }
             if let ack { return ack }
             job += 1
             let names = held.names
@@ -146,28 +152,33 @@ final class StopGate: EventPoster {
     }
 
     /// Only for a person. Sends nothing, and refuses while anything may still be down or the
-    /// stopped command has not returned. A Stop pressed since this began wins: the gate stays
-    /// closed, and what was acknowledged still stands because nothing was posted.
+    /// stopped command has not returned. A Stop that `stop()` has not acknowledged yet wins, whether
+    /// it was pressed before or during this: the gate stays closed, and what was acknowledged still
+    /// stands because nothing was posted.
     func resume() -> Bool {
-        flag.lock()
-        let seen = stops
-        flag.unlock()
-        return locked {
+        locked {
             guard ack != nil, !busy, notUp().isEmpty else { return false }
             executor?.releaseAll()  // still closed, so this only clears what it believes is held
-            flag.lock()
-            defer { flag.unlock() }
-            guard stops == seen else { return false }
-            pressed = [:]
-            ack = nil
-            requested = false
-            return true
+            return flagged {
+                guard pending == 0, stops == covered else { return false }
+                pressed = [:]
+                ack = nil
+                requested = false
+                return true
+            }
         }
     }
 
     private func notUp() -> [String] { pressed.keys.filter { isDown($0) != false }.sorted() }
 
     private static func name(_ e: OSEvent) -> String { e.key ?? "mouse_\(e.button.rawValue)" }
+
+    /// May be taken while `lock` is held, never the other way round.
+    private func flagged<T>(_ body: () -> T) -> T {
+        flag.lock()
+        defer { flag.unlock() }
+        return body()
+    }
 
     private func locked<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()

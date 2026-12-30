@@ -46,7 +46,8 @@ Freefall change. Times are from one run:
 - Anything not read as up is `unknown`. The gate then stays paused. It never tries again by itself.
 - `resume()` is for a person. It sends nothing. It refuses while anything may still be down or the
   stopped command has not returned. A Stop pressed while a resume is under way wins: the gate stays
-  closed until someone resumes again.
+  closed until someone resumes again. The same goes for a Stop pressed before the resume that
+  `stop()` has not acknowledged yet: an older acknowledgement does not answer for it.
 - A yes given after Stop starts nothing, even if a person has resumed in between.
 - Keys that only another job pressed are neither released nor judged.
 - If posting a release fails on an ordinary line, the gate stops by itself.

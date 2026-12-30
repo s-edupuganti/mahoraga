@@ -346,6 +346,37 @@ for whole in [false, true] {
     check(b.gate.stop() == .init(released: ["cmd"], unknown: []) && b.desk.down.isEmpty)
 }
 
+// So does a Stop pressed before the resume began that nobody has acknowledged yet. The older
+// acknowledgement does not answer for it.
+do {
+    let b = Bench()
+    check(b.run([.hold(key: "shift")]) == .finished)
+    let first = b.gate.stop(), count = b.desk.log.count
+    b.gate.requestStop()
+    check(!b.gate.resume(), "a resume cleared a Stop that was only requested")
+    check(b.gate.stop() == first && b.desk.log.count == count)
+    check(b.gate.resume())
+}
+// `another`: one more Stop is acknowledged first. The one still under way keeps the gate closed.
+for another in [false, true] {
+    let b = Bench(), asked = DispatchSemaphore(value: 0), go = DispatchSemaphore(value: 0)
+    check(b.run([.hold(key: "shift")]) == .finished)
+    let first = b.gate.stop(), count = b.desk.log.count
+    b.gate.beforeStopLocks = { asked.signal(); go.wait() }
+    let second = inBackground { b.gate.stop() }
+    asked.wait()
+    b.gate.beforeStopLocks = nil
+    if another { check(b.gate.stop() == first) }
+    check(!b.gate.resume(), "a resume cleared a Stop under way")
+    go.signal()
+    check(second() == first && b.gate.stopRequested && b.desk.log.count == count)
+    b.staysQuiet("a Stop was acknowledged with the gate open")
+    check(b.desk.down.isEmpty)
+    // Only a later resume opens it, and Stop then works as before.
+    check(b.gate.resume() && b.run([.hold(key: "cmd")]) == .finished)
+    check(b.gate.stop() == .init(released: ["cmd"], unknown: []) && b.desk.down.isEmpty)
+}
+
 // Two limits, kept here so the README stays true. A release that is accepted but does not land is
 // noticed at Stop, not when an ordinary line sends it.
 do {
