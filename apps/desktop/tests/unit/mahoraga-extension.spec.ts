@@ -1388,6 +1388,19 @@ test("Return checks do not trigger on typed text, commands in comments or unrela
   expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
 });
 
+test("Go to Folder recognizes spaced keys before comments without reading their contents", async () => {
+  const h = await load("drive");
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  const go = "press cmd+" + " ".repeat(40_000) + "shift+g";
+  const act = (...lines: string[]) => h.call(screen("act"), { lines });
+  expect(isHeld(await act(go, "press return"))).toBe(true);
+  for (const marker of ["#", "//"]) {
+    const folder = "hotkey(shift+cmd+g)  \t  " + marker + " cancel";
+    expect(isHeld(await act(folder, "press return    " + marker + " tab"))).toBe(true);
+    expect(await act(folder, "press tab    " + marker + " return")).toBeUndefined();
+  }
+});
+
 test("Go to Folder separates later typing and Return when Drive is active or mode is unknown", async () => {
   const h = await load("drive");
   const go = "1. hotkey(⇧+⌘+g) // choose a folder";

@@ -22,7 +22,8 @@ function stepOf(line: string) {
   if (verb === "type" || verb === "write") return "type";
   const args = (match[2] ?? "")
     .toLowerCase()
-    .replace(/\s+(?:#|\/\/).*$/, "")
+    // The key split drops any earlier spaces. Matching the whole run backtracks on long chords.
+    .replace(/\s(?:#|\/\/).*$/, "")
     .replace(/[();`]/g, "");
   // Freefall 0.4 commands.py uses only the first token unless pressing a chord.
   const keys =
