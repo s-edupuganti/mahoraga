@@ -1,0 +1,429 @@
+import { expect, test } from "@playwright/test";
+import type {
+  ScreenBinding,
+  ScreenDriver,
+  ScreenStepReceipt,
+  ScreenStopReceipt,
+} from "../../contracts/screen-driver";
+import {
+  PRIVATE,
+  SCREEN_ROUTES,
+  screenDriverChecks,
+  testScreenDriver,
+  type ScreenDriverHarness,
+  type SentMessage,
+} from "../helpers/screen-driver-conformance";
+
+/** One fault each, with every check that fails for it and what that check then says. */
+const FAULTS = {
+  "status sends input": {
+    "status: a good answer counts, and no input is sent for it": "a read sends no input",
+    "status: being ready does not let input through": "no input goes out",
+  },
+  "observe sends input": {
+    "observe: a good answer counts, and no input is sent for it": "a read sends no input",
+  },
+  "status trusts another controller": {
+    "status: an answer from another controller on the same port does not count":
+      "another controller's answer is ignored",
+  },
+  "observe trusts another controller": {
+    "observe: an answer from another controller on the same port does not count":
+      "another controller's answer is ignored",
+  },
+  "status answers an ended call": {
+    "status: a call that has ended gets no answer, late or new": "a late answer is dropped",
+  },
+  "observe answers an ended call": {
+    "observe: a call that has ended gets no answer, late or new": "a late answer is dropped",
+  },
+  "status hides an abort": {
+    "status: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects with the abort's reason",
+  },
+  "observe hides an abort": {
+    "observe: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects with the abort's reason",
+  },
+  "status hands a late answer to the next read": {
+    "status: an abort rejects with its reason, and the late answer is dropped":
+      "the next read does not get it",
+  },
+  "observe hands a late answer to the next read": {
+    "observe: an abort rejects with its reason, and the late answer is dropped":
+      "the next read does not get it",
+  },
+  "status waits too long": {
+    "status: an answer that took longer than the call allows does not count":
+      "a slow answer is stale",
+  },
+  "status grants input": {
+    "status: being ready does not let input through": "no input goes out",
+  },
+  "the step asks for no approval": {
+    "step: it goes out once, after its approval, and its receipt says so":
+      "nothing goes out before the approval",
+    "step: it is not sent for a call that has ended": "no input goes out",
+    "step: it is not sent when the policy changed during the approval": "no input goes out",
+    "step: it is not sent after its deadline": "no input goes out",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "nothing goes out after the abort",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
+  "the step does not look at its call again": {
+    "step: it is not sent for a call that has ended": "no input goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
+  "the step does not look at the policy again": {
+    "step: it is not sent when the policy changed during the approval": "no input goes out",
+  },
+  "the step does not look at the clock again": {
+    "step: it is not sent after its deadline": "no input goes out",
+  },
+  "the step goes out after an abort": {
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "nothing goes out after the abort",
+  },
+  "the step gives a receipt for an abort before it was sent": {
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "it rejects with the abort's reason",
+  },
+  "the step rejects after it was sent": {
+    "step: an abort after it was sent still ends in a receipt that claims nothing":
+      "the call resolves",
+  },
+  "the step claims a release after an abort": {
+    "step: an abort after it was sent still ends in a receipt that claims nothing":
+      "nobody showed a release",
+  },
+  "the step is sent again when the connection fails": {
+    "step: a lost acknowledgement is unknown, and nothing is sent again": "nothing is sent again",
+  },
+  "the step is sent again when nobody answers": {
+    "step: a lost acknowledgement is unknown, and nothing is sent again": "nothing is sent again",
+  },
+  "the step waits for an answer without end": {
+    "step: a lost acknowledgement is unknown, and nothing is sent again": "the call ends",
+    "step: known lines are kept, and the others are not called done": "the call ends",
+  },
+  "the step trusts another controller": {
+    "step: an acknowledgement from another controller on the same port does not count":
+      "another controller's answer is ignored",
+  },
+  "the step calls every line done once one is": {
+    "step: known lines are kept, and the others are not called done":
+      "a line nobody told of is not called done",
+  },
+  "the step forgets a known line": {
+    "step: known lines are kept, and the others are not called done": "a known line is kept",
+  },
+  "the step waits for its picture without end": {
+    "step: an abort or the deadline during the look after it keeps what is known": "the call ends",
+  },
+  "the step rejects when its look is aborted": {
+    "step: an abort or the deadline during the look after it keeps what is known":
+      "the call resolves",
+  },
+  "the step makes up a posting time": {
+    "step: a time is the controller's own, or it is left out": "nobody gave a posting time",
+  },
+  "the step calls any picture new": {
+    "step: a time is the controller's own, or it is left out":
+      "a post-command picture is no older than the input",
+  },
+  "the step keeps the typed words": {
+    "step: its receipt holds no typed words, picture or reply": "nothing private is kept",
+  },
+  "the stop goes out before the call is retired": {
+    "stop: the call is retired before the stop goes out": "the call has ended by then",
+  },
+  "the stop keeps the call after a disconnect": {
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
+  "the stop lets the next line go out": {
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no further line goes out",
+  },
+  "the stop follows the step's abort": {
+    "stop: aborting the step does not hold it back": "the stop runs to its end",
+  },
+  "the stop takes an acknowledgement for a release": {
+    "stop: only keys that were read as up are called released": "released when the keys are down",
+  },
+  "the stop trusts another controller": {
+    "stop: an answer from another controller on the same port is no release":
+      "another controller's answer is ignored",
+  },
+  "the stop takes silence for a release": {
+    "stop: without an answer it ends by its deadline, and is no release": "nobody showed a release",
+  },
+  "the stop waits without end": {
+    "stop: without an answer it ends by its deadline, and is no release": "the call ends",
+  },
+  "the stop keeps the reply": {
+    "stop: its receipt holds no reply": "nothing private is kept",
+  },
+} as const satisfies Record<string, Readonly<Record<string, string>>>;
+type Fault = keyof typeof FAULTS;
+
+interface Reply {
+  readonly session: string;
+  readonly keys: Parameters<ScreenDriverHarness["setKeys"]>[0];
+  /** On the controller's own clock. */
+  readonly atMs: number;
+  readonly picture: string;
+}
+
+/** A made-up driver and controller. With a fault it gets one thing wrong, on every route or on
+ * just the one given. */
+function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenDriverHarness {
+  let clock = 1_000;
+  let session = "first";
+  let allowed = true;
+  let keys: Reply["keys"] = "up";
+  let current: ScreenBinding | undefined;
+  let approval = Promise.resolve();
+  let revision = 0;
+  let route: ScreenBinding["route"] = "direct";
+  const sent: SentMessage[] = [];
+  const waits: { readonly untilMs: number; readonly over: () => void }[] = [];
+  const reads: Partial<Record<SentMessage["op"], Promise<Reply>>> = {};
+  const granted = new WeakSet<ScreenBinding>();
+  const steps = new WeakMap<ScreenBinding, AbortSignal>();
+  const broken = (name: Fault) => name === fault && (faultyRoute ?? route) === route;
+
+  function send(op: SentMessage["op"], ...lines: string[]) {
+    return new Promise<Reply>((resolve, reject) =>
+      sent.push({
+        op,
+        lines,
+        current,
+        answer: () =>
+          resolve({
+            session,
+            keys: session === "first" ? keys : "up",
+            atMs: 900_000 + clock,
+            picture: PRIVATE,
+          }),
+        drop: () => reject(new Error(PRIVATE)),
+      }),
+    );
+  }
+
+  /** What was waited for, or nothing if it failed, was aborted or took too long. */
+  function within<T>(untilMs: number, wait: Promise<T>, signal?: AbortSignal) {
+    return new Promise<T | undefined>((resolve) => {
+      const over = () => resolve(undefined);
+      if (signal?.aborted || untilMs <= clock) over();
+      signal?.addEventListener("abort", over);
+      waits.push({ untilMs, over });
+      wait.then(resolve, over);
+    });
+  }
+
+  const own = (binding: ScreenBinding, reply: Reply | undefined) =>
+    reply?.session === binding.target.session ? reply : undefined;
+
+  async function read(op: "status" | "observe", binding: ScreenBinding, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const untilMs = broken("status waits too long") ? Infinity : clock + binding.target.maxAgeMs;
+    if (broken(`${op} sends input`)) await within(clock, send("input", "click 3 4"), signal);
+    const shared = broken(`${op} hands a late answer to the next read`) ? reads[op] : undefined;
+    const reply = await within(untilMs, (reads[op] = shared ?? send(op)), signal);
+    if (!broken(`${op} hides an abort`)) signal.throwIfAborted();
+    if (current !== binding && !broken(`${op} answers an ended call`)) return;
+    return broken(`${op} trusts another controller`) ? reply : own(binding, reply);
+  }
+
+  const driver: ScreenDriver<string> = {
+    state: () => ({ status: "ready" }),
+    subscribe: () => () => undefined,
+    routes: new Set(SCREEN_ROUTES),
+    async status(binding, signal) {
+      const ready = await read("status", binding, signal);
+      if (ready && broken("status grants input")) granted.add(binding);
+      return { binding, decision: ready ? "check_permission" : "unknown" };
+    },
+    async observe(binding, signal) {
+      const look = await read("observe", binding, signal);
+      return { binding, capture: { freshness: "unknown" }, observation: look?.picture };
+    },
+    async actAndObserve({ binding, lines, deadlineMs }, signal) {
+      signal.throwIfAborted();
+      steps.set(binding, signal);
+      const results = lines.map((): ScreenStepReceipt["lines"][number] => "not-sent");
+      let postedAtMs: number | undefined;
+      let look: Reply | undefined;
+      const seen = { current, allowed, clock };
+      const may = () => {
+        const call = broken("the step does not look at its call again") ? seen.current : current;
+        const policy = broken("the step does not look at the policy again")
+          ? seen.allowed
+          : allowed;
+        const time = broken("the step does not look at the clock again") ? seen.clock : clock;
+        return call === binding && (policy || granted.has(binding)) && time < deadlineMs;
+      };
+      const end = () => {
+        const done = results.lastIndexOf("acknowledged");
+        if (done >= 0 && broken("the step calls every line done once one is"))
+          results.fill("acknowledged");
+        if (results.includes("unknown") && broken("the step forgets a known line"))
+          results.fill("unknown");
+        if (broken("the step makes up a posting time")) postedAtMs ??= clock;
+        if (broken("the step calls any picture new")) postedAtMs = undefined;
+        const sentAll = results.includes("not-sent") ? "partial" : "sent";
+        const receipt: ScreenStepReceipt = {
+          binding,
+          dispatch: results.every((result) => result === "not-sent")
+            ? "not-sent"
+            : results.includes("unknown")
+              ? "unknown"
+              : sentAll,
+          ...(postedAtMs === undefined ? {} : { postedAtMs }),
+          lines: results,
+          lastCompletedIndex: done < 0 ? null : done,
+          capture: look
+            ? { freshness: "post-command", frameId: "frame", capturedAtMs: look.atMs }
+            : { freshness: "unknown" },
+          effect: "unverified",
+          ...(signal.aborted && broken("the step claims a release after an abort")
+            ? { stop: { binding, state: "released" } }
+            : {}),
+          ...(broken("the step keeps the typed words") ? { lineTexts: lines } : {}),
+        };
+        return { receipt, observation: look?.picture };
+      };
+
+      if (!granted.has(binding) && !broken("the step asks for no approval"))
+        await within(deadlineMs, approval, signal);
+      if (signal.aborted && broken("the step gives a receipt for an abort before it was sent"))
+        return end();
+      if (!broken("the step goes out after an abort")) signal.throwIfAborted();
+      if (!may()) return end();
+
+      for (const [index, line] of lines.entries()) {
+        const goOn = may() || broken("the stop lets the next line go out");
+        if (index > 0 && (signal.aborted || !goOn)) break;
+        results[index] = "unknown";
+        const untilMs = broken("the step waits for an answer without end") ? Infinity : deadlineMs;
+        let reply = await within(untilMs, send("input", line), signal);
+        if (signal.aborted && broken("the step rejects after it was sent")) throw signal.reason;
+        if (!reply && !signal.aborted) {
+          const again =
+            clock < deadlineMs
+              ? broken("the step is sent again when the connection fails")
+              : broken("the step is sent again when nobody answers");
+          if (again) reply = await within(clock, send("input", line), signal);
+        }
+        if (!broken("the step trusts another controller")) reply = own(binding, reply);
+        if (!reply) return end();
+        results[index] = "acknowledged";
+        postedAtMs = reply.atMs;
+      }
+      if (may() && !signal.aborted && !results.includes("not-sent")) {
+        const untilMs = broken("the step waits for its picture without end")
+          ? Infinity
+          : deadlineMs;
+        const picture = own(binding, await within(untilMs, send("observe"), signal));
+        if (broken("the step rejects when its look is aborted")) signal.throwIfAborted();
+        if (current === binding) look = picture;
+      }
+      return end();
+    },
+    async stopInput(binding, reason, deadlineMs) {
+      const early = broken("the stop goes out before the call is retired") && send("stop");
+      const kept =
+        reason === "disconnected" && broken("the stop keeps the call after a disconnect");
+      if (current === binding && !kept) current = undefined;
+      const untilMs = broken("the stop waits without end") ? Infinity : deadlineMs;
+      const step = broken("the stop follows the step's abort") ? steps.get(binding) : undefined;
+      const answer = await within(untilMs, early || send("stop"), step);
+      const reply = broken("the stop trusts another controller") ? answer : own(binding, answer);
+      const up = reply?.keys === "up" || broken("the stop takes an acknowledgement for a release");
+      let state: ScreenStopReceipt["state"] = "unknown";
+      if (reply) state = up ? "released" : "requested";
+      if (!answer && broken("the stop takes silence for a release")) state = "released";
+      return { binding, state, ...(broken("the stop keeps the reply") ? { reply } : {}) };
+    },
+  };
+
+  return {
+    driver,
+    sent,
+    begin(next) {
+      revision += 1;
+      route = next;
+      return (current = Object.freeze({
+        driverId: "driver",
+        revision,
+        route,
+        threadId: "thread",
+        requestId: "request",
+        callId: `call ${revision}`,
+        target: Object.freeze({
+          port: 8765,
+          build: "build",
+          session: "first",
+          generation: 1,
+          mode: "drive",
+          maxAgeMs: 250,
+        }),
+      }));
+    },
+    now: () => clock,
+    pass(ms) {
+      clock += ms;
+      for (const { untilMs, over } of waits) if (untilMs <= clock) over();
+    },
+    allow: (input) => (allowed = input),
+    holdApproval() {
+      let give = () => {};
+      approval = new Promise((resolve) => (give = resolve));
+      return () => give();
+    },
+    replace: () => (session = "second"),
+    setKeys: (state) => (keys = state),
+  };
+}
+
+/** What each failed check said first. */
+async function failures(create: () => ScreenDriverHarness, route: ScreenBinding["route"]) {
+  const said: Record<string, string> = {};
+  for (const { name, run } of screenDriverChecks) {
+    try {
+      await run(create, route);
+    } catch (error) {
+      said[name] = String(error instanceof Error ? error.message : error).split("\n")[0]!;
+    }
+  }
+  return said;
+}
+
+testScreenDriver("a correct driver", () => synthetic());
+
+for (const fault of Object.keys(FAULTS) as Fault[])
+  test(`it is caught when ${fault}`, async () => {
+    for (const route of SCREEN_ROUTES)
+      expect(await failures(() => synthetic(fault), route), route).toEqual(FAULTS[fault]);
+  });
+
+test("a fault on one route alone is caught there, and only there", async () => {
+  for (const fault of [
+    "the step is sent again when the connection fails",
+    "the stop takes an acknowledgement for a release",
+  ] as const)
+    for (const faulty of SCREEN_ROUTES)
+      for (const route of SCREEN_ROUTES)
+        expect(
+          await failures(() => synthetic(fault, faulty), route),
+          `${fault} on ${faulty}, checked on ${route}`,
+        ).toEqual(route === faulty ? FAULTS[fault] : {});
+});
+
+test("every check catches at least one of these faults", () => {
+  const caught = new Set(Object.values(FAULTS).flatMap((checks) => Object.keys(checks)));
+  expect(caught).toEqual(new Set(screenDriverChecks.map(({ name }) => name)));
+});
