@@ -589,3 +589,42 @@ test("Drive asks once for a possible replay and never posts a declined click", a
     await app.server.close();
   }
 });
+
+test("Drive keeps the exact typing refusal and one check without replaying the input", async () => {
+  const line = 'type "Hello World!"';
+  const app = await setUp(["picked=drive", "unknown-focus"], () => [
+    { tool: "screen_do", args: { lines: [] } },
+    { tool: "screen_do", args: { lines: [line] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Unknown focus");
+    await send(window, "Try the edit");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Try the edit");
+    const requests = app.requestsFor("Try the edit");
+    expect(requests).toHaveLength(3);
+    const reply = newestTurn(requests[2]!).results.at(-1)?.content;
+    expect(reply).toContain(`${line} (denied: the focused element is unknown (not confirmed))`);
+    expect(reply).toContain('"seq":2');
+    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 2");
+    await expect(labels(window).locator("[data-undo-mark]")).toHaveCount(0);
+    await expect(labels(window).getByText(`Not done: ${line}`, { exact: true })).toHaveCount(2);
+    const log = await app.log();
+    expect(log.match(/ step\.finished .*freefall_act /g)).toHaveLength(1);
+    expect(log.match(/ step\.started .*freefall_observe/g)).toHaveLength(2);
+    expect(log).toMatch(/freefall_act .*mode=drive outcome=stopped replies=denied/);
+    expect(log).toMatch(/tool=screen_do .*mode=drive outcome=stopped/);
+    expect(log).not.toContain("Hello World!");
+    const finished = log.match(/^(\S+) step\.finished .*freefall_act /m);
+    const checked = [...log.matchAll(/^(\S+) step\.started .*freefall_observe/gm)].at(-1);
+    // Log the delay between the refusal and the next request. The unit clock tests its bound.
+    console.log(
+      "Drive refusal to check (ms)",
+      Date.parse(checked![1]!) - Date.parse(finished![1]!),
+    );
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});

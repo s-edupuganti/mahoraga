@@ -494,6 +494,33 @@ test("a stalled delegated recheck is cancelled and never hands back the first pi
   expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0]);
 });
 
+test("a focus denial reaches the acting model once and is checked without another input", async () => {
+  const line = 'type "Hello World!"';
+  const refusal = `${line} (denied: the focused element is unknown (not confirmed))`;
+  for (const delegated of [false, true]) {
+    const steps = [look, act(line), { text: "Done." }];
+    const pi = await startPi({
+      ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+      freefall: () => [refusal],
+    });
+    try {
+      await pi.session.prompt("Try the edit.");
+      const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+      expect(requests).toHaveLength(3);
+      expect(requests.at(-1)?.text).toContain(refusal);
+      expect(requests.at(-1)?.pictures).toBe(2);
+      expect(pi.steps).toEqual(["look", line, "look"]);
+      expect(pi.rows().every(([, , mark]) => !mark)).toBe(true);
+      if (delegated) {
+        expect(pi.result()).toContain("1 not done");
+        expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0]);
+      }
+    } finally {
+      await pi.session.dispose();
+    }
+  }
+});
+
 test("a worker's Done cannot erase a partly completed batch", async () => {
   const pi = await startPi({
     choice: EYES,

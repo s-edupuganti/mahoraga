@@ -13,6 +13,7 @@
 // the batch.
 // With `practice-only` as the second argument it is Freefall on its Demo model: the mode starts and
 // stays dry-run, every act line is simulated, and `freefall_point` has no pointer lane.
+// With `unknown-focus` the sample TextEdit insertion gets the controller’s focus denial.
 // With `picked=<mode>` it is Freefall with that mode picked in its own menu: the mode starts there,
 // and only that mode and dry-run can be set. With `task=<checks>:<outcome>` it also has
 // `freefall_run_task`, `freefall_task_status`, which gives the outcome from that many checks on, and
@@ -119,6 +120,10 @@ async function act(lines) {
     if (existsSync(join(markerDir, "stopped-by-person"))) {
       reply.push(`${line} (error: mode_unavailable)`);
       if (DRAWS.test(line)) continue;
+      break;
+    }
+    if (options.includes("unknown-focus") && line === 'type "Hello World!"') {
+      reply.push(`${line} (denied: the focused element is unknown (not confirmed))`);
       break;
     }
     if (line === STOPPED_LINE) {
