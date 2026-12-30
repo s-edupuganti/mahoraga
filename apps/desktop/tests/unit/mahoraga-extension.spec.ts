@@ -1328,6 +1328,9 @@ test("a missing or uncertain Return receipt holds alternatives across looks unti
   const retry = { lines: ["click 1 2"] };
   for (const [line, reply] of [
     ["press return", undefined],
+    ["press return once", "press return once (denied: not confirmed)"],
+    ["press return, 1", "press return, 1 (denied: not confirmed)"],
+    ["hold return 1", "hold return 1 (denied: not confirmed)"],
     ["1. hotkey(enter)", "press enter (unconfirmed: timed out)"],
     ["key ret", "press tab (ok)"],
     ["keypress ↩", "keypress ↩ (ok, simulated)"],
@@ -1351,7 +1354,14 @@ test("a missing or uncertain Return receipt holds alternatives across looks unti
 
 test("Return checks do not trigger on typed text, commands in comments or unrelated shortcuts", async () => {
   const h = await load("drive");
-  for (const line of ['type "press return"', "press tab # return", "press cmd+r", "press cmd+l"]) {
+  for (const line of [
+    'type "press return"',
+    "press tab # return",
+    "press tab return",
+    "hold tab return",
+    "press cmd+r",
+    "press cmd+l",
+  ]) {
     const input = { lines: [line] };
     expect(await h.call(screen("act"), input)).toBeUndefined();
     await h.result(screen("act"), input, line + " (denied: not confirmed)");

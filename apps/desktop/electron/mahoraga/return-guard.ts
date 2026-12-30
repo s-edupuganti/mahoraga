@@ -14,16 +14,20 @@ const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 // Match keyboard commands only. Text, comments and field labels aren't key presses.
 function keyOf(line: string) {
   const match =
-    /^\s*(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+\s*)?(?:press|key|hotkey|keypress|hold)\b(.*)/iu.exec(line);
+    /^\s*(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+\s*)?(press|key|hotkey|keypress|hold)\b(.*)/iu.exec(line);
   if (!match) return;
-  const keys = match[1]
-    ?.replace(/\s+(?:#|\/\/).*$/, "")
+  const args = (match[2] ?? "")
     .toLowerCase()
-    .replace(/[\s();`]/g, "")
-    .split("+");
-  if (keys?.some((key) => /^(?:return|enter|ret|↩)$/.test(key))) return "return";
+    .replace(/\s+(?:#|\/\/).*$/, "")
+    .replace(/[();`]/g, "");
+  // Freefall 0.4 commands.py uses only the first token unless pressing a chord.
+  const keys =
+    match[1]?.toLowerCase() !== "hold" && args.includes("+")
+      ? args.replace(/\s/g, "").split("+")
+      : [args.split(/[\s,]+/).find(Boolean) ?? ""];
+  if (keys.some((key) => /^(?:return|enter|ret|↩)$/.test(key))) return "return";
   if (
-    keys?.length === 3 &&
+    keys.length === 3 &&
     keys.includes("g") &&
     keys.some((key) => /^(?:cmd|command|meta|super|win|⌘|rightcmd|rightwin)$/.test(key)) &&
     keys.some((key) => /^(?:shift|⇧|rightshift)$/.test(key))
