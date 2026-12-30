@@ -92,6 +92,7 @@ async def wait_after_input(session, batch, *, after_seq, timeout, effect=None, s
     ring = session.ring
     loop = asyncio.get_running_loop()
     started = loop.time()
+    deadline = started + timeout
     result = Result(effect="not-checked" if effect is None else "not-seen")
     kinds = {}
     ended = batch.completed_at
@@ -114,36 +115,45 @@ async def wait_after_input(session, batch, *, after_seq, timeout, effect=None, s
         # The ring calls this under its lock, so read its newest frame directly.
         return frame is ring._frames[-1] and proven(frame) and frame.seq != result.seq
 
-    async def look():
-        while frame := await ring.wait_for(unjudged, started + timeout - loop.time()):
-            result.seq = frame.seq
-            if effect is None:
-                return None
-            if effect(frame):
-                result.effect = "verified"
-                return None
-        return "deadline"
+    def stopped():
+        return stop is not None and stop.is_set()
 
-    if ended is None:
-        result.reason = batch.problem or "no-completion"
-    elif stop is None:
-        result.reason = await look()
-    elif stop.is_set():
-        result.reason = "stopped"
-    else:
-        tasks = [asyncio.create_task(look()), asyncio.create_task(stop.wait())]
+    async def next_frame():
+        """The next frame to judge, or None at the deadline or on Stop."""
+        found = ring.wait_for(unjudged, deadline - loop.time())
+        if stop is None:
+            return await found
+        tasks = [asyncio.create_task(found), asyncio.create_task(stop.wait())]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            result.reason = "stopped" if stop.is_set() else tasks[0].result()
+            return tasks[0].result() if tasks[0].done() else None
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-    # What is true now: a hold or an untimed frame may have followed the one judged.
-    result.post_input = ended is not None and proven(ring.newest())
-    if not result.post_input:
-        result.effect = "not-checked" if effect is None else "not-seen"
-        result.reason = result.reason or "superseded"
+
+    frame, matched = None, False
+    if ended is None:
+        result.reason = batch.problem or "no-completion"
+    while ended is not None and not matched and not stopped():
+        frame = await next_frame()
+        if frame is None:
+            result.reason = "deadline"
+            break
+        # Another frame, a hold or Stop may have come while the wait was cleaned up.
+        if stopped() or frame is not ring.newest() or not proven(frame):
+            continue
+        result.seq = frame.seq
+        matched = effect is None or bool(effect(frame))
+    # No await from the judgement to the return, so the answer is still true when it is given.
+    newest = ring.newest()
+    result.post_input = ended is not None and proven(newest)
+    if ended is not None and stopped():
+        result.reason = "stopped"
+    elif matched and not (result.post_input and frame is newest):
+        result.reason = "superseded"
+    elif matched and effect is not None:
+        result.effect = "verified"
     result.waited_ms = round((loop.time() - started) * 1000)
     result.counts = dict(Counter(kinds.values()))
     return result

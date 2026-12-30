@@ -33,6 +33,10 @@ Only the newest frame counts. An older match may already be replaced, so a newer
 capture time makes the answer uncertain until a proven one arrives. The session's own
 `frame_hold` decides whether a frame is held, or dates from before the last hold ended.
 
+The frame that passed the check must still be the newest one when the answer is given. The adapter
+judges it after its own clean-up and gives the answer without yielding in between. A frame that
+is replaced or held before then is not judged. If Stop was pressed, the effect is never `verified`.
+
 `compare.py` sends seven clicks and a document change. One picture from before the last input
 ended is delivered late. Times are from one run:
 
@@ -49,7 +53,8 @@ ended is delivered late. Times are from one run:
 - `effect`: `verified` only if the caller's own check passed on such a frame. Otherwise `not-seen`,
   or `not-checked` without a check.
 - `reason`: why it is not settled. `deadline`, `stopped`, `superseded` (the frame stopped
-  counting while it was judged), `no-completion`, `bad-completion` or `refused`. The last three return at once, since no later frame can fill in a missing time.
+  counting while it was judged), `no-completion`, `bad-completion` or `refused`. The last three
+  return at once, since no later frame can fill in a missing time.
 - `counts`: the frames looked at while they were the newest, as `before`, `untimed`, `held` or `eligible`.
 
 It returns timing and counts only, and never sends or repeats a command.

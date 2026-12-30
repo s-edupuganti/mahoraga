@@ -170,6 +170,64 @@ class PostInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.post_input, result.effect), (False, "not-seen"))
         self.assertEqual(result.reason, "superseded")
 
+    async def test_a_verified_effect_is_still_the_newest_frame(self):
+        mac, batch = await self.start()
+        await self.send(mac)
+        await mac.frame(FINAL)
+
+        def replace_and_match(frame):
+            mac.later(0, mac.frame(PARTIAL))  # queued while the match is judged
+            return shows(FINAL)(frame)
+
+        result = await self.wait(mac, batch, effect=replace_and_match, stop=asyncio.Event())
+        # Nothing ran between the judgement and this line, so the answer still holds.
+        self.assertEqual((result.effect, result.seq), ("verified", 2))
+        self.assertEqual(mac.session.ring.newest().seq, 2)
+
+    async def test_a_frame_replaced_before_it_is_judged_is_not_the_answer(self):
+        for name in ("replaced", "held"):
+            with self.subTest(name):
+                mac, batch = await self.start()
+                await self.send(mac)
+                await mac.frame(FINAL)
+                ring, found = mac.session.ring, []
+                wait_for = ring.wait_for
+
+                async def change_once_found(*args):
+                    frame = await wait_for(*args)
+                    if not found:
+                        found.append(frame.seq)
+                        if name == "held":
+                            mac.session.note_frames_held("fixture")
+                        else:
+                            await mac.frame(PARTIAL)
+                    return frame
+
+                ring.wait_for = change_once_found
+                result = await self.wait(
+                    mac, batch, timeout=0.05, effect=shows(FINAL), stop=asyncio.Event()
+                )
+                self.assertEqual(found, [2])
+                self.assertEqual((result.effect, result.reason), ("not-seen", "deadline"))
+                self.assertEqual(result.post_input, name == "replaced")
+                mac.session.note_frames_held(None)
+                mac.later(0.03, mac.frame(FINAL))
+                result = await self.wait(mac, batch, effect=shows(FINAL), stop=asyncio.Event())
+                self.assertEqual((result.effect, result.seq), ("verified", mac.seq))
+
+    async def test_stop_while_judging_wins_over_a_match(self):
+        mac, batch = await self.start()
+        await self.send(mac)
+        await mac.frame(FINAL)
+        stop = asyncio.Event()
+
+        def stop_and_match(frame):
+            stop.set()
+            return shows(FINAL)(frame)
+
+        result = await self.wait(mac, batch, effect=stop_and_match, stop=stop)
+        self.assertEqual((result.effect, result.reason), ("not-seen", "stopped"))
+
     async def test_another_session_is_refused(self):
         mac, _ = await self.start()
         other, batch = await self.start()
