@@ -1,0 +1,121 @@
+--- LiveSupport.swift
++++ LiveSupport.swift
+@@ -10,3 +10,7 @@
+     public let element: AXUIElement
+-    public init(_ element: AXUIElement) { self.element = element }
++    let standard: Bool
++    public init(_ element: AXUIElement, role: String = "", subrole: String = "") {
++        self.element = element
++        standard = role == "AXWindow" && subrole == "AXStandardWindow"
++    }
+     public static func == (a: AXContainer, b: AXContainer) -> Bool { CFEqual(a.element, b.element) }
+@@ -383,3 +387,7 @@
+         guard let f = timed(keyboardFocus(root)) else { return nil }
+-        return container(of: f).map { AXContainer($0.element) }
++        if let node = walkContainer(of: f) {
++            return AXContainer(node.element, role: node.role, subrole: node.subrole)
++        }
++        // Existing fallback for other checks. It cannot rule out a layer.
++        return timed(f.node(kAXWindowAttribute)).map { AXContainer($0.element) }
+     }
+--- ClientSession.swift
++++ ClientSession.swift
+@@ -268,2 +268,10 @@
+     /// after the gate read it (`FocusGuard`). The reader is replaced in tests.
++    var requireWindow = false
++    private struct WindowRead {
++        let pid: pid_t
++        let after: String
++        let ticket: UUID
++        let began: Double
++    }
++    private var windowReads: [Double: WindowRead] = [:]
+     var focusGuard = FocusGuard<AXContainer>()
+@@ -1835,2 +1843,8 @@
+             let after = lastRanCmd
++            // Bind when the passive read starts. It may finish after another command.
++            let origin: WindowRead? = {
++                guard requireWindow, inFlight == nil, !stopped, let after,
++                      let pid = app?.processIdentifier, pid > 0 else { return nil }
++                return WindowRead(pid: pid, after: after, ticket: generation, began: clock.now())
++            }()
+             let bundle = app?.bundleIdentifier
+@@ -1849,2 +1863,6 @@
+                     self.focusGuard.record(container, at: t)
++                    if let origin, let oldest = self.focusGuard.reads.first {
++                        self.windowReads = self.windowReads.filter { $0.key >= oldest.t }
++                        self.windowReads[t] = origin
++                    }
+                     if let menu { self.recordMenu(menu, at: t) }
+@@ -2337,2 +2355,3 @@
+         let recheck = focusCheck(cmd, command, backend: backend)
++        let window = typingWindow(cmd, command, backend: backend, check: recheck)
+         work.async { [weak self] in
+@@ -2350,2 +2369,12 @@
+             }
++            // Keep the original checks above. Refuse before any executor fallback.
++            if let window, !window() {
++                DispatchQueue.main.async {
++                    guard self.generation == ticket else { return }
++                    self.finish(cmd, Self.focusMoved())
++                }
++                return
++            }
++            backend.typingWindow = window
++            defer { backend.typingWindow = nil }
+             let out = backend.execute(command, mapping: mapping, confirmed: cmd.confirmed == true,
+@@ -2418,2 +2447,32 @@
+
++    // Opt-in, whole-screen Drive only. A later table can explain what is
++    // focused now, but cannot choose a different window for this insertion.
++    private func typingWindow(_ cmd: WireCommand, _ command: Command, backend: Executor,
++                              check: FocusCheck?) -> (() -> Bool)? {
++        guard requireWindow, backend.mode == .drive, config.targetApp == nil,
++              case .type = command else { return nil }
++        defer { windowReads.removeAll() }
++        guard let check, let expected = cmd.expect_focus,
++              let seq = cmd.frame_seq, let frame = history.entries.last(where: { $0.seq == seq }),
++              let read = focusGuard.lastRead(atOrBefore: frame.ts),
++              let origin = windowReads[read.t], origin.after == lastRanCmd,
++              let finished = lastFinishedAt, origin.began >= finished,
++              let window = read.container, window.standard,
++              let answer = lastFocusAnswer, answer.t >= frame.ts,
++              answer.role == expected.role, answer.title == expected.title,
++              answer.container == window, answer.container?.standard == true,
++              focusGuard.reads.filter({ $0.t >= read.t }).allSatisfy({
++                  $0.container == window && $0.container?.standard == true
++              }) else { return { false } }
++
++        return { [weak self] in
++            guard let self, backend.lastClickForFocus == nil,
++                  backend.frontmostPID() == origin.pid, !backend.typesIntoSecureField(),
++                  FocusCheck.same(expected, check.readFocus(check.app)),
++                  let current = check.read(check.app), current.standard, current == window,
++                  backend.frontmostPID() == origin.pid else { return false }
++            return self.generation == origin.ticket && self.clock.ms(since: origin.began) < self.config.staleMs
++        }
++    }
++
+     func focusCheck(_ cmd: WireCommand, _ command: Command, backend: Executor) -> FocusCheck? {
+--- Executor.swift
++++ Executor.swift
+@@ -530,2 +530,3 @@
+     var lastClickForFocus: PendingClick?
++    var typingWindow: (() -> Bool)?
+
+@@ -791,2 +792,7 @@
+             let t = clock.now()
++            let before = postedCount
++            if case .type = cmd, let window = typingWindow {
++                let original = keyGuard
++                keyGuard = { (original?() ?? true) && window() }
++            }
+             do {
+@@ -794,2 +800,7 @@
+             } catch is TargetLeftFront {
++                if typingWindow != nil {
++                    if postedCount == before { return ExecOutcome(ok: false, error: "stale_target", via: "none") }
++                    return ExecOutcome(ok: false, error: "target_changed: partial input, check before continuing",
++                                       via: "hid-events", postedAt: t, planned: planned, cursor: cursor)
++                }
+                 // Keys stop only on the pid path, so what went out went to the pid.
