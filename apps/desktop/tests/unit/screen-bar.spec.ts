@@ -249,6 +249,32 @@ for (const [how, success, output] of UNFINISHED) {
   });
 }
 
+test("the window comes back when the agent stops its screen task, and only for that thread", () => {
+  const { one, two, open, bar, act } = setUpTwo();
+  act(first);
+  act(second);
+  bar.sessionEvent(started(screen("run_task"), "c2"));
+  bar.sessionEvent(finished(true, "c2", text('{"task_id":1}')));
+  bar.sessionEvent(started(screen("task_status"), "c3"));
+  bar.sessionEvent(finished(true, "c3", text('{"state":"active"}')));
+  expect(one.now().onTop).toBe(true);
+
+  bar.sessionEvent(started(screen("stop"), "c4"));
+  expect(one.now().onTop).toBe(true);
+  bar.sessionEvent(finished(true, "c4", text("stopped")));
+  expect(one.now()).toEqual(AT_REST);
+  expect(two.now().onTop).toBe(true);
+
+  // Nothing but another action makes it small again.
+  bar.sessionEvent(failed(second));
+  bar.sessionEvent(started(screen("observe"), "c5"));
+  bar.sessionEvent(finished(true, "c5", text("{}")));
+  expect(one.now()).toEqual(AT_REST);
+  open.delete(two);
+  act(first);
+  expect(one.now().onTop).toBe(true);
+});
+
 test("a screen step that never worked does not shrink the window, though its reply came", () => {
   const runs = new ScreenRuns();
   runs.sessionEvent(started(screen("act")));

@@ -133,7 +133,12 @@ export class ScreenRuns {
         run.onScreen.delete(callId);
         const step = { ...asked, status: success ? "success" : "error", output } as const;
         const mayHaveActed = run.unsettled.delete(callId) && success;
-        if (!success || NOT_DONE.has(screenOutcomeOf(step)) || foundFreefallStopped(step)) {
+        const over =
+          !success ||
+          screenToolName(asked.toolName) === "stop" ||
+          NOT_DONE.has(screenOutcomeOf(step)) ||
+          foundFreefallStopped(step);
+        if (over) {
           // What went wrong, and the button that helps, are in the full window.
           run.acted = false;
         } else if (mayHaveActed) run.acted = true;
