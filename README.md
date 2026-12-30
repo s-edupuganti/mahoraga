@@ -4,7 +4,7 @@ Mahoraga is a standalone Mac app that brings chat, a terminal and screen control
 
 ![Mahoraga connects a model, fixes a ZIP code bug in the terminal, then checks out with 02139 in a local camera shop.](docs/assets/mahoraga-demo.gif)
 
-_Concept demo. We animated the interface and cursor around a local checkout test that Mahoraga ran with scripted model replies._
+_Concept demo._
 
 Mahoraga includes the [Pi](https://github.com/earendil-works/pi) coding agent, so you don’t need to install Pi separately.
 
