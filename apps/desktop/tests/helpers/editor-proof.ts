@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "@playwright/test";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { screenOutcomeOf } from "../../contracts/screen-outcome";
 import evidence from "../../../../scripts/freefall-lab/document-proof/evidence.json";
 
 const NEW = "press cmd+n";
@@ -21,7 +22,7 @@ type Start = (
     answer: (message: string) => Promise<boolean>;
   },
 ) => Promise<{
-  session: Pick<AgentSession, "prompt" | "abort" | "dispose">;
+  session: Pick<AgentSession, "prompt" | "abort" | "dispose" | "messages">;
   asked: string[];
   result: () => string;
   requests: { chat: { text: string; system: string }[]; eyes: { text: string; system: string }[] };
@@ -311,22 +312,25 @@ function destinationProof(start: Start) {
   const path = 'type "Requested"';
   const select = "press return";
   const saveButton = "click 600 420";
+  // The controller's acknowledgement, the chat report and the bytes on disk are
+  // separate evidence. Even an exact file does not repair a lost acknowledgement.
   const faults = [
-    "success",
-    "refused Return",
-    "focus changed",
-    "replaced sheet",
-    "Stop",
-    "declined Save",
-    "wrong folder",
-    "wrong filename",
-    "lost Return reply",
-    "existing file",
-    "wrong bytes",
-    "lost acknowledgement",
-  ];
+    // Scenario, Return result, Save result, delegated result.
+    ["success", "ran", "ran", "ran"],
+    ["refused Return", "stopped", "stopped", "partly"],
+    ["focus changed", "unclear", "stopped", "unclear"],
+    ["replaced sheet", "unclear", "stopped", "unclear"],
+    ["Stop", undefined, undefined, "partly"],
+    ["declined Save", "ran", "stopped", "partly"],
+    ["wrong folder", "ran", "stopped", "partly"],
+    ["wrong filename", "ran", "stopped", "partly"],
+    ["lost Return reply", "failed", "stopped", "partly"],
+    ["existing file", "ran", "stopped", "partly"],
+    ["wrong bytes", "ran", "unclear", "unclear"],
+    ["lost acknowledgement", "ran", "failed", "partly"],
+  ] as const;
   for (const delegated of [false, true]) {
-    for (const fault of faults) {
+    for (const [fault, returned, saved, reported] of faults) {
       test(`save destination: ${delegated ? "delegated" : "direct"} / ${fault}`, async ({}, info) => {
         const root = info.outputPath("editor");
         const autosave = join(root, "Untitled.txt");
@@ -474,6 +478,48 @@ function destinationProof(start: Start) {
               Buffer.from(fault === "wrong bytes" ? GREETING + "\n" : GREETING),
             );
           else expect(existsSync(file)).toBe(false);
+          const results = pi.session.messages.flatMap((message) =>
+            message.role === "toolResult" ? [message] : [],
+          );
+          const chat = pi.requests.chat;
+          if (delegated) {
+            const report = pi.result();
+            const wording = { ran: "done", partly: "partly done", unclear: "unclear" };
+            expect(results.at(-1)).toMatchObject({
+              toolName: "screen_work",
+              details: { screenWork: { outcome: reported } },
+            });
+            expect(report).toContain(
+              `Mahoraga's result for Eyes One (Eyes Co): ${wording[reported]}.`,
+            );
+            if (fault === "Stop") {
+              expect(report).toContain("The person stopped it before it was finished.");
+              expect(chat).toHaveLength(1);
+            } else {
+              // The scripted worker always claims success, even when its last action failed.
+              expect(report).toContain("\nDone.\n");
+              expect(chat.at(-1)?.text).toContain(report);
+            }
+          } else if (fault === "Stop") {
+            // The observer was interrupted while checking the path. No new model call.
+            expect(chat).toHaveLength(program.indexOf(select) + 1);
+            expect(results.at(-1)?.content[0]).toMatchObject({ text: path + " (ok)" });
+          } else {
+            // Direct Pi reads the two screen_do replies, without a worker's summary.
+            const outcomes = results.slice(-2).map((output, index) => {
+              expect(output.toolName).toBe("screen_do");
+              const first = output.content[0];
+              if (first?.type !== "text") throw new Error("Missing screen reply");
+              expect(chat.at(-1)?.text).toContain(first.text);
+              return screenOutcomeOf({
+                toolName: output.toolName,
+                input: { lines: [index === 0 ? select : saveButton] },
+                status: output.isError ? "error" : "success",
+                output,
+              });
+            });
+            expect(outcomes).toEqual([returned, saved]);
+          }
           if (fault === "refused Return")
             expect(
               model.some(({ text }) => text.includes("where Return may send (not confirmed)")),
