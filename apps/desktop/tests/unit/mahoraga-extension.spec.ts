@@ -1242,6 +1242,7 @@ test("a commented document shortcut still changes the target", async () => {
     "press cmd+n # blank",
     "key cmd+n // blank",
     "hotkey(cmd+n) // blank",
+    "hotkey(cmd+n) // new (blank)",
     "1. keypress(⌘+n); # blank",
   ]) {
     harness.say();
@@ -1251,10 +1252,18 @@ test("a commented document shortcut still changes the target", async () => {
   }
 });
 
-test("a numbered double click needs a fresh decision after New Document", async () => {
+test("a numbered click needs a fresh decision after New Document", async () => {
   const harness = await load("drive");
   harness.setAnswer(false);
-  for (const line of ["dblclick #3", "double_click #3", "double-click #3", "double click #3"]) {
+  for (const line of [
+    "dblclick #3",
+    "double_click #3",
+    "double-click #3",
+    "double click #3",
+    "click(#3) // target",
+    "double_click(#3) // target",
+    "press(#3) # target",
+  ]) {
     harness.say();
     await harness.call(screen("act"), { lines: ["press cmd+n"] });
     expect(isHeld(await harness.call(screen("act"), { lines: [line] })), line).toBe(true);

@@ -171,6 +171,40 @@ test("a multiline command stays non-plain without rescanning whitespace", () => 
   expect(parseScreenCommandLine("point  \t\u001c1 2").plain).toBe(false);
 });
 
+test("safety comparisons ignore trailing notes without inventing a successful receipt", () => {
+  // Pinned Freefall unwraps a function before it cuts a comment. Some variants
+  // are rejected there but must still trigger conservative local checks.
+  for (const [call, arg, shortcut] of [
+    ["hotkey", "cmd+n", "cmd+n"],
+    ["keypress", "⌘+n", "cmd+n"],
+    ["key", "shift+command+t", "cmd+shift+t"],
+    ["press", "#3", "#3"],
+    ["click", "#3", undefined],
+    ["double_click", "#3", undefined],
+    ["dblclick", "1,2", undefined],
+  ] as const) {
+    for (const prefix of ["", "1. "]) {
+      for (const marker of ["#", "//"]) {
+        for (const [command, receipt] of [
+          [`${call}(${arg})`, `${call} ${arg}`],
+          [`${call}(${arg} ${marker} note)`, `${call} ${arg}`],
+          [`${call}((${arg}) ${marker} note)`, `${call} (${arg})`],
+          [`${call}(${arg}) ${marker} note`, `${call}(${arg})`],
+          [`${call}(${arg}) ${marker} note (blank)`, `${call} ${arg})`],
+          [`${call}(${arg}); ${marker} note (blank)`, `${call} ${arg});`],
+        ] as const) {
+          const line = prefix + command;
+          expect(parseScreenCommandLine(line), line).toMatchObject({
+            args: arg,
+            shortcut,
+            echo: receipt,
+          });
+        }
+      }
+    }
+  }
+});
+
 test("a long backtick run in typed text stays literal without stalling the timeline", () => {
   const typed = 'type "' + "`".repeat(150_000) + 'x"';
   const start = performance.now();

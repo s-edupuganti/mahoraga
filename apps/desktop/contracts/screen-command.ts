@@ -47,10 +47,7 @@ const LOCATION = /^(?:#\d+|-?\d+(?:\.\d+)?[ \t,]+-?\d+(?:\.\d+)?)(?:[ \t]|$)/;
 
 // Right and left modifiers have the same effect on the document shortcuts we guard.
 function shortcut(args: string): string {
-  // A comment after hotkey(cmd+n) keeps Freefall from unwrapping it in _clean.
-  // Check the shortcut after the comment is gone, without changing its receipt.
   return args
-    .replace(/^\((.*)\)\s*;?$/, "$1")
     .toLowerCase()
     .replace(/\s/g, "")
     .split("+", 4)
@@ -89,7 +86,9 @@ export function parseScreenCommandLine(line: string) {
   // A suffix regex can rescan a long run inside a quoted text payload for every backtick.
   let end = unlisted.length;
   while (end > 0 && unlisted[end - 1] === "`") end--;
-  let echo = strip(unlisted.slice(0, end)).replace(/^([A-Za-z_]+)\((.*)\)\s*;?$/, "$1 $2");
+  const source = strip(unlisted.slice(0, end));
+  const unwrapped = source.replace(/^([A-Za-z_]+)\((.*)\)\s*;?$/, "$1 $2");
+  let echo = unwrapped;
   const word = /^[a-z_]+\b/i.exec(echo)?.[0] ?? "";
   const raw = word.toLowerCase();
   let verb = ALIASES.get(raw) ?? raw;
@@ -108,6 +107,12 @@ export function parseScreenCommandLine(line: string) {
       args = args.slice(second[0].length).trim();
       if (verb === "right") verb = "click";
     }
+  }
+  if (verb === "press" || verb === "click" || verb === "double") {
+    // Freefall unwraps through the last ")" even if it ends a comment. Keep its
+    // echo intact but compare the argument inside the command's own parentheses.
+    if (args.startsWith("(")) args = strip(args.replace(/^\((.*)\)\s*;?$/, "$1"));
+    else if (source !== unwrapped && echo !== unwrapped) args = strip(args.replace(/\)\s*;?$/, ""));
   }
   if (verb === "ink") {
     const shape = /^([a-z_]+)(?:[ \t]|$)/i.exec(args)?.[1]?.toLowerCase() ?? "";
