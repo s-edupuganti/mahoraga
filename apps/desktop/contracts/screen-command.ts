@@ -47,9 +47,10 @@ const LOCATION = /^(?:#\d+|-?\d+(?:\.\d+)?[ \t,]+-?\d+(?:\.\d+)?)(?:[ \t]|$)/;
 
 // Right and left modifiers have the same effect on the document shortcuts we guard.
 function shortcut(args: string): string {
+  // Keep the original safety holds even for punctuation Freefall may reject.
   return args
     .toLowerCase()
-    .replace(/\s/g, "")
+    .replace(/[\s();`]/g, "")
     .split("+", 4)
     .map((key) => {
       if (/^(?:command|meta|super|win|⌘|rightcmd|rightwin)$/.test(key)) return "cmd";
@@ -87,7 +88,11 @@ export function parseScreenCommandLine(line: string) {
   let end = unlisted.length;
   while (end > 0 && unlisted[end - 1] === "`") end--;
   const source = strip(unlisted.slice(0, end));
-  const unwrapped = source.replace(/^([A-Za-z_]+)\((.*)\)\s*;?$/, "$1 $2");
+  // Freefall rejects CR and LF in a batch, but accepts Unicode line separators as spaces.
+  const unwrapped = source.replace(
+    /^([A-Za-z_]+)\(([^\r\n]*)\)[\p{White_Space}\u001c-\u001f]*;?$/u,
+    "$1 $2",
+  );
   let echo = unwrapped;
   const word = /^[a-z_]+\b/i.exec(echo)?.[0] ?? "";
   const raw = word.toLowerCase();
@@ -95,9 +100,9 @@ export function parseScreenCommandLine(line: string) {
   // Only strip trailing comments on non-text commands that need an exact acknowledgement.
   if (verb === "press" || verb === "click" || verb === "double" || verb === "right") {
     // Searching for a whole run of spaces retries from each space when no comment follows.
-    const comment = echo.search(/\s(?:#(?!\d)|\/\/)/);
-    if (comment >= 0 && !/[\r\n\u2028\u2029]/.test(echo)) {
-      echo = echo.slice(0, comment).trimEnd();
+    const comment = echo.search(/[\p{White_Space}\u001c-\u001f](?:#(?!\d)|\/\/)/u);
+    if (comment >= 0 && !/[\r\n]/.test(echo)) {
+      echo = strip(echo.slice(0, comment));
     }
   }
   let args = strip(echo.slice(word.length));

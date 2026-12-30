@@ -205,6 +205,32 @@ test("safety comparisons ignore trailing notes without inventing a successful re
   }
 });
 
+test("shortcut punctuation stays literal in receipts and typed text", () => {
+  for (const [line, echo] of [
+    ["press cmd+n;", "press cmd+n;"],
+    ["key `cmd+n` // note", "key `cmd+n`"],
+    ["hotkey((cmd)+(n));", "hotkey (cmd)+(n)"],
+    ["keypress rightcmd+(n); # blank", "keypress rightcmd+(n);"],
+  ] as const) {
+    expect(parseScreenCommandLine(line), line).toMatchObject({ shortcut: "cmd+n", echo });
+    const typed = 'type "' + line + '"';
+    expect(parseScreenCommandLine(typed)).toMatchObject({ shortcut: undefined, echo: typed });
+  }
+});
+
+test("Freefall accepts Unicode separators around shortcut and target comments", () => {
+  for (const gap of ["\u2028", "\u2029", "\u0085", "\u001c"]) {
+    expect(parseScreenCommandLine("press cmd+n" + gap + "// note")).toMatchObject({
+      shortcut: "cmd+n",
+      echo: "press cmd+n",
+    });
+    expect(parseScreenCommandLine("click(#3" + gap + "// note)")).toMatchObject({
+      args: "#3",
+      echo: "click #3",
+    });
+  }
+});
+
 test("a long backtick run in typed text stays literal without stalling the timeline", () => {
   const typed = 'type "' + "`".repeat(150_000) + 'x"';
   const start = performance.now();

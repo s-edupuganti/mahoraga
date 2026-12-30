@@ -1034,6 +1034,7 @@ test("typing after a focus change is held before approval without repeating the 
       ['open "TextEdit"', "wait 400", 'type "private"', "press cmd+s"],
       ["press cmd+n", "wait 100", 'type #3 "private"'],
       ["press cmd+shift+t", 'type "private"'],
+      ["press `cmd+shift+t`;", 'type "private"'],
       [" PRESS Shift + Command + T ", "click 1 2", ' TYPE "private"'],
       ["hotkey cmd+n", 'write "private"'],
       ["1. key(⌘+⇧+t)", '2. type("private")'],
@@ -1235,10 +1236,16 @@ test("a live mode change cannot authorize a pending Drive replay", async () => {
   expect(isHeld(await harness.call(screen("act"), burst))).toBe(true);
 });
 
-test("a commented document shortcut still changes the target", async () => {
+test("a commented document shortcut or extra punctuation still changes the target", async () => {
   const harness = await load("drive");
   harness.setAnswer(false);
   for (const line of [
+    "press cmd+n;",
+    "key `cmd+n` // note",
+    "hotkey((cmd)+(n));",
+    "keypress rightcmd+(n); # blank",
+    "press cmd+n\u2028// note",
+    "press cmd+n # note\u2029more",
     "press cmd+n # blank",
     "key cmd+n // blank",
     "hotkey(cmd+n) // blank",
@@ -1261,6 +1268,7 @@ test("a numbered click needs a fresh decision after New Document", async () => {
     "double-click #3",
     "double click #3",
     "click(#3) // target",
+    "click(#3\u2028// target)",
     "double_click(#3) // target",
     "press(#3) # target",
   ]) {
