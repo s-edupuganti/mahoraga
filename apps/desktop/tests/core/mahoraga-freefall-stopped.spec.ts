@@ -207,6 +207,8 @@ test("a stopped Freefall refuses every step until the person lets it continue", 
         await freefall.start();
         await expect(lost).not.toContainText("Freefall", { timeout: 20_000 });
         await window.getByTestId("setup").getByRole("button", { name: "Start chatting" }).click();
+        // Setup closes before the view changes. The old thread title can still match below.
+        await expect(window.getByTestId("new-thread-composer")).toBeVisible();
         await selectSession(window, THREAD_TITLE);
       });
 
