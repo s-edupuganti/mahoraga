@@ -903,6 +903,71 @@ const oldName = 'type "old.rtf"';
 const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
 
+test("a reused ID cannot give a raw Return the preceding call's nested results", async () => {
+  const pi = await startPi({
+    chat: [look, { ...act("click 20 20"), id: "same" }, { ...rawType("press return"), id: "same" }],
+    freefall: ([line]) => (line === "press return" ? ["press tab (ok)"] : undefined),
+  });
+  try {
+    await pi.session.prompt("Choose the folder.");
+    expect(pi.steps).toEqual(["look", "click 20 20", "look", "press return"]);
+    const results = pi.session.messages.filter(
+      (m) => m.role === "toolResult" && m.toolCallId === "same",
+    );
+    expect(results).toHaveLength(2);
+    expect(results[0]).toHaveProperty("details.nestedOutputs");
+    expect(results[1]).not.toHaveProperty("details.nestedOutputs");
+    expect(pi.requests.chat.at(-1)?.text.split("Return was not confirmed")).toHaveLength(2);
+    expect(pi.rows().at(-1)?.[1]).toBe("Screen step: press return");
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
+for (const [route, automatic] of [
+  ["codemode", false],
+  ["fast", false],
+  ["fast", true],
+  ["delegated", false],
+  ["delegated", true],
+] as const) {
+  test(`${route} Return denial omits an ${automatic ? "automatic" : "explicit"} wait`, async () => {
+    const type = 'type "Drafts"';
+    const lines = [type, ...(automatic ? [] : ["wait 100"]), "press return"];
+    const script = route === "codemode";
+    const step = script
+      ? {
+          tool: "codemode",
+          args: {
+            code: `console.log(await tools.${screen("act")}({lines:${JSON.stringify(lines)}}));`,
+          },
+        }
+      : act(...lines);
+    const delegated = route === "delegated";
+    const pi = await startPi({
+      codemode: script,
+      ...(delegated
+        ? { choice: EYES, chat: [handOver], eyes: [look, step] }
+        : { chat: [look, step] }),
+      freefall: () => [`${type} (ok)`, "press return (denied: not confirmed)"],
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      expect(pi.steps.filter((s) => s !== "look")).toEqual([`${type}; wait 100; press return`]);
+      const reply = (delegated ? pi.requests.eyes : pi.requests.chat).at(-1)!.text;
+      expect(reply).toContain("press return (denied: not confirmed)");
+      expect(reply.includes("Return was not confirmed")).toBe(!automatic);
+      const label = automatic ? "Partly done" : "Screen step";
+      expect(pi.rows().map(([, words]) => words)).toContain(
+        `${label}: ${type}; wait 100; press return`,
+      );
+      if (delegated) expect(pi.result()).toContain(automatic ? "1 partly done" : "1 unclear");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
 for (const [route, select] of [
   ["raw", rawType("press return")],
   ["fast", act("press return")],

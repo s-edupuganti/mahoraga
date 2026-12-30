@@ -31,7 +31,7 @@ import {
 import { screenRequestWords } from "../../contracts/screen-words";
 import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { everyTimeReason } from "./every-time";
-import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
+import { innerStepOutput, takeNestedOutputs } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import { inputBatchRefusal, RETURN_UNCONFIRMED, returnGuard, screenReply } from "./return-guard";
@@ -256,19 +256,20 @@ export function createMahoragaExtension(options: {
       const content = notes.length
         ? [...event.content, ...notes.map((text) => ({ type: "text" as const, text }))]
         : event.content;
+      let details = stepMode ? withScreenMode(event.details, stepMode) : undefined;
       if (event.parentToolCallId !== undefined) {
         const output = innerStepOutput({ ...event, content }, stepMode);
         if (output) innerOutputs.set(event.toolCallId, output);
       } else {
-        const nestedOutputs = nestedOutputsOf(event.toolCallId, innerOutputs);
+        const nestedOutputs = takeNestedOutputs(event.toolCallId, innerOutputs);
         if (nestedOutputs) {
-          return { details: { ...(event.details as object | undefined), nestedOutputs } };
+          details = { ...(details ?? (event.details as object | undefined)), nestedOutputs };
         }
       }
-      if (!stepMode && !notes.length) return undefined;
+      if (!details && !notes.length) return undefined;
       return {
         ...(notes.length ? { content } : {}),
-        ...(stepMode ? { details: withScreenMode(event.details, stepMode) } : {}),
+        ...(details ? { details } : {}),
       };
     });
     // Pi can approve a raw call, pause for another tool's question, then dispatch

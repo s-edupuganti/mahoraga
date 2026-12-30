@@ -8,7 +8,7 @@ import {
   type ScreenMode,
 } from "../../contracts/screen-tools";
 import type { Message } from "./captures";
-import { paceLines } from "./screen-fast-tools";
+import { isPacingWait } from "./screen-fast-tools";
 import type { ToolCallClass } from "./surface";
 
 const HINT =
@@ -212,13 +212,8 @@ function alignedRefusal(lines: readonly string[], event: ToolResultEvent) {
   if (last?.type !== "text" || !confirmed(lines.slice(0, index), content.slice(0, index)))
     return false;
   let line = lines[index];
-  const before = lines[index - 1];
-  const after = lines[index + 1];
   // Only a refusal can omit a nested tool's automatic wait. Never credit a success this way.
-  if (event.parentToolCallId && before && after && !last.text.startsWith(`${line} (`)) {
-    const paced = paceLines([before, after]);
-    if (paced.length === 3 && paced[1] === line) line = after;
-  }
+  if (isPacingWait(index) && !last.text.startsWith(`${line} (`)) line = lines[index + 1];
   if (!line || !last.text.startsWith(line)) return false;
   const status = last.text.slice(line.length);
   // One status, possibly containing the controller's nested "(not confirmed)".
