@@ -30,7 +30,7 @@ import { everyTimeReason } from "./every-time";
 import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
-import { returnGuard } from "./return-guard";
+import { folderBatchRefusal, returnGuard } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, screenCommand, shortcut, type Transition } from "./screen-replay";
@@ -58,6 +58,12 @@ function actRefusal(
   if (!Array.isArray(lines)) return undefined;
   const oversized = batchRefusal(lines.length);
   if (oversized || mode === "dry-run" || lines.length < 2) return oversized;
+
+  // A lost reply clears the cached mode. That does not rule out live Drive input.
+  if (mode === "drive" || mode === undefined) {
+    const split = folderBatchRefusal(lines);
+    if (split) return split;
+  }
 
   let needsLook = false;
   for (const line of lines) {

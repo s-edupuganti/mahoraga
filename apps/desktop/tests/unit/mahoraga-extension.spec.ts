@@ -1388,6 +1388,27 @@ test("Return checks do not trigger on typed text, commands in comments or unrela
   expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
 });
 
+test("Go to Folder separates later typing and Return when Drive is active or mode is unknown", async () => {
+  const h = await load("drive");
+  const go = "1. hotkey(⇧+⌘+g) // choose a folder";
+  const act = (...lines: string[]) => h.call(screen("act"), { lines });
+  expect(isHeld(await act(go, "press return"))).toBe(true);
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  for (const after of ['- write "Drafts"', "key ret", "press cmd+enter", "hold return 1"]) {
+    expect(isHeld(await act(go, "wait 100", after)), after).toBe(true);
+  }
+  expect(h.notices).toEqual([]);
+  expect(h.asked).toEqual([]);
+  expect(await act('type "press cmd+shift+g"', 'type "Drafts"')).toBeUndefined();
+  expect(await act("press tab # cmd+shift+g", 'type "Drafts"')).toBeUndefined();
+  expect(await act('type "name"', go)).toBeUndefined();
+  expect(await act(go)).toBeUndefined();
+  for (const mode of ["background", "guide", "dry-run"]) {
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    expect(await act(go, 'type "Drafts"'), mode).toBeUndefined();
+  }
+});
+
 test("only an acknowledged Drive shortcut gives a folder hint, at most once per request", async () => {
   const h = await load("drive");
   const go = "hotkey Shift + Command + G";

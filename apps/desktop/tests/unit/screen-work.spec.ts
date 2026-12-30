@@ -1240,6 +1240,24 @@ test("a new request can intentionally repeat a completed action", async () => {
 
 for (const delegated of [false, true]) {
   const route = delegated ? "delegated" : "direct";
+  for (const after of ['type "Private folder"', "press return"]) {
+    test(`Go to Folder cannot send ${after} in the same Drive call on ${route} Pi`, async () => {
+      const steps = [look, act("press cmd+shift+g", after)];
+      const pi = await startPi({
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+      });
+      try {
+        await pi.session.prompt("Choose a folder.");
+        expect(pi.steps).toEqual(["look"]);
+        expect(pi.asked).toEqual([]);
+        expect(pi.notices).toEqual([]);
+        const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+        expect(requests.at(-1)?.text).toContain("Open Go to Folder alone");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
   for (const receipt of ["refused", "missing", "partial", "lost", "contradictory", "ok"]) {
     test(`Return guard on ${route} Pi with ${receipt} receipt`, async () => {
       const go = "press cmd+shift+g";

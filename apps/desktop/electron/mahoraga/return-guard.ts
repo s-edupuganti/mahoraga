@@ -11,18 +11,22 @@ const HOLD = notRunReason(
 );
 const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 
-// Match keyboard commands only. Text, comments and field labels aren't key presses.
-function keyOf(line: string) {
+// Match command verbs only. Text, comments and field labels aren't key presses.
+function stepOf(line: string) {
   const match =
-    /^\s*(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+\s*)?(press|key|hotkey|keypress|hold)\b(.*)/iu.exec(line);
+    /^\s*(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+\s*)?(press|key|hotkey|keypress|hold|type|write)\b(.*)/iu.exec(
+      line,
+    );
   if (!match) return;
+  const verb = match[1]?.toLowerCase();
+  if (verb === "type" || verb === "write") return "type";
   const args = (match[2] ?? "")
     .toLowerCase()
     .replace(/\s+(?:#|\/\/).*$/, "")
     .replace(/[();`]/g, "");
   // Freefall 0.4 commands.py uses only the first token unless pressing a chord.
   const keys =
-    match[1]?.toLowerCase() !== "hold" && args.includes("+")
+    verb !== "hold" && args.includes("+")
       ? args.replace(/\s/g, "").split("+")
       : [args.split(/[\s,]+/).find(Boolean) ?? ""];
   if (keys.some((key) => /^(?:return|enter|ret|↩)$/.test(key))) return "return";
@@ -33,6 +37,22 @@ function keyOf(line: string) {
     keys.some((key) => /^(?:shift|⇧|rightshift)$/.test(key))
   )
     return "folder";
+}
+
+/** A notice from the shortcut receipt arrives too late for later input in the same call. */
+export function folderBatchRefusal(lines: readonly unknown[]) {
+  let opening = false;
+  for (const line of lines) {
+    if (typeof line !== "string") continue;
+    const step = stepOf(line);
+    if (opening && (step === "type" || step === "return")) {
+      return notRunReason(
+        "screen",
+        "the folder shortcut changes focus. No input from this batch was sent. Open Go to Folder alone, then take a new look and verify the sheet and focus before typing. Recheck the path before pressing Return separately.",
+      );
+    }
+    opening ||= step === "folder";
+  }
 }
 
 // screenReplyWords classifies the last group. Require exactly one after the command,
@@ -48,8 +68,9 @@ function confirmed(lines: readonly string[], event: ToolResultEvent) {
       const part = content[index];
       if (part?.type !== "text") return false;
       if (part.text === line + " (ok)") return true;
+      const step = stepOf(line);
       return (
-        !keyOf(line) &&
+        (!step || step === "type") &&
         !/[\n\r]/.test(part.text) &&
         part.text.startsWith(line) &&
         SINGLE_REPORT.test(part.text.slice(line.length)) &&
@@ -79,9 +100,9 @@ export function returnGuard() {
       )
         return;
       const lines = input.lines.filter((line: unknown): line is string => typeof line === "string");
-      const keys = lines.map(keyOf);
-      const select = keys.includes("return");
-      const folder = mode === "drive" && !notified && keys.includes("folder");
+      const steps = lines.map(stepOf);
+      const select = steps.includes("return");
+      const folder = mode === "drive" && !notified && steps.includes("folder");
       if (!select && !folder) return;
       if (select) held = true;
       pending = { id: toolCallId, lines, select, folder };

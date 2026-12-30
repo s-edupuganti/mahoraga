@@ -686,3 +686,26 @@ test("Go to Folder gives one non-interactive hint about Freefall's own prompt", 
     await app.server.close();
   }
 });
+
+test("Go to Folder holds combined input before raw and fast calls reach Freefall", async () => {
+  const go = "press cmd+shift+g";
+  const app = await setUp(["picked=drive", "record-tools"], () => [
+    { tool: screen("observe"), args: {} },
+    { tool: screen("act"), args: { lines: [go, 'type "Drafts"'] } },
+    { tool: "screen_do", args: { lines: [go, "press return"] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Folder input");
+    await send(window, "Select a folder");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Select a folder");
+    const calls = await readFile(join(app.markers, "tools.txt"), "utf8");
+    expect(calls).toContain("freefall_observe");
+    expect(calls).not.toContain("freefall_act");
+    await expect(window.getByTestId("extension-notice")).toHaveCount(0);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
