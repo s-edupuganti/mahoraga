@@ -126,6 +126,10 @@ async function act(lines) {
       reply.push(`${line} (denied: the focused element is unknown (not confirmed))`);
       break;
     }
+    if (options.includes("mismatched-return") && line === "press return") {
+      reply.push("press tab (ok)");
+      continue;
+    }
     if (line === STOPPED_LINE) {
       reply.push(`${line} (denied: risk 1.00 (not confirmed))`);
       break;

@@ -664,3 +664,100 @@ test("steering in the composer holds the old Save As reply before it reaches Fre
     await app.server.close();
   }
 });
+
+test("Go to Folder gives one non-interactive hint about Freefall's own prompt", async () => {
+  const hint =
+    "Freefall may ask outside this chat. Check the folder and action before choosing Now or Cancel.";
+  const lines = ["press cmd+shift+g"];
+  let release!: (reply: ScriptedReply) => void;
+  const second = new Promise<ScriptedReply>((resolve) => (release = resolve));
+  const app = await setUp(["picked=drive"], () => [
+    { tool: screen("observe"), args: {} },
+    { tool: "screen_do", args: { lines } },
+    second,
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Folder selection");
+    // A toast can expire before the second shortcut finishes. Count distinct
+    // deliveries across state pushes even if they never appear together.
+    const deliveries = await window.evaluateHandle(() => {
+      const notices = new Map<string, string>();
+      globalThis.window.piApp!.onStateChanged(({ sessionExtensionUiBySession }) => {
+        for (const ui of Object.values(sessionExtensionUiBySession))
+          for (const notice of ui.notices) notices.set(notice.id, notice.message);
+      });
+      return notices;
+    });
+    await send(window, "Choose a folder");
+    await expect(window.getByTestId("extension-notice")).toHaveText([hint]);
+    release({ tool: screen("act"), args: { lines } });
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Choose a folder");
+    const replies = app.requestsFor("Choose a folder").slice(2);
+    expect(replies).toHaveLength(2);
+    for (const reply of replies)
+      expect(newestTurn(reply).results.at(-1)?.content).toContain("press cmd+shift+g (ok)");
+    expect(await deliveries.evaluate((seen) => [...seen.values()])).toEqual([hint]);
+    await expect(window.getByTestId("extension-dialog")).toHaveCount(0);
+  } finally {
+    release({ text: "Cancelled" });
+    await harness.close();
+    await app.server.close();
+  }
+});
+
+test("a mismatched Return is unclear in the model result and every timeline row", async () => {
+  const app = await setUp(["picked=drive", "mismatched-return"], (prompt) => [
+    { tool: screen("observe"), args: {} },
+    { tool: prompt === "Raw" ? screen("act") : "screen_do", args: { lines: ["press return"] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Check Return");
+    for (const prompt of ["Raw", "Fast"]) {
+      await send(window, prompt);
+      await expect(window.getByTestId("transcript")).toContainText(`Finished: ${prompt}`);
+      const request = app.requestsFor(prompt).at(-1);
+      const reply = request && newestTurn(request).results.at(-1)?.content;
+      expect(reply?.split("press tab (ok)")).toHaveLength(2);
+      expect.soft(reply?.split("Return was not confirmed")).toHaveLength(2);
+    }
+    const rows = labels(window).filter({ hasText: "press return" });
+    await expect(rows.locator(".timeline-tool__label")).toHaveText(
+      Array(3).fill("Screen step: press return"),
+    );
+    await expect(rows.locator(".timeline-tool__meta-inline")).toHaveText([
+      /unclear$/,
+      /unclear$/,
+      /unclear$/,
+    ]);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});
+
+test("Go to Folder holds combined input before raw and fast calls reach Freefall", async () => {
+  const go = "press cmd+shift+g";
+  const app = await setUp(["picked=drive", "record-tools"], () => [
+    { tool: screen("observe"), args: {} },
+    { tool: screen("act"), args: { lines: [go, 'type "Drafts"'] } },
+    { tool: "screen_do", args: { lines: [go, "press return"] } },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Folder input");
+    await send(window, "Select a folder");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Select a folder");
+    const calls = await readFile(join(app.markers, "tools.txt"), "utf8");
+    expect(calls).toContain("freefall_observe");
+    expect(calls).not.toContain("freefall_act");
+    await expect(window.getByTestId("extension-notice")).toHaveCount(0);
+  } finally {
+    await harness.close();
+    await app.server.close();
+  }
+});

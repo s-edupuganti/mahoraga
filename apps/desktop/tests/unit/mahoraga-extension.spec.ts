@@ -55,6 +55,7 @@ async function load(
     getAllTools: () => tools,
   } as unknown as ExtensionAPI;
   await app.extension(pi);
+  const notices: string[] = [];
   const asked: string[] = [];
   let answer: boolean | Promise<boolean> = true;
   let runSignal: AbortSignal | undefined;
@@ -66,8 +67,9 @@ async function load(
     get signal() {
       return runSignal;
     },
-    sessionManager: { getSessionId: () => "thread-1" },
+    sessionManager: { getSessionId: () => "thread-1", getSessionFile: () => undefined },
     ui: {
+      notify: (message: string) => notices.push(message),
       // As the app does it: a stopped run answers its question with a no.
       confirm: (title: string, message: string, { signal }: { signal?: AbortSignal } = {}) => {
         if (signal?.aborted) return Promise.resolve(false);
@@ -81,6 +83,7 @@ async function load(
   });
   return {
     asked,
+    notices,
     screenIs: app.screenIs,
     setLevel: app.setLevel,
     stops: app.stops,
@@ -92,18 +95,34 @@ async function load(
       runSignal = signal;
     },
     steer: () => handlers.get("input")?.({ type: "input", streamingBehavior: "steer" }, ctx(true)),
+    reply: (...calls: (readonly [string, Record<string, unknown>])[]) => {
+      const content = calls.map(([name, args]) => ({ type: "toolCall", name, arguments: args }));
+      return handlers.get("message_end")?.(
+        { type: "message_end", message: { role: "assistant", content } },
+        ctx(true),
+      );
+    },
     /** A new message from the person, as Pi reports it when the agent takes it up. */
     say: () =>
       handlers.get("message_start")?.(
         { type: "message_start", message: { role: "user", content: "Next." } },
         ctx(true),
       ),
-    call: (toolName: string, input: Record<string, unknown>, hasUI = true, toolCallId = "t1") =>
-      handlers.get("tool_call")?.({ type: "tool_call", toolCallId, toolName, input }, ctx(hasUI)),
+    call: (
+      toolName: string,
+      input: Record<string, unknown>,
+      hasUI = true,
+      toolCallId = "t1",
+      parentToolCallId?: string,
+    ) =>
+      handlers.get("tool_call")?.(
+        { type: "tool_call", toolCallId, toolName, input, parentToolCallId },
+        ctx(hasUI),
+      ),
     result: (
       toolName: string,
       input: Record<string, unknown>,
-      text: string,
+      text: string | readonly string[],
       isError = false,
       toolCallId = "t1",
     ) =>
@@ -113,7 +132,10 @@ async function load(
           toolCallId,
           toolName,
           input,
-          content: [{ type: "text", text }],
+          content: (typeof text === "string" ? [text] : text).map((reply) => ({
+            type: "text",
+            text: reply,
+          })),
           details: { server: "freefall" },
           isError,
         },
@@ -1056,14 +1078,29 @@ test("typing after a focus change is held before approval without repeating the 
       ["press cmd+shift+n", 'type "folder"'],
     ]) {
       expect(await harness.call(screen("act"), { lines })).toBeUndefined();
+      await harness.result(
+        screen("act"),
+        { lines },
+        lines.map((line) => line + " (ok)"),
+      );
     }
     expect(harness.asked).toHaveLength(level === "look" ? 1 : 0);
   }
 });
 
-test("dry-run typing keeps its approval rules and a change to Drive invalidates the batch", async () => {
+test("a cached dry-run cannot waive the focus check before typing", async () => {
+  const h = await load("look");
+  await h.result(screen("observe"), {}, '{"mode":"dry-run"}');
+  for (const change of ['open "TextEdit"', "press cmd+n", "press cmd+shift+t"]) {
+    const input = { lines: [change, "wait 100", 'type "example"'] };
+    expect(isHeld(await h.call(screen("act"), input)), change).toBe(true);
+  }
+  expect(h.asked).toEqual([]);
+});
+
+test("dry-run typing keeps its approval rules and a change to Drive needs a new approval", async () => {
   const harness = await load("look");
-  const input = { lines: ['open "TextEdit"', 'type "example"'] };
+  const input = { lines: ['type "example"', "wait 100"] };
   await harness.result(screen("observe"), {}, '{"mode":"dry-run"}');
   expect(await harness.call(screen("act"), input)).toBeUndefined();
   expect(harness.asked).toHaveLength(1);
@@ -1077,9 +1114,11 @@ test("dry-run typing keeps its approval rules and a change to Drive invalidates 
   const pending = harness.call(screen("act"), input);
   await expect.poll(() => harness.asked.length).toBe(2);
   await harness.result(screen("observe"), {}, '{"mode":"drive"}');
+  harness.setAnswer(false);
   approve(true);
   expect(isHeld(await pending)).toBe(true);
-  expect(harness.asked).toHaveLength(2);
+  expect(harness.asked).toHaveLength(3);
+  expect(harness.asked.at(-1)).toContain("needs the drive level");
 });
 
 const burst = { lines: ["click 20 30", "click 80 30", "click 160 30"] };
@@ -1363,4 +1402,558 @@ test("a steer between the final approval check and the answer to Pi still holds 
   rechecking = true;
   yes(true);
   expect(isHeld(await pending)).toBe(true);
+});
+
+test("a missing or uncertain Return receipt holds alternatives across looks until a new message", async () => {
+  const act = screen("act");
+  const retry = { lines: ["click 1 2"] };
+  for (const [line, reply] of [
+    ["press return", undefined],
+    ["press return once", "press return once (denied: not confirmed)"],
+    ["press return, 1", "press return, 1 (denied: not confirmed)"],
+    ["hold return 1", "hold return 1 (denied: not confirmed)"],
+    ["1. hotkey(enter)", "press enter (unconfirmed: timed out)"],
+    ["key ret", "press tab (ok)"],
+    ["keypress ↩", "keypress ↩ (ok, simulated)"],
+    ["press cmd+return", "press cmd+return (denied: not confirmed)"],
+    ["press return", "press return (ok)\npress return (denied: not confirmed)"],
+  ] as const) {
+    const h = await load("drive");
+    const input = { lines: [line] };
+    expect(await h.call(act, input, true, "first")).toBeUndefined();
+    if (reply !== undefined) await h.result(act, input, reply, false, "first");
+    expect(await h.call(screen("observe"), {})).toBeUndefined();
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect(await h.call(screen("stop"), {})).toBeUndefined();
+    for (const tool of ["act", "run_task", "decide", "point"])
+      expect(isHeld(await h.call(screen(tool), retry)), line).toBe(true);
+    expect(h.asked).toEqual([]);
+    await h.say();
+    expect(await h.call(act, retry)).toBeUndefined();
+  }
+});
+
+const shellClick = {
+  command: `osascript -e 'tell application "System Events" to click button 1 of window 1'`,
+};
+
+test("a codemode boundary survives nested fast actions, a good receipt and a look", async () => {
+  for (const line of ["hotkey(cmd+shift+g)", "key enter"]) {
+    const h = await load("drive");
+    await h.reply(["codemode", {}]);
+    expect(await h.call("codemode", {}, true, "script")).toBeUndefined();
+    const nested = (name: string, args: Record<string, unknown>, id = "child") =>
+      h.call(name, args, true, id, "script");
+    const input = { lines: [line] };
+    expect(await nested("screen_do", input, "fast")).toBeUndefined();
+    expect(await h.call(screen("act"), input, true, "raw", "fast")).toBeUndefined();
+    await h.result(screen("act"), input, line + " (ok)", false, "raw");
+    expect(await nested(screen("observe"), {})).toBeUndefined();
+    expect(await nested("screen_do", { lines: [] })).toBeUndefined();
+    expect(await nested(screen("stop"), {})).toBeUndefined();
+    expect(await nested("bash", { command: "pwd" })).toBeUndefined();
+    expect(isHeld(await nested("bash", shellClick))).toBe(true);
+    expect(isHeld(await nested("screen_do", { lines: ["press return"] }))).toBe(true);
+    expect(isHeld(await nested(screen("act"), { lines: ['type "Drafts"'] }))).toBe(true);
+    expect(h.asked).toEqual([]);
+  }
+});
+
+test("codemode siblings cannot preapprove shell or script screen input in the same reply", async () => {
+  const script = ["codemode", {}] as const;
+  const h = await load("drive");
+  await h.reply(["bash", shellClick], script);
+  expect(isHeld(await h.call("bash", shellClick))).toBe(true);
+  for (const other of [script, ["screen_do", { lines: ["press return"] }]] as const) {
+    await h.reply(script, other);
+    expect(await h.call(...script, true, "one")).toBeUndefined();
+    expect(await h.call("bash", { command: "pwd" }, true, "one/1", "one")).toBeUndefined();
+    expect(await h.call(screen("observe"), {}, true, "one/2", "one")).toBeUndefined();
+    expect(
+      isHeld(await h.call(screen("act"), { lines: ["click 1 2"] }, true, "one/3", "one")),
+    ).toBe(true);
+    expect(isHeld(await h.call("bash", shellClick, true, "one/4", "one"))).toBe(true);
+  }
+  expect(h.asked).toEqual([]);
+});
+
+test("codemode keeps a nested task launch reserved across status and Stop until a new turn", async () => {
+  const h = await load("drive");
+  const start = { text: "Check the window" };
+  await h.reply(["codemode", {}]);
+  await h.call("codemode", {}, true, "script");
+  expect(await h.call("screen_task", start, true, "fast", "script")).toBeUndefined();
+  expect(await h.call(screen("run_task"), start, true, "job", "fast")).toBeUndefined();
+  await h.result(screen("run_task"), start, '{"task_id":1,"state":"active"}', false, "job");
+  for (const name of ["task_status", "tasks", "observe", "stop"])
+    expect(await h.call(screen(name), { id: 1 }, true, name, "fast")).toBeUndefined();
+  expect(await h.call("bash", { command: "pwd" }, true, "read", "script")).toBeUndefined();
+  expect(isHeld(await h.call("bash", shellClick, true, "click", "script"))).toBe(true);
+  expect(isHeld(await h.call(screen("run_task"), start, true, "second", "script"))).toBe(true);
+  expect(h.asked).toEqual([]);
+});
+
+test("codemode holds Return or a task launch if a prior nested screen input is still running", async () => {
+  const h = await load("drive");
+  await h.reply(["codemode", {}]);
+  await h.call("codemode", {}, true, "script");
+  expect(await h.call("bash", shellClick, true, "click", "script")).toBeUndefined();
+  const input = { lines: ["press return"] };
+  expect(isHeld(await h.call(screen("act"), input, true, "early", "script"))).toBe(true);
+  expect(
+    isHeld(await h.call(screen("run_task"), { text: "Check the window" }, true, "job", "script")),
+  ).toBe(true);
+  await h.result("bash", shellClick, "done", false, "click");
+  expect(await h.call(screen("act"), input, true, "later", "script")).toBeUndefined();
+});
+
+test("a fast Return cannot preapprove parallel shell input in either order", async () => {
+  const click = ["bash", shellClick] as const;
+  for (const action of [
+    ["screen_do", { lines: ["press return"] }],
+    ["screen_work", { task: "Select a folder" }],
+    ["screen_task", { text: "Select a folder" }],
+  ] as const) {
+    const h = await load("drive");
+    for (const calls of [
+      [action, click],
+      [click, action],
+    ]) {
+      await h.reply(...calls);
+      for (const [name, args] of calls) {
+        const result = await h.call(name, args);
+        if (name === "bash") expect(isHeld(result)).toBe(true);
+        else expect(result).toBeUndefined();
+      }
+    }
+    await h.reply(click);
+    expect(await h.call(...click)).toBeUndefined();
+    expect(h.asked).toEqual([]);
+  }
+});
+
+test("parallel looks and ordinary shell calls stay available beside a fast Return", async () => {
+  const h = await load("drive");
+  const click = ["bash", shellClick] as const;
+  await h.reply(["screen_do", { lines: [] }], click);
+  expect(await h.call(...click)).toBeUndefined();
+  for (const command of ["pwd", "npm test", "screencapture a.png"]) {
+    await h.reply(["screen_do", { lines: ["press return"] }], ["bash", { command }]);
+    expect(await h.call("bash", { command })).toBeUndefined();
+  }
+  expect(h.asked).toEqual([]);
+});
+
+test("an uncertain Return holds shell screen input but allows ordinary commands, looks and Stop", async () => {
+  const h = await load("drive");
+  const input = { lines: ["press return"] };
+  expect(await h.call(screen("act"), input)).toBeUndefined();
+  await h.result(screen("act"), input, "press return (denied: not confirmed)");
+  for (const command of ["pwd", "npm test", "screencapture a.png"])
+    expect(await h.call("bash", { command })).toBeUndefined();
+  expect(await h.call(screen("observe"), {})).toBeUndefined();
+  expect(await h.call(screen("stop"), {})).toBeUndefined();
+  expect(isHeld(await h.call("bash", shellClick))).toBe(true);
+  expect(h.asked).toEqual([]);
+  await h.say();
+  expect(await h.call("bash", shellClick)).toBeUndefined();
+});
+
+test("a pending shell screen approval cannot override a new Return hold", async () => {
+  const h = await load("look");
+  const approve = openAnswer(h);
+  const pending = h.call("bash", shellClick, true, "shell");
+  await expect.poll(() => h.asked.length).toBe(1);
+  h.setLevel("drive");
+  const input = { lines: ["press return"] };
+  expect(await h.call(screen("act"), input, true, "return")).toBeUndefined();
+  await h.result(screen("act"), input, "press return (denied: not confirmed)", false, "return");
+  approve(true);
+  expect(isHeld(await pending)).toBe(true);
+  expect(h.asked).toHaveLength(1);
+});
+
+test("each command beside Return needs a single acknowledgement after its exact echo", async () => {
+  const path = 'type "Folder (denied) (ok)"';
+  const input = { lines: [path, "press return"] };
+  const act = screen("act");
+  for (const [outcome, held] of [
+    [" (ok)", false],
+    [' (ok, into textfield "Folder (work) (ok)")', false],
+    [" (denied: not confirmed) (ok)", true],
+    [' (ok, into textfield "PathTextField") (ok)', true],
+    [' (ok, into textfield "PathTextField") (denied: not confirmed) (ok)', true],
+    [" (ok) (ok)", true],
+  ] as const) {
+    const h = await load("drive");
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, [path + outcome, "press return (ok)"]);
+    expect(isHeld(await h.call(act, { lines: ["click 1 2"] })), outcome).toBe(held);
+  }
+});
+
+test("a Return batch only accepts complete typing reports for the corresponding command", async () => {
+  const path = 'type "Drafts"';
+  const act = screen("act");
+  const focus = ' (ok, into textfield "Path")';
+  for (const [line, reply, held] of [
+    [path, path + ' (ok, into textfield "Path", denied: not confirmed)', true],
+    [path, path + " (ok, into textfield, denied: not confirmed)", true],
+    [path, path + " (ok, into textfield) (denied: not confirmed)", true],
+    [path, path + " (ok, into textfield )", true],
+    [path, path + " (ok, into textfield2)", true],
+    [path, path + " (ok, into securetextfield)", true],
+    ["wait 100", "wait 100 (ok, into textfield)", true],
+    [path, path + " (ok, into textfield)", false],
+    [path, path + " (ok, into textarea)", false],
+    [path, path + " (ok, into searchfield)", false],
+    [path, path + " (ok, into combobox)", false],
+    [path, path + ' (ok, into textfield "Path" stopped)', true],
+    [path, path + ' (ok, into textfield "Path" "Other")', true],
+    [path, path + ' (ok, into textfield "Path", ok)', true],
+    [path, path + ' (ok, into textfield denial "Path")', true],
+    [path, path + ' (ok, into textfield2 "Path")', true],
+    [path, path + ' (ok, into securetextfield "Path")', true],
+    [path, path + ' (ok, into textfield "")', true],
+    [path, path + ' (ok, into textfield "   ")', true],
+    [path, path + ' (ok, into textfield "Path\nOther")', true],
+    [path, path + ' (ok, into textfield "Path\u2028Other")', true],
+    [path, path + ' (ok, into textfield "Path\\q")', true],
+    [path, path + ' (ok, into textfield "' + "x".repeat(81) + '")', true],
+    [path, path + " (ok, its menu closed)", true],
+    [path, "denied: " + path + focus, true],
+    [path, path + focus + "\n", true],
+    [path, path + focus + " (ok)", true],
+    ["wait 100", "wait 100" + focus, true],
+    ["click 1 2", "click 1 2" + focus, true],
+    [path, path + ' (ok, into textarea "Folder, \\"A\\" (work)")', false],
+    [path, path + ' (ok, into combobox "Path (x), denied: no")', false],
+    [path, path + ' (ok, into searchfield "' + "x".repeat(80) + '")', false],
+  ] as const) {
+    const h = await load("drive");
+    const input = { lines: [line, "press return"] };
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, [reply, "press return (ok)"]);
+    expect(isHeld(await h.call(act, { lines: ["press tab"] })), reply).toBe(held);
+  }
+});
+
+test("Return includes Control chords and line breaks Freefall would type", async () => {
+  const act = screen("act");
+  for (const line of [
+    "press ctrl+m",
+    "key control+j",
+    "keypress ⌃+o",
+    "hotkey(rightctrl+shift+M)",
+    "press ctl + j",
+    "press o+rightcontrol",
+    'type "/Demo/Folder\\n"',
+    "write: ‘It’s done\\n’",
+    'type(#4 "abc\\n")',
+    'type #4 "abc\\n" on textfield',
+    'type "a\nb"',
+    'type "a\u2028b"',
+    'type "a\u0003b"',
+    'type "a\\\\\\nb"',
+  ]) {
+    const h = await load("drive");
+    const input = { lines: [line] };
+    expect(isHeld(await h.call(act, { lines: [line, "wait 100", "click 1 2"] })), line).toBe(true);
+    expect(await h.call(act, input), line).toBeUndefined();
+    await h.result(act, input, line + " (denied: not confirmed)");
+    expect(isHeld(await h.call(act, { lines: ["click 1 2"] })), line).toBe(true);
+  }
+});
+
+test("only an exact multiline typing echo can contain a line break in a Return receipt", async () => {
+  const act = screen("act");
+  const typed = 'type "first\nsecond"';
+  const pressed = "press return\nclick 1 2";
+  for (const [line, receipt, held] of [
+    [typed, typed + " (ok)", false],
+    [typed, typed + " (ok, into textarea)", false],
+    [typed, 'type "first second" (ok)', true],
+    [typed, 'type "first\nother" (ok)', true],
+    [typed, typed + " (denied: not confirmed)", true],
+    [typed, typed + " (denied: not confirmed) (ok)", true],
+    [typed, typed + " (ok)\n (ok)", true],
+    [typed, typed + ' (ok, into textarea "Bad\nField")', true],
+    [typed, typed + " (ok, into textarea)\n", true],
+    [pressed, pressed + " (ok)", true],
+  ] as const) {
+    const h = await load("drive");
+    const input = { lines: [line] };
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, receipt);
+    expect(isHeld(await h.call(act, { lines: ["press tab"] })), receipt).toBe(held);
+  }
+});
+
+test("Return accepts Freefall's exact cleaned echo without rewriting the receipt", async () => {
+  const act = screen("act");
+  for (const [line, echo, held] of [
+    ["type “It’s done”", 'type "It\'s done" (ok, into textarea "Message")', false],
+    ["type „It’s  done”", 'type "It\'s done" (ok)', true],
+    ["type “Drafts”", 'write "Drafts" (ok)', true],
+    ['type "A"', "type “A” (ok)", true],
+    ["press #4", "press #4 (ok, its window came to the front first)", false],
+    ["press tab", "press tab (ok, its window came to the front first)", true],
+    ["press #4", "press #4 (ok, its window came to the front first) (denied)", true],
+    ["press tab # keep", "press tab (ok)", true],
+  ] as const) {
+    const h = await load("drive");
+    const input = { lines: [line, "wait 100", "  - press(return);  "] };
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, [echo, "wait 100 (ok)", "press return (ok)"]);
+    expect(isHeld(await h.call(act, { lines: ["click 1 2"] })), echo).toBe(held);
+  }
+});
+
+test("Return needs aligned evidence even after a guide or dry-run observation", async () => {
+  const key = "press return";
+  const simulated = key + " (ok, simulated)";
+  const guided = key + " (refused: guide mode never acts)";
+  for (const [mode, lines, reply, held] of [
+    ["guide", [key], [guided], false],
+    [
+      "guide",
+      ["wait 100", "press tab", key],
+      ["wait 100 (ok)", "press tab (refused: guide mode never acts)"],
+      false,
+    ],
+    [
+      "guide",
+      ["press tab", "press space", key],
+      ["press tab (ok)", "press space (refused: guide mode never acts)"],
+      true,
+    ],
+    [
+      "guide",
+      ['type "Drafts"', "wait 100", key],
+      ['type "Drafts" (refused: guide mode never acts)'],
+      false,
+    ],
+    ["guide", ["press tab", key], ["press tab (ok)", guided], true],
+    [
+      "guide",
+      ["press tab", key],
+      ["press tab (refused: guide mode never acts)", key + " (ok)"],
+      true,
+    ],
+    ["guide", ["press tab", key], ["press tab (denied: not confirmed)"], true],
+    ["guide", ["press tab", key], ["press tab (error: guide_mode: Guide never acts)"], true],
+    ["guide", ["point 10 20", key], ["point 10 20 (ok)", guided], false],
+    ["guide", [key], ["press tab (refused: guide mode never acts)"], true],
+    ["guide", [key], ["press return (denied: not confirmed)"], true],
+    ["dry-run", [key], [simulated], false],
+    ["dry-run", [key], [key + " (ok, would ask user)"], false],
+    ["drive", [key], [key + " (ok, would ask user)"], true],
+    ["dry-run", [key], [key + " (ok, would ask user) (denied)"], true],
+    ["guide", [key], [key + " (ok, would ask user)"], true],
+    ["dry-run", [key], [key + " (ok, simulated, would ask user)"], false],
+    ["dry-run", [key], ["press tab (ok, simulated)"], true],
+    ["dry-run", [key], [simulated + " (denied: not confirmed)"], true],
+    ["dry-run", ['type "Drafts"', key], ['type "Drafts" (ok)', simulated], true],
+    ["dry-run", [key], [simulated, simulated], true],
+    ["drive", ['type "Test\\n"'], ['type "Test\\n" (ok, into textarea)'], false],
+    ["drive", ['type #4 "abc\\n" on textfield'], ['type #4 "abc\\n" (ok)'], true],
+    ["drive", ["1. press(return);"], ["press tab (ok)"], true],
+    ["drive", ["- press return "], ["press return (ok)"], false],
+    ["drive", ["- press return "], ["press return (ok) (denied: not confirmed)"], true],
+  ] as const) {
+    const h = await load("drive");
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    const input = { lines };
+    expect(await h.call(screen("act"), input, true, "select")).toBeUndefined();
+    expect(isHeld(await h.call(screen("act"), { lines: ["click 1 2"] }, true, "pending"))).toBe(
+      true,
+    );
+    await h.result(screen("act"), input, reply, false, "select");
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect(
+      isHeld(await h.call(screen("act"), { lines: ["click 1 2"] })),
+      JSON.stringify(reply),
+    ).toBe(held);
+  }
+});
+
+test("a stale mode cannot let a script combine Return with sibling input", async () => {
+  for (const [mode, line, next] of [
+    ["guide", "press return", "click 1 2"],
+    ["dry-run", "press return", "click 1 2"],
+    ["guide", "press cmd+shift+g", "press return"],
+    ["dry-run", "press cmd+shift+g", "press return"],
+  ] as const) {
+    const h = await load("drive");
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    await h.reply(["codemode", {}]);
+    await h.call("codemode", {}, true, "script");
+    const key = { lines: [line] };
+    expect(await h.call(screen("act"), key, true, "script/1", "script")).toBeUndefined();
+    await h.result(screen("act"), key, line + " (ok)", false, "script/1");
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect(isHeld(await h.call(screen("act"), { lines: [next] }, true, "script/2", "script"))).toBe(
+      true,
+    );
+  }
+});
+
+test("Return ends the input in any batch, including across waits and before approval", async () => {
+  const h = await load("look");
+  const act = (...lines: string[]) => h.call(screen("act"), { lines });
+  for (const mode of [undefined, "drive", "background"]) {
+    if (mode) await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    for (const after of [
+      "click 1 2",
+      'type "another"',
+      "press return",
+      "press cmd+shift+g",
+      "waiter",
+    ]) {
+      expect(isHeld(await act("press return", after)), after).toBe(true);
+      expect(isHeld(await act("1. hotkey(cmd+enter)", "wait 100", after)), after).toBe(true);
+      expect(isHeld(await act("hold ret 1", "sleep 10", after)), after).toBe(true);
+    }
+  }
+  expect(h.asked).toEqual([]);
+  h.setLevel("drive");
+  for (const mode of ["guide", "dry-run"]) {
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    expect(isHeld(await act("press return", "click 1 2"))).toBe(true);
+    expect(isHeld(await act("press cmd+shift+g", "press return"))).toBe(true);
+  }
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  const lines = ['type "Drafts"', "press return", "wait 100", "sleep 20"];
+  expect(await act(...lines)).toBeUndefined();
+  await h.result(
+    screen("act"),
+    { lines },
+    lines.map((line) => line + " (ok)"),
+  );
+  expect(await act("click 1 2")).toBeUndefined();
+});
+
+test("Return and Go to Folder are isolated from opaque jobs and duplicate fast input", async () => {
+  for (const shortcut of ["key enter", "hotkey(cmd+shift+g)"]) {
+    const action = ["screen_do", { lines: [shortcut] }] as const;
+    for (const other of [
+      action,
+      ["screen_task", { text: "Select a folder" }],
+      ["screen_work", { task: "Select a folder" }],
+    ] as const) {
+      const h = await load("drive");
+      await h.reply(action, other, ["screen_do", { lines: [] }]);
+      expect(isHeld(await h.call(...action))).toBe(true);
+      expect(isHeld(await h.call(other[0], other[1]))).toBe(true);
+      expect(await h.call("screen_do", { lines: [] })).toBeUndefined();
+      expect(await h.call(screen("stop"), {})).toBeUndefined();
+      expect(h.asked).toEqual([]);
+    }
+  }
+});
+
+test("Return checks do not trigger on typed text, commands in comments or unrelated shortcuts", async () => {
+  const h = await load("drive");
+  for (const line of [
+    'type "press return"',
+    "press tab # return",
+    "press tab return",
+    "hold tab return",
+    "press cmd+r",
+    "press cmd+l",
+    "press cmd+m",
+    "press ctrl+k",
+    'type "press ctrl+j"',
+    'type "literal \\\\n"',
+    'type #4 "safe" on textfield "not\\ninput"',
+    'write "literal \\r"',
+    "type raw\\n",
+  ]) {
+    const input = { lines: [line] };
+    expect(await h.call(screen("act"), input)).toBeUndefined();
+    await h.result(screen("act"), input, line + " (denied: not confirmed)");
+  }
+  expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
+});
+
+test("Go to Folder recognizes spaced keys before comments without reading their contents", async () => {
+  const h = await load("drive");
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  const go = "press cmd+" + " ".repeat(40_000) + "shift+g";
+  const act = (...lines: string[]) => h.call(screen("act"), { lines });
+  expect(isHeld(await act(go, "press return"))).toBe(true);
+  for (const marker of ["#", "//"]) {
+    const folder = "hotkey(shift+cmd+g)  \t  " + marker + " cancel";
+    expect(isHeld(await act(folder, "press return    " + marker + " tab"))).toBe(true);
+    expect(await act("press tab    " + marker + " return", folder)).toBeUndefined();
+    expect(await act(folder, "wait 100")).toBeUndefined();
+  }
+});
+
+test("Go to Folder separates later input regardless of the last observed mode", async () => {
+  const h = await load("drive");
+  const go = "1. hotkey(⇧+⌘+g) // choose a folder";
+  const act = (...lines: string[]) => h.call(screen("act"), { lines });
+  expect(isHeld(await act(go, "press return"))).toBe(true);
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  for (const after of [
+    '- write "Drafts"',
+    "key ret",
+    "press cmd+enter",
+    "hold return 1",
+    "click 600 420",
+    "press cmd+v",
+  ]) {
+    expect(isHeld(await act(go, "wait 100", after)), after).toBe(true);
+  }
+  expect(h.notices).toEqual([]);
+  expect(h.asked).toEqual([]);
+  expect(await act('type "press cmd+shift+g"', 'type "Drafts"')).toBeUndefined();
+  expect(await act("press tab # cmd+shift+g", 'type "Drafts"')).toBeUndefined();
+  expect(await act('type "name"', go)).toBeUndefined();
+  expect(await act(go)).toBeUndefined();
+  for (const mode of ["background", "guide", "dry-run"]) {
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    expect(isHeld(await act(go, 'type "Drafts"')), mode).toBe(true);
+    expect(isHeld(await act(go, "sleep 10", "press cmd+v")), mode).toBe(true);
+    expect(await act(go, "wait 100"), mode).toBeUndefined();
+  }
+});
+
+test("only an acknowledged Drive shortcut gives a folder hint, at most once per request", async () => {
+  const h = await load("drive");
+  const go = "hotkey Shift + Command + G";
+  const action = async (line: string, status: string) => {
+    const input = { lines: [line] };
+    expect(await h.call(screen("act"), input)).toBeUndefined();
+    await h.result(screen("act"), input, line + " (" + status + ")");
+  };
+  await action(go, "ok");
+  for (const mode of ["dry-run", "guide", "background"]) {
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    await action(go, "ok");
+  }
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  await action(go, "denied: not confirmed");
+  await action('type "press cmd+shift+g"', "ok");
+  expect(h.notices).toEqual([]);
+  await action(go, "ok");
+  await action(go, "ok");
+  expect(h.notices).toHaveLength(1);
+  await h.say();
+  await action(go, "ok");
+  expect(h.notices).toHaveLength(2);
+});
+
+test("a late receipt after a denied Return cannot release the hold", async () => {
+  const h = await load("drive");
+  const input = { lines: ["press return"] };
+  expect(await h.call(screen("act"), input)).toBeUndefined();
+  await h.result(screen("act"), input, "press return (denied: not confirmed)");
+  await h.result(screen("act"), input, "press return (ok)");
+  expect(isHeld(await h.call(screen("act"), input))).toBe(true);
+  await h.say();
+  expect(await h.call(screen("act"), input)).toBeUndefined();
+  await h.result(screen("act"), input, "press return (ok)");
+  expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
 });

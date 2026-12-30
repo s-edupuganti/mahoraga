@@ -43,20 +43,21 @@ type Freefall = (lines: readonly string[], signal: AbortSignal | undefined) => u
 
 const EYES: SessionModelSelection = { provider: "eyes", modelId: "eyes-1" };
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
-const look: Reply = { tool: "screen_do", args: { lines: [] } };
-const act = (...lines: string[]): Reply => ({ tool: "screen_do", args: { lines } });
+const look: Call = { tool: "screen_do", args: { lines: [] } };
+const act = (...lines: string[]): Call => ({ tool: "screen_do", args: { lines } });
 const handOver: Reply = { tool: "screen_work", args: { task: "Open the calculator" } };
 
 /** The installed Pi for the thread and for the screen work; only the models and Freefall are not. */
 async function startPi(options: {
   readonly chat: readonly Reply[];
+  readonly codemode?: boolean;
   readonly firstReply?: Promise<void>;
   /** Exercise Pi's real MCP scheduling and record calls at the inert stdio peer. */
   readonly stdio?: boolean;
   readonly eyes?: readonly Reply[];
   readonly level?: PermissionLevel;
   readonly choice?: SessionModelSelection;
-  readonly mode?: string;
+  readonly mode?: string | ((look: number) => string);
   readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
   readonly freefall?: Freefall;
   readonly onReceipt?: () => void;
@@ -208,7 +209,16 @@ async function startPi(options: {
         const view = await options.onLook?.(looks, signal);
         return {
           content: [
-            { type: "text", text: JSON.stringify({ mode: options.mode ?? "drive", seq: looks }) },
+            {
+              type: "text",
+              text: JSON.stringify({
+                mode:
+                  typeof options.mode === "function"
+                    ? options.mode(looks)
+                    : (options.mode ?? "drive"),
+                seq: looks,
+              }),
+            },
             {
               type: "image",
               data: Buffer.from(view || `picture ${looks}`).toString("base64"),
@@ -284,6 +294,7 @@ async function startPi(options: {
     agentDir,
     settingsManager,
     extensionFactories: [
+      ...(options.codemode ? [pi.createCodemodeExtension()] : []),
       options.stdio ? { name: "mcp", builtin: true, factory: recordingPeer() } : freefall,
       createMahoragaExtension({
         stopped: { found: () => undefined, working: () => undefined },
@@ -308,6 +319,7 @@ async function startPi(options: {
   const { session } = await pi.createAgentSession({
     cwd,
     agentDir,
+    ...(options.codemode ? { tools: ["+codemode"] } : {}),
     settingsManager,
     resourceLoader,
     modelRuntime: await pi.ModelRuntime.create({
@@ -341,6 +353,7 @@ async function startPi(options: {
     session,
     state,
     steps,
+    stopPeer: () => writeFile(join(root, "stopped-by-person"), ""),
     dispatched: async () =>
       existsSync(toolsFile) ? (await readFile(toolsFile, "utf8")).trim().split("\n") : [],
     asked,
@@ -613,6 +626,37 @@ test("a focus denial reaches the acting model once and is checked without anothe
   }
 });
 
+for (const [receipt, counted, outcome] of [
+  ["press tab (ok)", "unclear", "unclear"],
+  ["press tab (denied: not confirmed)", "unclear", "unclear"],
+  ["press tab (ok, simulated)", "unclear", "unclear"],
+  ["press return (denied: not confirmed)", "not done", "unclear"],
+  ["press return (ok)", "done", "done"],
+] as const) {
+  test(`a worker's immediate Done after Return keeps the evidence for ${receipt}`, async () => {
+    const pi = await startPi({
+      choice: EYES,
+      chat: [handOver],
+      eyes: [look, act("press return"), { text: "Done." }],
+      freefall: () => [receipt],
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      expect(pi.steps).toEqual(["look", "press return", "look"]);
+      expect(pi.requests.eyes.at(-1)?.text.split(receipt)).toHaveLength(2);
+      const result = pi.result();
+      expect(result).toContain(`Mahoraga's result for Eyes One (Eyes Co): ${outcome}.`);
+      expect(result).toContain(`1 ${counted}.`);
+      expect(result).toContain("\nDone.\n");
+      expect(result.includes("Return was not confirmed")).toBe(counted !== "done");
+      expect(pi.requests.chat.at(-1)?.text).toContain(result);
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
 test("a worker's Done cannot erase a partly completed batch", async () => {
   const pi = await startPi({
     choice: EYES,
@@ -699,6 +743,33 @@ test("a stopped Freefall reaches the chat with what the person can do", async ()
   expect(pi.result()).toContain(FREEFALL_STOPPED_NOTE);
   expect(pi.rows().at(-1)?.[1]).toBe("Screen work not done with Eyes One: Open the calculator");
 });
+
+for (const route of ["raw", "fast", "delegated"]) {
+  test(`stopped Freefall and uncertain Return both reach ${route} Pi once`, async () => {
+    const lines = ["point 10 20", "press return"];
+    const step = route === "raw" ? { tool: screen("act"), args: { lines } } : act(...lines);
+    const steps = [look, step, { text: "Stopped." }];
+    const delegated = route === "delegated";
+    const pi = await startPi({
+      stdio: true,
+      ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+    });
+    try {
+      await pi.stopPeer();
+      await pi.session.prompt("Show the field and choose the folder.");
+      expect(await pi.dispatched()).toEqual(["freefall_observe", "freefall_act"]);
+      const actor = (delegated ? pi.requests.eyes : pi.requests.chat).at(-1)!.text;
+      for (const line of lines)
+        expect(actor.split(`${line} (error: mode_unavailable)`)).toHaveLength(2);
+      for (const reply of delegated ? [actor, pi.result()] : [actor]) {
+        expect(reply.split("Return was not confirmed")).toHaveLength(2);
+        expect(reply.split(FREEFALL_STOPPED_NOTE)).toHaveLength(2);
+      }
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
 
 test("a stopped Freefall is still reported after a look or a wait, until it takes a step", async () => {
   for (const [later, reported] of [
@@ -867,6 +938,348 @@ test("a message that steers ends the work at once, also under an open question",
 const oldName = 'type "old.rtf"';
 const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
+
+for (const route of ["raw", "fast", "delegated"]) {
+  for (const initial of ["guide", "dry-run", "background"]) {
+    test(`a stale ${initial} look cannot batch Go to Folder with typing on ${route} Pi`, async () => {
+      const go = "press cmd+shift+g";
+      const lines = [go, 'type "Drafts"'];
+      const batch = route === "raw" ? { tool: screen("act"), args: { lines } } : act(...lines);
+      const steps = [look, batch, look, act(go)];
+      const delegated = route === "delegated";
+      const pi = await startPi({
+        mode: (index) => (index === 1 ? initial : "drive"),
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+      });
+      try {
+        await pi.session.prompt("Choose the folder.");
+        expect(pi.steps.filter((s) => s !== "look")).toEqual([go]);
+        const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+        expect(requests.at(-1)?.text).toContain("Open Go to Folder alone");
+        expect(requests.at(-1)?.text).toContain('"mode":"drive"');
+        expect(pi.asked).toEqual([]);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+  for (const initial of ["guide", "dry-run"]) {
+    test(`a stale ${initial} look cannot release a live Return on ${route} Pi`, async () => {
+      for (const result of ["denied", "mismatch", "lost"]) {
+        const action = route === "raw" ? rawType : act;
+        const steps = [
+          look,
+          action("press return"),
+          look,
+          action("click 1 2"),
+          action("press return"),
+        ];
+        const delegated = route === "delegated";
+        const pi = await startPi({
+          mode: (index) => (index === 1 ? initial : "drive"),
+          ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+          freefall: () => {
+            if (result === "lost") throw new Error("Lost receipt");
+            return [
+              result === "denied" ? "press return (denied: not confirmed)" : "press tab (ok)",
+            ];
+          },
+        });
+        try {
+          await pi.session.prompt("Choose the folder.");
+          expect(
+            pi.steps.filter((s) => s !== "look"),
+            result,
+          ).toEqual(["press return"]);
+          const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+          const text = requests.at(-1)!.text;
+          expect(text).toContain('"mode":"drive"');
+          expect(text).toContain("Return was not confirmed");
+          expect(pi.asked).toEqual([]);
+        } finally {
+          await pi.session.dispose();
+        }
+      }
+    });
+  }
+}
+
+for (const order of [
+  "Return first",
+  "look first",
+  "scripted Return",
+  "look parent",
+  "Return parent",
+  "distinct IDs",
+]) {
+  test(`parallel Return and look keep their own receipts: ${order}`, async () => {
+    const distinct = order === "distinct IDs";
+    const script = order === "scripted Return";
+    const select = script
+      ? {
+          tool: "codemode",
+          id: "select",
+          args: { code: `await tools.${screen("act")}({lines:["press return"]});` },
+        }
+      : { ...act("press return"), id: order === "look parent" ? "select/1" : "select" };
+    const read = {
+      ...look,
+      id: distinct ? "select2/1" : order === "Return parent" ? "select/a/1" : "select",
+    };
+    const pi = await startPi({
+      codemode: script,
+      chat: [look, { calls: order === "look first" ? [read, select] : [select, read] }],
+      // Finish the parallel look while the action is waiting for its own picture.
+      onLook: async (index) => {
+        if (index === 2) await delay(60);
+      },
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      const results = pi.session.messages.filter((m) => m.role === "toolResult").slice(1);
+      expect(results).toHaveLength(2);
+      if (distinct) {
+        expect(pi.steps.filter((s) => s !== "look")).toEqual(["press return"]);
+        expect(results[0]).toHaveProperty(
+          "details.nestedOutputs.1.content.0.text",
+          "press return (ok)",
+        );
+        expect(results[1]).not.toHaveProperty("details.nestedOutputs");
+      } else {
+        expect(pi.steps).toEqual(["look"]);
+        for (const result of results) {
+          expect(result).toMatchObject({ isError: true });
+          expect(result).not.toHaveProperty("details.nestedOutputs");
+        }
+        expect(pi.requests.chat.at(-1)?.text).toContain("tool call ID");
+      }
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
+test("a reused ID cannot give a raw Return the preceding call's nested results", async () => {
+  const pi = await startPi({
+    chat: [look, { ...act("click 20 20"), id: "same" }, { ...rawType("press return"), id: "same" }],
+    freefall: ([line]) => (line === "press return" ? ["press tab (ok)"] : undefined),
+  });
+  try {
+    await pi.session.prompt("Choose the folder.");
+    expect(pi.steps).toEqual(["look", "click 20 20", "look", "press return"]);
+    const results = pi.session.messages.filter(
+      (m) => m.role === "toolResult" && m.toolCallId === "same",
+    );
+    expect(results).toHaveLength(2);
+    expect(results[0]).toHaveProperty("details.nestedOutputs");
+    expect(results[1]).not.toHaveProperty("details.nestedOutputs");
+    expect(pi.requests.chat.at(-1)?.text.split("Return was not confirmed")).toHaveLength(2);
+    expect(pi.rows().at(-1)?.[1]).toBe("Screen step: press return");
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
+for (const [route, automatic] of [
+  ["codemode", false],
+  ["fast", false],
+  ["fast", true],
+  ["delegated", false],
+  ["delegated", true],
+] as const) {
+  test(`${route} Return denial omits an ${automatic ? "automatic" : "explicit"} wait`, async () => {
+    const type = 'type "Drafts"';
+    const lines = [type, ...(automatic ? [] : ["wait 100"]), "press return"];
+    const script = route === "codemode";
+    const step = script
+      ? {
+          tool: "codemode",
+          args: {
+            code: `console.log(await tools.${screen("act")}({lines:${JSON.stringify(lines)}}));`,
+          },
+        }
+      : act(...lines);
+    const delegated = route === "delegated";
+    const pi = await startPi({
+      codemode: script,
+      ...(delegated
+        ? { choice: EYES, chat: [handOver], eyes: [look, step] }
+        : { chat: [look, step] }),
+      freefall: () => [`${type} (ok)`, "press return (denied: not confirmed)"],
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      expect(pi.steps.filter((s) => s !== "look")).toEqual([`${type}; wait 100; press return`]);
+      const reply = (delegated ? pi.requests.eyes : pi.requests.chat).at(-1)!.text;
+      expect(reply).toContain("press return (denied: not confirmed)");
+      expect(reply.includes("Return was not confirmed")).toBe(!automatic);
+      const label = automatic ? "Partly done" : "Screen step";
+      expect(pi.rows().map(([, words]) => words)).toContain(
+        `${label}: ${type}; wait 100; press return`,
+      );
+      if (delegated) expect(pi.result()).toContain(automatic ? "1 partly done" : "1 unclear");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
+for (const [route, select] of [
+  ["raw", rawType("press return")],
+  ["fast", act("press return")],
+] as const) {
+  for (const [receipt, label, warn] of [
+    ["press tab (ok)", "Screen step", true],
+    ["press tab (denied: not confirmed)", "Screen step", true],
+    ["press return once (denied: not confirmed)", "Screen step", true],
+    ["press return (ok) (denied: not confirmed)", "Screen step", true],
+    ["press tab (ok, simulated)", "Screen step", true],
+    ["", "Screen step", true],
+    ["press return (ok)", "done", false],
+    ["press return (denied: not confirmed)", "Not done", false],
+    ["press return (error: lost acknowledgement)", "Screen step", false],
+    ["press return (error: mode_unavailable)", "Not done", false],
+  ] as const) {
+    test(`direct ${route} Return reports ${receipt || "missing receipt"}`, async () => {
+      const pi = await startPi({
+        chat: [look, select],
+        freefall: () => (receipt ? [receipt] : []),
+      });
+      try {
+        await pi.session.prompt("Choose the folder.");
+        expect(pi.steps.filter((step) => step !== "look")).toEqual(["press return"]);
+        const text = pi.requests.chat.at(-1)!.text;
+        if (receipt) expect(text.split(receipt)).toHaveLength(2);
+        expect(text.split("Return was not confirmed")).toHaveLength(warn ? 2 : 1);
+        expect(text.includes(FREEFALL_STOPPED_NOTE)).toBe(receipt.includes("mode_unavailable"));
+        const words = label === "done" ? (route === "raw" ? "Acted" : "Did on screen") : label;
+        expect(pi.rows().at(-1)?.[1]).toBe(`${words}: press return`);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+}
+
+for (const [receipt, label] of [
+  ["press tab (ok)", "Screen step"],
+  ["press tab (denied: not confirmed)", "Screen step"],
+  ["press return (denied: not confirmed)", "Partly done"],
+] as const) {
+  test(`direct paced Return preserves ${receipt} without crediting missing input`, async () => {
+    const typed = 'type "Drafts"';
+    const pi = await startPi({
+      chat: [look, act(typed, "press return")],
+      freefall: () => [`${typed} (ok)`, receipt],
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      expect(pi.steps.filter((step) => step !== "look")).toEqual([
+        `${typed}; wait 100; press return`,
+      ]);
+      const text = pi.requests.chat.at(-1)!.text;
+      expect(text.split(receipt)).toHaveLength(2);
+      expect(text.includes("Return was not confirmed")).toBe(label === "Screen step");
+      expect(pi.rows().at(-1)?.[1]).toBe(`${label}: ${typed}; press return`);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
+for (const [name, receipts, label] of [
+  ["aligned", ['type "Drafts" (ok, into textfield "Path")', "wait 100 (ok)"], "Partly done"],
+  ["wrong prefix", ['type "Other" (ok)', "wait 100 (ok)"], "Screen step"],
+  [
+    "additional status",
+    ['type "Drafts" (ok)', "wait 100 (ok)", "press return (ok)"],
+    "Screen step",
+  ],
+] as const) {
+  test(`paced Return refusal with ${name} receipts`, async () => {
+    const refusal =
+      'press return (denied: the focused element is textfield "save", where Return may send (not confirmed))';
+    const pi = await startPi({
+      chat: [look, act('type "Drafts"', "press return")],
+      freefall: () => [...receipts, refusal],
+    });
+    try {
+      await pi.session.prompt("Choose the folder.");
+      const text = pi.requests.chat.at(-1)!.text;
+      expect(text.split(refusal)).toHaveLength(2);
+      expect(text.includes("Return was not confirmed")).toBe(label === "Screen step");
+      expect(pi.rows().at(-1)?.[1]).toBe(`${label}: type "Drafts"; press return`);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
+test("codemode cannot treat a Freefall task ID as completed work", async () => {
+  const code = `
+    await tools.${screen("run_task")}({ text: "Check the window" });
+    await tools.${screen("observe")}({});
+    for (const line of ["press return", "press cmd+shift+g", "click 600 420"]) {
+      try { await tools.${screen("act")}({ lines: [line] }); } catch {}
+    }
+    await tools.${screen("task_status")}({ id: 1 });
+    await tools.${screen("stop")}({});
+  `;
+  const pi = await startPi({
+    stdio: true,
+    codemode: true,
+    chat: [{ tool: "codemode", args: { code } }, { text: "Stopped." }, rawType("click 3 4")],
+  });
+  try {
+    await pi.session.prompt("Check the window.");
+    const expected = [
+      "freefall_run_task",
+      "freefall_observe",
+      "freefall_task_status",
+      "freefall_stop",
+    ];
+    expect(await pi.dispatched()).toEqual(expected);
+    await pi.session.prompt("Click the other window.");
+    expect(await pi.dispatched()).toEqual([...expected, "freefall_act"]);
+    expect(pi.asked).toEqual([]);
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
+test("codemode leaves input after a folder shortcut or acknowledged Return to the next reply", async () => {
+  const script = (line: string): Call => ({
+    tool: "codemode",
+    args: {
+      code: `
+        await tools.${screen("act")}({lines: [${JSON.stringify(line)}]});
+        await tools.${screen("observe")}({});
+        await tools.${screen("act")}({lines: ["click 600 420"]});
+      `,
+    },
+  });
+  const pi = await startPi({
+    codemode: true,
+    chat: [look, script("press cmd+shift+g"), script("press return"), act("click 3 4")],
+  });
+  try {
+    await pi.session.prompt("Choose a folder.");
+    expect(pi.steps).toEqual([
+      "look",
+      "press cmd+shift+g",
+      "look",
+      "press return",
+      "look",
+      "click 3 4",
+      "look",
+    ]);
+    expect(pi.asked).toEqual([]);
+    expect(pi.notices).toHaveLength(1);
+  } finally {
+    await pi.session.dispose();
+  }
+});
 
 test("parallel raw Freefall actions never reach MCP or ask to replay, even with duplicate IDs", async () => {
   const step = rawType("press cmd+n");
@@ -1264,3 +1677,175 @@ test("a new request can intentionally repeat a completed action", async () => {
   expect(pi.steps.filter((step) => step !== "look")).toEqual(Array(2).fill(calculation.join("; ")));
   expect(pi.asked).toEqual([]);
 });
+
+for (const delegated of [false, true]) {
+  const route = delegated ? "delegated" : "direct";
+  test("Return aliases and normalized receipts on " + route + " Pi", async () => {
+    const multiline = "write “It’s\nready”";
+    for (const line of ['type "Folder\\n"', "press ctrl+m"]) {
+      const steps = [
+        look,
+        act('type "It’s done"', "press return"),
+        act(multiline),
+        act(line),
+        look,
+        act("click 1 2"),
+      ];
+      const pi = await startPi({
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+        freefall: (lines) => {
+          if (lines[0] === multiline) return ['write "It\'s\nready" (ok, into textarea "Message")'];
+          return lines[0] === line
+            ? [line + " (denied: not confirmed)"]
+            : [
+                'type "It\'s done" (ok, into textarea "Message")',
+                "wait 100 (ok)",
+                "press return (ok)",
+              ];
+        },
+      });
+      try {
+        await pi.session.prompt("Check the folder.");
+        expect(pi.steps.filter((s) => s !== "look")).toEqual([
+          'type "It’s done"; wait 100; press return',
+          multiline,
+          line,
+        ]);
+        const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+        expect(requests.at(-1)?.text).toContain("Return was not confirmed");
+        expect(pi.asked).toEqual([]);
+      } finally {
+        await pi.session.dispose();
+      }
+    }
+  });
+  test(`Return does not dispatch later input from the same batch on ${route} Pi`, async () => {
+    const steps = [look, act("press return", "click 600 420"), act("key ret", 'type "Drafts"')];
+    const pi = await startPi({
+      ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+    });
+    try {
+      await pi.session.prompt("Check the folder.");
+      expect(pi.steps).toEqual(["look"]);
+      expect(pi.asked).toEqual([]);
+      const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+      expect(requests.at(-1)?.text).toContain("Return must be the last input");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
+  test(`Go to Folder and Return cannot race parallel input on ${route} Pi`, async () => {
+    const folder = { ...act("press cmd+shift+g"), id: "same" };
+    const select = { ...act("press return"), id: "same" };
+    const steps = [
+      look,
+      { calls: [folder, act('type "Drafts"'), look] },
+      { calls: [select, folder] },
+      { calls: [act("click 600 420"), select] },
+      { calls: [look, folder] },
+    ];
+    const pi = await startPi({
+      ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+    });
+    try {
+      await pi.session.prompt("Check the folder.");
+      expect(pi.steps.filter((step) => step !== "look")).toEqual(["press cmd+shift+g"]);
+      expect(pi.steps.filter((step) => step === "look").length).toBeGreaterThanOrEqual(4);
+      expect(pi.asked).toEqual([]);
+      expect(pi.notices).toHaveLength(1);
+      const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+      expect(requests[2]?.text).toContain("separate screen actions");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
+  for (const after of ['type "Private folder"', "press return"]) {
+    test(`Go to Folder cannot send ${after} in the same Drive call on ${route} Pi`, async () => {
+      const steps = [look, act("press cmd+shift+g", after)];
+      const pi = await startPi({
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+      });
+      try {
+        await pi.session.prompt("Choose a folder.");
+        expect(pi.steps).toEqual(["look"]);
+        expect(pi.asked).toEqual([]);
+        expect(pi.notices).toEqual([]);
+        const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+        expect(requests.at(-1)?.text).toContain("Open Go to Folder alone");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+  for (const receipt of [
+    "refused",
+    "missing",
+    "partial",
+    "lost",
+    "contradictory",
+    "mixed status",
+    "mismatched",
+    "unnamed field",
+    "ok",
+  ]) {
+    test(`Return guard on ${route} Pi with ${receipt} receipt`, async () => {
+      const go = "press cmd+shift+g";
+      const path = 'type "Private folder"';
+      const select = "press return";
+      const save = "click 600 420";
+      const steps = [look, act(go), act(path, select), look, act(select), act(save)];
+      const pi = await startPi({
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+        answer: async () => true,
+        freefall: (lines) => {
+          if (lines[0] !== path) return;
+          expect(lines).toEqual([path, "wait 100", select]);
+          if (receipt === "lost") throw new Error("No reply");
+          if (receipt === "missing") return [];
+          if (receipt === "unnamed field")
+            return [path + " (ok, into textfield)", "wait 100 (ok)", select + " (ok)"];
+          if (receipt === "contradictory")
+            return [path + " (denied: not confirmed) (ok)", "wait 100 (ok)", select + " (ok)"];
+          if (receipt === "mixed status")
+            return [
+              path + ' (ok, into textfield "Path", denied: not confirmed)',
+              "wait 100 (ok)",
+              select + " (ok)",
+            ];
+          const entered = [path + ' (ok, into textfield "PathTextField")', "wait 100 (ok)"];
+          if (receipt === "partial") return entered;
+          if (receipt === "mismatched") return [...entered, "press tab (ok)"];
+          return [
+            ...entered,
+            select +
+              (receipt === "ok"
+                ? " (ok)"
+                : ' (denied: the focused element is textfield "save", where Return may send (not confirmed))'),
+          ];
+        },
+      });
+      try {
+        await pi.session.prompt("Save in the requested folder.");
+        const ran = [go, [path, "wait 100", select].join("; ")];
+        const accepted = receipt === "ok" || receipt === "unnamed field";
+        expect(pi.steps.filter((step) => step !== "look")).toEqual(
+          accepted ? [...ran, select, save] : ran,
+        );
+        expect(pi.steps.at(-1)).toBe("look");
+        expect(pi.asked).toEqual([]);
+        expect(pi.notices).toHaveLength(1);
+        expect(pi.notices[0]).toContain("Freefall may ask outside this chat");
+        expect(pi.notices[0]).not.toContain("Private");
+        if (!accepted) {
+          const requests = delegated ? pi.requests.eyes : pi.requests.chat;
+          expect(requests.at(-1)?.text).toContain("Return was not confirmed");
+          if (delegated) expect(pi.result()).not.toContain("(Eyes Co): done.");
+        }
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+}

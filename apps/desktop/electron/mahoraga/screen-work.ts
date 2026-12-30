@@ -30,6 +30,7 @@ import {
 import { surfaceOf } from "../../contracts/tool-surface";
 import { redact } from "../platform/run-log";
 import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./captures";
+import { RETURN_UNCONFIRMED, screenReply } from "./return-guard";
 import type { fastScreenTools } from "./screen-fast-tools";
 import { screenWorkerPrompt } from "./screen-guide";
 
@@ -58,6 +59,7 @@ interface Work {
   readonly ended: AbortController;
   readonly end: (why: EndReason) => void;
   waitedMs: number;
+  parallelRefusal: string | undefined;
 }
 
 /** What Mahoraga saw of the steps itself, whatever the model says about them. */
@@ -170,7 +172,11 @@ function beforeEachRequest(session: AgentSession, check: () => void): void {
  */
 export function createScreenWork(
   pi: ExtensionAPI,
-  options: ScreenModel & { readonly agentDir: string; readonly level: () => PermissionLevel },
+  options: ScreenModel & {
+    readonly agentDir: string;
+    readonly level: () => PermissionLevel;
+    readonly heldReturn: (id: string) => boolean;
+  },
   { run: runLines, screenDo }: ReturnType<typeof fastScreenTools>,
 ) {
   const running = new Map<string, Work>();
@@ -215,6 +221,7 @@ export function createScreenWork(
     const { short, company } = modelName(choice, ctx);
     const name = `${short} (${company})`;
     const screenWorkCalls: string[][] = [];
+    let unconfirmedReturn = false;
     const result = (outcome: ScreenOutcome, ...texts: readonly string[]) => ({
       content: texts.map(textPart),
       details: {
@@ -234,6 +241,7 @@ export function createScreenWork(
       choice,
       startedAt: Date.now(),
       waitedMs: 0,
+      parallelRefusal: undefined,
       ended: new AbortController(),
       end: (why) => {
         endedBy ??= why;
@@ -255,6 +263,10 @@ export function createScreenWork(
       limit ??= overLimit(work, count, session);
       if (limit) throw new Error(`${limit} Take no more steps and answer with your report now.`);
       count.steps += 1;
+      // The worker has a separate assistant reply. Its sequential calls are still
+      // chosen together, before the model sees the first receipt.
+      const reply = session.messages.filter((message) => message.role === "assistant").at(-1);
+      work.parallelRefusal = screenReply(reply).refusal(SCREEN_DO, params);
       // The side session's screen_do ID does not appear in the person's thread.
       // Record the actual nested call IDs at this boundary, without copying their results.
       const ids: string[] = [];
@@ -273,7 +285,12 @@ export function createScreenWork(
         output: done,
       } as const;
       // No reply to an action is missing evidence, even if the next look succeeded.
-      const outcome = screenOutcomeOf(made) ?? (params.lines.length ? "unclear" : undefined);
+      const reported = screenOutcomeOf(made) ?? (params.lines.length ? "unclear" : undefined);
+      // A generic success label cannot override the exact receipt check for this call.
+      // Keep explicit refusals and partial results as the controller reported them.
+      const held = ids.some(options.heldReturn);
+      unconfirmedReturn ||= held;
+      const outcome = held && reported === "ran" ? "unclear" : reported;
       if (outcome) count.outcomes.set(outcome, (count.outcomes.get(outcome) ?? 0) + 1);
       // A look or a wait works in a stopped Freefall too, so it does not tell.
       count.freefallStopped = foundFreefallStopped(freefallStepOf(made)) ?? count.freefallStopped;
@@ -318,7 +335,11 @@ export function createScreenWork(
 
       const { text: report, error } = lastReply(session);
       const usage = usageOf(session);
-      const seen = [countWords(count), ...(count.freefallStopped ? [FREEFALL_STOPPED_NOTE] : [])];
+      const seen = [
+        countWords(count),
+        ...(unconfirmedReturn ? [RETURN_UNCONFIRMED] : []),
+        ...(count.freefallStopped ? [FREEFALL_STOPPED_NOTE] : []),
+      ];
       if (error !== undefined && !endedBy) {
         return { ...cannot(`could not go on: ${redact(error)}`, ...seen), usage };
       }
@@ -385,7 +406,9 @@ export function createScreenWork(
       const { toolName, parentToolCallId = "" } = event;
       const input = event.input as Readonly<Record<string, unknown>>;
       const surface = surfaceOf(toolName);
-      if (running.has(parentToolCallId)) {
+      const work = running.get(parentToolCallId);
+      if (work) {
+        if (work.parallelRefusal) return work.parallelRefusal;
         return needsFreefallModel(toolName, input)
           ? notRunReason(
               surface,

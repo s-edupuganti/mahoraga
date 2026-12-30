@@ -39,12 +39,13 @@ export function innerStepOutput(
 }
 
 /**
- * The outputs of the steps `callId` made, keyed as the driver reads them. One that does not fit is
+ * Consume this call's children, even when too large to save. Pi can reuse the ID later.
+ * The outputs are keyed as the driver reads them. One that does not fit is
  * left out whole: a mode saved without its reply would show a stopped step as done.
  */
-export function nestedOutputsOf(
+export function takeNestedOutputs(
   callId: string,
-  outputs: ReadonlyMap<string, NestedOutput>,
+  outputs: Map<string, NestedOutput>,
 ): NestedOutputs | undefined {
   const saved: Record<string, NestedOutput> = {};
   let bytes = 0;
@@ -54,6 +55,7 @@ export function nestedOutputsOf(
     .filter(([id]) => id.startsWith(`${callId}/`))
     .sort(([, a], [, b]) => priority(a) - priority(b));
   for (const [id, output] of steps) {
+    outputs.delete(id);
     const key = id.slice(callId.length + 1);
     const size = Buffer.byteLength(JSON.stringify({ [key]: output }));
     if (bytes + size > MAX_SAVED_BYTES) continue;

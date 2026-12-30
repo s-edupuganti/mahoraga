@@ -18,7 +18,11 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import { FREEFALL_STOPPED_NOTE, foundFreefallStopped } from "../../contracts/screen-outcome";
+import {
+  FREEFALL_STOPPED_NOTE,
+  foundFreefallStopped,
+  screenOutcomeOf,
+} from "../../contracts/screen-outcome";
 import {
   SCREEN_ACT_TOOLS,
   SCREEN_LOOK_TOOLS,
@@ -28,9 +32,10 @@ import {
 import { screenRequestWords } from "../../contracts/screen-words";
 import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { everyTimeReason } from "./every-time";
-import { innerStepOutput, nestedOutputsOf } from "./inner-steps";
+import { innerStepOutput, takeNestedOutputs } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
+import { inputBatchRefusal, RETURN_UNCONFIRMED, returnGuard, screenReply } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
@@ -41,6 +46,7 @@ import {
   classifyToolCall,
   screenModeFromResult,
   type ScreenMode,
+  type ToolCallClass,
 } from "./surface";
 
 const SUPERSEDED_STEP = notRunReason(
@@ -49,15 +55,17 @@ const SUPERSEDED_STEP = notRunReason(
 );
 
 /** Freefall loses the previous focus evidence on a switch, even if the batch waits. */
-function actRefusal(
-  { toolName, input }: ToolCallEvent,
-  mode: ScreenMode | undefined,
-): string | undefined {
+function actRefusal({ toolName, input }: ToolCallEvent): string | undefined {
   if (screenToolName(toolName) !== "act" || !("lines" in input)) return undefined;
   const { lines } = input;
   if (!Array.isArray(lines)) return undefined;
   const oversized = batchRefusal(lines.length);
-  if (oversized || mode === "dry-run" || lines.length < 2) return oversized;
+  if (oversized || lines.length < 2) return oversized;
+
+  // The user can switch Freefall to Drive after the last look. Even a cached
+  // dry run cannot guarantee that typing after a focus change is simulated.
+  const split = inputBatchRefusal(lines);
+  if (split) return split;
 
   let needsLook = false;
   for (const line of lines) {
@@ -141,6 +149,7 @@ export function createMahoragaExtension(options: {
   options.screen.subscribe(() => setMode(undefined));
   return (pi) => {
     const fast = fastScreenTools(pi);
+    let returns = returnGuard();
     const screenWork =
       options.screenModel &&
       createScreenWork(
@@ -149,6 +158,7 @@ export function createMahoragaExtension(options: {
           ...options.screenModel,
           agentDir: options.ownFolders.agent,
           level: () => options.settings().defaultLevel,
+          heldReturn: (id) => returns.heldBy(id),
         },
         fast,
       );
@@ -187,7 +197,11 @@ export function createMahoragaExtension(options: {
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
-    const letRun = ({ toolCallId, toolName, input }: ToolCallEvent, next?: Transition) => {
+    let reply = screenReply();
+    const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
+      const { toolCallId, toolName, input } = event;
+      reply.script.dispatched(event, step);
+      returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
       const screenTool = screenToolName(toolName);
@@ -200,11 +214,14 @@ export function createMahoragaExtension(options: {
         if (screenMode) stepModes.set(toolCallId, screenMode);
       }
     };
-    pi.on("tool_result", (event) => {
+    pi.on("tool_result", (event, ctx) => {
+      reply.script.received(event.toolCallId);
       const screenTool = screenToolName(event.toolName);
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
       const stepMode = startMode === screenMode ? startMode : undefined;
+      const receipt = returns.received(event, stepMode);
+      if (receipt?.hint && ctx.hasUI) ctx.ui.notify(receipt.hint, "info");
       if (screenTool && event.isError) {
         // Freefall may be gone, or back in another mode.
         setMode(undefined);
@@ -217,38 +234,45 @@ export function createMahoragaExtension(options: {
         if (start > modeSetAt) setMode(screenModeFromResult(event.content), start);
       }
       lookStarts.delete(event.toolCallId);
-      const stopped = foundFreefallStopped({
+      const step = {
         toolName: event.toolName,
         input: event.input,
         output: event,
         status: event.isError ? "error" : "success",
-      });
+      } as const;
+      const stopped = foundFreefallStopped(step);
       if (stopped) options.stopped.found(event.toolCallId);
       else if (stopped === false) options.stopped.working();
+      const notes = stopped ? [FREEFALL_STOPPED_NOTE] : [];
+      if (!event.isError && screenTool === "act" && returns.heldBy(event.toolCallId)) {
+        // Classify the receipts alone. A missing pacing wait can look partial here but
+        // complete once screen_do removes the wait. Only aligned commands prove refusal.
+        const reported = screenOutcomeOf({ ...step, input: undefined });
+        if (reported !== "unclear" && !receipt?.refused) notes.push(RETURN_UNCONFIRMED);
+      }
+      const content = notes.length
+        ? [...event.content, ...notes.map((text) => ({ type: "text" as const, text }))]
+        : event.content;
+      let details = stepMode ? withScreenMode(event.details, stepMode) : undefined;
       if (event.parentToolCallId !== undefined) {
-        const output = innerStepOutput(event, stepMode);
+        const output = innerStepOutput({ ...event, content }, stepMode);
         if (output) innerOutputs.set(event.toolCallId, output);
       } else {
-        const nestedOutputs = nestedOutputsOf(event.toolCallId, innerOutputs);
+        const nestedOutputs = takeNestedOutputs(event.toolCallId, innerOutputs);
         if (nestedOutputs) {
-          return { details: { ...(event.details as object | undefined), nestedOutputs } };
+          details = { ...(details ?? (event.details as object | undefined)), nestedOutputs };
         }
       }
-      if (!stepMode && !stopped) return undefined;
+      if (!details && !notes.length) return undefined;
       return {
-        ...(stopped
-          ? { content: [...event.content, { type: "text" as const, text: FREEFALL_STOPPED_NOTE }] }
-          : {}),
-        ...(stepMode ? { details: withScreenMode(event.details, stepMode) } : {}),
+        ...(notes.length ? { content } : {}),
+        ...(details ? { details } : {}),
       };
     });
     // Pi can approve a raw call, pause for another tool's question, then dispatch
     // both without rechecking a correction. Count calls because their IDs can repeat.
-    let multipleCalls = false;
     pi.on("message_end", async ({ message }, ctx) => {
-      if (message.role === "assistant") {
-        multipleCalls = message.content.filter((part) => part.type === "toolCall").length > 1;
-      }
+      if (message.role === "assistant") reply = screenReply(message);
       const sessionFile = ctx.sessionManager.getSessionFile();
       if (sessionFile && isScreenCapture(message)) {
         await saveCapture(sessionFile, message);
@@ -282,6 +306,7 @@ export function createMahoragaExtension(options: {
       if (message.role !== "user") return;
       granted.clear();
       transition = undefined;
+      returns = returnGuard();
       request++;
       // Pi removes each steer before this event and consumes steers first,
       // usually one per turn. A follow-up left in the queue must not hold the correction.
@@ -322,24 +347,32 @@ export function createMahoragaExtension(options: {
       // is open.
       const judge = (saidYes = remembered ? granted.get(yesFor) : undefined) => {
         const level = options.settings().defaultLevel;
-        const needs = ownSettings
-          ? "drive"
-          : classifyToolCall(event.toolName, event.input, screenMode).kind;
+        const step = classifyToolCall(event.toolName, event.input, screenMode);
+        const needs = ownSettings ? "drive" : step.kind;
         const covered = saidYes !== undefined && decide(saidYes, needs) === "allow";
         const decision = decide(level, needs, covered);
         return {
           level,
+          step,
           needed: requiredLevel(needs),
+          returnHold:
+            returns.refusal(screenToolName(event.toolName), step, reply.parallelScreenAction) ??
+            reply.script.refusal(event, step) ??
+            reply.refusal(
+              event.toolName,
+              event.input,
+              event.parentToolCallId === undefined ? event.toolCallId : undefined,
+            ),
           decision: decision === "allow" && !remembered && !covered ? "ask" : decision,
         };
       };
       const first = judge();
       if (first.decision !== "block") {
-        const reason = actRefusal(event, screenMode);
+        const reason = first.returnHold ?? actRefusal(event);
         if (reason) return { block: true, reason };
         // Nested actions (including screen_do) pass this hook at execution.
         if (
-          multipleCalls &&
+          reply.multipleCalls &&
           event.parentToolCallId === undefined &&
           surface === "screen" &&
           kind !== "observe"
@@ -354,7 +387,7 @@ export function createMahoragaExtension(options: {
         }
       }
       if (first.decision === "allow") {
-        letRun(event, check?.next);
+        letRun(event, first.step, check?.next);
         return undefined;
       }
       if (check?.reason && !ctx.hasUI && first.decision !== "block") {
@@ -402,11 +435,11 @@ export function createMahoragaExtension(options: {
       /** Why the step may not run, or undefined once it may. */
       const askUntilCovered = async (agreed?: PermissionLevel): Promise<string | undefined> => {
         if (steer?.aborted) return SUPERSEDED_STEP;
-        const { level, needed, decision } = judge(agreed);
+        const { level, needed, decision, returnHold, step } = judge(agreed);
         // Lowered to Talk meanwhile, which a yes does not lift.
         if (decision === "block") return levelTooLowReason(surface, needed, level);
         // A dry run can become real while an approval is pending.
-        const reason = actRefusal(event, screenMode);
+        const reason = returnHold ?? actRefusal(event);
         if (reason) return reason;
         const current = checkReplay(transition, event, screenMode);
         if (
@@ -422,7 +455,7 @@ export function createMahoragaExtension(options: {
         }
         if (agreed && remembered) granted.set(yesFor, agreed);
         if (decision === "allow") {
-          letRun(event, current?.next);
+          letRun(event, step, current?.next);
           return undefined;
         }
         if (unanswered) return nobodyAnsweredReason(surface);
