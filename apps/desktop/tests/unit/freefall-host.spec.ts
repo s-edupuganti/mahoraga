@@ -338,6 +338,31 @@ function holdReply() {
   return { hold, requested };
 }
 
+for (const rotate of [false, true]) {
+  test(`an earlier fallback failure is ${rotate ? "retired" : "kept"} while another listener answers`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    let finished!: () => void;
+    const closed = new Promise<void>((resolve) => (finished = resolve));
+    await listen(8766, (socket) => {
+      socket.once("close", finished);
+      socket.end('{"offline":true}\n');
+    });
+    await listen(8767, delayed.hold);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const pending = host.ask("tasks");
+      const peer = await delayed.requested;
+      await closed;
+      if (rotate) await writeToken("a".repeat(32), 8766);
+      peer.end('{"error":"unavailable"}\n');
+      expect(await pending).toEqual({ kind: rotate ? "replaced" : "offline" });
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
 for (const op of ["tasks", "observe"] as const) {
   test(`a late ${op} reply cannot speak for another legacy socket at the same path`, async () => {
     const host = createFreefallHost({ home });

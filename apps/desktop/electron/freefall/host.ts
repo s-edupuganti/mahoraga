@@ -130,15 +130,20 @@ export function createFreefallHost(
     if (!others.length && !signal.aborted) probeOthers();
     // Start in parallel but inspect in port order. Never wait for a lower priority listener.
     let failure: BrainReply = last;
+    let failedAlternate: typeof first | undefined;
     for (const pending of others) {
       const reply = await pending.reply;
       // An alternate may have answered before the preferred probe finished.
       if (reply.kind === "replaced" || first.replaced() || pending.replaced())
         return { kind: "replaced" };
       if (reply.kind === "value") return reply;
-      if (failure.kind === "no-brain") failure = reply;
+      if (failure.kind === "no-brain") {
+        failure = reply;
+        failedAlternate = pending;
+      }
     }
-    return first.replaced() ? { kind: "replaced" } : failure;
+    // The selected failure may have aged while a later alternate was answering.
+    return first.replaced() || failedAlternate?.replaced() ? { kind: "replaced" } : failure;
   };
   const isRunning = async (appPath: string) => {
     const executable = path.join(appPath, "Contents", "MacOS", "Freefall");

@@ -39,7 +39,7 @@ export class FreefallCompanion implements ScreenCompanion {
   private startDelays: number[] = [];
   private launched = false;
   private seenRunning = false;
-  private startingSince: number | undefined;
+  private startup: { since: number; launchedHere: boolean } | undefined;
   private choicesMade: boolean | undefined;
   private lastMode: { value: string; look: number; reply: BrainReply } | undefined;
   private modeAskedAt: number | undefined;
@@ -98,14 +98,14 @@ export class FreefallCompanion implements ScreenCompanion {
       await this.host.quit(appPath);
     }
     this.seenRunning = false;
-    this.startingSince = undefined;
+    this.startup = undefined;
     this.set({ status: "starting" });
     await this.host.launch(appPath);
     this.launchedNow();
   }
 
   private launchedNow(): void {
-    this.startingSince = this.host.now();
+    this.startup = { since: this.host.now(), launchedHere: true };
     // Four extra checks before the usual two-second interval. Each waits for the last to finish.
     this.startDelays = [125, 125, 250, 500, 1_000];
   }
@@ -274,7 +274,7 @@ export class FreefallCompanion implements ScreenCompanion {
         if (older.checksAtStart < check) older.through ??= look;
       }
       if (next.status !== "starting") {
-        this.startingSince = undefined;
+        this.startup = undefined;
         this.startDelays = [];
       }
       this.set(next);
@@ -387,8 +387,12 @@ export class FreefallCompanion implements ScreenCompanion {
   private replacementState(): FreefallState {
     // Opening a new copy can itself replace the old listener. Keep the quick
     // startup checks and the original deadline without launching again.
-    if (this.current.status === "starting" && this.startingSince !== undefined)
+    if (this.current.status === "starting" && this.startup) {
+      // Only our own launch has a grace period across a process gap. Forgetting an
+      // externally opened process here could trigger a second, automatic launch.
+      if (this.startup.launchedHere) this.seenRunning = false;
       return this.startingUntil("Freefall did not open. Try to start it again.");
+    }
     // An endpoint just disappeared. Do not start another app automatically,
     // or use the old mode or frame to override current missing permissions.
     this.seenRunning = true;
@@ -406,11 +410,11 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   private startingUntil(failure: string): FreefallState {
-    this.startingSince ??= this.host.now();
+    this.startup ??= { since: this.host.now(), launchedHere: false };
     // A failure keeps its answer until something changes, instead of starting over.
     if (
       this.current.status === "failed" ||
-      this.host.now() - this.startingSince >= START_GRACE_MS
+      this.host.now() - this.startup.since >= START_GRACE_MS
     ) {
       return { status: "failed", message: failure };
     }

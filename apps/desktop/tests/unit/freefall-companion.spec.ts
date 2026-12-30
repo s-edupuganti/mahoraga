@@ -1200,6 +1200,56 @@ test("a retired permission probe does not end Reopen during a brief gap", async 
   });
 });
 
+test("Reopen forgets a disconnected process seen before listener turnover", async () => {
+  const app = await driving();
+  const { mac, companion, seen } = app;
+  await watching(app, async (advance) => {
+    seen.length = 0;
+    mac.probes.length = 0;
+    await companion.use("drive");
+    mac.running = true;
+    mac.tasks = { kind: "no-brain" };
+    await advance(125);
+    mac.tasks = { kind: "replaced" };
+    await advance(125);
+    mac.running = false;
+    mac.tasks = { kind: "no-brain" };
+    await advance(250);
+    expect(companion.state()).toEqual({ status: "starting" });
+    mac.tasks = { kind: "value", port: 8765 };
+    await advance(500);
+    expect(mac.probes).toEqual([125, 250, 500, 1000]);
+    expect(seen).toEqual([{ status: "starting" }, READY]);
+    expect(mac.launches).toBe(1);
+    expect(companion.mode()).toBeUndefined();
+  });
+});
+
+for (const previouslyLaunched of [false, true]) {
+  test(`an external process closing after turnover stays stopped ${previouslyLaunched ? "after our launch" : "on first contact"}`, async () => {
+    const { mac, companion } = setUp();
+    if (previouslyLaunched) {
+      await companion.check();
+      mac.tasks = { kind: "value", port: 8765 };
+      await companion.check();
+      expect(companion.state()).toEqual(READY);
+      mac.tasks = { kind: "no-brain" };
+      await companion.check();
+      expect(companion.state()).toEqual({ status: "stopped" });
+    }
+    mac.running = true;
+    await companion.check();
+    expect(companion.state()).toEqual({ status: "starting" });
+    mac.tasks = { kind: "replaced" };
+    await companion.check();
+    mac.running = false;
+    mac.tasks = { kind: "no-brain" };
+    await companion.check();
+    expect(companion.state()).toEqual({ status: "stopped" });
+    expect(mac.launches).toBe(previouslyLaunched ? 1 : 0);
+  });
+}
+
 test("turnover cannot extend the startup grace period", async () => {
   const { mac, companion } = await driving();
   await companion.open();
