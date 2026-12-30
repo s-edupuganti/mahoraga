@@ -86,16 +86,23 @@ function scriptGuard(scripts: number, competing: boolean) {
   let needsTurn = false;
   const nested = ({ parentToolCallId }: ToolCallEvent) =>
     parentToolCallId !== undefined && parents.has(parentToolCallId);
-  const boundary = ({ toolName, input }: ToolCallEvent, mode: ScreenMode | undefined) =>
-    screenToolName(toolName) === "act" &&
-    mode !== "guide" &&
-    mode !== "dry-run" &&
-    "lines" in input &&
-    Array.isArray(input.lines) &&
-    input.lines.some((line: unknown) => {
-      const step = typeof line === "string" && stepOf(line);
-      return step === "return" || (step === "folder" && mode !== "background");
-    });
+  const boundary = ({ toolName, input }: ToolCallEvent, mode: ScreenMode | undefined) => {
+    const tool = screenToolName(toolName);
+    // run_task can return while the job is active. Keep the rest of this
+    // script read-only on screen, even after a task ID arrives.
+    if (tool === "run_task") return true;
+    return (
+      tool === "act" &&
+      mode !== "guide" &&
+      mode !== "dry-run" &&
+      "lines" in input &&
+      Array.isArray(input.lines) &&
+      input.lines.some((line: unknown) => {
+        const step = typeof line === "string" && stepOf(line);
+        return step === "return" || (step === "folder" && mode !== "background");
+      })
+    );
+  };
   const inputCall = ({ toolName }: ToolCallEvent, step: ToolCallClass) => {
     const tool = screenToolName(toolName);
     return (step.surface === "shell" && step.kind === "drive") || (tool && !READ_OR_STOP.has(tool));

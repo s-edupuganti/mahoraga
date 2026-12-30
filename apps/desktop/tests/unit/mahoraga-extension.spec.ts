@@ -1412,13 +1412,32 @@ test("codemode siblings cannot preapprove shell or script screen input in the sa
   expect(h.asked).toEqual([]);
 });
 
-test("codemode holds Return if a prior nested screen input is still running", async () => {
+test("codemode keeps a nested task launch reserved across status and Stop until a new turn", async () => {
+  const h = await load("drive");
+  const start = { text: "Check the window" };
+  await h.reply(["codemode", {}]);
+  await h.call("codemode", {}, true, "script");
+  expect(await h.call("screen_task", start, true, "fast", "script")).toBeUndefined();
+  expect(await h.call(screen("run_task"), start, true, "job", "fast")).toBeUndefined();
+  await h.result(screen("run_task"), start, '{"task_id":1,"state":"active"}', false, "job");
+  for (const name of ["task_status", "tasks", "observe", "stop"])
+    expect(await h.call(screen(name), { id: 1 }, true, name, "fast")).toBeUndefined();
+  expect(await h.call("bash", { command: "pwd" }, true, "read", "script")).toBeUndefined();
+  expect(isHeld(await h.call("bash", shellClick, true, "click", "script"))).toBe(true);
+  expect(isHeld(await h.call(screen("run_task"), start, true, "second", "script"))).toBe(true);
+  expect(h.asked).toEqual([]);
+});
+
+test("codemode holds Return or a task launch if a prior nested screen input is still running", async () => {
   const h = await load("drive");
   await h.reply(["codemode", {}]);
   await h.call("codemode", {}, true, "script");
   expect(await h.call("bash", shellClick, true, "click", "script")).toBeUndefined();
   const input = { lines: ["press return"] };
   expect(isHeld(await h.call(screen("act"), input, true, "early", "script"))).toBe(true);
+  expect(
+    isHeld(await h.call(screen("run_task"), { text: "Check the window" }, true, "job", "script")),
+  ).toBe(true);
   await h.result("bash", shellClick, "done", false, "click");
   expect(await h.call(screen("act"), input, true, "later", "script")).toBeUndefined();
 });

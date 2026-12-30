@@ -844,6 +844,38 @@ const oldName = 'type "old.rtf"';
 const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
 
+test("codemode cannot treat a Freefall task ID as completed work", async () => {
+  const code = `
+    await tools.${screen("run_task")}({ text: "Check the window" });
+    await tools.${screen("observe")}({});
+    for (const line of ["press return", "press cmd+shift+g", "click 600 420"]) {
+      try { await tools.${screen("act")}({ lines: [line] }); } catch {}
+    }
+    await tools.${screen("task_status")}({ id: 1 });
+    await tools.${screen("stop")}({});
+  `;
+  const pi = await startPi({
+    stdio: true,
+    codemode: true,
+    chat: [{ tool: "codemode", args: { code } }, { text: "Stopped." }, rawType("click 3 4")],
+  });
+  try {
+    await pi.session.prompt("Check the window.");
+    const expected = [
+      "freefall_run_task",
+      "freefall_observe",
+      "freefall_task_status",
+      "freefall_stop",
+    ];
+    expect(await pi.dispatched()).toEqual(expected);
+    await pi.session.prompt("Click the other window.");
+    expect(await pi.dispatched()).toEqual([...expected, "freefall_act"]);
+    expect(pi.asked).toEqual([]);
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
 test("codemode leaves input after a folder shortcut or acknowledged Return to the next reply", async () => {
   const script = (line: string): Call => ({
     tool: "codemode",
