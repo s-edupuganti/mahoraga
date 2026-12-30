@@ -36,8 +36,8 @@ These rules apply for the full session.
 - The branch prefix says which folders it may change. `node scripts/check-branch-ownership.mjs` checks this locally and in CI.
   - `shell/…`: `apps/desktop/electron/freefall/`, `apps/desktop/src/features/setup/`
   - `core/…`: `apps/desktop/electron/mahoraga/`
-  - Any other prefix (`fix/…`, `ci/…`, `docs/…`): neither side's folders, nor the contract.
-- `apps/desktop/contracts/mahoraga.ts` is the contract both sides build against. A `shell/` or `core/` branch may change it together with the work that needs it. Start the pull request title with `contract:` and request the other person's review. Agree with them before renaming or removing anything in it.
+  - Any other prefix (`fix/…`, `ci/…`, `docs/…`): neither side's folders, nor Mahoraga contracts.
+- JavaScript and TypeScript modules under `apps/desktop/contracts/` are shared Mahoraga contracts. This includes new and nested modules and excludes the upstream pi-gui files listed in `scripts/check-branch-ownership.mjs`. Change them on a `shell/` or `core/` branch. Start the pull request title with `contract:` and request the other person's review. Agree with them before renaming or removing a contract or any part of it.
 - A fresh checkout or Delta worktree has no dependencies. Run `npx --yes pnpm@10.25.0 install --frozen-lockfile`, then `node scripts/ensure-electron.mjs`, which unpacks Electron when the install skipped it (it does on Node 24 and later).
 - Start every session by reading the shared picture, so nobody has to relay it by hand: `gh issue view 24` (the plan and where it stands), `.agents/skills/feature-board/scripts/board.sh list` (every card by column), `gh pr list` and `git log origin/main --oneline -15`. To see what the other person's sessions are doing, `delta thread search repo:mahoraga after:2d`, then `delta thread show <id> --format prose` (the Delta CLI is inside the app: `/Applications/Delta.app/Contents/MacOS/delta`).
 - When your pull request merges, tick its line in issue 24. If the work changes what the other side can build on, say so in the pull request description: that is where the other side's sessions read it.

@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { branchOwner, ownershipErrors } from "./check-branch-ownership.mjs";
 
 test("branch prefix names the owner", () => {
@@ -86,4 +91,109 @@ test("a folder name that only starts like an owned folder is not owned", () => {
     ]),
     [],
   );
+});
+
+const contracts = "apps/desktop/contracts/";
+
+test("only the two owners may change Mahoraga contracts, including new and nested modules", () => {
+  const files = [
+    "held-step.ts",
+    "mahoraga.ts",
+    "screen-outcome.ts",
+    "screen-tools.ts",
+    "screen-words.ts",
+    "screen-work-steps.ts",
+    "setup.ts",
+    "shell-commands.ts",
+    "shell-screen.ts",
+    "tool-surface.ts",
+    "undo-mark.ts",
+    "screen-command.ts",
+    "nested/ipc.ts",
+    "ipc.tsx",
+    ...["tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].map((ext) => `new/contract.${ext}`),
+  ].map((name) => contracts + name);
+  for (const branch of ["shell/setup", "core/driver"]) {
+    assert.deepEqual(ownershipErrors(branch, files), []);
+  }
+  for (const branch of ["fix/typo", "shellfish/setup", "core", "sync/upstream"]) {
+    for (const file of files) {
+      assert.equal(ownershipErrors(branch, [file]).length, 1, `${branch} on ${file}`);
+    }
+  }
+});
+
+test("upstream pi-gui contracts and lookalike paths remain unowned", () => {
+  const upstream = [
+    "composer-attachments",
+    "composer-commands",
+    "desktop-state",
+    "editors",
+    "extension-actions",
+    "extension-views",
+    "ipc",
+    "review",
+    "scheduled-tasks",
+    "terminal-model",
+    "theme",
+    "thread-message",
+    "thread-recency",
+    "timeline-types",
+    "tool-labels",
+    "tool-output-images",
+    "workbench",
+    "workspace-roots",
+  ];
+  assert.deepEqual(
+    ownershipErrors("fix/typo", [
+      ...upstream.map((name) => contracts + name + ".ts"),
+      "apps/desktop/contracts-notes/setup.ts",
+      "apps/desktop/contracts/mahoraga.ts.md",
+      "apps/desktop/contracts/notes.ts.bak",
+      "packages/desktop/contracts/screen-tools.ts",
+    ]),
+    [],
+  );
+});
+
+test("the CLI checks removed paths and reminds either owner to request contract review", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "ownership-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd });
+  git("init", "--quiet");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  git("config", "commit.gpgsign", "false");
+  mkdirSync(join(cwd, contracts), { recursive: true });
+  const renamed = contracts + "screen-work-steps.ts";
+  const deleted = contracts + "setup.ts";
+  writeFileSync(join(cwd, renamed), "export const steps = 1;");
+  writeFileSync(join(cwd, deleted), "export const setup = true;");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "base");
+  git("mv", renamed, "steps.ts");
+  git("rm", "--quiet", deleted);
+  git("commit", "--quiet", "-m", "move and delete");
+
+  const script = fileURLToPath(new URL("./check-branch-ownership.mjs", import.meta.url));
+  const check = (branch) =>
+    spawnSync(process.execPath, [script], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, OWNERSHIP_BRANCH: branch, OWNERSHIP_BASE: "HEAD^" },
+    });
+  const denied = check("fix/typo");
+  assert.equal(denied.status, 1);
+  assert.ok(denied.stderr.includes(renamed));
+  assert.ok(denied.stderr.includes(deleted));
+  for (const branch of ["shell/setup", "core/driver"]) {
+    const allowed = check(branch);
+    assert.equal(allowed.status, 0, allowed.stderr);
+    assert.ok(allowed.stdout.includes(renamed));
+    assert.ok(allowed.stdout.includes(deleted));
+    assert.match(
+      allowed.stdout,
+      /start the pull request title with "contract:" and request the other person's review/,
+    );
+  }
 });
