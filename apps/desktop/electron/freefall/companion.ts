@@ -413,7 +413,10 @@ export class FreefallCompanion implements ScreenCompanion {
     // or use the old mode or frame to override current missing permissions.
     this.seenRunning = true;
     const missing = this.missingPermissions();
-    return missing.length ? { status: "needs-permission", missing } : { status: "stopped" };
+    if (missing.length) return { status: "needs-permission", missing };
+    // Losing the listener does not prove the app closed. Keep the failure
+    // so Reopen still checks for a running app and quits it first.
+    return this.current.status === "failed" ? this.current : { status: "stopped" };
   }
 
   private missingPermissions(): ScreenPermission[] {

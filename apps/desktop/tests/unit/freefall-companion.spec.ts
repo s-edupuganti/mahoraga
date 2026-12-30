@@ -1264,6 +1264,47 @@ test("turnover cannot extend the startup grace period", async () => {
   expect(companion.mode()).toBeUndefined();
 });
 
+test("repeated turnover past the startup deadline keeps Reopen able to quit first", async () => {
+  const { mac, companion } = await driving();
+  await companion.open();
+  mac.tasks = { kind: "replaced" };
+  mac.now += 40_000;
+  await companion.check();
+  const failure = companion.state();
+  expect(failure.status).toBe("failed");
+  mac.now += 2_000;
+  await companion.check();
+  expect.soft(companion.state()).toEqual(failure);
+  expect(companion.mode()).toBeUndefined();
+  expect(mac.did).toEqual(["open"]);
+  await companion.open();
+  expect(mac.did).toEqual(["open", "quit", "open"]);
+  expect(companion.state()).toEqual({ status: "starting" });
+});
+
+for (const [next, expected] of Object.entries({
+  fresh: READY,
+  permission: { status: "needs-permission", missing: ["accessibility"] },
+  closed: { status: "stopped" },
+})) {
+  test(`a ${next} result supersedes the previous failure after listener turnover`, async () => {
+    const { mac, companion } = await failed();
+    mac.tasks = { kind: "replaced" };
+    await companion.check();
+    expect.soft(companion.state().status).toBe("failed");
+    if (next === "fresh") mac.tasks = { kind: "value", port: 8765 };
+    if (next === "permission")
+      mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    if (next === "closed") {
+      mac.tasks = { kind: "no-brain" };
+      mac.running = false;
+    }
+    await companion.check();
+    expect(companion.state()).toEqual(expected);
+    expect(mac.did).toEqual([]);
+  });
+}
+
 test("a late check cannot revive a stopped watch or launch Freefall", async () => {
   const app = setUp();
   const { mac, companion, hold } = app;
