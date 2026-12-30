@@ -120,43 +120,47 @@ test("a readiness file that is damaged or from another version is no answer", as
   expect(host.readReadiness()).toBeUndefined();
 });
 
-for (const changed of ["before", "after"]) {
-  test(`a held check respects a token change ${changed} an intervening check and mode read`, async () => {
-    const delayed = holdReply();
-    const asked = await listen(8765, (peer, count) => {
-      if (count === 2) delayed.hold(peer);
-      else peer.end('{"value":{"mode":"drive"}}\n');
+for (const initial of ["Stopped", "Ready"]) {
+  for (const changed of ["before", "after"]) {
+    test(`${initial} to Ready with token rotation ${changed} a newer mode read`, async () => {
+      const first = initial === "Ready" ? 2 : 1;
+      const delayed = holdReply();
+      const asked = await listen(8765, (peer, count) => {
+        if (count === first) delayed.hold(peer);
+        else peer.end('{"value":{"mode":"drive"}}\n');
+      });
+      await writeToken("a".repeat(32));
+      const companion = new FreefallCompanion({
+        ...createFreefallHost({ home }),
+        findApp: () => home,
+        readReadiness: () => ({ screenRecording: true, accessibility: true, microphone: false }),
+        launch: async () => {
+          throw Error("unexpected launch");
+        },
+        isRunning: async () => {
+          throw Error("unexpected app lookup");
+        },
+      });
+      const rotate = async () => {
+        const path = join(home, ".freefall", "control-8765.token");
+        await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+        await rename(path + ".next", path);
+      };
+      if (initial === "Ready") await companion.check();
+      const old = companion.check();
+      const peer = await delayed.requested;
+      if (changed === "before") await rotate();
+      await companion.check();
+      await companion.refreshMode();
+      await companion.check();
+      if (changed === "after") await rotate();
+      peer.end('{"value":[]}\n');
+      await old;
+      expect(asked).toHaveLength(first + 3);
+      expect(companion.state().status).toBe("ready");
+      expect(companion.mode()).toBe(changed === "before" ? "drive" : undefined);
     });
-    await writeToken("a".repeat(32));
-    const companion = new FreefallCompanion({
-      ...createFreefallHost({ home }),
-      findApp: () => home,
-      readReadiness: () => ({ screenRecording: true, accessibility: true, microphone: false }),
-      launch: async () => {
-        throw Error("unexpected launch");
-      },
-      isRunning: async () => {
-        throw Error("unexpected app lookup");
-      },
-    });
-    const rotate = async () => {
-      const path = join(home, ".freefall", "control-8765.token");
-      await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
-      await rename(path + ".next", path);
-    };
-    await companion.check();
-    const old = companion.check();
-    const peer = await delayed.requested;
-    if (changed === "before") await rotate();
-    await companion.check();
-    await companion.refreshMode();
-    await companion.check();
-    if (changed === "after") await rotate();
-    peer.end('{"value":[]}\n');
-    await old;
-    expect(asked).toHaveLength(5);
-    expect(companion.mode()).toBe(changed === "before" ? "drive" : undefined);
-  });
+  }
 }
 
 test("the brain is asked over its control socket", async () => {
@@ -455,6 +459,45 @@ test("a changed fallback stays disqualified if its old metadata returns before s
     await done;
     await rm(join(home, ".freefall", "control-8766.token"));
     first.end('{"offline":true}\n');
+    expect(await old).toEqual({ kind: "replaced" });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a transient token at the fallback deadline retires the preferred reply", async () => {
+  const host = createFreefallHost({ home });
+  const delayed = holdReply();
+  await listen(8765, delayed.hold);
+  const other = await answer('{"value":[]}', 8766);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const old = host.ask("tasks");
+    const peer = await delayed.requested;
+    await writeToken("a".repeat(32));
+    mock.timers.tick(2_500);
+    await rm(join(home, ".freefall", "control-8765.token"));
+    peer.end('{"value":[]}\n');
+    expect(await old).toEqual({ kind: "replaced" });
+    expect(other).toHaveLength(0);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("turnover after timeout but before discovery resumes disqualifies the failure", async () => {
+  const host = createFreefallHost({ home });
+  const delayed = holdReply();
+  await listen(8765, delayed.hold);
+  const path = join(home, ".freefall", "control-8765.token");
+  await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const old = host.ask("tasks");
+    await delayed.requested;
+    mock.timers.tick(5_000);
+    // The preferred probe has settled, but the async search hasn't resumed.
+    renameSync(path + ".next", path);
     expect(await old).toEqual({ kind: "replaced" });
   } finally {
     mock.timers.reset();

@@ -1152,6 +1152,68 @@ for (const action of ["launch", "reopen", "switch"] as const) {
   }
 }
 
+for (const action of ["open", "use"]) {
+  test(`socket replacement during ${action} keeps the quick startup checks`, async () => {
+    const app = await driving();
+    const { mac, companion, seen } = app;
+    await watching(app, async (advance) => {
+      mac.probes.length = 0;
+      seen.length = 0;
+      if (action === "open") await companion.open();
+      else await companion.use("drive");
+      mac.tasks = { kind: "replaced" };
+      await advance(125);
+      expect(companion.state()).toEqual({ status: "starting" });
+      expect(companion.mode()).toBeUndefined();
+      mac.tasks = { kind: "value", port: 8765 };
+      await advance(125);
+      expect(mac.probes).toEqual([125, 250]);
+      expect(seen).toEqual([{ status: "starting" }, READY]);
+      expect(mac.launches).toBe(1);
+      expect(companion.mode()).toBeUndefined();
+    });
+  });
+}
+
+test("a retired permission probe does not end Reopen during a brief gap", async () => {
+  const app = await driving();
+  const { mac, companion, seen } = app;
+  await watching(app, async (advance) => {
+    seen.length = 0;
+    mac.probes.length = 0;
+    await companion.use("drive");
+    mac.readiness = { screenRecording: false, accessibility: true, microphone: false };
+    mac.observe = { kind: "replaced" };
+    await advance(125);
+    expect(companion.state()).toEqual({ status: "starting" });
+    mac.tasks = { kind: "no-brain" };
+    mac.running = false;
+    await advance(125);
+    expect(companion.state()).toEqual({ status: "starting" });
+    mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
+    mac.tasks = { kind: "value", port: 8765 };
+    await advance(250);
+    expect(mac.probes).toEqual([125, 250, 500]);
+    expect(seen).toEqual([{ status: "starting" }, READY]);
+    expect(mac.launches).toBe(1);
+    expect(companion.mode()).toBeUndefined();
+  });
+});
+
+test("turnover cannot extend the startup grace period", async () => {
+  const { mac, companion } = await driving();
+  await companion.open();
+  mac.tasks = { kind: "replaced" };
+  mac.now += 39_999;
+  await companion.check();
+  expect(companion.state().status).toBe("starting");
+  mac.now += 1;
+  await companion.check();
+  expect(companion.state().status).toBe("failed");
+  expect(mac.launches).toBe(1);
+  expect(companion.mode()).toBeUndefined();
+});
+
 test("a late check cannot revive a stopped watch or launch Freefall", async () => {
   const app = setUp();
   const { mac, companion, hold } = app;

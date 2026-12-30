@@ -234,8 +234,10 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   private dropOldMode(state: FreefallState, look: number, probe: PendingProbe): void {
-    // Reopening changes state. Equal Ready answers can span a replacement.
-    if (state === this.current) this.forgetMode(probe.through ?? look);
+    if (state === this.current) return this.forgetMode(probe.through ?? look);
+    // A state transition retired every earlier look. Preserve newer evidence
+    // unless the host independently sees that its endpoint has also changed.
+    if (this.lastMode) this.forgetMode(look);
   }
 
   private forgetMode(through = this.modeLook): void {
@@ -332,14 +334,17 @@ export class FreefallCompanion implements ScreenCompanion {
     if (!this.choicesMade) return { status: "stopped" };
 
     if (brain.kind === "value") {
-      this.seenRunning = true;
+      // During startup the listener can still belong to the previous copy.
+      // Wait for any required frame check before counting it as running.
       const missing = this.missingPermissions();
+      if (!missing.length || this.current.status !== "starting") this.seenRunning = true;
       // Freefall rewrites its file only when it opens or gets a request, so a permission granted
       // since then shows first as a screen it can read.
       if (missing.length > 0) {
         const frame = await this.host.ask("observe");
         if (frame.kind === "replaced") return replaced();
         if (outdated()) return undefined;
+        this.seenRunning = true;
         if (frame.kind !== "value" || frame.port !== brain.port) {
           return { status: "needs-permission", missing };
         }
@@ -380,6 +385,10 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   private replacementState(): FreefallState {
+    // Opening a new copy can itself replace the old listener. Keep the quick
+    // startup checks and the original deadline without launching again.
+    if (this.current.status === "starting" && this.startingSince !== undefined)
+      return this.startingUntil("Freefall did not open. Try to start it again.");
     // An endpoint just disappeared. Do not start another app automatically,
     // or use the old mode or frame to override current missing permissions.
     this.seenRunning = true;
