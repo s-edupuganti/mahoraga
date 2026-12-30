@@ -215,3 +215,29 @@ test("a failed or reentrant identity read cannot leave an old binding or displac
     expect(owner.current().binding).toBe(replacement);
   }
 });
+
+test("a fresh identity read cannot authorize or settle input for the old call", () => {
+  for (const pending of [false, true]) {
+    const owner = createScreenCallOwner();
+    const first = owner.begin(sample())!;
+    if (pending) expect(owner.beginInput(first.binding)).toBe(true);
+    let aborted: boolean | undefined;
+    let visible: ScreenBinding | undefined;
+    let accepted: boolean | undefined;
+    const replacement = owner.begin({
+      ...sample(),
+      get target() {
+        aborted = first.signal.aborted;
+        visible = owner.current().binding;
+        accepted = owner.beginInput(first.binding);
+        owner.finish(first.binding, "effect-verified");
+        return sample().target;
+      },
+    });
+    expect(aborted).toBe(true);
+    expect(visible).toBeUndefined();
+    expect(accepted).toBe(false);
+    expect(replacement).toBeDefined();
+    expect(decision(replacement!.binding, owner)).toBe(pending ? "unverified" : "check_permission");
+  }
+});

@@ -44,7 +44,7 @@ function pin(identity: Identity, revision: number): ScreenBinding | undefined {
 export function createScreenCallOwner() {
   let revision = 0;
   let active: { binding: ScreenBinding; controller: AbortController } | undefined;
-  let pending: ScreenBinding | undefined;
+  let pendingRevision: number | undefined;
 
   function invalidate(reason: Reason | "finished") {
     const old = active;
@@ -54,32 +54,34 @@ export function createScreenCallOwner() {
   }
 
   function begin(identity: Identity) {
-    const before = revision;
+    const next = revision + 1;
+    invalidate("superseded");
+    // Both the abort callbacks and the new identity source can synchronously
+    // begin another call or Stop. Neither change can be undone by this begin.
+    if (revision !== next) return;
     let binding: ScreenBinding | undefined;
     try {
-      binding = pin(identity, before + 1);
+      binding = pin(identity, next);
     } catch {
-      // A disconnected identity source cannot leave the previous call current.
-      binding = undefined;
+      return;
     }
-    if (revision !== before) return;
-    invalidate("superseded");
-    // Abort listeners can synchronously begin another call or Stop, even
-    // while active is empty. Neither change can be undone by this begin.
-    if (!binding || revision !== before + 1) return;
+    if (!binding || revision !== next) return;
     const controller = new AbortController();
     active = { binding, controller };
     return { binding, signal: controller.signal };
   }
 
   function current() {
-    return { binding: active?.binding, unresolvedAction: pending ? true : undefined };
+    return {
+      binding: active?.binding,
+      unresolvedAction: pendingRevision !== undefined ? true : undefined,
+    };
   }
 
   /** Mark a possible dispatch before attempting input, after the ordinary policy checks. */
   function beginInput(binding: ScreenBinding) {
-    if (!active || active.binding !== binding || pending) return false;
-    pending = binding;
+    if (!active || active.binding !== binding || pendingRevision !== undefined) return false;
+    pendingRevision = binding.revision;
     return true;
   }
 
@@ -87,8 +89,11 @@ export function createScreenCallOwner() {
    * or a later healthy probe cannot settle an uncertain action. */
   function finish(binding: ScreenBinding, outcome?: "not-sent" | "effect-verified") {
     if (!active || active.binding !== binding) return;
-    if (pending === binding && (outcome === "not-sent" || outcome === "effect-verified"))
-      pending = undefined;
+    if (
+      pendingRevision === binding.revision &&
+      (outcome === "not-sent" || outcome === "effect-verified")
+    )
+      pendingRevision = undefined;
     invalidate("finished");
   }
 
