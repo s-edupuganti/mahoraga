@@ -15,9 +15,11 @@ import { freefallStepOf, screenOutcomeOf, screenReplyWords } from "../../contrac
 import {
   asScreenMode,
   isFastScreenTool,
+  SCREEN_WORK,
   screenModeOf,
   screenToolName,
 } from "../../contracts/screen-tools";
+import { groupScreenSteps } from "../../contracts/screen-work-steps";
 import { classifyToolCall } from "../mahoraga/surface";
 import type { LogValue, WriteLog } from "../platform/run-log";
 
@@ -25,6 +27,7 @@ type Fields = Record<string, LogValue>;
 
 interface RunningStep {
   readonly toolName: string;
+  readonly parentCallId: string | undefined;
   readonly input: Readonly<Record<string, unknown>>;
   readonly startedAt: number;
   /** The `screen_do` or `screen_task` call that made this one. */
@@ -38,8 +41,15 @@ interface Run {
   readonly tokensBefore: SessionTokenCounts | undefined;
   tokens: SessionTokenCounts | undefined;
   roundTrips: number;
-  /** When each screen step began and ended. */
-  readonly screenSteps: (readonly [number, number])[];
+  readonly screenCalls: {
+    readonly callId: string;
+    readonly toolName: string;
+    readonly parentCallId: string | undefined;
+    readonly startedAt: number;
+    readonly endedAt: number;
+    readonly held: boolean;
+    readonly output?: unknown;
+  }[];
   /** Freefall's number of the picture in the newest look. */
   lastSeq?: number;
   staleFrames: number;
@@ -139,7 +149,7 @@ export function createActivityLog(
               tokensBefore: usage?.totals,
               tokens: usage?.totals,
               roundTrips: 0,
-              screenSteps: [],
+              screenCalls: [],
               staleFrames: 0,
             });
             write("run.started", {
@@ -158,6 +168,7 @@ export function createActivityLog(
           const parent = steps.get(`${thread}/${event.parentCallId}`);
           steps.set(`${thread}/${event.callId}`, {
             toolName: event.toolName,
+            parentCallId: event.parentCallId,
             input: isRecord(event.input) ? event.input : {},
             startedAt: Date.parse(event.timestamp),
             partOf: parent && isFastScreenTool(parent.toolName) ? parent : undefined,
@@ -265,14 +276,25 @@ export function createActivityLog(
 function countScreenStep(
   run: Run,
   step: RunningStep,
-  { success, output, timestamp }: Extract<SessionDriverEvent, { type: "toolFinished" }>,
+  { callId, success, output, timestamp }: Extract<SessionDriverEvent, { type: "toolFinished" }>,
 ): void {
-  const { toolName, input, partOf, startedAt } = step;
+  const { toolName, input, partOf, startedAt, parentCallId } = step;
   const fast = isFastScreenTool(toolName);
-  if (!fast && screenToolName(toolName) === undefined) return;
+  if (!fast && toolName !== SCREEN_WORK && screenToolName(toolName) === undefined) return;
   const real = freefallStepOf({ toolName, input, output, status: success ? "success" : "error" });
-  if (real.status === "error" && wasHeldBack(real.output)) return;
-  if (!partOf) run.screenSteps.push([startedAt, Date.parse(timestamp)]);
+  const held = real.status === "error" && wasHeldBack(real.output);
+  if (!partOf) {
+    run.screenCalls.push({
+      callId,
+      toolName,
+      parentCallId,
+      startedAt,
+      endedAt: Date.parse(timestamp),
+      held,
+      ...(toolName === SCREEN_WORK ? { output } : {}),
+    });
+  }
+  if (held) return;
 
   // The look of `screen_do` is also in its own result, and it is still one look.
   if (step.looked || !(fast || screenToolName(toolName) === "observe")) return;
@@ -286,11 +308,18 @@ function countScreenStep(
   run.lastSeq = seq;
 }
 
-function screenNumbers({ screenSteps, staleFrames, tokensBefore, tokens }: Run): Fields {
+function screenNumbers({ screenCalls, staleFrames, tokensBefore, tokens }: Run): Fields {
+  // Include settling between action and check, but not the worker's pauses between steps.
+  const screenSteps = groupScreenSteps(screenCalls).flatMap((group) => {
+    const ran = group.filter((call) => !call.held);
+    const first = ran[0];
+    const last = ran.at(-1);
+    return first && last ? [[first.startedAt, last.endedAt] as const] : [];
+  });
   if (screenSteps.length === 0) return {};
   let screenMs = 0;
   let countedTo = 0;
-  for (const [from, to] of [...screenSteps].sort(([one], [other]) => one - other)) {
+  for (const [from, to] of screenSteps.sort(([one], [other]) => one - other)) {
     screenMs += Math.max(0, to - Math.max(from, countedTo));
     countedTo = Math.max(countedTo, to);
   }

@@ -6,11 +6,13 @@ import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import {
   createNamedThread,
   desktopShortcut,
+  getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
   selectSession,
+  waitForTimelineLayout,
 } from "../helpers/electron-app";
 import {
   startScriptedOpenAiServer,
@@ -193,40 +195,49 @@ async function screenshots(window: Page, name: string) {
   }
 }
 
-test("a delegated Drive shortcut sends only the later picture to the screen model", async () => {
-  const app = await setUp(
-    [
-      { tool: "screen_do", args: { lines: [] } },
-      { tool: "screen_do", args: { lines: ["press cmd+n"] } },
-    ],
-    "drive",
-  );
-  const harness = await app.launch("drive");
-  try {
-    const window = await harness.firstWindow();
-    await createNamedThread(window, "Check document");
-    await chooseEyes(window);
-    await send(window, "New document");
-    await expect(window.getByTestId("transcript")).toContainText("Finished: New document");
-    expect(app.eyes.requests).toHaveLength(3);
-    const last = app.eyes.requests.at(-1);
-    const result = last && toolResults(last).at(-1)?.content;
-    expect(result).toContain('"seq":3');
-    expect(result).not.toContain('"seq":2');
-    const pictures = last?.messages.flatMap(({ images }) => images);
-    expect(pictures).toHaveLength(2);
-    expect(Buffer.from(pictures?.at(-1)?.split(",")[1] ?? "", "base64").toString("latin1")).toMatch(
-      /look 3$/,
+for (const { first, lines, actions } of [
+  { first: "a look", lines: [], actions: 1 },
+  { first: "opening TextEdit", lines: ['open "TextEdit"'], actions: 2 },
+]) {
+  test(`a delegated Drive shortcut after ${first} sends only the later picture to the screen model`, async () => {
+    const app = await setUp(
+      [
+        { tool: "screen_do", args: { lines } },
+        { tool: "screen_do", args: { lines: ["press cmd+n"] } },
+      ],
+      "drive",
     );
-    expect(app.chatPictures()).toEqual([]);
-    expect((await app.log()).match(/ step\.started .*freefall_act/g)).toHaveLength(1);
-    // Delegated calls retain every physical evidence row under screen_work.
-    await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 4");
-  } finally {
-    await harness.close();
-    await app.close();
-  }
-});
+    const harness = await app.launch("drive");
+    try {
+      const window = await harness.firstWindow();
+      await createNamedThread(window, "Check document");
+      await chooseEyes(window);
+      await send(window, "New document");
+      await expect(window.getByTestId("transcript")).toContainText("Finished: New document");
+      expect(app.eyes.requests).toHaveLength(3);
+      const last = app.eyes.requests.at(-1);
+      const result = last && toolResults(last).at(-1)?.content;
+      expect(result).toContain('"seq":3');
+      expect(result).not.toContain('"seq":2');
+      const pictures = last?.messages.flatMap(({ images }) => images);
+      expect(pictures).toHaveLength(2);
+      expect(
+        Buffer.from(pictures?.at(-1)?.split(",")[1] ?? "", "base64").toString("latin1"),
+      ).toMatch(/look 3$/);
+      expect(app.chatPictures()).toEqual([]);
+      const log = await app.log();
+      expect(log.match(/ step\.started .*freefall_act/g)).toHaveLength(actions);
+      expect(log.match(/ step\.started .*freefall_observe/g)).toHaveLength(3);
+      // Keep the worker, every action and all three checks visible.
+      await expect(rows(window)).toHaveCount(1 + actions + 3);
+      await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 2");
+      await expect.poll(app.log).toMatch(/ run\.finished .*screenSteps=2 /);
+    } finally {
+      await harness.close();
+      await app.close();
+    }
+  });
+}
 
 test("a worker's Done leaves a partial batch visible in the parent row and log", async () => {
   const app = await setUp([
@@ -289,7 +300,7 @@ test("another model works the screen in the person's thread, and its rows are ke
       await send(window, "Add them");
       await expect(window.getByTestId("transcript")).toContainText("Finished: Add them");
       await expect(rowLabels(window)).toHaveText(DONE_ROWS);
-      await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 5");
+      await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 3");
       await screenshots(window, "thread");
 
       expect(app.eyesPictures().length).toBeGreaterThan(0);
@@ -313,7 +324,7 @@ test("another model works the screen in the person's thread, and its rows are ke
       await selectSession(window, "Sum thread");
       await expect(rowLabels(window)).toHaveText(DONE_ROWS);
       await expect(rows(window).locator("[data-undo-mark]")).toHaveCount(2);
-      await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 5");
+      await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 3");
       const settings = await openModels(window);
       await expect(
         settings.getByRole("combobox", { name: "Screen model" }).locator("option:checked"),
@@ -328,6 +339,27 @@ test("another model works the screen in the person's thread, and its rows are ke
       await expect(window.getByTestId("transcript")).toContainText("Finished: Look yourself");
       expect(app.eyes.requests).toHaveLength(before);
       expect(app.chatPictures()).toHaveLength(1);
+
+      // Branch before the direct look. The worker rows and their original boundaries survive.
+      const transcript = window.getByTestId("transcript");
+      const counts = window.getByTestId("thread-surface-counts");
+      await expect(counts).toHaveText("screen 4");
+      const original = (await getDesktopState(window)).selectedSessionId;
+      const answer = transcript.locator(".timeline-item--assistant", {
+        hasText: "Finished: Add them",
+      });
+      await waitForTimelineLayout(window);
+      await answer.hover();
+      await answer.getByTestId("fork-from-message").click();
+      await expect(window.getByTestId("fork-modal-preview")).toContainText("Finished: Add them");
+      await window.getByTestId("fork-modal-confirm").click();
+      await expect(window.getByTestId("fork-modal")).toHaveCount(0);
+      await expect(counts).toHaveText("screen 3");
+      expect((await getDesktopState(window)).selectedSessionId).not.toBe(original);
+      await expect(transcript).not.toContainText("Finished: Look yourself");
+      await expect(rowLabels(window)).toHaveText(DONE_ROWS);
+      await expect(rows(window).locator("[data-undo-mark]")).toHaveCount(2);
+      expect(app.eyes.requests).toHaveLength(before);
     } finally {
       await second.close();
     }

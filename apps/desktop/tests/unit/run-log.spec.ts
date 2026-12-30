@@ -376,6 +376,28 @@ test("a script and screen_work are no screen steps themselves, but what they do 
   expect(run.finish(20)).toMatch(/ screenSteps=3 screenMs=3000 staleFrames=1$/);
 });
 
+test("two delegated actions time their own checks including a failed second look, not model or refusal time", () => {
+  const run = screenRuns();
+  run.start(0);
+  run.begin(0, "w", "screen_work");
+  run.begin(1, "w/1", screen("act"));
+  run.end(2, "w/1", text("click 1 2 (ok)"));
+  run.begin(3, "w/2", screen("observe"));
+  run.end(4, "w/2", look(7));
+  run.begin(8, "w/3", screen("act"));
+  run.end(9, "w/3", text("press cmd+n (ok)"));
+  run.begin(10, "w/4", screen("observe"));
+  run.end(11, "w/4", look(7));
+  run.begin(12, "w/5", screen("observe"));
+  run.end(13, "w/5", text("no frame"), "s-1", false);
+  run.begin(15, "w/6", screen("act"));
+  run.end(17, "w/6", text(userSaidNoReason("screen")), "s-1", false);
+  run.end(20, "w", {
+    details: { screenWorkCalls: [["w/1", "w/2"], ["w/3", "w/4", "w/5"], ["w/6"]] },
+  });
+  expect(run.finish(21)).toMatch(/ screenSteps=2 screenMs=8000 staleFrames=1$/);
+});
+
 test("screen steps side by side do not count the same time twice", () => {
   const run = screenRuns();
   run.start(0);

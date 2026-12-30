@@ -212,9 +212,13 @@ export function createScreenWork(
       throw new Error("The person went back to one model, so use your own screen tools.");
     const { short, company } = modelName(choice, ctx);
     const name = `${short} (${company})`;
+    const screenWorkCalls: string[][] = [];
     const result = (outcome: ScreenOutcome, ...texts: readonly string[]) => ({
       content: texts.map(textPart),
-      details: { screenWork: { model: short, outcome } },
+      details: {
+        screenWork: { model: short, outcome },
+        ...(screenWorkCalls.some((ids) => ids.length > 1) ? { screenWorkCalls } : {}),
+      },
     });
     const cannot = (why: string, ...more: readonly string[]) => {
       ctx.ui.notify(`${name} ${why}. Choose the screen model in Settings > Models.`, "warning");
@@ -249,7 +253,17 @@ export function createScreenWork(
       limit ??= overLimit(work, count, session);
       if (limit) throw new Error(`${limit} Take no more steps and answer with your report now.`);
       count.steps += 1;
-      const done = await runLines(params, stepSignal, ctx);
+      // The side session's screen_do ID does not appear in the person's thread.
+      // Record the actual nested call IDs at this boundary, without copying their results.
+      const ids: string[] = [];
+      const done = await runLines(params, stepSignal, {
+        executeTool: async (...args) => {
+          const call = await ctx.executeTool(...args);
+          ids.push(call.toolCall.id);
+          return call;
+        },
+      });
+      if (ids.length) screenWorkCalls.push(ids);
       const made = {
         toolName: SCREEN_DO,
         input: params,
