@@ -1,6 +1,13 @@
 import type { ScreenBinding, ScreenDriver } from "../../contracts/screen-driver";
 
 type Observation = { readonly seq: number; readonly jpeg: string };
+const MAX_PIXELS = 32 * 1024 * 1024;
+type Decoded = {
+  readonly format: "jpeg";
+  readonly width: number;
+  readonly height: number;
+  readonly rgba: Uint8Array;
+};
 type Answer = Pick<ScreenBinding["target"], "build" | "session" | "generation"> & {
   readonly port: number;
   readonly reply: unknown;
@@ -11,6 +18,9 @@ interface ObservationSource {
   /** One authenticated read on the selected connection. Identity must come
    * from that connection independently of the requested binding and reply. */
   request(port: number, request: { readonly op: "observe" }, signal: AbortSignal): Promise<Answer>;
+  /** Trusted strict decoder. Apply the limit before allocating, reject malformed
+   * or non-JPEG input and decode these bytes fully, without resizing or caching. */
+  decodeJpeg(bytes: Uint8Array, limitInputPixels: number, signal: AbortSignal): Promise<Decoded>;
   now?: () => number;
 }
 
@@ -41,7 +51,7 @@ function record(value: unknown): value is Record<string, unknown> {
   );
 }
 
-function picture(target: ScreenBinding["target"], answer?: Answer): Observation | undefined {
+function picture(target: ScreenBinding["target"], answer?: Answer) {
   if (
     !record(answer) ||
     Object.keys(answer).length !== 5 ||
@@ -71,7 +81,26 @@ function picture(target: ScreenBinding["target"], answer?: Answer): Observation 
     !/^[a-zA-Z0-9+/]+={0,2}$/.test(jpeg)
   )
     return;
-  return { seq, jpeg };
+  const bytes = Buffer.from(jpeg, "base64");
+  if (
+    bytes.length < 4 ||
+    bytes.readUInt16BE() !== 0xffd8 ||
+    bytes.readUInt16BE(bytes.length - 2) !== 0xffd9 ||
+    bytes.toString("base64") !== jpeg
+  )
+    return;
+  return { bytes, observation: { seq, jpeg } };
+}
+
+function complete(image?: Decoded) {
+  if (image?.format !== "jpeg") return false;
+  const { width, height, rgba } = image;
+  return (
+    [width, height].every((n) => Number.isInteger(n) && n > 0 && n <= 8192) &&
+    width * height <= MAX_PIXELS &&
+    rgba instanceof Uint8Array &&
+    rgba.byteLength === width * height * 4
+  );
 }
 
 /** Dormant. A sequence number and a bounded read say nothing about capture time. */
@@ -114,7 +143,7 @@ export function createDriveObserve(
         );
       };
       timer = setTimeout(() => controller.abort(), limit);
-      if (current()) {
+      if (typeof source.decodeJpeg === "function" && current()) {
         const interrupted = new Promise<undefined>((resolve) => {
           interrupt = () => resolve(undefined);
           controller.signal.addEventListener("abort", interrupt, { once: true });
@@ -124,7 +153,13 @@ export function createDriveObserve(
           source.request(port, Object.freeze({ op: "observe" }), controller.signal),
         ]);
         const frame = picture(binding.target, answer);
-        if (frame && current()) observation = frame;
+        if (frame && current()) {
+          const image = await Promise.race([
+            interrupted,
+            source.decodeJpeg(frame.bytes, MAX_PIXELS, controller.signal),
+          ]);
+          if (complete(image) && current()) observation = frame.observation;
+        }
       }
     } catch {
       // Do not return transport diagnostics or raw replies.

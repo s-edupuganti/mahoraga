@@ -1,15 +1,36 @@
 import { getEventListeners } from "node:events";
 import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
+import sharp from "sharp";
 import type { ScreenBinding } from "../../contracts/screen-driver";
 import { createDriveObserve } from "../../electron/freefall/observe";
 
 const endpoint = { port: 8765, build: "build", session: "session", generation: 2 };
 const target = Object.freeze({ ...endpoint, mode: "drive", maxAgeMs: 250 } as const);
-const frame = { seq: 1, jpeg: "Zml4dHVyZQ==" }; // Base64 for "fixture", never an image.
+const frame = { seq: 1, jpeg: "" };
 const value = { ...frame, mode: "drive", label: "private", tasks: [{ text: "private" }] };
 const answer = { ...endpoint, reply: { value } };
 const signal = new AbortController().signal;
+
+test.beforeAll(async () => {
+  const jpeg = await sharp({
+    create: { width: 2, height: 2, channels: 3, background: "#369" },
+  })
+    .jpeg()
+    .toBuffer();
+  frame.jpeg = jpeg.toString("base64");
+  value.jpeg = frame.jpeg;
+});
+
+type Source = Parameters<typeof createDriveObserve>[0];
+const decodeJpeg: Source["decodeJpeg"] = async (bytes, limitInputPixels, signal) => {
+  signal.throwIfAborted();
+  const image = sharp(bytes, { limitInputPixels, failOn: "warning" });
+  const { format } = await image.metadata();
+  if (format !== "jpeg") throw new Error("wrong format");
+  const { info, data } = await image.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { format, width: info.width, height: info.height, rgba: data };
+};
 
 function pin(route: ScreenBinding["route"] = "direct", maxAgeMs = 250): ScreenBinding {
   return Object.freeze({
@@ -27,7 +48,7 @@ function empty(binding: ScreenBinding) {
   return { binding, capture: { freshness: "unknown" } };
 }
 
-type Answer = Awaited<ReturnType<Parameters<typeof createDriveObserve>[0]["request"]>>;
+type Answer = Awaited<ReturnType<Source["request"]>>;
 function fixture(binding = pin()) {
   const state: { binding?: ScreenBinding; unresolvedAction?: unknown } = { binding };
   let time = 0;
@@ -37,13 +58,15 @@ function fixture(binding = pin()) {
     signal: AbortSignal;
     resolve: (value: Answer) => void;
   }[] = [];
-  const observe = createDriveObserve({
+  const source: Source = {
+    decodeJpeg,
     current: () => state,
     now: () => time,
     request: (port, request, signal) =>
       new Promise<Answer>((resolve) => calls.push({ port, request, signal, resolve })),
-  });
-  return { binding, observe, state, calls, clock: (ms: number) => (time = ms) };
+  };
+  const observe = createDriveObserve(source);
+  return { source, binding, observe, state, calls, clock: (ms: number) => (time = ms) };
 }
 
 for (const route of ["raw", "direct", "delegated"] as const) {
@@ -153,6 +176,97 @@ test("one mismatched or malformed answer cannot supply an observation", async ()
   }
 });
 
+const invalid = {
+  text: () => Buffer.from("fixture"),
+  truncated: (jpeg: Buffer) => jpeg.subarray(0, -2),
+  corrupt: (jpeg: Buffer) =>
+    Buffer.concat([jpeg.subarray(0, Math.floor(jpeg.length / 2)), jpeg.subarray(-2)]),
+  PNG: (jpeg: Buffer) => sharp(jpeg).png().toBuffer(),
+  oversized: (jpeg: Buffer) =>
+    sharp(jpeg).resize({ width: 8193, height: 1, fit: "fill" }).jpeg().toBuffer(),
+};
+for (const [kind, make] of Object.entries(invalid)) {
+  test(`rejects ${kind} in place of a decodable screenshot`, async () => {
+    const bytes = await make(Buffer.from(frame.jpeg, "base64"));
+    const { binding, observe, calls } = fixture();
+    const result = observe(binding, signal);
+    calls[0]!.resolve({
+      ...endpoint,
+      reply: { value: { ...value, jpeg: bytes.toString("base64") } },
+    });
+    expect(await result).toEqual(empty(binding));
+    expect(calls).toHaveLength(1);
+  });
+}
+
+test("requires a decoder and a complete raster from the selected JPEG", async () => {
+  const { binding, observe, source, calls } = fixture();
+  Reflect.deleteProperty(source, "decodeJpeg");
+  expect(await observe(binding, signal)).toEqual(empty(binding));
+  expect(calls).toHaveLength(0);
+  source.decodeJpeg = async (bytes, limit, signal) => {
+    const decoded = await decodeJpeg(bytes, limit, signal);
+    return { ...decoded, rgba: decoded.rgba.subarray(0, -1) };
+  };
+  const result = observe(binding, signal);
+  calls[0]!.resolve(answer);
+  expect(await result).toEqual(empty(binding));
+});
+
+test("a stalled decoder shares the read deadline and caller cancellation", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    for (const stop of [false, true]) {
+      const { source, binding, calls, observe } = fixture();
+      const caller = new AbortController();
+      let started!: (signal: AbortSignal) => void;
+      const began = new Promise<AbortSignal>((resolve) => (started = resolve));
+      source.decodeJpeg = (_, __, signal) => {
+        started(signal);
+        return new Promise(() => {});
+      };
+      const result = observe(binding, caller.signal);
+      mock.timers.tick(230);
+      calls[0]!.resolve(answer);
+      const decoding = await began;
+      expect(decoding.aborted).toBe(false);
+      if (stop) {
+        caller.abort("Stop");
+        await expect(result).rejects.toBe("Stop");
+      } else {
+        mock.timers.tick(20);
+        expect(await result).toEqual(empty(binding));
+      }
+      expect(decoding.aborted).toBe(true);
+      expect(getEventListeners(decoding, "abort")).toHaveLength(0);
+      expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("late, superseded and retired decodes cannot return pixels", async () => {
+  for (const change of ["late", "superseded", "retired"]) {
+    const { source, binding, calls, state, observe, clock } = fixture();
+    source.decodeJpeg = async (bytes, limit, signal) => {
+      const decoded = await decodeJpeg(bytes, limit, signal);
+      if (change === "late") clock(250);
+      if (change === "retired") state.binding = pin();
+      if (change === "superseded") {
+        const next = observe(binding, new AbortController().signal);
+        calls[1]!.resolve({ ...answer, reply: null });
+        await next;
+      }
+      return decoded;
+    };
+    const result = observe(binding, signal);
+    calls[0]!.resolve(answer);
+    expect(await result).toEqual(empty(binding));
+    expect(calls).toHaveLength(change === "superseded" ? 2 : 1);
+  }
+});
+
 test("an older look stays superseded even if the new one failed", async () => {
   const { binding, observe, calls } = fixture();
   const old = observe(binding, signal);
@@ -220,6 +334,7 @@ test("a thrown or rejected request cannot fall back to a previous picture", asyn
     let count = 0;
     const binding = pin();
     const observe = createDriveObserve({
+      decodeJpeg,
       current: () => ({ binding }),
       now: () => 0,
       request: () => {
