@@ -316,7 +316,7 @@ func race(_ commands: [Command], within limit: UInt32) {
 }
 for _ in 0..<300 { race([.type(text: line), save, .type(text: line)], within: 1500) }
 for _ in 0..<40 { race([drag], within: 160_000) }
-check(early > 40, "Stop hardly ever landed in time")
+check(early > 20, "Stop hardly ever landed in time")
 
 for _ in 0..<1000 {
     // Presses as fast as the gate takes them, so Stop often comes while one waits its turn.

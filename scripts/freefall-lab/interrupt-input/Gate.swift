@@ -118,6 +118,7 @@ final class StopGate: EventPoster {
     }
 
     /// Stop was pressed. Never waits: at most the event being posted right now still goes out.
+    /// What is held stays down until `stop()`, so call that next.
     func requestStop() { setRequested(true) }
 
     /// Stop, let go of what this gate pressed, and say what is known. Safe to call again.
