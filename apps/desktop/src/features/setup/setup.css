@@ -3,19 +3,43 @@
   inset: var(--window-titlebar-height) 0 0;
   /* Over every layer of the app, under the window's own title bar. */
   z-index: 120;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
   background: var(--main);
   color: var(--text);
   font-size: var(--text-base);
   line-height: var(--leading-normal);
-  outline: none;
 }
 
-.setup__drag {
-  position: fixed;
-  inset: 0 0 auto;
-  height: 40px;
+/* A row of its own for the traffic lights, so scrolled text never runs under them. */
+.setup__titlebar {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  height: 44px;
   -webkit-app-region: drag;
+}
+
+/* Text fades out below it instead of being cut off. */
+.setup__titlebar::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: var(--space-4);
+  background: linear-gradient(var(--main), transparent);
+  pointer-events: none;
+}
+
+.setup__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* It only has the focus so that keys scroll it. */
+.setup .setup__scroll:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .setup__content {
@@ -23,7 +47,7 @@
   gap: var(--space-4);
   width: min(600px, 100%);
   margin: 0 auto;
-  padding: 64px var(--space-6) var(--space-8);
+  padding: var(--space-5) var(--space-6) var(--space-8);
 }
 
 .setup p,
@@ -54,8 +78,45 @@
 .setup__step-title {
   display: flex;
   gap: var(--space-2);
+  align-items: center;
   font-size: var(--text-lg);
   font-weight: var(--font-semibold);
+}
+
+.setup__number {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-round);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+
+/* Filled while someone still has to do it. */
+.setup__step[data-required="true"][data-done="false"] .setup__number {
+  border-color: var(--button-primary-border);
+  background: var(--button-primary-bg);
+  color: var(--button-primary-ink);
+}
+
+.setup__step[data-done="true"] .setup__number {
+  border-color: transparent;
+  background: var(--success-tint-bg);
+}
+
+/* An optional step that is done steps back behind the ones that are left. */
+.setup__step[data-required="false"][data-done="true"] {
+  border-color: var(--border-light);
+  background: var(--overlay-subtle);
+}
+
+.setup__step[data-required="false"][data-done="true"] .setup__step-title {
+  color: var(--muted-strong);
+  font-size: var(--text-base);
 }
 
 .setup__path {
@@ -80,6 +141,18 @@
 .setup__form .settings-search {
   width: 100%;
   min-width: 0;
+}
+
+/* As a disabled primary button looks, so the whole row is off in one way. */
+.setup__form .settings-search:disabled {
+  opacity: 1;
+  border-color: var(--button-primary-disabled-border);
+  background: var(--button-primary-disabled-bg);
+  color: var(--button-primary-disabled-ink);
+}
+
+.setup__form .settings-search:disabled::placeholder {
+  color: inherit;
 }
 
 .setup__link {
@@ -128,21 +201,72 @@
   display: grid;
 }
 
-.setup__drive {
-  align-items: start;
-  padding-top: var(--space-2);
+/* Once the screen works, what is allowed fits on one line. */
+.setup__permissions[data-compact="true"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  padding: 0;
+}
+
+.setup__permissions[data-compact="true"] li[data-allowed="true"] {
+  grid-template-columns: 16px auto;
+  color: var(--muted);
+}
+
+.setup__permissions[data-compact="true"] li[data-allowed="false"] {
+  flex: 1 0 100%;
+}
+
+.setup__permissions ~ .setup__drive {
+  margin-top: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-default);
+}
+
+.setup__mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.setup__badge:not(:empty) {
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--overlay-active);
+  color: var(--text-strong);
+  font-size: var(--text-sm);
+}
+
+.setup__drive[data-allowed="true"] .setup__badge {
+  background: var(--success-tint-bg);
+}
+
+/* No ticks above it to line up with yet. */
+.setup__drive[data-first="true"] {
+  grid-template-columns: 1fr;
+}
+
+.setup__drive > div:not(.setup__modes) {
+  display: grid;
+  gap: var(--space-1);
 }
 
 .setup__modes {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  padding-top: var(--space-1);
 }
 
-.setup__drive > div {
+.setup__callout {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  justify-items: start;
+  padding: var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
 }
 
 .setup__install {
@@ -152,13 +276,19 @@
 
 .setup__install .setup__modes {
   align-items: center;
+  padding-top: var(--space-1);
+}
+
+.setup__status {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
 }
 
 .setup__status,
 .setup__level {
-  margin: 0;
   color: var(--text-strong);
-  text-align: right;
 }
 
 .setup__footer {
@@ -168,7 +298,17 @@
   justify-content: space-between;
 }
 
-.setup__status .button {
+/* Quieter than the way forward beside it. */
+.setup__footer .setup__link {
+  color: var(--muted);
+}
+
+.setup__footer .setup__link:hover {
+  color: var(--text-strong);
+}
+
+.setup__status .button,
+.setup__modes .button {
   flex-shrink: 0;
 }
 

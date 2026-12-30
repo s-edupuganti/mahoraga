@@ -89,7 +89,7 @@ test("setup puts Freefall in Drive without anyone opening Freefall", async () =>
     });
 
     await test.step("Drive gets a tick once Freefall says so", async () => {
-      await becomes("Drive is on.");
+      await becomes("Drive is on");
       await expect(drive).toHaveAttribute("data-allowed", "true");
       await expect(useDrive).toHaveCount(0);
       await expect(setup.getByText("Ready. Your chats can use the screen.")).toBeVisible();
@@ -102,7 +102,7 @@ test("setup puts Freefall in Drive without anyone opening Freefall", async () =>
         mode: "background",
       });
       freefall.setMode("background");
-      await becomes("Background is on.");
+      await becomes("Background is on");
       await expect(useBackground).toHaveCount(0);
       await expect(useDrive).toBeEnabled();
       await capture("background");

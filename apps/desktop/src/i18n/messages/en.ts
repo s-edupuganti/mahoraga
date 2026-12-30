@@ -326,6 +326,8 @@ export const en = {
   "settings.common.cancel": "Cancel",
   "setup.title": "Set up Mahoraga",
   "setup.intro": "A few short steps, and you can start chatting.",
+  "setup.step": "Step {number}",
+  "setup.step.done": "Step {number}, done",
   "setup.folder.title": "Choose a folder to work in",
   "setup.folder.body":
     "The agent starts here. It can work in other folders too, as far as your permission level allows.",
@@ -333,9 +335,10 @@ export const en = {
   "setup.folder.change": "Choose a different folder",
   "setup.model.title": "Connect a model",
   "setup.model.body": "Paste a key from your AI provider. We try it before saving it.",
-  "setup.model.needsFolder": "Choose a folder in the step above first.",
+  "setup.model.needsFolder": "Choose a folder in step 1 first.",
   "setup.model.provider": "Provider",
   "setup.model.key": "{name} API key",
+  "setup.model.anyKey": "API key",
   "setup.model.connect": "Connect",
   "setup.model.connecting": "Trying the key…",
   "setup.model.signIn": "Sign in to {name} instead",
@@ -379,20 +382,25 @@ export const en = {
   "setup.screen.status.ready": "Ready. Your chats can use the screen.",
   "setup.screen.practising":
     "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, pick a mode below.",
-  "setup.screen.drive": "Drive mode (recommended)",
-  "setup.screen.drive.why": "Uses your real mouse and keyboard while it works. Esc twice stops it.",
+  "setup.screen.mode": "Freefall’s mode",
+  "setup.screen.mode.why":
+    "Drive (recommended) uses your real mouse and keyboard; Esc twice stops it. Background leaves them to you, but does not work in every app.",
+  "setup.screen.drive.why": "Uses your real mouse and keyboard. Esc twice stops it.",
   "setup.screen.background.why":
-    "Background leaves your mouse and keyboard to you, but does not work in every app.",
+    "Leaves your mouse and keyboard to you, but does not work in every app.",
+  "setup.screen.guide.why": "Points at things, but never clicks or types.",
   "setup.screen.shares":
     "Pictures of your screen go only to the model you choose in Mahoraga. Freefall itself sends nothing.",
   "setup.screen.restarts": "Changing this restarts Freefall.",
   "setup.screen.useDrive": "Turn on Drive",
   "setup.screen.useBackground": "Use Background",
-  "setup.screen.mode.drive": "Drive is on.",
-  "setup.screen.mode.background": "Background is on.",
-  "setup.screen.mode.guide": "Guide is on: it points at things, but never clicks or types.",
+  "setup.screen.mode.drive": "Drive is on",
+  "setup.screen.mode.background": "Background is on",
+  "setup.screen.mode.guide": "Guide is on",
   "setup.level.drive":
     "Drive lets the agent run commands, edit files and control the screen. Mahoraga checks commands and tool names. It asks each time it recognises risks like deleting, publishing or sending, but can miss actions inside scripts. Pick a lower level for more checks.",
+  "setup.level.apart":
+    "Freefall’s mode above is how it clicks. This level is whether the agent may click without asking you.",
   "setup.level.start":
     "The agent starts at “{level}”. You can change this any time beside the message box.",
   "setup.settings": "Open full settings",

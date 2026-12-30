@@ -175,7 +175,7 @@ test("a first launch with no folder starts by choosing one", async () => {
     const setup = window.getByTestId("setup");
     const key = setup.locator("input[type=password]");
     await expect(key).toBeDisabled();
-    const needsFolder = setup.getByText("Choose a folder in the step above first.");
+    const needsFolder = setup.getByText("Choose a folder in step 1 first.");
     await expect(needsFolder).toBeVisible();
     await stubNextOpenDialog(harness, [workspace]);
     await setup.getByRole("button", { name: "Choose folder" }).click();

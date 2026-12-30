@@ -26,10 +26,10 @@ import { ScreenModelRow } from "../settings/screen-model-row";
 const PROVIDER_IDS = ["openai", "google", "openrouter", "anthropic"];
 
 /** What a person reads for each mode in which Freefall does more than practise. */
-const MODE_TEXT: Readonly<Record<string, MessageKey>> = {
-  drive: "setup.screen.mode.drive",
-  background: "setup.screen.mode.background",
-  guide: "setup.screen.mode.guide",
+const MODES: Readonly<Record<string, { readonly name: MessageKey; readonly why: MessageKey }>> = {
+  drive: { name: "setup.screen.mode.drive", why: "setup.screen.drive.why" },
+  background: { name: "setup.screen.mode.background", why: "setup.screen.background.why" },
+  guide: { name: "setup.screen.mode.guide", why: "setup.screen.guide.why" },
 };
 
 interface SetupViewProps {
@@ -57,6 +57,8 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
       (model) => model.providerId === defaultProvider && model.modelId === defaultModelId,
     )?.label ?? defaultModelId;
 
+  const level = effectivePermissionLevel(state);
+
   useEffect(() => dialogRef.current?.focus(), []);
 
   const chooseFolder = () => {
@@ -75,106 +77,115 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
   };
 
   return (
-    <div
-      aria-labelledby="setup-title"
-      aria-modal="true"
-      className="setup"
-      data-testid="setup"
-      ref={dialogRef}
-      role="dialog"
-      tabIndex={-1}
-      onKeyDown={(event) => {
-        if (event.key === "Tab") trapDialogFocus(event, dialogRef.current);
-      }}
-    >
-      <div className="setup__drag" />
-      <div className="setup__content">
-        <header>
-          <h1 className="setup__title" id="setup-title">
-            {t("setup.title")}
-          </h1>
-          <p className="setup__muted">{t("setup.intro")}</p>
-        </header>
+    <div className="setup">
+      <div className="setup__titlebar" />
+      <div
+        aria-labelledby="setup-title"
+        aria-modal="true"
+        className="setup__scroll"
+        data-testid="setup"
+        ref={dialogRef}
+        role="dialog"
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (event.key === "Tab") trapDialogFocus(event, dialogRef.current);
+        }}
+      >
+        <div className="setup__content">
+          <header>
+            <h1 className="setup__title" id="setup-title">
+              {t("setup.title")}
+            </h1>
+            <p className="setup__muted">{t("setup.intro")}</p>
+          </header>
 
-        <Step
-          title={t("setup.folder.title")}
-          body={t("setup.folder.body")}
-          done={Boolean(workspace)}
-        >
-          {workspace ? <p className="setup__path">{workspace.path}</p> : null}
-          <button
-            className={`button ${workspace ? "button--ghost" : "button--primary"} setup__choose`}
-            type="button"
-            onClick={chooseFolder}
+          <Step
+            number={1}
+            required
+            title={t("setup.folder.title")}
+            body={t("setup.folder.body")}
+            done={Boolean(workspace)}
           >
-            {workspace ? t("setup.folder.change") : t("setup.folder.choose")}
-          </button>
-        </Step>
+            {workspace ? <p className="setup__path">{workspace.path}</p> : null}
+            <button
+              className={`button ${workspace ? "button--ghost" : "button--primary"} setup__choose`}
+              type="button"
+              onClick={chooseFolder}
+            >
+              {workspace ? t("setup.folder.change") : t("setup.folder.choose")}
+            </button>
+          </Step>
 
-        <Step title={t("setup.model.title")} body={t("setup.model.body")} done={connected}>
-          {connected ? (
-            <>
-              <p role="status">{t("setup.model.connected", { name: modelLabel ?? "" })}</p>
-              <ScreenModel
+          <Step
+            number={2}
+            required
+            title={t("setup.model.title")}
+            body={t("setup.model.body")}
+            done={connected}
+          >
+            {connected ? (
+              <>
+                <p role="status">{t("setup.model.connected", { name: modelLabel ?? "" })}</p>
+                <ScreenModel
+                  api={api}
+                  models={runtime?.models}
+                  choice={state.screenModel}
+                  onState={onState}
+                />
+              </>
+            ) : (
+              <ConnectModel
                 api={api}
-                models={runtime?.models}
-                choice={state.screenModel}
+                providers={runtime?.providers ?? []}
+                workspaceId={workspace?.id}
                 onState={onState}
               />
-            </>
-          ) : (
-            <ConnectModel
-              api={api}
-              providers={runtime?.providers ?? []}
-              workspaceId={workspace?.id}
-              onState={onState}
+            )}
+          </Step>
+
+          <ScreenStep api={api} screen={screen} />
+
+          <Step number={4} title={t("permissionLevel.title")} body={t("permissionLevel.body")}>
+            {screen.mode && (screen.mode === "drive") !== (level === "drive") ? (
+              <p className="setup__muted">{t("setup.level.apart")}</p>
+            ) : null}
+            {level === "drive" ? (
+              <p data-testid="setup-level-note">{t("setup.level.drive")}</p>
+            ) : null}
+            <PermissionLevelPicker
+              state={state}
+              onChange={(next) => {
+                api.setPermissionLevel(next).then(onState, (error: unknown) => {
+                  console.error("[setup] setPermissionLevel failed", error);
+                });
+              }}
             />
-          )}
-        </Step>
+          </Step>
 
-        <ScreenStep api={api} screen={screen} />
-
-        <Step title={t("permissionLevel.title")} body={t("permissionLevel.body")}>
-          {effectivePermissionLevel(state) === "drive" ? (
-            <p data-testid="setup-level-note">{t("setup.level.drive")}</p>
-          ) : null}
-          <PermissionLevelPicker
-            state={state}
-            onChange={(level) => {
-              api.setPermissionLevel(level).then(onState, (error: unknown) => {
-                console.error("[setup] setPermissionLevel failed", error);
-              });
-            }}
-          />
-        </Step>
-
-        <p className="setup__level" data-testid="setup-level-start">
-          {t("setup.level.start", {
-            level: t(`permissionLevel.${effectivePermissionLevel(state)}.short`),
-          })}
-        </p>
-        <footer className="setup__footer">
-          <button
-            className="button button--ghost"
-            type="button"
-            onClick={() => onClose("settings")}
-          >
-            {t("setup.settings")}
-          </button>
-          {connected ? (
-            <button
-              className="button button--primary"
-              type="button"
-              onClick={() => onClose("new-thread")}
-            >
-              {t("setup.start")}
+          <p className="setup__level" data-testid="setup-level-start">
+            {t("setup.level.start", {
+              level: t(`permissionLevel.${level}.short`),
+            })}
+          </p>
+          <footer className="setup__footer">
+            <button className="setup__link" type="button" onClick={() => onClose("settings")}>
+              {t("setup.settings")}
             </button>
-          ) : (
-            <button className="button button--ghost" type="button" onClick={() => onClose()}>
-              {t("setup.skip")}
-            </button>
-          )}
-        </footer>
+            {connected ? (
+              <button
+                className="button button--primary"
+                type="button"
+                onClick={() => onClose("new-thread")}
+              >
+                {t("setup.start")}
+              </button>
+            ) : (
+              <button className="button button--ghost" type="button" onClick={() => onClose()}>
+                {t("setup.skip")}
+              </button>
+            )}
+          </footer>
+        </div>
       </div>
     </div>
   );
@@ -192,18 +203,29 @@ function isUnused(state: DesktopAppState, workspaceId: string): boolean {
 }
 
 function Step(props: {
+  readonly number: number;
+  /** Someone who only wants to chat needs this one, so it stands out until it is done. */
+  readonly required?: boolean;
   readonly title: string;
-  readonly body: string;
+  readonly body?: string;
   readonly done?: boolean;
   readonly children: ReactNode;
 }) {
+  const { t } = useTranslation();
+  const { number, required = false, done = false } = props;
   return (
-    <section className="setup__step">
+    <section className="setup__step" data-done={done} data-required={required}>
       <h2 className="setup__step-title">
+        <span
+          aria-label={t(done ? "setup.step.done" : "setup.step", { number })}
+          className="setup__number"
+          role="img"
+        >
+          {done ? <Tick /> : number}
+        </span>
         {props.title}
-        {props.done ? <Tick /> : null}
       </h2>
-      <p className="setup__muted">{props.body}</p>
+      {props.body ? <p className="setup__muted">{props.body}</p> : null}
       {props.children}
     </section>
   );
@@ -238,6 +260,7 @@ function ConnectModel(props: {
   );
   const provider = providers.find((entry) => entry.id === providerId);
   const name = provider?.name ?? "";
+  const keyLabel = provider ? t("setup.model.key", { name }) : t("setup.model.anyKey");
 
   const run = (kind: "key" | "sign-in", action: () => Promise<DesktopAppState>) => {
     setPending(kind);
@@ -281,6 +304,7 @@ function ConnectModel(props: {
           setError(undefined);
         }}
       >
+        {provider ? null : <option value={providerId}>{t("setup.model.provider")}</option>}
         {providers.map((entry) => (
           <option key={entry.id} value={entry.id}>
             {entry.name}
@@ -288,11 +312,11 @@ function ConnectModel(props: {
         ))}
       </select>
       <input
-        aria-label={t("setup.model.key", { name })}
+        aria-label={keyLabel}
         autoComplete="off"
         className="settings-search"
         disabled={disabled}
-        placeholder={t("setup.model.key", { name })}
+        placeholder={keyLabel}
         type="password"
         value={apiKey}
         onChange={(event) => setApiKey(event.target.value)}
@@ -386,7 +410,7 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
     ) : null;
   if (status === "not-installed") {
     return (
-      <Step title={t("setup.screen.title")} body={t("setup.screen.install.body")} done={false}>
+      <Step number={3} title={t("setup.screen.title")} body={t("setup.screen.install.body")}>
         <InstallScreenApp api={api} percent={screen.installing} />
       </Step>
     );
@@ -394,40 +418,19 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
   const update = screen.outdated ? <UpdateScreenApp api={api} version={screen.outdated} /> : null;
   if (needsChoice) {
     return (
-      <Step title={t("setup.screen.title")} body={t("setup.screen.choose")} done={false}>
+      <Step number={3} title={t("setup.screen.title")} body={t("setup.screen.choose")}>
         {update}
         {modes}
       </Step>
     );
   }
   return (
-    <Step title={t("setup.screen.title")} body={t("setup.screen.body")} done={usable}>
-      <ul className="setup__permissions">
-        {SCREEN_PERMISSIONS.map((permission) => {
-          const name = t(`setup.screen.${permission}`);
-          const allowed = screen.allowed[permission];
-          return (
-            <li key={permission} data-allowed={allowed} data-testid={`setup-${permission}`}>
-              <span className="setup__mark">{allowed ? <Tick /> : null}</span>
-              <span>
-                {name}
-                <span className="setup__muted">{t(`setup.screen.${permission}.why`)}</span>
-              </span>
-              {allowed ? (
-                <span className="setup__muted">{t("setup.screen.allowed")}</span>
-              ) : (
-                <button
-                  className="button button--ghost"
-                  type="button"
-                  onClick={() => openPermission(permission)}
-                >
-                  {t("setup.screen.allow", { name })}
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+    <Step
+      number={3}
+      title={t("setup.screen.title")}
+      body={usable ? undefined : t("setup.screen.body")}
+      done={usable}
+    >
       <div className="setup__status">
         <span role="status">
           {screen.status === "failed"
@@ -452,6 +455,36 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
           {openError}
         </p>
       ) : null}
+      <ul className="setup__permissions" data-compact={usable}>
+        {SCREEN_PERMISSIONS.map((permission) => {
+          const name = t(`setup.screen.${permission}`);
+          const allowed = screen.allowed[permission];
+          return (
+            <li key={permission} data-allowed={allowed} data-testid={`setup-${permission}`}>
+              <span className="setup__mark">{allowed ? <Tick /> : null}</span>
+              <span>
+                {name}
+                {usable && allowed ? null : (
+                  <span className="setup__muted">{t(`setup.screen.${permission}.why`)}</span>
+                )}
+              </span>
+              {allowed ? (
+                usable ? null : (
+                  <span className="setup__muted">{t("setup.screen.allowed")}</span>
+                )
+              ) : (
+                <button
+                  className="button button--ghost"
+                  type="button"
+                  onClick={() => openPermission(permission)}
+                >
+                  {t("setup.screen.allow", { name })}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
       {update}
       {modes}
     </Step>
@@ -521,8 +554,8 @@ function UpdateScreenApp(props: { readonly api: PiDesktopApi; readonly version: 
   const { t } = useTranslation();
   const wanted = FREEFALL_VERSION;
   return (
-    <div className="setup__status" data-testid="setup-outdated">
-      <span>{t("setup.screen.outdated", { version: props.version, wanted })}</span>
+    <div className="setup__callout" data-testid="setup-outdated">
+      <p>{t("setup.screen.outdated", { version: props.version, wanted })}</p>
       <button
         className="button button--ghost"
         type="button"
@@ -543,55 +576,71 @@ function ScreenModes(props: {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const driving = props.mode === "drive";
-  const modeText = MODE_TEXT[props.mode ?? ""];
-  const use = (mode: ScreenSetupMode) => {
+  const mode = MODES[props.mode ?? ""];
+  const picked = props.mode === "drive" || props.mode === "background";
+  const use = (next: ScreenSetupMode) => {
     setBusy(true);
     setError(undefined);
     props.api
-      .useScreenMode(mode)
+      .useScreenMode(next)
       .catch((cause: unknown) => setError(ipcErrorText(cause)))
       .finally(() => setBusy(false));
   };
+  // One button fits beside the words; two go under them.
+  const buttons = (
+    <div className="setup__modes">
+      {props.mode === "drive" ? null : (
+        <button
+          className={`button ${picked ? "button--ghost" : "button--primary"}`}
+          title={t("setup.screen.drive.why")}
+          type="button"
+          disabled={busy}
+          onClick={() => use("drive")}
+        >
+          {t("setup.screen.useDrive")}
+        </button>
+      )}
+      {props.mode === "background" ? null : (
+        <button
+          className="button button--ghost"
+          title={t("setup.screen.background.why")}
+          type="button"
+          disabled={busy}
+          onClick={() => use("background")}
+        >
+          {t("setup.screen.useBackground")}
+        </button>
+      )}
+    </div>
+  );
   return (
-    <div className="setup__drive" data-allowed={driving} data-testid="setup-drive">
-      <span className="setup__mark">{driving ? <Tick /> : null}</span>
+    <div
+      className="setup__drive"
+      data-allowed={picked}
+      data-first={props.first}
+      data-testid="setup-drive"
+    >
+      {props.first ? null : <span className="setup__mark">{picked ? <Tick /> : null}</span>}
       <div>
-        {t("setup.screen.drive")}
-        <p className="setup__muted">{t("setup.screen.drive.why")}</p>
-        <p className="setup__muted">{t("setup.screen.background.why")}</p>
-        <p role="status">{modeText ? t(modeText) : null}</p>
+        <span className="setup__mode">
+          {t("setup.screen.mode")}
+          <span className="setup__badge" role="status">
+            {mode ? t(mode.name) : null}
+          </span>
+        </span>
         <p className="setup__muted">
-          {props.first ? t("setup.screen.shares") : t("setup.screen.restarts")}
+          {t(mode?.why ?? "setup.screen.mode.why")}{" "}
+          {props.first ? null : t("setup.screen.restarts")}
         </p>
-        <div className="setup__modes">
-          {driving ? null : (
-            <button
-              className="button button--primary"
-              type="button"
-              disabled={busy}
-              onClick={() => use("drive")}
-            >
-              {t("setup.screen.useDrive")}
-            </button>
-          )}
-          {props.mode === "background" ? null : (
-            <button
-              className="button button--ghost"
-              type="button"
-              disabled={busy}
-              onClick={() => use("background")}
-            >
-              {t("setup.screen.useBackground")}
-            </button>
-          )}
-        </div>
-        {error ? (
-          <p className="setup__error" role="alert">
-            {error}
-          </p>
-        ) : null}
+        {props.first ? <p className="setup__muted">{t("setup.screen.shares")}</p> : null}
+        {picked ? null : buttons}
       </div>
+      {picked ? buttons : null}
+      {error ? (
+        <p className="setup__error" role="alert">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

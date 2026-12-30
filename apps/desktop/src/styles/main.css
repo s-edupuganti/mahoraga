@@ -2172,7 +2172,7 @@
 .permission-level input {
   flex-shrink: 0;
   margin: 3px 0 0;
-  accent-color: var(--accent);
+  accent-color: var(--text-strong);
 }
 
 .permission-level > span {

@@ -184,8 +184,11 @@ export const zhCN: Partial<Messages> = {
   "settings.general.logs.description":
     "记录应用做了什么，便于查找问题。不含密钥和消息内容。在这台 Mac 上保留两周。",
   "settings.general.logs.open": "打开日志文件夹",
+  "setup.step": "第 {number} 步",
+  "setup.step.done": "第 {number} 步，已完成",
   "setup.folder.change": "选择其他文件夹",
-  "setup.model.needsFolder": "请先在上一步中选择文件夹。",
+  "setup.model.needsFolder": "请先在第 1 步中选择文件夹。",
+  "setup.model.anyKey": "API 密钥",
   "setup.screenModel.title": "为屏幕使用其他模型（可选）",
   "setup.screenModel.more":
     "列表中是已连接且能识别图片的模型。要添加其他公司的模型，请在“设置 > 提供商”中连接。",
@@ -205,22 +208,26 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.outdated":
     "你的 Freefall 版本是 {version}。Mahoraga 适用于 {wanted} 或更高版本，请更新：退出 Freefall，然后用新版本替换“应用程序”中的旧版本。",
   "setup.screen.update": "获取 Freefall {wanted}",
-  "setup.screen.drive": "Drive（接管）模式（推荐）",
-  "setup.screen.drive.why": "工作时会使用你真实的鼠标和键盘。连按两次 Esc 即可停止。",
+  "setup.screen.mode": "Freefall 的模式",
+  "setup.screen.mode.why":
+    "Drive（推荐）会使用你真实的鼠标和键盘，连按两次 Esc 即可停止。Background（后台）不占用它们，但并非在所有应用中都有效。",
+  "setup.screen.drive.why": "使用你真实的鼠标和键盘。连按两次 Esc 即可停止。",
+  "setup.screen.guide.why": "会指出位置，但不会点击或输入。",
   "setup.screen.choose":
     "可选。Mahoraga 通过 Freefall 使用屏幕。选择工作方式，Mahoraga 会为你完成设置。",
-  "setup.screen.background.why":
-    "Background（后台）模式不占用你的鼠标和键盘，但并非在所有应用中都有效。",
+  "setup.screen.background.why": "不占用你的鼠标和键盘，但并非在所有应用中都有效。",
   "setup.screen.shares":
     "屏幕图像只会发送给你在 Mahoraga 中选择的模型。Freefall 本身不发送任何内容。",
   "setup.screen.restarts": "更改此项会重新启动 Freefall。",
   "setup.screen.useDrive": "开启 Drive",
   "setup.screen.useBackground": "使用 Background",
-  "setup.screen.mode.drive": "Drive 已开启。",
-  "setup.screen.mode.background": "Background 已开启。",
-  "setup.screen.mode.guide": "Guide 已开启：它会指出位置，但不会点击或输入。",
+  "setup.screen.mode.drive": "Drive 已开启",
+  "setup.screen.mode.background": "Background 已开启",
+  "setup.screen.mode.guide": "Guide 已开启",
   "setup.level.drive":
     "在 Drive 级别，智能体可以运行命令、更改文件和控制屏幕。Mahoraga 会检查命令和工具名称，每次识别出删除、发布或发送等风险时都会询问，但可能漏掉脚本中的操作。选择较低的级别可增加确认次数。",
+  "setup.level.apart":
+    "上面的 Freefall 模式决定它如何点击。这里的级别决定智能体能否不经询问就点击。",
   "setup.level.start": "智能体将以“{level}”开始。你可以随时在消息框旁更改。",
   "permissionLevel.title": "权限级别",
   "permissionLevel.body":
