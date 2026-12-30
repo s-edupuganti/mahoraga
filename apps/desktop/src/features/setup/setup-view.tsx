@@ -418,7 +418,16 @@ function ScreenStep({ api, screen }: { readonly api: PiDesktopApi; readonly scre
   const modes = (
     <>
       {needsChoice || status === "failed" || screen.mode !== undefined ? (
-        <ScreenModes api={api} mode={screen.mode} first={needsChoice} onError={setModeError} />
+        <ScreenModes
+          api={api}
+          mode={screen.mode}
+          first={needsChoice}
+          onError={(message) => {
+            // A new choice also retires what an earlier restart said.
+            setOpenError(undefined);
+            setModeError(message);
+          }}
+        />
       ) : null}
       {modeError ? (
         <p className="setup__error" role="alert">

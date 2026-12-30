@@ -112,9 +112,8 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
       changing++;
       armDeadline();
       starts = modeReads = 0;
-      setScreen((current) =>
-        current?.mode ? { ...current, status: "starting", mode: undefined } : current,
-      );
+      // Reads wait for the restart, so show it here. A failed or stopped one has no mode.
+      setScreen((current) => current && { ...current, status: "starting", mode: undefined });
       return action.finally(() => {
         changing--;
         if (!live || changing) return;
