@@ -21,9 +21,15 @@ interface StatusSource {
  * A successful status only advances to Mahoraga's existing permission checks. */
 export function createDriveStatus(source: StatusSource): ScreenDriver<unknown>["status"] {
   const now = source.now ?? (() => performance.now());
+  // Keep the newest probe even once it settles, so an older healthy reply
+  // cannot supersede a newer denial. Retiring the binding releases its entry.
+  const latest = new WeakMap<ScreenBinding, ScreenStatusEvidence["request"]>();
   return async (binding, signal) => {
     signal.throwIfAborted();
+    const request = Object.freeze({ op: "status", probe: randomUUID() });
+    latest.set(binding, request);
     const before = source.current();
+    signal.throwIfAborted();
     if (before.unresolvedAction !== undefined) return { binding, decision: "unverified" };
     if (before.binding !== binding) return { binding, decision: "stale" };
     const { target } = binding;
@@ -39,10 +45,10 @@ export function createDriveStatus(source: StatusSource): ScreenDriver<unknown>["
     )
       return { binding, decision: "unknown" };
 
-    const request = Object.freeze({ op: "status", probe: randomUUID() });
     const start = now();
-    if (!Number.isFinite(start) || start < 0) return { binding, decision: "unknown" };
     signal.throwIfAborted();
+    if (latest.get(binding) !== request) return { binding, decision: "stale" };
+    if (!Number.isFinite(start) || start < 0) return { binding, decision: "unknown" };
     // Do not rely on transport respecting cancellation. Use the same hard
     // ceiling as the companion even if a caller supplies a larger freshness budget.
     const limit = Math.min(5_000, maxAgeMs);
@@ -51,21 +57,26 @@ export function createDriveStatus(source: StatusSource): ScreenDriver<unknown>["
     signal.addEventListener("abort", cancel, { once: true });
     const deadline = setTimeout(() => controller.abort(), limit);
     let answer: Awaited<ReturnType<StatusSource["request"]>> | undefined;
+    let interrupt: (() => void) | undefined;
     try {
-      const interrupted = new Promise<undefined>((resolve) =>
-        controller.signal.addEventListener("abort", () => resolve(undefined), { once: true }),
-      );
+      const interrupted = new Promise<undefined>((resolve) => {
+        interrupt = () => resolve(undefined);
+        controller.signal.addEventListener("abort", interrupt, { once: true });
+      });
       answer = await Promise.race([interrupted, source.request(port, request, controller.signal)]);
     } catch {
       // Transport diagnostics may include local paths. Keep them out of receipts.
     } finally {
       clearTimeout(deadline);
       signal.removeEventListener("abort", cancel);
+      if (interrupt) controller.signal.removeEventListener("abort", interrupt);
     }
     signal.throwIfAborted();
     const after = source.current();
+    signal.throwIfAborted();
     const elapsed = now() - start;
     signal.throwIfAborted();
+    if (latest.get(binding) !== request) return { binding, decision: "stale" };
     if (after.unresolvedAction !== undefined) return { binding, decision: "unverified" };
     if (after.binding !== binding) return { binding, decision: "stale" };
     if (!Number.isFinite(elapsed) || elapsed < 0) return { binding, decision: "unknown" };

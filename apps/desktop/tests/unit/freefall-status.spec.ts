@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -261,4 +261,64 @@ test("abort rejects with the caller reason before connect or during a stalled re
   expect(call(0).signal.aborted).toBe(true);
   call(0).resolve({ port, reply: { value: ready(call(0).probe) } });
   expect(pending).toHaveLength(1);
+});
+
+test("a synchronous abort while reading current ownership wins over a stale or held result", async () => {
+  for (const state of [{ binding: pin() }, { unresolvedAction: true }]) {
+    const stop = new AbortController();
+    const reason = new Error("Stopped");
+    let calls = 0;
+    const status = createDriveStatus({
+      current: () => {
+        stop.abort(reason);
+        return state;
+      },
+      request: async () => {
+        calls++;
+        return { port, reply: null };
+      },
+    });
+    await expect(status(pin(), stop.signal)).rejects.toBe(reason);
+    expect(calls).toBe(0);
+  }
+});
+
+test("settled transports keep no abort listeners and are not cancelled", async () => {
+  for (const outcome of ["reply", "reject", "throw"]) {
+    const binding = pin();
+    const caller = new AbortController();
+    const retained: AbortSignal[] = [];
+    const status = createDriveStatus({
+      current: () => ({ binding }),
+      request: (_, request, inner) => {
+        retained.push(inner);
+        if (outcome === "throw") throw new Error("Before connect");
+        if (outcome === "reject") return Promise.reject(new Error("Connection lost"));
+        return Promise.resolve({ port, reply: { value: ready(request.probe) } });
+      },
+    });
+    expect((await status(binding, caller.signal)).decision).toBe(
+      outcome === "reply" ? "check_permission" : "disconnected",
+    );
+    expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+    expect(retained).toHaveLength(1);
+    for (const inner of retained) {
+      expect(getEventListeners(inner, "abort")).toHaveLength(0);
+      expect(inner.aborted).toBe(false);
+    }
+  }
+});
+
+test("a newer denial supersedes a late healthy reply for the exact same binding", async () => {
+  const { state, status, call } = fixture();
+  const { binding } = state;
+  const first = status(binding, signal);
+  const last = status(binding, signal);
+  call(1).resolve({
+    port,
+    reply: { value: { ...ready(call(1).probe), blockedReason: "permission_denied" } },
+  });
+  expect(await last).toEqual({ binding, decision: "denied" });
+  call(0).resolve({ port, reply: { value: ready(call(0).probe) } });
+  expect(await first).toEqual({ binding, decision: "stale" });
 });
