@@ -13,7 +13,7 @@ import { isPacingWait } from "./screen-fast-tools";
 import type { ToolCallClass } from "./surface";
 
 const HINT =
-  "Freefall may ask outside this chat. Hover over its prompt to pause the countdown. Check the folder and action before choosing Now or Cancel.";
+  "Freefall may ask outside this chat. Check the folder and action before choosing Now or Cancel.";
 export const RETURN_UNCONFIRMED =
   "Return was not confirmed. Earlier input may have run. Stop and report what is uncertain. Do not repeat it or try another action.";
 const HOLD = notRunReason("screen", RETURN_UNCONFIRMED);

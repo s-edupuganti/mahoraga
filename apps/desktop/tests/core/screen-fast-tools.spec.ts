@@ -666,22 +666,42 @@ test("steering in the composer holds the old Save As reply before it reaches Fre
 });
 
 test("Go to Folder gives one non-interactive hint about Freefall's own prompt", async () => {
+  const hint =
+    "Freefall may ask outside this chat. Check the folder and action before choosing Now or Cancel.";
+  const lines = ["press cmd+shift+g"];
+  let release!: (reply: ScriptedReply) => void;
+  const second = new Promise<ScriptedReply>((resolve) => (release = resolve));
   const app = await setUp(["picked=drive"], () => [
     { tool: screen("observe"), args: {} },
-    { tool: "screen_do", args: { lines: ["press cmd+shift+g"] } },
-    { tool: screen("act"), args: { lines: ["press cmd+shift+g"] } },
+    { tool: "screen_do", args: { lines } },
+    second,
   ]);
   const harness = await app.launch("drive");
   try {
     const window = await harness.firstWindow();
     await createNamedThread(window, "Folder selection");
+    // A toast can expire before the second shortcut finishes. Count distinct
+    // deliveries across state pushes even if they never appear together.
+    const deliveries = await window.evaluateHandle(() => {
+      const notices = new Map<string, string>();
+      globalThis.window.piApp!.onStateChanged(({ sessionExtensionUiBySession }) => {
+        for (const ui of Object.values(sessionExtensionUiBySession))
+          for (const notice of ui.notices) notices.set(notice.id, notice.message);
+      });
+      return notices;
+    });
     await send(window, "Choose a folder");
+    await expect(window.getByTestId("extension-notice")).toHaveText([hint]);
+    release({ tool: screen("act"), args: { lines } });
     await expect(window.getByTestId("transcript")).toContainText("Finished: Choose a folder");
-    await expect(window.getByTestId("extension-notice")).toHaveText([
-      "Freefall may ask outside this chat. Hover over its prompt to pause the countdown. Check the folder and action before choosing Now or Cancel.",
-    ]);
+    const replies = app.requestsFor("Choose a folder").slice(2);
+    expect(replies).toHaveLength(2);
+    for (const reply of replies)
+      expect(newestTurn(reply).results.at(-1)?.content).toContain("press cmd+shift+g (ok)");
+    expect(await deliveries.evaluate((seen) => [...seen.values()])).toEqual([hint]);
     await expect(window.getByTestId("extension-dialog")).toHaveCount(0);
   } finally {
+    release({ text: "Cancelled" });
     await harness.close();
     await app.server.close();
   }
