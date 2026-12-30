@@ -28,7 +28,12 @@ async function launch(home: string, appPath?: string) {
     agentDir,
     scrubProviderEnv: true,
     testMode: "background",
-    envOverrides: { HOME: home, MAHORAGA_FREEFALL_APP: appPath, MAHORAGA_SETUP: "1" },
+    envOverrides: {
+      HOME: home,
+      MAHORAGA_FREEFALL_APP: appPath,
+      MAHORAGA_SETUP: "1",
+      MAHORAGA_LEVEL: undefined,
+    },
   });
 }
 
