@@ -143,11 +143,16 @@ for (const late of ["observe", "tasks"] as const) {
       await test.step("another takes its port, and the old answer comes after that", async () => {
         const answer = await freefall.hold(late);
         await freefall.replace({ mode: "background" });
-        // Mahoraga gives the old one five seconds, so this does not wait for Setup to redraw.
+        // Known to the main process, so the old answer comes second. This asks Freefall nothing: a
+        // new look for the mode is not due yet. The old one is waited for five seconds, and sending
+        // it fails after that.
         if (late === "observe") {
           await expect
-            .poll(freefall.refusedLooks, { timeout: 4_000, intervals: [50] })
-            .toBeGreaterThan(0);
+            .poll(() => window.evaluate(() => globalThis.window.piApp?.getScreenSetup()), {
+              timeout: 10_000,
+              intervals: [50],
+            })
+            .toMatchObject({ status: "needs-permission" });
         }
         await answer();
         await expect(setup.getByText(WAITING)).toBeVisible();

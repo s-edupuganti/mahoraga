@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server, type Socket } from "node:net";
+import { createServer, type Server } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -65,39 +65,40 @@ export async function makeFreefall(
   const support = join(home, "Library", "Application Support", "Freefall");
   await mkdir(support, { recursive: true });
   await mkdir(join(home, ".freefall"), { mode: 0o700 });
-  let accessibility = false;
-  let mode = "background";
+  const newBrain = (mode: string) => ({
+    token: needsToken ? randomBytes(32).toString("hex") : undefined,
+    accessibility: false,
+    mode,
+  });
+  let current = newBrain("background");
+  let replaced: typeof current | undefined;
   let answering = true;
-  const record = () =>
-    writeFile(
-      join(support, "readiness.json"),
-      JSON.stringify({ version: 1, screen_recording: true, accessibility }),
-    );
+  const readiness = join(support, "readiness.json");
+  const record = (file = readiness, { accessibility } = current) =>
+    writeFile(file, JSON.stringify({ version: 1, screen_recording: true, accessibility }));
   await record();
-  const newToken = () => (needsToken ? randomBytes(32).toString("hex") : undefined);
-  let token = newToken();
   const probes: number[] = [];
-  let held: { op: string; asked: (answer: () => Promise<void>) => void } | undefined;
-  let refusedLooks = 0;
-  const answerRequests = (socket: Socket) => {
+  let held: { op: string; taken: (answer: () => Promise<void>) => void } | undefined;
+  const brain: Server = createServer((socket) => {
     socket.once("data", (chunk: Buffer) => {
       const { op, token: sent } = JSON.parse(chunk.toString()) as { op: string; token?: string };
       if (op === "tasks") probes.push(Date.now());
       if (!answering) return void socket.destroy();
-      if (sent !== token) {
+      // A request belongs to the Freefall whose token it carries, also while one replaces another.
+      const asked = [current, replaced].find((one) => one && one.token === sent);
+      if (!asked) {
         socket.end(`${JSON.stringify({ error: "unauthorized" })}\n`);
         return;
       }
-      const blind = op === "observe" && !accessibility;
-      const value = op === "observe" ? { mode } : [];
+      const blind = op === "observe" && !asked.accessibility;
+      const value = op === "observe" ? { mode: asked.mode } : [];
       const reply = `${JSON.stringify(blind ? { error: "held" } : { value })}\n`;
-      if (blind) refusedLooks += 1;
       if (held?.op !== op) return void socket.end(reply);
-      const { asked } = held;
+      const { taken } = held;
       held = undefined;
       let gone = false;
       socket.once("close", () => (gone = true));
-      asked(
+      taken(
         () =>
           new Promise((sent, failed) => {
             if (gone) return failed(new Error("Mahoraga gave up on the held answer"));
@@ -105,14 +106,15 @@ export async function makeFreefall(
           }),
       );
     });
-  };
-  let brain: Server = createServer(answerRequests);
+  });
   const control = (at: number, kind: "sock" | "token") =>
     join(home, ".freefall", `control-${at}.${kind}`);
   const listen = async (at: number) => {
     // Freefall also replaces a socket file that was left there.
     await rm(control(at, "sock"), { force: true });
-    if (token) await writeFile(control(at, "token"), `${token}\n`, { mode: 0o600 });
+    if (current.token) {
+      await writeFile(control(at, "token"), `${current.token}\n`, { mode: 0o600 });
+    }
     await new Promise<void>((done) => brain.listen(control(at, "sock"), done));
   };
   const quit = () => new Promise<void>((done) => brain.close(() => done()));
@@ -127,11 +129,11 @@ export async function makeFreefall(
       await writeFile(stopped, "");
     },
     allow: async () => {
-      accessibility = true;
+      current.accessibility = true;
       await record();
     },
     setMode: (next: string) => {
-      mode = next;
+      current.mode = next;
     },
     /** Whether its brain answers, as only an open and set up Freefall's does. */
     answer: (next: boolean) => {
@@ -148,21 +150,20 @@ export async function makeFreefall(
      * fails when Mahoraga no longer waits for it.
      */
     hold: (op: "tasks" | "observe") =>
-      new Promise<() => Promise<void>>((asked) => (held = { op, asked })),
-    /** How often it was asked for a picture and had none to give. */
-    refusedLooks: () => refusedLooks,
+      new Promise<() => Promise<void>>((taken) => (held = { op, taken })),
     /**
      * Another Freefall takes over the same port, with its own token and mode and without the
-     * Accessibility permission. Answers the old one still holds stay open.
+     * Accessibility permission. The change is one step, so there is no moment without a Freefall.
      */
     replace: async (next: { readonly mode: string }) => {
-      brain.close();
-      accessibility = false;
-      mode = next.mode;
-      token = newToken();
-      await record();
-      brain = createServer(answerRequests);
-      await listen(port);
+      const brainAfter = newBrain(next.mode);
+      await record(`${readiness}~`, brainAfter);
+      const token = control(port, "token");
+      if (brainAfter.token) await writeFile(`${token}~`, `${brainAfter.token}\n`, { mode: 0o600 });
+      renameSync(`${readiness}~`, readiness);
+      if (brainAfter.token) renameSync(`${token}~`, token);
+      replaced = current;
+      current = brainAfter;
     },
     /** Its brain answers again after `quit`. */
     start: () => listen(port),

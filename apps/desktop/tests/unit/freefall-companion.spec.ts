@@ -995,12 +995,39 @@ test.describe("another Freefall on the same port", () => {
   test.fail("a late mode from the old one is not taken for the new one's", async () => {
     const { mac, companion, hold } = await readyInDrive();
     mac.now += 15_000;
+    mac.observe = { kind: "value", port: 8765, mode: "background" };
     const release = hold("observe");
     const look = companion.refreshMode();
     mac.observe = { kind: "value", port: 8765, mode: "guide" };
+    const checks = mac.probes.length;
     await companion.check();
+    expect(mac.probes).toHaveLength(checks + 1);
+    expect(companion.state()).toEqual(READY);
     release();
     await look;
-    expect(companion.mode()).not.toBe("drive");
+    expect(companion.mode()).not.toBe("background");
+  });
+
+  test("a late mode from the old one is dropped once the new one's denial is known", async () => {
+    const { mac, companion, hold } = await readyInDrive();
+    mac.now += 15_000;
+    const release = hold("observe");
+    const look = companion.refreshMode();
+    mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    mac.observe = { kind: "error", message: "held" };
+    await companion.check();
+    const denied = { status: "needs-permission", missing: ["accessibility"] };
+    expect(companion.state()).toEqual(denied);
+    release();
+    await look;
+    expect(companion.state()).toEqual(denied);
+    mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
+    mac.observe = { kind: "value", port: 8765, mode: "guide" };
+    await companion.check();
+    expect(companion.state()).toEqual(READY);
+    expect(companion.mode()).toBeUndefined();
+    await companion.refreshMode();
+    expect(companion.mode()).toBe("guide");
+    expect(mac.did).toEqual([]);
   });
 });
