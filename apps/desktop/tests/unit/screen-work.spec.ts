@@ -767,3 +767,15 @@ test("the delegated worker gets an oversized batch back without dispatch", async
   expect(pi.requests.eyes.at(-1)?.text).toContain("none ran");
   expect(pi.result()).toContain("1 not done");
 });
+
+test("Drive sends no part of a combined edit and checks each separately requested action", async () => {
+  const actions = ['open "TextEdit"', "press cmd+shift+t", 'type "example"', "press cmd+s"];
+  const combined = await startPi({ choice: EYES, chat: [handOver], eyes: [act(...actions)] });
+  await combined.session.prompt("Edit the document.");
+  expect(combined.steps).toEqual([]);
+  expect(combined.result()).toContain("1 not done");
+
+  const separate = await startPi({ chat: [look, ...actions.map((line) => act(line))] });
+  await separate.session.prompt("Edit the document.");
+  expect(separate.steps).toEqual(["look", ...actions.flatMap((line) => [line, "look"])]);
+});

@@ -36,6 +36,51 @@ import {
   type ScreenMode,
 } from "./surface";
 
+/** Open, New Document and TextEdit's plain/rich text toggle, in Freefall's key notation. */
+function changesTypingTarget(command: string): boolean {
+  if (/^open\b/i.test(command)) return true;
+  const keys = /^(?:press|hotkey|key|keypress)\b(.*)/i.exec(command)?.[1];
+  if (!keys) return false;
+  const combo = keys
+    .toLowerCase()
+    .replace(/[\s();`]/g, "")
+    .split("+", 4)
+    .map((key) => {
+      if (/^(?:command|meta|super|win|⌘|rightcmd|rightwin)$/.test(key)) return "cmd";
+      return key === "⇧" || key === "rightshift" ? "shift" : key;
+    })
+    .sort()
+    .join("+");
+  return combo === "cmd+n" || combo === "cmd+shift+t";
+}
+
+/** Freefall loses the previous focus evidence on a switch, even if the batch waits. */
+function actRefusal(
+  { toolName, input }: ToolCallEvent,
+  mode: ScreenMode | undefined,
+): string | undefined {
+  if (screenToolName(toolName) !== "act" || !("lines" in input)) return undefined;
+  const { lines } = input;
+  if (!Array.isArray(lines)) return undefined;
+  const oversized = batchRefusal(lines.length);
+  if (oversized || mode === "dry-run" || lines.length < 2) return oversized;
+
+  let needsLook = false;
+  for (const line of lines) {
+    if (typeof line !== "string") continue;
+    // Match Freefall's command aliases and optional list prefixes, never words in typed text.
+    const command = line.trimStart().replace(/^(?:[-*•>]+\s*|\d+[.)]\s+|`+)/, "");
+    if (needsLook && /^(?:type|write)\b/i.test(command)) {
+      return notRunReason(
+        "screen",
+        "typing follows an app or document change. No input was sent. Make the change first. If a new look confirms the target and keyboard focus, type separately. Verify the text before saving.",
+      );
+    }
+    needsLook ||= changesTypingTarget(command);
+  }
+  return undefined;
+}
+
 function describeCall(toolName: string, input: Readonly<Record<string, unknown>>): string {
   if (toolName === "bash" && typeof input.command === "string") {
     return input.command;
@@ -250,13 +295,8 @@ export function createMahoragaExtension(options: {
         };
       };
       const first = judge();
-      if (
-        first.decision !== "block" &&
-        screenToolName(event.toolName) === "act" &&
-        "lines" in event.input
-      ) {
-        const { lines } = event.input;
-        const reason = Array.isArray(lines) && batchRefusal(lines.length);
+      if (first.decision !== "block") {
+        const reason = actRefusal(event, screenMode);
         if (reason) return { block: true, reason };
       }
       if (first.decision === "allow") {
@@ -300,6 +340,9 @@ export function createMahoragaExtension(options: {
         const { level, needed, decision } = judge(agreed);
         // Lowered to Talk meanwhile, which a yes does not lift.
         if (decision === "block") return levelTooLowReason(surface, needed, level);
+        // A dry run can become real while an approval is pending.
+        const reason = actRefusal(event, screenMode);
+        if (reason) return reason;
         if (agreed && remembered) granted.set(yesFor, agreed);
         if (decision === "allow") {
           letRun(event);

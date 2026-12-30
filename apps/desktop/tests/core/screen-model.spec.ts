@@ -424,3 +424,31 @@ test("setup offers another model for the screen, folded away until someone wants
     await app.close();
   }
 });
+
+test("the delegated worker cannot combine a focus change and typing", async () => {
+  const app = await setUp([
+    { tool: "screen_do", args: { lines: [] } },
+    { tool: "screen_do", args: { lines: ['open "Calculator"', "wait 400", 'type "7+5"'] } },
+    { text: "Not done: I could not verify keyboard focus." },
+  ]);
+  const harness = await app.launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Worker checks focus");
+    await chooseEyes(window);
+    await send(window, "Add them");
+    await expect(window.getByTestId("transcript")).toContainText("Finished: Add them");
+    const last = app.eyes.requests.at(-1);
+    const reason = last && toolResults(last).at(-1)?.content;
+    expect(reason).toMatch(/no input.*focus.*type separately/i);
+    expect(reason).not.toContain("7+5");
+    await expect(rowLabels(window).first()).toContainText("Screen work not done");
+    const log = await app.log();
+    expect(log).toMatch(/ step\.finished .*freefall_act .*decision=blocked ok=false/);
+    expect(log.match(/ step\.started .*freefall_observe/g)).toHaveLength(1);
+    expect(app.chatPictures()).toEqual([]);
+  } finally {
+    await harness.close();
+    await app.close();
+  }
+});

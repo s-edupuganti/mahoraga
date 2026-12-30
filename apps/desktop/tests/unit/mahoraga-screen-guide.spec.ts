@@ -84,7 +84,7 @@ test("above talk it says how to look, what each mode can do, and to do the work 
   }
 });
 
-test("both prompts teach the lines, whole sequences by keyboard, and the newest picture only", () => {
+test("both prompts separate typing from a change in focus and warn about stale pictures", () => {
   for (const prompt of [screenGuide("drive", TOOLS) ?? "", screenWorkerPrompt("drive")]) {
     for (const part of [
       'open "App"',
@@ -97,7 +97,15 @@ test("both prompts teach the lines, whole sequences by keyboard, and the newest 
       "wait 300",
       'point X Y "label"',
       "only from the newest picture",
-      '`open "Calculator"`, `wait 400`, `type "7+5"`, `press return`',
+      "switching apps or documents",
+      "creating a document or changing its format",
+      "Check the target and keyboard focus in a new observation",
+      "Waiting cannot prove focus",
+      "Stop if you cannot verify both",
+      "Never replay uncertain clicks",
+      "Type separately",
+      "Verify the text before saving",
+      "take a read-only look",
       "at most 12 lines",
       "wait 100",
       "unknown target",
@@ -109,6 +117,8 @@ test("both prompts teach the lines, whole sequences by keyboard, and the newest 
     ]) {
       expect(prompt.split(part).length - 1, part).toBeGreaterThanOrEqual(1);
     }
+    expect(prompt).not.toContain("a fresh picture");
+    expect(prompt).not.toContain('`wait 400`, `type "7+5"`');
     expect(prompt.split("scroll X Y").length - 1).toBe(1);
   }
 });
