@@ -526,9 +526,27 @@ function ScreenStep(props: {
           );
         })}
       </ul>
+      {status === "needs-permission" ? <RecoverPermissions allowed={screen.allowed} /> : null}
       {update}
       {modes}
     </Step>
+  );
+}
+
+/** For someone whose switch is already on: macOS can keep it for a copy that an update replaced. */
+function RecoverPermissions({ allowed }: Pick<ScreenSetup, "allowed">) {
+  const { t, locale } = useTranslation();
+  // Freefall works without the microphone.
+  const missing = SCREEN_PERMISSIONS.filter((name) => name !== "microphone" && !allowed[name]);
+  if (missing.length === 0) return null;
+  const names = new Intl.ListFormat(locale).format(
+    missing.map((name) => t(`setup.screen.${name}`)),
+  );
+  return (
+    <div className="setup__callout" data-testid="setup-recover">
+      <p>{t("setup.screen.recover", { names })}</p>
+      <p>{t("setup.screen.recover.reopen", { open: t("setup.screen.open") })}</p>
+    </div>
   );
 }
 

@@ -362,6 +362,10 @@ export const en = {
   "setup.screen.allow": "Open {name} settings",
   "setup.screen.open": "Open Freefall",
   "setup.screen.restart": "Restart Freefall",
+  "setup.screen.recover":
+    "Is Freefall already on for {names}? After an update, that switch may belong to an older copy. Select Freefall in that list and press −, then press + and pick it from Applications.",
+  "setup.screen.recover.reopen":
+    "Then quit Freefall and press {open} here. You do not need to allow anything else.",
   "setup.screen.install": "Install Freefall",
   "setup.screen.install.body":
     "Optional. Mahoraga uses Freefall for this, a separate free and open-source app.",
