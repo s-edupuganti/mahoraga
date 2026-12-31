@@ -715,7 +715,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           !broken("the step calls a line sent that nobody told of")
         )
           dispatch = "unknown";
-        if (done >= 0 && broken("the step says sent although a line never went out"))
+        if (dispatch === "partial" && broken("the step says sent although a line never went out"))
           dispatch = "sent";
         if (wentWell && broken("the step says partial although every line is done"))
           dispatch = "partial";
