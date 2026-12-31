@@ -1,8 +1,9 @@
 // Temporary folders for tests, which go again once the tests that made them have passed.
 // A failed test keeps its folders, because people look into them. A run that is killed leaves
 // its folders too. PI_APP_TEST_KEEP_FOLDERS=1 keeps all of them.
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync } from "node:fs";
-import { readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync } from "node:fs";
+import { openSync, readdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { rmdirSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -35,12 +36,13 @@ export function releaseFolder({ path }) {
   closeSync(handle);
 }
 
-/** Why this path may not be the folder that was made here, or nothing when it surely is. */
-export function notOurs(path) {
+/** Why what is at `at` may not be the folder that was made here as `path`, or nothing when it surely
+ * is. */
+export function notOurs(path, at = path) {
   const handle = made.get(path);
   if (handle === undefined) return "it was not made here";
   try {
-    const now = lstatSync(path, { bigint: true });
+    const now = lstatSync(at, { bigint: true });
     if (!now.isDirectory()) return "it is not a folder";
     // The numbers alone prove it while the handle is open. The times are there in case they do not.
     const own = fstatSync(handle, { bigint: true });
@@ -51,73 +53,122 @@ export function notOurs(path) {
   }
 }
 
-/** Whether something is mounted in the folder. On a Mac and on Windows, a mount shows in the number
- * of its disk. Elsewhere it can have the same number, so the system's list decides, and a system
- * without that list keeps the folder. */
-function hasMount(path) {
-  if (process.platform === "darwin" || process.platform === "win32") return false;
+/** Refuses a folder with something mounted on it or in it. On a Mac and on Windows, a mount shows in
+ * the number of its disk. Elsewhere it can have the same number, so the system's list decides, and a
+ * system without that list keeps the folder. */
+function refuseMounts(path) {
+  if (process.platform === "darwin" || process.platform === "win32") return;
   const real = realpathSync(path);
-  return readFileSync("/proc/self/mountinfo", "utf8")
+  const mounted = readFileSync("/proc/self/mountinfo", "utf8")
     .split("\n")
     .map((line) => line.split(" ")[4] ?? "")
     .map((at) => at.replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8))))
     .some((at) => at === real || at.startsWith(`${real}/`));
+  if (mounted) throw new Error("something is mounted in it");
 }
 
 /**
- * What is in the folder now, or why it may not be removed. Never follows a link.
+ * What is in the folder now, or why it may not be removed. Never follows a link, and reads nothing
+ * below a mount. `at` is where the folder is, when it was moved.
  * @returns {{ readonly state: string } | { readonly refusal: string }}
  */
-export function inspectFolder({ path, prefix }) {
+export function inspectFolder({ path, prefix }, at = path) {
   try {
-    const refusal = notOurs(path);
+    const refusal = notOurs(path, at);
     if (refusal) return { refusal };
     const name = basename(path);
     if (!name.startsWith(prefix) || name.length !== prefix.length + RANDOM)
       return { refusal: "it has another name" };
     if (realpathSync(dirname(path)) !== realpathSync(tmpdir()))
       return { refusal: "it is not in the temporary folder" };
-    const { dev } = lstatSync(path, { bigint: true });
-    const entries = [];
+    refuseMounts(at);
+    const { dev, mtimeNs } = lstatSync(at, { bigint: true });
+    // Its own time tells of a file that came and went.
+    const entries = [String(mtimeNs)];
     const list = (directory) => {
-      for (const entry of readdirSync(directory)) {
-        const at = join(directory, entry);
-        const stats = lstatSync(at, { bigint: true });
+      for (const entry of readdirSync(join(at, directory))) {
+        const inner = join(directory, entry);
+        const stats = lstatSync(join(at, inner), { bigint: true });
         if (stats.dev !== dev) throw new Error("another disk is mounted in it");
-        entries.push([at, stats.ino, stats.size, stats.mtimeNs].join());
-        if (stats.isDirectory()) list(at);
+        entries.push([inner, stats.ino, stats.size, stats.mtimeNs].join());
+        if (stats.isDirectory()) list(inner);
       }
     };
-    list(path);
-    if (hasMount(path)) return { refusal: "something is mounted in it" };
+    list("");
+    refuseMounts(at);
     return { state: entries.sort().join("\n") };
   } catch (error) {
     return { refusal: error.message };
   }
 }
 
-/** Removes the folder if it is still as `before` says, and otherwise says why not. */
+/**
+ * Removes the folder if it is still as `before` says, and otherwise says why not.
+ *
+ * The system removes by path, and something else can take the place of the folder after any look at
+ * it. So the folder first goes into a new one, which only this user can open and whose name nobody
+ * was told. What arrived there is looked at again, and only that is removed.
+ */
 export function removeFolder(folder, before) {
-  const now = inspectFolder(folder);
-  const refusal = before.refusal ?? now.refusal;
+  const { path } = folder;
+  const changed = (now) =>
+    before.refusal ??
+    now.refusal ??
+    (now.state === before.state ? undefined : "something still writes to it");
+  const refusal = changed(inspectFolder(folder));
   if (refusal) return refusal;
-  if (now.state !== before.state) return "something still writes to it";
+  let apart;
+  let moved;
+  let reason = failure(() => {
+    apart = mkdtempSync(`${path}-`);
+    moved = join(apart, basename(path));
+    renameSync(path, moved);
+  });
+  if (!reason) {
+    reason =
+      changed(inspectFolder(folder, moved)) ??
+      failure(() => {
+        // Windows does not surely remove a folder that is open.
+        releaseFolder(folder);
+        rmSync(moved, { recursive: true });
+      });
+    if (reason) reason = putBack(moved, path, reason);
+  }
+  // This works only when it is empty, so what could not go back stays in it.
+  failure(() => rmdirSync(apart));
+  return reason;
+}
+
+/** Does it, and returns why it failed if it did. */
+function failure(action) {
   try {
-    // Once more, because looking through a large folder takes a while.
-    const other = notOurs(folder.path);
-    if (other) return other;
-    // Windows does not surely remove a folder that is open.
-    releaseFolder(folder);
-    rmSync(folder.path, { recursive: true });
+    action();
   } catch (error) {
     return error.message;
+  }
+}
+
+/** Puts back what may not be removed, and never replaces anything. Returns the reason, and where it
+ * is if it could not go back. */
+function putBack(moved, path, reason) {
+  try {
+    if (!lstatSync(moved).isDirectory()) throw new Error("Only a folder can go back safely.");
+    // This fails if anything is there by now. The empty folder then gives way to the one that goes
+    // back. Windows never replaces a folder, not even an empty one.
+    if (process.platform !== "win32") mkdirSync(path);
+    renameSync(moved, path);
+    return reason;
+  } catch {
+    const where = `${reason}. It is now in ${moved}`;
+    failure(() => writeSync(2, `A temporary folder stays: ${where}\n`));
+    return where;
   }
 }
 
 /** For the end of a process, where nothing can be awaited. */
 export function removeQuietFolders(folders) {
   if (!folders.length) return;
-  const before = folders.map(inspectFolder);
+  const before = folders.map((folder) => inspectFolder(folder));
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, QUIET_MS);
   folders.forEach((folder, index) => removeFolder(folder, before[index]));
 }

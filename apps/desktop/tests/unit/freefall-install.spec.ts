@@ -212,6 +212,17 @@ test.describe("at the end of a test", () => {
     await mkdir(mine);
     expect(await detached(mine, mounted)).toEqual([]);
     expect(await detached(dirname(mine), mounted)).toEqual([]);
+
+    // Also when another one takes its place while the list of images is read.
+    const next = temporaryFolder("ffi-");
+    const asked: string[] = [];
+    await detachImages(next, async (_file, [verb]) => {
+      asked.push(verb!);
+      await rename(next, join(temporaryFolder("ffi-"), "moved"));
+      await mkdir(next);
+      return { stdout: info([join(next, "Freefall.dmg"), join(next, "mount")]) };
+    });
+    expect(asked).toEqual(["info"]);
   });
 });
 

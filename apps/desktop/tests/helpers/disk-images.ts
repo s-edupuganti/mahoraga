@@ -28,7 +28,8 @@ export async function detachImages(
     const mounts = [...image.matchAll(/^\/dev\/disk\d.*\t(\/.*)$/gm)].map(([, at]) => at!);
     if (!file || !mounts.length) continue;
     const paths = await Promise.all([file, ...mounts].map(withoutLinks));
-    if (!paths.every((path) => path.startsWith(inside))) continue;
+    // Another folder can have taken its place while the list was read.
+    if (notOurs(folder) || !paths.every((path) => path.startsWith(inside))) continue;
     // By its place in the test's folder. The number of a disk can go to another one by now.
     await run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", paths[1]!]);
   }

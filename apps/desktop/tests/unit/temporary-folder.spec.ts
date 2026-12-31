@@ -1,11 +1,11 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import fs, { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -190,6 +190,21 @@ test.describe("a folder stays", () => {
     }
   });
 
+  test("when a file came and went between the two looks", () => {
+    for (const inner of ["", "deep"]) {
+      const folder = makeFolder("mine-");
+      const at = join(folder.path, inner);
+      mkdirSync(at, { recursive: true });
+      // Long ago, so that the change shows however coarse the clock of the disk is.
+      utimesSync(at, 1, 1);
+      const before = inspectFolder(folder);
+      writeFileSync(join(at, "lock"), "x");
+      rmSync(join(at, "lock"));
+      expect(removeFolder(folder, before), inner).toBe("something still writes to it");
+      expect(existsSync(at)).toBe(true);
+    }
+  });
+
   test("while a program keeps on writing at the end of the run", () => {
     const folder = makeFolder("mine-");
     const file = join(folder.path, "log");
@@ -216,6 +231,151 @@ test.describe("a folder stays", () => {
     syncBuiltinESMExports();
     expect(removeFolder(folder, before)).toBe("it is another folder");
     expect(readFileSync(join(folder.path, "theirs"), "utf8")).toBe("x");
+  });
+
+  /** Runs `change` right before the helper first does something to the folder, after its last look
+   * at it there. */
+  const rightBefore = (path: string, change: () => void) => {
+    const { renameSync: move, rmSync: remove } = fs;
+    let changed = false;
+    const first = (at: unknown) => {
+      if (at !== path || changed) return;
+      changed = true;
+      change();
+    };
+    mock.method(fs, "renameSync", ((from, to) => {
+      first(from);
+      move(from, to);
+    }) as typeof move);
+    mock.method(fs, "rmSync", ((at, options) => {
+      first(at);
+      remove(at, options);
+    }) as typeof remove);
+    syncBuiltinESMExports();
+  };
+  const takesItsPlace = (path: string) => {
+    renameSync(path, join(own, "moved"));
+    mkdirSync(path);
+    writeFileSync(join(path, "theirs"), "x");
+  };
+
+  test("when another one takes its place right before the removal, and that one stays too", () => {
+    const folder = makeFolder("mine-");
+    writeFileSync(join(folder.path, "file"), "x");
+    let theirs: number | undefined;
+    rightBefore(folder.path, () => {
+      takesItsPlace(folder.path);
+      theirs = fs.lstatSync(folder.path).ino;
+    });
+    expect(removeFolder(folder, inspectFolder(folder))).toBe("it is another folder");
+    expect(fs.lstatSync(folder.path).ino).toBe(theirs);
+    expect(readFileSync(join(folder.path, "theirs"), "utf8")).toBe("x");
+    expect(readFileSync(join(own, "moved/file"), "utf8")).toBe("x");
+    expect(readdirSync(own).sort()).toEqual([basename(folder.path), "moved"].sort());
+  });
+
+  test("where the helper says, when what took its place cannot go back", () => {
+    const { mkdirSync: make } = fs;
+    const elsewhere = join(own, "elsewhere");
+    make(elsewhere);
+    const ways: Record<string, (path: string) => void> = {
+      folder: (path) => {
+        takesItsPlace(path);
+        // By the time it could go back, a third one is there.
+        mock.method(fs, "mkdirSync", ((at: string) => {
+          make(at);
+          writeFileSync(join(at, "third"), "x");
+          make(at);
+        }) as typeof make);
+        syncBuiltinESMExports();
+      },
+      // For these two there is no way back that surely replaces nothing.
+      file: (path) => {
+        renameSync(path, join(own, "moved-2"));
+        writeFileSync(path, "x");
+      },
+      link: (path) => {
+        renameSync(path, join(own, "moved-3"));
+        symlinkSync(elsewhere, path);
+      },
+    };
+    for (const [what, takePlace] of Object.entries(ways)) {
+      const folder = makeFolder("mine-");
+      const said: string[] = [];
+      mock.method(fs, "writeSync", (_to: number, text: string) => {
+        said.push(text);
+        throw new Error("EAGAIN");
+      });
+      rightBefore(folder.path, () => takePlace(folder.path));
+      const reason = removeFolder(folder, inspectFolder(folder))!;
+      const at = / It is now in (.*)$/.exec(reason)![1]!;
+      expect(said).toEqual([expect.stringContaining(at)]);
+      if (what === "folder") {
+        expect(readFileSync(join(at, "theirs"), "utf8")).toBe("x");
+        expect(readdirSync(folder.path)).toEqual(["third"]);
+      } else {
+        const stats = fs.lstatSync(at);
+        expect(what === "file" ? stats.isFile() : stats.isSymbolicLink()).toBe(true);
+        expect(existsSync(folder.path)).toBe(false);
+      }
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    expect(existsSync(elsewhere)).toBe(true);
+  });
+
+  test("when it cannot be moved out of reach, or not removed there", () => {
+    for (const step of ["renameSync", "rmSync"] as const) {
+      const folder = makeFolder("mine-");
+      writeFileSync(join(folder.path, "file"), "x");
+      const before = inspectFolder(folder);
+      const { [step]: works } = fs;
+      let failed = false;
+      mock.method(fs, step, (...args: Parameters<typeof renameSync>) => {
+        if (failed) return (works as typeof renameSync)(...args);
+        failed = true;
+        throw new Error("EACCES");
+      });
+      syncBuiltinESMExports();
+      expect(removeFolder(folder, before)).toBe("EACCES");
+      expect(readFileSync(join(folder.path, "file"), "utf8")).toBe("x");
+      expect(readdirSync(own)).toEqual([basename(folder.path)]);
+      mock.restoreAll();
+      syncBuiltinESMExports();
+      rmSync(folder.path, { recursive: true });
+    }
+  });
+
+  /** What of the folder and in it the helper reads from here on. */
+  const reads = () => {
+    const seen: string[] = [];
+    const { readdirSync: list, lstatSync: look } = fs;
+    mock.method(fs, "readdirSync", ((at: string) => {
+      seen.push(at);
+      return list(at);
+    }) as typeof list);
+    mock.method(fs, "lstatSync", ((at: string, options: { bigint: true }) => {
+      seen.push(at);
+      return look(at, options);
+    }) as typeof look);
+    syncBuiltinESMExports();
+    return seen;
+  };
+
+  test("with nothing read below a mount that has a disk number of its own", () => {
+    const folder = makeFolder("mine-");
+    const mount = join(folder.path, "mount");
+    mkdirSync(join(mount, "theirs"), { recursive: true });
+    const { lstatSync } = fs;
+    mock.method(fs, "lstatSync", ((at: string, options: { bigint: true }) => {
+      const stats = lstatSync(at, options);
+      if (at.startsWith(mount)) stats.dev += 1n;
+      return stats;
+    }) as typeof lstatSync);
+    const seen = reads();
+    expect(inspectFolder(folder)).toEqual({ refusal: "another disk is mounted in it" });
+    // Its number is what tells, so the place itself is looked at once, and not listed.
+    expect(seen.filter((at) => at.startsWith(mount))).toEqual([mount]);
   });
 
   test.describe("on Linux, where a mount can have the number of the same disk", () => {
@@ -250,6 +410,44 @@ test.describe("a folder stays", () => {
       // A neighbour whose name only begins the same does not count.
       mounts = line("/") + line(`${real}-other`);
       expect(removeFolder(folder, before)).toBeUndefined();
+    });
+
+    test("with nothing in it read when something is mounted there", () => {
+      const folder = makeFolder("mine-");
+      mkdirSync(join(folder.path, "mount/theirs"), { recursive: true });
+      pretend(() => line(join(fs.realpathSync(folder.path), "mount")));
+      const seen = reads();
+      expect(inspectFolder(folder)).toEqual({ refusal: "something is mounted in it" });
+      expect(seen.filter((at) => at.startsWith(`${folder.path}/`))).toEqual([]);
+      expect(seen).not.toContain(fs.realpathSync(folder.path));
+    });
+
+    test("when something is mounted during a look, or while it is moved", () => {
+      const folder = makeFolder("mine-");
+      mkdirSync(join(folder.path, "mount"));
+      writeFileSync(join(folder.path, "mount/theirs"), "x");
+      const name = basename(folder.path);
+      /** Where it is now: in its place, or in the folder where it is removed. */
+      const place = () =>
+        [name, ...readdirSync(own).map((other) => join(other, name))]
+          .map((at) => join(fs.realpathSync(own), at, "mount"))
+          .find((at) => existsSync(at))!;
+      let from = Infinity;
+      let times = 0;
+      pretend(() => (++times >= from ? line(place()) : line("/")));
+      const before = inspectFolder(folder);
+      const perLook = times;
+      expect(perLook).toBe(2);
+      // One look in its place, and one where it is removed.
+      for (from = 1; from <= 2 * perLook; from += 1) {
+        times = 0;
+        expect(removeFolder(folder, before), `${from}`).toBe("something is mounted in it");
+        expect(readFileSync(join(folder.path, "mount/theirs"), "utf8")).toBe("x");
+        expect(readdirSync(own)).toEqual([name]);
+      }
+      times = 0;
+      expect(removeFolder(folder, before)).toBeUndefined();
+      expect(readdirSync(own)).toEqual([]);
     });
 
     test("when the mounts cannot be read", () => {
@@ -320,10 +518,11 @@ test("a name that leads elsewhere is refused before anything is made", () => {
   expect(readdirSync(own)).toEqual([]);
 });
 
-/** The names of the folders that the helper made and left, without what mkdtemp added. */
+/** The names of the folders that the helper made and left, without what mkdtemp added. One it left
+ * where it removes folders would count too. */
 const left = () =>
   readdirSync(own)
-    .flatMap((name) => /^([a-z]+)-\w{6}$/.exec(name)?.[1] ?? [])
+    .flatMap((name) => /^([a-z]+)-\w{6}(?:-\w{6})?$/.exec(name)?.[1] ?? [])
     .sort();
 const KEEP = { PI_APP_TEST_KEEP_FOLDERS: "1" };
 
