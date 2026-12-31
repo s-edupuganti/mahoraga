@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
@@ -13,6 +12,7 @@ import type {
 import type { SessionDriverEvent } from "@pi-gui/session-driver";
 import { PiSdkDriver, type PiSdkDriverConfig } from "../dist/pi-sdk-driver.js";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
+import { temporaryFolder } from "../../../scripts/temporary-folder.mjs";
 
 type StreamFunction = AgentSessionRuntime["session"]["agent"]["streamFunction"];
 type CaptureHandler = NonNullable<PiSdkDriverConfig["onTurnCaptureBoundary"]>;
@@ -97,7 +97,7 @@ async function fixture(
     driver?: Partial<PiSdkDriverConfig>;
   } = {},
 ) {
-  const root = await mkdtemp(join(tmpdir(), "pi-gui-turn-capture-"));
+  const root = temporaryFolder("pi-gui-turn-capture-");
   const agentDir = join(root, "agent");
   const cwd = join(root, "workspace");
   await mkdir(agentDir);

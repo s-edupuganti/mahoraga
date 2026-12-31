@@ -1,5 +1,4 @@
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
@@ -7,6 +6,7 @@ import {
   writePersistedUiState,
 } from "../../electron/persistence/app-store-persistence";
 import { AttachmentStore } from "../../electron/persistence/attachment-store";
+import { temporaryFolder } from "../helpers/temporary-folder";
 
 for (const invalid of [
   { version: 99, composerDraft: "future data" },
@@ -27,7 +27,7 @@ for (const invalid of [
   [],
 ]) {
   test(`preserves invalid UI state ${JSON.stringify(invalid)}`, async () => {
-    const path = join(await mkdtemp(join(tmpdir(), "ui-state-validation-")), "ui-state.json");
+    const path = join(temporaryFolder("ui-state-validation-"), "ui-state.json");
     const original = JSON.stringify(invalid);
     await writeFile(path, original);
     await expect(readPersistedUiState(path)).rejects.toThrow(/Invalid ui-state/);
@@ -39,7 +39,7 @@ for (const invalid of [
 }
 
 test("reads v15 ui-state without lastInteractedAt and writes v18", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "ui-state-recency-")), "ui-state.json");
+  const path = join(temporaryFolder("ui-state-recency-"), "ui-state.json");
   await writeFile(path, JSON.stringify({ version: 15, composerDraft: "kept" }));
   const decoded = await readPersistedUiState(path);
   expect(decoded.version).toBe(15);
@@ -57,7 +57,7 @@ test("reads v15 ui-state without lastInteractedAt and writes v18", async () => {
 });
 
 test("reads v16 ui-state without threadGrouping and writes the saved choice as v18", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "ui-state-grouping-")), "ui-state.json");
+  const path = join(temporaryFolder("ui-state-grouping-"), "ui-state.json");
   await writeFile(path, JSON.stringify({ version: 16, composerDraft: "kept" }));
   const decoded = await readPersistedUiState(path);
   expect(decoded.version).toBe(16);
@@ -75,7 +75,7 @@ test("reads v16 ui-state without threadGrouping and writes the saved choice as v
 });
 
 test("extension flag defaults and per-thread flags round-trip through ui-state", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "ui-state-flags-")), "ui-state.json");
+  const path = join(temporaryFolder("ui-state-flags-"), "ui-state.json");
   await writePersistedUiState(path, {
     extensionFlagsByWorkspace: { ws: { plan: true, "dry-run": false, env: "" } },
     extensionFlagsBySession: { "ws:sess": { plan: true }, "ws:empty": {} },
@@ -88,7 +88,7 @@ test("extension flag defaults and per-thread flags round-trip through ui-state",
 });
 
 test("reads ui-state without folded folders and writes the collapsed ids", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "ui-state-collapsed-")), "ui-state.json");
+  const path = join(temporaryFolder("ui-state-collapsed-"), "ui-state.json");
   await writeFile(path, JSON.stringify({ version: 15, composerDraft: "kept" }));
   expect((await readPersistedUiState(path)).collapsedWorkspaceIds).toBeUndefined();
   await writePersistedUiState(path, { composerDraft: "kept", collapsedWorkspaceIds: ["alpha"] });
@@ -102,7 +102,7 @@ test("reads ui-state without folded folders and writes the collapsed ids", async
 });
 
 test("backup recovery retains damaged bytes and the good backup", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "ui-state-backup-"));
+  const dir = temporaryFolder("ui-state-backup-");
   const path = join(dir, "ui-state.json");
   const good = JSON.stringify({ version: 15, composerDraft: "retained draft" });
   await writeFile(`${path}.bak`, good);
@@ -118,7 +118,7 @@ test("backup recovery retains damaged bytes and the good backup", async () => {
 });
 
 test("unrecoverable syntax errors cannot be overwritten", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "ui-state-broken-")), "ui-state.json");
+  const path = join(temporaryFolder("ui-state-broken-"), "ui-state.json");
   await writeFile(path, "{damaged");
   await expect(readPersistedUiState(path)).rejects.toThrow(/original data was retained/);
   await expect(writePersistedUiState(path, {})).rejects.toThrow(/Cannot overwrite/);
@@ -126,7 +126,7 @@ test("unrecoverable syntax errors cannot be overwritten", async () => {
 });
 
 test("attachment owner rejects malformed entries before read, replacement or pruning", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "attachment-validation-"));
+  const dir = temporaryFolder("attachment-validation-");
   const store = new AttachmentStore(dir);
   const valid = {
     id: "one",
@@ -153,7 +153,7 @@ test("attachment owner rejects malformed entries before read, replacement or pru
 });
 
 test("unknown attachment fields survive rejected replacement and pruning", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "attachment-unknown-"));
+  const dir = temporaryFolder("attachment-unknown-");
   const store = new AttachmentStore(dir);
   await store.write("session", []);
   const path = join(dir, "attachments", "session.json");
@@ -168,7 +168,7 @@ test("unknown attachment fields survive rejected replacement and pruning", async
 });
 
 test("the model chosen for the screen is kept", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "ui-state-screen-model-")), "ui-state.json");
+  const path = join(temporaryFolder("ui-state-screen-model-"), "ui-state.json");
   const screenModel = { provider: "eyes", modelId: "eyes-1" };
   await writePersistedUiState(path, { screenModel });
   expect((await readPersistedUiState(path)).screenModel).toEqual(screenModel);

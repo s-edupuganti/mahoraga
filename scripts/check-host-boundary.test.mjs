@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { checkHostBoundary } from "./check-host-boundary.mjs";
+import { temporaryFolder } from "./temporary-folder.mjs";
 
 function fixture(host, extra = {}) {
-  const root = mkdtempSync(path.join(os.tmpdir(), "pi-gui-host-boundary-"));
+  const root = temporaryFolder("pi-gui-host-boundary-");
   const files = {
     "apps/desktop/tsconfig.json": JSON.stringify({
       compilerOptions: {

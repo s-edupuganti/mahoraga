@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
@@ -19,6 +18,7 @@ import type { PermissionLevel } from "../../contracts/mahoraga";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { screenGuide } from "../../electron/mahoraga/screen-guide";
 import { calculation, display, keypad } from "../helpers/scripted-keypad";
+import { temporaryFolder } from "../helpers/temporary-folder";
 
 interface Asked {
   readonly tools: readonly string[];
@@ -69,7 +69,7 @@ async function startPi(options: {
 }) {
   const pi = await import("@earendil-works/pi-coding-agent");
   const { startSideSession } = await import("../../../../packages/pi-sdk-driver/dist/index.js");
-  const root = await mkdtemp(join(tmpdir(), "screen-work-"));
+  const root = temporaryFolder("screen-work-");
   const [cwd, agentDir] = [join(root, "project"), join(root, "agent")];
   await Promise.all([mkdir(cwd), mkdir(agentDir)]);
   const provider = (id: string, name: string, models: readonly object[], apiKey?: string) => ({

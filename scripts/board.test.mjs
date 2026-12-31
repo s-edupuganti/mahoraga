@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
+import { temporaryFolder } from "./temporary-folder.mjs";
 
 const board = resolve(import.meta.dirname, "../.agents/skills/feature-board/scripts/board.sh");
 const repo = "s-edupuganti/mahoraga";
@@ -60,7 +60,7 @@ const comment = (id, created_at, login, body) => ({ id, created_at, user: { logi
 const boardRead = (call) => call.includes("users/s-edupuganti/projectsV2/3/items?");
 const mutation = (call) => /^(issue edit|project item-edit|api -X)| -f body=/.test(call);
 function run(args, items, earlier = [], { pages, fail = "" } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "board-"));
+  const dir = temporaryFolder("board-");
   writeFileSync(join(dir, "gh"), fakeGh);
   chmodSync(join(dir, "gh"), 0o755);
   pages ??= Array.from({ length: Math.max(1, Math.ceil(items.length / 100)) }, (_, i) =>

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { CustomProviderStore } from "../dist/custom-provider-store.js";
+import { temporaryFolder } from "../../../scripts/temporary-folder.mjs";
 
 const endpoint = {
   providerId: "local-endpoint",
@@ -14,7 +14,7 @@ const endpoint = {
 async function withStore(
   run: (store: CustomProviderStore, path: string) => Promise<void>,
 ): Promise<void> {
-  const dir = await mkdtemp(join(tmpdir(), "pi-custom-provider-"));
+  const dir = temporaryFolder("pi-custom-provider-");
   // Retain synthetic fixtures for failure inspection, per repository policy.
   const path = join(dir, "models.json");
   await run(new CustomProviderStore(path), path);
