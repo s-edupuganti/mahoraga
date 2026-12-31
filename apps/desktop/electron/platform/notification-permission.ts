@@ -40,7 +40,9 @@ const HELPER_LIMIT = { timeout: 10_000, killSignal: "SIGKILL" } as const;
 /** Undefined when it takes longer than that. */
 async function within<T>(ms: number, work: Promise<T>): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const over = new Promise<undefined>((resolve) => (timer = setTimeout(resolve, ms)));
+  const over = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
   try {
     return await Promise.race([work, over]);
   } finally {
