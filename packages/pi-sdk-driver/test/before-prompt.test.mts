@@ -171,12 +171,10 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
     asked,
     send,
     session: () => runtime.session,
-    /** Sends it and comes back once it waits. */
-    hold: async (text: string) => {
+    /** Sends it so that it waits. `isHeld` says when it does. */
+    hold: (text: string) => {
       holding = true;
-      const sent = send(text);
-      await until(() => held !== undefined, `"${text}" to wait`);
-      return sent.then(() => "sent");
+      return send(text).then(() => "sent");
     },
     letGo: () => {
       holding = false;
