@@ -1114,6 +1114,8 @@ app
       log: (error) => writeLog("app.error", { from: "screen-bar", error }),
     });
     app.once("before-quit", screenBar.end);
+    // A window without its page shows no Stop, whichever window it is.
+    app.on("render-process-gone", () => setImmediate(screenBar.windowsChanged));
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<

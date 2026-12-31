@@ -752,7 +752,7 @@ export interface ScreenBarState {
   readonly words: string | undefined;
   /** The title of the thread that uses the screen. */
   readonly thread: string | undefined;
-  /** A Stop for this thread came from an outdated bar, so it did nothing. */
+  /** A Stop did not end the run: it came from an outdated bar, or it did not work. */
   readonly missedStop: boolean;
   readonly width: number;
   readonly height: number;

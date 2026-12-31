@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import type { BrowserWindow } from "electron";
 import { desktopIpc } from "../../contracts/ipc";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
@@ -15,6 +16,7 @@ import {
   makeWorkspace,
   seedAgentDir,
   selectSession,
+  writeProjectExtension,
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { makeFreefall } from "../helpers/freefall";
@@ -72,6 +74,28 @@ async function ownBar(harness: DesktopHarness, thread: string) {
   return { page, id };
 }
 
+/**
+ * Presses the Stop of this thread in whichever window has it now, as a bar or in full. It asks the
+ * windows themselves, as a page that ended stays a page for the test. False while none has it.
+ */
+const pressStopOf = ({ electronApp }: DesktopHarness, thread: string) =>
+  electronApp.evaluate(async ({ BrowserWindow }, title) => {
+    const press = `(() => {
+      const bar = document.querySelector(".screen-bar");
+      const [name, stop] = bar
+        ? [bar.querySelector(".screen-bar__thread"), bar.querySelector(".screen-bar__stop")]
+        : [document.querySelector(".chat-header__title"), document.querySelector("[data-testid=send]")];
+      if (!stop || name?.textContent !== ${JSON.stringify(title)}) return false;
+      stop.click();
+      return true;
+    })()`;
+    for (const { webContents } of BrowserWindow.getAllWindows()) {
+      if (webContents.isCrashed() || webContents.isLoadingMainFrame()) continue;
+      if (await webContents.executeJavaScript(press).catch(() => false)) return true;
+    }
+    return false;
+  }, thread);
+
 const statusOf = async (page: Page, thread: string) =>
   (await getDesktopState(page)).workspaces
     .flatMap(({ sessions }) => sessions)
@@ -97,10 +121,16 @@ async function openSecondWindow({ electronApp }: DesktopHarness) {
 }
 
 /** `held` is the number of a model reply that waits for `letReply`. */
-async function start(level: string, steps: readonly ScriptedReply[], held?: number) {
+async function start(
+  level: string,
+  steps: readonly ScriptedReply[],
+  held?: number,
+  extension?: string,
+) {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("screen-bar");
+  if (extension) await writeProjectExtension(workspace, "test.ts", extension);
   const home = await mkdtemp(join(tmpdir(), "sb-"));
   const freefall = await makeFreefall(home, { mcp: ["record-tools"] });
   await freefall.allow();
@@ -638,33 +668,152 @@ for (const how of ["crash", "do not load"] as const) {
   });
 }
 
-test("a thread for which no Stop can be shown at all is stopped, and says why", async () => {
-  test.setTimeout(120_000);
-  const app = await start("drive", [LOOK, LIVE, ACT], 2);
+for (const how of ["crash", "do not load"] as const) {
+  test(`when all pages ${how}, a thread whose Stop cannot be shown is stopped, and says why`, async () => {
+    test.setTimeout(120_000);
+    const app = await start("drive", [LOOK, LIVE, ACT], 2);
+    try {
+      const tried = await breakPages(app.harness, { how, pages: "all" });
+      await createNamedThread(app.page, "Hidden thread");
+      await app.send("Open Calculator.");
+      await app.replyHeld();
+      await selectSession(app.page, "Screen thread");
+      app.letReply();
+      await app.actionArrived();
+      await expect
+        .poll(() => statusOf(app.page, "Hidden thread"), { timeout: 60_000 })
+        .toBe("idle");
+      expect(await tried()).toBe(3);
+      await expect.poll(() => app.harness.electronApp.windows()).toEqual([app.page]);
+      // One line for each window that failed, with the reason, and one for the stop. None was only
+      // waited for until its time was up.
+      const log = await app.log();
+      const failures = (what: string) =>
+        log.match(
+          new RegExp(
+            ` app\\.error from=screen-bar error="A ${what} .*its page (ended|did not load)`,
+            "g",
+          ),
+        );
+      expect(failures("bar")).toHaveLength(3);
+      expect(failures("full window")).toHaveLength(2);
+      expect(log.match(/ app\.error from=screen-bar .*the thread is stopped/g)).toHaveLength(1);
+      await selectSession(app.page, "Hidden thread");
+      const why = app.page
+        .getByTestId("transcript")
+        .getByText(
+          "Mahoraga could not keep a Stop button for this thread in sight while it used your screen, so it stopped the thread.",
+        );
+      await expect(why).toHaveCount(1);
+      await expect(app.page.getByTestId("transcript")).not.toContainText("could not stop");
+    } finally {
+      app.letReply();
+      await app.close();
+    }
+  });
+}
+
+/** Keeps a run that was told to stop from ending until `let-go` is in its folder, or for 90 s. */
+const HOLDS_ON = String.raw`
+import { existsSync } from "node:fs";
+export default function holdsOn(pi) {
+  pi.on("tool_result", async ({ toolName }, { cwd }) => {
+    if (!toolName.endsWith("freefall_act")) return;
+    for (let i = 0; i < 1800 && !existsSync(cwd + "/let-go"); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  });
+}
+`;
+
+test("a run that does not stop is told of, and said to be stopped only once it has ended", async () => {
+  test.setTimeout(150_000);
+  const app = await start("drive", [LOOK, LIVE, ACT], 2, HOLDS_ON);
   try {
-    const tried = await breakPages(app.harness, { how: "crash", pages: "all" });
+    await breakPages(app.harness, { how: "crash", pages: "all" });
     await createNamedThread(app.page, "Hidden thread");
     await app.send("Open Calculator.");
     await app.replyHeld();
     await selectSession(app.page, "Screen thread");
     app.letReply();
     await app.actionArrived();
-    await expect.poll(() => statusOf(app.page, "Hidden thread"), { timeout: 30_000 }).toBe("idle");
-    expect(await tried()).toBe(3);
-    await expect.poll(() => app.harness.electronApp.windows()).toEqual([app.page]);
-    // One line for each window that failed, with the reason, and one for the stop.
-    const log = await app.log();
-    const failures = (what: string) =>
-      log.match(new RegExp(` app\\.error from=screen-bar error="A ${what} .*its page `, "g"));
-    expect(failures("bar")).toHaveLength(3);
-    expect(failures("full window")).toHaveLength(2);
-    expect(log.match(/ app\.error from=screen-bar .*the thread is stopped/g)).toHaveLength(1);
+    await expect.poll(app.log, { timeout: 60_000 }).toContain("is asked again until it does");
+    expect(await statusOf(app.page, "Hidden thread")).toBe("running");
     await selectSession(app.page, "Hidden thread");
-    await expect(app.page.getByTestId("transcript")).toContainText(
-      "Mahoraga could not keep a Stop button for this thread in sight while it used your screen, so it stopped the thread.",
-    );
+    const transcript = app.page.getByTestId("transcript");
+    const notStopped = transcript.getByText("could not stop the thread. It keeps trying.");
+    const stopped = transcript.getByText("so it stopped the thread.");
+    await expect(notStopped).toHaveCount(1);
+    await expect(stopped).toHaveCount(0);
+
+    await app.finishCommand("let-go");
+    await expect(stopped).toHaveCount(1, { timeout: 30_000 });
+    await expect(notStopped).toHaveCount(1);
+    expect(await statusOf(app.page, "Hidden thread")).toBe("idle");
+    await expect(transcript).not.toContainText(DONE);
   } finally {
     app.letReply();
+    await app.close();
+  }
+});
+
+test("a full window whose page ends after a good start gives way to a Stop, though nothing else happens", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT], 2);
+  const { electronApp } = app.harness;
+  try {
+    await breakPages(app.harness, { how: "crash", pages: "bars" });
+    await createNamedThread(app.page, "Hidden thread");
+    await app.send("Open Calculator.");
+    await app.replyHeld();
+    await selectSession(app.page, "Screen thread");
+    app.letReply();
+    // From here on the action is held, so the thread itself gives no more news.
+    await app.actionArrived();
+    const others = () =>
+      electronApp
+        .windows()
+        .filter((page) => page !== app.page && page.url().includes("index.html"));
+    await expect.poll(() => others().length, { timeout: 20_000 }).toBe(1);
+    const full = others()[0]!;
+    await expect(full.locator(".chat-header__title")).toHaveText("Hidden thread");
+    await expect(full.getByTestId("send")).toBeVisible();
+    await (
+      await electronApp.browserWindow(full)
+    ).evaluate((window: BrowserWindow) => window.webContents.forcefullyCrashRenderer());
+    await expect
+      .poll(() => pressStopOf(app.harness, "Hidden thread"), { timeout: 20_000 })
+      .toBe(true);
+    await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+    expect(await statusOf(app.page, "Screen thread")).toBe("idle");
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("a window that is a bar and whose page ends gives way to a Stop, though nothing else happens", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  try {
+    await createNamedThread(app.page, "Acting thread");
+    const { page, firstId } = await openSecondWindow(app.harness);
+    await selectSession(page, "Screen thread");
+    await app.send("Open Calculator.");
+    await expect
+      .poll(() => placeOf(app.harness, firstId))
+      .toMatchObject({ bounds: { width: 420, height: 64 }, onTop: true });
+    await app.actionArrived();
+    await app.harness.electronApp.evaluate(
+      ({ BrowserWindow }, id) => BrowserWindow.fromId(id)!.webContents.forcefullyCrashRenderer(),
+      firstId,
+    );
+    await expect
+      .poll(() => pressStopOf(app.harness, "Acting thread"), { timeout: 20_000 })
+      .toBe(true);
+    await expect.poll(() => statusOf(page, "Acting thread")).toBe("idle");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+  } finally {
     await app.close();
   }
 });

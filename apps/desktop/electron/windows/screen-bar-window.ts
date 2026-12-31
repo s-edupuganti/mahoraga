@@ -1,19 +1,27 @@
 import path from "node:path";
 import { BrowserWindow, type Rectangle } from "electron";
 
-/** Chromium's code for a load that was stopped or gave way to another one. */
-const ABORTED = -3;
-
 /**
- * Tells when a window's page ends or cannot be loaded. It can tell of one failure twice, and always
- * a moment later: Electron is still clearing the page away when it says so.
+ * Tells when a window's page ends, cannot be loaded, or never came as its load was stopped. It can
+ * tell of one failure twice, and always a moment later: Electron is still clearing the page away
+ * when it says so.
  */
 export function onPageFailed(window: BrowserWindow, failed: (reason: string) => void): void {
   const { webContents } = window;
-  const tell = (reason: string) => setImmediate(() => failed(reason));
-  webContents.on("render-process-gone", (_event, { reason }) => tell(`its page ended: ${reason}`));
-  webContents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
-    if (isMainFrame && code !== ABORTED) tell(`its page did not load: ${description}`);
+  let hasPage = false;
+  webContents.on("did-navigate", () => {
+    hasPage = true;
+  });
+  webContents.on("render-process-gone", (_event, { reason }) => {
+    setImmediate(() => failed(`its page ended: ${reason}`));
+  });
+  // Nothing else is told of a load that was stopped before its page came. A page that is there
+  // stays when a later load is stopped.
+  webContents.on("did-stop-loading", () => {
+    setImmediate(() => {
+      if (hasPage || webContents.isDestroyed() || webContents.isLoadingMainFrame()) return;
+      failed("its page did not load");
+    });
   });
 }
 
@@ -54,9 +62,7 @@ export function openScreenBarWindow(
   window.once("ready-to-show", () => {
     if (!hidden) window.showInactive();
   });
-  window.loadURL(new URL("screen-bar.html", appUrl).toString()).catch(() => {
-    // Also a load that was stopped: here no other one follows.
-    setImmediate(() => failed("its page did not load"));
-  });
+  // `onPageFailed` tells of a load that fails.
+  window.loadURL(new URL("screen-bar.html", appUrl).toString()).catch(() => undefined);
   return window;
 }
