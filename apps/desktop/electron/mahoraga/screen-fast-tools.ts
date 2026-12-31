@@ -324,21 +324,21 @@ export async function runLines(
     "The change on screen is unverified. Do not repeat the input or act on an earlier picture.",
   );
   const unverified = () => withLook(acted, [...content, warning], undefined);
-  if (mode !== undefined && mode !== "drive") {
+  if (mode === "background") {
+    // Background can send real input. A matching look is necessary, but
+    // the same ordered receipts as in Drive must also match below.
+    if (!first || first.isError || screenModeFromResult(first.result.content) !== mode)
+      return unverified();
+  } else if (mode !== undefined && mode !== "drive") {
     // Even matching looks before and after cannot prove Guide or dry-run
     // stayed selected during dispatch. Require ordered non-acting receipts,
-    // including any pacing waits. Background can actually send these inputs.
-    const background =
-      mode === "background" &&
-      first &&
-      !first.isError &&
-      screenModeFromResult(first.result.content) === mode;
+    // including any pacing waits.
     const receipt = { content: done.result.content, isError: done.isError };
     const nonActing =
       (mode === "guide" || mode === "dry-run") &&
       confirmedAct(paced, receipt, mode) &&
       !confirmedAct(paced, receipt);
-    return background || nonActing ? withLook(acted, content, first) : unverified();
+    return nonActing ? withLook(acted, content, first) : unverified();
   }
   // A truncated batch may read as "partly" even when New Document was
   // delivered. Do not expose the cached frame or hide a missing receipt
@@ -357,7 +357,7 @@ export async function runLines(
     partial.content.push(warning);
     return partial;
   }
-  if (outcome === "stopped") return withLook(acted, content, first);
+  if (outcome === "stopped" || mode === "background") return withLook(acted, content, first);
   if (!first) return unverified();
   const seq = driveFrame(first);
   if (mode !== "drive" || seq === undefined || signal?.aborted) return unverified();

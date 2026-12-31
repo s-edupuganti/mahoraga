@@ -782,6 +782,59 @@ async function checkAfter(
   }
 }
 
+test("a matching Background look still needs ordered receipts for the entire transition", async () => {
+  const burst = ["click 10 20", "click 30 40"];
+  const first = "click 10 20 (ok)";
+  const second = "click 30 40 (ok)";
+  const shortcut = "press cmd+n";
+  const typed = EDIT + ' (ok, into textfield "Title")';
+  const wait = "wait 100 (ok)";
+  const opened = shortcut + " (ok)";
+  const refused = shortcut + " (denied: not confirmed)";
+  for (const [lines, replies, outcome] of [
+    [burst, [first, second], "ran"],
+    [burst, [second, first], "unclear"],
+    [burst, [], "unclear"],
+    [burst, [first], "unclear"],
+    [burst, [second], "unclear"],
+    [burst, [first, first], "unclear"],
+    [burst, [first, second, second], "unclear"],
+    [burst, [first, "click 30 40 (ok, simulated)"], "unclear"],
+    [burst, [first, "click 30 40 (error: lost acknowledgement)"], "unclear"],
+    [burst, [first, "click 30 40 (denied: not confirmed)"], "partly"],
+    [[shortcut], [refused], "stopped"],
+    [[shortcut], ["press cmd+s (denied: not confirmed)"], "unclear"],
+    [[EDIT, shortcut], [typed, wait, opened], "ran"],
+    [[EDIT, shortcut], [typed, opened], "unclear"],
+    [[EDIT, shortcut], [typed, wait, refused], "partly"],
+  ] as const) {
+    const { calls, result } = await checkAfter([...lines], [...replies], { mode: "background" });
+    const label = JSON.stringify(replies);
+    const step = {
+      toolName: "screen_do",
+      input: { lines },
+      output: result,
+      status: "success",
+    } as const;
+    expect.soft(calls, label).toEqual([
+      ["act", 0],
+      ["observe", POST_ACT_SETTLE_MS],
+    ]);
+    expect.soft(screenOutcomeOf(step), label).toBe(outcome);
+    const visible = outcome === "ran" || outcome === "stopped";
+    expect
+      .soft(
+        result.content.filter((part) => part.type === "image"),
+        label,
+      )
+      .toHaveLength(visible ? 1 : 0);
+    const texts = result.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    const shown = replies.filter((reply) => reply !== wait);
+    expect.soft(texts.slice(0, shown.length), label).toEqual(shown);
+    expect.soft(/unverified.*do not repeat/i.test(texts.join(" ")), label).toBe(!visible);
+  }
+});
+
 test("all-ok receipts cannot bypass the direct stroke limit for a later picture", async () => {
   const strokes = Array.from({ length: 6 }, (_, i) => `drag ${i} 2 90 50`);
   for (const extra of [[], ["drag 6 2 90 50"], ["hold mouse", "release all"]]) {
