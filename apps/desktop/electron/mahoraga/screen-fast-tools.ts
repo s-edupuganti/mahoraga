@@ -1,6 +1,5 @@
 import { parseScreenCommandLine } from "../../contracts/screen-command";
 import { setTimeout as delay } from "node:timers/promises";
-import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -23,7 +22,9 @@ import {
   SCREEN_TASK,
   screenModeOf,
 } from "../../contracts/screen-tools";
+import { confirmedAct } from "./return-guard";
 import { documentShortcut } from "./screen-keys";
+import { withPacingWaits } from "./screen-pacing";
 import { screenModeFromResult } from "./surface";
 
 export const POLL_MS = 300;
@@ -257,12 +258,6 @@ function observationTimes(pi: ExtensionAPI) {
   };
 }
 
-// Pi clones tool arguments. Keep the inserted positions local to this one nested act.
-const pacing = new AsyncLocalStorage<ReadonlySet<number>>();
-export function isPacingWait(index: number) {
-  return pacing.getStore()?.has(index) === true;
-}
-
 export async function runLines(
   { lines }: Static<typeof DO_INPUT>,
   signal: AbortSignal | undefined,
@@ -285,11 +280,7 @@ export async function runLines(
       details: { step: { status: "error", replies: 1 } },
     };
   }
-  const inserted = new Set<number>();
-  for (const [index, line] of paced.entries()) {
-    if (line !== lines[index - inserted.size]) inserted.add(index);
-  }
-  const done = await pacing.run(inserted, () =>
+  const done = await withPacingWaits(lines, paced, () =>
     ctx.executeTool(act, { lines: paced }, signal ? { signal } : {}),
   );
   // A step that was held back is an error too.
@@ -345,10 +336,9 @@ export async function runLines(
     mode !== "drive" ||
     seq === undefined ||
     signal?.aborted ||
-    content.length !== lines.length ||
-    !content.every(
-      (part, index) => part.type === "text" && matchesScreenReply(lines[index], part.text, "ok"),
-    )
+    // Validate the whole dispatched batch before hiding automatic waits.
+    // A typed field report is valid only on its matching edit.
+    !confirmedAct(paced, { content: done.result.content, isError: done.isError }, mode)
   ) {
     return unverified();
   }

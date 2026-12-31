@@ -10,7 +10,7 @@ import {
   type ScreenMode,
 } from "../../contracts/screen-tools";
 import type { Message } from "./captures";
-import { isPacingWait } from "./screen-fast-tools";
+import { isPacingWait } from "./screen-pacing";
 import type { ToolCallClass } from "./surface";
 
 const HINT =
@@ -371,9 +371,13 @@ function elementPress(command: string, echo: string) {
   return id >= 1 && id <= 100_000;
 }
 
-/** Use the same whole-command check for replay. Never accept an "ok" on another
+/** Use the same whole-command check for replay and later frames. Never accept an "ok" on another
  * action, or a mixture of simulation and live input, as an acknowledgement. */
-export function confirmedAct(lines: readonly string[], event: ToolResultEvent, mode?: ScreenMode) {
+export function confirmedAct(
+  lines: readonly string[],
+  event: Pick<ToolResultEvent, "content" | "isError">,
+  mode?: ScreenMode,
+) {
   if (event.isError) return false;
   // Freefall can keep one line's comment and strip another's. Choose just the
   // echo per line, then verify the entire batch in the same mode. Always parse

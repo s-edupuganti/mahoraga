@@ -286,6 +286,30 @@ test("command spelling keeps the Drive recheck and requires the exact acknowledg
   expect(result).toMatchObject({ pictures: 0, outcome: "unclear" });
 });
 
+test("mixed New recheck requires the complete paced batch and action-specific receipts", async () => {
+  const edit = 'type "draft"';
+  const shortcut = "press cmd+n";
+  const typed = edit + ' (ok, into textfield "Title")';
+  const wait = "wait 100 (ok)";
+  const key = shortcut + " (ok)";
+  for (const replies of [
+    [typed, key],
+    [typed, wait, shortcut + ' (ok, into textfield "Title")'],
+    [typed, wait, shortcut + " (ok, its window came to the front first)"],
+    [typed, wait, "press cmd+t (ok)"],
+    [typed, wait, typed],
+    [key, wait, typed],
+    [edit + " (ok, into button)", wait, key],
+    [edit + ' (ok, into textfield "Title") (ok)', wait, key],
+    [edit + ' (denied: no) (ok, into textfield "Title")', wait, key],
+  ]) {
+    const harness = await load("drive", "drive", acting("drive", replies));
+    const done = await harness.run("screen_do", { lines: [edit, shortcut] });
+    expect.soft(harness.steps, replies.join("; ")).toEqual(["act", "observe"]);
+    expect.soft(done, replies.join("; ")).toMatchObject({ pictures: 0, outcome: "unclear" });
+  }
+});
+
 test("a rejected or mismatched double click never earns a second look", async () => {
   const rejected = await load(
     "drive",

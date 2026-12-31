@@ -2187,6 +2187,46 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 
+  for (const valid of [true, false]) {
+    test(`${route} Pi rechecks mixed New after typing only with a complete receipt, valid=${valid}`, async () => {
+      const edit = 'type "draft"';
+      const shortcut = "press cmd+n";
+      const steps = [look, act(edit, shortcut), ...(valid ? [] : [act(edit)])];
+      const initial = display(1);
+      const intermediate = display(0);
+      const document = display(2);
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        answer: async () => false,
+        freefall: () => [
+          edit +
+            (valid ? ' (ok, into textfield "Title")' : ' (ok, into textfield "Title", denied: no)'),
+          "wait 100 (ok)",
+          shortcut + " (ok)",
+        ],
+        onLook: async (n) => (n === 1 ? initial : n === 2 ? intermediate : document),
+      });
+      try {
+        await pi.session.prompt("Type the draft, then open a new document.");
+        const calls = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+        expect(pi.steps).toEqual([
+          "look",
+          [edit, "wait 100", shortcut].join("; "),
+          "look",
+          ...(valid ? ["look"] : []),
+        ]);
+        expect(calls[2]?.images).toEqual(valid ? [initial, document] : [initial]);
+        expect(calls[2]?.text).toMatch(valid ? /may still lag/i : /unverified/i);
+        expect(pi.asked).toHaveLength(valid ? 0 : 1);
+        if (!valid) expect(pi.asked[0]).toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   for (const line of ["press command+cmd+n", "press n+tab+rightcmd"]) {
     test(`${route} Pi rechecks expanded New Document shortcut ${line} without replay`, async () => {
       const steps = [look, act(line)];
