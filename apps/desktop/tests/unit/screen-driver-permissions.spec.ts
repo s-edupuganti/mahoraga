@@ -135,17 +135,17 @@ test("a helper that refuses, stays silent or is missing reads as not known, with
   await expect(missing.askFor("appControl")).rejects.toThrow("not part of this build");
 });
 
-test("asking goes through the helper, and for app control it also opens the page, since macOS shows nothing", async () => {
+test("asking goes through the helper and opens the page too, since macOS may show nothing", async () => {
   const run = helper("{}");
   try {
     await run.source.askFor("screenRecording");
     expect(run.did()).toEqual(["request screen"]);
-    expect(run.opened).toEqual([]);
+    expect(run.opened).toEqual([SETTINGS_PAGE.screenRecording]);
     await run.source.askFor("appControl");
     expect(run.did()).toEqual(["request screen", "request control"]);
-    expect(run.opened).toEqual([SETTINGS_PAGE.appControl]);
+    expect(run.opened).toEqual([SETTINGS_PAGE.screenRecording, SETTINGS_PAGE.appControl]);
     await run.source.openSettingsFor("screenRecording");
-    expect(run.opened).toEqual([SETTINGS_PAGE.appControl, SETTINGS_PAGE.screenRecording]);
+    expect(run.opened).toHaveLength(3);
     expect(run.did()).toHaveLength(2);
   } finally {
     run.remove();

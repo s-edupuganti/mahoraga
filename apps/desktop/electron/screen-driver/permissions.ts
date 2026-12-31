@@ -157,7 +157,7 @@ export function createHelperPermissions(options: {
     },
     async askFor(which) {
       await run(installed(), ["request", REQUEST_WORD[which]], timeoutMs);
-      if (which === "appControl") await openSettingsFor(which);
+      await openSettingsFor(which);
     },
     openSettingsFor,
   };
