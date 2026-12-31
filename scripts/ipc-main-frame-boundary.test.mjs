@@ -33,6 +33,8 @@ const mainFrameChannels = [
   "getTaskWorkbenchTemplate",
   "saveTaskWorkbenchTemplate",
   "persistComposerDraft",
+  "saveNewThreadDraft",
+  "takeNewThreadDraft",
   "pendingComposerDraftFlushed",
   "runExtensionAction",
 ];

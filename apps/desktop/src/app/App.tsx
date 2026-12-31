@@ -11,7 +11,7 @@ import {
   scheduledOriginsByMessageId,
 } from "../../contracts/scheduled-tasks";
 import { updateSnapshot, useDesktopAppState } from "./desktop-app-state";
-import { DesktopStartupSurface, toStartupSurfaceState } from "./desktop-recovery";
+import { CrashNotice, DesktopStartupSurface, toStartupSurfaceState } from "./desktop-recovery";
 import { buildFileWorkbenchContexts } from "./file-workbench-contexts";
 import { canTogglePrimarySidebar } from "./app-shell-utils";
 import { useDesktopCommands } from "./use-desktop-commands";
@@ -80,7 +80,7 @@ import { ChatHeaderActions } from "../features/threads/chat-header-actions";
 import { useNewThreadController } from "../features/threads/hooks/use-new-thread-controller";
 import {
   buildExtensionDockModel,
-  ExtensionDialog,
+  ExtensionQuestions,
   hasExtensionDockContent,
   useDismissibleExtensionDock,
 } from "../features/extensions/extension-session-ui";
@@ -96,7 +96,8 @@ import { useSessionComposer } from "../features/conversation/hooks/use-session-c
 import { useTranscriptAnnotations } from "../features/conversation/annotations/use-transcript-annotations";
 import { SidebarDrawerBackdrop, useNarrowSidebarDrawer } from "../features/threads/sidebar-drawer";
 
-export default function App() {
+export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boolean }) {
+  const [showsCrashNotice, setShowsCrashNotice] = useState(isBackFromCrash);
   const desktop = useDesktopAppState();
   const workbenchWidth = useWorkbenchWidth();
   const snapshot = desktop.snapshot;
@@ -339,7 +340,6 @@ export default function App() {
     selectedExtensionDock,
   );
   const displayedSessionTitle = selectedExtensionUi?.title ?? selectedSession?.title ?? "";
-  const activeExtensionDialog = selectedExtensionUi?.pendingDialogs[0];
   const selectedExtensionUiInstance =
     snapshot?.sessionExtensionUiBySession[selectedSessionKey]?.instanceId;
   const isSelectedExtensionDockExpanded =
@@ -578,6 +578,7 @@ export default function App() {
   const {
     composerAttachments,
     submitComposerDraft,
+    stopTarget,
     stopCurrentRun,
     handlePickAttachments,
     handleRemoveAttachment,
@@ -734,8 +735,7 @@ export default function App() {
 
   useEffect(() => {
     const removeWorkspacePickedListener = window.piApp?.onWorkspacePicked?.((workspaceId) => {
-      newThread.setPendingWorkspaceId(workspaceId);
-      newThread.resetSurface();
+      newThread.openPickedFolder(workspaceId);
     });
     const removeClipboardImageListener = window.piApp?.onClipboardImagePasted?.(
       handlePastedClipboardImage,
@@ -839,13 +839,9 @@ export default function App() {
 
     void updateSnapshot(setSnapshot, () =>
       api.respondToHostUiRequest(selectedWorkspace.id, selectedSession.id, response),
-    )
-      .then(() => {
-        focusComposer();
-      })
-      .catch((error: unknown) => {
-        console.error("[renderer] updateSnapshot failed", error);
-      });
+    ).catch((error: unknown) => {
+      console.error("[renderer] updateSnapshot failed", error);
+    });
   };
 
   const handleToggleExtensionDock = () => {
@@ -995,6 +991,7 @@ export default function App() {
           onNewThread={sidebarDrawer.thenDismiss((workspaceId?: string) =>
             newThread.openSurface(
               workspaceId ?? selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id,
+              { onlyThere: workspaceId !== undefined },
             ),
           )}
           onSetActiveView={setActiveView}
@@ -1042,6 +1039,8 @@ export default function App() {
           ) : null}
         </Topbar>
 
+        {showsCrashNotice ? <CrashNotice onDismiss={() => setShowsCrashNotice(false)} /> : null}
+
         {snapshot.startupDiagnostics.length > 0 ? (
           <div className="startup-diagnostics" role="status" data-testid="startup-diagnostics">
             <strong>Some saved workspaces could not be refreshed.</strong>
@@ -1075,6 +1074,7 @@ export default function App() {
               <NewThreadView
                 workspaces={rootWorkspaceOptions}
                 selectedWorkspaceId={newThread.rootWorkspaceId || rootWorkspaceOptions[0]?.id || ""}
+                folderGone={newThread.folderGone}
                 runtime={newThread.runtime}
                 environment={newThread.environment}
                 prompt={newThread.prompt}
@@ -1124,7 +1124,7 @@ export default function App() {
                 }}
                 onSelectMention={newThread.mentionMenu.insertMention}
                 onEnableMentionExtension={newThread.mentionMenu.enableMentionExtension}
-                onAddAttachments={newThread.addAttachments}
+                onPickAttachments={newThread.pickAttachments}
                 onRemoveAttachment={newThread.removeAttachment}
                 onSubmit={newThread.startThread}
               />
@@ -1237,6 +1237,8 @@ export default function App() {
                 }
                 onSubmit={submitComposerDraft}
                 onStop={stopCurrentRun}
+                stopTarget={stopTarget}
+                onStopShown={api?.setShownStop}
                 selectedSession={selectedSession}
                 lastError={snapshot.lastError}
                 selectedSlashCommand={
@@ -1270,12 +1272,12 @@ export default function App() {
                 extensionNotices={selectedExtensionUi?.notices}
                 annotations={transcriptAnnotations}
               />
-              {activeExtensionDialog ? (
-                <ExtensionDialog
-                  dialog={activeExtensionDialog}
-                  onRespond={handleRespondToExtensionDialog}
-                />
-              ) : null}
+              <ExtensionQuestions
+                key={`questions:${selectedSessionKey}`}
+                ui={selectedExtensionUi}
+                onRespond={handleRespondToExtensionDialog}
+                onDone={focusComposer}
+              />
               {treeModalState.open ? (
                 <TreeModal
                   error={treeModalState.error}
@@ -1310,6 +1312,7 @@ export default function App() {
                     onClick={() =>
                       newThread.openSurface(
                         selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id,
+                        { onlyThere: true },
                       )
                     }
                   >

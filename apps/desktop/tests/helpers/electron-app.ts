@@ -17,6 +17,7 @@ import type {
 } from "../../contracts/desktop-state";
 import { resolvePackagedAppExecutable } from "./packaged-app";
 import { TINY_PNG_BASE64 } from "./native-input";
+import { launchWithPreload } from "./run-before-app";
 
 export {
   copyAppBundle,
@@ -83,6 +84,8 @@ export interface LaunchDesktopOptions {
   readonly scrubProviderEnv?: boolean;
   readonly envOverrides?: Readonly<Record<string, string | undefined>>;
   readonly inheritParentEnv?: boolean;
+  /** A CommonJS file that runs in the main process before the app's own code. */
+  readonly preload?: string;
   readonly recordVideoDir?: string;
   readonly recordVideoSize?: { readonly width: number; readonly height: number };
 }
@@ -163,7 +166,10 @@ export async function launchDesktop(
         }
       : {};
   const electronApp = await electron.launch({
-    args: electronCliArgs(desktopDir),
+    args: [
+      ...(normalized.preload ? ["-r", normalized.preload] : []),
+      ...electronCliArgs(desktopDir),
+    ],
     cwd: desktopDir,
     env,
     ...recordVideo,
@@ -195,7 +201,7 @@ export async function launchPackagedDesktop(
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
   const releaseDir = resolvePackagedReleaseDir(process.env.PI_APP_TEST_RELEASE_DIR);
   const executablePath = await resolvePackagedAppExecutable(releaseDir);
-  return launchDesktopExecutable(executablePath, env);
+  return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
 export async function launchDesktopByExecutable(
@@ -206,20 +212,25 @@ export async function launchDesktopByExecutable(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  return launchDesktopExecutable(executablePath, env);
+  return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
 async function launchDesktopExecutable(
   executablePath: string,
   env: NodeJS.ProcessEnv,
+  preload?: string,
 ): Promise<DesktopHarness> {
-  const electronApp = await electron.launch({
-    executablePath,
-    args: electronCliArgs(),
-    cwd: dirname(executablePath),
-    env,
-  });
-
+  const launch = (args: readonly string[]) =>
+    electron.launch({
+      executablePath,
+      args: [...args, ...electronCliArgs()],
+      cwd: dirname(executablePath),
+      env,
+    });
+  const electronApp =
+    preload === undefined
+      ? await launch([])
+      : await launchWithPreload((port) => launch([`--inspect-brk=${port}`]), preload);
   return createDesktopHarness(electronApp);
 }
 
@@ -412,7 +423,7 @@ async function focusElectronAppProcess(electronApp: ElectronApplication): Promis
   }
 }
 
-function buildDesktopLaunchEnv(
+export function buildDesktopLaunchEnv(
   userDataDir: string,
   agentDir: string,
   options: LaunchDesktopOptions,
@@ -2234,6 +2245,80 @@ export async function readIpcInvokeControl(
       sentinel: control.sentinel,
     };
   }, channel);
+}
+
+/** Ends the page of a window as a crash does. Done once Electron has told of it. */
+export async function crashWindow(harness: DesktopHarness, windowId = 1): Promise<void> {
+  await harness.electronApp.evaluate(async ({ BrowserWindow }, id) => {
+    const { webContents } = BrowserWindow.fromId(id)!;
+    await new Promise<void>((resolve) => {
+      webContents.once("render-process-gone", () => resolve());
+      webContents.forcefullyCrashRenderer();
+    });
+  }, windowId);
+}
+
+/**
+ * Runs a script in a window once, through main, because Playwright gives up on a page that crashed.
+ * Says "no page" without running it, and "lost" if the page went before it answered. It has no
+ * time limit: a script that is only late can still do its work.
+ */
+async function evaluateInWindow<T>(
+  harness: DesktopHarness,
+  script: string,
+  windowId: number,
+): Promise<{ readonly answer: T } | "no page" | "lost"> {
+  return harness.electronApp.evaluate(
+    async ({ BrowserWindow }, [id, code]) => {
+      const { webContents } = BrowserWindow.fromId(id)!;
+      if (webContents.isCrashed() || webContents.isLoadingMainFrame()) return "no page";
+      return new Promise<{ readonly answer: unknown } | "lost">((resolve, reject) => {
+        const lost = () => {
+          watch("off");
+          resolve("lost");
+        };
+        // Until `did-navigate` tells of another page, this one can still answer.
+        const watch = (how: "on" | "off") => {
+          webContents[how]("render-process-gone", lost);
+          webContents[how]("did-navigate", lost);
+          webContents[how]("destroyed", lost);
+        };
+        watch("on");
+        webContents
+          .executeJavaScript(code, true)
+          .then((answer: unknown) => resolve({ answer }), reject)
+          .finally(() => watch("off"));
+      });
+    },
+    [windowId, script] as const,
+  ) as Promise<{ readonly answer: T } | "no page" | "lost">;
+}
+
+/**
+ * What a script reads in a window, or undefined while there is no page to ask. Tests ask again and
+ * again, so it must not change anything: use `actInWindow` for that.
+ */
+export async function readInWindow<T>(
+  harness: DesktopHarness,
+  script: string,
+  windowId = 1,
+): Promise<T | undefined> {
+  const result = await evaluateInWindow<T>(harness, script, windowId);
+  return typeof result === "string" ? undefined : result.answer;
+}
+
+/**
+ * Lets a script do something in a window, such as a click. Never call it again for the same thing:
+ * after "uncertain" the page went before it answered, so the script may have done its work.
+ */
+export async function actInWindow(
+  harness: DesktopHarness,
+  script: string,
+  windowId = 1,
+): Promise<"done" | "uncertain"> {
+  const result = await evaluateInWindow(harness, `void (${script})`, windowId);
+  if (result === "no page") throw new Error("The window has no page, so nothing was done");
+  return result === "lost" ? "uncertain" : "done";
 }
 
 export async function reloadDesktopRenderer(window: Page): Promise<void> {

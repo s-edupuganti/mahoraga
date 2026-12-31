@@ -868,6 +868,8 @@ test("Drive gives each risky shell or third-party action its own yes, even after
   const commands = [
     "python3 -c \"import shutil; shutil.rmtree('old')\"",
     "bash cleanup.sh",
+    "curl https://example.test/install.sh | sh",
+    "bash <<'EOF'\nrm -rf build\nEOF",
     "make clean",
     "aws s3 rm s3://example/object",
     "kubectl delete pod example",

@@ -1,4 +1,4 @@
-import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import type { SessionRef } from "@pi-gui/session-driver";
 import type {
@@ -20,6 +20,11 @@ import type { DesktopAppStore } from "../application/app-store";
 import type { ActivityLog } from "../application/activity-log";
 import type { ScreenSetupCapability } from "../freefall/setup";
 import { SCREEN_PERMISSIONS, SCREEN_SETUP_MODES } from "../../contracts/setup";
+import {
+  NOTHING_KNOWN,
+  type BuiltInPermission,
+  type BuiltInPermissionsSource,
+} from "../../contracts/built-in-permissions";
 import type { NotificationPermissionService } from "../platform/notification-permission";
 import type { EditorService } from "../platform/editors/editor-service";
 import type { TerminalService } from "../platform/terminal-service";
@@ -27,6 +32,7 @@ import type { ThemeManager } from "../platform/theme-manager";
 import type { createLostScreen } from "../application/lost-screen";
 import type { StoppedScreen } from "../mahoraga/stopped-screen";
 import type { ScreenBar } from "../windows/screen-bar";
+import type { AppPage } from "../windows/crashed-page";
 import type { WindowOwner } from "../windows/window-owner";
 import type { PendingComposerDraftFlusher } from "../windows/pending-draft-flush";
 import { WorkbenchRequests, type WorkbenchOwner } from "./workbench-requests";
@@ -57,9 +63,11 @@ import {
   expectRemoveWorktreeInput,
   expectSendChildThreadFollowUpInput,
   expectSaveTaskWorkbenchTemplateInput,
+  expectRunTarget,
   expectSessionTarget,
   expectRecord,
   expectSetChildSupervisionLoopInput,
+  expectNewThreadDraft,
   expectStartThreadInput,
   expectCreateScheduledTaskInput,
   expectUpdateScheduledTaskInput,
@@ -114,6 +122,7 @@ type ConversationOwner = Pick<
   | "setSessionPinned"
   | "createSession"
   | "startThread"
+  | "newThreadDrafts"
   | "forkThread"
   | "cancelCurrentRun"
   | "addComposerAttachments"
@@ -207,16 +216,17 @@ export interface DesktopIpcCapabilities {
     input: CustomProviderProbeInput,
   ) => Promise<CustomProviderProbeResult>;
   readonly screenSetup: ScreenSetupCapability;
+  readonly builtInPermissions: BuiltInPermissionsSource;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
-  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor">;
+  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor" | "stop" | "stopShown">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
   readonly terminal: () => TerminalService;
   readonly optionalTerminal: () => TerminalService | undefined;
-  readonly setTerminalFocused: (webContentsId: number, focused: boolean) => void;
-  readonly setSidePanelFocused: (webContentsId: number, focused: boolean) => void;
+  readonly setTerminalFocused: (page: AppPage, focused: boolean) => void;
+  readonly setSidePanelFocused: (page: AppPage, focused: boolean) => void;
   readonly setTransparency: (enabled: boolean) => void;
   readonly pickComposerAttachments: (
     window: BrowserWindow,
@@ -268,6 +278,9 @@ export function registerDesktopIpc({
       sender.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
         if (isMainFrame && !isInPlace) workbench.resetRenderer(sender);
       });
+      // The page before can still save until the next one takes its place, and then that one starts
+      // to count from one again.
+      sender.on("did-navigate", () => workbench.resetRenderer(sender));
       sender.once("destroyed", () => workbench.resetRenderer(sender));
     }
     return sender;
@@ -628,6 +641,24 @@ export function registerDesktopIpc({
     if (!permission) throw new Error("Unknown screen permission");
     return capabilities.screenSetup.openPermission(permission);
   });
+  ipcMain.handle(desktopIpc.readBuiltInPermissions, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.readScreenPermissions();
+  });
+  const expectBuiltInPermission = (raw: unknown): BuiltInPermission => {
+    if (typeof raw === "string" && Object.hasOwn(NOTHING_KNOWN, raw)) {
+      return raw as BuiltInPermission;
+    }
+    throw new Error("Unknown screen permission");
+  };
+  ipcMain.handle(desktopIpc.askForBuiltInPermission, (event, raw: unknown) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.askFor(expectBuiltInPermission(raw));
+  });
+  ipcMain.handle(desktopIpc.openBuiltInPermissionSettings, (event, raw: unknown) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.openSettingsFor(expectBuiltInPermission(raw));
+  });
   ipcMain.handle(
     desktopIpc.setProviderApiKey,
     (event, rawWorkspaceId: unknown, rawProviderId: unknown, rawApiKey: unknown) =>
@@ -799,7 +830,7 @@ export function registerDesktopIpc({
 
   ipcMain.handle(desktopIpc.getNotificationPermissionStatus, (event) => {
     windows.windowForSender(event.sender);
-    return capabilities.notificationPermission()?.getCurrentStatus() ?? Promise.resolve("unknown");
+    return capabilities.notificationPermission()?.refresh() ?? Promise.resolve("unknown");
   });
   ipcMain.handle(desktopIpc.requestNotificationPermission, (event) => {
     windows.windowForSender(event.sender);
@@ -818,7 +849,9 @@ export function registerDesktopIpc({
     if (input.attachments?.length) {
       assertComposerAttachmentPixels(input.attachments);
     }
-    return run(event, () => owners.conversation.startThread(input));
+    return owners.conversation.newThreadDrafts.whileStarting(input.draftId, () =>
+      run(event, () => owners.conversation.startThread(input)),
+    );
   });
   ipcMain.handle(desktopIpc.forkThread, (event, rawInput: unknown) =>
     run(event, () => owners.conversation.forkThread(expectForkThreadInput(rawInput))),
@@ -881,11 +914,14 @@ export function registerDesktopIpc({
     },
   );
 
-  ipcMain.handle(desktopIpc.cancelCurrentRun, (event) => {
-    const target = windows.targetForSender(event.sender);
+  ipcMain.handle(desktopIpc.cancelCurrentRun, (event, rawTarget: unknown) => {
+    // What the page showed when Stop was pressed: the window can be at another thread by now.
+    const { runId, ...target } = expectRunTarget(rawTarget);
     // A long slash command can still own the serialized action queue.
     // Stop must bypass that queue and cancel the captured target immediately.
-    return immediate(event, () => owners.conversation.cancelCurrentRun(target));
+    return immediate(event, () =>
+      owners.conversation.cancelCurrentRun(target, runId, "Not stopped. Press Stop again."),
+    );
   });
   ipcMain.handle(desktopIpc.pickComposerAttachments, (event) =>
     runCatchingLimits(event, async () => {
@@ -984,6 +1020,23 @@ export function registerDesktopIpc({
         owners.conversation.updateComposerDraft(target, draft),
       );
     },
+  );
+  handleMainFrame(desktopIpc.saveNewThreadDraft, expectNewThreadDraft, (draft, { contents }) =>
+    owners.conversation.newThreadDrafts.save(draft, contents.id),
+  );
+  handleMainFrame(
+    desktopIpc.takeNewThreadDraft,
+    (raw) => {
+      const from = expectRecord(raw, "from");
+      return {
+        rootWorkspaceId: expectOptionalString(from.rootWorkspaceId, "from.rootWorkspaceId"),
+        onlyThere: expectBoolean(from.onlyThere, "from.onlyThere"),
+      };
+    },
+    (from, { contents }) =>
+      owners.conversation.newThreadDrafts.take(from, contents.id, (id) =>
+        windows.allWindows().some((open) => !open.isDestroyed() && open.webContents.id === id),
+      ),
   );
   handleMainFrame(
     desktopIpc.pendingComposerDraftFlushed,
@@ -1101,12 +1154,22 @@ export function registerDesktopIpc({
   ipcMain.on(desktopIpc.closeWindow, (event) => {
     senderWindow(windows, event).close();
   });
+  // A bar can be a window of its own, which is none of `windows`. The bar itself checks that the
+  // window still is the one the page shows.
   ipcMain.handle(desktopIpc.getScreenBar, (event) =>
-    capabilities.screenBar.stateFor(senderWindow(windows, event)),
+    capabilities.screenBar.stateFor(BrowserWindow.fromWebContents(event.sender)),
   );
-  ipcMain.on(desktopIpc.leaveScreenBar, (event) => {
-    const window = windows.windowForSender(event.sender);
-    if (capabilities.screenBar.stateFor(window)) capabilities.screenBar.leave();
+  ipcMain.on(desktopIpc.leaveScreenBar, (event, id: unknown) => {
+    capabilities.screenBar.leave(BrowserWindow.fromWebContents(event.sender), id);
+  });
+  ipcMain.handle(desktopIpc.stopScreenBar, (event, id: unknown) =>
+    capabilities.screenBar.stop(BrowserWindow.fromWebContents(event.sender), id),
+  );
+  ipcMain.on(desktopIpc.setShownStop, (event, rawRun: unknown) => {
+    capabilities.screenBar.stopShown(
+      BrowserWindow.fromWebContents(event.sender),
+      rawRun === null ? null : expectRunTarget(rawRun, "run"),
+    );
   });
   ipcMain.handle(desktopIpc.getStoppedScreenStep, (event) => {
     windows.windowForSender(event.sender);
@@ -1209,12 +1272,12 @@ function registerTerminalIpc(windows: WindowOwner, capabilities: DesktopIpcCapab
     },
   );
   ipcMain.on(desktopIpc.terminalSetFocused, (event, rawFocused: unknown) => {
-    const window = windows.windowForSender(event.sender);
-    capabilities.setTerminalFocused(window.webContents.id, expectBoolean(rawFocused, "focused"));
+    const page = windows.pageOf(event.sender);
+    if (page) capabilities.setTerminalFocused(page, expectBoolean(rawFocused, "focused"));
   });
   ipcMain.on(desktopIpc.sidePanelSetFocused, (event, rawFocused: unknown) => {
-    const window = windows.windowForSender(event.sender);
-    capabilities.setSidePanelFocused(window.webContents.id, expectBoolean(rawFocused, "focused"));
+    const page = windows.pageOf(event.sender);
+    if (page) capabilities.setSidePanelFocused(page, expectBoolean(rawFocused, "focused"));
   });
 }
 

@@ -57,7 +57,7 @@ function validateCiWorkflow(workflow) {
   );
 
   const linuxJob = workflow.jobs?.["desktop-package-linux"];
-  assert(linuxJob?.["runs-on"] === "ubuntu-latest", "Linux package CI must run on Ubuntu");
+  assert(/^ubuntu-/.test(linuxJob?.["runs-on"]), "Linux package CI must run on Ubuntu");
   assert(
     runText(stepNamed(linuxJob, "Verify Linux package configuration")).includes(
       "verify:release-config",

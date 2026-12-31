@@ -187,7 +187,12 @@ export interface ConversationOwner {
     modelId: string,
   ): Promise<DesktopAppState>;
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<DesktopAppState>;
-  cancelCurrentRun(sessionRef: SessionRef | undefined): Promise<DesktopAppState>;
+  /** `whenLate` is shown in the thread if another run goes on there than the one to stop. */
+  cancelCurrentRun(
+    sessionRef: SessionRef | undefined,
+    runId?: string,
+    whenLate?: string,
+  ): Promise<DesktopAppState>;
   sendMessageToSession(
     sessionRef: SessionRef,
     text: string,
@@ -233,7 +238,8 @@ export function createConversationOwner(store: ConversationOwnerHost): Conversat
       resendWithModel(store, target, provider, modelId),
     setSessionThinkingLevel: (sessionRef, thinkingLevel) =>
       setSessionThinkingLevel(store, sessionRef, thinkingLevel),
-    cancelCurrentRun: (sessionRef) => cancelCurrentRun(store, sessionRef),
+    cancelCurrentRun: (sessionRef, runId, whenLate) =>
+      cancelCurrentRun(store, sessionRef, runId, whenLate),
     sendMessageToSession: (sessionRef, text, attachments, options) =>
       sendMessageToSession(store, sessionRef, text, attachments, options),
     deliverBackgroundInstruction: (sessionRef, text, options) =>
@@ -748,6 +754,8 @@ async function setSessionThinkingLevel(
 async function cancelCurrentRun(
   store: ComposerStore,
   sessionRef: SessionRef | undefined,
+  runId?: string,
+  whenLate?: string,
 ): Promise<DesktopAppState> {
   await store.initialize();
   if (!sessionRef) {
@@ -755,11 +763,15 @@ async function cancelCurrentRun(
   }
 
   try {
-    await store.driver.cancelCurrentRun(sessionRef);
+    if (!(await store.driver.cancelCurrentRun(sessionRef, runId))) {
+      const goesOn = store.sessionFromState(sessionRef)?.status === "running";
+      return whenLate && goesOn ? store.withSessionError(sessionRef, whenLate) : store.emit();
+    }
     // The queued message-end event owns this clear, so a delayed host event queue
     // can still associate the partial live row with its persisted Pi entry.
     store.conversationState.sessionErrorsBySession.delete(sessionKey(sessionRef));
-    store.clearConversationError();
+    // The error in sight is that of the selected thread, which can be another one.
+    if (store.isSelectedSession(sessionRef)) store.clearConversationError();
     store.schedulePersistUiState();
     return store.emit();
   } catch (error) {

@@ -45,17 +45,17 @@ export async function writeFileAtomicQueued(
     }
     const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
 
-    const handle = await open(tmpPath, "w");
     try {
-      await handle.writeFile(contents, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-
-    try {
+      const handle = await open(tmpPath, "w");
+      try {
+        await handle.writeFile(contents, "utf8");
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await promoteToTarget(tmpPath, filePath, existing.corrupted);
     } catch (error) {
+      // Also half of it: on a full disk every further try would leave one more.
       await cleanupTempFile(tmpPath);
       throw error;
     }

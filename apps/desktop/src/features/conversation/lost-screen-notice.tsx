@@ -26,6 +26,7 @@ const WORDS = {
   failed: "lostScreen.failed",
   stopped: "lostScreen.stopped",
   "needs-permission": "lostScreen.needs-permission",
+  unproven: "lostScreen.unproven",
   opening: "setup.screen.status.starting",
   "gave-up": "stoppedScreen.failed",
 } as const;
@@ -39,8 +40,9 @@ function whatToShow(
   if (step === "failed" || (step === "launched" && lost.status === "failed")) return "gave-up";
   if (step === "asked" || (step === "launched" && lost.status === "starting")) return "opening";
   if (lost.status === "starting") return undefined;
-  // These two may be on purpose, so they wait until a message went without the screen.
-  const waits = lost.status === "stopped" || lost.status === "needs-permission";
+  // Not connected is always wrong. The others may be on purpose, so they wait until a message went
+  // without the screen.
+  const waits = lost.status !== "failed";
   return waits && (lastMessageAt ?? "") <= lost.since ? undefined : lost.status;
 }
 
@@ -89,7 +91,7 @@ export function LostScreenNotice({
           {t(shown === "failed" ? "setup.screen.restart" : "setup.screen.open")}
         </button>
       ) : null}
-      {shown === "gave-up" || shown === "needs-permission" ? (
+      {shown === "gave-up" || shown === "needs-permission" || shown === "unproven" ? (
         <button
           className="button button--ghost"
           type="button"

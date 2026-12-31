@@ -56,6 +56,8 @@ export interface TerminalServiceOptions {
   readonly getWorkspacePath: (workspaceId: string) => string | undefined;
   readonly getIntegratedTerminalShell: () => string | undefined;
   readonly isPackaged: boolean;
+  /** Sends to the app's page in a window. While it has none, the output waits in the replay. */
+  readonly send: (webContents: WebContents, channel: string, payload: unknown) => void;
 }
 
 export class TerminalService {
@@ -362,7 +364,7 @@ export class TerminalService {
     payload: unknown,
   ): void {
     if (webContents.id === session.ownerWebContentsId && !webContents.isDestroyed()) {
-      webContents.send(channel, payload);
+      this.options.send(webContents, channel, payload);
     }
   }
 

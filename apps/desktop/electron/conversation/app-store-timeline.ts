@@ -7,6 +7,7 @@ import { isFastScreenTool, SCREEN_TASK, screenToolName } from "../../contracts/s
 import type { TimelineToolCall } from "../../contracts/timeline-types";
 import {
   extensionToolRowLabel,
+  isUnreported,
   toolInputSummary,
   truncate,
   type ExtensionToolLabels,
@@ -74,7 +75,7 @@ export function timelineFromDriverTranscript(
         item.toolName,
         item.status,
         extensionLabel === undefined
-          ? toolLabel(item.toolName, item.input, !wasHeldBack(item.output))
+          ? toolLabel(item.toolName, item.input, item.status !== "running" && ran(item.output))
           : extensionToolRowLabel(extensionLabel, item.input),
         {
           ...(item.parentCallId !== undefined ? { parentCallId: item.parentCallId } : {}),
@@ -83,6 +84,7 @@ export function timelineFromDriverTranscript(
           ...(item.output !== undefined ? { output: item.output } : {}),
         },
       ),
+      id: item.id,
       createdAt: item.createdAt,
     };
     return [row];
@@ -294,7 +296,7 @@ export function applyTimelineEvent(
         event.callId,
         undefined,
         event.success ? "success" : "error",
-        hasOwnWords ? undefined : toolLabel(row.toolName, row.input, !wasHeldBack(event.output)),
+        hasOwnWords ? undefined : toolLabel(row.toolName, row.input, ran(event.output)),
         detailFromOutput(event.output),
         undefined,
         event.success && isFastToolLook(transcript, event.callId) ? undefined : event.output,
@@ -504,6 +506,11 @@ function clearRunState(key: string, sessionRef: SessionRef, state: TimelineRunti
   state.pendingAssistantMessageBySession.delete(key);
   state.runningSinceBySession.delete(key);
   state.runMetricsBySession.delete(key);
+}
+
+/** Whether a finished step certainly ran: it was not held back, and it reported back. */
+function ran(output: unknown): boolean {
+  return !wasHeldBack(output) && !isUnreported(output);
 }
 
 /** A row's words, in the past tense only for a step that ran. "Read" is the same in both. */
