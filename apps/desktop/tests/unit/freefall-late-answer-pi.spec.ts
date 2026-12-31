@@ -26,6 +26,8 @@ interface ToolCall {
   readonly arguments: Readonly<Record<string, unknown>>;
   /** What happens after the model was asked and before it answers with this call. */
   readonly meanwhile?: Turn;
+  /** Another call in the same reply. */
+  readonly beside?: ToolCall;
 }
 type Turn = () => Promise<unknown>;
 const act = (...lines: string[]): ToolCall => ({ name: freefall("act"), arguments: { lines } });
@@ -141,13 +143,17 @@ async function start(mcp = "") {
   let calls = 0;
   const streamFunction = (used: { api: string; provider: string; id: string }) => {
     offered.push(runtime.session.getActiveToolNames());
-    const { meanwhile, ...call } = script.shift() ?? {};
+    const { meanwhile, beside, ...call } = script.shift() ?? {};
     calls += 1;
     const message = {
       role: "assistant",
       content:
         "name" in call
-          ? [{ type: "toolCall", id: `call-${calls}`, ...call }]
+          ? [call, ...(beside ? [beside] : [])].map((each, index) => ({
+              type: "toolCall",
+              id: `call-${calls}-${index}`,
+              ...each,
+            }))
           : [{ type: "text", text: "Done." }],
       api: used.api,
       provider: used.provider,
@@ -392,6 +398,26 @@ for (const [name, steps] of [
     await all.say(FIRST, ...steps(all.miss), during(LOOK, all.comesBack), FIRST);
     expect(all.person.asked).toEqual(ASKED_ABOUT_THE_REPEAT);
     expect(all.acts()).toBe(1);
+  });
+}
+
+// Pi checks every call of a reply before it runs the first, so one can wait here for the person's
+// answer to another, long after it was let through.
+for (const [name, input] of [
+  ["a raw call", OTHER],
+  ["a call through screen_do", DO_OTHER],
+] as const) {
+  test(`${name} that waited for the question about another does not go out while an answer is missing`, async () => {
+    const all = await remembering();
+    all.person.answers = async () => {
+      await all.miss();
+      return false;
+    };
+    const remove = { name: "bash", arguments: { command: "rm no-such-file.txt" } };
+    await all.say({ ...input, beside: remove });
+    expect(all.person.asked).toHaveLength(1);
+    expect(all.companion.state()).toEqual(LET_PASS);
+    expect(all.acts()).toBe(0);
   });
 }
 
