@@ -253,7 +253,7 @@ function historyOf(found: readonly Piece[]): History {
       own.id ??
       newId(`${index} ${JSON.stringify(own)}`, (each) => savedAt.has(each) || lostAt.has(each));
     // Version 1 has no IDs. There each entry follows the one before it.
-    if (!isNamed) Object.assign(own, { id, parentId: lastBefore(index) });
+    if (!isNamed) Object.assign(own, { id, parentId: own.parentId ?? lastBefore(index) });
     if ("lost" in piece) {
       // Half of its note can be there too, and that knows less than the entry's own line.
       if (!lostAt.has(id)) lostAt.set(id, { at: index, parentId: piece.lost.parentId });

@@ -68,7 +68,8 @@ function held(manager: SessionManager): Record<string, unknown> {
   if (below(2)) return {};
   const parentId = oneOf([null, ...idsOf(manager.getEntries())]);
   const message = { role: "user", content: "Not said", timestamp: 1 };
-  const lookalike = { type: "message", id: `held-${++number}`, parentId, timestamp: "", message };
+  const place = below(3) ? { id: `held-${++number}`, parentId } : {};
+  const lookalike = { type: "message", ...place, timestamp: "", message };
   return oneOf<Record<string, unknown>>([{ lookalike }, { list: [1, lookalike], more: "more" }]);
 }
 function answer(manager: SessionManager, calls: number) {
@@ -229,11 +230,14 @@ await test(`${RUNS} damaged threads open, go on in every way, and open again`, a
       assert.deepEqual(viewSession(file).getEntries(), manager.getEntries());
       checkOrder(manager.getEntries());
       checkForModel(manager);
-      const isMadeUp = ({ id, type }: SessionEntry) => id.startsWith("held-") && type === "message";
+      const isMadeUp = (entry: SessionEntry) =>
+        entry.type === "message" &&
+        "content" in entry.message &&
+        entry.message.content === "Not said";
       assert.ok(!manager.getEntries().some(isMadeUp), "a part of a step became a message");
       const whole = idsOf(original.getEntries()).filter((id) => !lost.has(id));
-      // A note can have the ID of something that a step held.
-      const isKnown = (id: string) => !lost.has(id) && !id.startsWith("held-");
+      // A note can have the ID of something that a step held, or one that was made up for it.
+      const isKnown = (id: string) => !lost.has(id) && original.getEntry(id) !== undefined;
       assert.deepEqual(
         idsOf(manager.getEntries()).filter(isKnown),
         whole,

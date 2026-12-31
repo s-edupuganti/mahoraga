@@ -435,17 +435,19 @@ for (const place of ["alone", "last of a list", "data"] as const) {
       }
       // It is cut right behind what looks like an entry.
       const end = whole.lastIndexOf(value) + value.length;
-      for (const after of ["", "\n", "\0\0\0", rest, `\n${rest}`]) {
+      const [next = ""] = rest.split(/(?<=\n)/);
+      for (const after of ["", "\n", "\0\0\0", next, rest, `\n${rest}`]) {
         writeFileSync(chat.file, `${before}${whole.slice(0, end)}${after}`);
         const manager = await opened(chat.file);
         keepUnsavedEntries(manager);
         const shown = forPerson(manager);
         assert.ok(!shown.includes("Not said"), name);
         manager.appendMessage(user("three"));
-        await shows(chat.file, [...shown, "three"]);
+        const again = await shows(chat.file, [...shown, "three"]);
+        assert.deepEqual(again.getEntries(), manager.getEntries(), `${name}, opened again`);
         const [parent, last] = [manager.getBranch().at(-2)!.id, chat.lines().at(-1)!];
         assert.equal(entryOf(last).parentId, parent);
-        if (!after.includes(rest)) assert.ok(parentsAreThere(chat.file));
+        if (!after.endsWith(rest)) assert.ok(parentsAreThere(chat.file));
         assert.ok(
           chat.lines().some((line) => line.startsWith("{") && line.includes(`"id":"${parent}"`)),
         );
