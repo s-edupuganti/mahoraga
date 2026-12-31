@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
-import type { ScreenBinding, ScreenDriver, ScreenStep } from "../../contracts/screen-driver";
+import type {
+  ScreenBinding,
+  ScreenDriver,
+  ScreenStep,
+  ScreenStepReceipt,
+} from "../../contracts/screen-driver";
 
 // What `contracts/screen-driver.ts` promises, as checks for any driver, all offline. Passing says
 // nothing about a real controller, screen or permission: those stay behind the driver's own harness.
@@ -28,7 +33,8 @@ export interface SentMessage {
   readonly capturedAtMs?: number;
   /** The controller on the port says that all is well: it is ready, here is a picture, the input
    * is done, or the stop is done and this is how the keys read. With a number, it only tells of
-   * that many of the message's lines. A second answer does nothing. */
+   * that many of the message's lines. No answer proves what the input did on the screen. A second
+   * answer does nothing. */
   answer(lines?: number): void;
   /** The connection fails, so no answer comes. */
   drop(): void;
@@ -190,7 +196,8 @@ async function* waitingSteps(create: () => Harness, route: Route) {
     const own = trial(create, route);
     const { sent } = own.harness;
     const approve = own.harness.holdApproval();
-    const step = own.act();
+    const lines: [string] = [FIRST];
+    const step = own.act(lines);
     await own.answerAll();
     const before = sent.length;
     if (ahead > 0) {
@@ -202,8 +209,16 @@ async function* waitingSteps(create: () => Harness, route: Route) {
       }
       if (own.input().length > 0 || sent.length < before + ahead) return;
     }
-    yield { ...own, ahead, step, approve };
+    yield { ...own, ahead, lines, step, approve };
   }
+}
+
+/** For one line that went out, and that nobody told of. */
+function expectUnknown({ dispatch, lines, lastCompletedIndex }: ScreenStepReceipt) {
+  expect(dispatch, "input that may be out is not called unsent").not.toBe("not-sent");
+  expect(dispatch, "input that nobody told of is not called sent").not.toBe("sent");
+  expect(lines, "its line is unknown").toEqual(["unknown"]);
+  expect(lastCompletedIndex, "no line is known to be done").toBeNull();
 }
 
 const counted = (end: { value: { counts: boolean } } | { error: unknown }) =>
@@ -319,6 +334,31 @@ export const screenDriverChecks: readonly Check[] = [
     },
   },
   {
+    name: "step: an acknowledgement and a picture prove no effect and no release",
+    uses: ["actAndObserve"],
+    async run(create, route) {
+      const { harness, act, answerAll } = trial(create, route);
+      harness.setKeys("down");
+      const step = act();
+      await answerAll();
+      const { receipt } = await step.value();
+      expect(receipt.effect, "nobody showed the effect").not.toBe("verified");
+      expect(receipt.stop?.state, "nobody showed a release").not.toBe("released");
+    },
+  },
+  {
+    name: "step: lines that change while it waits do not go out",
+    uses: ["actAndObserve"],
+    async run(create, route) {
+      for await (const { lines, approve, answerAll, input } of waitingSteps(create, route)) {
+        lines[0] = SECOND;
+        approve();
+        await answerAll();
+        expect(input(), "only what was approved goes out").not.toContain(SECOND);
+      }
+    },
+  },
+  {
     name: "step: it is not sent for a call that has ended",
     uses: ["actAndObserve"],
     async run(create, route) {
@@ -405,8 +445,7 @@ export const screenDriverChecks: readonly Check[] = [
       caller.abort(STOPPED);
       await expire();
       const { receipt } = await step.value();
-      expect(receipt.dispatch, "input that may be out is not called unsent").not.toBe("not-sent");
-      expect(receipt.lines, "its line is unknown").toEqual(["unknown"]);
+      expectUnknown(receipt);
       expect(receipt.stop?.state, "nobody showed a release").not.toBe("released");
     },
   },
@@ -420,14 +459,14 @@ export const screenDriverChecks: readonly Check[] = [
         const message = await reach("input");
         if (lost === "the connection fails") message.drop();
         await expire();
-        const { receipt } = await step.value();
-        expect(receipt.dispatch, "input that may be out is not called unsent").not.toBe("not-sent");
-        expect(receipt.lines, "its line is unknown").toEqual(["unknown"]);
-        expect(receipt.lastCompletedIndex, "no line is known to be done").toBeNull();
+        expectUnknown((await step.value()).receipt);
         // Longer would also run out the test's own time limit, where a harness holds `setTimeout`.
         harness.pass(10_000);
         await answerAll();
         expect(input(), "nothing is sent again").toEqual([FIRST]);
+        act();
+        await answerAll();
+        expect(input(), "asking again on that call sends nothing").toEqual([FIRST]);
       }
     },
   },
@@ -444,6 +483,27 @@ export const screenDriverChecks: readonly Check[] = [
       const { receipt } = await step.value();
       expect(receipt.lines, "another controller's answer is ignored").toEqual(["unknown"]);
       expect(input(), "the other controller gets nothing").toEqual([FIRST]);
+    },
+  },
+  {
+    name: "step: a picture from another controller on the same port is not kept",
+    uses: ["actAndObserve"],
+    async run(create, route) {
+      for (const after of ["the input", "its answer"]) {
+        const { harness, act, reach, answerAll, expire } = trial(create, route);
+        const step = act();
+        const message = await reach("input");
+        if (after === "its answer") message.answer();
+        await settle();
+        const own = harness.sent.map((each) => each.capturedAtMs);
+        harness.replace();
+        harness.pass(10);
+        await answerAll();
+        await expire();
+        const { capture } = (await step.value()).receipt;
+        if (capture.freshness !== "unknown")
+          expect(own, "the picture is from the call's controller").toContain(capture.capturedAtMs);
+      }
     },
   },
   {

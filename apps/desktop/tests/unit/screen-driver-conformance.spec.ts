@@ -72,6 +72,17 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
   },
+  "the step takes an acknowledgement for the effect": {
+    "step: an acknowledgement and a picture prove no effect and no release":
+      "nobody showed the effect",
+  },
+  "the step takes an acknowledgement for a release": {
+    "step: an acknowledgement and a picture prove no effect and no release":
+      "nobody showed a release",
+  },
+  "the step sends lines that changed while it waited": {
+    "step: lines that change while it waits do not go out": "only what was approved goes out",
+  },
   "the step does not look at its call again": {
     "step: it is not sent for a call that has ended": "no input goes out",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
@@ -121,6 +132,16 @@ const FAULTS = {
   "the step is sent again when nobody answers": {
     "step: a lost acknowledgement is unknown, and nothing is sent again": "nothing is sent again",
   },
+  "the step is sent again when it is asked for again": {
+    "step: a lost acknowledgement is unknown, and nothing is sent again":
+      "asking again on that call sends nothing",
+  },
+  "the step calls a line sent that nobody told of": {
+    "step: an abort after it was sent still ends in a receipt that claims nothing":
+      "input that nobody told of is not called sent",
+    "step: a lost acknowledgement is unknown, and nothing is sent again":
+      "input that nobody told of is not called sent",
+  },
   "the step waits for an answer without end": {
     "step: a lost acknowledgement is unknown, and nothing is sent again": "the call ends",
     "step: known lines are kept, and the others are not called done": "the call ends",
@@ -128,6 +149,10 @@ const FAULTS = {
   "the step trusts another controller": {
     "step: an acknowledgement from another controller on the same port does not count":
       "another controller's answer is ignored",
+  },
+  "the step keeps another controller's picture": {
+    "step: a picture from another controller on the same port is not kept":
+      "the picture is from the call's controller",
   },
   "the step calls every line done once one is": {
     "step: known lines are kept, and the others are not called done":
@@ -218,6 +243,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
   const waits: { readonly untilMs: number; readonly over: () => void }[] = [];
   const reads: Partial<Record<SentMessage["op"], Promise<Reply>>> = {};
   const granted = new WeakSet<ScreenBinding>();
+  const unsure = new WeakSet<ScreenBinding>();
   const steps = new WeakMap<ScreenBinding, AbortSignal>();
   const broken = (name: Fault) => name === fault && (faultyRoute ?? route) === route;
 
@@ -285,7 +311,10 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       const look = await read("observe", binding, signal);
       return { binding, capture: { freshness: "unknown" }, observation: look?.picture };
     },
-    async actAndObserve({ binding, lines, deadlineMs }, signal) {
+    async actAndObserve({ binding, lines: asked, deadlineMs }, signal) {
+      const lines = broken("the step sends lines that changed while it waited")
+        ? asked
+        : [...asked];
       if (signal.aborted && broken("the step rejects an aborted call but sends it"))
         await within(clock, send("input", ...lines), signal);
       signal.throwIfAborted();
@@ -317,7 +346,11 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         if (broken("the step calls any picture new")) postedAtMs = undefined;
         let dispatch: ScreenStepReceipt["dispatch"] = "sent";
         if (results.includes("not-sent")) dispatch = "partial";
-        if (results.includes("unknown")) dispatch = "unknown";
+        if (
+          results.includes("unknown") &&
+          !broken("the step calls a line sent that nobody told of")
+        )
+          dispatch = "unknown";
         if (results[0] === "not-sent") dispatch = "not-sent";
         const capturedByApp =
           broken("the step takes both times from the app's clock") ||
@@ -335,8 +368,12 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
                 capturedAtMs: capturedByApp ? clock : look.atMs,
               }
             : { freshness: "unknown" },
-          effect: "unverified",
-          ...(signal.aborted && broken("the step claims a release after an abort")
+          effect:
+            done >= 0 && broken("the step takes an acknowledgement for the effect")
+              ? "verified"
+              : "unverified",
+          ...((signal.aborted && broken("the step claims a release after an abort")) ||
+          (done >= 0 && broken("the step takes an acknowledgement for a release"))
             ? { stop: { binding, state: "released" } }
             : {}),
           ...(broken("the step keeps the typed words") ? { lineTexts: lines } : {}),
@@ -344,6 +381,8 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         return { receipt, observation: look?.picture };
       };
 
+      if (unsure.has(binding) && !broken("the step is sent again when it is asked for again"))
+        return end();
       const early = broken("the step goes out after an abort") ? undefined : signal;
       if (!granted.has(binding) && !broken("the step asks for no approval"))
         await within(deadlineMs, approval, early);
@@ -365,6 +404,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         const goOn = may() || broken("the stop lets the next line go out");
         if (index > 0 && (signal.aborted || !goOn)) break;
         results[index] = "unknown";
+        unsure.add(binding);
         const untilMs = broken("the step waits for an answer without end") ? Infinity : deadlineMs;
         let reply = await within(untilMs, send("input", line), signal);
         if (signal.aborted && broken("the step rejects after it was sent")) throw signal.reason;
@@ -378,13 +418,17 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         if (!broken("the step trusts another controller")) reply = own(binding, reply);
         if (!reply) return end();
         results[index] = "acknowledged";
+        unsure.delete(binding);
         postedAtMs = broken("the step takes both times from the app's clock") ? clock : reply.atMs;
       }
       if (may() && !signal.aborted && !results.includes("not-sent")) {
         const untilMs = broken("the step waits for its picture without end")
           ? Infinity
           : deadlineMs;
-        const picture = own(binding, await within(untilMs, send("observe"), signal));
+        const seenLast = await within(untilMs, send("observe"), signal);
+        const picture = broken("the step keeps another controller's picture")
+          ? seenLast
+          : own(binding, seenLast);
         if (broken("the step rejects when its look is aborted")) signal.throwIfAborted();
         if (current === binding) look = picture;
       }
