@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { ContextEvent } from "@earendil-works/pi-coding-agent";
+import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import { isFastScreenTool, screenToolName } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 
@@ -25,6 +26,11 @@ const PICTURE_EXTENSIONS: Readonly<Record<string, string>> = {
   "image/gif": "gif",
 };
 
+const showsScreen = (toolName: string) =>
+  screenToolName(toolName) === "observe" ||
+  isFastScreenTool(toolName) ||
+  builtInScreenTool(toolName) !== undefined;
+
 const pictureCount = ({ content }: ScreenCapture) =>
   content.filter((part) => part.type === "image").length;
 
@@ -35,10 +41,7 @@ const pictureCount = ({ content }: ScreenCapture) =>
 function onlyShowsScreen({ nestedCalls }: ScreenCapture): boolean {
   return (
     nestedCalls?.complete === true &&
-    nestedCalls.calls.some(
-      ({ name, status }) =>
-        (screenToolName(name) === "observe" || isFastScreenTool(name)) && status === "ok",
-    ) &&
+    nestedCalls.calls.some(({ name, status }) => showsScreen(name) && status === "ok") &&
     nestedCalls.calls.every(({ name, arguments: input }) =>
       name === "read" ? readsCapture(name, input) : surfaceOf(name) !== "chat",
     )
@@ -49,9 +52,7 @@ export function isScreenCapture(message: Message): message is ScreenCapture {
   return (
     message.role === "toolResult" &&
     pictureCount(message) > 0 &&
-    (screenToolName(message.toolName) === "observe" ||
-      isFastScreenTool(message.toolName) ||
-      onlyShowsScreen(message))
+    (showsScreen(message.toolName) || onlyShowsScreen(message))
   );
 }
 
@@ -184,7 +185,7 @@ export function dropScreenPictures(messages: readonly Message[]): Message[] {
         : [],
     ),
   );
-  const showsScreen = (message: Message) =>
+  const mayShowScreen = (message: Message) =>
     message.role === "toolResult" &&
     (surfaceOf(message.toolName) === "screen" ||
       readBack.has(message.toolCallId) ||
@@ -192,5 +193,5 @@ export function dropScreenPictures(messages: readonly Message[]): Message[] {
       message.nestedCalls?.calls.some(
         (call) => surfaceOf(call.name) === "screen" || readsCapture(call.name, call.arguments),
       ) === true);
-  return messages.map((message) => (showsScreen(message) ? withoutPictures(message) : message));
+  return messages.map((message) => (mayShowScreen(message) ? withoutPictures(message) : message));
 }

@@ -13,6 +13,7 @@ import {
   type ScreenCapture,
 } from "../../electron/mahoraga/captures";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -109,6 +110,18 @@ test("up to four captures stay, then the oldest three go at once", () => {
   const failed = { ...look("x", 9), content: [{ type: "text" as const, text: "busy" }] };
   const mixed = looks(5).map((shot, i) => (i % 2 ? { ...shot, toolName: "screen_do" } : shot));
   expect(olderCaptures([user("go"), ...mixed, failed])).toEqual(mixed.slice(0, 3));
+});
+
+test("the built-in driver's pictures leave like Freefall's, alone or from a script", () => {
+  const tools = ["get_window_state", "get_desktop_state", "run_steps"].map(builtInScreenToolName);
+  const shots = Array.from({ length: 5 }, (_, i) => ({
+    ...look(`b${i}`, i),
+    toolName: tools[i % tools.length]!,
+  }));
+  expect(olderCaptures(shots)).toEqual(shots.slice(0, 3));
+  expect(isScreenCapture({ ...shots[0]!, content: [{ type: "text", text: "tree" }] })).toBe(false);
+  expect(isScreenCapture(script([[tools[0]!], ["bash"]], ["a"]))).toBe(true);
+  expect(isScreenCapture(script([[tools[0]!], ["mcp__maps__draw"]], ["a"]))).toBe(false);
 });
 
 test("a script's pictures count one by one, and leave together, never before they were seen", () => {
