@@ -4,7 +4,7 @@ import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { asScreenMode, screenToolName, type ScreenMode } from "../../contracts/screen-tools";
-import { confirmedAct, straightQuotes } from "./return-guard";
+import { confirmedAct, decimalDigit, straightQuotes } from "./return-guard";
 import { classifyToolCall } from "./surface";
 import { documentShortcut, physicalKeys } from "./screen-keys";
 import { coordinatePair, deniedBeforeTyping, MAX_ACT_LINES } from "./screen-fast-tools";
@@ -38,16 +38,6 @@ function pressesTarget(command: ReturnType<typeof parseScreenCommandLine>) {
   );
 }
 
-// Python accepts every Unicode decimal digit. Decimal sets always run from
-// zero to nine, sometimes adjacent to another set. NFKC alone misses e.g. ٣.
-function decimalDigit(digit: string): string {
-  const code = digit.codePointAt(0)!;
-  if (code <= 57) return digit;
-  let first = code;
-  while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
-  return String((code - first) % 10);
-}
-
 function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): string | undefined {
   // Element numbers are local to a frame. A later #3 can mean a different control.
   if (!isClick(verb)) return;
@@ -60,6 +50,7 @@ function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): st
 function mouseDowns(lines: ReturnType<typeof parseScreenCommandLine>[]) {
   const downs: string[] = [];
   const gestures: string[] = [];
+  const holds = new Map<(typeof lines)[number], string>();
   let moved: string | undefined;
   for (const command of lines) {
     const { verb, args, display } = command;
@@ -75,12 +66,13 @@ function mouseDowns(lines: ReturnType<typeof parseScreenCommandLine>[]) {
           ? pixelPair(args)
           : position(command);
     if (down) {
+      if (verb === "hold") holds.set(command, down);
       downs.push(down);
       if (!isClick(verb)) gestures.push(down);
     }
     moved = undefined;
   }
-  return { downs, gestures };
+  return { downs, gestures, holds };
 }
 
 function pixelPair(args: string) {
@@ -202,7 +194,8 @@ function refusedBeforeDispatch(
   }
   return (
     mode === "background" &&
-    (line === "press cmd+tab" ||
+    (line === "press ctrl+f2" ||
+      line === "press cmd+tab" ||
       line === "press cmd+shift+tab" ||
       line === "press cmd+space" ||
       line === "press cmd+option+space") &&
@@ -596,8 +589,9 @@ export function replayGuard() {
       edits.push(edit);
     }
 
-    const keys = lines.flatMap((line, i) => {
-      const command = parseScreenCommandLine(line);
+    const commands = lines.map((line) => parseScreenCommandLine(line));
+    const { holds } = mouseDowns(commands);
+    const keys = commands.flatMap((command) => {
       const { verb, args, display } = command;
       // The controller accepts Unicode digits in point overlays. Preserve
       // the edit across those too, without changing the permission parser.
@@ -630,10 +624,9 @@ export function replayGuard() {
         if (verb === "hold") {
           edits.length = 0;
           held.set("mouse", false);
-          // Only a move immediately before the hold in this batch gives us
-          // an intended pixel. A separate call has no reliable cursor position.
-          const before = parseScreenCommandLine(lines[i - 1] ?? "");
-          const point = before.verb === "move" ? pixelPair(before.args) : undefined;
+          // Reuse this batch's intended down pixel across waits and overlays.
+          // Another call or an intervening action leaves the position unknown.
+          const point = holds.get(command);
           return [digest("press:mouse"), "click:" + (point ?? "*")];
         }
         return ["click:" + (position(command) ?? "*")];

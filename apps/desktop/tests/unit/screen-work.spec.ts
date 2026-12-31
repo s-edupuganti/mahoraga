@@ -2464,6 +2464,39 @@ for (const route of ["direct", "delegated"]) {
     });
   }
 
+  for (const [point, overlay] of [
+    ['point "Click Apply"', false],
+    ["point 10 20", true],
+  ] as const) {
+    test(`${route} Pi distinguishes a pointer phrase from an overlay before New, ${point}`, async () => {
+      const lines = [point, "press cmd+n"];
+      const steps = [look, act(...lines)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        freefall: () => lines.map((line) => line + " (ok)"),
+        answer: async () => false,
+        onLook: async (n) => display(n),
+      });
+      try {
+        await pi.session.prompt("Check the pointer response before New.");
+        const calls = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+        if (route === "delegated" && !overlay) {
+          // The delegated tool rejects a pointer phrase before dispatch.
+          expect(pi.steps).toEqual(["look"]);
+          expect(calls[2]?.images).toEqual([display(1)]);
+          return;
+        }
+        expect(pi.steps).toEqual(["look", lines.join("; "), "look", ...(overlay ? ["look"] : [])]);
+        expect(calls[2]?.images).toEqual(overlay ? [display(1), display(3)] : [display(1)]);
+        expect(calls[2]?.text).toMatch(overlay ? /may still lag/i : /unverified.*do not repeat/i);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   for (const receipt of ["complete", "contradictory", "truncated"]) {
     const valid = receipt === "complete";
     test(`${route} Pi rechecks mixed New after typing only with a complete receipt, ${receipt}`, async () => {

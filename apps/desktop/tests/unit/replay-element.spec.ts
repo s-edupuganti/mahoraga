@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { freefallToolName } from "../../contracts/screen-tools";
-import { confirmedAct, returnGuard } from "../../electron/mahoraga/return-guard";
+import {
+  confirmedAct,
+  matchesActForPicture,
+  returnGuard,
+} from "../../electron/mahoraga/return-guard";
 import { replayGuard } from "../../electron/mahoraga/screen-replay";
 
 const raised = " (ok, its window came to the front first)";
@@ -170,6 +174,7 @@ test("a covered field refusal needs a canonical focus, exact evidence and matchi
 
 test("a literal Background shortcut refusal retires only its own attempted press", () => {
   for (const line of [
+    "press ctrl+f2",
     "press cmd+space",
     "press cmd+tab",
     "press cmd+shift+tab",
@@ -1050,5 +1055,71 @@ test("only the complete original acknowledgement retires its related edit claims
     guard.received(result(lost, ...replies.slice(1)), "drive");
     guard.received(result(lost, ...replies), "drive");
     expect(held()).toContain("unknown");
+  }
+});
+
+test("waits and overlays keep only the last move in the current mouse gesture", () => {
+  for (const overlay of [["wait 100"], ["point 12 34"], ["wait 10", "point ١٢ ٣٤"]]) {
+    const gesture = act("move 640 480", ...overlay, "hold mouse", "release mouse");
+    for (const [click, repeat] of [
+      ["click 10 20", false],
+      ["click 640 480", true],
+    ] as const) {
+      for (const [first, next] of [
+        [act(click), gesture],
+        [gesture, act(click)],
+      ] as const) {
+        const guard = replayGuard();
+        guard.dispatched(first, "drive");
+        expect.soft(!!guard.check(undefined, next, "drive")?.reason, overlay.join()).toBe(repeat);
+      }
+    }
+  }
+  const guard = replayGuard();
+  guard.dispatched(act("click 10 20"), "drive");
+  for (const lines of [
+    ["hold mouse"],
+    ["move 640 480", "press tab", "hold mouse"],
+    ["move 640 480", 'point "Click Apply"', "hold mouse"],
+  ]) {
+    expect(guard.check(undefined, act(...lines), "drive")?.reason).toContain("unknown");
+  }
+});
+
+test("pointer phrases cannot earn a picture from plain acknowledgements in a mixed batch", () => {
+  for (const [point, matches] of [
+    ['point "Click Apply"', false],
+    ['point "640 480"', false],
+    ["point Click Apply", false],
+    ["point 640 480", true],
+    ['point 640 480:"Apply"', true],
+    ['point 640 480"Apply"', true],
+    ['point #3:"Apply"', true],
+    ['point #100000:"Apply"', true],
+    ["point -1 2", false],
+    ["point 3 -0.5001", false],
+    ["point -0.5 3", true],
+    ["point -٠.٥ ３", true],
+    ["point 2 2147483648", false],
+    ["point ٢١٤٧٤٨٣٦٤٨ 2", false],
+    ["point 2147483647.1 2", false],
+    ["point 2147483647 2", true],
+    ['point #١٠٠٠٠٠:"Apply"', true],
+    ["point #0", false],
+    ["point #００００００", false],
+    ["point #100001", false],
+    ['point #١٠٠٠٠١:"Apply"', false],
+    ['point 3 4\u001c:"Apply"', true],
+    ['point 3 4\ufeff:"Apply"', false],
+    ['point 3 4:"\uFEFF"', false],
+    ['point 3 4:"' + "a".repeat(120) + '"', true],
+    ['point 3 4:"' + "a".repeat(121) + '"', false],
+    ["point 640 480 Apply", false],
+    ["point ٦٤٠ ٤٨٠", true],
+    ['point #3 "Apply"', true],
+  ] as const) {
+    const lines = [point, "press cmd+n"];
+    const receipt = result(act(...lines), ...lines.map((line) => line + " (ok)"));
+    expect.soft(matchesActForPicture(lines, receipt.content, "ran"), point).toBe(matches);
   }
 });

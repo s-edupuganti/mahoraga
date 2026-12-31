@@ -360,14 +360,21 @@ function elementPress(command: string, echo: string) {
   const verb = /^(?:click|press|key|hotkey|keypress)\b/i.exec(command)?.[0];
   if (!verb) return false;
   const digits = /^#(\p{Nd}{1,6})$/u.exec(strip(command.slice(verb.length)))?.[1];
-  if (!digits) return false;
-  let id = 0;
-  for (const digit of digits) {
-    const code = digit.codePointAt(0)!;
-    let first = code;
-    while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
-    id = id * 10 + ((code - first) % 10);
-  }
+  return digits !== undefined && validElementId(digits);
+}
+
+// Python accepts every Unicode decimal digit. Decimal sets always run from
+// zero to nine, sometimes adjacent to another set. NFKC alone misses e.g. ٣.
+export function decimalDigit(digit: string): string {
+  const code = digit.codePointAt(0)!;
+  if (code <= 57) return digit;
+  let first = code;
+  while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
+  return String((code - first) % 10);
+}
+
+function validElementId(digits: string) {
+  const id = Number(digits.replace(/\p{Nd}/gu, decimalDigit));
   return id >= 1 && id <= 100_000;
 }
 
@@ -384,6 +391,38 @@ function issuedCommand(line: string, part: ToolResultEvent["content"][number] | 
   const { echo, verb, args, display } = parseScreenCommandLine(text);
   const kept = full && part?.type === "text" && part.text.startsWith(full + " (");
   return { verb, args, display, command: echo, echo: kept ? full : echo };
+}
+
+function pointOverlay(args: string) {
+  const location =
+    /^(?:#(\p{Nd}{1,6})|(-?\p{Nd}+(?:\.\p{Nd}+)?)[\p{White_Space}\u001c-\u001f,]+(-?\p{Nd}+(?:\.\p{Nd}+)?))/u.exec(
+      args,
+    );
+  if (!location) return false;
+  const [prefix, element, x, y] = location;
+  if (element !== undefined) {
+    if (!validElementId(element)) return false;
+  } else {
+    // Freefall bounds the number before rounding it to an unsigned pixel.
+    // Ties round to even, so -0.5 can still mean zero. No frame size is known here.
+    for (const token of [x, y]) {
+      if (!token) return false;
+      const value = Number(token.replace(/\p{Nd}/gu, decimalDigit));
+      if (!(value >= -0.5 && value <= 2_147_483_647)) return false;
+    }
+  }
+  // Freefall permits a quoted label directly after the location, with an
+  // optional colon. Use the controller's whitespace rules, preserving a literal BOM.
+  const tail = strip(strip(args.slice(prefix.length)).replace(/^:/, ""));
+  if (!tail) return true;
+  const label = /^(["'])(.*)\1$/su.exec(tail);
+  if (!label) return false;
+  const text = strip(
+    label[2]!
+      .replace(/\\([nt"'\\])/gu, (_, c: string) => (c === "n" || c === "t" ? " " : c))
+      .replace(/[\p{White_Space}\u001c-\u001f]+/gu, " "),
+  );
+  return !/\p{C}/u.test(text) && Array.from(text).length <= 120;
 }
 
 const MAX_STROKES = 6;
@@ -430,6 +469,9 @@ export function confirmedAct(
       if (part?.type !== "text" || !part.text.startsWith(echo)) return false;
       const status = part.text.slice(echo.length);
       if (/[\r\n\u2028\u2029]/.test(status)) return false;
+      // A live pointer phrase expands to gestures and a pointer summary.
+      // Only a location overlay can be acknowledged by a plain point echo.
+      if (verb === "point" && !pointOverlay(args)) return false;
       if (status === WINDOW_RAISED) return elementPress(command, echo);
       if (confirmed([echo], [part])) return true;
       // A dispatch receipt alone proves neither the field contents nor a safe Return.
