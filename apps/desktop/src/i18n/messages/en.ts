@@ -407,6 +407,21 @@ export const en = {
   "setup.screen.mode.drive": "Drive is on",
   "setup.screen.mode.background": "Background is on",
   "setup.screen.mode.guide": "Guide is on",
+  "setup.own.body":
+    "Optional: you can chat without them. macOS asks you about each one, and you turn it on in System Settings. If Mahoraga is not in a list there, press + and pick it from Applications.",
+  "setup.own.screen-recording": "Screen Recording",
+  "setup.own.screen-recording.why": "See what is on your screen",
+  "setup.own.accessibility": "Accessibility",
+  "setup.own.accessibility.why": "Click and type for you",
+  "setup.own.on": "Allowed",
+  "setup.own.off": "Off",
+  "setup.own.unknown": "Not known",
+  "setup.own.ask": "Allow {name}",
+  "setup.own.settings": "Open {name} settings",
+  "setup.own.reopen": "Reopen Mahoraga",
+  "setup.own.reopen.why":
+    "If you have turned on Screen Recording, macOS may need Mahoraga to be opened again before it works. Your chats and drafts stay, and you come back to this step.",
+  "setup.own.reopen.busy": "A chat is still working. Reopening stops it.",
   "setup.level.drive":
     "Drive lets the agent run commands, edit files and control the screen. Mahoraga checks commands and tool names. It asks each time it recognises risks like deleting, publishing or sending, but can miss actions inside scripts. Pick a lower level for more checks.",
   "setup.level.apart":

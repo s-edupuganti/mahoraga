@@ -233,6 +233,21 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.mode.drive": "Drive 已开启",
   "setup.screen.mode.background": "Background 已开启",
   "setup.screen.mode.guide": "Guide 已开启",
+  "setup.own.body":
+    "可选：不开启也可以聊天。macOS 会逐项询问你，然后由你在“系统设置”中开启。如果那里的列表中没有 Mahoraga，请点按 +，从“应用程序”中选择它。",
+  "setup.own.screen-recording": "屏幕录制",
+  "setup.own.screen-recording.why": "查看你屏幕上的内容",
+  "setup.own.accessibility": "辅助功能",
+  "setup.own.accessibility.why": "替你点击和输入",
+  "setup.own.on": "已允许",
+  "setup.own.off": "未开启",
+  "setup.own.unknown": "未知",
+  "setup.own.ask": "允许{name}",
+  "setup.own.settings": "打开“{name}”设置",
+  "setup.own.reopen": "重新打开 Mahoraga",
+  "setup.own.reopen.why":
+    "如果你已开启“屏幕录制”，macOS 可能要求重新打开 Mahoraga 才能生效。你的对话和草稿都会保留，并会回到这一步。",
+  "setup.own.reopen.busy": "有一个对话仍在进行，重新打开会让它停止。",
   "setup.level.drive":
     "在 Drive 级别，智能体可以运行命令、更改文件和控制屏幕。Mahoraga 会检查命令和工具名称，每次识别出删除、发布或发送等风险时都会询问，但可能漏掉脚本中的操作。选择较低的级别可增加确认次数。",
   "setup.level.apart":
