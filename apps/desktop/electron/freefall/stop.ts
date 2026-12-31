@@ -72,10 +72,13 @@ function judge(target: ScreenBinding["target"], stopId: string, answer: Answer):
 export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stopInput"] {
   const now = source.now ?? (() => performance.now());
   const onItsWay = new WeakMap<ScreenBinding, Promise<StopState>>();
+  /** Another app may have their port by now. */
+  const disconnected = new WeakSet<ScreenBinding>();
 
   /** Not withdrawn when a caller stops waiting: a late stop is better than none. */
   async function exchange(binding: ScreenBinding, port: number): Promise<StopState> {
     const { target } = binding;
+    const started = now();
     const controller = new AbortController();
     const stopId = randomUUID();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +97,10 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
       );
       return await Promise.race([
         ceiling,
-        answered.then((answer) => judge(target, stopId, answer)),
+        // The timer can be late too, so the clock has the last word.
+        answered.then((answer) =>
+          now() - started < CEILING_MS ? judge(target, stopId, answer) : "unknown",
+        ),
       ]);
     } catch {
       // What the connection said can hold local paths, so it goes no further.
@@ -111,32 +117,34 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     return sent;
   }
 
-  function retire(binding: ScreenBinding, reason: Reason): boolean {
+  /** Whether another call has the screen. Not knowing is no reason to let input go on. */
+  function isTaken(binding: ScreenBinding): boolean {
     try {
       const active = source.current().binding;
-      if (active !== undefined && active !== binding) return false;
+      return active !== undefined && active !== binding;
     } catch {
-      // Not knowing who has the screen is no reason to let input go on.
+      return false;
     }
+  }
+
+  /** Whether the stop may still go out once the call is retired. */
+  function retire(binding: ScreenBinding, reason: Reason): boolean {
+    if (isTaken(binding)) return false;
+    if (reason === "disconnected") disconnected.add(binding);
     try {
       source.invalidate(binding, reason);
     } catch {
-      // Neither is a listener that failed.
+      // A listener that failed is no reason either.
     }
-    return true;
+    // Those listeners can begin the next call at once, and this stop would hit that one.
+    return !disconnected.has(binding) && !isTaken(binding);
   }
 
   return async (binding, reason, deadlineMs) => {
     const receipt = (state: StopState) => Object.freeze({ binding, state });
     if (!retire(binding, reason)) return receipt("unknown");
     const { port } = binding.target;
-    if (
-      reason === "disconnected" ||
-      port === undefined ||
-      !Number.isInteger(port) ||
-      port < 1 ||
-      port > 65_535
-    )
+    if (port === undefined || !Number.isInteger(port) || port < 1 || port > 65_535)
       return receipt("unknown");
 
     const sent = onItsWay.get(binding) ?? send(binding, port);

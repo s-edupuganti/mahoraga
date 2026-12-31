@@ -298,13 +298,44 @@ for (const how of ["at once", "later"] as const) {
   });
 }
 
-test("with the real owner, Stop aborts the call and leaves an uncertain action uncertain", async () => {
+test("a disconnected call is never sent a stop again, even with nobody else on the screen", async () => {
+  const { binding, did, stop, now } = fixture();
+  await stop(binding, "disconnected", now() + 500);
+  // With no time left nothing waits, and a stop that may go out still would.
+  for (const reason of ["stop", "cancelled", "superseded"] as const)
+    expect((await stop(binding, reason, now())).state).toBe("unknown");
+  expect(did).not.toContain("stop");
+});
+
+test("an answer after five seconds is late, whatever the caller would wait and the timer missed", async () => {
+  const binding = pin();
+  let clock = 0;
+  const answerAt = async (ms: number) => {
+    clock = 0;
+    const stop = createDriveStop({
+      current: () => ({ binding }),
+      invalidate: () => undefined,
+      request: (_, { stopId }) => {
+        clock = ms;
+        return Promise.resolve({
+          ...identity,
+          reply: { stopId, acknowledged: true, complete: true, inputs: UP },
+        });
+      },
+      now: () => clock,
+    });
+    return (await stop(binding, "stop", 60_000)).state;
+  };
+  expect(await answerAt(4_999)).toBe("released");
+  expect(await answerAt(5_000)).toBe("unknown");
+  expect(await answerAt(5_001)).toBe("unknown");
+});
+
+/** The stop with the owner of the screen's calls, on one clock. */
+function owned() {
   const owner = createScreenCallOwner();
   const { revision: _, ...call } = pin();
-  const begun = owner.begin(call)!;
-  owner.beginInput(begun.binding);
   const order: string[] = [];
-  begun.signal.addEventListener("abort", () => order.push(`aborted ${begun.signal.reason}`));
   const stop = createDriveStop({
     current: owner.current,
     invalidate: () => owner.retire("stop"),
@@ -315,9 +346,26 @@ test("with the real owner, Stop aborts the call and leaves an uncertain action u
         reply: { stopId, acknowledged: true, complete: true, inputs: UP },
       });
     },
+    now: () => 0,
   });
-  const receipt = await stop(begun.binding, "stop", performance.now() + 500);
-  expect(receipt.state).toBe("released");
+  return { owner, call, order, stop, begun: owner.begin(call)! };
+}
+
+test("with the real owner, Stop aborts the call and leaves an uncertain action uncertain", async () => {
+  const { owner, order, stop, begun } = owned();
+  owner.beginInput(begun.binding);
+  begun.signal.addEventListener("abort", () => order.push(`aborted ${begun.signal.reason}`));
+  expect((await stop(begun.binding, "stop", 500)).state).toBe("released");
   expect(order).toEqual(["aborted stop", "sent"]);
   expect(owner.current()).toEqual({ binding: undefined, unresolvedAction: true });
+});
+
+test("a call that begins while the old one is aborted is not hit by the old one's stop", async () => {
+  const { owner, call, order, stop, begun } = owned();
+  let next: ReturnType<typeof owner.begin>;
+  begun.signal.addEventListener("abort", () => (next = owner.begin({ ...call, callId: "next" })));
+  expect((await stop(begun.binding, "stop", 500)).state).toBe("unknown");
+  expect(order).toEqual([]);
+  expect(owner.current().binding).toBe(next?.binding);
+  expect(next?.signal.aborted).toBe(false);
 });
