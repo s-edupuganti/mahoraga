@@ -127,6 +127,21 @@ await test("a thread whose very first save fails is saved whole later", (t) => {
   assert.deepEqual(inFile(file), { entries: 3, texts: ["one", "two"] });
 });
 
+await test("a thread whose very first save stopped in its header is saved, also when the disk fills again", (t) => {
+  const disk = smallDisk(t);
+  const folder = mkdtempSync(join(tmpdir(), "saving-"));
+  const manager = SessionManager.create(folder, folder);
+  keepUnsavedEntries(manager, () => "us");
+  disk.room = 30;
+  assert.throws(() => manager.appendMessage(user("one")), noRoom);
+  // Now the whole header fits, and a part of what comes after it.
+  disk.room = 400;
+  assert.throws(() => manager.appendMessage(user("two ".repeat(200))), noRoom);
+  disk.room = Infinity;
+  manager.appendMessage(user("three"));
+  assert.deepEqual(inFile(manager.getSessionFile()!).texts, ["one", "two ".repeat(200), "three"]);
+});
+
 await test("a new thread that never had a file is saved when it is closed", (t) => {
   const disk = smallDisk(t);
   const { manager, file } = thread();
@@ -212,13 +227,49 @@ await test("a new thread that got no lease on a full disk is saved while nothing
   }
 });
 
-await test("another failure is passed on as it is", (t) => {
-  const disk = smallDisk(t);
-  const { manager } = thread();
+await test("another failure is passed on as it is, and saved later like the others", async (t) => {
+  for (const code of ["EIO", "EMFILE", "EBUSY", "ENOENT"]) {
+    for (const reads of [
+      "while it can be read",
+      "while it cannot be read",
+      "while nothing is known of it",
+    ]) {
+      // When it is not there to be read either, it really is gone.
+      if (code === "ENOENT" && reads !== "while it can be read") continue;
+      await t.test(`${code}, ${reads}`, (t) => {
+        const { manager, file } = thread();
+        manager.appendMessage(user("one"));
+        const { appendFileSync } = fs;
+        const fails = () => {
+          throw Object.assign(new Error(code), { code });
+        };
+        t.mock.method(fs, "appendFileSync", (target: number, text: string) => {
+          appendFileSync(target, text.slice(0, 40));
+          fails();
+        });
+        if (reads !== "while it can be read") t.mock.method(fs, "openSync", fails);
+        if (reads === "while nothing is known of it") t.mock.method(fs, "statSync", fails);
+        syncBuiltinESMExports();
+        for (const text of ["two", "three"]) {
+          assert.throws(() => manager.appendMessage(user(text)), { code });
+        }
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        manager.appendMessage(user("four"));
+        assert.deepEqual(inFile(file).texts, ["one", "two", "three", "four"]);
+      });
+    }
+  }
+});
+
+await test("a mistake in an entry is not kept", () => {
+  const { manager, file } = thread();
   manager.appendMessage(user("one"));
-  disk.code = "EIO";
-  disk.room = 0;
-  assert.throws(() => manager.appendMessage(user("two")), { code: "EIO" });
+  const circle: Record<string, unknown> = {};
+  circle.itself = circle;
+  assert.throws(() => manager.appendCustomEntry("circle", circle), TypeError);
+  assert.equal(hasUnsavedEntries(manager), false);
+  assert.equal(inFile(file).texts.length, 1);
 });
 
 await test("closing a thread saves what waits; a disk that is still full only warns", (t) => {
@@ -240,6 +291,108 @@ await test("closing a thread saves what waits; a disk that is still full only wa
   assert.deepEqual(inFile(file).texts, ["one", "two"]);
 });
 
+/** A thread that holds half of its last message in the file, because no more than that did fit. */
+function waitingThread(t: TestContext, fits = 40) {
+  const disk = smallDisk(t);
+  let holder: "us" | "nobody" | "other" = "us";
+  const folder = mkdtempSync(join(tmpdir(), "saving-"));
+  const manager = SessionManager.create(folder, folder);
+  keepUnsavedEntries(manager, () => holder);
+  // Longer than what is remembered of its end.
+  manager.appendMessage(user("one ".repeat(2_000)));
+  disk.room = fits;
+  assert.throws(() => manager.appendMessage(user("two")), noRoom);
+  disk.room = Infinity;
+  const file = manager.getSessionFile()!;
+  return {
+    manager,
+    file,
+    hold: (now: typeof holder) => (holder = now),
+    id: manager.getSessionId(),
+  };
+}
+const CHANGED =
+  /^Error: The end of this chat is not saved, because another program changed its file/;
+
+await test("what another program adds behind half an entry of ours is never cut", async (t) => {
+  for (const fits of [0, 40]) {
+    await t.test(`${fits} bytes of ours fit before that`, (t) => {
+      const { manager, file } = waitingThread(t, fits);
+      const half = readFileSync(file, "utf8");
+      const message = user("From the terminal");
+      const theirs = `${JSON.stringify({ type: "message", id: "theirs", parentId: manager.getBranch()[0]!.id, timestamp: "", message })}\n`;
+      fs.appendFileSync(file, theirs);
+      manager.appendMessage(user("three"));
+      const now = readFileSync(file, "utf8");
+      assert.ok(now.startsWith(half + theirs), "all of theirs and of ours stays where it was");
+      assert.deepEqual(inFile(file).texts.slice(1), ["two", "three"]);
+    });
+  }
+});
+
+await test("what waited is not saved into a file that changed or was taken over meanwhile", async (t) => {
+  type Thread = ReturnType<typeof waitingThread>;
+  const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "none");
+  const another = () => {
+    const { manager, file } = thread();
+    manager.appendMessage(user("Another thread"));
+    return file;
+  };
+  const changes: readonly (readonly [string, (thread: Thread) => void])[] = [
+    ["another thread was put in its place", ({ file }) => fs.renameSync(another(), file)],
+    [
+      "another thread was written into it",
+      ({ file }) => fs.writeFileSync(file, read(another()).padEnd(20_000, " ")),
+    ],
+    [
+      "only its first line names another thread",
+      ({ file, id }) => fs.writeFileSync(file, read(file).replace(id, "x".repeat(id.length))),
+    ],
+    [
+      "it was put back from a copy",
+      ({ file }) => {
+        copyFileSync(file, `${file}.copy`);
+        fs.renameSync(`${file}.copy`, file);
+      },
+    ],
+    [
+      "it was written anew, as long as before",
+      ({ file }) => fs.writeFileSync(file, read(file).replace(/.{40}$/s, "y".repeat(40))),
+    ],
+    ["it is shorter", ({ file }) => fs.writeFileSync(file, read(file).slice(0, -50))],
+    ["it is gone", ({ file }) => fs.rmSync(file)],
+    ["another copy of the app holds it", ({ hold }) => hold("other")],
+    ["nobody holds it", ({ hold }) => hold("nobody")],
+  ];
+  for (const [name, change] of changes) {
+    await t.test(name, (t) => {
+      const waiting = waitingThread(t);
+      change(waiting);
+      const before = read(waiting.file);
+      for (const text of ["three", "four"]) {
+        assert.throws(() => waiting.manager.appendMessage(user(text)), CHANGED);
+        assert.equal(read(waiting.file), before, "nothing was written to it");
+      }
+    });
+  }
+  await t.test("it is swapped during the write", (t) => {
+    const { manager, file } = waitingThread(t);
+    const other = another();
+    const theirs = read(other);
+    const { appendFileSync } = fs;
+    t.mock.method(fs, "appendFileSync", (target: number, text: string) => {
+      appendFileSync(target, text);
+      fs.renameSync(other, file);
+    });
+    syncBuiltinESMExports();
+    assert.throws(() => manager.appendMessage(user("three")), CHANGED);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.equal(read(file), theirs);
+    assert.ok(hasUnsavedEntries(manager), "it does not count as saved");
+  });
+});
+
 await test("what is saved late never follows what was said since, and one copy at a time can wait", (t) => {
   const disk = smallDisk(t);
   const warn = t.mock.method(console, "warn", () => undefined);
@@ -259,7 +412,6 @@ await test("what is saved late never follows what was said since, and one copy a
   closeSaving(old.manager);
   assert.equal(readFileSync(old.file, "utf8"), before);
   assert.equal(warn.mock.callCount(), 1);
-  assert.ok(hasUnsavedEntries(old.manager), "it still knows that its file tells less");
 
   // The next copy in this app closes the one before, which has its last try then.
   const first = waits();

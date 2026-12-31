@@ -19,7 +19,7 @@ import {
   SessionManager,
   type SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
-import { appendPiSessionTo, setPiSessionEntries } from "./compat/pi-session-entries.js";
+import { setPiSessionEntries } from "./compat/pi-session-entries.js";
 import { cannotGoOn } from "./disk-errors.js";
 import { readSessionFileSchemaVersion, RUNTIME_SCHEMA_VERSION } from "./session-schema.js";
 
@@ -65,7 +65,7 @@ export async function viewSession(file: string): Promise<SessionManager> {
   await upgradeOlderFile(file).catch((error: unknown) => {
     console.warn("[pi-sdk-driver] an older session was not brought up to date:", error);
   });
-  return inMemory(readHistory(file));
+  return sessionInMemory(file);
 }
 
 /**
@@ -88,29 +88,12 @@ export async function openSession(file: string, check?: () => void): Promise<Ses
   return manager;
 }
 
-/**
- * The same, also when nothing can be added to the file right now. Pi first ends a last line that was
- * cut off, and fails when there is no room for that one character. Only for a thread whose new
- * entries are kept until they can be saved.
- */
-export async function openForAdding(file: string, check: () => void): Promise<SessionManager> {
+function sessionInMemory(file: string): SessionManager {
   try {
-    return await openSession(file, check);
+    return SessionManager.inMemory(undefined, undefined, readHistory(file).entries);
   } catch (error) {
-    const { cause } = error as { readonly cause?: { readonly code?: unknown } };
-    if (cause?.code === undefined) throw error;
-    const history = readHistory(file);
-    const manager = inMemory(history);
-    appendPiSessionTo(manager, file);
-    filled.set(manager, file);
-    unreadableIn.set(manager, history.unreadable);
-    return manager;
+    throw cannotGoOn(error);
   }
-}
-
-function inMemory({ entries }: History): SessionManager {
-  const header = entries.find((entry) => entry.type === "session");
-  return SessionManager.inMemory(header?.cwd, undefined, entries);
 }
 
 /** A copy of the whole thread for another folder. */
@@ -383,10 +366,10 @@ const resultAsText = (
 });
 
 /** The tool's result that the model gets as plain text, for the step's own row. */
-export function resultInText(entry: SessionEntry): object | undefined {
+export function resultInText(entry: SessionEntry): ToolResult | undefined {
   if (entry.type !== "custom_message" || entry.customType !== STEP_RESULT) return undefined;
   const { result } = (entry.details ?? {}) as { readonly result?: unknown };
-  return typeof result === "object" && result !== null ? result : undefined;
+  return typeof result === "object" && result !== null ? (result as ToolResult) : undefined;
 }
 
 function piecesOf(bytes: Buffer): Piece[] {

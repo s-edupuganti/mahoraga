@@ -13,6 +13,7 @@ import type {
 } from "../../../contracts/timeline-types";
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import type { ExtensionToolLabels } from "../../../contracts/tool-labels";
+import { useTranslation } from "../../i18n";
 import { ExtensionToolLabelsContext } from "../extensions/extension-tool-labels";
 import type { TimelineViewport } from "./hooks/use-timeline-viewport";
 import type { AnnotationMarker, OpenAnnotation } from "./annotations/annotation-markers";
@@ -76,6 +77,15 @@ export function ConversationTimeline({
   annotations,
   platform,
 }: ConversationTimelineProps) {
+  const { t } = useTranslation();
+  // Told by the thread itself: it ends with the person's message, and nothing is under way.
+  const last = transcript.at(-1);
+  const unanswered =
+    !running &&
+    !isTranscriptLoading &&
+    !transcriptFailed &&
+    last?.kind === "message" &&
+    last.role === "user";
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const annotationSelection = useAnnotationSelection({
     paneRef: surfaceRef,
@@ -197,6 +207,11 @@ export function ConversationTimeline({
                 ))}
               </div>
             )}
+            {unanswered ? (
+              <p className="timeline-unanswered" data-testid="timeline-unanswered">
+                {t("timeline.unanswered")}
+              </p>
+            ) : null}
             {!transcriptFailed && viewport.showJumpToLatest ? (
               <button
                 className="timeline-jump"

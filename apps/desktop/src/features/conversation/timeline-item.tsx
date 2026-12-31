@@ -18,6 +18,7 @@ import { screenRefusalWords, screenRowWords } from "../../../contracts/screen-wo
 import { extensionToolRowLabel, isUnreported } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
 import { undoMarkOf } from "../../../contracts/undo-mark";
+import { useTranslation } from "../../i18n";
 import { useExtensionToolLabel } from "../extensions/extension-tool-labels";
 import { LoadingWheel } from "../../ui/loading-wheel";
 import {
@@ -300,6 +301,7 @@ function TimelineToolCallItem({
   const screenOutcome = screenOutcomeOf(item);
   const status = screenOutcome === "failed" ? "error" : item.status;
   const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
+  const { t } = useTranslation();
   const unreported = isUnreported(item.output);
   const otherStatus =
     unreported || screenOutcome === "unclear" ? "unclear" : stoppedShort ? "stopped" : undefined;
@@ -311,8 +313,9 @@ function TimelineToolCallItem({
   const filePath = writeTool ? extractFilename(item.input) || undefined : undefined;
   const diffLanguage = diffText && filePath ? extensionToLanguage(filePath) : undefined;
   const practised = screenOutcome === "practised";
-  const inlineDetail =
-    status === "error"
+  const inlineDetail = unreported
+    ? t("timeline.unreportedStep")
+    : status === "error"
       ? (screenRefusalWords(item) ?? (item.status === "error" ? item.detail : undefined))
       : undefined;
   const images = toolOutputImages(item.output);

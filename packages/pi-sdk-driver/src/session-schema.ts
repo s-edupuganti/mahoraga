@@ -59,14 +59,15 @@ export function schemaVersionFromHeaderLine(line: string): number | undefined {
   return typeof header.version === "number" ? header.version : 1;
 }
 
-/** The ID in the header of an open session file, for a check that must not wait. */
+/**
+ * The ID in the header of an open session file, for a check that must not wait. Half a header can
+ * come before the whole one, when there was no room for it at first.
+ */
 export function sessionIdIn(handle: number): string | undefined {
   const start = Buffer.alloc(HEADER_BYTES);
-  const [line = ""] = start
-    .toString("utf8", 0, readSync(handle, start, 0, HEADER_BYTES, 0))
-    .split("\n");
-  if (schemaVersionFromHeaderLine(line) === undefined) return undefined;
-  const { id } = JSON.parse(line) as { readonly id?: unknown };
+  const lines = start.toString("utf8", 0, readSync(handle, start, 0, HEADER_BYTES, 0)).split("\n");
+  const header = lines.find((line) => schemaVersionFromHeaderLine(line) !== undefined);
+  const { id } = JSON.parse(header ?? "{}") as { readonly id?: unknown };
   return typeof id === "string" ? id : undefined;
 }
 

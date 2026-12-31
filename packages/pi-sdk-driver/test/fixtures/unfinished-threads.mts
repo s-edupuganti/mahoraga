@@ -60,12 +60,12 @@ export const threadNames = Object.keys(THREADS);
 
 /** Runs to their end. */
 const MORE: typeof THREADS = {
-  // With a step that a person allows late and one that is refused.
-  "whole run": [
-    ["first", "allowed", "refused"].map((id) => run(id, `echo ${id} >> begun.txt`)),
-    [run("next", "echo next >> begun.txt")],
-  ],
   "two steps": [["one", "two"].map((id) => run(id, "echo x >> both.txt"))],
+  "a whole run": [
+    ["first", "wrong"].map((id) => run(id, `echo ${id} >> ran.txt; [ ${id} = first ]`)),
+    [run("next", "echo next >> ran.txt")],
+  ],
+  "same ID": [[run("same", "true"), run("same", `touch same.txt; ${WAIT}`)]],
 };
 
 /** The app's driver on the folders of one test, with a model that follows THREADS. */
@@ -114,9 +114,7 @@ export function openDriver(root: string) {
       reached.add("a file edit");
       return never();
     });
-    pi.on("tool_call", async ({ toolCallId }) => {
-      if (toolCallId === "refused") return { block: true, reason: "No" };
-      if (toolCallId === "allowed") await delay(400);
+    pi.on("tool_call", ({ toolCallId }) => {
       if (toolCallId !== "question") return;
       reached.add("question");
       return never();
@@ -131,12 +129,9 @@ export function openDriver(root: string) {
     histories.set(name!, messages);
     const answers = messages.filter(({ role }) => role === "assistant").length;
     const goesOn = messages.filter(({ role }) => role === "user").length > 1;
-    const asked = JSON.stringify(messages.at(-1)).includes("Take your time");
-    const next: Reply = asked
-      ? [run("long", "echo ours > long.txt; sleep 60")]
-      : goesOn
-        ? [{ type: "text", text: "Going on." }]
-        : ((MORE[name!] ?? THREADS[name!])?.[answers] ?? [{ type: "text", text: "Done." }]);
+    const next: Reply = goesOn
+      ? [{ type: "text", text: "Going on." }]
+      : ((MORE[name!] ?? THREADS[name!])?.[answers] ?? [{ type: "text", text: "Done." }]);
     const stream = createAssistantMessageEventStream();
     const content = next === "cut" ? [{ type: "text" as const, text: "The first half" }] : next;
     const reason = content.some(({ type }) => type === "toolCall") ? "toolUse" : "stop";
@@ -159,7 +154,6 @@ export function openDriver(root: string) {
     return stream;
   };
   let runtimes = 0;
-  let failsNext = false;
   let last: AgentSessionRuntime | undefined;
   const driver = new PiSdkDriver({
     agentDir,
@@ -167,15 +161,10 @@ export function openDriver(root: string) {
     readMachineId: async () => "this-mac",
     createAgentSessionRuntimeImpl: async (options) => {
       runtimes += 1;
-      if (failsNext) {
-        failsNext = false;
-        throw new Error("No runtime for once");
-      }
       const runtime = await createAgentSessionRuntimeWithNpmFallback({
         ...options,
         resourceLoaderOptions: {
           ...options.resourceLoaderOptions,
-          // First, as the app's own questions come before the driver's last look at a step.
           extensionFactories: [holds, ...(options.resourceLoaderOptions?.extensionFactories ?? [])],
         },
       });
@@ -197,11 +186,6 @@ export function openDriver(root: string) {
     histories,
     file,
     runtimes: () => runtimes,
-    failNextRuntime: () => {
-      failsNext = true;
-    },
-    /** The thread that was opened last, as it is in memory. */
-    opened: () => last!.session.sessionManager,
     create,
     start: async (name: string): Promise<SessionRef> => {
       const ref = await create(name);
@@ -210,6 +194,11 @@ export function openDriver(root: string) {
         () => undefined,
       );
       return ref;
+    },
+    /** As an extension does it by itself. Pi opens that thread, not the driver. */
+    switchTo: async (path: string) => {
+      await last!.switchSession(path);
+      last!.session.agent.streamFunction = streamFunction;
     },
     /** Each thread is in the middle of its work, or done with it. */
     ready: () =>
@@ -223,13 +212,8 @@ if (process.argv[1] === import.meta.filename) {
   const root = process.argv[2]!;
   const app = openDriver(root);
   const refs: Record<string, SessionRef> = {};
-  const only = process.argv[3];
-  for (const name of only ? [only] : threadNames) refs[name] = await app.start(name);
-  while (!(only ? existsSync(app.file(`${only}.txt`)) : app.ready())) await delay(20);
-  const leave = () => process.exit();
-  process.once("SIGTERM", () => {
-    Promise.all(Object.values(refs).map((ref) => app.driver.closeSession(ref))).then(leave, leave);
-  });
+  for (const name of threadNames) refs[name] = await app.start(name);
+  while (!app.ready()) await delay(20);
   writeFileSync(join(root, "refs.json"), JSON.stringify(refs));
   process.stdout.write("ready\n");
   setInterval(() => undefined, 1_000);

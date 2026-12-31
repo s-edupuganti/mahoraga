@@ -74,7 +74,7 @@ export function toolInputSummary(input: unknown): string | undefined {
   return undefined;
 }
 
-/** The driver marks a step whose end nobody knows, because the app closed before it was saved. */
+/** The driver marks a step that has no saved result, so nobody knows whether it ran. */
 export function isUnreported(output: unknown): boolean {
   const details = (output as { readonly details?: { readonly unreported?: unknown } } | undefined)
     ?.details;

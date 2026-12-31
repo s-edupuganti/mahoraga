@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs, { readFileSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -188,6 +188,40 @@ await test("what waits is not saved once another copy of the app holds the threa
   assert.equal(told.length, asked, "nothing is sent that cannot be saved");
   await driver.closeSession(ref);
   assert.equal(readFileSync(file, "utf8"), before);
+});
+
+await test("a copy of a thread has its end too, or says why it cannot be made", async (t) => {
+  const { driver, ref, folders } = await fixture(t);
+  await say(driver, ref, "one");
+  const free = fullDisk(t, 420);
+  await assert.rejects(say(driver, ref, "two"));
+  const answer = (await driver.getTranscript(ref)).find(
+    (item) => item.kind === "message" && item.text === "two!",
+  );
+  const copy = (path: string) =>
+    driver.forkSession(ref, {
+      targetWorkspace: { workspaceId: path === folders[0] ? "full-disk" : "other", path },
+      sourceMessageId: answer!.id,
+      position: "after",
+    });
+  for (const path of folders) await assert.rejects(copy(path), /no room left on the disk/);
+  free();
+  for (const path of folders) {
+    const { snapshot } = await copy(path);
+    await driver.closeSession(snapshot.ref);
+    assert.deepEqual(await shown(driver, snapshot.ref), ["one", "one!", "two", "two!"]);
+  }
+  await driver.closeSession(ref);
+});
+
+await test("a thread whose file is gone says so, without a path", async (t) => {
+  const { driver, ref, file } = await fixture(t);
+  await say(driver, ref, "one");
+  await driver.closeSession(ref);
+  rmSync(file);
+  const gone = { message: "This chat cannot be opened, because its file is gone." };
+  await assert.rejects(driver.getTranscript(ref), gone);
+  await assert.rejects(say(driver, ref, "two"), gone);
 });
 
 await test("what waits is saved while the app quits, though its leases are gone by then", async (t) => {

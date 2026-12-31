@@ -55,7 +55,8 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
-import { forkSession, openSession } from "./session-history.js";
+import { forkSession, openSession, viewSession } from "./session-history.js";
+import { openHeldSession } from "./session-opening.js";
 import { closeSaving, hasUnsavedEntries, saveUnsavedEntries } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
@@ -79,7 +80,6 @@ import {
   SessionLeasedError,
 } from "./session-lease.js";
 import { currentMachineId } from "./machine-id.js";
-import { OpenRuns } from "./open-runs.js";
 import {
   applyHostUiRequestToExtensionUiState,
   createEmptyExtensionUiState,
@@ -126,6 +126,7 @@ import {
 import { forcePersistPiSession } from "./compat/pi-session-persistence.js";
 import { createTurnCaptureExtension } from "./turn-capture.js";
 import { createTranscriptIdentityExtension } from "./transcript-identity.js";
+import { followSteps, unreportedStepsExtension } from "./unreported-steps.js";
 import { createPlanLimitsExtension, readSessionUsage } from "./session-usage.js";
 import {
   createDesktopExtensionBridge,
@@ -358,11 +359,6 @@ export class SessionSupervisor {
   private readonly isPidAlive = defaultIsPidAlive;
   private self: LeaseIdentity | undefined;
   private leaseHeartbeat: ReturnType<typeof setInterval> | undefined;
-  private readonly openRuns = new OpenRuns({
-    identity: () => this.getLeaseIdentity(),
-    isPidAlive: this.isPidAlive,
-    holder: (file) => this.sessionHolder(file),
-  });
 
   constructor(options: PiSdkDriverOptions = {}) {
     this.catalogs =
@@ -407,6 +403,7 @@ export class SessionSupervisor {
         : {}),
       resourceLoaderOptions: {
         extensionFactories: [
+          { name: "pi-gui-unreported-steps", hidden: true, factory: unreportedStepsExtension },
           ...this.piAddons,
           ...this.builtinExtensions,
           {
@@ -469,7 +466,6 @@ export class SessionSupervisor {
                 },
               ]
             : []),
-          { name: "pi-gui-open-runs", hidden: true, factory: this.openRuns.extension },
         ],
       },
       ...(this.agentDir ? { agentDir: this.agentDir } : {}),
@@ -697,7 +693,7 @@ export class SessionSupervisor {
       throw new Error(`Session ${sessionKey(sessionRef)} has no tracked session file.`);
     }
 
-    const sessionManager = await this.openRuns.read(sessionFile);
+    const sessionManager = await viewSession(sessionFile);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
@@ -873,6 +869,8 @@ export class SessionSupervisor {
     await this.registerWorkspaceRef(targetWorkspace);
     const sameWorkspace = resolve(targetWorkspace.path) === resolve(sourceRecord.workspace.path);
 
+    // The copy is made from the file.
+    if (sourceRecord.session) saveUnsavedEntries(sourceRecord.session.sessionManager);
     // Build a branched SessionManager containing only the history up to the fork point.
     let branchedManager: SessionManager;
     if (!targetLeafId) {
@@ -1789,14 +1787,13 @@ export class SessionSupervisor {
     const leasePath = await this.claimSessionLease(sessionFile);
 
     let runtime: AgentSessionRuntime;
-    let opened: SessionManager | undefined;
     try {
-      opened = await this.openRuns.settle(sessionFile, sessionRef.sessionId);
+      const self = await this.getLeaseIdentity();
+      const opened = await openHeldSession(sessionFile, sessionRef.sessionId, self);
       runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
     } catch (error) {
-      if (opened) closeSaving(opened);
       await this.releaseLeasePath(leasePath);
       throw error;
     }
@@ -2805,7 +2802,7 @@ export class SessionSupervisor {
   }
 
   private handleAgentEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
-    if (record.session) this.openRuns.follow(record.session, event);
+    if (record.session) followSteps(record.session, event);
     const mapped = this.mapAgentEvent(record, event);
     if (mapped.length === 0) {
       if (event.type === "agent_settled" || event.type === "compaction_end") {

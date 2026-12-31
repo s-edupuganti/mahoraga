@@ -33,8 +33,9 @@ import {
   parseExtensionAction,
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
-import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./open-runs.js";
+
 import { resultInText } from "./session-history.js";
+import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
 
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
 const FILE_ATTACHMENT_BLOCK_END = "</pi-gui-file-attachments>";

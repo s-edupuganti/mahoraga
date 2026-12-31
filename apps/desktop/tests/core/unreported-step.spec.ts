@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -22,10 +22,9 @@ import {
   type ScriptedReply,
 } from "../helpers/scripted-openai-server";
 
-const LOST =
-  "Mahoraga closed before this step reported back. It may have run in full, in part or not at all, or still be running. Check before doing it again.";
-const NOT_RUN = "This requested step was not run, because it had not begun when Mahoraga closed.";
-const CUT = "Mahoraga closed before this answer was finished. Nothing was sent again.";
+const UNKNOWN =
+  "No result was saved for this step, so it is not known whether it ran. Check before doing it again.";
+const UNANSWERED = "No answer was saved for this message.";
 const ACT = "mcp__freefall__freefall_act";
 
 async function setUp(
@@ -65,7 +64,6 @@ async function setUp(
   return {
     server,
     workspace,
-    agentDir,
     launch: () =>
       launchDesktop(userDataDir, {
         agentDir,
@@ -75,14 +73,6 @@ async function setUp(
         envOverrides: { MAHORAGA_LEVEL: "drive", ...env },
       }),
   };
-}
-
-/** What the driver keeps beside the threads that run now. */
-async function marksIn(agentDir: string) {
-  const folder = join(agentDir, "sessions");
-  const files = await readdir(folder, { recursive: true });
-  const marks = files.filter((file) => file.endsWith(".run"));
-  return (await Promise.all(marks.map((file) => readFile(join(folder, file), "utf8")))).join();
 }
 
 /** What Force Quit does. */
@@ -109,8 +99,19 @@ test("a command that was running at a normal quit is unclear, for the person and
     await createNamedThread(window, "Lost command");
     await window.getByTestId("composer").fill("Send it");
     await window.getByTestId("composer").press("Enter");
+    // The line about a missing answer is not for a message whose run is just beginning.
+    const seen = window.evaluate(async () => {
+      for (const until = Date.now() + 3_000; Date.now() < until;) {
+        const line = document.querySelector("[data-testid=timeline-unanswered]");
+        if (line && getComputedStyle(line).visibility === "visible") return true;
+        await new Promise(requestAnimationFrame);
+      }
+      return false;
+    });
     const effect = join(workspace, "effect.txt");
     await expect.poll(() => existsSync(effect), { timeout: 20_000 }).toBe(true);
+    expect(await seen).toBe(false);
+    await expect(window.getByTestId("timeline-unanswered")).toHaveCount(0);
     await harness.close();
     await writeFile(join(workspace, "go.txt"), "");
 
@@ -119,7 +120,7 @@ test("a command that was running at a normal quit is unclear, for the person and
     const row = window.locator(".timeline-tool");
     await expect(row).toContainText("Run bash: truncate -s 0 old.txt");
     await expect(row).toContainText("bash · unclear");
-    await expect(row).toContainText(LOST);
+    await expect(row).toContainText(UNKNOWN);
     await expect(row).toContainText("cannot be undone");
     await expect(row).not.toContainText("failed");
     await expect(row.locator(".timeline-tool__status-pip")).toHaveCount(0);
@@ -133,7 +134,7 @@ test("a command that was running at a normal quit is unclear, for the person and
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("bash · unclear");
     const told = server.requests.at(-1)!.messages.filter(({ role }) => role === "tool");
-    expect(told.map(({ content }) => content)).toEqual([LOST]);
+    expect(told.map(({ content }) => content)).toEqual([UNKNOWN]);
     expect(await readFile(effect, "utf8")).toBe("sent\n");
   } finally {
     await harness.close();
@@ -141,7 +142,7 @@ test("a command that was running at a normal quit is unclear, for the person and
   }
 });
 
-test("after a force quit a screen step, a question and an answer say what became of them, once", async () => {
+test("after a force quit nothing is claimed of a screen step, a question and an answer", async () => {
   test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
   test.setTimeout(120_000);
   const home = await mkdtemp(join(tmpdir(), "ls-"));
@@ -151,7 +152,7 @@ test("after a force quit a screen step, a question and an answer say what became
     const file = join(freefall.markerDir, "tools.txt");
     return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
   };
-  const { server, workspace, agentDir, launch } = await setUp(
+  const { server, workspace, launch } = await setUp(
     "lost-screen-step",
     ({ messages, toolNames }) => {
       const said = messages.at(-1)?.content;
@@ -180,7 +181,6 @@ test("after a force quit a screen step, a question and an answer say what became
     await createNamedThread(window, "Asked step");
     await send("Delete it");
     await expect(window.getByTestId("extension-dialog")).toContainText("rm kept.txt");
-    await expect.poll(() => marksIn(agentDir)).toContain("waiting");
     await window.evaluate(() => globalThis.window.piApp?.setActiveView("threads"));
     await createSessionViaIpc(window, workspace, "Lost screen step");
     await clickSession(window, "Lost screen step");
@@ -200,29 +200,26 @@ test("after a force quit a screen step, a question and an answer say what became
       await selectSession(window, "Lost screen step");
       const row = window.locator(".timeline-tool");
       await expect(row, time).toContainText("unclear");
-      await expect(row).toContainText(LOST);
+      await expect(row).toContainText(UNKNOWN);
       await expect(row).toContainText("cannot be undone");
       await expect(row).not.toContainText("failed");
       await selectSession(window, "Asked step");
-      await expect(row).toContainText(NOT_RUN);
+      await expect(row).toContainText(UNKNOWN);
       await expect(row).toContainText("Run bash: rm kept.txt");
-      await expect(row).not.toContainText("cannot be undone");
       expect(existsSync(kept)).toBe(true);
       await selectSession(window, "Cut answer");
-      const line = window.getByTestId("timeline-custom-message");
-      await expect(line).toHaveText(`Mahoraga${CUT}`);
+      const line = window.getByTestId("timeline-unanswered");
+      await expect(line).toHaveText(UNANSWERED);
+      await expect(line).toBeVisible();
       if (time === "first") await harness.close();
     }
     const asked = server.requests.length;
     await send("Go on");
     await expect(window.getByTestId("transcript")).toContainText("Heard: Go on");
+    await expect(window.getByTestId("timeline-unanswered")).toHaveCount(0);
     expect(server.requests.length).toBe(asked + 1);
-    expect(
-      server.requests
-        .at(-1)!
-        .messages.map(({ content }) => content)
-        .slice(-3),
-    ).toEqual(["Tell me", CUT, "Go on"]);
+    const told = server.requests.at(-1)!.messages.slice(-2);
+    expect(told.map(({ content }) => content)).toEqual(["Tell me", "Go on"]);
     expect(steps(), "no step is sent again").toEqual(["freefall_act"]);
   } finally {
     await rm(hold, { force: true });

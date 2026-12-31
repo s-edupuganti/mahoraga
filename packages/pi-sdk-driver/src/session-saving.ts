@@ -27,8 +27,6 @@ interface Waiting {
 }
 const unsaved = new Map<SessionManager, Waiting>();
 const kept = new WeakSet<SessionManager>();
-/** The file that a thread was closed for without its end. */
-const lost = new WeakMap<object, string>();
 process.once("exit", () => {
   for (const manager of [...unsaved.keys()]) closeSaving(manager);
 });
@@ -53,8 +51,8 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
   kept.add(manager);
   const persist = manager._persist.bind(manager);
   let waiting: FileEntry[] = [];
-  /** The file as it was left. Undefined when there was none. */
-  let left: FileState | undefined;
+  /** The file as it was left. Undefined when that could not be read. */
+  let left: FileState | "none" | undefined;
   let leftTo: ReturnType<SessionHolder> | undefined;
   const saveWaiting = (file: string, late = false) => {
     const heldBy = holder?.(file);
@@ -66,8 +64,11 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
       const from = fstatSync(handle).size;
       // The last entry decides what is shown of a thread. So what comes late must not follow anything
       // that was said since. Only a line end can be there, from opening the file.
-      if ((late || heldBy === "nobody") && readFrom(handle, left?.size ?? 0).trim() !== "") {
-        throw new Error(CHANGED_MEANWHILE);
+      if (late || heldBy === "nobody") {
+        const since = left === "none" ? 0 : left?.size;
+        if (since === undefined || readFrom(handle, since).trim() !== "") {
+          throw new Error(CHANGED_MEANWHILE);
+        }
       }
       // Before the first entry is there, the header waits too.
       if (waiting[0]?.type !== "session" && sessionIdIn(handle) !== manager.getSessionId()) {
@@ -78,7 +79,7 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
         appendFileSync(handle, endsLine(handle) ? lines : `\n${lines}`);
       } catch (error) {
         // Half an entry stays: someone else can have written behind it. The next one begins anew.
-        waiting = notIn(readFrom(handle, from), waiting);
+        waiting = missingOf(waiting, () => readFrom(handle, from));
         left = stateOf(handle);
         throw cannotSave(error);
       }
@@ -121,26 +122,24 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
       return saveWaiting(file);
     }
     const appends = piSessionFileExists(manager);
-    const from = stateAt(file)?.size ?? 0;
+    let from: number | undefined;
     try {
+      from = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
       persist(entry);
     } catch (error) {
-      const words = cannotSave(error);
-      if (words === error) throw error;
+      if (typeof (error as NodeJS.ErrnoException).code !== "string") throw error;
       const header = manager.getHeader();
       const all = appends || !header ? [entry] : [header, ...manager.getEntries()];
       markPiSessionFileExists(manager);
-      waitFor(file, notIn(readAt(file, from), all));
-      throw words;
+      waitFor(file, from === undefined ? all : missingOf(all, () => readAt(file, from!)));
+      throw cannotSave(error);
     }
   };
 }
 
 /** Whether this open thread has something that is not in its file, so that the file tells less. */
-export function hasUnsavedEntries(manager: Pick<SessionManager, "getSessionFile">): boolean {
-  if (unsaved.has(manager as SessionManager)) return true;
-  const file = lost.get(manager);
-  return file !== undefined && file === manager.getSessionFile();
+export function hasUnsavedEntries(manager: SessionManager): boolean {
+  return unsaved.has(manager);
 }
 
 /** Saves what waits, if anything does. Throws in plain words while that still fails. */
@@ -163,14 +162,21 @@ export function closeSaving(manager: SessionManager): void {
   try {
     waiting.save(true);
   } catch (error) {
-    lost.set(manager, waiting.file);
     console.warn("[pi-sdk-driver] the end of a session was not saved:", error);
   }
 }
 
-/** The entries that are not whole in what was written since. Another program can have added some. */
-function notIn(written: string, entries: readonly FileEntry[]): FileEntry[] {
-  const lines = new Set(written.split("\n"));
+/**
+ * The entries that are not whole in what was written since. Another program can have added some. When
+ * that cannot be read, all of them: one that is there twice is read once.
+ */
+function missingOf(entries: readonly FileEntry[], written: () => string): FileEntry[] {
+  let lines: ReadonlySet<string>;
+  try {
+    lines = new Set(written().split("\n"));
+  } catch {
+    return [...entries];
+  }
   const first = entries.findIndex((entry) => !lines.has(JSON.stringify(entry)));
   return first === -1 ? [] : entries.slice(first);
 }
@@ -179,7 +185,7 @@ interface FileState {
   readonly dev: number;
   readonly ino: number;
   readonly size: number;
-  /** Its last bytes, by which a file that was written anew is noticed. */
+  /** Its last bytes, by which a file that was written anew is noticed. None if they were not read. */
   readonly end: Buffer;
 }
 const KNOWN_END = 4096;
@@ -187,11 +193,27 @@ const KNOWN_END = 4096;
 function stateOf(handle: number): FileState {
   const { dev, ino, size } = fstatSync(handle);
   const from = Math.max(0, size - KNOWN_END);
-  return { dev, ino, size, end: bytesOf(handle, from, size - from) };
+  let end: Buffer = Buffer.alloc(0);
+  try {
+    end = bytesOf(handle, from, size - from);
+  } catch {}
+  return { dev, ino, size, end };
 }
 
-function stateAt(file: string): FileState | undefined {
-  return existsSync(file) ? withFile(file, stateOf) : undefined;
+function stateAt(file: string): FileState | "none" | undefined {
+  try {
+    const stats = statSync(file, { throwIfNoEntry: false });
+    if (!stats) return "none";
+    // With too many open files, this much is still known.
+    const { dev, ino, size } = stats;
+    try {
+      return withFile(file, stateOf);
+    } catch {
+      return { dev, ino, size, end: Buffer.alloc(0) };
+    }
+  } catch {
+    return undefined;
+  }
 }
 
 function isSameFile(file: string, { dev, ino }: Pick<FileState, "dev" | "ino">): boolean {
@@ -200,11 +222,15 @@ function isSameFile(file: string, { dev, ino }: Pick<FileState, "dev" | "ino">):
 }
 
 /** Opens a file for adding to it, if it still begins with all that it had when it was left. */
-function openAsLeft(file: string, left: FileState | undefined): number {
+function openAsLeft(file: string, left: FileState | "none" | undefined): number {
   let handle: number;
   try {
     const create = constants.O_CREAT | constants.O_EXCL;
-    handle = openSync(file, constants.O_RDWR | constants.O_APPEND | (left ? 0 : create), 0o666);
+    handle = openSync(
+      file,
+      constants.O_RDWR | constants.O_APPEND | (left === "none" ? create : 0),
+      0o666,
+    );
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     // It is gone, or there is one now.
@@ -212,7 +238,7 @@ function openAsLeft(file: string, left: FileState | undefined): number {
       ? new Error(CHANGED_MEANWHILE, { cause: error })
       : cannotSave(error);
   }
-  if (!left) return handle;
+  if (left === "none" || left === undefined) return handle;
   const { size, end } = left;
   const now = fstatSync(handle);
   if (
