@@ -89,11 +89,14 @@ test("a command that was running at a normal quit is unclear, for the person and
   // It runs until the test lets it go, whether the app is still there or not.
   const wait = "for i in $(seq 300); do [ -e go.txt ] && break; sleep 0.1; done";
   const COMMAND = `truncate -s 0 old.txt; echo sent >> effect.txt; ${wait}`;
-  const { server, workspace, agentDir, launch } = await setUp("lost-command", ({ messages }) =>
-    messages.at(-1)?.content === "Send it"
-      ? { tool: "bash", args: { command: COMMAND } }
-      : { text: "I will check first." },
-  );
+  const { server, workspace, agentDir, launch } = await setUp("lost-command", ({ messages }) => {
+    const said = messages.at(-1)?.content;
+    // Some models use an ID again.
+    const id = "call_0";
+    if (said === "Send it") return { tool: "bash", args: { command: COMMAND }, id };
+    if (said === "Look") return { tool: "bash", args: { command: "echo looked" }, id };
+    return { text: said?.trim() === "looked" ? "I have looked." : "I will check first." };
+  });
   let harness = await launch();
   try {
     let window = await harness.firstWindow();
@@ -127,6 +130,19 @@ test("a command that was running at a normal quit is unclear, for the person and
     expect(told.map(({ content }) => content)).toEqual([UNKNOWN]);
     expect(await readFile(effect, "utf8")).toBe("sent\n");
 
+    await window.getByTestId("composer").fill("Look");
+    await window.getByTestId("composer").press("Enter");
+    await expect(window.getByTestId("transcript")).toContainText("I have looked.");
+    const checkBoth = async () => {
+      const rows = window.locator(".timeline-tool");
+      await expect(rows).toHaveCount(2);
+      await expect(rows.first()).toContainText("Run bash: truncate -s 0 old.txt");
+      await expect(rows.first()).toContainText("bash · unclear");
+      await expect(rows.last()).toContainText("Ran bash: echo looked");
+      await expect(rows.last()).not.toContainText("unclear");
+    };
+    await checkBoth();
+
     // When its extensions start slowly, a message stands there for a while before its run begins.
     await harness.close();
     await mkdir(join(agentDir, "extensions"), { recursive: true });
@@ -138,6 +154,7 @@ test("a command that was running at a normal quit is unclear, for the person and
     );
     harness = await launch();
     window = await harness.firstWindow();
+    await checkBoth();
     await window.getByTestId("composer").fill("And now?");
     await window.getByTestId("composer").press("Enter");
     const transcript = window.getByTestId("transcript");
