@@ -426,6 +426,46 @@ for (const before of ["unknown", "default", "granted", "denied"] as const) {
   });
 }
 
+for (const before of ["unknown", "default", "granted", "denied"] as const) {
+  test(`with ${before} known, looks that begin after another one ended do not depend on which ends first either`, async () => {
+    const all: readonly Status[] = ["default", "granted", "denied"];
+    const wrong: string[] = [];
+    // One and two begin together. Three and four begin once one has ended.
+    for (const found of all.flatMap((a) =>
+      all.flatMap((b) => all.flatMap((c) => all.map((d) => [a, b, c, d]))),
+    )) {
+      const came = new Map<Status, string>();
+      for (const order of orders([["1"], ["2"], ["3"]])) {
+        const looks: ((status: Status) => void)[] = [];
+        const service = new NotificationPermissionService(() => null, {
+          read: () => new Promise((resolve) => looks.push(resolve)),
+          request: () => Promise.reject(new Error("nobody asked")),
+        });
+        const first = service.getCurrentStatus();
+        looks[0]?.(before);
+        await first;
+        const running = [service.getCurrentStatus(), service.getCurrentStatus()];
+        looks[1]?.(found[0]!);
+        await running[0];
+        running.push(service.getCurrentStatus(), service.getCurrentStatus());
+        for (const index of order.map(Number)) {
+          looks[index + 1]?.(found[index]!);
+          await running[index];
+        }
+        const last = service.getCurrentStatus();
+        looks.at(-1)?.("unknown");
+        came.set(await last, order.join(""));
+        service.dispose();
+      }
+      if (came.size > 1)
+        wrong.push(
+          `${found.join(", ")}: ${[...came].map(([s, o]) => `${s} after ${o}`).join("; ")}`,
+        );
+    }
+    expect(wrong.slice(0, 5), `${wrong.length} of 81`).toEqual([]);
+  });
+}
+
 /** Every order of these steps in which each list keeps its own. */
 function orders(lists: readonly (readonly string[])[]): readonly (readonly string[])[] {
   if (lists.every((list) => list.length === 0)) return [[]];

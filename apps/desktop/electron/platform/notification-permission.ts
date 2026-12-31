@@ -7,6 +7,14 @@ import { promisify } from "node:util";
 import type { DesktopNotificationPermissionStatus } from "../../contracts/ipc";
 import { isDecision, requestFromMacOs, type RequestResult } from "./macos-notification-request";
 
+/** What a look counts for is settled when it begins, so it cannot matter which one ends first. */
+interface Rank {
+  readonly order: number;
+  /** Goes up each time an answer becomes known, and each time it turns out to be gone. */
+  readonly era: number;
+  readonly knewAnswer: boolean;
+}
+
 type Read = () => Promise<DesktopNotificationPermissionStatus | undefined>;
 type Look = (read: Read) => Promise<DesktopNotificationPermissionStatus>;
 
@@ -31,14 +39,11 @@ export class NotificationPermissionService {
   private readonly listeners = new Set<(status: DesktopNotificationPermissionStatus) => void>();
   private lastPublishedStatus: DesktopNotificationPermissionStatus = "unknown";
   private looks = 0;
-  private newest: {
-    readonly order: number;
-    readonly status: DesktopNotificationPermissionStatus;
-  } = { order: 0, status: "unknown" };
-  /** The looks begun when the answer became known. Only a later one can find it gone. */
-  private answeredAt = 0;
-  /** The looks begun when the last answer was found gone. */
-  private resetAt = 0;
+  private era = 0;
+  private newest: { readonly rank: Rank; readonly status: DesktopNotificationPermissionStatus } = {
+    rank: { order: 0, era: 0, knewAnswer: false },
+    status: "unknown",
+  };
   private reconciliationBaselineStatus: DesktopNotificationPermissionStatus | null = null;
   private reconciliationPollTimer: ReturnType<typeof setTimeout> | undefined;
   private reconciliationPollCount = 0;
@@ -114,20 +119,20 @@ export class NotificationPermissionService {
 
   /** Gives what this look found, which a newer one can already have overtaken. */
   private readonly look: Look = async (read) => {
-    const order = ++this.looks;
+    const rank = this.begin();
     const status = (await read()) ?? "unknown";
-    this.learn(order, status);
+    this.learn(rank, status);
     return status;
   };
 
   async requestPermission(): Promise<DesktopNotificationPermissionStatus> {
-    const order = ++this.looks;
+    const rank = this.begin();
     const status = await this.macOs.request(this.getWindow(), this.look);
     if (status === "seen") return this.newest.status;
     // An answer to the question itself is the newest there is. Running out of time says nothing
     // about what the person chose.
-    if (isDecision(status)) this.learn(++this.looks, status);
-    else if (!isDecision(this.newest.status)) this.learn(order, status);
+    if (isDecision(status)) this.learn(this.begin(), status);
+    else if (!isDecision(this.newest.status)) this.learn(rank, status);
     return this.newest.status;
   }
 
@@ -203,25 +208,29 @@ export class NotificationPermissionService {
     this.reconciliationPollCount = 0;
   }
 
-  /**
-   * Looks overlap, and the person can answer at any moment, so which one ends first must not matter.
-   * Of looks that began while an answer was known, the one that began last counts. Of the others,
-   * any answer beats finding none, except in a look that began after that answer was known.
-   */
-  private learn(order: number, status: DesktopNotificationPermissionStatus): void {
+  private begin(): Rank {
+    const knewAnswer = isDecision(this.newest.status);
+    return { order: ++this.looks, era: this.era, knewAnswer };
+  }
+
+  private learn(rank: Rank, status: DesktopNotificationPermissionStatus): void {
     // A look that could not be read says nothing about the status, also when nothing is known yet.
-    if (status === "unknown") return;
-    const known = isDecision(this.newest.status);
-    const beganKnowing = known || order <= this.resetAt;
-    if (isDecision(status)) {
-      if (beganKnowing && order < this.newest.order) return;
-      if (!beganKnowing) this.answeredAt = this.looks;
-    } else {
-      if (order < this.newest.order || (known && order <= this.answeredAt)) return;
-      if (known) this.resetAt = this.looks;
-    }
-    this.newest = { order, status };
+    if (status === "unknown" || !this.counts(rank, status)) return;
+    if (isDecision(status) !== isDecision(this.newest.status)) this.era += 1;
+    this.newest = { rank, status };
     this.publish(status);
+  }
+
+  /**
+   * Of two looks the one that began last counts. Only while no answer is known, any answer beats
+   * finding none: the person may have given it during both.
+   */
+  private counts(rank: Rank, status: DesktopNotificationPermissionStatus): boolean {
+    const { newest } = this;
+    if (rank.era !== newest.rank.era) return rank.era > newest.rank.era;
+    const answered = isDecision(status);
+    if (!rank.knewAnswer && answered !== isDecision(newest.status)) return answered;
+    return rank.order > newest.rank.order;
   }
 
   private publish(status: DesktopNotificationPermissionStatus): void {
