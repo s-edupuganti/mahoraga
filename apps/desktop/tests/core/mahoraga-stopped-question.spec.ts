@@ -17,8 +17,10 @@ const THREAD = "Stopped thread";
 const COMMANDS: Readonly<Record<string, string>> = {
   "Delete the old notes.": "rm old-notes.txt",
   "Delete the draft and wait.": "rm draft.txt && sleep 60",
+  // It works, and prints just what Pi says of a stopped step.
+  "Print two words.": "printf 'Operation aborted'",
 };
-const [WAITING, RUNNING] = Object.keys(COMMANDS) as [string, string];
+const [WAITING, RUNNING, PRINTING] = Object.keys(COMMANDS) as [string, string, string];
 
 test("a step stopped at its question is shown as not run, and one stopped while it ran is not", async () => {
   test.skip(process.platform === "win32", "Uses POSIX commands");
@@ -32,6 +34,7 @@ test("a step stopped at its question is shown as not run, and one stopped while 
   const server = await startScriptedOpenAiServer(({ messages, toolNames }) => {
     if (!toolNames.includes("bash")) return { text: "Thread title" };
     const asked = messages.filter(({ role }) => role === "user").at(-1)?.content ?? "";
+    if (asked === PRINTING && messages.at(-1)?.role === "tool") return { text: "Printed them." };
     return { tool: "bash", args: { command: COMMANDS[asked] ?? "true" } };
   });
   await seedAgentDir(agentDir, {
@@ -73,7 +76,7 @@ test("a step stopped at its question is shown as not run, and one stopped while 
   const rowsOf = (window: Page) => window.getByTestId("transcript").locator(".timeline-tool");
   const expectRows = async (window: Page) => {
     const rows = rowsOf(window);
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await expect(rows.nth(0).locator(".timeline-tool__label")).toHaveText(
       "Run bash: rm old-notes.txt",
     );
@@ -85,6 +88,14 @@ test("a step stopped at its question is shown as not run, and one stopped while 
     );
     await expect(rows.nth(1)).not.toContainText("Stopped before it ran");
     await expect(rows.nth(1).locator('[data-undo-mark="Deletes files"]')).toBeVisible();
+    await expectPrinted(window);
+  };
+  const expectPrinted = async (window: Page) => {
+    const row = rowsOf(window).nth(2);
+    await expect(row.locator(".timeline-tool__label")).toHaveText(
+      "Ran bash: printf 'Operation aborted'",
+    );
+    await expect(row.locator(".timeline-tool__meta-inline")).not.toHaveText(/stopped|unclear/);
   };
 
   let app = await launch();
@@ -110,6 +121,11 @@ test("a step stopped at its question is shown as not run, and one stopped while 
     await expect.poll(() => existsSync(draft)).toBe(false);
     await stop.click();
     await expect(stop).toHaveCount(0);
+
+    await composer.fill(PRINTING);
+    await composer.press("Enter");
+    await expect(window.getByTestId("transcript")).toContainText("Printed them.");
+    await expect(stop).toHaveCount(0);
     await expectRows(window);
     await window.screenshot({ path: join(ARTIFACTS, "live.png") });
 
@@ -121,6 +137,7 @@ test("a step stopped at its question is shown as not run, and one stopped while 
     expect(steps).toEqual([
       expect.stringContaining(" decision=not-started ok=false"),
       expect.stringContaining(" decision=allowed ok=false"),
+      expect.stringContaining(" decision=allowed ok=true"),
     ]);
 
     await app.harness.close();
@@ -152,6 +169,7 @@ test("a step stopped at its question is shown as not run, and one stopped while 
       );
       await expect(row.locator(".timeline-tool__meta-inline")).toHaveText(/bash · unclear$/);
       await expect(row.locator('[data-undo-mark="Deletes files"]')).toBeVisible();
+      await expectPrinted(app.window);
       await app.window.screenshot({ path: join(ARTIFACTS, "old-thread.png") });
     });
   } finally {

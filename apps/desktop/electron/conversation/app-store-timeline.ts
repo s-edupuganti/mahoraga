@@ -77,7 +77,8 @@ export function timelineFromDriverTranscript(
           ? toolLabel(
               item.toolName,
               item.input,
-              !wasHeldBack(item.output) && stoppedStep(item) === undefined,
+              item.status !== "error" ||
+                (!wasHeldBack(item.output) && stoppedStep(item) === undefined),
             )
           : extensionToolRowLabel(extensionLabel, item.input),
         {
@@ -298,7 +299,9 @@ export function applyTimelineEvent(
         event.callId,
         undefined,
         event.success ? "success" : "error",
-        hasOwnWords ? undefined : toolLabel(row.toolName, row.input, !wasHeldBack(event.output)),
+        hasOwnWords
+          ? undefined
+          : toolLabel(row.toolName, row.input, event.success || !wasHeldBack(event.output)),
         detailFromOutput(event.output),
         undefined,
         event.success && isFastToolLook(transcript, event.callId) ? undefined : event.output,
