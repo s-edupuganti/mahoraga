@@ -407,6 +407,31 @@ export const en = {
   "setup.screen.mode.drive": "Drive is on",
   "setup.screen.mode.background": "Background is on",
   "setup.screen.mode.guide": "Guide is on",
+  "setup.builtIn.body":
+    "Optional: you can chat without them. You turn each one on in System Settings, under the name in its row.",
+  "setup.builtIn.screenRecording": "Screen Recording",
+  "setup.builtIn.screenRecording.why": "See what is on your screen",
+  "setup.builtIn.appControl": "App control",
+  "setup.builtIn.appControl.why": "Click and type for you",
+  "setup.builtIn.state.on": "Allowed",
+  "setup.builtIn.state.all_apps": "Allowed",
+  "setup.builtIn.state.off": "Off",
+  "setup.builtIn.state.none": "Off",
+  "setup.builtIn.state.per_app": "Only some apps",
+  "setup.builtIn.state.unknown": "Not known",
+  "setup.builtIn.listedAs": "Listed as “{listedAs}”",
+  "setup.builtIn.commands":
+    "With this on, commands that run in Mahoraga can take pictures of your screen too, without asking.",
+  "setup.builtIn.how": "On macOS 27, press the button, and then:",
+  "setup.builtIn.how.find":
+    "In “System & App Protection Override”, press + and look under “Recently Requested”.",
+  "setup.builtIn.how.pick": "Pick “{listedAs}”.",
+  "setup.builtIn.how.choose":
+    "Choose “Bypass System Protections”, not “Choose Apps”: with a list, the windows for opening and saving files stay out of reach.",
+  "setup.builtIn.perApp":
+    "With “Choose Apps”, macOS lets it use only the apps on your list. Other apps refuse, and saving or opening files through a window will not work. To change that, choose “Bypass System Protections” for “{listedAs}” in System Settings.",
+  "setup.builtIn.ask": "Allow {name}",
+  "setup.builtIn.settings": "Open {name} settings",
   "setup.level.drive":
     "Drive lets the agent run commands, edit files and control the screen. Mahoraga checks commands and tool names. It asks each time it recognises risks like deleting, publishing or sending, but can miss actions inside scripts. Pick a lower level for more checks.",
   "setup.level.apart":

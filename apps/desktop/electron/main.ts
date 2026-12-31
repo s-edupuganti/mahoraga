@@ -54,6 +54,11 @@ import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
 import {
+  builtInPermissionsFor,
+  notConnected,
+  usesBuiltInScreenDriver,
+} from "./application/built-in-screen-driver";
+import {
   createOrchestrationRuntimeExtension,
   createOrchestrationRuntimeTools,
   type OrchestrationRuntimeBridge,
@@ -81,6 +86,7 @@ import { windowBackgroundFor } from "../contracts/theme";
 import { TerminalService } from "./platform/terminal-service";
 import type { DesktopAppState, DesktopAppViewState } from "../contracts/desktop-state";
 import {
+  builtInScreenArgument,
   desktopCommands,
   desktopIpc,
   getDesktopCommandFromShortcut,
@@ -514,7 +520,10 @@ function createWindow(): BrowserWindow {
       sandbox: true,
       // Keep hidden test windows responsive so Playwright exercises the same UI flows.
       backgroundThrottling: !backgroundTestMode,
-      additionalArguments: windowChromeArguments(process.platform),
+      additionalArguments: [
+        ...windowChromeArguments(process.platform),
+        ...(usesBuiltInScreenDriver(process.env) ? [builtInScreenArgument] : []),
+      ],
     },
   });
 
@@ -1090,6 +1099,11 @@ app
       workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
     });
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
+    const builtInPermissions = builtInPermissionsFor({
+      env: process.env,
+      debugged: app.commandLine.hasSwitch("remote-debugging-port"),
+      helper: notConnected,
+    });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
@@ -1218,6 +1232,7 @@ app
     if (process.env.PI_APP_TEST_MODE) {
       Object.assign(globalThis, {
         __PI_APP_TEST_HOOKS: {
+          builtInPermissions,
           emitSessionEvent: (event: SessionDriverEvent) => store.emitTestSessionEvent(event),
           handleWindowActivation: () => {
             if (mainWindow) {
@@ -1331,6 +1346,7 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
+        builtInPermissions,
         screenBar,
         stoppedScreen,
         lostScreen,
