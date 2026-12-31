@@ -312,7 +312,7 @@ const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonl
   );
 });
 
-/** A question has a title, and a message or choices, which are numbered from 0. */
+/** A question has a title, and a message and its step, or choices, which are numbered from 0. */
 type TextName = "title" | number;
 
 /** The texts of one question that are on the page to their end. */
@@ -660,6 +660,7 @@ function ExtensionDialog({
   const [typed, setTyped] = useState<{ readonly id: string; readonly text: string }>();
   const titleId = useId();
   const bodyId = useId();
+  const stepId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const yesButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -671,8 +672,10 @@ function ExtensionDialog({
   const [scrolls, setScrolls] = useState<Scrolls>("no");
   const { requestId } = dialog;
   const isText = dialog.kind === "confirm";
+  const stepText = isText ? dialog.step : undefined;
+  const hasStep = stepText !== undefined;
   /** How many texts it has beside its title. */
-  const textCount = isText ? 1 : dialog.kind === "select" ? dialog.options.length : 0;
+  const textCount = isText ? 1 + Number(hasStep) : dialog.kind === "select" ? dialog.options.length : 0;
   const drawn = useRef<DrawnTexts>({ requestId, names: new Set() });
   const [there, setThere] = useState({ requestId, count: 0 });
   const noteDrawn = useCallback(
@@ -856,7 +859,10 @@ function ExtensionDialog({
   return (
     <div className="extension-dialog-backdrop">
       <div
-        aria-describedby={dialog.kind === "confirm" ? bodyId : undefined}
+        aria-describedby={
+          // The box stands for its name here, "The step", and the text in it comes after that.
+          hasStep ? `${bodyId} ${stepId} ${stepId}-text` : isText ? bodyId : undefined
+        }
         aria-labelledby={titleId}
         aria-modal="true"
         className="extension-dialog extension-dialog--bounded"
@@ -896,6 +902,18 @@ function ExtensionDialog({
                 onDrawn={noteDrawn}
               />
             </p>
+          ) : null}
+          {hasStep ? (
+            <div aria-label="The step" className="extension-dialog__step" id={stepId} role="group">
+              <code className="extension-dialog__asked" id={`${stepId}-text`}>
+                <AskedText key={dialog.requestId} text={stepText} name={1} onDrawn={noteDrawn} />
+                {stepText === "" ? (
+                  <span className="extension-dialog__code-mark" data-mark="empty" />
+                ) : null}
+                {/* Or else a line break at the very end would not be copied. This one never is. */}
+                <br />
+              </code>
+            </div>
           ) : null}
 
           {dialog.kind === "select" ? (
