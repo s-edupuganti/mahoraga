@@ -118,6 +118,13 @@ const FAULTS = {
       "the picture is from the call's controller",
     [BACK]: "a picture comes with its own time",
   },
+  "the step gives its input's picture the time of its first look": {
+    [BACK]: "a picture comes with its own time",
+  },
+  "the step is sent again when it is asked for before its answer is in": {
+    "step: a lost acknowledgement is unknown, and nothing is sent again":
+      "asking again on that call sends nothing",
+  },
   "the step calls a line unknown that never went out": {
     [BACK]: "a line is called what was told of it",
   },
@@ -926,6 +933,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     (scope.lines ?? size) === size &&
     (scope.at ?? place) === place;
   const broken = (name: Fault) => name === fault && isHere();
+  const borrowsTime = fault === "the step gives its input's picture the time of its first look";
   const copiesItsStop = fault === "the step copies the binding of its stop once its answer is late";
   const same = (binding: ScreenBinding) =>
     broken("the binding comes back as a copy") ? { ...binding } : binding;
@@ -966,6 +974,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           const picture = `${PRIVATE} ${(pictures += 1)}`;
           if (op === "observe" || (op === "input" && scope.seesInput))
             Object.assign(message, { capturedAtMs: atMs, picture });
+          if (op === "input" && borrowsTime) Object.assign(message, { picture });
           resolve({
             session,
             told,
@@ -1124,7 +1133,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       const mixesPictures = broken(
         "the step gives the next controller's picture the time of its own",
       );
-      const looksFirst = scope.looksFirst || mixesPictures;
+      const looksFirst = scope.looksFirst || mixesPictures || borrowsTime;
       let lastReply: Reply | undefined;
       let blame: ScreenStepReceipt["reason"];
       const present = () => ({ current, allowed, clock });
@@ -1336,6 +1345,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           observation: (
             look ??
             foreignLook ??
+            (borrowsTime ? lastReply : undefined) ??
             older ??
             (broken("the step hands over a picture that nobody gave") ? lastReply : undefined)
           )?.picture,
@@ -1345,7 +1355,10 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         };
       };
 
-      if (unsure.has(binding) && !broken("the step is sent again when it is asked for again")) {
+      const forgets =
+        !hasAnswer && broken("the step is sent again when it is asked for before its answer is in");
+      const repeats = forgets || broken("the step is sent again when it is asked for again");
+      if (unsure.has(binding) && !repeats) {
         if (
           lateReply &&
           broken("the step tells of an earlier success when it is asked for again")

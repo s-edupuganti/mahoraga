@@ -870,9 +870,7 @@ function trial(create: () => Harness, route: Route) {
     demand(its.length > 0, "a picture is from the call's controller", observation);
     demand(
       capture.freshness === "unknown" ||
-        its.some(
-          ({ capturedAtMs = capture.capturedAtMs }) => capturedAtMs === capture.capturedAtMs,
-        ),
+        its.some(({ capturedAtMs }) => capturedAtMs === capture.capturedAtMs),
       "a picture comes with its own time",
       capture,
     );
@@ -1456,7 +1454,7 @@ const bodies: readonly Body[] = [
     uses: ["actAndObserve"],
     async run(start) {
       async function expectLost(own: Awaited<ReturnType<typeof stepAt>>, told = 0) {
-        const { act, answerAll, expire, input, advance, lines, step, out } = own;
+        const { act, later, answerAll, expire, input, advance, lines, step, out } = own;
         const known = own.known + told;
         await expire();
         const { receipt } = await step.value();
@@ -1467,6 +1465,12 @@ const bodies: readonly Body[] = [
           "all that nobody told of is unknown",
           rest,
         );
+        must(isDeepStrictEqual(input(), out), "nothing is sent again", input());
+        // First with that answer still out, because a driver could hold back only until it comes.
+        const anew = later();
+        act(lines);
+        await answerAll(anew);
+        must(isDeepStrictEqual(input(), out), "asking again on that call sends nothing", input());
         await advance(LATER_MS);
         await answerAll();
         must(isDeepStrictEqual(input(), out), "nothing is sent again", input());
