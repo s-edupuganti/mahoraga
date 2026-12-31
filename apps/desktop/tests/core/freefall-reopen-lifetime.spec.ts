@@ -4,12 +4,16 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { desktopIpc } from "../../contracts/ipc";
 import { freefallToolName } from "../../contracts/screen-tools";
 import {
   createNamedThread,
+  type DesktopHarness,
+  installIpcInvokeControl,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  readIpcInvokeControl,
   seedAgentDir,
   selectSession,
   waitForTimelineLayout,
@@ -24,6 +28,52 @@ const OPEN = "Freefall is open again. Tell the agent to go on.";
 const ACT = freefallToolName("act");
 const FIRST = 'point 20 11 "First"';
 const SECOND = 'point 50 20 "Second"';
+
+// Reopen synchronously starts its forced mode read before its first await.
+// There is no UI for holding just that socket's deadline. Freeze only the
+// single timer created on this call stack, leaving the handler, its reply,
+// the MCP server and all other clocks alone.
+async function holdReopenDeadline(app: DesktopHarness) {
+  const channel = desktopIpc.reopenStoppedScreen;
+  await installIpcInvokeControl(app, channel, { mode: "passthrough", sentinel: "armed" });
+  await app.electronApp.evaluate((_, channel) => {
+    type Control = { original: (...args: unknown[]) => unknown; sentinel: string };
+    const hooks = globalThis as typeof globalThis & {
+      __PI_TEST_IPC_INVOKE_CONTROL__?: Record<string, Control>;
+    };
+    const control = hooks.__PI_TEST_IPC_INVOKE_CONTROL__?.[channel];
+    if (!control) throw new Error("Reopen control missing");
+    const { createHook } = process.getBuiltinModule("async_hooks");
+    const { original } = control;
+    control.original = async (...args) => {
+      control.original = original;
+      const timers: NodeJS.Timeout[] = [];
+      const hook = createHook({
+        init(_id, type, _parent, resource) {
+          if (type === "Timeout") timers.push(resource as NodeJS.Timeout);
+        },
+      });
+      let result: unknown;
+      hook.enable();
+      try {
+        result = original(...args);
+      } finally {
+        hook.disable();
+      }
+      const [deadline] = timers;
+      if (timers.length !== 1 || !deadline?.hasRef()) {
+        control.sentinel = "unexpected Reopen timers";
+        return result;
+      }
+      clearTimeout(deadline);
+      control.sentinel = "pending";
+      const reopened = await result;
+      control.sentinel = reopened === false ? "superseded" : "unexpected Reopen result";
+      return reopened;
+    };
+  }, channel);
+  return () => readIpcInvokeControl(app, channel);
+}
 
 // The companion writes one JSON line per connection. Only allow its two
 // read-only operations and never rely on write boundaries surviving the socket.
@@ -159,19 +209,20 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
       .locator(".timeline-tool")
       .filter({ hasText: SECOND });
     const newest = second.getByRole("button", { name: REOPEN });
-    // Prepare the stand-in's reply before the forced read so its timeout
-    // covers only the already-running second step's refusal.
+    const reopen = await holdReopenDeadline(app);
     const answer = await freefall.ask("observe", undefined);
     holdMode = true;
     await notice.getByRole("button", { name: REOPEN }).click();
     await expect(notice.getByRole("status")).toHaveText("Reopening Freefall…");
     await expect.poll(() => Boolean(delayed)).toBe(true);
+    expect(await reopen()).toMatchObject({ invokeCount: 1, sentinel: "pending" });
     await rm(hold);
 
     await expect(newest).toBeVisible();
     if (!delayed || delayed.destroyed)
       throw new Error("Reopen did not wait for the second refusal");
     delayed.end(JSON.stringify(answer) + "\n");
+    await expect.poll(reopen).toMatchObject({ invokeCount: 1, sentinel: "superseded" });
     // A forced check discards the previous mode. Wait for this answer to
     // be applied before deciding which row can still offer a restart.
     await expect
@@ -194,6 +245,7 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
     await expect(page.getByText(OPEN)).toHaveCount(0);
     expect(existsSync(freefall.opened)).toBe(false);
     expect(await calls()).toBe("freefall_act\nfreefall_act\n");
+    expect((await reopen()).invokeCount).toBe(1);
   } finally {
     delayed?.destroy();
     await app.close();
