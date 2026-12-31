@@ -308,6 +308,17 @@ test.describe("a notification that waits until macOS has asked", () => {
     all.stop();
   });
 
+  test("is not kept when it was not wanted any more", async () => {
+    const all = background();
+    all.happens("failed");
+    all.turnsOff("backgroundFailure");
+    all.waits[0]!.end();
+    await turn();
+    expect(shown).toEqual([]);
+    expect(all.remembers()).not.toMatch(THE_THREAD);
+    all.stop();
+  });
+
   test("still comes when the newer one of its thread is not wanted any more", async () => {
     const all = background();
     all.happens("question");
@@ -349,6 +360,8 @@ for (const platform of ["darwin", "linux"] as const)
 
     test("threads that only came to the front leave nothing behind", async () => {
       const all = background();
+      for (const what of ["backgroundCompletion", "backgroundFailure", "attentionNeeded"] as const)
+        all.turnsOff(what);
       all.opens("work");
       all.opens("another");
       all.removes();

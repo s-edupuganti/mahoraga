@@ -273,10 +273,6 @@ export class NotificationManager {
     state: DesktopAppState,
     window: BrowserWindow | null,
   ): Promise<void> {
-    if (!this.notificationPreferencesEnabled(state)) {
-      return;
-    }
-
     this.backgroundCandidateSessions = this.backgroundCandidateSessions.filter(
       (candidateSessionRef) => {
         if (isSessionActivelyViewed(state, candidateSessionRef, window)) {
@@ -285,6 +281,9 @@ export class NotificationManager {
         return Boolean(this.sessionFromLatestState(candidateSessionRef));
       },
     );
+    if (!this.notificationPreferencesEnabled(state)) {
+      return;
+    }
 
     const nextRunnableCandidate = this.backgroundCandidateSessions.find((candidateSessionRef) => {
       const candidateSession = this.sessionFromLatestState(candidateSessionRef);
@@ -365,15 +364,20 @@ export class NotificationManager {
       silent: false,
     });
     notification.on("click", () => {
-      void this.openSession(delivery).catch((error: unknown) => {
-        console.error("[notification-manager] openSession failed", error);
-      });
+      const { sessionRef } = delivery.event;
+      // A click can come late. The store would open another thread in place of a removed one.
+      if (!this.store.hasSession(sessionRef)) return;
+      this.openSession(sessionRef)
+        .then(() => this.end(delivery))
+        .catch((error: unknown) => {
+          console.error("[notification-manager] openSession failed", error);
+        });
     });
     notification.on("close", () => {
       this.deliveries.delete(delivery);
     });
-    delivery.shown = notification;
     notification.show();
+    delivery.shown = notification;
   }
 
   private end(delivery: Delivery): void {
@@ -406,16 +410,11 @@ export class NotificationManager {
     );
   }
 
-  private async openSession(delivery: Delivery): Promise<void> {
-    const { sessionRef } = delivery.event;
-    // A click can come late. The store would open another thread in place of a removed one.
-    if (this.store.hasSession(sessionRef)) {
-      if (this.selectSessionInWindow) {
-        await this.selectSessionInWindow(sessionRef);
-      } else {
-        await this.store.selectSession(sessionRef);
-      }
-      this.end(delivery);
+  private async openSession(sessionRef: SessionRef): Promise<void> {
+    if (this.selectSessionInWindow) {
+      await this.selectSessionInWindow(sessionRef);
+    } else {
+      await this.store.selectSession(sessionRef);
     }
     const window = this.getWindow();
     if (!window || window.isDestroyed()) {
