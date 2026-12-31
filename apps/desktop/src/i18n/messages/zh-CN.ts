@@ -233,6 +233,29 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.mode.drive": "Drive 已开启",
   "setup.screen.mode.background": "Background 已开启",
   "setup.screen.mode.guide": "Guide 已开启",
+  "setup.builtIn.body": "可选：不开启也可以聊天。请在“系统设置”中逐项开启，名称见各行。",
+  "setup.builtIn.screenRecording": "屏幕录制",
+  "setup.builtIn.screenRecording.why": "查看你屏幕上的内容",
+  "setup.builtIn.appControl": "控制应用",
+  "setup.builtIn.appControl.why": "替你点击和输入",
+  "setup.builtIn.state.on": "已允许",
+  "setup.builtIn.state.all_apps": "已允许",
+  "setup.builtIn.state.off": "未开启",
+  "setup.builtIn.state.none": "未开启",
+  "setup.builtIn.state.per_app": "仅部分应用",
+  "setup.builtIn.state.unknown": "未知",
+  "setup.builtIn.listedAs": "名称：“{listedAs}”",
+  "setup.builtIn.commands": "开启后，在 Mahoraga 中运行的命令也可以截取你的屏幕，而不会询问你。",
+  "setup.builtIn.how": "在 macOS 27 上，先点按按钮，然后：",
+  "setup.builtIn.how.find":
+    "在“System & App Protection Override”（系统与应用保护）中点按 +，然后查看“Recently Requested”（最近请求）。",
+  "setup.builtIn.how.pick": "选择“{listedAs}”。",
+  "setup.builtIn.how.choose":
+    "选择“Bypass System Protections”（绕过系统保护），不要选“Choose Apps”（选择应用）：只选部分应用时，它无法使用打开和存储文件的窗口。",
+  "setup.builtIn.perApp":
+    "选择“Choose Apps”（选择应用）时，macOS 只允许它使用你列表中的应用。其他应用会拒绝，也无法通过窗口存储或打开文件。要改变这一点，请在“系统设置”中为“{listedAs}”选择“Bypass System Protections”（绕过系统保护）。",
+  "setup.builtIn.ask": "允许“{name}”",
+  "setup.builtIn.settings": "打开“{name}”设置",
   "setup.level.drive":
     "在 Drive 级别，智能体可以运行命令、更改文件和控制屏幕。Mahoraga 会检查命令和工具名称，每次识别出删除、发布或发送等风险时都会询问，但可能漏掉脚本中的操作。选择较低的级别可增加确认次数。",
   "setup.level.apart":

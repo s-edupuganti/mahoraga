@@ -1,4 +1,5 @@
 import type { PermissionLevel, ScreenPermission } from "../contracts/mahoraga";
+import type { BuiltInPermission, BuiltInPermissions } from "../contracts/built-in-permissions";
 import type { ScreenSetup, ScreenSetupMode } from "../contracts/setup";
 import type {
   ExtensionViewOpenFile,
@@ -12,6 +13,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { PRELOAD_DEV_RELOAD_MARKER } from "./dev-reload-preload-probe";
 import {
   createDesktopCommandSubscription,
+  builtInScreenArgument,
   desktopIpc,
   drawWindowControlsArgument,
   type PiDesktopApi,
@@ -125,6 +127,7 @@ ipcRenderer.on(desktopIpc.appCommand, (_event, command: PiDesktopCommand) => {
 contextBridge.exposeInMainWorld("piApp", {
   platform: process.platform,
   drawsWindowControls: process.argv.includes(drawWindowControlsArgument),
+  usesBuiltInScreen: process.argv.includes(builtInScreenArgument),
   versions: process.versions,
   ping: () => ipcRenderer.invoke(desktopIpc.ping) as Promise<string>,
   getState: () => ipcRenderer.invoke(desktopIpc.stateRequest) as Promise<DesktopAppState>,
@@ -401,6 +404,12 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.useScreenMode, mode) as Promise<void>,
   openScreenPermission: (permission: ScreenPermission) =>
     ipcRenderer.invoke(desktopIpc.openScreenPermission, permission) as Promise<void>,
+  readBuiltInPermissions: () =>
+    ipcRenderer.invoke(desktopIpc.readBuiltInPermissions) as Promise<BuiltInPermissions>,
+  askForBuiltInPermission: (which: BuiltInPermission) =>
+    ipcRenderer.invoke(desktopIpc.askForBuiltInPermission, which) as Promise<void>,
+  openBuiltInPermissionSettings: (which: BuiltInPermission) =>
+    ipcRenderer.invoke(desktopIpc.openBuiltInPermissionSettings, which) as Promise<void>,
   listCustomProviders: () =>
     ipcRenderer.invoke(desktopIpc.listCustomProviders) as Promise<readonly CustomProviderConfig[]>,
   setCustomProvider: (workspaceId: string, config: CustomProviderConfig) =>

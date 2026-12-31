@@ -20,6 +20,11 @@ import type { DesktopAppStore } from "../application/app-store";
 import type { ActivityLog } from "../application/activity-log";
 import type { ScreenSetupCapability } from "../freefall/setup";
 import { SCREEN_PERMISSIONS, SCREEN_SETUP_MODES } from "../../contracts/setup";
+import {
+  NOTHING_KNOWN,
+  type BuiltInPermission,
+  type BuiltInPermissionsSource,
+} from "../../contracts/built-in-permissions";
 import type { NotificationPermissionService } from "../platform/notification-permission";
 import type { EditorService } from "../platform/editors/editor-service";
 import type { TerminalService } from "../platform/terminal-service";
@@ -207,6 +212,7 @@ export interface DesktopIpcCapabilities {
     input: CustomProviderProbeInput,
   ) => Promise<CustomProviderProbeResult>;
   readonly screenSetup: ScreenSetupCapability;
+  readonly builtInPermissions: BuiltInPermissionsSource;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
   readonly screenBar: Pick<ScreenBar, "leave" | "stateFor">;
@@ -627,6 +633,24 @@ export function registerDesktopIpc({
     const permission = SCREEN_PERMISSIONS.find((known) => known === rawPermission);
     if (!permission) throw new Error("Unknown screen permission");
     return capabilities.screenSetup.openPermission(permission);
+  });
+  ipcMain.handle(desktopIpc.readBuiltInPermissions, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.readScreenPermissions();
+  });
+  const expectBuiltInPermission = (raw: unknown): BuiltInPermission => {
+    if (typeof raw === "string" && Object.hasOwn(NOTHING_KNOWN, raw)) {
+      return raw as BuiltInPermission;
+    }
+    throw new Error("Unknown screen permission");
+  };
+  ipcMain.handle(desktopIpc.askForBuiltInPermission, (event, raw: unknown) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.askFor(expectBuiltInPermission(raw));
+  });
+  ipcMain.handle(desktopIpc.openBuiltInPermissionSettings, (event, raw: unknown) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.openSettingsFor(expectBuiltInPermission(raw));
   });
   ipcMain.handle(
     desktopIpc.setProviderApiKey,

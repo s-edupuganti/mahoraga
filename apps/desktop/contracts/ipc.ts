@@ -1,4 +1,5 @@
 import type { PermissionLevel, ScreenPermission } from "./mahoraga";
+import type { BuiltInPermission, BuiltInPermissions } from "./built-in-permissions";
 import type { ScreenSetup, ScreenSetupMode } from "./setup";
 import type {
   ExtensionViewOpenFile,
@@ -184,6 +185,9 @@ export const desktopIpc = {
   useScreenMode: "pi-gui:use-screen-mode",
   openLogFolder: "pi-gui:open-log-folder",
   openScreenPermission: "pi-gui:open-screen-permission",
+  readBuiltInPermissions: "pi-gui:read-built-in-permissions",
+  askForBuiltInPermission: "pi-gui:ask-for-built-in-permission",
+  openBuiltInPermissionSettings: "pi-gui:open-built-in-permission-settings",
   listCustomProviders: "pi-gui:list-custom-providers",
   setCustomProvider: "pi-gui:set-custom-provider",
   deleteCustomProvider: "pi-gui:delete-custom-provider",
@@ -741,6 +745,8 @@ export function isCloseFocusedSurfaceShortcut(input: {
  * must draw its own title bar with minimize, maximize and close (Linux).
  */
 export const drawWindowControlsArgument = "--pi-draw-window-controls";
+/** Main passes this to the renderer when the driver inside Mahoraga uses the screen, not Freefall. */
+export const builtInScreenArgument = "--mahoraga-built-in-screen";
 
 export interface ScreenBarState {
   readonly words: string | undefined;
@@ -759,6 +765,8 @@ export interface PiDesktopApi {
   platform: NodeJS.Platform;
   /** True when the window has no native title bar and the app draws its own. */
   drawsWindowControls: boolean;
+  /** True when the driver inside Mahoraga uses the screen. False with Freefall. */
+  usesBuiltInScreen: boolean;
   versions: NodeJS.ProcessVersions;
   ping(): Promise<string>;
   getState(): Promise<DesktopAppState>;
@@ -857,6 +865,10 @@ export interface PiDesktopApi {
   useScreenMode(mode: ScreenSetupMode): Promise<void>;
   openLogFolder(): Promise<void>;
   openScreenPermission(permission: ScreenPermission): Promise<void>;
+  readBuiltInPermissions(): Promise<BuiltInPermissions>;
+  /** macOS asks. Only for the person's press, like the next one. */
+  askForBuiltInPermission(which: BuiltInPermission): Promise<void>;
+  openBuiltInPermissionSettings(which: BuiltInPermission): Promise<void>;
   listCustomProviders(): Promise<readonly CustomProviderConfig[]>;
   setCustomProvider(workspaceId: string, config: CustomProviderConfig): Promise<DesktopAppState>;
   deleteCustomProvider(workspaceId: string, providerId: string): Promise<DesktopAppState>;
