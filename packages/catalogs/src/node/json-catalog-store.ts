@@ -202,6 +202,29 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
       });
       return current;
     },
+    updateSessionKeepingArchive: async (entry: SessionCatalogEntry): Promise<boolean> => {
+      let matched = false;
+      await this.mutateState((state) => {
+        const key = sessionKey(entry.sessionRef);
+        const index = state.sessions.findIndex((session) => sessionKey(session.sessionRef) === key);
+        const current = state.sessions[index];
+        if (
+          !current ||
+          current.workspaceId !== entry.sessionRef.workspaceId ||
+          current.workspaceId !== entry.workspaceId ||
+          !entry.sessionFilePath ||
+          current.sessionFilePath !== entry.sessionFilePath
+        )
+          return false;
+        matched = true;
+        const next = entryWithoutStoppedReply(entry);
+        if (current.archivedAt === undefined) delete next.archivedAt;
+        else next.archivedAt = current.archivedAt;
+        if (areSessionEntriesEqual(current, next)) return false;
+        state.sessions[index] = next;
+      });
+      return matched;
+    },
     upsertSession: async (entry: SessionCatalogEntry): Promise<void> => {
       await this.mutateState((state) => {
         const index = state.sessions.findIndex(

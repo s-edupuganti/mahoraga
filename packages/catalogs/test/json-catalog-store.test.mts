@@ -394,6 +394,45 @@ await test("a catalog that kept the stopped-reply mark on its entry still reads 
   });
 });
 
+await test("snapshots during an archive write preserve the committed flag and file owner", async () => {
+  await withTempDir(async (dir) => {
+    const catalogFilePath = join(dir, "catalogs.json");
+    const { sessions } = new JsonCatalogStore({ catalogFilePath });
+    const other = new JsonCatalogStore({ catalogFilePath });
+    const entry = { ...validSession, sessionFilePath: join(dir, "one.jsonl") };
+    const { sessionRef, sessionFilePath } = entry;
+    await sessions.upsertSession(entry);
+    await sessions.setStoppedReplyId(sessionRef, "held");
+    const renamed = { ...entry, title: "Renamed" };
+    assert.equal(typeof sessions.updateSessionKeepingArchive, "function");
+    await Promise.all([
+      other.sessions.setArchivedAtForFile(sessionRef, sessionFilePath, timestamp),
+      sessions.updateSessionKeepingArchive(renamed),
+    ]);
+    assert.deepEqual(await sessions.getSession(sessionRef), {
+      ...renamed,
+      archivedAt: timestamp,
+      stoppedReplyId: "held",
+    });
+    await other.sessions.setArchivedAtForFile(sessionRef, sessionFilePath, undefined);
+    assert.equal(
+      await sessions.updateSessionKeepingArchive({ ...entry, archivedAt: timestamp }),
+      true,
+    );
+    assert.deepEqual(await sessions.getSession(sessionRef), { ...entry, stoppedReplyId: "held" });
+    const replaced = { ...entry, sessionFilePath: join(dir, "other.jsonl") };
+    await other.sessions.upsertSession(replaced);
+    assert.equal(await sessions.updateSessionKeepingArchive(renamed), false);
+    assert.deepEqual(await sessions.getSession(sessionRef), {
+      ...replaced,
+      stoppedReplyId: "held",
+    });
+    await other.sessions.deleteSession(sessionRef);
+    assert.equal(await sessions.updateSessionKeepingArchive(renamed), false);
+    assert.equal(await sessions.getSession(sessionRef), undefined);
+  });
+});
+
 await test("archive changes merge with the latest entry only for the expected file", async () => {
   await withTempDir(async (dir) => {
     const catalogFilePath = join(dir, "catalogs.json");

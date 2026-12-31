@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import files, { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type {
   AgentSessionEvent,
   AgentSessionRuntime,
@@ -1544,16 +1546,303 @@ for (const unavailable of ["", "provider", "credentials"]) {
   );
 }
 
-async function openOtherWriter(h: Awaited<ReturnType<typeof fixture>>) {
+async function retire(h: Awaited<ReturnType<typeof fixture>>) {
   await h.driver.archiveSession(h.ref);
   const { supervisor } = h.driver as unknown as {
     supervisor: { records: Map<string, { archiveShutdown?: Promise<void> }> };
   };
   await [...supervisor.records.values()][0]?.archiveShutdown;
+}
+
+async function openOtherWriter(h: Awaited<ReturnType<typeof fixture>>) {
+  await retire(h);
   const writer = h.restartedDriver();
   await writer.openSession(h.ref);
   return writer;
 }
+
+for (const phase of ["replacement", "changed file"]) {
+  await test(
+    `original run subscribers receive only matching events (${phase})`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "Original"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      const { supervisor } = h.driver as unknown as {
+        supervisor: {
+          records: Map<
+            string,
+            {
+              eventQueue: Promise<void>;
+              sessionFile: string;
+              title: string;
+              listeners: Set<(event: SessionDriverEvent) => void>;
+            }
+          >;
+        };
+      };
+      const [key, original] = [...supervisor.records.entries()][0]!;
+      const entered = gate(),
+        resume = gate();
+      const stop = h.driver.subscribe(h.ref, async (event) => {
+        if (event.type === "assistantDelta") {
+          entered.release();
+          await resume.promise;
+        }
+      });
+      try {
+        await h.driver.sendUserMessage(h.ref, { text: "First question" });
+        await entered.promise;
+        const writes = t.mock.method(storage.sessions, "upsertSession");
+        const start = h.events.length;
+        // A new record owns persistence. Only the old subscribers are awaiting
+        // this run, and a different file must never inherit its snapshots.
+        const matching = phase === "replacement";
+        supervisor.records.set(key, {
+          ...original,
+          sessionFile: matching ? original.sessionFile : join(h.root, "unrelated.jsonl"),
+          title: "Current title",
+          listeners: new Set(),
+        });
+        const late: SessionDriverEvent[] = [];
+        const unsubscribe = h.driver.subscribe(h.ref, (event) => {
+          late.push(event);
+        });
+        late.length = 0; // subscribe supplies its own initial snapshot.
+        resume.release();
+        await original.eventQueue;
+        unsubscribe();
+        assert.equal(writes.mock.callCount(), 0);
+        assert.deepEqual(late, []);
+        const delivered = h.events.slice(start);
+        if (!matching) {
+          assert.deepEqual(delivered, []);
+          return;
+        }
+        const terminal = delivered.filter(
+          (event) => event.type === "assistantMessageEnded" || event.type === "runCompleted",
+        );
+        assert.deepEqual(
+          terminal.map((event) => event.type),
+          ["assistantMessageEnded", "runCompleted"],
+        );
+        for (const event of terminal) {
+          assert.deepEqual(event.sessionRef, h.ref);
+          assert.equal(event.runId, h.initialRunId());
+        }
+        for (const event of delivered) {
+          if (event.type === "runCompleted" || event.type === "sessionUpdated")
+            assert.equal(event.snapshot.title, "Current title");
+        }
+      } finally {
+        resume.release();
+        await original.eventQueue;
+        supervisor.records.set(key, original);
+        stop();
+      }
+    },
+  );
+}
+
+for (const phase of ["retire", "reopen", "during completion", "switch"]) {
+  await test(
+    `slow event subscriber preserves current session state (${phase})`,
+    { timeout: 15_000 },
+    async (t) => {
+      const h = await fixture(
+        t,
+        (model) => response(model, "First reply"),
+        (pi) => {
+          pi.registerCommand("fresh-thread", {
+            description: "Start a fresh session",
+            handler: async (_, ctx) => {
+              await ctx.newSession();
+            },
+          });
+        },
+      );
+      const { supervisor } = h.driver as unknown as {
+        supervisor: { records: Map<string, { eventQueue: Promise<void> }> };
+      };
+      const record = [...supervisor.records.values()][0]!;
+      const entered = gate(),
+        release = gate();
+      const waitFor = phase === "during completion" ? "runCompleted" : "assistantDelta";
+      const stop = h.driver.subscribe(h.ref, async (event) => {
+        if (event.type === waitFor) {
+          entered.release();
+          await release.promise;
+        }
+      });
+      const seen: SessionDriverEvent[] = [];
+      const unsubscribe = h.driver.subscribe(h.ref, (event) => {
+        seen.push(event);
+      });
+      try {
+        await h.driver.sendUserMessage(h.ref, { text: "Original" });
+        await entered.promise;
+        const queued = record.eventQueue;
+        if (phase === "switch") {
+          await h.driver.sendUserMessage(h.ref, { text: "/fresh-thread" });
+          const next = { ...h.ref, sessionId: h.currentSession().sessionId };
+          assert.notEqual(next.sessionId, h.ref.sessionId);
+          t.after(() => h.driver.closeSession(next));
+        } else if (phase === "retire") {
+          await retire(h);
+        } else {
+          const writer = await openOtherWriter(h);
+          await writer.renameSession(h.ref, "New title");
+          await writer.closeSession(h.ref);
+          await h.driver.openSession(h.ref);
+        }
+        seen.length = 0;
+        release.release();
+        await queued;
+        if (phase === "switch") {
+          assert.ok(!seen.some((event) => event.sessionRef.sessionId === h.ref.sessionId));
+          return;
+        }
+        const snapshots = seen.filter(
+          (event) => event.type === "runCompleted" || event.type === "sessionUpdated",
+        );
+        assert.equal(snapshots.filter((event) => event.type === "runCompleted").length, 1);
+        assert.equal(snapshots.at(-1)?.type, "sessionUpdated");
+        for (const { snapshot } of snapshots) {
+          assert.ok(snapshot.archivedAt);
+          assert.equal(snapshot.status, "idle");
+          if (phase !== "retire") assert.equal(snapshot.title, "New title");
+        }
+      } finally {
+        release.release();
+        stop();
+        unsubscribe();
+        await record.eventQueue;
+      }
+    },
+  );
+}
+
+for (const phase of [
+  "before open",
+  "after open",
+  "archive",
+  "sync archive",
+  "new restore",
+  "send",
+  "unsupported",
+]) {
+  await test(
+    `failed archive mutation rolls back only its own request (${phase})`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "Replied"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      await retire(h);
+      const archive = phase === "archive" || phase === "sync archive";
+      if (archive) await h.driver.unarchiveSession(h.ref);
+      const previous = (await storage.sessions.getSession(h.ref))?.archivedAt;
+      const pause = pauseCatalogRead(t, storage);
+      const opening = h.driver.openSession(h.ref);
+      await pause.read.promise;
+      const writing = gate(),
+        fail = gate();
+      t.mock.method(
+        storage.sessions,
+        "setArchivedAtForFile",
+        async () => {
+          writing.release();
+          await fail.promise;
+          if (phase === "before open" || archive) return undefined;
+          throw new Error("synthetic refusal");
+        },
+        { times: 1 },
+      );
+      const rejected = assert.rejects(
+        archive ? h.driver.archiveSession(h.ref) : h.driver.unarchiveSession(h.ref),
+        /safely|synthetic refusal/,
+      );
+      try {
+        await writing.promise;
+        if (phase === "before open") {
+          fail.release();
+          await rejected;
+        }
+        pause.resume.release();
+        const opened = await opening;
+        const superseded = phase === "new restore" || phase === "send";
+        if (phase === "new restore") await h.driver.unarchiveSession(h.ref);
+        if (phase === "send") await h.driver.sendUserMessage(h.ref, { text: "Revive" });
+        if (phase === "after open" || archive)
+          await h.driver.renameSession(h.ref, "Concurrent rename");
+        if (phase === "sync archive") await h.driver.syncWorkspace(h.workspacePath, "Boundary");
+        if (phase === "unsupported") {
+          Object.defineProperty(storage.sessions, "updateSessionKeepingArchive", {
+            value: undefined,
+          });
+          const writes = t.mock.method(storage.sessions, "upsertSession");
+          await assert.rejects(h.driver.renameSession(h.ref, "Concurrent rename"), /safely/);
+          assert.equal(writes.mock.callCount(), 0);
+        }
+        fail.release();
+        await rejected;
+        if (phase === "before open") assert.equal(opened.archivedAt, previous);
+        const expected = superseded ? undefined : previous;
+        if (phase === "after open" || archive) {
+          const saved = await storage.sessions.getSession(h.ref);
+          assert.equal(saved?.title, "Concurrent rename");
+          assert.equal(saved?.archivedAt, expected);
+          const corrected = h.events.at(-1);
+          assert.ok(corrected?.type === "sessionUpdated");
+          assert.equal(corrected.snapshot.archivedAt, expected);
+        }
+        assert.equal((await h.driver.openSession(h.ref)).archivedAt, expected);
+        await h.driver.renameSession(h.ref, "Force a later snapshot");
+        assert.equal((await storage.sessions.getSession(h.ref))?.archivedAt, expected);
+      } finally {
+        fail.release();
+        pause.resume.release();
+        await Promise.allSettled([opening, rejected]);
+      }
+    },
+  );
+}
+
+await test(
+  "failed archive preserves a restore committed during the same cold open",
+  { timeout: 15000 },
+  async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      undefined,
+      (catalog) => (storage = catalog),
+    );
+    await retire(h);
+    const driver = h.restartedDriver(storage);
+    const pause = pauseCatalogRead(t, storage);
+    const opening = driver.openSession(h.ref);
+    await pause.read.promise;
+    try {
+      await driver.unarchiveSession(h.ref);
+      t.mock.method(storage.sessions, "setArchivedAtForFile", async () => undefined);
+      await assert.rejects(driver.archiveSession(h.ref), /safely/);
+    } finally {
+      pause.resume.release();
+    }
+    assert.equal((await opening).archivedAt, undefined);
+  },
+);
 
 for (const phase of ["listener", "reopened", "writing"]) {
   await test(
@@ -1830,6 +2119,95 @@ for (const change of ["new failure", "stop", "rename"]) {
         opened.lastRunOutcome,
         change === "new failure" ? "failed" : change === "stop" ? "stopped" : "completed",
       );
+    },
+  );
+}
+
+for (const change of [
+  "tip",
+  "root",
+  "non-tip",
+  "empty",
+  "missing header",
+  "missing ID",
+  "unterminated",
+  "during load",
+]) {
+  await test(
+    `retired same-path ${change} replacement fails before history and runtime`,
+    { timeout: 15000 },
+    async (t) => {
+      let starts = 0;
+      const h = await fixture(
+        t,
+        (model) => response(model, "Original answer"),
+        (pi) => {
+          pi.on("session_start", () => {
+            starts++;
+          });
+        },
+      );
+      const session = h.currentSession();
+      const manager = session.sessionManager;
+      const path = manager.getSessionFile();
+      const earlier = manager.getLeafId();
+      assert.ok(path && earlier);
+      const earlierHistory = await h.driver.getTranscript(h.ref);
+      await h.driver.sendUserMessage(h.ref, { text: "Original question" });
+      await h.until(() => h.completions().length === 1);
+      if (change === "root") manager.resetLeaf();
+      if (change === "non-tip") manager.branch(earlier);
+      const leaf = manager.getLeafId();
+      const before =
+        change === "root" || change === "non-tip"
+          ? earlierHistory
+          : await h.driver.getTranscript(h.ref);
+      await retire(h);
+      assert.deepEqual(await h.driver.getTranscript(h.ref), before);
+      const original = await readFile(path, "utf8");
+      const replacement = original
+        .replace(h.ref.sessionId, "00000000-0000-4000-8000-000000000001")
+        .replaceAll("Original answer", "Foreign answer");
+      assert.ok(!replacement.split("\n")[0]?.includes(h.ref.sessionId));
+      let foreign = replacement;
+      if (change === "empty") foreign = "";
+      if (change === "missing header") foreign = replacement.slice(replacement.indexOf("\n") + 1);
+      if (change === "missing ID") foreign = replacement.replace('"id":', '"other":');
+      if (change === "unterminated") foreign = replacement.trimEnd();
+      if (change === "during load") {
+        // Simulate a valid header being replaced between its check and Pi's own read.
+        const open = SessionManager.open;
+        t.mock.method(
+          SessionManager,
+          "open",
+          (source: string) => {
+            assert.equal(source, path);
+            writeFileSync(path, foreign);
+            return open(source);
+          },
+          { times: 2 },
+        );
+      } else await writeFile(path, foreign);
+      const observed = h.events.length;
+      const mismatch = /archived thread is missing or has changed/;
+      await assert.rejects(h.driver.getTranscript(h.ref), mismatch);
+      if (change === "during load") await writeFile(path, original);
+      await assert.rejects(h.driver.openSession(h.ref), mismatch);
+      assert.equal(h.currentSession(), session, "must refuse before creating a runtime");
+      assert.equal(starts, 1);
+      assert.equal(h.events.length, observed, "no update reached the original subscribers");
+      assert.equal(
+        await readFile(path, "utf8"),
+        foreign,
+        "even an empty or unterminated replacement must stay unchanged",
+      );
+
+      // Return the original file to the same path. The lease and branch must still work.
+      await writeFile(path, original);
+      assert.deepEqual(await h.driver.getTranscript(h.ref), before);
+      assert.equal((await h.driver.openSession(h.ref)).ref.sessionId, h.ref.sessionId);
+      assert.equal(h.currentSession().sessionManager.getLeafId(), leaf);
+      assert.equal(starts, 2);
     },
   );
 }

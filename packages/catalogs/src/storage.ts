@@ -32,6 +32,8 @@ export interface CatalogStorage {
       sessionFile: string | undefined,
       archivedAt: string | undefined,
     ): Promise<SessionCatalogEntry | undefined>;
+    /** Update only the same existing file, preserving its committed archive and Stop marks. */
+    updateSessionKeepingArchive?(entry: SessionCatalogEntry): Promise<boolean>;
     /** Writes the entry; its stoppedReplyId is ignored, the stored one is kept. */
     upsertSession(entry: SessionCatalogEntry): Promise<void>;
     /**

@@ -33,8 +33,7 @@ export function buildSessionSchemaInfo(fileSchemaVersion: number | undefined): S
   };
 }
 
-/** Extract the schema version from a parsed session header line. */
-export function schemaVersionFromHeaderLine(line: string): number | undefined {
+function parseHeader(line: string) {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
@@ -44,22 +43,37 @@ export function schemaVersionFromHeaderLine(line: string): number | undefined {
   if (!parsed || typeof parsed !== "object") {
     return undefined;
   }
-  const header = parsed as { type?: unknown; version?: unknown };
-  if (header.type !== "session") {
-    return undefined;
-  }
+  const header = parsed as { type?: unknown; version?: unknown; id?: unknown };
+  return header.type === "session" ? header : undefined;
+}
+
+/** Extract the schema version from a parsed session header line. */
+export function schemaVersionFromHeaderLine(line: string): number | undefined {
+  const header = parseHeader(line);
+  if (!header) return undefined;
   // pi treats a header with no version as v1 (see migrateToCurrentVersion).
   return typeof header.version === "number" ? header.version : 1;
 }
 
+export async function readSessionFileId(filePath: string): Promise<string | undefined> {
+  const line = await readHeaderLine(filePath);
+  const id = line && parseHeader(line)?.id;
+  return typeof id === "string" && id.length ? id : undefined;
+}
+
+export async function readSessionFileSchemaVersion(filePath: string): Promise<number | undefined> {
+  const line = await readHeaderLine(filePath);
+  return line === undefined ? undefined : schemaVersionFromHeaderLine(line);
+}
+
 /**
- * Read just the header of a session JSONL and return its schema version. Cheap:
+ * Read just the header of a session JSONL. Cheap:
  * reads a single bounded chunk from the front, never the whole file (unlike
  * SessionManager.open, which eagerly parses every entry). Mirrors pi's own
  * unexported readSessionHeader. `undefined` if the file is unreadable or its
  * first line is not a session header.
  */
-export async function readSessionFileSchemaVersion(filePath: string): Promise<number | undefined> {
+async function readHeaderLine(filePath: string): Promise<string | undefined> {
   let handle;
   try {
     handle = await open(filePath, "r");
@@ -76,7 +90,8 @@ export async function readSessionFileSchemaVersion(filePath: string): Promise<nu
     }
     const chunk = buffer.toString("utf8", 0, bytesRead);
     const newlineIndex = chunk.indexOf("\n");
-    return schemaVersionFromHeaderLine(newlineIndex === -1 ? chunk : chunk.slice(0, newlineIndex));
+    if (newlineIndex === -1 && bytesRead === buffer.length) return undefined;
+    return newlineIndex === -1 ? chunk : chunk.slice(0, newlineIndex);
   } finally {
     await handle.close();
   }
