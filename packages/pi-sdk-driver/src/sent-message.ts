@@ -41,12 +41,28 @@ export async function sendOnce(session: AgentSession, prompt: () => Promise<void
     const { errorMessage } = session.agent.state;
     // Pi keeps a message that it could not save, and would send it along with the next one.
     await session.navigateTree(message);
+    endHere(sessionManager);
     // If it could still save its own note about the failure, Pi ends the run without an error.
     failure ??= {
       error: new Error(errorMessage ?? "The message could not be saved, so it was not sent."),
     };
   }
   if (failure) throw failure.error;
+}
+
+/**
+ * A thread is opened again at its last line, and the message that was taken back can have left some:
+ * Pi's note about the failure, or what is saved again later. This line comes after them.
+ */
+function endHere(manager: SessionManager): void {
+  const here = manager.getLeafId();
+  try {
+    manager.appendCustomEntry("pi-gui-message-not-sent");
+  } catch {
+    // It is not in the file either, so the next message must not follow it.
+    if (here === null) manager.resetLeaf();
+    else manager.branch(here);
+  }
 }
 
 /** The first message of a person that came after an entry. */

@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import type { AgentSession, AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import {
+  SessionManager,
+  type AgentSession,
+  type AgentSessionRuntime,
+} from "@earendil-works/pi-coding-agent";
 import { isMessageSent } from "@pi-gui/session-driver";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
@@ -106,16 +110,18 @@ async function setUp(t: TestContext) {
       whenAsked = then;
     },
     /** The conversation as Pi has it, which is what the model is told. */
-    said: () =>
-      session.sessionManager.getBranch().flatMap((entry) => {
-        if (entry.type !== "message") return [];
-        const { message } = entry;
-        return message.role === "user" || message.role === "assistant"
-          ? [textOf(message.content)]
-          : [];
-      }),
+    said: () => saidIn(session.sessionManager),
+    /** The conversation as it is after a restart. */
+    saved: async () => saidIn(SessionManager.open((await driver.getSessionFilePath(ref))!)),
   };
 }
+
+const saidIn = (manager: SessionManager) =>
+  manager.getBranch().flatMap((entry) => {
+    if (entry.type !== "message") return [];
+    const { message } = entry;
+    return message.role === "user" || message.role === "assistant" ? [textOf(message.content)] : [];
+  });
 
 await test("a message whose answer cannot be saved is sent, and is not sent again", async (t) => {
   const { asked, send, file, whenAsked, said } = await setUp(t);
@@ -132,7 +138,7 @@ await test("a message whose answer cannot be saved is sent, and is not sent agai
 });
 
 await test("a message that cannot be saved is not sent, and Pi forgets it", async (t) => {
-  const { asked, send, file, said } = await setUp(t);
+  const { asked, send, file, said, saved } = await setUp(t);
   assert.equal(await send("First"), "sent");
   const path = await file();
   await chmod(path, 0o444);
@@ -144,10 +150,11 @@ await test("a message that cannot be saved is not sent, and Pi forgets it", asyn
   assert.equal(await send("Second"), "sent");
   assert.deepEqual(asked.at(-1), ["First", "Second"]);
   assert.deepEqual(said(), ["First", "Answer 1", "Second", "Answer 2"]);
+  assert.deepEqual(await saved(), said());
 });
 
 await test("a message is not sent if only it cannot be saved, though Pi reports no error", async (t) => {
-  const { asked, send, session, said } = await setUp(t);
+  const { asked, send, session, said, saved } = await setUp(t);
   assert.equal(await send("First"), "sent");
   const manager = session().sessionManager;
   const persist = manager._persist.bind(manager);
@@ -159,8 +166,10 @@ await test("a message is not sent if only it cannot be saved, though Pi reports 
   assert.equal(await send("Second"), "not sent");
   assert.equal(asked.length, 1);
   assert.deepEqual(said(), ["First", "Answer 1"]);
+  assert.deepEqual(await saved(), said());
   assert.equal(await send("Second"), "sent");
   assert.deepEqual(asked.at(-1), ["First", "Second"]);
+  assert.deepEqual(await saved(), said());
 });
 
 await test("a saved message stays in the thread when Pi fails before it asks the model", async (t) => {
