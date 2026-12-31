@@ -70,7 +70,7 @@ export interface SessionFileCatalogStorage extends CatalogStorage {
   getSessionFile(sessionRef: SessionRef): Promise<string | undefined>;
   setSessionFile(sessionRef: SessionRef, sessionFile: string): Promise<void>;
   deleteSessionFile(sessionRef: SessionRef): Promise<void>;
-  /** Replaces the workspace's entries; stoppedReplyId marks are not touched. */
+  /** Reconcile the workspace, keeping Stop marks and each same file's committed archive state. */
   replaceWorkspaceSessions(
     workspaceId: WorkspaceId,
     entries: readonly SessionCatalogEntry[],

@@ -217,9 +217,7 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
         )
           return false;
         matched = true;
-        const next = entryWithoutStoppedReply(entry);
-        if (current.archivedAt === undefined) delete next.archivedAt;
-        else next.archivedAt = current.archivedAt;
+        const next = keepingArchive(entry, current);
         if (areSessionEntriesEqual(current, next)) return false;
         state.sessions[index] = next;
       });
@@ -307,7 +305,19 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
   ): Promise<void> {
     await this.mutateState((state) => {
       // Marks stay in state.stoppedReplies: a sync never sets, clears, or drops them.
-      const nextEntries = entries.map(entryWithoutStoppedReply);
+      // A scan can predate a completed archive or restore. Only the current
+      // catalog row for that same file owns its archive state at commit time.
+      const current = new Map(
+        state.sessions
+          .filter((s) => s.workspaceId === workspaceId)
+          .map((s) => [sessionKey(s.sessionRef), s]),
+      );
+      const nextEntries = entries.map((entry) => {
+        const previous = current.get(sessionKey(entry.sessionRef));
+        return previous?.sessionFilePath && previous.sessionFilePath === entry.sessionFilePath
+          ? keepingArchive(entry, previous)
+          : entryWithoutStoppedReply(entry);
+      });
       const nextKeys = new Set(nextEntries.map((entry) => sessionKey(entry.sessionRef)));
 
       state.sessions = [
@@ -397,6 +407,16 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
     this.loadPromise = undefined;
     this.loadGeneration = -1;
   }
+}
+
+function keepingArchive(
+  entry: SessionCatalogEntry,
+  current: SessionCatalogEntry,
+): SessionCatalogEntry {
+  const next = entryWithoutStoppedReply(entry);
+  if (current.archivedAt === undefined) delete next.archivedAt;
+  else next.archivedAt = current.archivedAt;
+  return next;
 }
 
 function coordinatorForPath(filePath: string): CatalogFileCoordinator {

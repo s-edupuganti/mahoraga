@@ -394,6 +394,27 @@ await test("a catalog that kept the stopped-reply mark on its entry still reads 
   });
 });
 
+await test("a stale workspace scan keeps the latest archive state of the same file", async () => {
+  await withTempDir(async (dir) => {
+    const catalogFilePath = join(dir, "catalogs.json");
+    const store = new JsonCatalogStore({ catalogFilePath });
+    const other = new JsonCatalogStore({ catalogFilePath });
+    const entry = { ...validSession, sessionFilePath: join(dir, "one.jsonl") };
+    const { sessionRef, sessionFilePath, workspaceId } = entry;
+    await store.sessions.upsertSession(entry);
+    await other.sessions.setArchivedAtForFile(sessionRef, sessionFilePath, timestamp);
+    await store.replaceWorkspaceSessions(workspaceId, [entry], {});
+    assert.equal((await other.sessions.getSession(sessionRef))?.archivedAt, timestamp);
+    await other.sessions.setArchivedAtForFile(sessionRef, sessionFilePath, undefined);
+    await store.replaceWorkspaceSessions(workspaceId, [{ ...entry, archivedAt: timestamp }], {});
+    assert.equal((await other.sessions.getSession(sessionRef))?.archivedAt, undefined);
+    await other.sessions.setArchivedAtForFile(sessionRef, sessionFilePath, timestamp);
+    const replaced = { ...entry, sessionFilePath: join(dir, "other.jsonl") };
+    await store.replaceWorkspaceSessions(workspaceId, [replaced], {});
+    assert.deepEqual(await other.sessions.getSession(sessionRef), replaced);
+  });
+});
+
 await test("snapshots during an archive write preserve the committed flag and file owner", async () => {
   await withTempDir(async (dir) => {
     const catalogFilePath = join(dir, "catalogs.json");

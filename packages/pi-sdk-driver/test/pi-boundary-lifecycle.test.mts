@@ -1554,6 +1554,335 @@ async function retire(h: Awaited<ReturnType<typeof fixture>>) {
   await [...supervisor.records.values()][0]?.archiveShutdown;
 }
 
+await test("a restore committed after a workspace scan survives its bulk replacement", async (t) => {
+  let storage!: JsonCatalogStore;
+  const h = await fixture(
+    t,
+    (m) => response(m, "unused"),
+    undefined,
+    (s) => (storage = s),
+  );
+  await retire(h);
+  const scanned = gate(),
+    finish = gate();
+  const replace = storage.replaceWorkspaceSessions.bind(storage);
+  t.mock.method(
+    storage,
+    "replaceWorkspaceSessions",
+    async (...args: Parameters<typeof replace>) => {
+      scanned.release();
+      await finish.promise;
+      await replace(...args);
+    },
+  );
+  const refreshing = h.driver.syncWorkspace(h.workspacePath, "Boundary");
+  try {
+    await scanned.promise;
+    await h.driver.unarchiveSession(h.ref);
+    assert.equal((await storage.sessions.getSession(h.ref))?.archivedAt, undefined);
+  } finally {
+    finish.release();
+    await refreshing;
+  }
+  assert.equal((await storage.sessions.getSession(h.ref))?.archivedAt, undefined);
+});
+
+for (const change of ["updated", "deleted"]) {
+  await test(
+    "a failed retired bind does not reclaim a thread another writer " + change,
+    async (t) => {
+      const h = await fixture(t, (m) => response(m, "unused"));
+      await retire(h);
+      const { supervisor } = h.driver as unknown as {
+        supervisor: { statMtimeMs: () => Promise<number | undefined> };
+      };
+      t.mock.method(
+        supervisor,
+        "statMtimeMs",
+        async () => {
+          throw new Error("failed baseline");
+        },
+        { times: 1 },
+      );
+      await assert.rejects(h.driver.openSession(h.ref), /failed baseline/);
+      const { sessions } = new JsonCatalogStore({ catalogFilePath: join(h.root, "catalogs.json") });
+      const entry = await sessions.getSession(h.ref);
+      assert.ok(entry?.sessionFilePath);
+      await assert.rejects(files.access(entry.sessionFilePath + ".lease"), { code: "ENOENT" });
+      if (change === "deleted") {
+        await sessions.deleteSession(h.ref);
+        await assert.rejects(h.driver.unarchiveSession(h.ref), /not in the catalog/);
+        assert.equal(await sessions.getSession(h.ref), undefined);
+      } else {
+        const newer = { ...entry, title: "Another writer" };
+        await sessions.upsertSession(newer);
+        await sessions.setStoppedReplyId(h.ref, "stop");
+        await h.driver.unarchiveSession(h.ref);
+        delete newer.archivedAt;
+        assert.deepEqual(await sessions.getSession(h.ref), { ...newer, stoppedReplyId: "stop" });
+      }
+    },
+  );
+}
+
+await test(
+  "quit releases unrelated leases but retains a detached shutdown's lease",
+  { timeout: 15000 },
+  async (t) => {
+    const entered = gate(),
+      finish = gate(),
+      released = gate();
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      (pi) => {
+        pi.on("session_shutdown", async () => {
+          entered.release();
+          await finish.promise;
+        });
+      },
+    );
+    const file = h.currentSession().sessionManager.getSessionFile();
+    assert.ok(file);
+    const { supervisor } = h.driver as unknown as {
+      supervisor: {
+        claimSessionLease(file: string): Promise<string>;
+        releaseLeasePath(path: string): Promise<void>;
+      };
+    };
+    const other = await supervisor.claimSessionLease(join(h.root, "other.jsonl"));
+    const release = supervisor.releaseLeasePath.bind(supervisor);
+    let finished = false;
+    const early: string[] = [];
+    t.mock.method(supervisor, "releaseLeasePath", async (path: string) => {
+      if (!finished && path !== other) early.push(path);
+      await release(path);
+      if (path === other) released.release();
+    });
+    await h.driver.archiveSession(h.ref);
+    await entered.promise;
+    const quitting = h.driver.releaseSessionLeases();
+    try {
+      await released.promise;
+      assert.deepEqual(early, []);
+      await files.access(file + ".lease");
+    } finally {
+      finished = true;
+      finish.release();
+      await quitting;
+    }
+    await assert.rejects(files.access(file + ".lease"), { code: "ENOENT" });
+  },
+);
+
+for (const missing of ["provider", "credentials"]) {
+  await test("explicit model recovery after losing " + missing, { timeout: 15000 }, async (t) => {
+    const calls: string[] = [];
+    const entered = gate(),
+      finish = gate();
+    const h = await fixture(
+      t,
+      (model) => {
+        calls.push(model.provider + "/" + model.id);
+        return response(model, "ok");
+      },
+      (pi) => {
+        pi.on("session_start", async (_event, ctx) => {
+          if (ctx.model?.id === "other") {
+            entered.release();
+            await finish.promise;
+          }
+        });
+      },
+    );
+    if (missing === "credentials") {
+      await h.driver.sendUserMessage(h.ref, { text: "first" });
+      await h.until(() => h.completions().length === 1);
+      calls.length = 0;
+    }
+    await h.driver.setSessionModel(h.ref, { provider: "z-selected", modelId: "chosen" });
+    await retire(h);
+    await h.driver.unarchiveSession(h.ref);
+    const path = join(h.root, "agent", "models.json");
+    const config = JSON.parse(await readFile(path, "utf8")) as {
+      providers: Record<string, { apiKey?: string }>;
+    };
+    const old = config.providers["z-selected"];
+    assert.ok(old);
+    if (missing === "provider") delete config.providers["z-selected"];
+    else delete old.apiKey;
+    await writeFile(path, JSON.stringify(config));
+    const send = () => h.driver.sendUserMessage(h.ref, { text: "blocked" });
+    await assert.rejects(send(), /Unknown model|requires authentication/);
+    await assert.rejects(
+      h.driver.setSessionModel(h.ref, { provider: "boundary-test", modelId: "missing" }),
+      /Unknown model/,
+    );
+    await assert.rejects(send(), /Unknown model|requires authentication/);
+    // A blank file is especially important: Pi seeds initial choices on open.
+    const file = h.currentSession().sessionManager.getSessionFile();
+    assert.ok(file);
+    const before = await readFile(file, "utf8");
+    const target = config.providers["boundary-test"];
+    assert.ok(target);
+    const saved = JSON.stringify(config);
+    delete target.apiKey;
+    await writeFile(path, JSON.stringify(config));
+    const choose = () =>
+      h.driver.setSessionModel(h.ref, { provider: "boundary-test", modelId: "scripted" });
+    await assert.rejects(choose(), /No API key|authentication/);
+    assert.equal(await readFile(file, "utf8"), before);
+    await writeFile(path, saved);
+    const { supervisor } = h.driver as unknown as {
+      supervisor: { statMtimeMs: () => Promise<number | undefined> };
+    };
+    t.mock.method(
+      supervisor,
+      "statMtimeMs",
+      async () => {
+        throw new Error("failed selection baseline");
+      },
+      { times: 1 },
+    );
+    await assert.rejects(choose(), /failed selection baseline/);
+    assert.deepEqual(SessionManager.open(file).buildSessionContext().model, {
+      provider: "z-selected",
+      modelId: "chosen",
+    });
+    await assert.rejects(send(), /Unknown model|requires authentication/);
+    const changing = h.driver.setSessionModel(h.ref, {
+      provider: "boundary-test",
+      modelId: "other",
+    });
+    try {
+      await Promise.race([entered.promise, changing]);
+      await assert.rejects(send(), /model/i);
+      await assert.rejects(
+        h.driver.setSessionModel(h.ref, { provider: "boundary-test", modelId: "scripted" }),
+        /model/i,
+      );
+    } finally {
+      finish.release();
+      await changing;
+    }
+    assert.deepEqual(calls, []);
+    await retire(h);
+    const chosen = { provider: "boundary-test", modelId: "other" };
+    assert.deepEqual(SessionManager.open(file).buildSessionContext().model, chosen);
+    await h.driver.unarchiveSession(h.ref);
+    const snapshot = await h.driver.openSession(h.ref);
+    assert.equal(snapshot.config?.modelId, chosen.modelId);
+    await h.driver.sendUserMessage(h.ref, { text: "after choice" });
+    await h.until(() => calls.length === 1);
+    assert.deepEqual(calls, ["boundary-test/other"]);
+  });
+}
+
+for (const change of ["close", "delete", "redirect"]) {
+  await test(
+    "a retired model choice preserves the prior model on " + change,
+    { timeout: 15000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      let binding = false;
+      const h = await fixture(
+        t,
+        (m) => response(m, "unused"),
+        (pi) => {
+          pi.on("session_start", (_event, ctx) => {
+            if (ctx.model?.id === "other") binding = true;
+          });
+        },
+        (catalog) => (storage = catalog),
+      );
+      const file = h.currentSession().sessionManager.getSessionFile();
+      assert.ok(file);
+      await retire(h);
+      await h.driver.unarchiveSession(h.ref);
+      const reader = new JsonCatalogStore({ catalogFilePath: join(h.root, "catalogs.json") });
+      const saved = await reader.sessions.getSession(h.ref);
+      assert.ok(saved);
+      const original = () => SessionManager.open(file).buildSessionContext().model;
+      const prior = original();
+      const paused = gate(),
+        resume = gate();
+      const get = storage.sessions.getSession;
+      t.mock.method(storage.sessions, "getSession", async (...args: Parameters<typeof get>) => {
+        const entry = await get(...args);
+        // Close after Pi has seeded a blank file, before binding. Replace
+        // the catalog row during the first ownership check after binding.
+        if (
+          args[1]?.fresh &&
+          (change === "close" ? !binding && original()?.modelId === "other" : binding)
+        ) {
+          paused.release();
+          await resume.promise;
+        }
+        return entry;
+      });
+      const changing = h.driver.setSessionModel(h.ref, {
+        provider: "boundary-test",
+        modelId: "other",
+      });
+      const redirected = { ...saved, sessionFilePath: join(h.root, "replacement.jsonl") };
+      try {
+        await Promise.race([paused.promise, changing]);
+        if (change === "close") await h.driver.closeSession(h.ref);
+        else if (change === "delete") await reader.sessions.deleteSession(h.ref);
+        else await reader.sessions.upsertSession(redirected);
+      } finally {
+        resume.release();
+      }
+      await assert.rejects(changing, /closed|changed/);
+      assert.deepEqual(original(), prior);
+      assert.deepEqual(
+        await reader.sessions.getSession(h.ref),
+        change === "delete" ? undefined : change === "redirect" ? redirected : saved,
+      );
+      await assert.rejects(files.access(file + ".lease"), { code: "ENOENT" });
+    },
+  );
+}
+
+await test(
+  "a retired model choice cannot commit into a replaced file",
+  { timeout: 15000 },
+  async (t) => {
+    const entered = gate(),
+      resume = gate();
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      (pi) => {
+        pi.on("session_start", async (_event, ctx) => {
+          if (ctx.model?.id === "other") {
+            entered.release();
+            await resume.promise;
+          }
+        });
+      },
+    );
+    const file = h.currentSession().sessionManager.getSessionFile();
+    assert.ok(file);
+    await retire(h);
+    await h.driver.unarchiveSession(h.ref);
+    const changing = h.driver.setSessionModel(h.ref, {
+      provider: "boundary-test",
+      modelId: "other",
+    });
+    const original = await readFile(file, "utf8");
+    try {
+      await Promise.race([entered.promise, changing]);
+      await files.rename(file, file + ".prior");
+      await writeFile(file, original);
+    } finally {
+      resume.release();
+    }
+    await assert.rejects(changing, /changed/);
+    assert.equal(await readFile(file, "utf8"), original);
+  },
+);
+
 async function openOtherWriter(h: Awaited<ReturnType<typeof fixture>>) {
   await retire(h);
   const writer = h.restartedDriver();

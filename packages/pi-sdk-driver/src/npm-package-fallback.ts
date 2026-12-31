@@ -32,7 +32,9 @@ export interface PiCreateAgentSessionOptions extends CreateAgentSessionOptions {
    * before the session is constructed, which is exactly the seam `pi` exposes
    * `createAgentSessionFromServices` for. Ignored when `model` is set.
    */
-  readonly resolveInitialModel?: (modelRuntime: ModelRuntime) => PiModelInfo | undefined;
+  readonly resolveInitialModel?: (
+    modelRuntime: ModelRuntime,
+  ) => PiModelInfo | undefined | Promise<PiModelInfo>;
 }
 
 export function isGlobalNpmLookupError(error: unknown): boolean {
@@ -128,7 +130,7 @@ async function createAgentSessionResultWithNpmFallback(
   options?: PiCreateAgentSessionOptions,
 ): Promise<CreateAgentSessionRuntimeResult> {
   const services = await createAgentSessionServicesWithNpmFallback(cwd, agentDir, options);
-  const model = options?.model ?? options?.resolveInitialModel?.(services.modelRuntime);
+  const model = options?.model ?? (await options?.resolveInitialModel?.(services.modelRuntime));
   return {
     ...(await createAgentSessionFromServices({
       services,

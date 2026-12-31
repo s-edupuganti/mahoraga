@@ -220,6 +220,10 @@ interface ArchiveIntent {
   };
 }
 
+interface RetiredModelChoice extends SessionModelSelection {
+  checkFile(manager: SessionManager): Promise<void>;
+}
+
 interface ManagedSessionRecord {
   ref: SessionRef;
   workspace: WorkspaceRef;
@@ -388,6 +392,8 @@ export class SessionSupervisor {
   /** A value copied into memory on cold open is not yet a committed write. */
   private readonly coldArchiveWrites = new Map<string, ArchiveIntent>();
   private readonly ensureRecordInFlight = new Map<string, Promise<ManagedSessionRecord>>();
+  // An explicit replacement model is private to the operation selecting it.
+  private readonly choosingRetiredModel = new Set<string>();
   /** Preserve invocation order so stale touches cannot undo a later rename or removal. */
   private readonly workspaceMutationQueues = new Map<WorkspaceId, Promise<void>>();
   private readonly readMachineId: () => Promise<string | undefined>;
@@ -1691,6 +1697,20 @@ export class SessionSupervisor {
   }
 
   async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
+    const key = sessionKey(sessionRef);
+    if (this.records.get(key)?.retiredSelection) {
+      if (this.choosingRetiredModel.has(key) || this.ensureRecordInFlight.has(key))
+        throw new Error("The thread is still opening. Choose a model again shortly.");
+      this.choosingRetiredModel.add(key);
+      let reopened: ManagedSessionRecord;
+      try {
+        reopened = await this.ensureRecord(sessionRef, false, { ...selection });
+      } finally {
+        this.choosingRetiredModel.delete(key);
+      }
+      await this.emit(reopened, sessionUpdatedEvent(reopened));
+      return;
+    }
     const record = await this.ensureRecord(sessionRef);
     await this.mutateRuntime(record, async (session, check) => {
       // The session's own runtime, not a shared one: it holds this workspace's
@@ -1957,9 +1977,12 @@ export class SessionSupervisor {
   private async ensureRecord(
     sessionRef: SessionRef,
     metadataOnly = false,
+    choice?: SessionModelSelection,
   ): Promise<ManagedSessionRecord> {
     this.assertWorkspaceAvailable(sessionRef.workspaceId);
     const key = sessionKey(sessionRef);
+    if (!choice && this.choosingRetiredModel.has(key))
+      throw new Error("The thread is still changing models. Try again shortly.");
     const existing = this.records.get(key);
     if (existing && existing.session && !existing.closed) {
       return existing;
@@ -1972,7 +1995,7 @@ export class SessionSupervisor {
       this.trackRuntimeWork(sessionRef.workspaceId, async () => {
         this.openingArchiveStates.set(key, this.coldArchiveWrites.get(key));
         try {
-          return await this.createOrReopenRecord(sessionRef, key, metadataOnly);
+          return await this.createOrReopenRecord(sessionRef, key, metadataOnly, choice);
         } finally {
           this.openingArchiveStates.delete(key);
         }
@@ -1984,6 +2007,7 @@ export class SessionSupervisor {
     sessionRef: SessionRef,
     key: string,
     metadataOnly: boolean,
+    choice?: SessionModelSelection,
   ): Promise<ManagedSessionRecord> {
     const existing = this.records.get(key);
     if (existing && existing.session && !existing.closed) {
@@ -2023,7 +2047,30 @@ export class SessionSupervisor {
     const leasePath = await this.claimSessionLease(sessionFile);
 
     const selection = existing?.retiredSelection;
-    let runtime: AgentSessionRuntime;
+    let original: Awaited<ReturnType<typeof stat>> | undefined;
+    const checkFile = async (manager: SessionManager, purpose: "choose" | "restore" = "choose") => {
+      const current = await this.catalogs.sessions.getSession(sessionRef, { fresh: true });
+      const id = await readSessionFileId(sessionFile);
+      const file = await stat(sessionFile);
+      if (
+        !original ||
+        original.dev !== file.dev ||
+        original.ino !== file.ino ||
+        id !== sessionRef.sessionId ||
+        manager.getSessionId() !== id ||
+        manager.getSessionFile() !== sessionFile ||
+        current?.sessionFilePath !== sessionFile ||
+        !existing ||
+        this.records.get(key) !== existing ||
+        // A manual close cancels the choice, but not the repair of Pi's
+        // provisional seed while this opener still owns the same file.
+        (existing.manualClose !== manualClose && purpose !== "restore") ||
+        existing.retiredSelection !== selection ||
+        !this.heldLeasePaths.has(leasePath)
+      )
+        throw new Error("The thread changed while selecting a model.");
+    };
+    let runtime: AgentSessionRuntime | undefined;
     try {
       if (selection) {
         // The previous writer may have finished after our first catalog read.
@@ -2035,6 +2082,7 @@ export class SessionSupervisor {
       }
       if (existing?.manualClose !== manualClose)
         throw new Error("The thread was closed while reopening.");
+      if (choice) original = await stat(sessionFile);
       const manager = selection
         ? await openRetiredSession(sessionRef, sessionFile)
         : SessionManager.open(sessionFile);
@@ -2042,35 +2090,66 @@ export class SessionSupervisor {
         throw new Error("The thread was closed while reopening.");
       this.restoreBranch(sessionRef, manager);
       const initial = reopenSelection(manager, selection);
-      const model = initial?.model;
-      runtime = await this.createAgentSessionRuntimeImpl({
+      const model = choice ? { provider: choice.provider, id: choice.modelId } : initial?.model;
+      const before = manager.getLeafId();
+      const options: PiCreateAgentSessionOptions = {
         ...this.baseCreateOptions(
           workspace,
           manager,
           this.extensionFlagValuesForSession?.(sessionRef),
         ),
-        ...(initial && model
+        ...(model
           ? {
-              resolveInitialModel: (registry: ModelRuntime) => {
-                const resolved = requireModel(registry, model.provider, model.id);
+              // Resolve only an explicit selection against this workspace.
+              // Pi can append the initial choice to a blank file on creation.
+              resolveInitialModel: async (registry: ModelRuntime) => {
+                const requested = requireModel(registry, model.provider, model.id);
                 if (!registry.hasConfiguredAuth(model.provider))
                   throw new Error("The selected model requires authentication.");
-                return resolved;
+                if (choice) {
+                  const auth = await new ModelRegistry(registry).getApiKeyAndHeaders(requested);
+                  if (!auth.ok) throw new Error(auth.error);
+                  await checkFile(manager);
+                }
+                return requested;
               },
-              thinkingLevel: initial.thinkingLevel,
+              ...(initial ? { thinkingLevel: initial.thinkingLevel } : {}),
             }
           : {}),
-      });
+      };
+      try {
+        runtime = await this.createAgentSessionRuntimeImpl(options);
+      } finally {
+        // On a blank branch Pi seeds its initial choice on disk before
+        // startup can fail. Re-anchor the saved branch without rewriting
+        // history. Only the successful bind below commits the new choice.
+        if (choice && manager.getLeafId() !== before) {
+          await checkFile(manager, "restore");
+          this.restoreBranch(sessionRef, manager, before);
+          const previous = manager.buildSessionContext();
+          if (previous.model)
+            manager.appendModelChange(previous.model.provider, previous.model.modelId);
+          else manager.appendThinkingLevelChange(previous.thinkingLevel);
+        }
+      }
       // Pi resolves virtual selections itself, but may substitute a default
       // provider. Never bind or publish that substitute for a changed branch.
-      if (selection && !initial && runtime.modelFallbackMessage !== undefined) {
-        await runtime.dispose();
+      if (
+        (selection && !initial && runtime.modelFallbackMessage !== undefined) ||
+        (choice &&
+          (runtime.session.model?.provider !== choice.provider ||
+            runtime.session.model.id !== choice.modelId))
+      ) {
         throw new Error(
           "The selected model is unavailable. Check its provider and authentication.",
         );
       }
     } catch (error) {
-      await this.releaseLeasePath(leasePath);
+      try {
+        await runtime?.dispose();
+      } finally {
+        await this.releaseLeasePath(leasePath);
+      }
       throw error;
     }
     if (existing?.manualClose !== manualClose) {
@@ -2102,7 +2181,10 @@ export class SessionSupervisor {
 
     this.records.set(key, record);
     this.syncLeaseHeartbeat();
-    await this.bindSessionRuntimeOrDispose(record);
+    await this.bindSessionRuntimeOrDispose(
+      record,
+      choice ? { choice: { ...choice, checkFile } } : undefined,
+    );
     // An archive can retire this runtime during the final baseline read.
     // Only consume the retirement we reopened, never its successor.
     if (record.closed || record.runtime !== runtime || record.retiredSelection !== selection) {
@@ -2271,11 +2353,20 @@ export class SessionSupervisor {
   async releaseSessionLeases(): Promise<void> {
     this.leasesClosed = true;
     await Promise.allSettled(this.leaseWork);
+    // A detached shutdown owns its lease through the last snapshot write.
+    // Release unrelated files in parallel under the desktop's quit deadline.
+    const shutdowns = [...this.retiring];
+    const protectedPaths = new Set(shutdowns.map((record) => record.leasePath));
     for (const record of this.records.values()) {
-      record.leasePath = undefined;
+      if (!this.retiring.has(record)) record.leasePath = undefined;
     }
     this.syncLeaseHeartbeat();
-    await Promise.all([...this.heldLeasePaths].map((path) => this.releaseLeasePath(path)));
+    await Promise.all([
+      ...shutdowns.map((record) => record.archiveShutdown),
+      ...[...this.heldLeasePaths]
+        .filter((path) => !protectedPaths.has(path))
+        .map((path) => this.releaseLeasePath(path)),
+    ]);
   }
 
   /**
@@ -2467,18 +2558,50 @@ export class SessionSupervisor {
    */
   private async bindSessionRuntimeOrDispose(
     record: ManagedSessionRecord,
-    options?: { initialSnapshot: boolean },
+    options?: { initialSnapshot?: boolean; choice?: RetiredModelChoice },
   ): Promise<void> {
     const runtime = this.requireRuntime(record);
     // An archive during session_start must wait for the lease, disk baseline
     // and (for new threads) initial snapshot before it can detach the tools.
-    const bind = async (session: AgentSession, initialSnapshot = false) => {
+    const bind = async (
+      session: AgentSession,
+      initialSnapshot = false,
+      choice?: RetiredModelChoice,
+    ) => {
       record.runtimeMutations++;
       try {
         await this.rebindRuntimeSession(record, session);
         if (record.closed || record.session !== session)
           throw new Error("The thread changed during startup.");
         await this.refreshLeaseAndTranscriptBaseline(record);
+        if (choice) {
+          const check = () => {
+            const model = session.model;
+            if (
+              record.closed ||
+              record.session !== session ||
+              model?.provider !== choice.provider ||
+              model.id !== choice.modelId
+            )
+              throw new Error("The thread or selected model changed during startup.");
+            return model;
+          };
+          const old = record.retiredSelection?.model;
+          // Model and thinking level live in Pi's file. Check ownership on
+          // both sides of the hook, never upsert a row that may have moved.
+          await choice.checkFile(session.sessionManager);
+          await this.emitModelSelection(
+            session,
+            check(),
+            old ? session.modelRuntime.getModel(old.provider, old.id) : undefined,
+          );
+          await choice.checkFile(session.sessionManager);
+          check();
+          session.sessionManager.appendModelChange(choice.provider, choice.modelId);
+          if (session.sessionManager.buildSessionContext().thinkingLevel !== session.thinkingLevel)
+            session.sessionManager.appendThinkingLevelChange(session.thinkingLevel);
+          record.config = deriveSessionConfig(session.sessionManager);
+        }
         if (initialSnapshot) {
           this.reportLoadDiagnostics(record, runtime);
           await this.persistSnapshot(record);
@@ -2498,9 +2621,18 @@ export class SessionSupervisor {
         this.cancelPendingHostUiRequests(record);
         await bind(session);
       });
-      await bind(runtime.session, options?.initialSnapshot);
+      await bind(runtime.session, options?.initialSnapshot, options?.choice);
     } catch (error) {
-      if (record.runtime === runtime) await this.disposeRecordRuntimeSafely(record);
+      if (record.runtime === runtime) {
+        if (record.retiredSelection) {
+          // The failed reopen is losing its lease. Restore the retired
+          // ownership checks before a catalog operation can run again.
+          record.closed = true;
+          record.unsubscribeAgent?.();
+          record.unsubscribeAgent = undefined;
+        }
+        await this.disposeRecordRuntimeSafely(record);
+      }
       throw error;
     }
   }
