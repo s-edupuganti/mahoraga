@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { appendFileSync, rmSync, statfsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -32,37 +33,28 @@ async function smallDisk() {
   hdiutil("create", "-quiet", "-size", "80m", "-fs", "HFS+", "-volname", "small", image);
   hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
   const filler = join(at, "filler");
-  let keepingFull: NodeJS.Timeout | undefined;
-  /** The app writes a new file before it drops the old one, so room comes back after a fill. */
-  const keepFull = () => {
+  let filling: NodeJS.Timeout | undefined;
+  const fill = () => {
     const { bavail, bsize } = statfsSync(at);
-    if (bavail === 0) return;
-    try {
-      appendFileSync(filler, Buffer.alloc(bavail * bsize));
-    } catch {
-      // The app took it first.
+    for (let size = bavail * bsize; size > 0; size -= bsize) {
+      try {
+        appendFileSync(filler, Buffer.alloc(size));
+        return;
+      } catch {
+        // Not all of it can be used.
+      }
     }
   };
   const free = () => {
-    clearInterval(keepingFull);
+    clearInterval(filling);
     rmSync(filler, { force: true });
   };
   return {
     at,
-    /** Leaves room for so many bytes. With none left, it stays like that. */
-    fill: (left = 0) => {
-      clearInterval(keepingFull);
-      if (left === 0) keepingFull = setInterval(keepFull, 10);
-      const { bavail, bsize } = statfsSync(at);
-      for (let size = bavail * bsize; size > 0; size -= bsize) {
-        try {
-          writeFileSync(filler, Buffer.alloc(size));
-          if (left > 0) writeFileSync(filler, Buffer.alloc(size - left));
-          return;
-        } catch {
-          rmSync(filler, { force: true });
-        }
-      }
+    /** It stays full: the app writes a new file before it drops the old one, which makes room. */
+    fill: () => {
+      fill();
+      filling = setInterval(fill, 10);
     },
     free,
     close: () => {
@@ -129,7 +121,7 @@ async function openThread() {
     whenAsked: (then: () => Promise<number>) => {
       whenAsked = then;
     },
-    start: async () => {
+    askFirst: async () => {
       await createNamedThread(window, THREAD);
       await box().fill("First");
       await box().press("Enter");
@@ -162,8 +154,22 @@ async function openThread() {
       await expect(window.locator(".composer-attachment")).toHaveCount(2);
       await expect(sentRows()).toHaveText(rows.map((row) => new RegExp(`${row}$`)));
     },
-    restart: async () => {
-      await app.close();
+    /** Lets nobody add to the thread's file, or lets them again. */
+    allowMessages: async (allowed: boolean) => {
+      const sessions = join(agentDir, "sessions");
+      const files = await readdir(sessions, { recursive: true });
+      const [file, ...others] = files.filter((name) => name.endsWith(".jsonl"));
+      expect(others).toEqual([]);
+      await chmod(join(sessions, file!), allowed ? 0o644 : 0o444);
+    },
+    forceQuit: async () => {
+      const process = app.electronApp.process();
+      const gone = once(process, "exit");
+      process.kill("SIGKILL");
+      await gone;
+    },
+    quit: () => app.close(),
+    start: async () => {
       app = await launch();
       window = await app.firstWindow();
       await selectSession(window, THREAD);
@@ -188,15 +194,16 @@ async function idle(window: Page) {
     .toBe("idle");
 }
 
-for (const [what, length] of [
-  ["its answer cannot be saved", LONG],
-  ["nothing but its answer can be saved", 0],
+for (const [what, length, end] of [
+  // A force quit leaves on the disk what was saved before it was full.
+  ["its answer cannot be saved", LONG, "forceQuit"],
+  ["nothing but its answer can be saved", 0, "quit"],
 ] as const)
   test(`a message is sent once when ${what}`, async () => {
     test.skip(process.platform !== "darwin", "Uses a small disk image");
     const thread = await openThread();
     try {
-      await thread.start();
+      await thread.askFirst();
       await thread.attach();
       thread.whenAsked(async () => {
         thread.disk.fill();
@@ -208,9 +215,11 @@ for (const [what, length] of [
       await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
       await thread.expectSent(["First", "Second"]);
 
+      if (end === "quit") thread.disk.free();
+      await thread[end]();
       thread.disk.free();
       thread.whenAsked(async () => LONG);
-      await thread.restart();
+      await thread.start();
       await thread.expectSent(["First", "Second"]);
       expect(thread.asked()).toBe(2);
       await thread.box().fill("Third");
@@ -240,7 +249,8 @@ test("the first message of a thread is sent once, and is there later, when its a
 
     thread.disk.free();
     thread.whenAsked(async () => LONG);
-    await thread.restart();
+    await thread.quit();
+    await thread.start();
     await thread.expectSent(["First"]);
     await thread.box().fill("Second");
     await thread.box().press("Enter");
@@ -252,31 +262,33 @@ test("the first message of a thread is sent once, and is there later, when its a
   }
 });
 
-for (const [what, left, message, restarts] of [
-  ["nothing can be saved", 0, "Second", true],
-  // The box can be emptied on the disk, and then Pi cannot save the message.
-  ["only the message has no room", 100_000, `Second${unseen(200_000)}`, true],
-  ["only the message has no room", 100_000, `Second${unseen(200_000)}`, false],
+for (const [what, restarts] of [
+  ["nothing can be saved", true],
+  ["only the message cannot be saved", true],
+  ["only the message cannot be saved", false],
 ] as const)
   test(`a message stays in the box when ${what}, and is sent once ${restarts ? "after a restart" : "later"}`, async () => {
     test.skip(process.platform !== "darwin", "Uses a small disk image");
     const thread = await openThread();
     try {
-      await thread.start();
+      await thread.askFirst();
       await thread.attach();
-      await thread.box().fill(message);
-      await thread.boxIsSaved(message);
-      thread.disk.fill(left);
+      await thread.box().fill("Second");
+      await thread.boxIsSaved("Second");
+      if (what === "nothing can be saved") thread.disk.fill();
+      else await thread.allowMessages(false);
       await thread.box().press("Enter");
       await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
       // The thread keeps the error, so it is not only in this window.
       expect((await getDesktopState(thread.window())).lastError).toBeTruthy();
-      await thread.expectInBox(message, ["First"]);
+      await thread.expectInBox("Second", ["First"]);
 
       thread.disk.free();
+      await thread.allowMessages(true);
       if (restarts) {
-        await thread.restart();
-        await thread.expectInBox(message, ["First"]);
+        await thread.quit();
+        await thread.start();
+        await thread.expectInBox("Second", ["First"]);
       }
       expect(thread.asked()).toBe(1);
       await thread.box().press("Enter");
@@ -293,7 +305,7 @@ test("a message that waits in the queue is sent once when the queue cannot be sa
   test.skip(process.platform !== "darwin", "Uses a small disk image");
   const thread = await openThread();
   try {
-    await thread.start();
+    await thread.askFirst();
     let answer = () => {};
     const answered = new Promise<void>((resolve) => {
       answer = resolve;
@@ -321,7 +333,8 @@ test("a message that waits in the queue is sent once when the queue cannot be sa
     await expect(waiting).toHaveCount(0);
     await thread.expectSent(["First", "Second", "Third"]);
     await idle(thread.window());
-    await thread.restart();
+    await thread.quit();
+    await thread.start();
     await thread.expectSent(["First", "Second", "Third"]);
     expect(thread.asked()).toBe(3);
     expect(thread.told()).toEqual(["First", "Second", "Third"]);
