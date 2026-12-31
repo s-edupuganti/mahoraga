@@ -2307,3 +2307,84 @@ test("ordinary acknowledged chords and distinct modifiers do not need another ap
   expect(await h.call(screen("act"), { lines: ["press tab", "click 1 2"] })).toBeUndefined();
   expect(h.asked).toEqual([]);
 });
+
+test("a lost element edit with a colon protects both plausible payloads", async () => {
+  const edit = 'type #3: "draft" on textfield "Title"';
+  for (const retry of ["write draft", "type 'draft\" on textfield \"Title'"]) {
+    for (const [first, second] of [
+      [edit, retry],
+      [retry, edit],
+    ] as const) {
+      const h = await load("drive");
+      h.setAnswer(false);
+      await h.call(screen("act"), { lines: [first] });
+      expect.soft(isHeld(await h.call(screen("act"), { lines: [second] })), second).toBe(true);
+    }
+  }
+  const h = await load("drive");
+  h.setAnswer(false);
+  await h.call(screen("act"), { lines: ['type "draft" on textfield "Title"'] });
+  expect(await h.call(screen("act"), { lines: ["write draft"] })).toBeUndefined();
+});
+
+test("controller whitespace inside a chord cannot avoid replay or New Document checks", async () => {
+  for (const gap of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"]) {
+    const h = await load("drive");
+    h.setAnswer(false);
+    await h.call(screen("act"), { lines: ["press cmd+" + gap + "s"] });
+    expect.soft(isHeld(await h.call(screen("act"), { lines: ["press cmd+s"] }))).toBe(true);
+    await h.say();
+    await acknowledged(h, ["press cmd+" + gap + "n"]);
+    expect.soft(isHeld(await h.call(screen("act"), { lines: ["click 1 2"] }))).toBe(true);
+  }
+});
+
+test("only a single Drive denial before delivery retires its own pending edit", async () => {
+  const line = 'type "draft"';
+  const denial = line + " (denied: the focused element is unknown (not confirmed))";
+  for (const fault of [
+    "none",
+    "error",
+    "mixed",
+    "foreign",
+    "extra",
+    "mismatch",
+    "parallel",
+    "lost",
+    "guide",
+    "unknown",
+    "changed",
+    "reused ID",
+  ]) {
+    const h = await load("drive");
+    if (fault !== "unknown")
+      await h.result(
+        screen("observe"),
+        {},
+        JSON.stringify({ mode: fault === "guide" || fault === "reused ID" ? "guide" : "drive" }),
+      );
+    const input = { lines: fault === "mixed" ? [line, "wait 100"] : [line] };
+    if (fault === "parallel") await h.call(screen("act"), { ...input }, true, "prior");
+    await h.call(screen("act"), input);
+    if (fault === "reused ID") {
+      await h.result(screen("observe"), {}, '{"mode":"drive"}', false, "look");
+      await h.call(screen("act"), { lines: ["press tab"] });
+    }
+    if (fault === "changed") await h.result(screen("observe"), {}, '{"mode":"background"}');
+    if (fault !== "lost")
+      await h.result(
+        screen("act"),
+        fault === "foreign" ? { ...input } : input,
+        fault === "extra"
+          ? [denial, line + " (ok)"]
+          : fault === "mismatch"
+            ? denial.replace("draft", "other")
+            : denial,
+        fault === "error",
+      );
+    h.setAnswer(false);
+    expect
+      .soft(isHeld(await h.call(screen("act"), { lines: ["write draft"] })), fault)
+      .toBe(fault !== "none");
+  }
+});

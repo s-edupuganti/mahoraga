@@ -203,7 +203,7 @@ export function createMahoragaExtension(options: {
       const { toolCallId, toolName, input } = event;
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
-      replays.dispatched(event);
+      replays.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
       const screenTool = screenToolName(toolName);

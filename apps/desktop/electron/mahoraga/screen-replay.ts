@@ -3,7 +3,7 @@ import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { screenToolName, type ScreenMode } from "../../contracts/screen-tools";
 import { confirmedAct } from "./return-guard";
-import { MAX_ACT_LINES } from "./screen-fast-tools";
+import { deniedBeforeTyping, MAX_ACT_LINES } from "./screen-fast-tools";
 
 /** Only the last risky step in this request. No pictures, typed text or saved approval. */
 export type Transition = { readonly clicks: readonly string[] } | { readonly newDocument: true };
@@ -91,23 +91,30 @@ function actLines({ toolName, input }: ToolCallEvent | ToolResultEvent): string[
 
 // Compare the actual text, never command-looking words inside it. An element
 // number is frame-local and may have changed before the next attempt.
-function payload(args: string) {
+function payloads(args: string) {
   const element = /^#\p{Nd}{1,6}/u.exec(args);
-  let text = args
+  const tail = args
     .slice(element?.[0].length ?? 0)
-    .trimStart()
+    .replace(/^[\s\u0085\u001c-\u001f]+/, "")
     .replace(/[“”„]/g, '"')
     .replace(/[‘’]/g, "'");
+  const colon = tail.startsWith(":");
+  const text = colon ? tail.slice(1).replace(/^[\s\u0085\u001c-\u001f]+/, "") : tail;
   // Only an element edit can echo the controller's role/name after its
   // quoted value. On ordinary edits all words between the outer quotes count.
   if (element) {
     const echoed =
-      /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s+on [a-z][a-z ]{0,40}?(?: (?:in )?"(?:[^"\\]|\\.)*")?(?:\s*\([^()\r\n]{1,300}\))?$/s.exec(
+      /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')[\s\u0085\u001c-\u001f]+on [a-z][a-z ]{0,40}?(?: (?:in )?"(?:[^"\\]|\\.)*")?(?:\s*\([^()\r\n]{1,300}\))?$/s.exec(
         text,
       );
-    if (echoed?.[1]) text = echoed[1];
+    // Some controllers test for a field echo before consuming the colon.
+    // Keep both the short value and the possible literal suffix protected.
+    if (echoed?.[1]) return colon ? [unquote(echoed[1]), unquote(text)] : [unquote(echoed[1])];
   }
-  text = text.replace(/^:/, "").trimStart();
+  return [unquote(text)];
+}
+
+function unquote(text: string) {
   if (text.length < 2 || !/^["']/.test(text) || text.at(-1) !== text[0]) return text;
   return text
     .slice(1, -1)
@@ -151,7 +158,10 @@ function physicalKeys(verb: string, args: string) {
   const keys = args.toLowerCase().normalize("NFKC").replace(/[‘’]/g, "'");
   const chord =
     verb === "press" && keys.includes("+")
-      ? keys.replace(/\s/g, "").replace(/\+\+$/, "+plus").split("+")
+      ? keys
+          .replace(/[\s\u0085\u001c-\u001f]/g, "")
+          .replace(/\+\+$/, "+plus")
+          .split("+")
       : [/[^\p{White_Space}\u001c-\u001f,]+/u.exec(keys)?.[0] ?? ""];
   // The Mac planner combines modifier flags, then presses each main key
   // independently. Repeated aliases do not add another modifier.
@@ -188,7 +198,7 @@ export function replayGuard() {
   // distinguishes reused IDs and releases the arguments even if no result arrives.
   const pending = new WeakMap<
     object,
-    { id: string; parent?: string; issued: string; keys: string[] }
+    { id: string; parent?: string; drive: boolean; issued: string; keys: string[] }
   >();
   function keys(lines: readonly string[]) {
     return lines.flatMap((line) => {
@@ -197,8 +207,10 @@ export function replayGuard() {
       if (display) return [];
       if (isClick(verb) || (verb === "press" && args.startsWith("#")))
         return ["click:" + (position(command) ?? "*")];
-      if (verb === "type") return [digest("type:" + payload(args))];
-      if (verb === "open") return [digest("open:" + payload(args).toLowerCase())];
+      if (verb === "type" || verb === "open")
+        return payloads(args).map((value) =>
+          digest(verb + ":" + (verb === "open" ? value.toLowerCase() : value)),
+        );
       if (verb === "press" || verb === "hold" || verb === "release")
         return physicalKeys(verb, args).map((key) => digest(verb + ":" + key));
       // A lost drag or scroll cannot be located reliably from a later picture.
@@ -222,7 +234,7 @@ export function replayGuard() {
         ? { ...check, reason: "may repeat an earlier action whose result is unknown" }
         : check;
     },
-    dispatched(event: ToolCallEvent) {
+    dispatched(event: ToolCallEvent, mode?: ScreenMode) {
       const lines = actLines(event);
       if (!lines) return;
       const actions = keys(lines);
@@ -231,6 +243,7 @@ export function replayGuard() {
       pending.set(event.input, {
         id: event.toolCallId,
         parent: event.parentToolCallId,
+        drive: mode === "drive",
         issued: digest(JSON.stringify(lines)),
         keys: actions,
       });
@@ -245,10 +258,15 @@ export function replayGuard() {
         !lines ||
         call.id !== event.toolCallId ||
         call.parent !== event.parentToolCallId ||
-        call.issued !== digest(JSON.stringify(lines)) ||
-        !confirmedAct(lines, event, mode)
+        call.issued !== digest(JSON.stringify(lines))
       )
         return;
+      const notSent =
+        call.drive &&
+        mode === "drive" &&
+        !event.isError &&
+        deniedBeforeTyping(lines, event.content);
+      if (!notSent && !confirmedAct(lines, event, mode)) return;
       for (const key of call.keys) {
         const count = uncertain.get(key);
         if (count === 1) uncertain.delete(key);

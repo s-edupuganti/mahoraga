@@ -169,7 +169,7 @@ export function batchRefusal(count: number): string | undefined {
  * Both pinned controllers echo this refusal before posting the edit. Require one plain
  * quoted type line and its entire reply. A denied release, for example, can still send input.
  */
-function deniedBeforeTyping(lines: readonly string[], replies: Content): boolean {
+export function deniedBeforeTyping(lines: readonly string[], replies: Content): boolean {
   const [line] = lines;
   const [reply] = replies;
   return (

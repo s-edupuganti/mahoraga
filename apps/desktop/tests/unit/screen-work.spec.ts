@@ -2039,3 +2039,31 @@ for (const route of ["siblings", "codemode"]) {
       }
     });
 }
+
+for (const delegated of [false, true]) {
+  test(
+    "a definite denial before typing leaves a later planned edit available on " +
+      (delegated ? "delegated" : "direct") +
+      " Pi",
+    async () => {
+      const line = 'type "draft"';
+      const steps = [look, act(line), look, act(line)];
+      let sent = 0;
+      const pi = await startPi({
+        ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+        answer: async () => false,
+        freefall: () => [
+          line +
+            (++sent === 1 ? " (denied: the focused element is unknown (not confirmed))" : " (ok)"),
+        ],
+      });
+      try {
+        await pi.session.prompt("Type the draft once into the intended editor.");
+        expect(pi.asked).toEqual([]);
+        expect(pi.steps.filter((step) => step !== "look")).toEqual([line, line]);
+      } finally {
+        await pi.session.dispose();
+      }
+    },
+  );
+}
