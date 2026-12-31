@@ -12,8 +12,6 @@ const READY: FreefallState = {
   port: 8765,
 };
 
-const turn = () => new Promise<void>((done) => setImmediate(done));
-
 async function load(initial: FreefallState) {
   let state = initial;
   const listeners = new Set<(state: FreefallState) => void>();
@@ -86,14 +84,7 @@ async function load(initial: FreefallState) {
     message: () => handlers.get("before_agent_start")?.(),
     step: () => handlers.get("turn_end")?.(),
     moveInTree: () => handlers.get("session_tree")?.(),
-    servers,
-    listeners,
-    set: (next: FreefallState) => {
-      state = next;
-      for (const listener of listeners) listener(next);
-    },
-    startSession: () => handlers.get("session_start")?.(),
-    endSession: (reason = "quit") => handlers.get("session_shutdown")?.({ reason }),
+    close: (reason: "quit" | "reload") => handlers.get("session_shutdown")?.({ reason }),
     starts,
     /** Pi tells so once a start has ended, well or not. By default the newest one. */
     startEnds: async (start = starts.at(-1)) => {
@@ -102,6 +93,14 @@ async function load(initial: FreefallState) {
     },
     otherServerStarted: () => handlers.get("mcp_servers_change")?.({}, ctx),
     send: (streamingBehavior?: "steer") => handlers.get("input")?.({ streamingBehavior }, ctx),
+    servers,
+    listeners,
+    set: (next: FreefallState) => {
+      state = next;
+      for (const listener of listeners) listener(next);
+    },
+    startSession: () => handlers.get("session_start")?.(),
+    endSession: () => handlers.get("session_shutdown")?.(),
     notices,
     finish: (tool: string, text: string, isError = false) =>
       handlers.get("tool_result")?.(
@@ -114,6 +113,8 @@ async function load(initial: FreefallState) {
       ),
   };
 }
+
+const turn = () => new Promise<void>((done) => setImmediate(done));
 
 test("a session that starts with Freefall ready has its server, declared to the model", async () => {
   const session = await load(READY);
@@ -395,7 +396,7 @@ async function starting(
       },
     );
   } finally {
-    session.endSession();
+    session.close("quit");
     mock.timers.reset();
   }
 }
@@ -481,7 +482,7 @@ test("only the end of the newest start counts, not that of an earlier one or of 
 
 for (const [what, happen] of [
   ["Freefall is lost", (session) => session.set({ status: "stopped" })],
-  ["the chat closes", (session) => session.endSession()],
+  ["the chat closes", (session) => session.close("quit")],
 ] as const satisfies readonly (readonly [
   string,
   (session: Awaited<ReturnType<typeof load>>) => unknown,
@@ -515,7 +516,7 @@ test("a message that waits goes on in a chat that reloads, and not in one that c
   ] as const) {
     await starting(async (session) => {
       const message = session.send();
-      session.endSession(reason);
+      session.close(reason);
       expect(await message).toEqual(result);
     });
   }
