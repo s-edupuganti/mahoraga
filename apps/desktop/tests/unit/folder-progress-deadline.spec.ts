@@ -260,6 +260,81 @@ test("replacement and disposal each attempt both cleanups once even when both fa
   f.idle();
 });
 
+for (const synchronous of [false, true]) {
+  test(`initial consumer failure preserves ${synchronous ? "synchronous" : "later"} dispatch`, () => {
+    let publications = 0;
+    const f = fixture(() => {
+      if (++publications === 1) throw new Error("Preparing failed");
+    });
+    let subscriptions = 0;
+    let removed = 0;
+    let receive!: (event: FolderUpdate) => void;
+    const dispatch = () => {
+      receive({ ...direct, kind: "displayed", receivedAtMs: f.clock.time });
+      receive({ ...direct, kind: "dispatched", receivedAtMs: f.clock.time });
+    };
+    const subscribe = (send: typeof receive) => {
+      subscriptions++;
+      receive = send;
+      if (synchronous) dispatch();
+      return () => removed++;
+    };
+    expect(() => f.observer.watch(direct, subscribe)).toThrow("Preparing failed");
+    f.observer.watch({ ...direct, deadlineMs: 100 }, subscribe);
+    expect(subscriptions).toBe(1);
+    if (!synchronous) {
+      expect([...f.timers.values()]).toEqual([50]);
+      f.clock.time = 40;
+      dispatch();
+    }
+    expect(f.timers.size).toBe(0);
+    f.clock.time = 70;
+    receive({ ...direct, kind: "lost", receivedAtMs: 70 });
+    expect(f.states()).toEqual(["preparing", "displayed", "checking", "uncertain"]);
+    expect(removed).toBe(1);
+    f.idle();
+  });
+}
+
+test("initial and synchronous terminal publication errors survive cleanup together", () => {
+  let removed = 0;
+  const f = fixture(() => {
+    throw new Error("Consumer failed");
+  });
+  expect(() =>
+    f.observer.watch(delegated, (send) => {
+      send({ ...delegated, kind: "stopped", receivedAtMs: 10 });
+      return () => removed++;
+    }),
+  ).toThrow(AggregateError);
+  expect(removed).toBe(1);
+  expect(f.states()).toEqual(["preparing", "interrupted"]);
+  f.idle();
+});
+
+test("replacement during a failed initial publication owns the only subscription", () => {
+  let first = true;
+  const f = fixture(() => {
+    if (!first) return;
+    first = false;
+    f.watch({ ...delegated, deadlineMs: 80 });
+    throw new Error("Original consumer failed");
+  });
+  let stale = 0;
+  expect(() =>
+    f.observer.watch(direct, () => {
+      stale++;
+      return () => {};
+    }),
+  ).toThrow("Original consumer failed");
+  expect(stale).toBe(0);
+  expect([...f.timers.values()]).toEqual([80]);
+  f.clock.time = 80;
+  f.takeWake()();
+  expect(f.states()).toEqual(["preparing", "preparing", "expired"]);
+  f.idle();
+});
+
 for (const stopped of [false, true]) {
   test(`consumer errors survive synchronous ${stopped ? "Stop and failed cleanup" : "subscription failure"}`, () => {
     let calls = 0;

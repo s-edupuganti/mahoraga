@@ -26,23 +26,31 @@ export function createFolderProgressObserver(clock: Clock, publish: (view: Progr
   let stop: (() => void) | undefined;
   let disposed = false;
 
-  // Subscription and cleanup can synchronously deliver more events. Let the
-  // source finish unwinding, then propagate any consumer error separately.
+  // Keep tracking even if publishing "preparing" fails. The subscription
+  // and its cleanup may deliver more events before returning to the owner.
   let inSource = false;
   const publicationFailures: unknown[] = [];
-  function trySource(call: () => void, onFailure?: () => void) {
+  function deferPublicationErrors(call: () => void) {
     const nested = inSource;
     inSource = true;
     try {
       call();
-    } catch {
-      onFailure?.();
     } finally {
       inSource = nested;
     }
     if (nested || publicationFailures.length === 0) return;
     if (publicationFailures.length === 1) throw publicationFailures.pop();
     throw new AggregateError(publicationFailures.splice(0), "Folder progress publication failed");
+  }
+
+  function trySource(call: () => void, onFailure?: () => void) {
+    deferPublicationErrors(() => {
+      try {
+        call();
+      } catch {
+        onFailure?.();
+      }
+    });
   }
 
   function watch(active: FolderConfirmation, subscribe: Subscribe) {
@@ -123,16 +131,18 @@ export function createFolderProgressObserver(clock: Clock, publish: (view: Progr
     }
 
     stop = close;
-    refresh();
-    if (closed) return;
-    trySource(
-      () => {
-        unsubscribe = subscribe(refresh);
-        // A synchronous terminal event can close before subscribe returns.
-        if (closed) trySource(unsubscribe);
-      },
-      () => refresh({ ...identity, kind: "disconnected", receivedAtMs: clock.now() }),
-    );
+    deferPublicationErrors(() => {
+      refresh();
+      if (closed) return;
+      trySource(
+        () => {
+          unsubscribe = subscribe(refresh);
+          // A synchronous terminal event can close before subscribe returns.
+          if (closed) trySource(unsubscribe);
+        },
+        () => refresh({ ...identity, kind: "disconnected", receivedAtMs: clock.now() }),
+      );
+    });
   }
 
   return {
