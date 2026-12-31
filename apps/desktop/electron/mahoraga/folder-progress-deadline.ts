@@ -1,0 +1,112 @@
+import { folderProgress, type FolderConfirmation, type FolderUpdate } from "./folder-progress";
+
+type Progress = NonNullable<ReturnType<typeof folderProgress>>;
+type Subscribe = (receive: (event: FolderUpdate) => void) => () => void;
+interface Clock {
+  now(): number;
+  /** Schedule one asynchronous wake and return its cancellation. */
+  after(ms: number, wake: () => void): () => void;
+}
+
+function matches(active: FolderConfirmation, other: FolderConfirmation | FolderUpdate) {
+  return (
+    active.sessionId === other.sessionId &&
+    active.requestId === other.requestId &&
+    active.commandId === other.commandId &&
+    active.confirmationId === other.confirmationId
+  );
+}
+
+/** One read-only view for either Pi route. Only the owner can replace its confirmation.
+ * The trusted source must deliver updates synchronously in local receipt order,
+ * using the same monotonic clock as the deadline. A late callback cannot backdate
+ * a dispatch. Expiry ends waiting, never proves non-delivery or permits a retry. */
+export function createFolderProgressObserver(clock: Clock, publish: (view: Progress) => void) {
+  let current: FolderConfirmation | undefined;
+  let stop: (() => void) | undefined;
+  let disposed = false;
+
+  function watch(active: FolderConfirmation, subscribe: Subscribe) {
+    if (disposed || (current && matches(current, active))) return;
+    const { sessionId, requestId, commandId, confirmationId, startedAtMs, deadlineMs } = active;
+    const identity = { sessionId, requestId, commandId, confirmationId };
+    const prompt = { ...identity, startedAtMs, deadlineMs };
+    if (!folderProgress(prompt, [], clock.now())) return;
+    current = prompt;
+    stop?.();
+    if (disposed || current !== prompt) return;
+
+    let closed = false;
+    let unsubscribe: (() => void) | undefined;
+    let timer: { cancel(): void } | undefined;
+    const history: FolderUpdate[] = [];
+    let last = startedAtMs;
+    let status: Progress["status"] | undefined;
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      if (stop === close) stop = undefined;
+      timer?.cancel();
+      unsubscribe?.();
+    }
+
+    function refresh(event?: FolderUpdate) {
+      if (closed || current !== prompt) return;
+      const now = clock.now();
+      let update: FolderUpdate | undefined;
+      if (event && matches(prompt, event) && (now < deadlineMs || status === "checking")) {
+        const { kind, receivedAtMs } = event;
+        if (Number.isFinite(receivedAtMs) && receivedAtMs >= last && receivedAtMs <= now) {
+          last = receivedAtMs;
+          update = { ...identity, kind, receivedAtMs };
+        }
+      }
+      const view = folderProgress(prompt, update ? [...history, update] : history, now);
+      if (!view) return close();
+      const waiting = view.status === "preparing" || view.status === "displayed";
+      if (waiting && !timer) {
+        const next = {
+          cancel: clock.after(deadlineMs - now, () => {
+            if (timer !== next) return;
+            timer = undefined;
+            refresh();
+          }),
+        };
+        timer = next;
+      }
+      if (view.status === status) return;
+      status = view.status;
+      // Retain just the first display and dispatch. Hover and duplicates
+      // advance the ordering check but never extend the deadline or history.
+      if (update && (status === "displayed" || status === "checking")) history.push(update);
+      if (status === "checking") {
+        timer?.cancel();
+        timer = undefined;
+      } else if (!waiting) close();
+      if (!disposed && current === prompt) publish(view);
+    }
+
+    stop = close;
+    refresh();
+    if (closed) return;
+    try {
+      unsubscribe = subscribe(refresh);
+    } catch {
+      refresh({ ...identity, kind: "disconnected", receivedAtMs: clock.now() });
+      return;
+    }
+    // The subscription can deliver a terminal event before returning.
+    if (closed) unsubscribe();
+  }
+
+  return {
+    watch,
+    dispose() {
+      disposed = true;
+      current = undefined;
+      stop?.();
+      stop = undefined;
+    },
+  };
+}
