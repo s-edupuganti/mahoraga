@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -227,6 +228,28 @@ function AskedText({ text }: { readonly text: string }) {
   });
 }
 
+/** Where a key scrolls to; undefined for every other key. */
+function scrollTarget(key: string, { scrollTop, clientHeight, scrollHeight }: HTMLElement) {
+  const line = 40;
+  const page = Math.max(line, clientHeight - line);
+  switch (key) {
+    case "ArrowUp":
+      return scrollTop - line;
+    case "ArrowDown":
+      return scrollTop + line;
+    case "PageUp":
+      return scrollTop - page;
+    case "PageDown":
+      return scrollTop + page;
+    case "Home":
+      return 0;
+    case "End":
+      return scrollHeight;
+    default:
+      return undefined;
+  }
+}
+
 export function ExtensionDialog({
   dialog,
   onRespond,
@@ -239,7 +262,33 @@ export function ExtensionDialog({
   const bodyId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const firstOptionButtonRef = useRef<HTMLButtonElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [scrolls, setScrolls] = useState<"no" | "at-start" | "between" | "at-end">("no");
+  const measure = useCallback(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const left = content.scrollHeight - content.clientHeight - content.scrollTop;
+    // Both can be a fraction off when the text is zoomed.
+    const [above, below] = [content.scrollTop > 1, left > 1];
+    setScrolls(below ? (above ? "between" : "at-start") : above ? "at-end" : "no");
+  }, []);
+
+  useLayoutEffect(() => {
+    // The next question takes this one's place, and has to be read from its own beginning.
+    contentRef.current?.scrollTo(0, 0);
+    measure();
+  }, [dialog, measure]);
+
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return undefined;
+    const observer = new ResizeObserver(measure);
+    // The text to edit can be made taller by hand, which leaves the box around it as it is.
+    for (const element of [content, ...content.children]) observer.observe(element);
+    return () => observer.disconnect();
+  }, [dialog, measure]);
 
   useEffect(() => {
     if (dialog.kind === "input") {
@@ -275,6 +324,12 @@ export function ExtensionDialog({
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Tab") {
+      // A click in the text leaves the keyboard there, ahead of the first button.
+      if (event.shiftKey && document.activeElement === contentRef.current) {
+        event.preventDefault();
+        confirmButtonRef.current?.focus();
+        return;
+      }
       trapDialogFocus(event, dialogRef.current);
       return;
     }
@@ -282,6 +337,17 @@ export function ExtensionDialog({
       event.preventDefault();
       respondWithCancel();
       return;
+    }
+    const content = contentRef.current;
+    const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
+    if (dialog.kind === "confirm" && scrolls !== "no" && content && !modified) {
+      // The keyboard stays on Cancel, so the text is moved from here.
+      const top = scrollTarget(event.key, content);
+      if (top !== undefined) {
+        event.preventDefault();
+        content.scrollTo(0, top);
+        return;
+      }
     }
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       if (dialog.kind === "confirm" || dialog.kind === "input" || dialog.kind === "editor") {
@@ -297,7 +363,7 @@ export function ExtensionDialog({
         aria-describedby={dialog.kind === "confirm" ? bodyId : undefined}
         aria-labelledby={titleId}
         aria-modal="true"
-        className="extension-dialog"
+        className="extension-dialog extension-dialog--bounded"
         data-testid="extension-dialog"
         ref={dialogRef}
         role="dialog"
@@ -306,48 +372,66 @@ export function ExtensionDialog({
         <div className="extension-dialog__title" id={titleId}>
           {dialog.title}
         </div>
-        {dialog.kind === "confirm" ? (
-          <p className="extension-dialog__body extension-dialog__asked" id={bodyId}>
-            <AskedText text={dialog.message} />
-          </p>
-        ) : null}
+        <div
+          className="extension-dialog__content"
+          data-scrolls={scrolls}
+          ref={contentRef}
+          tabIndex={dialog.kind === "confirm" ? -1 : undefined}
+          onScroll={measure}
+        >
+          {dialog.kind === "confirm" ? (
+            <p className="extension-dialog__body extension-dialog__asked" id={bodyId}>
+              <AskedText text={dialog.message} />
+            </p>
+          ) : null}
 
-        {dialog.kind === "select" ? (
-          <div className="extension-dialog__options">
-            {dialog.options.map((option, index) => (
-              <button
-                className="extension-dialog__option"
-                key={option}
-                ref={index === 0 ? firstOptionButtonRef : undefined}
-                type="button"
-                onClick={() => onRespond({ requestId: dialog.requestId, value: option })}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-        ) : null}
+          {dialog.kind === "select" ? (
+            <div className="extension-dialog__options">
+              {dialog.options.map((option, index) => (
+                <button
+                  className="extension-dialog__option"
+                  key={option}
+                  ref={index === 0 ? firstOptionButtonRef : undefined}
+                  type="button"
+                  onClick={() => onRespond({ requestId: dialog.requestId, value: option })}
+                >
+                  {option}
+                </button>
+              ))}
+            </div>
+          ) : null}
 
-        {dialog.kind === "input" ? (
-          <input
-            autoFocus
-            className="skills-search"
-            placeholder={dialog.placeholder ?? "Enter a value"}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-        ) : null}
+          {dialog.kind === "input" ? (
+            <input
+              autoFocus
+              className="skills-search"
+              placeholder={dialog.placeholder ?? "Enter a value"}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          ) : null}
 
-        {dialog.kind === "editor" ? (
-          <textarea
-            autoFocus
-            className="extension-dialog__editor"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-        ) : null}
+          {dialog.kind === "editor" ? (
+            <textarea
+              autoFocus
+              className="extension-dialog__editor"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          ) : null}
+        </div>
 
         <div className="extension-dialog__actions">
+          {scrolls === "no" ? null : (
+            <span
+              aria-hidden="true"
+              className="extension-dialog__more"
+              data-shown={scrolls !== "at-end"}
+            >
+              <ChevronDownIcon />
+              More below
+            </span>
+          )}
           <button
             ref={cancelButtonRef}
             className="button button--secondary"
@@ -359,6 +443,7 @@ export function ExtensionDialog({
           </button>
           {dialog.kind === "confirm" ? (
             <button
+              ref={confirmButtonRef}
               className="button button--primary"
               data-testid="extension-dialog-confirm"
               type="button"

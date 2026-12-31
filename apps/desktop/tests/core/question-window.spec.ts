@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   createNamedThread,
   launchDesktop,
@@ -36,6 +36,7 @@ const COMMAND = [
   "touch made.txt   ",
   `printf '%s' '${PRINTED}' > printed.txt`,
 ].join("\n");
+const LONG = Array.from({ length: 120 }, (_, n) => `echo "line ${n} of the script"`).join("\n");
 
 let harness: DesktopHarness;
 let window: Page;
@@ -94,6 +95,25 @@ const dialog = () => window.getByTestId("extension-dialog");
 const body = () => dialog().locator(".extension-dialog__body");
 const no = () => window.getByTestId("extension-dialog-cancel");
 const yes = () => window.getByTestId("extension-dialog-confirm");
+const more = () => dialog().getByText("More below");
+
+/** In view as a whole, and not under anything, such as the window's own buttons. */
+async function expectReachable(...parts: readonly Locator[]) {
+  for (const part of parts) {
+    await expect(part).toBeInViewport({ ratio: 1 });
+    const covered = await part.evaluate((element) => {
+      const { left, top, width, height } = element.getBoundingClientRect();
+      const steps = Array.from({ length: 19 }, (_, n) => (n + 1) / 20);
+      // Not at the very corners, which are round.
+      return steps.filter((x) =>
+        [0.3, 0.7].some(
+          (y) => !element.contains(document.elementFromPoint(left + x * width, top + y * height)),
+        ),
+      );
+    });
+    expect(covered).toEqual([]);
+  }
+}
 
 async function send(text: string) {
   const composer = window.getByTestId("composer");
@@ -111,6 +131,20 @@ async function ask(...questions: readonly Question[]) {
   await writeFile(join(workspace, "ask.json"), JSON.stringify(questions));
   await send("/ask ");
   await expect(dialog()).toBeVisible();
+}
+
+async function resize(width: number, height: number, zoom: number) {
+  await harness.electronApp.evaluate(
+    ({ BrowserWindow }, size) => {
+      const [only] = BrowserWindow.getAllWindows();
+      only?.setSize(size.width, size.height);
+      only?.webContents.setZoomFactor(size.zoom);
+    },
+    { width, height, zoom },
+  );
+  await expect
+    .poll(() => window.evaluate(() => globalThis.innerWidth))
+    .toBe(Math.round(width / zoom));
 }
 
 /** Where each of these words is drawn, in the order given. */
@@ -190,4 +224,99 @@ test("a question is announced once, with its title, and without the drawn line e
   expect(read.filter(({ name }) => /[↵→]/.test(String(name?.value)))).toEqual([]);
   await accessibility.detach();
   await no().click();
+});
+
+for (const [name, width, height, zoom] of [
+  ["the smallest window", 560, 600, 1],
+  ["the smallest window with the text twice as large", 560, 600, 2],
+  ["a large window", 1480, 980, 1],
+] as const) {
+  test(`a long question can be read to its end and answered in ${name}`, async () => {
+    await resize(width, height, zoom);
+    await ask({ kind: "confirm", title: "Allow this shell step?", value: LONG });
+    const inView = async () => {
+      await expectReachable(dialog().getByText("Allow this shell step?"), no(), yes());
+      await expect(no()).toBeFocused();
+    };
+    const endShown = async () => {
+      const [end] = await drawn(["line 119 of"]);
+      return end!.top < (await no().boundingBox())!.y;
+    };
+    await inView();
+    await expect(more()).toBeVisible();
+    expect(await endShown()).toBe(false);
+
+    await window.keyboard.press("End");
+    await expect(more()).toBeHidden();
+    await inView();
+    expect(await endShown()).toBe(true);
+
+    await window.keyboard.press("Home");
+    await expect(more()).toBeVisible();
+    for (const key of ["ArrowDown", "PageDown", "ArrowUp", "PageUp"]) {
+      const before = (await drawn(["line 0 of"]))[0]!.top;
+      await window.keyboard.press(key);
+      const moved = async () => Math.sign((await drawn(["line 0 of"]))[0]!.top - before);
+      await expect.poll(moved, { message: key }).toBe(key.endsWith("Down") ? -1 : 1);
+    }
+
+    await body().hover();
+    await window.mouse.wheel(0, 100_000);
+    await expect(more()).toBeHidden();
+    await no().click();
+    await expect(dialog()).toHaveCount(0);
+  });
+}
+
+test("the next question is read from its own beginning, and the keys answer as before", async () => {
+  await resize(560, 600, 1);
+  const long = { kind: "confirm", title: "Allow this?", value: LONG } as const;
+  await ask({ ...long, title: "The first" }, { ...long, title: "The second" }, long);
+  await window.keyboard.press("End");
+  await expect(more()).toBeHidden();
+  await window.keyboard.press("ControlOrMeta+Enter");
+  await expect(window.getByRole("dialog", { name: "The second" })).toBeVisible();
+  await expect(window.getByTestId("extension-notices")).toContainText("Answer: true");
+  await expect(more()).toBeVisible();
+  await expect(no()).toBeFocused();
+
+  await test.step("also after a click in the text", async () => {
+    await body().click({ position: { x: 20, y: 20 } });
+    await window.keyboard.press("Shift+Tab");
+    await expect(yes()).toBeFocused();
+    await window.keyboard.press("Tab");
+    await expect(no()).toBeFocused();
+    await body().click({ position: { x: 20, y: 20 } });
+    await window.keyboard.press("Escape");
+    await expect(window.getByRole("dialog", { name: "Allow this?" })).toBeVisible();
+  });
+  await no().press("Enter");
+  await expect(dialog()).toHaveCount(0);
+  await expect(window.getByTestId("extension-notices")).toContainText("Answer: false");
+});
+
+test("the other questions of an extension stay whole in a small window", async () => {
+  await resize(560, 600, 2);
+  await test.step("a choice of many", async () => {
+    const options = Array.from({ length: 40 }, (_, n) => `Option ${n + 1}`);
+    await ask({ kind: "select", title: "Pick one", value: options });
+    await expect(dialog().getByRole("button", { name: "Option 1", exact: true })).toBeFocused();
+    await expectReachable(dialog().getByText("Pick one"), no());
+    await expect(more()).toBeVisible();
+    await no().press("Shift+Tab");
+    const last = dialog().getByRole("button", { name: "Option 40" });
+    await expect(last).toBeFocused();
+    await expectReachable(last);
+    await last.press("Enter");
+    await expect(window.getByTestId("extension-notices")).toContainText('Answer: "Option 40"');
+  });
+  await test.step("a text to edit", async () => {
+    await ask({ kind: "editor", title: `A long title. ${"It goes on. ".repeat(40)}`, value: "b" });
+    await expectReachable(no(), window.getByTestId("extension-dialog-submit"));
+    const editor = dialog().locator("textarea");
+    await editor.press("Home");
+    await editor.pressSequentially("a");
+    await editor.press("ControlOrMeta+Enter");
+    await expect(window.getByTestId("extension-notices")).toContainText('Answer: "ab"');
+  });
 });

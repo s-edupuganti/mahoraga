@@ -2986,9 +2986,48 @@
   box-shadow: var(--shadow-xl);
 }
 
+/* What is asked scrolls between the title and the buttons, which stay in view. The space above
+ * and below keeps the title clear of the window's own buttons, which are drawn over everything. */
+.extension-dialog--bounded {
+  max-height: calc(100vh - var(--window-titlebar-height) - 88px);
+  display: flex;
+  flex-direction: column;
+  /* Only once even two lines of the question no longer fit. */
+  overflow: auto;
+}
+
+.extension-dialog--bounded > .extension-dialog__title {
+  flex: none;
+  max-height: 30vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+/* Reaches the edges of the dialog, for its scrollbar and for focus rings, but takes no room. */
+.extension-dialog__content {
+  min-height: calc-size(max-content, min(size, 48px));
+  flex: 0 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: -4px -22px;
+  padding: 3px 22px;
+  border-block: 1px solid transparent;
+  outline: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.extension-dialog__content:is([data-scrolls="between"], [data-scrolls="at-end"]) {
+  border-top-color: var(--line);
+}
+
+.extension-dialog__content:is([data-scrolls="between"], [data-scrolls="at-start"]) {
+  border-bottom-color: var(--line);
+}
+
 /* Shown as it will run. A space at the end of a line keeps its width. */
 .extension-dialog__asked {
-  overflow-wrap: anywhere;
   tab-size: 4;
   white-space: break-spaces;
 }
@@ -3017,6 +3056,37 @@
   color: var(--warning-ink-strong);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+}
+
+.extension-dialog__more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-right: auto;
+  color: var(--muted-strong);
+  font-size: var(--text-sm);
+}
+
+.extension-dialog__more[data-shown="false"] {
+  visibility: hidden;
+}
+
+/* A small window, or larger text: room for the question before room around it. */
+@media (max-height: 420px), (max-width: 420px) {
+  .extension-dialog-backdrop:has(> .extension-dialog--bounded) {
+    padding: 44px 8px 8px;
+  }
+
+  .extension-dialog--bounded {
+    max-height: calc(100vh - var(--window-titlebar-height) - 52px);
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .extension-dialog__content {
+    margin-inline: -14px;
+    padding-inline: 14px;
+  }
 }
 
 .custom-endpoint-dialog {
