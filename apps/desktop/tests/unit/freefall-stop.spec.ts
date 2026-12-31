@@ -672,12 +672,12 @@ async function onClock(...readings: readonly (number | undefined)[]) {
 for (const [what, readings] of [
   ["throws from the start", [undefined]],
   ["throws later", [1_000, undefined]],
-  ["throws at the very end", [1_000, 1_000, 1_000, undefined]],
+  ["throws at the very end", [1_000, 1_000, 1_000, 1_000, undefined]],
   ["runs backwards", [1_000, 1_000, 999]],
-  ["runs backwards at the very end", [1_000, 1_000, 1_000, 999]],
-  // Start, first look of the caller, answer, last look of the caller: each of the two sees it rise.
-  ["runs backwards from the answer to its caller", [1_000, 1_100, 1_600, 1_200]],
-  ["runs backwards from the caller to the answer", [1_000, 1_400, 1_200, 1_450]],
+  ["runs backwards at the very end", [1_000, 1_000, 1_000, 1_000, 999]],
+  // Start, after the lookup, first look of the caller, answer, last look of the caller.
+  ["runs backwards from the answer to its caller", [1_000, 1_000, 1_100, 1_600, 1_200]],
+  ["runs backwards from the caller to the answer", [1_000, 1_000, 1_400, 1_200, 1_450]],
   ["is not a number", [Number.NaN]],
   ["stops being a number", [1_000, 1_000, Number.NaN]],
   ["is endless", [Number.POSITIVE_INFINITY]],
@@ -688,9 +688,48 @@ for (const [what, readings] of [
 }
 
 test("an answer right at the deadline is late, and one just before it is not", async () => {
-  expect((await onClock(1_000, 1_000, 1_400, 1_499)).state).toBe("released");
-  expect((await onClock(1_000, 1_000, 1_400, 1_500)).state).toBe("unknown");
+  expect((await onClock(1_000, 1_000, 1_000, 1_400, 1_499)).state).toBe("released");
+  expect((await onClock(1_000, 1_000, 1_000, 1_400, 1_500)).state).toBe("unknown");
 });
+
+for (const [lookup, ends] of [
+  [0, 5_000],
+  [2_000, 5_000],
+  [4_999, 5_000],
+  [5_000, 5_000],
+  [5_500, 5_500],
+] as const) {
+  test(`when finding the connection takes ${lookup} ms and nobody answers, all of it ends after ${ends}`, async () => {
+    const binding = pin();
+    let clock = 0;
+    let signal: AbortSignal | undefined;
+    const stop = createDriveStop({
+      ...owning(binding),
+      connection: () => {
+        clock += lookup;
+        return connected((_, aborted) => {
+          signal = aborted;
+          return new Promise(() => undefined);
+        });
+      },
+      now: () => clock,
+    });
+    const times: { aborted?: number; settled?: number } = {};
+    void stop(binding, "stop", 25_000).then(
+      ({ state }) => {
+        expect(state).toBe("unknown");
+        times.settled = clock;
+      },
+      () => undefined,
+    );
+    signal?.addEventListener("abort", () => (times.aborted = clock));
+    for (; times.settled === undefined && clock < 30_000; clock += 1) {
+      mock.timers.tick(clock === lookup ? 0 : 1);
+      if (signal?.aborted) await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(times).toEqual({ aborted: ends, settled: ends });
+  });
+}
 
 test("a caller without a deadline waits for the answer, and both timers are cleared", async () => {
   const { binding, sent, stop } = fixture();
@@ -716,9 +755,28 @@ test("a caller without a deadline waits for the answer, and both timers are clea
   }
 });
 
+test("a clock that fails does not withdraw a stop that is out before its five seconds", async () => {
+  const binding = pin();
+  let signal: AbortSignal | undefined;
+  const stop = createDriveStop({
+    ...owning(binding),
+    connection: () =>
+      connected((_, aborted) => {
+        signal = aborted;
+        return new Promise(() => undefined);
+      }),
+    now: () => Number.NaN,
+  });
+  expect((await stop(binding, "stop", 1_500)).state).toBe("unknown");
+  mock.timers.tick(4_999);
+  expect(signal?.aborted).toBe(false);
+  mock.timers.tick(1);
+  expect(signal?.aborted).toBe(true);
+});
+
 test("a clock that stands still or moves on is fine", async () => {
   expect((await onClock(1_000)).state).toBe("released");
-  expect((await onClock(1_000, 1_001, 1_002, 1_003)).state).toBe("released");
+  expect((await onClock(1_000, 1_001, 1_002, 1_003, 1_004)).state).toBe("released");
 });
 
 /** The stop with the owner of the screen's calls, on one clock. */

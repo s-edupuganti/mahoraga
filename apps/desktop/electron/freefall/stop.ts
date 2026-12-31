@@ -118,16 +118,19 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
       const started = clock();
       const connection = source.connection(binding);
       if (!connection || !isTheirs(binding, connection)) return "unknown";
+      // What the lookup took is gone. With no time left the stop still goes out, but nobody waits.
+      const left = CEILING_MS - (clock() - started);
+      const ceiling = new Promise<StopState>((resolve) => {
+        const end = () => {
+          controller.abort();
+          resolve("unknown");
+        };
+        timer = setTimeout(end, Number.isNaN(left) ? CEILING_MS : Math.max(0, left));
+      });
       // One last look decides whether the stop goes out and what it can prove. Nothing comes between
       // it and the stop: what was asked before can begin another call.
       const before = holder(binding);
       if (before === "another" || disconnected.has(binding)) return "unknown";
-      const ceiling = new Promise<StopState>((resolve) => {
-        timer = setTimeout(() => {
-          controller.abort();
-          resolve("unknown");
-        }, CEILING_MS);
-      });
       const request = Object.freeze({ op: "stop", stopId } as const);
       const answered = new Promise<StopReport>((resolve) =>
         resolve(connection.request(request, controller.signal)),
