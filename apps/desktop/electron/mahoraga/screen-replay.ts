@@ -174,9 +174,13 @@ function actLines(event: ToolCallEvent | ToolResultEvent): string[] | undefined 
   if (lines?.every((line): line is string => typeof line === "string")) return lines;
 }
 
-// Freefall 0.4.0 refuses these presses before dispatch. It can still
+// Freefall 0.4.0 refuses these commands before dispatch. It can still
 // release held keys, so retire only this one claim, never a whole batch.
-function refusedPress(lines: readonly string[], event: ToolResultEvent, mode?: ScreenMode) {
+function refusedBeforeDispatch(
+  lines: readonly string[],
+  event: ToolResultEvent,
+  mode?: ScreenMode,
+) {
   const [line] = lines;
   const [reply] = event.content;
   if (
@@ -187,11 +191,15 @@ function refusedPress(lines: readonly string[], event: ToolResultEvent, mode?: S
     reply?.type !== "text"
   )
     return false;
-  if (mode === "drive")
+  if (mode === "drive") {
+    const verb = /^(press|focus) #(?:[1-9]\d{0,4}|100000)$/.exec(line)?.[1];
+    // _probe_back_window can refuse focus before the field receives input.
+    if (verb === "focus")
+      return reply.text === `${line} (refused: a field in a window behind the one in front)`;
     return (
-      /^press #(?:[1-9]\d{0,4}|100000)$/.test(line) &&
-      reply.text === `${line} (skipped: on the edge of the page's visible area)`
+      verb === "press" && reply.text === `${line} (skipped: on the edge of the page's visible area)`
     );
+  }
   return (
     mode === "background" &&
     (line === "press cmd+tab" ||
@@ -575,8 +583,9 @@ export function replayGuard() {
     const keys = lines.flatMap((line, i) => {
       const command = parseScreenCommandLine(line);
       const { verb, args, display } = command;
-      // A note, wait or overlay neither edits the field nor moves focus.
-      if (display) return [];
+      // The controller accepts Unicode digits in point overlays. Preserve
+      // the edit across those too, without changing the permission parser.
+      if (display || (verb === "point" && !pointerInstruction(command))) return [];
       // A matching key-up adds no text and does not move focus. Only join
       // across printable holds seen in this batch, never a mouse release.
       if (verb === "release") {
@@ -597,7 +606,6 @@ export function replayGuard() {
       // It neither repeats nor clears the batch's uncertain key down.
       if (verb === "release") return [];
       if (verb === "point") {
-        if (!pointerInstruction(command)) return [];
         pointer = true;
         return ["click:*", digest("drag"), digest("scroll"), digest("move")];
       }
@@ -882,7 +890,7 @@ export function replayGuard() {
       const matchingMode = call.mode === mode ? mode : undefined;
       const notSent =
         (matchingMode === "drive" && !event.isError && deniedBeforeTyping(lines, event.content)) ||
-        refusedPress(lines, event, matchingMode);
+        refusedBeforeDispatch(lines, event, matchingMode);
       if (call.pointer) {
         if (!settledPointer(lines, event, matchingMode)) return;
       } else if (!notSent && !confirmedAct(lines, event, matchingMode)) return;

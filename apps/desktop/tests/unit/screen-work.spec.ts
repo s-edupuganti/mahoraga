@@ -815,11 +815,17 @@ test("a line that a model inside Freefall would do is refused", async () => {
   const pi = await startPi({
     choice: EYES,
     chat: [handOver],
-    eyes: [act('point "Save"'), act('point 1 2 "Save"'), { text: "Done." }],
+    eyes: [
+      act('point "Save"'),
+      act('type "Dear "', "point ١٢ ٣٤", 'type "Sam"'),
+      act('point 1 2 "Save"'),
+      { text: "Done." },
+    ],
   });
   await pi.session.prompt("Show me.");
   expect(pi.steps).toEqual(['point 1 2 "Save"', "look"]);
   expect(pi.requests.eyes[1]?.text).toContain("a model of its own");
+  expect(pi.requests.eyes[2]?.text).toContain("a model of its own");
 });
 
 test("command spelling cannot send a delegated picture to a model inside Freefall", async () => {
@@ -2640,14 +2646,16 @@ for (const route of ["direct", "delegated"]) {
 }
 
 for (const route of ["direct", "delegated"]) {
-  for (const [echo, held] of [
-    ["press #43", false],
-    ["press #42", true],
+  const edge = " (skipped: on the edge of the page's visible area)";
+  const covered = " (refused: a field in a window behind the one in front)";
+  for (const [kind, first, next, echo, status, held] of [
+    ["edge skip", "press #43", "click 30 50", "press #43", edge, false],
+    ["edge skip", "press #43", "click 30 50", "press #42", edge, true],
+    ["covered field refusal", "focus #29", "focus #30", "focus #29", covered, false],
+    ["covered field refusal", "focus #29", "focus #30", "focus #28", covered, true],
   ] as const) {
-    test(`${route} Pi keeps the edge skip visible and checks the exact echo ${echo}`, async () => {
-      const first = "press #43";
-      const next = "click 30 50";
-      const receipt = echo + " (skipped: on the edge of the page's visible area)";
+    test(`${route} Pi keeps the ${kind} visible and checks the exact echo ${echo}`, async () => {
+      const receipt = echo + status;
       const steps = [look, act(first), look, act(next)];
       const pi = await startPi({
         ...(route === "delegated"
@@ -2681,6 +2689,12 @@ for (const route of ["direct", "delegated"]) {
     ["edit after shifted slash", ["press shift+a+slash+b"], ['type "A?B"']],
     ["edit after release", ["hold a", "release a", "press b"], ['type "ab"']],
     ["combined edit", ['type "Dear "', 'write "Sam"'], ['type "Dear Sam"']],
+    [
+      "edit across a point overlay",
+      // Delegation rejects unrecognised point syntax before dispatch.
+      ['type "Dear "', route === "direct" ? "point ١٢ ٣٤" : "point 12 34", 'type "Sam"'],
+      ['type "Dear Sam"'],
+    ],
     ["combined prefix", ['type "Dear "', 'write "Sam"'], ['type "Dear S"']],
     ["combined suffix", ['type "Dear "', 'write "Sam"'], ['type "r Sam"']],
     ["mouse down", ["click 640 480"], ["move 640 480", "hold mouse", "release mouse"]],

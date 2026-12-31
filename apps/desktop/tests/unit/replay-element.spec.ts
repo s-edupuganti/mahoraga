@@ -26,6 +26,7 @@ function result(call: ReturnType<typeof act>, ...replies: string[]) {
 
 const backgroundRefusal = " (refused: background mode)";
 const edge = " (skipped: on the edge of the page's visible area)";
+const covered = " (refused: a field in a window behind the one in front)";
 
 test("a Drive edge skip retires only the matching element press, never as a success", () => {
   for (const line of ["press #1", "press #43", "press #99999", "press #100000"]) {
@@ -95,6 +96,74 @@ test("an edge skip requires a single exact Drive receipt and a canonical element
       guard.dispatched(call, start);
       guard.received(result(call, receipt), finish);
       expect(guard.check(undefined, act("click 30 50"), "drive")?.reason).toContain("unknown");
+    }
+  }
+});
+
+test("a covered field refusal retires only its own Drive focus attempt", () => {
+  for (const line of ["focus #1", "focus #29", "focus #99999", "focus #100000"]) {
+    const guard = replayGuard();
+    const lost = act("focus #7");
+    const refused = act(line);
+    const next = act("focus #30");
+    const check = () => guard.check(undefined, next, "drive")?.reason;
+    guard.dispatched(lost, "drive");
+    guard.dispatched(refused, "drive");
+    const receipt = result(refused, line + covered);
+    expect(confirmedAct([line], receipt, "drive")).toBe(false);
+    guard.received(receipt, "drive");
+    guard.received(receipt, "drive");
+    expect(check()).toContain("unknown");
+    guard.received(result(lost, "focus #7 (ok)"), "drive");
+    expect.soft(check(), line).toBeUndefined();
+    guard.dispatched(next, "drive");
+    expect(check()).toContain("unknown");
+    guard.received(result(next, "focus #30 (ok)"), "drive");
+    expect.soft(check(), line).toBeUndefined();
+  }
+});
+
+test("a covered field refusal needs a canonical focus, exact evidence and matching Drive", () => {
+  const key = "focus #29";
+  const receipt = key + covered;
+  for (const [line, replies] of [
+    [key, []],
+    [key, [receipt, "release shift (ok)"]],
+    [key, [receipt, receipt]],
+    [key, ["focus #30" + covered]],
+    [key, [receipt + " (ok)"]],
+    [key, [receipt + "\n"]],
+    [key, [key + " (refused: an older document behind the new one)"]],
+    [key, [key + edge]],
+    ...[
+      "focus #0",
+      "focus #029",
+      "focus #100001",
+      "focus #２９",
+      "focus #29 # note",
+      "focus  #29",
+      "focus #29\n",
+      "press #29",
+      'type #29 "Hello"',
+    ].map((line) => [line, [line + covered]] as const),
+  ] as const) {
+    const guard = replayGuard();
+    const call = act(line);
+    guard.dispatched(call, "drive");
+    guard.received(result(call, ...replies), "drive");
+    expect.soft(guard.check(undefined, act(line), "drive")?.reason, line).toContain("unknown");
+  }
+  for (const mode of ["background", "guide", "dry-run", undefined] as const) {
+    for (const [start, finish] of [
+      [mode, mode],
+      [mode, "drive"],
+      ["drive", mode],
+    ] as const) {
+      const guard = replayGuard();
+      const call = act(key);
+      guard.dispatched(call, start);
+      guard.received(result(call, receipt), finish);
+      expect(guard.check(undefined, act("focus #30"), "drive")?.reason).toContain("unknown");
     }
   }
 });
@@ -170,8 +239,9 @@ test("ambiguous Background refusals never settle replay", () => {
 for (const [mode, key, alternate, status] of [
   ["background", "press cmd+tab", "press cmd+space", backgroundRefusal],
   ["drive", "press #43", "press #42", edge],
+  ["drive", "focus #29", "focus #30", covered],
 ] as const) {
-  test(`a ${mode} refusal requires the same single act, input, call and parent`, () => {
+  test(`a ${mode} refusal for ${key} requires the same single act, input, call and parent`, () => {
     for (const fault of ["batch", "error", "call", "parent", "tool", "copy", "changed"]) {
       const guard = replayGuard();
       const call = { ...act(key), parentToolCallId: "outer" };
@@ -692,6 +762,11 @@ test("a combined retry compares contiguous edits that can share a field", () => 
     [['type "Dear "', 'say "progress"', 'type "Sam"'], "Dear Sam", true],
     [['type "Dear "', "inspect 10 20 60 30", 'type "Sam"'], "Dear Sam", true],
     [['type #3 "Dear "', "point #4", "point 30 40", 'type #3 "Sam"'], "Dear Sam", true],
+    [['type "Dear "', "point ١٢ ٣٤", 'type "Sam"'], "Dear Sam", true],
+    [['type "Dear "', 'point(１２,３４,"Note")', 'type "Sam"'], "Dear Sam", true],
+    [["press shift+h", "point #٣", "press i"], "Hi", true],
+    [['type #3 "Dear "', "point ١٢ ٣٤", 'type #4 "Sam"'], "Dear Sam", false],
+    [['type "Dear "', 'point "١٢ ٣٤"', 'type "Sam"'], "Dear Sam", false],
     [["press shift+h", "box 10 20 30 40", "clear", "press i"], "Hi", true],
     [['type "Dear "', 'point "Click the other field"', 'type "Sam"'], "Dear Sam", false],
     [['type #3 "Dear "', 'note "progress"', 'type #4 "Sam"'], "Dear Sam", false],
