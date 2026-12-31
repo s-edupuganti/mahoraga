@@ -640,6 +640,10 @@ async function submitComposerToSession(
       return { ...store.emit(), notSent: true };
     }
     attachments = editingState.restoreAttachments;
+    store.conversationState.composerAttachmentsBySession.set(
+      key,
+      cloneComposerAttachments(attachments),
+    );
     store.setQueuedComposerEditState(sessionRef, undefined);
     store.setComposerDraftForSession(sessionRef, "", "queued-message-edit");
     await store.driver.holdQueuedMessage(sessionRef, editingState.messageId, false);
@@ -661,7 +665,14 @@ async function submitComposerToSession(
       );
       if (learnedCompatibility?.status === "terminal-only") {
         store.setComposerDraftForSession(sessionRef, textInput, "command");
-        return returnToBox(store, sessionRef, textInput, [], learnedCompatibility.message);
+        return returnToBox(
+          store,
+          sessionRef,
+          textInput,
+          [],
+          learnedCompatibility.message,
+          editingState?.messageId,
+        );
       }
 
       store.beginRuntimeCommandExecution(sessionRef, resolvedRuntimeSlashCommand);
@@ -749,9 +760,10 @@ async function submitComposerToSession(
     if (options.leaveBox) {
       return { ...(await store.withSessionError(sessionRef, error)), notSent: true };
     }
-    if (editingState && !store.getQueuedComposerEditState(sessionRef)) {
+    const nowEditing = store.getQueuedComposerEditState(sessionRef);
+    if (editingState && !nowEditing) {
       store.setQueuedComposerEditState(sessionRef, editingState);
-    } else if (editingState) {
+    } else if (editingState && nowEditing?.messageId !== editingState.messageId) {
       // Another one is being changed by now. This one waits as it was, and its new text is kept.
       const { messageId, restoreDraft, restoreAttachments } = editingState;
       putInFront(store, sessionRef, restoreDraft, restoreAttachments);
@@ -1061,13 +1073,14 @@ async function runComposerCommand(
   sessionRef: SessionRef,
   commandText: string,
 ): Promise<SubmittedState | undefined> {
+  const refuse = (message: string) => {
+    const editing = store.getQueuedComposerEditState(sessionRef)?.messageId;
+    return returnToBox(store, sessionRef, commandText, [], message, editing);
+  };
   const parsed = parseComposerCommand(commandText);
   if (!parsed) {
     const message = incompleteComposerCommandMessage(commandText);
-    if (message) {
-      return { ...(await store.withSessionError(sessionRef, message)), notSent: true };
-    }
-    return undefined;
+    return message ? refuse(message) : undefined;
   }
 
   const key = sessionKey(sessionRef);
@@ -1133,8 +1146,7 @@ async function runComposerCommand(
     return finishComposerCommand(store, sessionRef, key, "Reloaded session resources");
   }
 
-  const message = `Unsupported slash command: ${commandText}`;
-  return { ...(await store.withSessionError(sessionRef, message)), notSent: true };
+  return refuse(`Unsupported slash command: ${commandText}`);
 }
 
 function appendLocalActivity(store: ComposerStore, sessionRef: SessionRef, label: string): void {

@@ -68,7 +68,9 @@ function box(on: {
       loadedTranscriptKeys: new Set(),
       boxChangesBySession: changes,
       messagesOnTheirWay: new Set(),
-      sessionCommandsBySession: new Map([[key, [{ name: "terminal", source: "extension" }]]]),
+      sessionCommandsBySession: new Map([
+        [key, ["terminal", "broken"].map((name) => ({ name, source: "extension" }))],
+      ]),
       sessionConfigBySession: new Map(),
       sessionErrorsBySession: new Map(),
       transcriptCache: new Map(),
@@ -102,7 +104,10 @@ function box(on: {
       await on.telling?.();
       return {};
     },
-    getLearnedRuntimeCommandCompatibility: () => ({ status: "terminal-only", message: "No" }),
+    getLearnedRuntimeCommandCompatibility: (_id: string, { name }: { readonly name: string }) =>
+      name === "terminal" ? { status: "terminal-only", message: "No" } : undefined,
+    beginRuntimeCommandExecution: () => undefined,
+    finishRuntimeCommandExecution: () => undefined,
     setComposerDraftForSession: (_ref: unknown, draft: string) => {
       drafts.set(key, draft);
       shown.push(draft);
@@ -244,7 +249,20 @@ test("a command that does not run here leaves the pictures that wait", async () 
 test("an incomplete command is still there after its error", async () => {
   const thread = box({});
   expect(await thread.owner.submitComposer(sessionRef, "/name")).toMatchObject({ notSent: true });
+  expect(thread.returned()).toEqual(["/name"]);
 });
+
+for (const command of ["/name", "/terminal", "/broken"])
+  test(`${command} stays in the box where it was typed, also in place of a waiting message`, async () => {
+    const thread = await changing({ sending: fail });
+    const answer = await thread.owner.submitComposer(sessionRef, command, { editing: "Mine" });
+    expect(answer).toMatchObject({ notSent: true });
+    expect(thread.drafts.get(key)).toContain(command);
+    expect(thread.returned()).toEqual([command]);
+    expect(thread.waiting()).toEqual(["Mine*", "Other"]);
+    await thread.owner.cancelQueuedComposerEdit(sessionRef);
+    expect(thread.drafts.get(key)).toBe("Draft");
+  });
 
 test("an agent's message touches neither the box nor the waiting message that a person changes", async () => {
   const thread = box({ status: "running", waiting: ["Mine"] });
@@ -337,6 +355,8 @@ test("only one waiting message is changed at a time, and it is not sent as it wa
 
 test("a page that did not know of the change yet sends its own text, and changes nothing", async () => {
   const thread = await changing();
+  // One of the waiting message, which the page did not show either.
+  thread.attachments.set(key, [picture("of the waiting message")]);
   expect(await thread.owner.submitComposer(sessionRef, "Draft")).not.toHaveProperty("notSent");
   expect(thread.returned()).toEqual([]);
   expect(thread.waiting()).toEqual(["Mine", "Other", "Draft"]);
