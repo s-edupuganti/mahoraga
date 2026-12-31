@@ -236,7 +236,12 @@ for (const [loss, stopped] of [
             await bar.getByRole("button", { name: /click 10 20/ }).click();
             // The composer has a Stop button only while it is empty.
             if (!stops) await composer.fill(DRAFT);
+            const told = () =>
+              chat.requests.filter((request) => messageOf(request) === message).flatMap(resultsOf);
             await lose(connection);
+            // Only a closed Freefall takes a moment to be missed, so there Stop meets the action
+            // itself. Elsewhere it comes once the model was told. Work stopped earlier is in #406.
+            if (stops && loss !== "closes") await expect.poll(told).toHaveLength(1);
             if (stops) await window.getByRole("button", { name: "Stop run", exact: true }).click();
             await expect.poll(status).toBe("idle");
             await comeBack(connection);
@@ -246,12 +251,8 @@ for (const [loss, stopped] of [
             await expect(composer).toHaveValue(stops ? "" : DRAFT);
             rows.push(...(LOST_ROWS[routeOf(message)] ?? []));
             await expect(rowsIn(window)).toHaveText(rows);
-            const told = chat.requests
-              .filter((request) => messageOf(request) === message)
-              .flatMap(resultsOf);
-            // A run that was stopped can end before it tells the model anything.
-            expect(told.length).toBeLessThanOrEqual(1);
-            if (!stops) expect(told[0]).toMatch(LOST_TOLD);
+            if (!stops) expect(told()).toHaveLength(1);
+            for (const text of told()) expect(text).toMatch(LOST_TOLD);
           });
         }
 
