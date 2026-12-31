@@ -285,10 +285,13 @@ export class NotificationManager {
       return;
     }
 
-    const nextRunnableCandidate = this.backgroundCandidateSessions.find((candidateSessionRef) => {
-      const candidateSession = this.sessionFromLatestState(candidateSessionRef);
-      return candidateSession?.status === "running";
-    });
+    const runnableCandidate = () =>
+      this.backgroundCandidateSessions.find(
+        (candidateSessionRef) =>
+          this.sessionFromLatestState(candidateSessionRef)?.status === "running" &&
+          this.store.hasSession(candidateSessionRef),
+      );
+    const nextRunnableCandidate = runnableCandidate();
     if (!nextRunnableCandidate) {
       return;
     }
@@ -298,16 +301,20 @@ export class NotificationManager {
     }
 
     this.permissionRequestPending = true;
+    let wanted = true;
     try {
-      await this.notificationPermissionService.ensurePermission(
-        () =>
+      await this.notificationPermissionService.ensurePermission(() => {
+        // When its thread was removed, another one can have moved to the background meanwhile.
+        wanted =
           !this.stopped &&
-          this.store.hasSession(nextRunnableCandidate) &&
+          (this.store.hasSession(nextRunnableCandidate) || runnableCandidate() !== undefined) &&
           this.latestState !== undefined &&
-          this.notificationPreferencesEnabled(this.latestState),
-      );
+          this.notificationPreferencesEnabled(this.latestState);
+        return wanted;
+      });
     } finally {
-      this.backgroundCandidateSessions = [];
+      // One that waits here can still become a reason when nothing was asked for it.
+      if (wanted) this.backgroundCandidateSessions = [];
       this.permissionRequestPending = false;
     }
   }

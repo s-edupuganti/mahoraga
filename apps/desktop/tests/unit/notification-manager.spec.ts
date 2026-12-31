@@ -4,7 +4,7 @@ import type { BrowserWindow } from "electron";
 import type { SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
 import { connections, onScreen, shown } from "../helpers/electron-stand-in";
 import type { DesktopAppStore } from "../../electron/application/app-store";
-import type { NotificationPermissionService } from "../../electron/platform/notification-permission";
+import { NotificationPermissionService } from "../../electron/platform/notification-permission";
 import { NotificationManager } from "../../electron/platform/notification-manager";
 import type { DesktopAppState, NotificationPreferences } from "../../contracts/desktop-state";
 
@@ -42,7 +42,7 @@ function onPlatform(platform: NodeJS.Platform): void {
 }
 
 /** Two threads, of which the person looks at the other one. The test ends each wait before showing. */
-function background() {
+function background(permission?: NotificationPermissionService) {
   let emit: (event: SessionDriverEvent, state: DesktopAppState) => void = () => undefined;
   let changed: (state: DesktopAppState) => void = () => undefined;
   const waits: { readonly end: () => void; readonly wanted: () => boolean }[] = [];
@@ -114,7 +114,7 @@ function background() {
   const manager = new NotificationManager(
     store,
     () => open,
-    service,
+    permission ?? service,
     async ({ sessionId }) => {
       selected.push(sessionId);
       open = window;
@@ -135,6 +135,14 @@ function background() {
     removes: () => {
       sendsEvents = false;
       list("another");
+    },
+    /** From now on these are all there are, besides the one in front. */
+    has: (threads: Readonly<Record<string, "running" | "idle">>, published = true) => {
+      sendsEvents = "work" in threads;
+      const sessions = Object.entries(threads).map(([id, status]) => ({ ...session(id), status }));
+      const workspaces = [{ id: "one", sessions: [...sessions, session("another")] }];
+      state = { ...state, workspaces } as unknown as DesktopAppState;
+      if (published) changed(state);
     },
     /** Its first event can come before the state has it. */
     isNotListedYet: () => list("another"),
@@ -414,3 +422,79 @@ for (const [when, change] of [
     expect(all.questions[0]!()).toBe(false);
     all.stop();
   });
+
+test.describe("work that moves to the background while macOS is looked at for another thread", () => {
+  /** "work" is the reason to look, and "second" goes to the background before the look has ended. */
+  function lookedAtFor() {
+    let asked = 0;
+    const looks: (() => void)[] = [];
+    const service = new NotificationPermissionService(() => null, {
+      read: () => new Promise((resolve) => looks.push(() => resolve("default"))),
+      request: () => {
+        asked += 1;
+        return Promise.resolve("asked");
+      },
+    });
+    const all = background(service);
+    all.has({ work: "running", second: "running" });
+    all.opens("work");
+    all.opens("second");
+    all.opens("another");
+    expect(looks, "one look for both").toHaveLength(1);
+    return {
+      ...all,
+      asked: () => asked,
+      endLook: async () => {
+        for (const end of looks.splice(0)) end();
+        await turn();
+      },
+      stop: () => {
+        all.stop();
+        service.dispose();
+      },
+    };
+  }
+  type Looked = ReturnType<typeof lookedAtFor>;
+
+  for (const [left, change, asks] of [
+    ["the other one still works", (all: Looked) => all.has({ second: "running" }), 1],
+    [
+      "the other one is in front again",
+      (all: Looked) => {
+        all.opens("second");
+        all.has({ second: "running" });
+      },
+      0,
+    ],
+    ["the other one was removed too", (all: Looked) => all.has({}), 0],
+    ["the other one was removed just now", (all: Looked) => all.has({}, false), 0],
+  ] as const)
+    test(`asks ${asks === 1 ? "once" : "nothing"} when the first was removed and ${left}`, async () => {
+      const all = lookedAtFor();
+      change(all);
+      await all.endLook();
+      expect(all.asked()).toBe(asks);
+      // Nothing that happens later asks a second time, or for one that is gone.
+      all.opens("another");
+      all.has({ second: "idle" });
+      all.has({});
+      await all.endLook();
+      expect(all.asked()).toBe(asks);
+      all.stop();
+    });
+
+  test("asks when the other one works again after the first was removed", async () => {
+    const all = lookedAtFor();
+    all.has({ second: "idle" });
+    await all.endLook();
+    expect(all.asked()).toBe(0);
+    all.has({ second: "running" });
+    await all.endLook();
+    expect(all.asked()).toBe(1);
+    all.has({ second: "idle" });
+    all.has({ second: "running" });
+    await all.endLook();
+    expect(all.asked()).toBe(1);
+    all.stop();
+  });
+});

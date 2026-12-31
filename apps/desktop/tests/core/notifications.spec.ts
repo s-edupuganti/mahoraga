@@ -1,11 +1,13 @@
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  chooseThreadGrouping,
   emitTestSessionEvent,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  selectSession,
 } from "../helpers/electron-app";
 import {
   emitAttentionRequest,
@@ -238,11 +240,10 @@ test("logs an attention-needed notification and blue dot for a focused different
 test("a removed thread notifies nobody, and one that was only unloaded still does", async () => {
   const userDataDir = await makeUserDataDir();
   const notificationLogPath = join(userDataDir, "notifications.jsonl");
+  const removedPath = await makeWorkspace("notifications-removed-workspace");
+  const keptPath = await makeWorkspace("notifications-kept-workspace");
   const harness = await launchDesktop(userDataDir, {
-    initialWorkspaces: [
-      await makeWorkspace("notifications-removed-workspace"),
-      await makeWorkspace("notifications-kept-workspace"),
-    ],
+    initialWorkspaces: [removedPath, keptPath],
     notificationLogPath,
     testMode: "background",
     envOverrides: { PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "granted" },
@@ -250,16 +251,40 @@ test("a removed thread notifies nobody, and one that was only unloaded still doe
 
   try {
     const window = await harness.firstWindow();
+    const folder = (path: string) =>
+      window
+        .getByTestId("workspace-list")
+        .getByRole("button", { name: basename(path), exact: true });
+    const choose = async (path: string) => {
+      await folder(path).click();
+      await expect
+        .poll(async () => {
+          const { workspaces, selectedWorkspaceId } = await getDesktopState(window);
+          return workspaces.find(({ id }) => id === selectedWorkspaceId)?.path;
+        })
+        .toBe(path);
+    };
+    await chooseThreadGrouping(window, "workspace");
+    await choose(removedPath);
     const removed = await createThread(window, "Removed Session");
-    const { workspaceId } = removed.sessionRef;
-    const kept = (await getDesktopState(window)).workspaces.find(({ id }) => id !== workspaceId);
-    await window.evaluate((id) => globalThis.window.piApp.selectWorkspace(id), kept!.id);
+    await choose(keptPath);
     const unloaded = await createThread(window, "Unloaded Session");
     await createThread(window, "Other Session");
-    expect(unloaded.sessionRef.workspaceId).toBe(kept!.id);
+    await selectSession(window, "Removed Session");
+    await selectSession(window, "Other Session");
 
-    await window.evaluate((id) => globalThis.window.piApp.removeWorkspace(id), workspaceId);
-    expect((await getDesktopState(window)).workspaces.map(({ id }) => id)).toEqual([kept!.id]);
+    const confirmed = window.waitForEvent("dialog").then((dialog) => dialog.accept());
+    await window
+      .getByRole("button", { name: `Workspace actions for ${basename(removedPath)}` })
+      .click();
+    await Promise.all([
+      window.locator(".workspace-menu").getByRole("button", { name: "Remove" }).click(),
+      confirmed,
+    ]);
+    await expect(folder(removedPath)).toHaveCount(0);
+    await expect(window.locator(".session-row", { hasText: "Removed Session" })).toHaveCount(0);
+    await expect(window.locator(".chat-header__title")).toHaveText("Other Session");
+
     await emitCompletedEvent(harness, removed, "Removed");
     await emitTestSessionEvent(harness, {
       type: "sessionClosed",
