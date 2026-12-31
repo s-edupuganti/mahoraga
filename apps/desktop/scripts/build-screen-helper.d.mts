@@ -16,4 +16,5 @@ export function driverArchive(options?: {
 export function buildScreenHelper(options?: {
   readonly app?: string;
   readonly findDriver?: () => Promise<string>;
+  readonly fromSource?: boolean;
 }): Promise<void>;

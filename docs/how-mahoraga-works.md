@@ -63,6 +63,10 @@ Only the newest screen picture goes to the model. Older ones are saved beside th
 
 A run that a test starts or Playwright drives never reaches those permissions. It gets a stand-in (`electron/application/built-in-screen-driver.ts`). It gets no screen helper either, unless `MAHORAGA_SCREEN_HELPER_PATH` names one.
 
+The screen helper (`resources/screen-helper.swift`) takes commands only from Mahoraga itself. They have to come over its standard input, from the process that started it. That process has to be the main program of the app the helper is in, with its signature intact. If the helper is signed with a certificate, the app needs the same one. Everything else is refused with a reason, also when macOS gives no answer.
+
+So the packed helper refuses a run from source. `node apps/desktop/scripts/build-screen-helper.mjs --from-source` builds one for `MAHORAGA_SCREEN_HELPER_PATH`, at `apps/desktop/build/native/from-source/Mahoraga Screen.app`. It takes commands from the Electron in the same checkout, and from nothing else.
+
 `apps/desktop/tests/core/mahoraga-mvp-walkthrough.spec.ts` walks through the whole product in one thread, with a stand-in model and a stand-in Freefall. It is the best place to see the parts working together.
 
 ## Bringing in pi-gui's changes
