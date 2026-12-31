@@ -12,13 +12,17 @@ import type {
   SessionTreeNodeSnapshot,
   SessionTreeSnapshot,
 } from "@pi-gui/session-driver/types";
-import { trapDialogFocus } from "../../ui/dialog-focus";
+import { useTranslation } from "../../i18n";
+import { APP_WINDOW, trapDialogFocus } from "../../ui/dialog-focus";
 import { ChevronDownIcon, ChevronRightIcon } from "../../ui/icons";
+import { useWaits } from "../../ui/waiting-window";
 
 interface TreeModalProps {
   readonly tree?: SessionTreeSnapshot;
   readonly loading: boolean;
   readonly submitting: boolean;
+  /** Whether somebody tried to close it when the switch could no longer be taken back. */
+  readonly hasBegun: boolean;
   readonly error?: string;
   readonly onClose: () => void;
   readonly onNavigate: (targetId: string, options?: NavigateSessionTreeOptions) => void;
@@ -62,10 +66,12 @@ export function TreeModal({
   tree,
   loading,
   submitting,
+  hasBegun,
   error,
   onClose,
   onNavigate,
 }: TreeModalProps) {
+  const { t } = useTranslation();
   const [step, setStep] = useState<"select" | "summary">("select");
   const [search, setSearch] = useState("");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -77,6 +83,7 @@ export function TreeModal({
   const listRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const customInstructionsRef = useRef<HTMLTextAreaElement | null>(null);
+  const waits = useWaits(submitting, dialogRef);
 
   useEffect(() => {
     if (!tree) {
@@ -115,6 +122,8 @@ export function TreeModal({
       if (!dialog || !(target instanceof Node) || dialog.contains(target)) {
         return;
       }
+      // The question that this window waits under.
+      if (waits && target instanceof Element && target.closest(APP_WINDOW)) return;
 
       // Tab handling keeps keyboard navigation inside; this also contains delayed programmatic focus.
       if (step === "select" && !loading && tree && searchRef.current) {
@@ -135,7 +144,7 @@ export function TreeModal({
     return () => {
       document.removeEventListener("focusin", handleFocusIn);
     };
-  }, [loading, step, summaryMode, tree]);
+  }, [loading, step, summaryMode, tree, waits]);
 
   const displayRows = useMemo(
     () => (tree ? buildVisibleRows(tree.nodes, expandedIds, search, tree.leafId) : []),
@@ -195,6 +204,11 @@ export function TreeModal({
     };
   }, [autoScrollRequest, displayRows, step]);
 
+  const goBackOrClose = () => {
+    if (step === "summary" && !submitting) setStep("select");
+    else onClose();
+  };
+
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Tab") {
       trapDialogFocus(event, dialogRef.current);
@@ -203,14 +217,7 @@ export function TreeModal({
 
     if (event.key === "Escape") {
       event.preventDefault();
-      if (submitting) {
-        return;
-      }
-      if (step === "summary") {
-        setStep("select");
-        return;
-      }
-      onClose();
+      goBackOrClose();
       return;
     }
 
@@ -297,7 +304,7 @@ export function TreeModal({
     <div
       className="tree-modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target !== event.currentTarget || step !== "select" || submitting) {
+        if (event.target !== event.currentTarget || (step !== "select" && !submitting)) {
           return;
         }
         onClose();
@@ -306,6 +313,7 @@ export function TreeModal({
       <div
         aria-modal="true"
         className="tree-modal"
+        data-waits={waits}
         data-testid="tree-modal"
         ref={dialogRef}
         role="dialog"
@@ -322,15 +330,8 @@ export function TreeModal({
           <button
             aria-label="Close tree modal"
             className="tree-modal__close"
-            disabled={submitting}
             type="button"
-            onClick={() => {
-              if (step === "summary") {
-                setStep("select");
-                return;
-              }
-              onClose();
-            }}
+            onClick={goBackOrClose}
           >
             ×
           </button>
@@ -504,20 +505,18 @@ export function TreeModal({
 
             <div className="tree-modal__footer">
               <div className="tree-modal__hint">
-                {submitting
-                  ? "Switching branches…"
-                  : summaryMode === "none"
-                    ? "The current branch will be left as-is."
-                    : "The summary will be attached to the branch you switch to."}
+                <span role="status">{hasBegun ? t("historyWindow.begun") : null}</span>
+                {hasBegun
+                  ? null
+                  : submitting
+                    ? "Switching branches…"
+                    : summaryMode === "none"
+                      ? "The current branch will be left as-is."
+                      : "The summary will be attached to the branch you switch to."}
               </div>
               <div className="tree-modal__actions">
-                <button
-                  className="button button--secondary"
-                  disabled={submitting}
-                  type="button"
-                  onClick={() => setStep("select")}
-                >
-                  Back
+                <button className="button button--secondary" type="button" onClick={goBackOrClose}>
+                  {submitting ? t("settings.common.cancel") : "Back"}
                 </button>
                 <button
                   className="button button--primary"

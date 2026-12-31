@@ -1,4 +1,5 @@
 import { wasHeldBack } from "./held-step";
+import { builtInScreenStepKind, builtInScreenTool } from "./screen-driver-tools";
 import { displayOnlyStep, freefallStepOf, screenOutcomeOf } from "./screen-outcome";
 import {
   SCREEN_LOOK_TOOLS,
@@ -724,6 +725,11 @@ function inputField(input: unknown, field: string): unknown {
 function screenReason(step: Step): string | undefined {
   // Its steps have rows and marks of their own.
   if (step.toolName === SCREEN_WORK) return undefined;
+  const builtIn = builtInScreenTool(step.toolName);
+  if (builtIn !== undefined) {
+    const kind = builtInScreenStepKind(builtIn, step.input);
+    if (kind !== "act" && kind !== "drive") return undefined;
+  }
   const tool = screenToolName(step.toolName);
   if (tool !== undefined && (SCREEN_LOOK_TOOLS.has(tool) || tool === "set_mode")) {
     return undefined;

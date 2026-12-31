@@ -1,9 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
+import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { PermissionLevel } from "../../contracts/mahoraga";
+import { CHROME_READ, CHROME_WINDOWS, CLICKED } from "./screen-driver-results";
 
 const bash = (command: string) => undoMarkOf({ toolName: "bash", input: { command } });
 const screen = (tool: string, input: unknown = {}) =>
@@ -509,5 +511,30 @@ test("only waiting or drawing never gets an undo mark, but contrary input still 
       ["point 1 2", "click 1 2"],
       ["point 1 2 (ok)", "click 1 2 (denied: risk 1.00 (not confirmed))"],
     ),
+  ).toBeUndefined();
+});
+
+test("a built-in screen step is marked only when it can act", () => {
+  const mark = (tool: string, input: unknown = {}, text = "", status = "success" as const) =>
+    undoMarkOf({
+      toolName: builtInScreenToolName(tool),
+      input,
+      status,
+      output: { content: [{ type: "text", text }] },
+    });
+  const click = { pid: 1663, window_id: 240, element_token: "s00000001:11" };
+  const hover = { tool: "hover", args: { x: 1, y: 2 } };
+  expect(mark("list_windows", {}, CHROME_WINDOWS)).toBeUndefined();
+  expect(mark("get_window_state", { pid: 1663 }, CHROME_READ)).toBeUndefined();
+  expect(mark("get_window_state", { screenshot_out_file: "/tmp/a.png" })).toBeUndefined();
+  expect(mark("hover", { x: 1, y: 2 })).toBeUndefined();
+  expect(mark("run_steps", { steps: [hover], observe: {} })).toBeUndefined();
+  const marked = "May have acted in a live app";
+  expect(mark("click", click, CLICKED)).toBe(marked);
+  expect(mark("kill_app", { pid: 1 })).toBe(marked);
+  expect(mark("run_steps", { steps: [hover, { tool: "click", args: click }] })).toBe(marked);
+  expect(mark("summon_dragon")).toBe(marked);
+  expect(
+    undoMarkOf({ toolName: builtInScreenToolName("click"), input: click, status: "running" }),
   ).toBeUndefined();
 });
