@@ -118,6 +118,24 @@ async function goBack() {
   await historyWindow().getByRole("button", { name: "Switch branch" }).click();
 }
 
+/**
+ * Puts the moment from which a window at work counts as one that waits into the hands of the test.
+ * Returns what brings it about.
+ */
+async function holdWait() {
+  await window.evaluate(() => {
+    const set = globalThis.setTimeout;
+    const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms !== 400) return set.call(globalThis, then, ms, ...rest);
+      Object.assign(globalThis, { setTimeout: set, endWait: then });
+      return -1;
+    };
+    Object.assign(globalThis, { setTimeout: later });
+  });
+  return () =>
+    window.evaluate(() => (globalThis as typeof globalThis & { endWait: () => void }).endWait());
+}
+
 const threads = async () =>
   (await getDesktopState(window)).workspaces.flatMap(({ sessions }) => sessions).length;
 
@@ -254,8 +272,19 @@ test("a question waits under a window that does not wait itself", async () => {
   await expect(question()).toHaveAttribute("data-ready", "false");
   await expect(window.getByTestId("fork-modal-confirm")).toBeFocused();
 
-  // Once the fork waits too, the question is what everything waits for.
+  // Most forks are done sooner than this, and nothing has to come in front of those.
+  const seemsToWait = await holdWait();
   await window.getByTestId("fork-modal-confirm").click();
+  await expect(forkWindow()).toContainText("Forking…");
+  await window.evaluate(async () => {
+    for (let frames = 0; frames < 4; frames += 1)
+      await new Promise<unknown>((done) => requestAnimationFrame(done));
+  });
+  await expect(question()).toHaveAttribute("data-ready", "false");
+  await expect(forkWindow()).toBeFocused();
+
+  // Once the fork waits too, the question is what everything waits for.
+  await seemsToWait();
   await expect(question()).toBeFocused();
   await expect(question()).toHaveAttribute("data-ready", "true");
   await yes().click();
