@@ -46,12 +46,15 @@ function valueOf(line, operation) {
 }
 
 /** One request on a connection of its own: a line of JSON out, a line of JSON back. */
-export function ask(home, port, request, timeoutMs, { redact = false } = {}) {
+export function ask(home, port, request, timeoutMs, { redact = false, beforeWrite } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let bytes = 0;
     const socket = createConnection(controlFile(home, port, "sock"));
+    let finished = false;
     const finish = (settle) => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
       socket.destroy();
       try {
@@ -73,8 +76,18 @@ export function ask(home, port, request, timeoutMs, { redact = false } = {}) {
       finish(() =>
         valueOf(Buffer.concat(chunks).toString("utf8"), redact ? request.op : undefined),
       );
-    socket.on("connect", () => {
-      socket.write(`${JSON.stringify({ ...request, token: readToken(home, port) })}\n`);
+    socket.once("connect", () => {
+      if (finished) return;
+      try {
+        const line = `${JSON.stringify({ ...request, token: readToken(home, port) })}\n`;
+        // Only a synchronous, positive check can release the pending write.
+        if (beforeWrite !== undefined && beforeWrite() !== true) {
+          return fail("The page changed before the action could be sent.");
+        }
+        if (!finished) socket.write(line);
+      } catch {
+        fail("Freefall's request could not be completed. Do not retry.");
+      }
     });
     socket.on("data", (chunk) => {
       chunks.push(chunk);

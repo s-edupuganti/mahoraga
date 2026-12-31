@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -10,12 +11,33 @@ import { pathToFileURL } from "node:url";
 const dir = mkdtempSync(join(tmpdir(), "batch-evidence-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 copyFileSync(new URL("./lab.mjs", import.meta.url), join(dir, "lab.mjs"));
+// Run the real control.ask against a synthetic connection. Replace the import
+// before loading the copy so even a broken test cannot open a socket.
+const control = readFileSync(new URL("./control.mjs", import.meta.url), "utf8");
+const net = 'import { createConnection } from "node:net";';
+assert.ok(control.includes(net));
+writeFileSync(
+  join(dir, "wire.mjs"),
+  control.replace(
+    net,
+    `
+  let createConnection;
+  export function connectWith(connect, ...args) {
+    createConnection = connect;
+    try { return ask(...args); } finally { createConnection = undefined; }
+  }`,
+  ),
+);
 writeFileSync(
   join(dir, "control.mjs"),
   `
-  export class LabError extends Error {}
+  import { connectWith, LabError } from "./wire.mjs";
+  export { LabError };
   export const findFreefall = () => 1;
-  export const ask = (respond, _port, request) => respond(request);
+  export const ask = (respond, port, request, timeout, options) =>
+    request.lines?.length > 1
+      ? connectWith(respond.connect, ${JSON.stringify(dir)}, port, request, timeout, options)
+      : respond(request);
 `,
 );
 writeFileSync(
@@ -37,6 +59,7 @@ writeFileSync(
 `,
 );
 const { runLab } = await import(pathToFileURL(join(dir, "lab.mjs")));
+const { connectWith, LabError } = await import(pathToFileURL(join(dir, "wire.mjs")));
 
 async function trial({
   mode = "drive",
@@ -46,7 +69,10 @@ async function trial({
   earlyMatch = false,
   refused = false,
   monitorError = false,
+  earlyMonitorError = false,
   beforeDispatch,
+  connecting,
+  missingAtWrite = false,
   missingLatest = false,
   noEffect = false,
 } = {}) {
@@ -77,6 +103,7 @@ async function trial({
   };
   const openPage = async (page) => {
     let omitLatest = false;
+    page.latest = () => (missingAtWrite ? undefined : latest);
     page.next = () => {
       const aimed = publish({ ...report, n: ++report.n });
       omitLatest = missingLatest && aimed.inputFocused && batch + 1 === at;
@@ -91,7 +118,13 @@ async function trial({
     page.waitFor = (fits) =>
       new Promise((resolve, reject) => {
         if (!omitLatest && fits(latest)) return resolve(latest);
-        if (monitorError && latest.inputFocused) return reject(new Error("private page error"));
+        if (latest.inputFocused && earlyMonitorError)
+          return reject(new Error("private page error"));
+        if (latest.inputFocused && monitorError) {
+          // Once the write starts, fail before its delayed acknowledgement.
+          setImmediate(() => reject(new Error("private page error")));
+          return;
+        }
         const done = (sample) => {
           clearImmediate(timeout);
           watchers.delete(watcher);
@@ -153,8 +186,105 @@ async function trial({
     if (refused && lines.length > 1) return [];
     return lines.map((line) => line + " (ok)");
   };
+  let writes = 0;
+  home.connect = () => {
+    const socket = new EventEmitter();
+    socket.destroy = () => {};
+    socket.write = (line) => {
+      writes++;
+      home(JSON.parse(line)).then(
+        (value) => socket.emit("data", Buffer.from(JSON.stringify({ value }) + "\n")),
+        () => socket.emit("error"),
+      );
+    };
+    queueMicrotask(() => {
+      if (connecting && batch + 1 === at) {
+        for (const update of connecting(report)) {
+          report = { ...report, n: report.n + 1, ...update };
+          publish(report);
+        }
+      }
+      socket.emit("connect");
+    });
+    return socket;
+  };
   const result = await runLab({ home, settleMs: 0, batchRepeats: 2, openPage });
-  return { ...result, actions };
+  return { ...result, actions, writes };
+}
+
+for (const [reason, connecting, at = 1] of [
+  ["word already present", (r) => [{ edits: r.edits + 1, inputValue: "verified" }]],
+  ["same-value edit", (r) => [{ edits: r.edits + 1 }], 2],
+  ["temporary field blur", () => [{ inputFocused: false }, { inputFocused: true }]],
+  ["temporarily hidden page", () => [{ visible: false }, { visible: true }]],
+  ["moved field", (r) => [{ input: { ...r.input, x: 3 } }]],
+]) {
+  test(`no batch write after ${reason} while connecting`, async () => {
+    const { writes, passed, card, actions } = await trial({ connecting, at, noEffect: true });
+    assert.deepEqual(
+      [writes, passed, card.batchPassedCount, actions],
+      [at - 1, false, at - 1, Array(at - 1).fill("batch")],
+    );
+  });
+}
+
+test("a heartbeat while connecting still permits one write per valid batch", async () => {
+  const { writes, passed, card } = await trial({ connecting: () => [{}], at: 1 });
+  assert.deepEqual([writes, passed, card.batchPassedCount], [2, true, 2]);
+});
+
+test("a missing latest sample and a failed monitor both veto the pending write", async () => {
+  for (const options of [{ missingAtWrite: true }, { earlyMonitorError: true }]) {
+    const { writes, passed, card, actions } = await trial({
+      connecting: () => [],
+      at: 1,
+      ...options,
+    });
+    assert.deepEqual([writes, passed, card.batchPassedCount, actions], [0, false, 0, []]);
+  }
+});
+
+test("an unchanged but late connection cannot send against a stale aim", async (t) => {
+  const connecting = () => {
+    const late = performance.now() + 3_000;
+    t.mock.method(performance, "now", () => late);
+    return [{}];
+  };
+  const { writes, passed, card, actions } = await trial({ connecting, at: 1 });
+  assert.deepEqual([writes, passed, card.batchPassedCount, actions], [0, false, 0, []]);
+});
+
+for (const failure of ["before connect", "during the check", "throwing check"]) {
+  test(`connection failure (${failure}) never writes or publishes private details`, async () => {
+    const socket = new EventEmitter();
+    let writes = 0,
+      closed = 0,
+      checks = 0;
+    socket.destroy = () => closed++;
+    socket.write = () => writes++;
+    const result = connectWith(() => socket, dir, 1, { op: "act" }, 30_000, {
+      beforeWrite: () => {
+        checks++;
+        if (failure === "during the check") {
+          socket.emit("error");
+          return true;
+        }
+        throw new Error("private reason");
+      },
+    });
+    if (failure === "before connect") socket.emit("error");
+    socket.emit("connect");
+    // Simulate a late event even after destruction.
+    socket.emit("connect");
+    socket.emit("end");
+    await assert.rejects(result, (error) => {
+      assert.ok(error instanceof LabError);
+      assert.doesNotMatch(error.message, /private reason/);
+      if (failure !== "throwing check") assert.match(error.message, /not running/);
+      return true;
+    });
+    assert.deepEqual([writes, closed, checks], [0, 1, failure === "before connect" ? 0 : 1]);
+  });
 }
 
 for (const [reason, change] of [

@@ -119,7 +119,7 @@ async function watchBatch(page, mode, report, word, send) {
   let lost = false;
   let deadline;
   const inspect = (sample) => {
-    // The first report predates dispatch. Allow a heartbeat only if the field,
+    // Until the socket write, allow a heartbeat only if the field,
     // event counters and geometry are still exactly what we aimed at.
     if (
       !fieldContinues(latest ?? report, sample, mode) ||
@@ -134,22 +134,29 @@ async function watchBatch(page, mode, report, word, send) {
   // inspect every interim report. waitFor has no cancel operation, so use
   // short, renewable windows and drain the last one even on receipt failure.
   const duringAction = async () => {
-    while (deadline === undefined && !lost) await page.waitFor(inspect, 25);
+    try {
+      while (deadline === undefined && !lost) await page.waitFor(inspect, 25);
+    } catch {
+      lost = true;
+    }
   };
-  const watching = duringAction().catch(() => {
-    lost = true;
-  });
+  const watching = duringAction();
   try {
-    // waitFor checks the latest report synchronously. Require that evidence
-    // and count only edits newer than it.
+    // waitFor samples synchronously, but connecting can take time. Keep the
+    // original aim intact until the last synchronous check before writing.
     if (lost || !latest) return;
-    before = latest;
-    await send();
+    const sendBy = performance.now() + PAGE_MS;
+    await send(() => {
+      if (lost || before || deadline !== undefined) return false;
+      if (inspect(page.latest()) || performance.now() >= sendBy) return false;
+      before = latest;
+      return true;
+    });
   } finally {
     deadline = performance.now() + PAGE_MS;
     await watching;
   }
-  if (lost) return;
+  if (lost || !before) return;
   const match = await page.waitFor(inspect, Math.max(0, deadline - performance.now()));
   const after = match ?? (await page.next(PAGE_MS));
   if (
@@ -170,7 +177,8 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
   const startedAt = performance.now();
   const options = { redact: true };
   const port = await findFreefall(home, options);
-  const send = (request, timeout) => ask(home, port, request, timeout, options);
+  const send = (request, timeout, beforeWrite) =>
+    ask(home, port, request, timeout, { ...options, beforeWrite });
   const rows = [];
   const card = {
     freefallPort: port,
@@ -199,8 +207,8 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
     if (mode !== card.mode) throw new LabError("Freefall's mode was changed during the run.");
     return { seq, jpeg };
   };
-  const act = async (lines) => {
-    const replies = await send({ op: "act", lines }, ACT_MS);
+  const act = async (lines, beforeWrite) => {
+    const replies = await send({ op: "act", lines }, ACT_MS, beforeWrite);
     checkReceipts(lines, replies, card.mode);
   };
 
@@ -363,8 +371,8 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
           // Another word each time, so one left from the last batch does not pass for this one.
           const word = number === 1 ? "verified" : `verified-${number}`;
           const lines = ['type "mahoraga-ok"', "press cmd+a", `type "${word}"`];
-          const evidence = await watchBatch(page, card.mode, report, word, () =>
-            act(paced([`click ${x} ${y}`, ...lines], paceMs)),
+          const evidence = await watchBatch(page, card.mode, report, word, (beforeWrite) =>
+            act(paced([`click ${x} ${y}`, ...lines], paceMs), beforeWrite),
           );
           if (!evidence) {
             throw new LabError(`Batch ${number} lost focus or lacked fresh field evidence.`);
