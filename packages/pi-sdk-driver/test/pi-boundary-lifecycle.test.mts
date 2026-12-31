@@ -1281,6 +1281,82 @@ for (const phase of [
   );
 }
 
+for (const phase of ["model change", "reload", "removal timeout", "restore"]) {
+  await test(
+    `failed workspace removal respects a deferred archive after ${phase}`,
+    { timeout: 15_000 },
+    async (t) => {
+      const entered = gate(),
+        finish = gate(),
+        holder = gate();
+      let starts = 0,
+        quits = 0;
+      const pause = async () => {
+        entered.release();
+        await finish.promise;
+      };
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        (pi) => {
+          pi.on("session_start", async () => {
+            if (++starts === 2 && phase === "reload") await pause();
+          });
+          if (phase !== "reload") pi.on("model_select", pause);
+          pi.on("session_shutdown", (event) => {
+            if (event.reason === "quit") quits++;
+          });
+        },
+        (catalog) => {
+          t.mock.method(catalog.workspaces, "deleteWorkspace", async () => {
+            throw new Error("synthetic catalog failure");
+          });
+          return catalog;
+        },
+      );
+      const mutation =
+        phase === "reload"
+          ? h.driver.reloadSession(h.ref)
+          : h.driver.setSessionModel(h.ref, { provider: "boundary-test", modelId: "other" });
+      await entered.promise;
+      await h.driver.archiveSession(h.ref);
+      if (phase === "restore") await h.driver.unarchiveSession(h.ref);
+      const timeout = phase === "removal timeout";
+      const { supervisor } = h.driver as unknown as {
+        supervisor: { trackRuntimeWork: (id: string, load: () => Promise<void>) => Promise<void> };
+      };
+      const pending = timeout
+        ? supervisor.trackRuntimeWork(h.ref.workspaceId, () => holder.promise)
+        : undefined;
+      try {
+        if (timeout) t.mock.timers.enable({ apis: ["setTimeout"] });
+        const refusal = assert.rejects(
+          h.driver.removeWorkspace(h.ref.workspaceId),
+          timeout ? /still busy/ : /synthetic catalog failure/,
+        );
+        finish.release();
+        await mutation;
+        if (timeout) t.mock.timers.tick(10_000);
+        await refusal;
+      } finally {
+        if (timeout) t.mock.timers.reset();
+        holder.release();
+        await pending;
+      }
+      const reopened = await h.driver.openSession(h.ref);
+      if (phase === "restore") {
+        assert.equal(reopened.archivedAt, undefined);
+        assert.equal(quits, 0);
+        assert.equal(starts, 1);
+        return;
+      }
+      assert.ok(reopened.archivedAt);
+      assert.equal(quits, 1);
+      assert.equal(starts, phase === "reload" ? 3 : 2);
+    },
+  );
+}
+
 for (const phase of ["restore", "archive", "cold restore", "cold archive", "second restore"]) {
   const archive = phase.endsWith("archive");
   await test(
@@ -1467,6 +1543,154 @@ for (const unavailable of ["", "provider", "credentials"]) {
     },
   );
 }
+
+async function openOtherWriter(h: Awaited<ReturnType<typeof fixture>>) {
+  await h.driver.archiveSession(h.ref);
+  const { supervisor } = h.driver as unknown as {
+    supervisor: { records: Map<string, { archiveShutdown?: Promise<void> }> };
+  };
+  await [...supervisor.records.values()][0]?.archiveShutdown;
+  const writer = h.restartedDriver();
+  await writer.openSession(h.ref);
+  return writer;
+}
+
+for (const unavailable of ["provider", "credentials"]) {
+  await test(
+    `another writer's selected model cannot fall back without its ${unavailable}`,
+    { timeout: 15_000 },
+    async (t) => {
+      const calls: string[] = [];
+      const starts: string[] = [];
+      const h = await fixture(
+        t,
+        (model) => {
+          calls.push(model.id);
+          return response(model, "ok");
+        },
+        (pi) => {
+          pi.on("session_start", (_event, ctx) => {
+            starts.push(ctx.model?.id ?? "none");
+          });
+        },
+      );
+      await h.driver.sendUserMessage(h.ref, { text: "first" });
+      await h.until(() => h.completions().length === 1);
+      const writer = await openOtherWriter(h);
+      await writer.setSessionModel(h.ref, { provider: "z-selected", modelId: "chosen" });
+      await writer.closeSession(h.ref);
+
+      const path = join(h.root, "agent", "models.json");
+      const saved = await readFile(path, "utf8");
+      const config = JSON.parse(saved) as { providers: Record<string, { apiKey?: string }> };
+      const selected = config.providers["z-selected"];
+      assert.ok(selected);
+      if (unavailable === "provider") delete config.providers["z-selected"];
+      else delete selected.apiKey;
+      await writeFile(path, JSON.stringify(config));
+      await h.driver.unarchiveSession(h.ref);
+      await assert.rejects(h.driver.openSession(h.ref), /selected model/i);
+      await assert.rejects(h.driver.sendUserMessage(h.ref, { text: "blocked" }), /selected model/i);
+      assert.deepEqual(starts, ["scripted"]);
+      assert.deepEqual(calls, ["scripted"]);
+
+      await writeFile(path, saved);
+      await h.driver.openSession(h.ref);
+      await h.driver.sendUserMessage(h.ref, { text: "next" });
+      await h.until(() => h.completions().length === 2);
+      assert.deepEqual(starts, ["scripted", "chosen"]);
+      assert.deepEqual(calls, ["scripted", "chosen"]);
+    },
+  );
+}
+
+for (const change of ["model", "thinking", "blank model", "title"]) {
+  await test(
+    `archived thread uses the right selection after another writer changes ${change}`,
+    { timeout: 15_000 },
+    async (t) => {
+      const h = await fixture(t, (model) => response(model, "ok"));
+      const blank = change === "blank model";
+      if (!blank) {
+        await h.driver.setSessionModel(h.ref, { provider: "z-selected", modelId: "chosen" });
+        await h.driver.setSessionThinkingLevel(h.ref, "high");
+        await h.driver.sendUserMessage(h.ref, { text: "first" });
+        await h.until(() => h.completions().length === 1);
+        // A title-only write must not discard the unpersisted runtime choice.
+        if (change === "title") h.currentSession().agent.state.thinkingLevel = "low";
+      }
+      const writer = await openOtherWriter(h);
+      if (change === "title") await writer.renameSession(h.ref, "Renamed");
+      else if (change === "thinking") await writer.setSessionThinkingLevel(h.ref, "low");
+      else await writer.setSessionModel(h.ref, { provider: "boundary-test", modelId: "other" });
+      await writer.closeSession(h.ref);
+      if (change === "model") {
+        // The former provider is no longer available. Reopening must not resolve it.
+        const path = join(h.root, "agent", "models.json");
+        const config = JSON.parse(await readFile(path, "utf8")) as {
+          providers: Record<string, unknown>;
+        };
+        delete config.providers["z-selected"];
+        await writeFile(path, JSON.stringify(config));
+      }
+      await h.driver.unarchiveSession(h.ref);
+      await h.driver.openSession(h.ref);
+      const switched = change === "model" || blank;
+      assert.equal(h.currentSession().model?.id, switched ? "other" : "chosen");
+      assert.equal(h.currentSession().thinkingLevel, switched ? "off" : "low");
+    },
+  );
+}
+
+await test(
+  "an archive during reopen baseline refresh keeps the newer retirement",
+  { timeout: 15_000 },
+  async (t) => {
+    let starts = 0;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_start", async () => {
+          pi.setActiveTools(++starts === 2 ? ["read"] : ["read", "edit"]);
+        });
+      },
+      undefined,
+      ["read", "edit"],
+    );
+    await h.driver.setSessionModel(h.ref, { provider: "z-selected", modelId: "chosen" });
+    await h.driver.setSessionThinkingLevel(h.ref, "high");
+    await h.driver.archiveSession(h.ref);
+    await h.driver.unarchiveSession(h.ref);
+
+    const reading = gate();
+    const resume = gate();
+    const { supervisor } = h.driver as unknown as {
+      supervisor: { statMtimeMs: () => Promise<number | undefined> };
+    };
+    t.mock.method(supervisor, "statMtimeMs", async () => {
+      reading.release();
+      await resume.promise;
+      return undefined;
+    });
+    const opening = h.driver.openSession(h.ref);
+    await reading.promise;
+    try {
+      assert.deepEqual(h.currentSession().getActiveToolNames(), ["read"]);
+      await h.driver.archiveSession(h.ref);
+    } finally {
+      resume.release();
+    }
+    const [result] = await Promise.allSettled([opening]);
+    await h.driver.unarchiveSession(h.ref);
+    await h.driver.openSession(h.ref);
+    assert.deepEqual(h.currentSession().getActiveToolNames(), ["read"]);
+    assert.equal(h.currentSession().model?.id, "chosen");
+    assert.equal(h.currentSession().thinkingLevel, "high");
+    assert.equal(result.status, "rejected");
+    assert.match(String(result.reason), /closed while reopening/);
+  },
+);
 
 await test(
   "archive retains tool restrictions without enabling newly disabled tools",

@@ -273,6 +273,7 @@ interface ManagedSessionRecord {
     model?: { provider: string; id: string };
     thinkingLevel: AgentSession["thinkingLevel"];
     tools: ReadonlySet<string>;
+    leaf: string | null;
     branch?: string | null;
   };
   runtimeMutations: number;
@@ -2003,16 +2004,15 @@ export class SessionSupervisor {
         throw new Error("The thread was closed while reopening.");
       const manager = SessionManager.open(sessionFile);
       this.restoreBranch(sessionRef, manager);
-      // Pi treats a thread with no messages as new. Resolve the selection
-      // in the new workspace registry, never through a default provider.
-      const model = selection?.model;
+      const initial = reopenSelection(manager, selection);
+      const model = initial?.model;
       runtime = await this.createAgentSessionRuntimeImpl({
         ...this.baseCreateOptions(
           workspace,
           manager,
           this.extensionFlagValuesForSession?.(sessionRef),
         ),
-        ...(selection && model
+        ...(initial && model
           ? {
               resolveInitialModel: (registry: ModelRuntime) => {
                 const resolved = requireModel(registry, model.provider, model.id);
@@ -2020,10 +2020,18 @@ export class SessionSupervisor {
                   throw new Error("The selected model requires authentication.");
                 return resolved;
               },
-              thinkingLevel: selection.thinkingLevel,
+              thinkingLevel: initial.thinkingLevel,
             }
           : {}),
       });
+      // Pi resolves virtual selections itself, but may substitute a default
+      // provider. Never bind or publish that substitute for a changed branch.
+      if (selection && !initial && runtime.modelFallbackMessage !== undefined) {
+        await runtime.dispose();
+        throw new Error(
+          "The selected model is unavailable. Check its provider and authentication.",
+        );
+      }
     } catch (error) {
       await this.releaseLeasePath(leasePath);
       throw error;
@@ -2060,6 +2068,11 @@ export class SessionSupervisor {
     this.records.set(key, record);
     this.syncLeaseHeartbeat();
     await this.bindSessionRuntimeOrDispose(record);
+    // An archive can retire this runtime during the final baseline read.
+    // Only consume the retirement we reopened, never its successor.
+    if (record.closed || record.runtime !== runtime || record.retiredSelection !== selection) {
+      throw new Error("The thread was closed while reopening.");
+    }
     delete record.retiredOutcome;
     delete record.retiredSelection;
     this.reportLoadDiagnostics(record, runtime);
@@ -3596,7 +3609,6 @@ export class SessionSupervisor {
       !record.runtime ||
       !record.sessionFile ||
       record.archivedAt !== archivedAt ||
-      this.workspaceRemovals.has(record.ref.workspaceId) ||
       record.closed
     ) {
       return;
@@ -3607,6 +3619,15 @@ export class SessionSupervisor {
       return;
     }
     if (record.bindingExtensions || hasArchiveWork(record, session, true)) return;
+    const removing = this.workspaceRemovals.get(record.ref.workspaceId);
+    if (removing) {
+      // Removal drains runtime work. Never make that work wait on removal.
+      // A successful removal owns disposal. On failure recheck the same archive.
+      void removing
+        .catch(() => this.retireArchivedRuntime(record, session, archivedAt))
+        .catch(() => console.warn("[pi-sdk-driver] Could not retire an archived thread."));
+      return;
+    }
     // Keep only identifiers and display state, never the model object,
     // provider credentials, tool definitions, or the retiring runtime.
     const leaf = session.sessionManager.getLeafId();
@@ -3620,6 +3641,7 @@ export class SessionSupervisor {
         : {}),
       thinkingLevel: session.thinkingLevel,
       tools: new Set(session.getActiveToolNames()),
+      leaf,
       ...(leaf !== tip ? { branch: leaf } : {}),
     };
     record.retiredOutcome = sessionRunOutcome({ session, stoppedReplyId: record.stoppedReplyId });
@@ -3701,6 +3723,33 @@ export class SessionSupervisor {
     await this.emit(record, sessionUpdatedEvent(record));
     if (archivedAt) await this.retireArchivedRuntime(record, session, archivedAt);
   }
+}
+
+function reopenSelection(
+  manager: SessionManager,
+  selection: ManagedSessionRecord["retiredSelection"],
+) {
+  if (!selection || manager.getLeafId() === selection.leaf) return selection;
+  // Another writer could change the selection while the lease was released.
+  // Only inspect changes on the restored branch, ignoring metadata-only writes.
+  const branch = manager.getBranch();
+  const start = branch.findIndex((entry) => entry.id === selection.leaf) + 1;
+  const changed = branch
+    .slice(start)
+    .some(
+      (entry) =>
+        entry.type === "model_change" ||
+        entry.type === "thinking_level_change" ||
+        (entry.type === "message" && entry.message.role === "assistant"),
+    );
+  if (!changed) return selection;
+  // Pi restores populated branches itself but treats a blank thread as new.
+  const context = manager.buildSessionContext();
+  if (context.messages.length || !context.model) return undefined;
+  return {
+    model: { provider: context.model.provider, id: context.model.modelId },
+    thinkingLevel: THINKING_LEVEL_ORDER.find((level) => level === context.thinkingLevel) ?? "off",
+  };
 }
 
 function resolvedCatalogSessionTitle(existingTitle: string | undefined, infoTitle: string): string {
