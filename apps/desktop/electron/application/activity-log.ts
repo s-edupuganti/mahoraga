@@ -11,6 +11,7 @@ import type {
 import type { DesktopAppState } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
+import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import { freefallStepOf, screenOutcomeOf, screenReplyWords } from "../../contracts/screen-outcome";
 import {
   asScreenMode,
@@ -280,7 +281,13 @@ function countScreenStep(
 ): void {
   const { toolName, input, partOf, startedAt, parentCallId } = step;
   const fast = isFastScreenTool(toolName);
-  if (!fast && toolName !== SCREEN_WORK && screenToolName(toolName) === undefined) return;
+  if (
+    !fast &&
+    toolName !== SCREEN_WORK &&
+    screenToolName(toolName) === undefined &&
+    builtInScreenTool(toolName) === undefined
+  )
+    return;
   const real = freefallStepOf({ toolName, input, output, status: success ? "success" : "error" });
   const held = real.status === "error" && wasHeldBack(real.output);
   if (!partOf) {
