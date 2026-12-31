@@ -112,6 +112,9 @@ async function openThread() {
       whenAsked = then;
     },
     start: async () => {
+      // With a long draft, what the app saves does not fit where a small file was deleted.
+      await createNamedThread(window, "Other");
+      await box().fill(unseen(40_000));
       await createNamedThread(window, THREAD);
       await box().fill("First");
       await box().press("Enter");
