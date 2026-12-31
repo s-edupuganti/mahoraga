@@ -457,8 +457,8 @@ function bashReasons(command: string, outer?: Line): Args {
     text,
     depth,
     isFed: outer?.isFed || text.includes("<<") || getsOtherInput(text),
-    sourcesOutput: /(?:\bsource|\.)\s+<\(/.test(text),
-    evalsDownload: /\beval\s+"?(?:\$\(|`)\s*(?:curl|wget)\b/.test(text),
+    sourcesOutput: /(?:\bsource|\.)[\s\\]+<\(/.test(text),
+    evalsDownload: /\beval[\s\\]+"?(?:\$\(|`)[\s\\]*(?:[\w./]*\/)?(?:curl|wget)\b/.test(text),
     fillsInHeredoc: /(?:\$\(|`)\s*cat\s*<<(?!<)/.test(text),
     inputReasons: () => (fromInput ??= inputReasons(line)),
   };
