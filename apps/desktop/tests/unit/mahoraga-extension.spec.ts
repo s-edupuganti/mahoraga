@@ -2500,6 +2500,39 @@ test("an overlapping call with a reused ID cannot lend its mode to a lost Drive 
   }
 });
 
+for (const [mode, status] of [
+  ["guide", " (refused: guide mode never acts)"],
+  ["dry-run", " (ok, simulated)"],
+] as const) {
+  test(`both ${mode} receipts with a shared ID settle only their own replay claims`, async () => {
+    for (const reversed of [false, true]) {
+      for (const current of [mode, undefined, "drive"]) {
+        const h = await load("drive");
+        const observe = (mode?: string) =>
+          h.result(screen("observe"), {}, JSON.stringify({ mode }), false, "look");
+        const act = screen("act");
+        const tab = { lines: ["press tab"] };
+        const esc = { lines: ["press esc"] };
+        await observe(mode);
+        // Both dispatches use t1 but Pi retains distinct validated inputs.
+        expect(await h.call(act, tab)).toBeUndefined();
+        expect(await h.call(act, esc)).toBeUndefined();
+        const first = reversed ? esc : tab;
+        const last = reversed ? tab : esc;
+        await h.result(act, first, first.lines[0] + status);
+        if (current !== mode) await observe(current);
+        await h.result(act, last, last.lines[0] + status);
+        await observe("drive");
+        expect(await h.call(act, { ...first }, false)).toBeUndefined();
+        expect
+          .soft(isHeld(await h.call(act, { ...last }, false)), last.lines[0])
+          .toBe(current !== mode);
+        expect(h.asked).toEqual([]);
+      }
+    }
+  });
+}
+
 test("a lost release never needs approval to release again, even without a UI", async () => {
   for (const key of ["tab", "cmd", "mouse", "all"]) {
     const h = await load("drive");

@@ -222,7 +222,8 @@ export function createMahoragaExtension(options: {
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
       const stepMode = startMode === screenMode ? startMode : undefined;
-      replays.received(event, stepMode);
+      // Replay tracks each validated input's own dispatch mode, even when calls share an ID.
+      replays.received(event, screenMode);
       const receipt = returns.received(event, stepMode);
       if (receipt?.hint && ctx.hasUI) ctx.ui.notify(receipt.hint, "info");
       if (screenTool && event.isError) {
