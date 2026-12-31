@@ -802,6 +802,54 @@ test("the mode is looked up only when asked, and the last one Freefall gave is k
   }
 });
 
+const REFUSED: BrainReply = { kind: "error", message: "busy" };
+const MODELESS: BrainReply = { kind: "value", port: 8765 };
+for (const [name, first, second] of [
+  ["two refused looks", REFUSED, REFUSED],
+  ["two looks without a mode", MODELESS, MODELESS],
+  ["a refused look and one without a mode", REFUSED, MODELESS],
+  ["a look without a mode and a refused one", MODELESS, REFUSED],
+] as const) {
+  test(`after ${name} the old mode is unknown, at no more pictures, until the next one`, async () => {
+    const { mac, companion } = await driving();
+    const look = async (after: number) => {
+      mac.now += after;
+      await companion.refreshMode();
+      return { mode: companion.mode(), pictures: mac.observed };
+    };
+    mac.observe = first;
+    expect(await look(15_000)).toEqual({ mode: "drive", pictures: 2 });
+    mac.observe = second;
+    expect(await look(14_999)).toEqual({ mode: "drive", pictures: 2 });
+    expect(await look(1)).toEqual({ mode: undefined, pictures: 3 });
+    expect(await look(1)).toEqual({ mode: undefined, pictures: 3 });
+    expect(await look(14_998)).toEqual({ mode: undefined, pictures: 3 });
+    expect(await look(1)).toEqual({ mode: undefined, pictures: 4 });
+    mac.observe = { kind: "value", port: 8765, mode: "background" };
+    expect(await look(14_999)).toEqual({ mode: undefined, pictures: 4 });
+    expect(await look(1)).toEqual({ mode: "background", pictures: 5 });
+    expect(companion.state()).toEqual(READY);
+    expect(mac.did).toEqual([]);
+  });
+}
+
+test("missed looks count only in a row, and only since the last mode", async () => {
+  const { mac, companion } = await driving();
+  for (const mode of ["drive", "guide", "drive"]) {
+    for (const reply of [REFUSED, { kind: "value", port: 8765, mode }] as const) {
+      const before = companion.mode();
+      mac.observe = reply;
+      mac.now += 15_000;
+      await companion.refreshMode();
+      expect(companion.mode()).toBe(reply === REFUSED ? before : mode);
+    }
+  }
+  // A forced look is for acting on the answer, so there the first miss is enough.
+  mac.observe = REFUSED;
+  await companion.refreshMode({ force: true });
+  expect(companion.mode()).toBeUndefined();
+});
+
 test("asking for the mode often takes few pictures", async () => {
   const { mac, companion } = setUp();
   mac.tasks = { kind: "value", port: 8765 };

@@ -111,10 +111,10 @@ function picture(target: ScreenBinding["target"], answer?: Answer) {
     seq < 0 ||
     typeof jpeg !== "string" ||
     jpeg.length > 32 * 1024 * 1024 ||
-    jpeg.length % 4 !== 0 ||
-    !/^[a-zA-Z0-9+/]+={0,2}$/.test(jpeg)
+    jpeg.length % 4 !== 0
   )
     return;
+  // Decoding passes over what is not Base64, so the bytes must write back to this exact text.
   const bytes = Buffer.from(jpeg, "base64");
   if (!singleJpeg(bytes) || bytes.toString("base64") !== jpeg) return;
   return { bytes, observation: { seq, jpeg } };
