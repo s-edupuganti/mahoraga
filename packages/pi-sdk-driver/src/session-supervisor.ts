@@ -53,7 +53,7 @@ import type {
 import type { RuntimeCommandRecord } from "@pi-gui/session-driver/runtime-types";
 import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
-import { sessionKey } from "@pi-gui/session-driver";
+import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
@@ -220,6 +220,8 @@ interface ManagedSessionRecord {
   cancellationRequested: boolean;
   /** A prompt is in Pi's pre-run steps (input handlers, auth, before_agent_start). */
   promptStarting: boolean;
+  /** Set from the start of that prompt's turn until the driver is done with it. */
+  startedPrompt: Promise<void> | undefined;
   /**
    * Stop arrived before Pi started its run (input handlers, auth), where Pi's abort is a
    * no-op; abort at agent_start. From before_agent_start on, Pi handles the abort itself.
@@ -1071,14 +1073,14 @@ export class SessionSupervisor {
     let sending: Promise<void>;
     try {
       await this.settleReloadsBeforeSend(record);
+      // The last turn can still be ending, and may have to take its message back out of Pi.
+      while (record.startedPrompt && record.session && !record.session.isStreaming) {
+        if (this.isExtensionCommand(record.session, input.text)) break;
+        await record.startedPrompt.catch(() => undefined);
+        await this.settleReloadsBeforeSend(record);
+      }
       record.queuedStartFailed = false;
-      const send = () => this.sendReadyMessage(record, { ...input, revivesArchived: true });
-      const { session } = record;
-      // One that joins a running turn waits in the queue, and a command is not a message.
-      sending =
-        session && !session.isStreaming && !this.isExtensionCommand(session, input.text)
-          ? sendOnce(session, send)
-          : send();
+      sending = this.sendReadyMessage(record, { ...input, revivesArchived: true });
     } finally {
       record.sendsSettling -= 1;
     }
@@ -1096,6 +1098,10 @@ export class SessionSupervisor {
       throw new Error(
         "Session is already streaming. Specify deliverAs ('steer' or 'followUp') to queue the message.",
       );
+    }
+    // Pi would refuse it only later, when the thread's state is that of the other message.
+    if (record.promptStarting && !session.isStreaming && !isExtensionCommand) {
+      throw new Error("Another message is just being sent. Send this one again in a moment.");
     }
 
     // A command can wait on the person (a sign-in dialog), so a reload waits for it. Counted
@@ -1208,12 +1214,18 @@ export class SessionSupervisor {
           source: "interactive",
         });
       } else {
+        const prompt = sendOnce(
+          session,
+          promptText,
+          { ...(images && images.length > 0 ? { images } : {}), source: "interactive" },
+          () => {
+            record.startedPrompt = prompt;
+          },
+        );
         try {
-          await session.prompt(promptText, {
-            ...(images && images.length > 0 ? { images } : {}),
-            source: "interactive",
-          });
+          await prompt;
         } finally {
+          record.startedPrompt = undefined;
           record.promptStarting = false;
           if (record.abortOnRunStart) {
             // Pi never started a run for this prompt, so nothing is left to stop.
@@ -1248,7 +1260,7 @@ export class SessionSupervisor {
       }
       record.updatedAt = nowIso();
       record.preview = error instanceof Error ? error.message : String(error);
-      await this.persistSnapshot(record);
+      await this.tryPersistSnapshot(record);
       await this.emit(record, {
         type: "runFailed",
         sessionRef: record.ref,
@@ -1312,9 +1324,7 @@ export class SessionSupervisor {
 
     record.updatedAt = nowIso();
     // Pi has the queue now, so a failure to save it is not a failed send.
-    await this.persistSnapshot(record).catch((error: unknown) => {
-      console.warn(`[pi-sdk-driver] could not save the queue of ${sessionKey(record.ref)}:`, error);
-    });
+    await this.tryPersistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
     // The app queues while it believes a turn is running, but pi may have settled already.
     this.startQueuedMessageWhenIdle(record);
@@ -1431,16 +1441,17 @@ export class SessionSupervisor {
         try {
           await sent;
         } catch (error) {
-          const neverStarted = record.startingQueuedMessage === starting;
-          if (neverStarted && !record.closed) {
-            // pi never took it: back to the front, and no more starts until the person acts.
+          if (!isMessageSent(error) && !record.closed) {
+            // pi does not have it: back to the front, and no more starts until the person acts.
             await this.changeQueue(record, () => {
               record.startedQueuedMessageIds.delete(starting.id);
               record.queuedStartFailed = true;
               record.queuedMessages = [starting, ...record.queuedMessages];
             });
+            // What pi told of its start is still on its way, and shows the queue without it.
+            await record.eventQueue;
             record.updatedAt = nowIso();
-            await this.persistSnapshot(record);
+            await this.tryPersistSnapshot(record);
             await this.emit(record, sessionUpdatedEvent(record));
           }
           throw error;
@@ -1842,6 +1853,7 @@ export class SessionSupervisor {
       runningRunId: undefined,
       cancellationRequested: false,
       promptStarting: false,
+      startedPrompt: undefined,
       abortOnRunStart: false,
       pendingRunOutcome: undefined,
       stoppedReplyId: undefined,
@@ -3124,6 +3136,13 @@ export class SessionSupervisor {
         );
       }
     }
+  }
+
+  /** For news that the person has to see also while nothing can be saved. */
+  private async tryPersistSnapshot(record: ManagedSessionRecord): Promise<void> {
+    await this.persistSnapshot(record).catch((error: unknown) => {
+      console.warn(`[pi-sdk-driver] saving ${sessionKey(record.ref)} failed:`, error);
+    });
   }
 
   private async persistSnapshot(record: ManagedSessionRecord): Promise<void> {

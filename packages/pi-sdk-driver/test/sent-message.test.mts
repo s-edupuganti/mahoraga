@@ -8,8 +8,9 @@ import {
   SessionManager,
   type AgentSession,
   type AgentSessionRuntime,
+  type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import { isMessageSent } from "@pi-gui/session-driver";
+import { isMessageSent, type SessionSnapshot } from "@pi-gui/session-driver";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
 
@@ -20,8 +21,32 @@ const textOf = (content: unknown): string =>
     ? content
     : (content as readonly { readonly text?: string }[]).map(({ text }) => text ?? "").join("");
 
+/** What each test still holds back. */
+const releases = new WeakMap<TestContext, readonly (() => void)[]>();
+
+/** A moment that a test can wait for, and that waits until the test goes on. */
+function pause(t: TestContext) {
+  let arrive!: () => void;
+  let release!: () => void;
+  const arrived = new Promise<void>((resolve) => (arrive = resolve));
+  const released = new Promise<void>((resolve) => (release = resolve));
+  // A test that failed must not wait for ever.
+  releases.set(t, [...(releases.get(t) ?? []), release]);
+  let used = false;
+  return {
+    arrived,
+    release,
+    here: async () => {
+      if (used) return;
+      used = true;
+      arrive();
+      await released;
+    },
+  };
+}
+
 /** A thread with one answered message, whose file can be made impossible to write. */
-async function setUp(t: TestContext) {
+async function setUp(t: TestContext, extension?: ExtensionFactory) {
   const root = await mkdtemp(join(tmpdir(), "pi-gui-sent-message-"));
   const [agentDir, cwd] = [join(root, "agent"), join(root, "workspace")];
   await mkdir(agentDir);
@@ -35,7 +60,7 @@ async function setUp(t: TestContext) {
   await writeFile(join(agentDir, "auth.json"), "{}");
   await writeFile(
     join(agentDir, "settings.json"),
-    JSON.stringify({ packages: [], compaction: { enabled: false }, cacheWarming: "off" }),
+    JSON.stringify({ packages: [], compaction: { enabled: false, keepRecentTokens: 1 }, cacheWarming: "off" }),
   );
   await writeFile(
     join(agentDir, "models.json"),
@@ -85,7 +110,17 @@ async function setUp(t: TestContext) {
     agentDir,
     catalogFilePath: join(root, "catalogs.json"),
     createAgentSessionRuntimeImpl: async (options) => {
-      const runtime = await createAgentSessionRuntimeWithNpmFallback(options);
+      const { resourceLoaderOptions } = options;
+      const runtime = await createAgentSessionRuntimeWithNpmFallback({
+        ...options,
+        resourceLoaderOptions: {
+          ...resourceLoaderOptions,
+          extensionFactories: [
+            ...(resourceLoaderOptions?.extensionFactories ?? []),
+            ...(extension ? [extension] : []),
+          ],
+        },
+      });
       session = runtime.session;
       session.agent.streamFunction = streamFunction;
       return runtime;
@@ -95,15 +130,41 @@ async function setUp(t: TestContext) {
     { workspaceId: "sent-workspace", path: cwd },
     { initialModel: { provider: "sent-test", modelId: "scripted" } },
   );
-  t.after(() => driver.closeSession(ref));
+  t.after(() => {
+    for (const release of releases.get(t) ?? []) release();
+    return driver.closeSession(ref);
+  });
   const send = (text: string) =>
     driver.sendUserMessage(ref, { text }).then(
       () => "sent" as const,
       (error: unknown) => (isMessageSent(error) ? ("sent, with an error" as const) : "not sent"),
     );
+  let snapshot: SessionSnapshot | undefined;
+  driver.subscribe(ref, (event) => {
+    if (event.type === "sessionUpdated") snapshot = event.snapshot;
+  });
   return {
     asked,
     send,
+    /** Lets nobody save the next message of a person, once. */
+    refuseNextMessage: () => {
+      const manager = session.sessionManager;
+      const persist = manager._persist.bind(manager);
+      manager._persist = (entry) => {
+        if (entry.type !== "message" || entry.message.role !== "user") return persist(entry);
+        manager._persist = persist;
+        throw new Error("no room for the message");
+      };
+    },
+    queue: (text: string) => {
+      const now = new Date().toISOString();
+      return driver.replaceQueuedMessages(ref, [
+        { id: text, mode: "followUp", text, createdAt: now, updatedAt: now },
+      ]);
+    },
+    waiting: () => (snapshot?.queuedMessages ?? []).map(({ text }) => text),
+    close: () => driver.closeSession(ref),
+    compact: () => driver.compactSession(ref),
     session: () => session,
     file: async () => (await driver.getSessionFilePath(ref))!,
     whenAsked: (then: () => Promise<void>) => {
@@ -154,15 +215,9 @@ await test("a message that cannot be saved is not sent, and Pi forgets it", asyn
 });
 
 await test("a message is not sent if only it cannot be saved, though Pi reports no error", async (t) => {
-  const { asked, send, session, said, saved } = await setUp(t);
+  const { asked, send, refuseNextMessage, said, saved } = await setUp(t);
   assert.equal(await send("First"), "sent");
-  const manager = session().sessionManager;
-  const persist = manager._persist.bind(manager);
-  manager._persist = (entry) => {
-    if (entry.type !== "message" || entry.message.role !== "user") return persist(entry);
-    manager._persist = persist;
-    throw new Error("no room for the picture");
-  };
+  refuseNextMessage();
   assert.equal(await send("Second"), "not sent");
   assert.equal(asked.length, 1);
   assert.deepEqual(said(), ["First", "Answer 1"]);
@@ -211,4 +266,175 @@ await test("a message that never reaches Pi is not sent, and leaves the thread a
   assert.deepEqual(said(), before);
   assert.equal(await send("Second"), "sent");
   assert.deepEqual(asked.at(-1), ["First", "Second"]);
+});
+
+const until = async (done: () => boolean) => {
+  const deadline = Date.now() + 5_000;
+  while (!done()) {
+    assert.ok(Date.now() < deadline, "it never happened");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+};
+
+await test("of two messages with the same words at once, one is sent and the other is not", async (t) => {
+  const { asked, send, whenAsked, said, saved } = await setUp(t);
+  assert.equal(await send("First"), "sent");
+  const answer = pause(t);
+  whenAsked(answer.here);
+  const second = send("Second");
+  assert.equal(await send("Second"), "not sent");
+  answer.release();
+  assert.equal(await second, "sent");
+  assert.deepEqual(asked, [["First"], ["First", "Second"]]);
+  assert.deepEqual(said(), ["First", "Answer 1", "Second", "Answer 2"]);
+  assert.deepEqual(await saved(), said());
+  assert.equal(await send("Second"), "sent");
+  assert.deepEqual(asked.at(-1), ["First", "Second", "Second"]);
+});
+
+await test("a message is not sent when a turn that something else started comes first", async (t) => {
+  let interrupt = false;
+  const { asked, send, session, whenAsked } = await setUp(t, (pi) => {
+    pi.on("input", async () => {
+      if (!interrupt) return;
+      interrupt = false;
+      const before = asked.length;
+      pi.sendMessage({ customType: "note", content: "Note", display: false }, { triggerTurn: true });
+      await until(() => asked.length > before);
+    });
+  });
+  assert.equal(await send("First"), "sent");
+  const answer = pause(t);
+  whenAsked(answer.here);
+  interrupt = true;
+  assert.equal(await send("Second"), "not sent");
+  answer.release();
+  await session().waitForIdle();
+  assert.deepEqual(asked, [["First"], ["First", "Note"]]);
+  assert.equal(await send("Second"), "sent");
+  assert.deepEqual(asked.at(-1), ["First", "Note", "Second"]);
+});
+
+await test("a message sent while the last turn ends waits for it, and leaves out one that was not sent", async (t) => {
+  const settling = pause(t);
+  let hold = false;
+  const { asked, send, refuseNextMessage, said, saved } = await setUp(t, (pi) => {
+    pi.on("agent_settled", () => (hold ? settling.here() : undefined));
+  });
+  assert.equal(await send("First"), "sent");
+  hold = true;
+  refuseNextMessage();
+  const second = send("Second");
+  await settling.arrived;
+  const third = send("Third");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  settling.release();
+  assert.deepEqual(await Promise.all([second, third]), ["not sent", "sent"]);
+  assert.deepEqual(asked, [["First"], ["First", "Third"]]);
+  assert.deepEqual(said(), ["First", "Answer 1", "Third", "Answer 2"]);
+  assert.deepEqual(await saved(), said());
+});
+
+await test("a waiting message does not take one along that was not sent", async (t) => {
+  const leaving = pause(t);
+  const { asked, send, queue, refuseNextMessage, said, saved } = await setUp(t, (pi) => {
+    pi.on("session_before_tree", () => leaving.here());
+  });
+  assert.equal(await send("First"), "sent");
+  refuseNextMessage();
+  const second = send("Second");
+  await leaving.arrived;
+  await queue("Third");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  leaving.release();
+  assert.equal(await second, "not sent");
+  await until(() => said().includes("Answer 2"));
+  assert.deepEqual(asked, [["First"], ["First", "Third"]]);
+  assert.deepEqual(said(), ["First", "Answer 1", "Third", "Answer 2"]);
+  assert.deepEqual(await saved(), said());
+});
+
+for (const [what, refuse] of [
+  ["cancels leaving it", undefined],
+  ["aborts leaving it", async () => ({ cancelled: true, aborted: true })],
+  [
+    "cannot leave it",
+    async () => {
+      throw new Error("leaving failed");
+    },
+  ],
+] as const)
+  for (const reopens of [false, true])
+    await test(`a message that was not sent is gone also when Pi ${what}${reopens ? ", and after reopening" : ""}`, async (t) => {
+      const { asked, send, session, refuseNextMessage, said, saved, close } = await setUp(
+        t,
+        (pi) => {
+          if (!refuse) pi.on("session_before_tree", () => ({ cancel: true }));
+        },
+      );
+      assert.equal(await send("First"), "sent");
+      if (refuse) session().navigateTree = refuse;
+      refuseNextMessage();
+      assert.equal(await send("Second"), "not sent");
+      assert.deepEqual(said(), ["First", "Answer 1"]);
+      assert.deepEqual(await saved(), said());
+      if (reopens) await close();
+      assert.equal(await send("Second"), "sent");
+      assert.deepEqual(asked, [["First"], ["First", "Second"]]);
+      assert.deepEqual(said(), ["First", "Answer 1", "Second", "Answer 2"]);
+      assert.deepEqual(await saved(), said());
+    });
+
+await test("a message that was not sent is not left in a summary that is being made", async (t) => {
+  const [settling, summing] = [pause(t), pause(t)];
+  let hold = false;
+  const { asked, send, compact, refuseNextMessage, said, saved } = await setUp(t, (pi) => {
+    pi.on("agent_settled", () => (hold ? settling.here() : undefined));
+    pi.on("session_before_compact", async ({ preparation }) => {
+      await summing.here();
+      const { firstKeptEntryId, tokensBefore } = preparation;
+      return { compaction: { summary: "Second", firstKeptEntryId, tokensBefore } };
+    });
+  });
+  assert.equal(await send("First"), "sent");
+  hold = true;
+  refuseNextMessage();
+  const second = send("Second");
+  await settling.arrived;
+  const compacted = compact();
+  await summing.arrived;
+  settling.release();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  summing.release();
+  await compacted;
+  assert.equal(await second, "not sent");
+  assert.deepEqual(said(), ["First", "Answer 1"]);
+  assert.equal(await send("Second"), "sent");
+  assert.deepEqual(asked, [["First"], ["First", "Second"]]);
+  assert.deepEqual(await saved(), said());
+});
+
+await test("a waiting message that could not be saved waits again, and is sent once", async (t) => {
+  const settling = pause(t);
+  let hold = false;
+  const { asked, send, queue, waiting, refuseNextMessage, said, saved } = await setUp(t, (pi) => {
+    pi.on("agent_settled", () => (hold ? settling.here() : undefined));
+  });
+  assert.equal(await send("First"), "sent");
+  hold = true;
+  const second = send("Second");
+  await settling.arrived;
+  await queue("Third");
+  refuseNextMessage();
+  settling.release();
+  assert.equal(await second, "sent");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(waiting(), ["Third"]);
+  assert.equal(asked.length, 2);
+  assert.deepEqual(said(), ["First", "Answer 1", "Second", "Answer 2"]);
+  await queue("Third");
+  await until(() => said().includes("Answer 3"));
+  assert.deepEqual(asked.at(-1), ["First", "Second", "Third"]);
+  assert.deepEqual(waiting(), []);
+  assert.deepEqual(await saved(), said());
 });
