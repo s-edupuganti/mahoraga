@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { freefallToolName, SCREEN_DO } from "../../contracts/screen-tools";
 import { inputBatchRefusal, returnGuard, screenReply } from "../../electron/mahoraga/return-guard";
 
-function heldAfter(lines: string[], receipts: string[]) {
+function heldAfter(lines: string[], receipts: string[], reservesReturn = true) {
   const guard = returnGuard();
   const action = {
     toolCallId: "step-0/1",
@@ -11,7 +11,7 @@ function heldAfter(lines: string[], receipts: string[]) {
     input: { lines },
   };
   guard.dispatched({ type: "tool_call", ...action }, "drive");
-  expect(guard.heldBy(action.toolCallId)).toBe(true);
+  expect(guard.heldBy(action.toolCallId)).toBe(reservesReturn);
   guard.received(
     {
       type: "tool_result",
@@ -22,7 +22,11 @@ function heldAfter(lines: string[], receipts: string[]) {
     },
     "drive",
   );
-  return guard.heldBy(action.toolCallId);
+  const held = guard.heldBy(action.toolCallId);
+  const next = guard.refusal("act", { surface: "screen", kind: "drive" }, false);
+  if (held) expect(next).toContain("Return was not confirmed");
+  else expect(next).toBeUndefined();
+  return held;
 }
 
 test("Return matches only the controller's cleaned issued command", () => {
@@ -140,6 +144,47 @@ for (const code of [0x85, 0x1c, 0x1d, 0x1e, 0x1f, 0xb, 0xc, 0x2028, 0x2029]) {
     expect(heldAfter([enter], [enter + " (denied: not confirmed)"])).toBe(true);
   });
 }
+
+test("a colon before element text changes which history can produce Return", () => {
+  // Freefall 0.4.0 commands.py:375,397–401 checks history before removing
+  // the colon. A bare role after the colon leaves an unquoted tail, rejected
+  // before dispatch. A closing quote can instead make the whole payload text.
+  for (const [line, risksReturn] of [
+    ['type #4 "go\\n" on textfield', true],
+    ['type #4 "go\\n" on textfield (ok)', true],
+    ['type #4: "go\\n" on textfield', false],
+    ['type #4 : "go\\n" on textfield (ok)', false],
+    ['type #4: "go\\n"', true],
+    ['type #4: "go\\n" on textfield "Path"', true],
+    ['type #4: "safe" on textfield "go\\n"', true],
+    ['type #4 "safe" on textfield "go\\n"', false],
+    ['type #4 "go\\\\n" on textfield', false],
+  ] as const) {
+    const refusal = inputBatchRefusal([line, "click 1 2"]);
+    if (risksReturn) expect(refusal, line).toContain("Return must");
+    else expect(refusal, line).toBeUndefined();
+    expect(heldAfter([line], [line + " (denied: not confirmed)"], risksReturn), line).toBe(
+      risksReturn,
+    );
+  }
+});
+
+test("Return stays last across quoted history, Unicode element syntax and key punctuation", () => {
+  for (const line of [
+    'type #4 "a\u2028b" on textfield',
+    "type #4 'go\\n' on textfield",
+    'type #４ "go\\n"',
+    'type #4\u0085"go\\n"',
+    "press return;",
+  ]) {
+    expect(inputBatchRefusal([line, "click 1 2"]), line).toContain("Return must");
+    expect(heldAfter([line], [line + " (denied: not confirmed)"]), line).toBe(true);
+  }
+  // NEL between the element ID and its payload is a separator, not typed text.
+  const literal = 'type #4\u0085"go\\\\n"';
+  expect(inputBatchRefusal([literal, "click 1 2"])).toBeUndefined();
+  expect(heldAfter([literal], [literal + " (denied: not confirmed)"], false)).toBe(false);
+});
 
 test("an element label is ignored only for a recognised history suffix before colon removal", () => {
   for (const line of [
