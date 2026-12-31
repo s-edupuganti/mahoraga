@@ -1137,6 +1137,34 @@ for (const how of [
     }
   });
 
+test("what is typed in a thread while a command still runs is saved on quitting", async () => {
+  test.setTimeout(60_000);
+  const { extend, open } = await mac("busy");
+  await extend(`export default (pi) => pi.registerCommand("wait", {
+    description: "Never ends", handler: () => new Promise(() => {}),
+  });`);
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    await createNamedThread(window, "Busy");
+    await window.getByTestId("composer").fill("/wait for it");
+    await window.getByTestId("composer").press("Enter");
+    await expect(window.getByTestId("composer")).toHaveValue("");
+    await window.getByTestId("composer").fill("For when it has ended");
+    // Longer than the pause that saves, so one save is already waiting for the command.
+    await window.waitForTimeout(1_000);
+    await window.getByTestId("composer").fill("For when it has ended, and more");
+    await harness.close();
+
+    harness = await open();
+    window = await harness.firstWindow();
+    await selectSession(window, "Busy");
+    await expect(window.getByTestId("composer")).toHaveValue("For when it has ended, and more");
+  } finally {
+    await harness.close();
+  }
+});
+
 test("a message that cannot be read any more is not passed over in silence", async () => {
   test.setTimeout(60_000);
   const { open, drafts, inDraft } = await mac("damaged");

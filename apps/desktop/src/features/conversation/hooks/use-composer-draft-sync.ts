@@ -217,6 +217,10 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
         // text for the open task, after that task's earlier writes.
         const target = selectedSessionRef.current;
         if (target && localEditGenerationRef.current > acknowledgedLocalEditGenerationRef.current) {
+          // At once too: the earlier writes can be waiting for a command that takes longer than this.
+          void api
+            .persistComposerDraft({ target, draft: composerDraftRef.current })
+            .catch(() => undefined);
           await flushComposerDraftAsyncRef.current(target).catch((error: unknown) => {
             console.error("[renderer] saving the draft before shutdown failed", error);
           });
