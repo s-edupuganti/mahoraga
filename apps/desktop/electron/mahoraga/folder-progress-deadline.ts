@@ -26,6 +26,25 @@ export function createFolderProgressObserver(clock: Clock, publish: (view: Progr
   let stop: (() => void) | undefined;
   let disposed = false;
 
+  // Subscription and cleanup can synchronously deliver more events. Let the
+  // source finish unwinding, then propagate any consumer error separately.
+  let inSource = false;
+  const publicationFailures: unknown[] = [];
+  function trySource(call: () => void, onFailure?: () => void) {
+    const nested = inSource;
+    inSource = true;
+    try {
+      call();
+    } catch {
+      onFailure?.();
+    } finally {
+      inSource = nested;
+    }
+    if (nested || publicationFailures.length === 0) return;
+    if (publicationFailures.length === 1) throw publicationFailures.pop();
+    throw new AggregateError(publicationFailures.splice(0), "Folder progress publication failed");
+  }
+
   function watch(active: FolderConfirmation, subscribe: Subscribe) {
     if (disposed || (current && matches(current, active))) return;
     const { sessionId, requestId, commandId, confirmationId, startedAtMs, deadlineMs } = active;
@@ -43,12 +62,23 @@ export function createFolderProgressObserver(clock: Clock, publish: (view: Progr
     let last = startedAtMs;
     let status: Progress["status"] | undefined;
 
+    function cancelTimer() {
+      const pending = timer;
+      timer = undefined;
+      pending?.cancel();
+    }
+
     function close() {
       if (closed) return;
       closed = true;
       if (stop === close) stop = undefined;
-      timer?.cancel();
-      unsubscribe?.();
+      trySource(() => {
+        try {
+          cancelTimer();
+        } finally {
+          unsubscribe?.();
+        }
+      });
     }
 
     function refresh(event?: FolderUpdate) {
@@ -80,24 +110,29 @@ export function createFolderProgressObserver(clock: Clock, publish: (view: Progr
       // Retain just the first display and dispatch. Hover and duplicates
       // advance the ordering check but never extend the deadline or history.
       if (update && (status === "displayed" || status === "checking")) history.push(update);
-      if (status === "checking") {
-        timer?.cancel();
-        timer = undefined;
-      } else if (!waiting) close();
-      if (!disposed && current === prompt) publish(view);
+      if (status === "checking") trySource(cancelTimer);
+      else if (!waiting) close();
+      // A reentrant update during cancellation can already have ended checking.
+      if (disposed || current !== prompt || status !== view.status) return;
+      try {
+        publish(view);
+      } catch (error) {
+        if (!inSource) throw error;
+        publicationFailures.push(error);
+      }
     }
 
     stop = close;
     refresh();
     if (closed) return;
-    try {
-      unsubscribe = subscribe(refresh);
-    } catch {
-      refresh({ ...identity, kind: "disconnected", receivedAtMs: clock.now() });
-      return;
-    }
-    // The subscription can deliver a terminal event before returning.
-    if (closed) unsubscribe();
+    trySource(
+      () => {
+        unsubscribe = subscribe(refresh);
+        // A synchronous terminal event can close before subscribe returns.
+        if (closed) trySource(unsubscribe);
+      },
+      () => refresh({ ...identity, kind: "disconnected", receivedAtMs: clock.now() }),
+    );
   }
 
   return {

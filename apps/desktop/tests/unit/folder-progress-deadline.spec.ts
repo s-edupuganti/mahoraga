@@ -16,7 +16,7 @@ const direct = {
 };
 const delegated = { ...direct, commandId: "screen_work/1/2" };
 
-function fixture(onPublish?: () => void) {
+function fixture(onPublish?: () => void, onCancel?: () => void) {
   const events: ReturnType<typeof folderProgress>[] = [];
   const timers = new Map<() => void, number>();
   const subscribers = new Set<(event: FolderUpdate) => void>();
@@ -25,7 +25,10 @@ function fixture(onPublish?: () => void) {
     now: () => clock.time,
     after(ms: number, wake: () => void) {
       timers.set(wake, clock.time + ms);
-      return () => timers.delete(wake);
+      return () => {
+        timers.delete(wake);
+        onCancel?.();
+      };
     },
   };
   const observer = createFolderProgressObserver(clock, (view) => {
@@ -172,11 +175,129 @@ test("only accepted events advance receipt order, and dispatch cancels the actua
 test("a synchronous replacement during unsubscribe owns the next timer and subscription", () => {
   const f = fixture();
   const final = { ...direct, sessionId: "replacement", deadlineMs: 80 };
-  f.observer.watch(direct, () => () => f.watch(final));
+  f.observer.watch(direct, () => () => {
+    f.watch(final);
+    throw new Error("Already disconnected");
+  });
   f.watch(delegated);
   expect(f.states()).toEqual(["preparing", "preparing"]);
   expect([...f.timers.values()]).toEqual([80]);
   f.observer.dispose();
+  f.idle();
+});
+
+for (const synchronous of [false, true]) {
+  test(`a failed unsubscribe preserves ${synchronous ? "synchronous Stop" : "timer expiry"}`, () => {
+    const f = fixture();
+    let attempts = 0;
+    f.observer.watch(direct, (send) => {
+      if (synchronous) send({ ...direct, kind: "stopped", receivedAtMs: 10 });
+      return () => {
+        attempts++;
+        send({ ...direct, kind: "lost", receivedAtMs: 10 });
+        throw new Error("Already disconnected");
+      };
+    });
+    if (!synchronous) {
+      f.clock.time = 50;
+      f.takeWake()();
+    }
+    f.observer.dispose();
+    expect(attempts).toBe(1);
+    expect(f.states()).toEqual(["preparing", synchronous ? "interrupted" : "expired"]);
+    f.idle();
+  });
+}
+
+for (const reentrant of [false, true]) {
+  test(`failed cancellation preserves ${reentrant ? "a reentrant Stop" : "checking after dispatch"}`, () => {
+    let attempts = 0;
+    const f = fixture(undefined, () => {
+      attempts++;
+      if (reentrant) send("stopped");
+      throw new Error("Already queued");
+    });
+    const send = f.watch(delegated);
+    const queued = f.takeWake();
+    send("displayed");
+    send("dispatched");
+    f.clock.time = 70;
+    queued();
+    send("lost");
+    expect(attempts).toBe(1);
+    expect(f.states()).toEqual(
+      reentrant
+        ? ["preparing", "displayed", "interrupted"]
+        : ["preparing", "displayed", "checking", "uncertain"],
+    );
+    f.idle();
+  });
+}
+
+test("replacement and disposal each attempt both cleanups once even when both fail", () => {
+  const attempts: string[] = [];
+  const f = fixture(undefined, () => {
+    attempts.push("timer");
+    throw new Error("Already queued");
+  });
+  const watch = (active: FolderConfirmation) =>
+    f.observer.watch(active, () => () => {
+      attempts.push(active.commandId);
+      throw new Error("Already disconnected");
+    });
+  watch(direct);
+  const stale = f.takeWake();
+  watch({ ...delegated, deadlineMs: 80 });
+  stale();
+  expect([...f.timers.values()]).toEqual([80]);
+  const queued = f.takeWake();
+  f.observer.dispose();
+  f.observer.dispose();
+  f.clock.time = 100;
+  queued();
+  expect(f.states()).toEqual(["preparing", "preparing"]);
+  expect(attempts).toEqual(["timer", direct.commandId, "timer", delegated.commandId]);
+  f.idle();
+});
+
+for (const stopped of [false, true]) {
+  test(`consumer errors survive synchronous ${stopped ? "Stop and failed cleanup" : "subscription failure"}`, () => {
+    let calls = 0;
+    let removed = 0;
+    const f = fixture(() => {
+      if (++calls === 2) throw new Error("Consumer failed");
+    });
+    expect(() =>
+      f.observer.watch(direct, (send) => {
+        send({ ...direct, kind: stopped ? "stopped" : "displayed", receivedAtMs: 10 });
+        if (!stopped) throw new Error("Connection closed");
+        return () => {
+          removed++;
+          throw new Error("Already disconnected");
+        };
+      }),
+    ).toThrow("Consumer failed");
+    expect(removed).toBe(stopped ? 1 : 0);
+    expect(f.states()).toEqual(
+      stopped ? ["preparing", "interrupted"] : ["preparing", "displayed", "uncertain"],
+    );
+    f.idle();
+  });
+}
+
+test("multiple consumer failures survive the same synchronous subscription", () => {
+  let calls = 0;
+  const f = fixture(() => {
+    if (++calls > 1) throw new Error(`Consumer failure ${calls}`);
+  });
+  expect(() =>
+    f.observer.watch(direct, (send) => {
+      send({ ...direct, kind: "displayed", receivedAtMs: 10 });
+      send({ ...direct, kind: "stopped", receivedAtMs: 10 });
+      return () => {};
+    }),
+  ).toThrow(AggregateError);
+  expect(f.states()).toEqual(["preparing", "displayed", "interrupted"]);
   f.idle();
 });
 
