@@ -146,6 +146,11 @@ export const en = {
   "windowControls.minimize": "Minimize window",
   "windowControls.maximize": "Maximize or restore window",
   "windowControls.close": "Close window",
+  "composer.diskFull":
+    "There is no room left on the disk, so the end of this chat may not be saved yet. Make some room, then send your next message.",
+  "timeline.unreportedStep":
+    "No result was saved for this step, so it is not known whether it ran. Check before doing it again.",
+  "timeline.unanswered": "No answer was saved for this message.",
   "screenBar.working": "Using the screen…",
   "screenBar.open": "Show Mahoraga",
   "screenBar.stop": "Stop",

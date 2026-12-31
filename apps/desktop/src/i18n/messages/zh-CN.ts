@@ -386,6 +386,10 @@ export const zhCN: Partial<Messages> = {
   "settings.common.remove": "移除",
   "settings.common.edit": "编辑",
   "settings.common.cancel": "取消",
+  "composer.diskFull":
+    "磁盘空间已满，此会话的最后部分可能尚未保存。请先腾出空间，再发送下一条消息。",
+  "timeline.unreportedStep": "此步骤没有保存结果，因此不知道它是否已执行。再次执行前请先检查。",
+  "timeline.unanswered": "此消息没有保存回答。",
   "screenBar.working": "正在使用屏幕…",
   "screenBar.open": "显示 Mahoraga",
   "screenBar.stop": "停止",

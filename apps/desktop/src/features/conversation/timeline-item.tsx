@@ -15,9 +15,10 @@ import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
 import { foundFreefallStopped, screenOutcomeOf } from "../../../contracts/screen-outcome";
 import { screenRefusalWords, screenRowWords } from "../../../contracts/screen-words";
-import { extensionToolRowLabel } from "../../../contracts/tool-labels";
+import { extensionToolRowLabel, isUnreported } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
 import { undoMarkOf } from "../../../contracts/undo-mark";
+import { useTranslation } from "../../i18n";
 import { useExtensionToolLabel } from "../extensions/extension-tool-labels";
 import { LoadingWheel } from "../../ui/loading-wheel";
 import {
@@ -300,8 +301,10 @@ function TimelineToolCallItem({
   const screenOutcome = screenOutcomeOf(item);
   const status = screenOutcome === "failed" ? "error" : item.status;
   const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
-  const screenStatus =
-    screenOutcome === "unclear" ? "unclear" : stoppedShort ? "stopped" : undefined;
+  const { t } = useTranslation();
+  const unreported = isUnreported(item.output);
+  const otherStatus =
+    unreported || screenOutcome === "unclear" ? "unclear" : stoppedShort ? "stopped" : undefined;
   const compactLabel =
     screenWords ??
     (extensionLabel === undefined
@@ -310,8 +313,9 @@ function TimelineToolCallItem({
   const filePath = writeTool ? extractFilename(item.input) || undefined : undefined;
   const diffLanguage = diffText && filePath ? extensionToLanguage(filePath) : undefined;
   const practised = screenOutcome === "practised";
-  const inlineDetail =
-    status === "error"
+  const inlineDetail = unreported
+    ? t("timeline.unreportedStep")
+    : status === "error"
       ? (screenRefusalWords(item) ?? (item.status === "error" ? item.detail : undefined))
       : undefined;
   const images = toolOutputImages(item.output);
@@ -326,7 +330,10 @@ function TimelineToolCallItem({
   };
 
   return (
-    <article className={`timeline-tool timeline-tool--${status}`} data-surface={surface}>
+    <article
+      className={`timeline-tool timeline-tool--${unreported ? "unclear" : status}`}
+      data-surface={surface}
+    >
       <div className="timeline-tool__header-row">
         <span className="timeline-tool__glyph" aria-hidden="true">
           {extensionLabel === undefined || diffText ? toolGlyph(item.toolName) : <SparkIcon />}
@@ -360,12 +367,12 @@ function TimelineToolCallItem({
                 cannot be undone<span className="sr-only">({undoMark})</span>
               </span>
             ) : null}
-            {screenStatus !== undefined || practised ? null : (
+            {otherStatus !== undefined || practised ? null : (
               <span className="timeline-tool__status-pip" aria-hidden="true" />
             )}
             {practised
               ? null
-              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${screenStatus ?? statusLabel(status)}`}
+              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${otherStatus ?? statusLabel(status)}`}
           </span>
         </button>
         {filePath && onViewFileInDiff ? (

@@ -292,6 +292,12 @@
   overflow-wrap: anywhere;
 }
 
+.timeline-unanswered {
+  margin: 8px 0 0;
+  color: var(--muted-soft);
+  font-size: 13px;
+}
+
 .timeline-activity--error {
   color: var(--error-ink);
 }
@@ -417,6 +423,11 @@
   line-height: 1.45;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* Nobody knows how such a step ended, so it does not look like a failed one. */
+.timeline-tool--unclear .timeline-tool__detail {
+  color: var(--muted);
 }
 
 .timeline-tool__diff-stats {
