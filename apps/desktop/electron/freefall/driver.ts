@@ -31,6 +31,7 @@ export function createFreefallDriver(
   let closed = false;
   /** Aborted for the reads that are out when their connection or its mode ends. */
   let reads = new AbortController();
+  /** Of the one subscription to the source that all listeners share. */
   let release: (() => void) | undefined;
 
   function end(reason: Ended): void {

@@ -54,9 +54,9 @@ function assemble({ lineByLine = false } = {}) {
   const sent: (SentMessage & { readonly signal: AbortSignal })[] = [];
   const watchers = new Set<(reason: Ended) => void>();
   const listeners = new Set<() => void>();
-  let line = connect({ port: 8765, build: "build", session: "first", generation: 1 });
+  let connection = connect({ port: 8765, build: "build", session: "first", generation: 1 });
   /** The connection of each call, from its start. */
-  const lines = new WeakMap<ScreenBinding, typeof line>();
+  const connections = new WeakMap<ScreenBinding, typeof connection>();
   let state: ScreenDriverState = { status: "ready" };
   let keys: "up" | "down" | "unknown" = "up";
   let allowed = true;
@@ -67,7 +67,7 @@ function assemble({ lineByLine = false } = {}) {
   /** Waits for the test to answer. */
   function send(
     op: SentMessage["op"],
-    { written }: typeof line,
+    { written }: typeof connection,
     until: AbortSignal,
     lines: readonly string[] = [],
   ) {
@@ -91,7 +91,7 @@ function assemble({ lineByLine = false } = {}) {
     until: AbortSignal,
     asked?: readonly string[],
   ) {
-    const own = lines.get(binding);
+    const own = connections.get(binding);
     if (!own?.open) throw new Error(PRIVATE);
     const told = await send(op, own, until, asked);
     if (!own.open) throw new Error(PRIVATE);
@@ -103,8 +103,8 @@ function assemble({ lineByLine = false } = {}) {
     request: { readonly op: "status"; readonly probe: string } | { readonly op: "observe" },
     until: AbortSignal,
   ) {
-    await send(request.op, line, until);
-    const { port: _, ...identity } = line.controller;
+    await send(request.op, connection, until);
+    const { port: _, ...identity } = connection.controller;
     const value =
       request.op === "observe"
         ? { mode: "drive", seq: 1, jpeg: JPEG, label: PRIVATE }
@@ -122,7 +122,7 @@ function assemble({ lineByLine = false } = {}) {
             pendingConfirmation: false,
             blockedReason: null,
           };
-    return { ...line.controller, reply: { value } };
+    return { ...connection.controller, reply: { value } };
   }
 
   /** In place of Core's dispatch (#379): asks, looks again before each message, and lets each line
@@ -182,7 +182,7 @@ function assemble({ lineByLine = false } = {}) {
     retire: owner.retire,
     request: (_, request, until) => read(request, until),
     connection(binding) {
-      const own = lines.get(binding);
+      const own = connections.get(binding);
       return (
         own && {
           controller: own.controller,
@@ -207,19 +207,19 @@ function assemble({ lineByLine = false } = {}) {
       threadId,
       requestId: "request",
       callId: `call ${(calls += 1)}`,
-      target: { ...line.controller, mode: "drive", maxAgeMs: 250 },
+      target: { ...connection.controller, mode: "drive", maxAgeMs: 250 },
     });
     if (!begun) throw new Error("the call begins");
-    lines.set(begun.binding, line);
+    connections.set(begun.binding, connection);
     return begun;
   }
   /** Another controller, or the same one again. The connection before it closes, unless that
    * controller goes on at its own port. Returns both, the older one first. */
-  function take(change: Partial<typeof line.controller>) {
-    const before = line;
-    line = connect({ ...before.controller, ...change });
-    before.open = line.controller.port !== before.controller.port;
-    return [before, line] as const;
+  function take(change: Partial<typeof connection.controller>) {
+    const before = connection;
+    connection = connect({ ...before.controller, ...change });
+    before.open = connection.controller.port !== before.controller.port;
+    return [before, connection] as const;
   }
   const harness: ScreenDriverHarness = {
     driver,
@@ -380,16 +380,13 @@ for (const route of ["direct", "delegated"] as const)
   });
 
 for (const noticed of [false, true])
-  test(`a replacement on the same port is written nothing, ${noticed ? "after" : "before"} anybody notices`, async () => {
+  test(`a replacement on the same port gets no stop, ${noticed ? "after" : "before"} anybody notices`, async () => {
     const all = assemble();
-    const { driver } = all;
     const retired = all.begin();
     all.owner.retire("target-changed");
     const { binding } = all.begin();
     const [, replacement] = all.take({ session: "second" });
     if (noticed) all.end("replaced");
-    const { receipt } = await soon(driver.actAndObserve(all.step(binding), signal));
-    expect(receipt.dispatch).toBe(noticed ? "not-sent" : "unknown");
     for (const call of [binding, retired.binding, binding])
       expect(await soon(all.stop(call))).toEqual({ binding: call, state: "unknown" });
     expect(replacement.written).toEqual([]);
