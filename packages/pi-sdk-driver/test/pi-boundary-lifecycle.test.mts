@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import files, { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -880,8 +881,8 @@ await test(
     await entered.promise;
     const two = h.driver.reloadSession(h.ref);
     const three = h.driver.reloadSession(h.ref);
-    // Once the third reload starts, the second has already persisted. Its listener
-    // delivery must still be queued, but the loads themselves must keep moving.
+    // The third load must start even while a listener is still processing the
+    // first snapshot. Both listeners must receive snapshots in the same order.
     await lastLoad.promise;
     release.release();
     await Promise.all([one, two, three]);
@@ -933,3 +934,219 @@ await test(
     assert.deepEqual(kinds(replay), []);
   },
 );
+
+await test(
+  "retiring a runtime cancels shutdown dialogs without asking a closed session",
+  { timeout: 15_000 },
+  async (t) => {
+    const fallback = new AbortController();
+    let confirmed: boolean | undefined;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_shutdown", async (_event, ctx) => {
+          confirmed = await ctx.ui.confirm("Shutting down", "Proceed?", {
+            signal: fallback.signal,
+          });
+        });
+      },
+    );
+    // A retired runtime can no longer accept a host response.
+    // Abort if a dialog leaks, so the regression fails rather than hanging.
+    t.after(
+      h.driver.subscribe(h.ref, (event) => {
+        if (event.type === "hostUiRequest" && event.request.kind === "confirm") fallback.abort();
+      }),
+    );
+    await h.driver.archiveSession(h.ref);
+    assert.equal(confirmed, false);
+    assert.equal(fallback.signal.aborted, false, "retiring tools must not ask the host");
+  },
+);
+
+await test(
+  "a slow reload listener cannot deliver an old idle snapshot after a new send",
+  { timeout: 15_000 },
+  async (t) => {
+    const listening = gate();
+    const release = gate();
+    const generating = gate();
+    const finish = gate();
+    const h = await fixture(t, async (model) => {
+      generating.release();
+      await finish.promise;
+      return response(model, "Saved reply");
+    });
+    let armed = false;
+    t.after(
+      h.driver.subscribe(h.ref, async (event) => {
+        if (armed && event.type === "sessionUpdated" && event.snapshot.status === "idle") {
+          listening.release();
+          await release.promise;
+        }
+      }),
+    );
+    const statuses: string[] = [];
+    t.after(
+      h.driver.subscribe(h.ref, (event) => {
+        if (armed && event.type === "sessionUpdated") statuses.push(event.snapshot.status);
+      }),
+    );
+    armed = true;
+    const first = h.driver.reloadSession(h.ref);
+    await listening.promise;
+    const second = h.driver.reloadSession(h.ref);
+    const sending = h.driver.sendUserMessage(h.ref, { text: "Start" });
+    try {
+      await generating.promise;
+      release.release();
+      await Promise.all([first, second]);
+      assert.deepEqual(statuses.slice(0, 2), ["idle", "idle"]);
+      assert.equal(statuses.at(-1), "running");
+    } finally {
+      release.release();
+      finish.release();
+      await sending;
+    }
+  },
+);
+
+await test(
+  "external workspace changes cannot slip ahead of a removal draining a reload",
+  { timeout: 15_000 },
+  async (t) => {
+    const entered = gate();
+    const finish = gate();
+    let starts = 0;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_start", async () => {
+          if (++starts === 2) {
+            entered.release();
+            await finish.promise;
+          }
+        });
+      },
+    );
+    const { supervisor } = h.driver as unknown as {
+      supervisor: { registerWorkspace(path: string): Promise<unknown> };
+    };
+    const reload = h.driver.reloadSession(h.ref);
+    await entered.promise;
+    const removal = h.driver.removeWorkspace(h.ref.workspaceId);
+    try {
+      await assert.rejects(supervisor.registerWorkspace(h.workspacePath), /being removed/);
+      await assert.rejects(h.driver.syncWorkspace(h.workspacePath), /being removed/);
+      await assert.rejects(h.driver.renameWorkspace(h.ref.workspaceId, "Changed"), /being removed/);
+      await assert.rejects(h.driver.reconcileWorkspace(h.ref.workspaceId), /being removed/);
+      const other = join(h.root, "other");
+      await mkdir(other);
+      await h.driver.syncWorkspace(other, "Different workspace");
+    } finally {
+      finish.release();
+      await Promise.all([reload, removal]);
+    }
+    assert.equal((await h.driver.listWorkspaces()).workspaces.length, 1);
+    await h.driver.syncWorkspace(h.workspacePath, "Added again");
+    assert.equal((await h.driver.listWorkspaces()).workspaces.length, 2);
+  },
+);
+
+await test(
+  "answering an active extension dialog works and a late reply cannot reopen archived tools",
+  { timeout: 15_000 },
+  async (t) => {
+    let starts = 0;
+    let answer: string | undefined;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_start", () => {
+          starts++;
+        });
+        pi.registerCommand("fixture-input", {
+          description: "Read a synthetic answer",
+          handler: async (_args, ctx) => {
+            answer = await ctx.ui.input("Fixture");
+          },
+        });
+      },
+    );
+    let requestId = "";
+    t.after(
+      h.driver.subscribe(h.ref, async (event) => {
+        if (event.type !== "hostUiRequest" || event.request.kind !== "input") return;
+        requestId = event.request.requestId;
+        await h.driver.respondToHostUiRequest(h.ref, { requestId, value: "fixture answer" });
+      }),
+    );
+    await h.driver.sendUserMessage(h.ref, { text: "/fixture-input", extensionCommandOnly: true });
+    assert.equal(answer, "fixture answer");
+    await h.driver.archiveSession(h.ref);
+    await h.driver.respondToHostUiRequest(h.ref, { requestId, cancelled: true });
+    assert.equal(starts, 1);
+  },
+);
+
+for (const timing of ["before removal", "during shutdown"]) {
+  await test(
+    `a workspace lookup started ${timing} cannot restore the removed folder`,
+    { timeout: 15_000 },
+    async (t) => {
+      let onShutdown: (() => void) | undefined;
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        (pi) => {
+          pi.on("session_shutdown", () => {
+            onShutdown?.();
+          });
+        },
+      );
+      // The workspace ID is only known once the alias has been resolved.
+      const alias = join(h.root, "alias");
+      await symlink(h.workspacePath, alias, "junction");
+      const entered = gate();
+      const finish = gate();
+      const original = files.realpath;
+      const lookup = t.mock.method(files, "realpath", async (path: string) => {
+        if (path === alias) {
+          entered.release();
+          await finish.promise;
+        }
+        return original(path);
+      });
+      syncBuiltinESMExports();
+      let request: Promise<unknown> | undefined;
+      try {
+        if (timing === "before removal") {
+          const { supervisor } = h.driver as unknown as {
+            supervisor: { registerWorkspace(path: string): Promise<unknown> };
+          };
+          request = supervisor.registerWorkspace(alias);
+          await entered.promise;
+        } else {
+          onShutdown = () => {
+            request = h.driver.syncWorkspace(alias);
+          };
+        }
+        await h.driver.removeWorkspace(h.ref.workspaceId);
+        assert.ok(request);
+        await entered.promise;
+      } finally {
+        lookup.mock.restore();
+        syncBuiltinESMExports();
+        finish.release();
+      }
+      await request.catch(() => undefined);
+      assert.equal((await h.driver.listWorkspaces()).workspaces.length, 0);
+      await assert.rejects(request, /being removed/);
+      const retry = await h.driver.syncWorkspace(alias);
+      assert.equal(retry.workspace.workspaceId, h.ref.workspaceId);
+    },
+  );
+}

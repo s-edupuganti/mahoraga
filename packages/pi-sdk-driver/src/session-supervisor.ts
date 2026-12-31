@@ -287,8 +287,6 @@ interface ManagedSessionRecord {
   reloadPending: boolean;
   /** The reload running now, and any queued behind it; reloads of one session never overlap. */
   reloadInFlight: Promise<void> | undefined;
-  /** Reload snapshots are delivered in order, independently of runtime work. */
-  reloadNotifications?: Promise<void>;
   /** Extension commands (such as `/mcp login`) still running; a reload would end them. */
   extensionCommandsRunning: number;
 }
@@ -347,6 +345,7 @@ export class SessionSupervisor {
   private readonly planLimitsByProvider = new Map<string, SessionPlanLimits>();
   private readonly workspaceRuntimeWork = new Map<WorkspaceId, Set<Promise<void>>>();
   private readonly workspaceRemovals = new Map<WorkspaceId, Promise<void>>();
+  private readonly resolvingWorkspacePaths = new Set<Set<WorkspaceId>>();
   private readonly ensureRecordInFlight = new Map<string, Promise<ManagedSessionRecord>>();
   /** Preserve invocation order so stale touches cannot undo a later rename or removal. */
   private readonly workspaceMutationQueues = new Map<WorkspaceId, Promise<void>>();
@@ -486,17 +485,34 @@ export class SessionSupervisor {
   }
 
   async registerWorkspace(path: string, displayName?: string): Promise<WorkspaceRef> {
-    const workspace = await createCanonicalWorkspaceRef(path, displayName);
-    await this.registerWorkspaceRef(workspace);
-    return workspace;
+    return this.withRegisteredWorkspace(path, displayName, (workspace) => workspace);
   }
 
   async syncWorkspace(path: string, displayName?: string): Promise<SyncWorkspaceResult> {
-    const workspace = await createCanonicalWorkspaceRef(path, displayName);
-    return this.runWorkspaceMutation(workspace.workspaceId, async () => {
-      await this.registerWorkspaceRefNow(workspace);
-      return this.syncWorkspaceNow(workspace);
-    });
+    return this.withRegisteredWorkspace(path, displayName, (workspace) =>
+      this.syncWorkspaceNow(workspace),
+    );
+  }
+
+  private async withRegisteredWorkspace<T>(
+    path: string,
+    displayName: string | undefined,
+    registered: (workspace: WorkspaceRef) => T | Promise<T>,
+  ): Promise<T> {
+    // Aliases hide the workspace ID until realpath returns. Remember only removals
+    // overlapping this lookup, then enqueue registration before dropping the guard.
+    const removals = new Set(this.workspaceRemovals.keys());
+    this.resolvingWorkspacePaths.add(removals);
+    try {
+      const workspace = await createCanonicalWorkspaceRef(path, displayName);
+      this.assertWorkspaceAvailable(workspace.workspaceId, removals);
+      return this.runWorkspaceMutation(workspace.workspaceId, async () => {
+        await this.registerWorkspaceRefNow(workspace);
+        return registered(workspace);
+      });
+    } finally {
+      this.resolvingWorkspacePaths.delete(removals);
+    }
   }
 
   private async syncWorkspaceNow(workspace: WorkspaceRef): Promise<SyncWorkspaceResult> {
@@ -600,6 +616,7 @@ export class SessionSupervisor {
    * workspace is no longer tracked.
    */
   async reconcileWorkspace(workspaceId: WorkspaceId): Promise<SyncWorkspaceResult | undefined> {
+    this.assertWorkspaceAvailable(workspaceId);
     return this.runWorkspaceMutation(workspaceId, async () => {
       const workspace = await this.touchWorkspaceNow(workspaceId);
       return workspace ? this.syncWorkspaceNow(workspaceToRef(workspace)) : undefined;
@@ -616,6 +633,7 @@ export class SessionSupervisor {
   }
 
   async renameWorkspace(workspaceId: WorkspaceId, displayName: string): Promise<void> {
+    this.assertWorkspaceAvailable(workspaceId);
     await this.runWorkspaceMutation(workspaceId, async () => {
       const existing = await this.catalogs.workspaces.getWorkspace(workspaceId);
       if (!existing) {
@@ -636,10 +654,19 @@ export class SessionSupervisor {
     });
   }
 
-  private async trackRuntimeWork<T>(workspaceId: WorkspaceId, load: () => Promise<T>): Promise<T> {
-    if (this.workspaceRemovals.has(workspaceId)) {
+  // Check public entry points, not the mutation queue. Loads accepted before
+  // removal still need that queue to finish their own registration and touches.
+  private assertWorkspaceAvailable(
+    workspaceId: WorkspaceId,
+    removalsDuringLookup?: ReadonlySet<WorkspaceId>,
+  ): void {
+    if (this.workspaceRemovals.has(workspaceId) || removalsDuringLookup?.has(workspaceId)) {
       throw new Error(`Workspace ${workspaceId} is being removed.`);
     }
+  }
+
+  private async trackRuntimeWork<T>(workspaceId: WorkspaceId, load: () => Promise<T>): Promise<T> {
+    this.assertWorkspaceAvailable(workspaceId);
     const loads = this.workspaceRuntimeWork.get(workspaceId) ?? new Set<Promise<void>>();
     this.workspaceRuntimeWork.set(workspaceId, loads);
     // A synchronous loader callback may itself start removal. Register the drain
@@ -660,6 +687,7 @@ export class SessionSupervisor {
 
   async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
     return singleFlight(this.workspaceRemovals, workspaceId, async () => {
+      for (const removals of this.resolvingWorkspacePaths) removals.add(workspaceId);
       // A load can still need the workspace queue to register or touch the folder.
       // Drain outside that queue, with new loads barred, including uncatalogued creates.
       for (const record of this.records.values()) {
@@ -778,7 +806,10 @@ export class SessionSupervisor {
   }
 
   async respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void> {
-    const record = await this.ensureRecord(sessionRef);
+    // Only the live runtime that asked can consume a reply. A late reply must
+    // never reopen tools or wait for a shutdown hook to complete.
+    const record = this.records.get(sessionKey(sessionRef));
+    if (!record || record.closed) return;
     const pending = record.pendingHostUiRequests.get(response.requestId);
     if (!pending) {
       return;
@@ -1669,15 +1700,9 @@ export class SessionSupervisor {
       if (record.reloadInFlight === reload) record.reloadInFlight = undefined;
     });
     record.reloadInFlight = reload;
-    // A listener can await removal, which drains the next reload. Capture each
-    // snapshot now, but keep ordered listener delivery outside that drain.
-    return reload.then(() => {
-      const event = sessionUpdatedEvent(record);
-      const previousDelivery = record.reloadNotifications ?? Promise.resolve();
-      const delivery = previousDelivery.then(() => this.emit(record, event));
-      record.reloadNotifications = delivery.catch(() => undefined);
-      return delivery;
-    });
+    // A listener can await removal, which drains the next reload. Deliver the
+    // snapshot outside that drain, just like every other session update.
+    return reload.then(() => this.emit(record, sessionUpdatedEvent(record)));
   }
 
   async getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
@@ -1772,9 +1797,7 @@ export class SessionSupervisor {
   }
 
   private async ensureRecord(sessionRef: SessionRef): Promise<ManagedSessionRecord> {
-    if (this.workspaceRemovals.has(sessionRef.workspaceId)) {
-      throw new Error(`Workspace ${sessionRef.workspaceId} is being removed.`);
-    }
+    this.assertWorkspaceAvailable(sessionRef.workspaceId);
     const key = sessionKey(sessionRef);
     const existing = this.records.get(key);
     if (existing && existing.session && !existing.closed) {
@@ -2302,7 +2325,13 @@ export class SessionSupervisor {
       createRequest: (requestId: string) => HostUiRequest,
       parseResponse: (response: HostUiResponse) => T,
     ): Promise<T> => {
-      if (opts?.signal?.aborted || this.workspaceRemovals.has(record.ref.workspaceId)) {
+      // Shutdown hooks must not wait for a reply after this runtime retires.
+      if (
+        record.closed ||
+        !record.session ||
+        opts?.signal?.aborted ||
+        this.workspaceRemovals.has(record.ref.workspaceId)
+      ) {
         return Promise.resolve(defaultValue);
       }
       if (record.bindingExtensions && opts?.timeout === undefined) {
@@ -3159,7 +3188,7 @@ export class SessionSupervisor {
   }
 
   private async emit(record: ManagedSessionRecord, event: SessionDriverEvent): Promise<void> {
-    for (const listener of [...record.listeners]) {
+    const notify = async (listener: SessionEventListener) => {
       try {
         await listener(event);
       } catch (error) {
@@ -3170,6 +3199,14 @@ export class SessionSupervisor {
           error,
         );
       }
+    };
+    const listeners = [...record.listeners];
+    if (event.type === "sessionUpdated") {
+      // Offer the snapshot to every subscriber before yielding. Waiting between
+      // subscribers lets an older update overtake a newer send or reentrant Stop.
+      await Promise.all(listeners.map(notify));
+    } else {
+      for (const listener of listeners) await notify(listener);
     }
   }
 
