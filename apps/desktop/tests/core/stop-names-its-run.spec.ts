@@ -185,6 +185,43 @@ test("Stop ends a run at once though its child thread takes long, and leaves the
   }
 });
 
+test("a Stop for a run that has just ended still stops the child thread it left behind", async () => {
+  test.setTimeout(120_000);
+  const app = await start();
+  try {
+    await createNamedThread(app.page, "Parent");
+    const parent = await selected(app.page);
+    // Sent past the page, which would hear of the end as the answer to its own message.
+    await app.page.evaluate(() => {
+      globalThis.window.piApp?.submitComposer("Run first.").catch(() => undefined);
+    });
+    await app.runs("first");
+    await runOrchestrationRuntimeTool(app.harness, {
+      sessionRef: parent,
+      toolName: "create_child_thread",
+      toolCallId: "child",
+      params: { prompt: "Run child." },
+    });
+    await app.runs("child");
+    const child = (await getDesktopState(app.page)).orchestrationChildren[0]!;
+    const childRef = { workspaceId: parent.workspaceId, sessionId: child.childSessionId! };
+    await app.finish("let-child-go");
+
+    await expect(app.stop).toBeVisible();
+    const letNewsGo = await holdBackNews(app.harness);
+    await app.finish("first");
+    await expect.poll(() => statusOf(app.page, parent)).toBe("idle");
+    expect(await statusOf(app.page, childRef)).toBe("running");
+    await app.stop.click();
+    await expect.poll(() => statusOf(app.page, childRef)).toBe("idle");
+    expect((await getDesktopState(app.page)).lastError).toBeUndefined();
+    await letNewsGo();
+    await expect(app.stop).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
 test("Stop in the message box stops the thread the page showed, not the one the window went to", async () => {
   test.setTimeout(120_000);
   const app = await start();
