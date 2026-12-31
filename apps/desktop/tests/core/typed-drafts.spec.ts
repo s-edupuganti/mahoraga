@@ -151,6 +151,26 @@ async function holdKeptMessage(harness: DesktopHarness): Promise<() => Promise<v
   return () => harness.electronApp.evaluate(() => (globalThis as { goOn?: () => void }).goOn!());
 }
 
+/** Holds back the list of a folder's files, if this one is among them. */
+async function holdFilesWith(harness: DesktopHarness, name: string): Promise<() => Promise<void>> {
+  await harness.electronApp.evaluate(({ ipcMain }, name) => {
+    type Handler = (...args: unknown[]) => unknown;
+    const handlers = (ipcMain as typeof ipcMain & { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers;
+    const channel = "pi-gui:list-workspace-files";
+    const list = handlers.get(channel)!;
+    const wait = new Promise<void>((done) => {
+      (globalThis as { goOn?: () => void }).goOn = done;
+    });
+    handlers.set(channel, async (...args) => {
+      const files = await list(...args);
+      if (JSON.stringify(files).includes(name)) await wait;
+      return files;
+    });
+  }, name);
+  return () => harness.electronApp.evaluate(() => (globalThis as { goOn?: () => void }).goOn!());
+}
+
 /** Holds back the decoding of pictures that are added from now on. */
 async function holdDecoding(window: Page): Promise<() => Promise<void>> {
   await window.evaluate(() => {
@@ -1183,6 +1203,37 @@ test("a picture that is ready late does not land in another project's thread", a
     expect((await getDesktopState(window)).composerAttachments).toEqual([]);
     await pasteTinyPng(window);
     await expect(attached(window)).toHaveCount(1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("only the files of its own folder are offered for a message", async () => {
+  const { folders, open } = await mac("first", "second");
+  await writeFile(join(folders[0]!, "only-in-first.txt"), "a");
+  await writeFile(join(folders[1]!, "only-in-second.txt"), "a");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    await openNewThread(window);
+    const plus = (folder: string) =>
+      window.getByRole("button", { name: `New thread in ${folder}` });
+    await plus("second").click();
+    await expect(folderOf(window)).toHaveText("second");
+    // The first folder is so large that its list is only ready after the next one.
+    const goOn = await holdFilesWith(harness, "only-in-first.txt");
+    await plus("first").click();
+    await expect(folderOf(window)).toHaveText("first");
+    await fresh(window).fill("@");
+    await expect(window.locator("body")).not.toContainText("only-in-second.txt");
+    await plus("second").click();
+    await fresh(window).fill("@");
+    await expect(window.locator("body")).toContainText("only-in-second.txt");
+    await goOn();
+    await window.evaluate(() => globalThis.window.piApp!.getState());
+    await fresh(window).fill("@only");
+    await expect(window.locator("body")).toContainText("only-in-second.txt");
+    await expect(window.locator("body")).not.toContainText("only-in-first.txt");
   } finally {
     await harness.close();
   }
