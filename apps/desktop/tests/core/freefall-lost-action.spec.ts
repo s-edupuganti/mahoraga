@@ -14,6 +14,7 @@ import {
   selectSession,
   TINY_PNG_BASE64,
   writeProjectExtension,
+  waitForTimelineLayout,
 } from "../helpers/electron-app";
 import { makeFreefall } from "../helpers/freefall";
 import {
@@ -343,6 +344,8 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
         await selectSession(window, THREAD);
         const half = Math.ceil(rows.length / 2);
         await expectRows(window, "last", half);
+        // Until it has measured its rows, it can follow the bottom and undo the scroll.
+        await waitForTimelineLayout(window);
         await window.getByTestId("timeline-pane").evaluate((pane) => {
           pane.scrollTop = 0;
         });
