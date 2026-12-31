@@ -289,7 +289,11 @@ for (const [what, lostText, between] of [
     assert.ok(messages.every(({ role }) => role !== "toolResult"));
     const told = messages.map((message) => words(message as never));
     assert.ok(told.some((text) => text.endsWith("result b")) && told.includes(UNSURE));
-    assert.ok(forPerson(manager).includes("tool b success"), "the step keeps its own row");
+    const steps = forPerson(manager).filter((row) => row === UNSURE || row.startsWith("tool "));
+    // The result can be of a later step that is lost. So it is shown, but at no step before it.
+    const asked = lostText === '"toolCall"' ? [] : ["tool a error", "tool b error"];
+    const shown = lostText === '"toolCall"' ? ["tool a success"] : [];
+    assert.deepEqual(steps, [...asked, UNSURE, ...shown, "tool b success"]);
   });
 }
 

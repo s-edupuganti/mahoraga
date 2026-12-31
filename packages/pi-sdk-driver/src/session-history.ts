@@ -39,7 +39,8 @@ import { readSessionFileSchemaVersion, RUNTIME_SCHEMA_VERSION } from "./session-
  * that one.
  */
 
-const NOT_SAVED = "Not saved";
+/** The note in place of what is lost. A result behind it can belong to a step that is lost too. */
+export const NOT_SAVED = "Not saved";
 const STEP_RESULT = "Step result";
 const LOST = "Something here could not be saved, so a message or a step may be missing.";
 const DAMAGED_START =

@@ -34,7 +34,7 @@ import {
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
 
-import { resultInText } from "./session-history.js";
+import { NOT_SAVED, resultInText } from "./session-history.js";
 import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
 
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
@@ -420,8 +420,11 @@ function transcriptFromSources(
     const role = message.role;
     const createdAt = messageCreatedAt(message, fallbackTimestamp);
 
-    // A result belongs to the newest reply. After the next message it belongs to one that is lost.
-    if (role === "user" || role === "assistant") toolIndexByCallId.clear();
+    // A result belongs to the newest reply. Behind the next message, or something that is lost, it
+    // can belong to a reply that is lost too, so it has a row of its own.
+    if (role === "user" || role === "assistant" || message.customType === NOT_SAVED) {
+      toolIndexByCallId.clear();
+    }
 
     if (role === "toolResult") {
       const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt);
@@ -471,6 +474,7 @@ function transcriptFromSources(
     }
   }
 
+  const rowIds = new Set<string>();
   return transcript.flatMap((item): SessionTranscriptItem[] =>
     item.kind === "tool"
       ? [
@@ -478,9 +482,17 @@ function transcriptFromSources(
           ...(nestedCallsByParent.get(item) ?? []).map((call) =>
             transcriptItemFromNestedCall(call, item.createdAt),
           ),
-        ]
+        ].map((row) => withOwnId(row, rowIds))
       : [item],
   );
+}
+
+/** In an older thread steps can have one ID. A window finds a row, and its pictures, by the row's. */
+function withOwnId(row: SessionTranscriptToolCall, taken: Set<string>): SessionTranscriptToolCall {
+  let { id } = row;
+  for (let count = 2; taken.has(id); count += 1) id = `${row.id}#${count}`;
+  taken.add(id);
+  return id === row.id ? row : { ...row, id };
 }
 
 interface NestedCall extends NestedToolCallRecord {
@@ -511,6 +523,8 @@ function transcriptItemFromNestedCall(
   createdAt: string,
 ): SessionTranscriptToolCall {
   const output = {
+    // Its script was over before it.
+    ...(call.status === "unfinished" ? UNREPORTED_OUTPUT : {}),
     ...(call.error ? { content: [{ type: "text", text: call.error }] } : {}),
     ...call.keptOutput,
   };
@@ -739,7 +753,7 @@ function messageCreatedAt(message: Record<string, unknown>, fallback: string): s
   return fallback;
 }
 
-function stepNow(outcome: NonNullable<ReturnType<StepsUnderWay["get"]>>["outcome"]) {
+function stepNow(outcome: ReturnType<StepsUnderWay["get"]>) {
   if (!outcome) return { status: "running" as const };
   return {
     status: outcome.isError ? ("error" as const) : ("success" as const),
@@ -764,7 +778,6 @@ function appendToolCalls(
     if (!isRecord(part) || part.type !== "toolCall" || typeof part.id !== "string") {
       continue;
     }
-    const now = underWay?.get(part.id);
     // With duplicate IDs in one batch no result identifies the right input.
     // Keep those results as standalone rows, just like a missing tool call.
     if (seen.has(part.id)) toolIndexByCallId.delete(part.id);
@@ -776,7 +789,9 @@ function appendToolCalls(
       callId: part.id,
       toolName: typeof part.name === "string" ? part.name : "tool",
       // Replaced by the call's result, which every finished step has.
-      ...(now ? stepNow(now.outcome) : { status: "error" as const, output: UNREPORTED_OUTPUT }),
+      ...(underWay?.has(part.id)
+        ? stepNow(underWay.get(part.id))
+        : { status: "error" as const, output: UNREPORTED_OUTPUT }),
       ...(part.arguments !== undefined ? { input: part.arguments } : {}),
       createdAt,
     });
@@ -802,7 +817,7 @@ function applyToolResult(
   createdAt: string,
 ): SessionTranscriptToolCall | undefined {
   const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
-  if (!callId) {
+  if (callId === undefined) {
     return;
   }
 

@@ -131,6 +131,7 @@ import {
 import { forcePersistPiSession } from "./compat/pi-session-persistence.js";
 import { createTurnCaptureExtension } from "./turn-capture.js";
 import { createTranscriptIdentityExtension } from "./transcript-identity.js";
+import { ownStepIdsExtension } from "./step-ids.js";
 import { followSteps, unreportedStepsExtension } from "./unreported-steps.js";
 import { createPlanLimitsExtension, readSessionUsage } from "./session-usage.js";
 import {
@@ -408,6 +409,8 @@ export class SessionSupervisor {
         : {}),
       resourceLoaderOptions: {
         extensionFactories: [
+          // First, so that the ones behind it know a step by its final ID.
+          { name: "pi-gui-step-ids", hidden: true, factory: ownStepIdsExtension },
           { name: "pi-gui-unreported-steps", hidden: true, factory: unreportedStepsExtension },
           ...this.piAddons,
           ...this.builtinExtensions,

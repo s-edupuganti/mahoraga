@@ -5,7 +5,7 @@ import type {
   ExtensionFactory,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { resultInText } from "./session-history.js";
+import { NOT_SAVED, resultInText } from "./session-history.js";
 
 /**
  * A step without a saved result: the app closed while it ran, or there was no room for its result.
@@ -40,14 +40,15 @@ type SavedSteps = ReadonlyMap<string, readonly boolean[]>;
 /**
  * The steps whose results are in the thread. The model may not see them there: an extension can leave
  * one out, and in a damaged thread it can be told as text. A result belongs to the newest reply. After
- * the next message of the person it belongs to a reply that is lost.
+ * the next message of the person, or a note that something is lost, it belongs to nobody.
  */
 function savedSteps(branch: readonly SessionEntry[]): SavedSteps {
   const saved = new Map<string, boolean[]>();
   let open = new Map<string, () => void>();
   for (const entry of branch) {
     const message = entry.type === "message" ? entry.message : resultInText(entry);
-    if (message?.role === "assistant" || message?.role === "user") open = new Map();
+    const isNote = entry.type === "custom_message" && entry.customType === NOT_SAVED;
+    if (message?.role === "assistant" || message?.role === "user" || isNote) open = new Map();
     if (message?.role === "assistant") {
       for (const part of message.content) {
         if (part.type !== "toolCall") continue;
@@ -130,21 +131,15 @@ function inThread(messages: readonly AgentMessage[], saved: SavedSteps) {
   };
 }
 
-/** The steps of the newest reply with one ID, which nearly always is a single one. */
-interface StepNow {
-  readonly calls: number;
-  over: number;
-  /** How it ended. Pi saves its result only once every step of the reply is over. */
-  outcome?: Pick<Extract<AgentSessionEvent, { type: "tool_execution_end" }>, "isError" | "result">;
-}
+/** How a step ended, or undefined while it runs. Pi saves results only once the whole reply is over. */
+type StepNow =
+  | Pick<Extract<AgentSessionEvent, { type: "tool_execution_end" }>, "isError" | "result">
+  | undefined;
 export type StepsUnderWay = ReadonlyMap<string, StepNow>;
 
 const underWay = new WeakMap<object, Map<string, StepNow>>();
 
-/**
- * The steps that an open thread still waits for, or whose results are not saved yet. Two with one ID
- * stay open until both are over, and then nobody can say which result belongs to which.
- */
+/** The steps that an open thread still waits for, or whose results are not saved yet. */
 export function stepsUnderWay(thread: object): StepsUnderWay | undefined {
   return underWay.get(thread);
 }
@@ -155,16 +150,11 @@ export function followSteps({ sessionManager }: AgentSession, event: AgentSessio
   if (event.type === "message_end" && event.message.role === "assistant") {
     const steps = new Map<string, StepNow>();
     for (const part of event.message.content) {
-      if (part.type !== "toolCall") continue;
-      steps.set(part.id, { calls: (steps.get(part.id)?.calls ?? 0) + 1, over: 0 });
+      if (part.type === "toolCall") steps.set(part.id, undefined);
     }
     underWay.set(sessionManager, steps);
   }
   if (event.type !== "tool_execution_end" || event.parentToolCallId !== undefined) return;
   const steps = underWay.get(sessionManager);
-  const step = steps?.get(event.toolCallId);
-  if (!step) return;
-  step.over += 1;
-  if (step.calls === 1) step.outcome = event;
-  else if (step.over === step.calls) steps?.delete(event.toolCallId);
+  if (steps?.has(event.toolCallId)) steps.set(event.toolCallId, event);
 }

@@ -84,6 +84,7 @@ export function timelineFromDriverTranscript(
           ...(item.output !== undefined ? { output: item.output } : {}),
         },
       ),
+      id: item.id,
       createdAt: item.createdAt,
     };
     return [row];

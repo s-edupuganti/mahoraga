@@ -165,24 +165,6 @@ await test(
   },
 );
 
-await test("two steps with one ID stay open until both are over", LAUNCH, async (t) => {
-  const app = openDriver(mkdtempSync(join(tmpdir(), "pi-same-id-")));
-  const ref = await app.start("same ID");
-  t.after(() => app.driver.closeSession(ref));
-  let over = 0;
-  app.driver.subscribe(ref, (event) => {
-    if (event.type === "toolFinished") over += 1;
-  });
-  while (over < 1 || !existsSync(app.file("same.txt"))) await delay(20);
-  assert.deepEqual(await rows(app, ref), ["same running: ", "same running: "]);
-  writeFileSync(app.file("go.txt"), "");
-  while (!(await rows(app, ref)).includes("message: Done.")) await delay(20);
-  const after = await rows(app, ref);
-  // Nobody can say which result belongs to which. Each has a row of its own.
-  assert.deepEqual(after.slice(0, 2), Array(2).fill(`same unclear: ${UNKNOWN}`));
-  assert.equal(after.filter((row) => row.startsWith("same success: ")).length, 2);
-});
-
 await test(
   "a step whose reply found no room does not run, and does not look as if it did",
   LAUNCH,
@@ -199,25 +181,26 @@ await test(
   },
 );
 
-await test("only the steps of the reply itself are followed, each once", () => {
+await test("only the steps of the reply itself are followed", () => {
   const thread = {};
   const event = (type: string, more: object = {}) =>
     followSteps({ sessionManager: thread } as never, { type, ...more } as never);
-  const open = () => [...(stepsUnderWay(thread) ?? [])].map(([id, { outcome }]) => [id, !outcome]);
-  event("message_end", { message: reply(["a", "same", "same"]) });
+  const open = () => [...(stepsUnderWay(thread) ?? [])].map(([id, outcome]) => [id, !outcome]);
+  event("message_end", { message: reply(["a", "b"]) });
   event("tool_execution_end", { toolCallId: "a", parentToolCallId: "script" });
   event("tool_execution_end", { toolCallId: "other" });
   const all = [
     ["a", true],
-    ["same", true],
+    ["b", true],
   ];
   assert.deepEqual(open(), all, "a step inside a script says nothing about one of the reply");
-  event("tool_execution_end", { toolCallId: "same" });
-  assert.deepEqual(open(), all);
-  event("tool_execution_end", { toolCallId: "same" });
-  assert.deepEqual(open(), [["a", true]], "both are over, and neither has a result of its own");
-  event("tool_execution_end", { toolCallId: "a" });
-  assert.deepEqual(open(), [["a", false]]);
+  event("tool_execution_end", { toolCallId: "b" });
+  assert.deepEqual(open(), [
+    ["a", true],
+    ["b", false],
+  ]);
+  event("message_end", { message: reply(["b"]) });
+  assert.deepEqual(open(), [["b", true]], "it is another step, of the next reply");
   event("agent_settled");
   assert.deepEqual(open(), []);
 });
@@ -265,7 +248,7 @@ await test(
 );
 
 await test(
-  "nothing is said of a step whose result is saved, though the model does not see it there",
+  "whether a step has a saved result is told by the thread, not by what the model sees of it",
   LAUNCH,
   async (t) => {
     const finished = async () => {
@@ -305,7 +288,7 @@ await test(
       assert.deepEqual(told, ["(no output)", "(no output)", UNKNOWN, UNKNOWN]);
       await app.driver.closeSession(ref);
     });
-    await t.test("the thread is damaged, so it is told as text", async () => {
+    await t.test("something is lost before the result, so nobody knows whose it is", async () => {
       const { app, ref, file } = await finished();
       const lines = readFileSync(file, "utf8").split("\n");
       const first = lines.findIndex((line) => line.includes('"role":"toolResult"'));
@@ -314,9 +297,12 @@ await test(
       await app.driver.sendUserMessage(ref, { text: "Go on" });
       const told = asSent(app.histories.get("two steps")!);
       assert.ok(told.includes("Result of the tool bash:"));
-      const steps = (await rows(app, ref)).filter((row) => /^(?:one|two) /.test(row));
-      assert.deepEqual(steps, [`one unclear: ${UNKNOWN}`, "two success: (no output)"]);
-      assert.equal(told.split(UNKNOWN).length - 1, 1, "only of the one that is really lost");
+      // It can as well be of a later step that is lost, so it has a row of its own.
+      assert.equal(told.split(UNKNOWN).length - 1, 2);
+      const shown = (await rows(app, ref)).slice(0, 4);
+      assert.match(shown.splice(2, 1)[0]!, /^custom: Something here could not be saved/);
+      const unknown = ["one", "two"].map((id) => `${id} unclear: ${UNKNOWN}`);
+      assert.deepEqual(shown, [...unknown, "two success: (no output)"]);
       await app.driver.closeSession(ref);
     });
   },
@@ -337,8 +323,9 @@ await test(
   LAUNCH,
   async (t) => {
     for (const [name, lost] of [
-      ["the later reply is lost", true],
-      ["nothing of it is lost", false],
+      ["the later reply is lost", 1],
+      ["the later reply and the message before it are lost", 2],
+      ["nothing of it is lost", 0],
     ] as const) {
       await t.test(name, async () => {
         const { root, ref, file } = await cutThread();
@@ -348,7 +335,7 @@ await test(
           .flatMap((entry) =>
             entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
           )[0]!;
-        manager.appendMessage({ role: "user", content: "Again", timestamp: 1 });
+        const again = manager.appendMessage({ role: "user", content: "Again", timestamp: 1 });
         // Even within the same moment.
         const later = manager.appendMessage(asked);
         manager.appendMessage({
@@ -359,12 +346,12 @@ await test(
           isError: false,
           timestamp: 2,
         });
-        if (lost) {
-          const lines = readFileSync(file, "utf8").split("\n");
-          const at = lines.findIndex((line) => line.includes(`"id":"${later}"`));
-          lines[at] = lines[at]!.slice(0, 150);
-          writeFileSync(file, lines.join("\n"));
+        const lines = readFileSync(file, "utf8").split("\n");
+        for (const id of [later, again].slice(0, lost)) {
+          const at = lines.findIndex((line) => line.includes(`"id":"${id}"`));
+          lines[at] = lines[at]!.slice(0, 120);
         }
+        writeFileSync(file, lines.join("\n"));
         const app = openDriver(root);
         const steps = (await rows(app, ref)).filter((row) => row.startsWith("command "));
         assert.deepEqual(steps, [

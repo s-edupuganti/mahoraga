@@ -20,7 +20,7 @@ const run = (id: string, command: string) => ({
 /** Until the test lets it go on, whether its app is still there or not. For a minute at most. */
 const WAIT = "for i in $(seq 600); do [ -e go.txt ] && break; sleep 0.1; done";
 
-/** What the model answers in each thread, by the first words of the person. */
+/** What the model answers, by the words of the person. */
 const THREADS: Readonly<Record<string, readonly Reply[]>> = {
   command: [[run("command", `echo sent >> command.txt; ${WAIT}; echo finished >> command.txt`)]],
   "a file edit": [
@@ -65,7 +65,10 @@ const MORE: typeof THREADS = {
     ["first", "wrong"].map((id) => run(id, `echo ${id} >> ran.txt; [ ${id} = first ]`)),
     [run("next", "echo next >> ran.txt")],
   ],
-  "same ID": [[run("same", "true"), run("same", `touch same.txt; ${WAIT}`)]],
+  "same ID": [[run("same", "echo quick"), run("same", `touch same.txt; ${WAIT}; echo slow`)]],
+  "ID again": [[run("again", "echo first")], [run("again", "echo second; exit 3")]],
+  "no ID": [[run("", "echo first")], [run("", "echo second"), run("", "echo third")]],
+  "command again": [[run("command", "echo later")]],
 };
 
 /** The app's driver on the folders of one test, with a model that follows THREADS. */
@@ -121,17 +124,17 @@ export function openDriver(root: string) {
     });
   };
   const streamFunction: StreamFunction = (model, { messages }) => {
-    const first = messages.find(({ role }) => role === "user")?.content;
-    const name =
-      typeof first === "string"
-        ? first
-        : first?.map((part) => ("text" in part ? part.text : "")).join("");
+    const asked = messages.flatMap(({ role, content }, at) => {
+      if (role !== "user") return [];
+      const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
+      return [{ at, text: parts.map((part) => ("text" in part ? part.text : "")).join("") }];
+    });
+    const name = asked[0]?.text;
     histories.set(name!, messages);
-    const answers = messages.filter(({ role }) => role === "assistant").length;
-    const goesOn = messages.filter(({ role }) => role === "user").length > 1;
-    const next: Reply = goesOn
-      ? [{ type: "text", text: "Going on." }]
-      : ((MORE[name!] ?? THREADS[name!])?.[answers] ?? [{ type: "text", text: "Done." }]);
+    const { at, text } = asked.at(-1)!;
+    const answers = messages.slice(at).filter(({ role }) => role === "assistant").length;
+    const end = asked.length > 1 ? "Going on." : "Done.";
+    const next: Reply = (MORE[text] ?? THREADS[text])?.[answers] ?? [{ type: "text", text: end }];
     const stream = createAssistantMessageEventStream();
     const content = next === "cut" ? [{ type: "text" as const, text: "The first half" }] : next;
     const reason = content.some(({ type }) => type === "toolCall") ? "toolUse" : "stop";
