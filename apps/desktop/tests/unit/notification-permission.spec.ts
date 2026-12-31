@@ -1,9 +1,16 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
+import type { BrowserWindow } from "electron";
 import { app } from "../helpers/electron-stand-in";
 import type { DesktopNotificationPermissionStatus as Status } from "../../contracts/ipc";
 import { requestFromMacOs } from "../../electron/platform/macos-notification-request";
-import { NotificationPermissionService } from "../../electron/platform/notification-permission";
+import {
+  NotificationPermissionService,
+  readNotificationPermissionStatus,
+} from "../../electron/platform/notification-permission";
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -446,6 +453,64 @@ test("a question that nobody answers is looked at for about a minute more, and n
   expect(asked).toBe(1);
   expect(lastLook).toBeGreaterThan(60_000);
   expect(lastLook).toBeLessThan(70_000);
+});
+
+test("in the packaged app only macOS says what the person chose, also while its helper is missing", async () => {
+  test.skip(process.platform !== "darwin", "Only the Mac app has the helper");
+  const contents = join(await mkdtemp(join(tmpdir(), "notification-helper-")), "Contents");
+  const helper = join(contents, "MacOS", "pi-gui-notification-status-helper");
+  const answer = join(contents, "MacOS", "answer.json");
+  await mkdir(join(contents, "MacOS"), { recursive: true });
+  await writeFile(helper, `#!/bin/sh\nexec cat "$(dirname "$0")/answer.json"\n`, { mode: 0o755 });
+  const says = (status: Status) => writeFile(answer, JSON.stringify({ status }));
+  await says("default");
+  // A page says this whatever the person chose.
+  const webContents = {
+    isDestroyed: () => false,
+    executeJavaScript: () => Promise.resolve("granted"),
+  };
+  const window = { isDestroyed: () => false, webContents } as unknown as BrowserWindow;
+  const real = setTimeout;
+  const before = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+  Object.defineProperty(process, "resourcesPath", {
+    configurable: true,
+    value: join(contents, "Resources"),
+  });
+  app.isPackaged = true;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let asked = 0;
+  const service = new NotificationPermissionService(() => window, {
+    read: readNotificationPermissionStatus,
+    request: () => {
+      asked += 1;
+      return Promise.resolve("default");
+    },
+  });
+  const published: Status[] = [];
+  service.subscribe((status) => published.push(status));
+  /** Lets the next few looks begin, and each real helper end. */
+  const looks = async (count: number) => {
+    for (let look = 0; look < count; look += 1) {
+      mock.timers.tick(500);
+      await new Promise((resolve) => real(resolve, 60));
+    }
+  };
+  try {
+    expect(await service.requestPermission()).toBe("default");
+    await rm(answer);
+    await looks(4);
+    expect(published, "a missing answer is no answer").toEqual(["default"]);
+    await says("denied");
+    await looks(3);
+    expect(published).toEqual(["default", "denied"]);
+    expect(asked).toBe(1);
+  } finally {
+    service.dispose();
+    mock.timers.reset();
+    app.isPackaged = false;
+    if (before) Object.defineProperty(process, "resourcesPath", before);
+    else Reflect.deleteProperty(process, "resourcesPath");
+  }
 });
 
 /** What looks that overlap come to, from what was known before they began. */

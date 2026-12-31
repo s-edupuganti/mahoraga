@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -10,17 +11,60 @@ export async function freePort(): Promise<number> {
 }
 
 /**
+ * Starts an app with `--inspect-brk=<port>` and runs a file in it before its own code. Whatever goes
+ * wrong, the app has ended by the time this rejects.
+ */
+export async function launchWithPreload<App extends { process(): ChildProcess }>(
+  launch: (port: number) => Promise<App>,
+  file: string,
+  limitMs?: number,
+  port?: number,
+): Promise<App> {
+  port ??= await freePort();
+  const gone = new AbortController();
+  const launched = launch(port);
+  // An app that did not start has nothing to run a file in.
+  launched.catch(() => gone.abort());
+  try {
+    await runBeforeApp(port, file, limitMs, gone.signal);
+  } catch (error) {
+    const app = await launched;
+    const child = app.process();
+    if (child.exitCode === null && child.signalCode === null) {
+      const ended = new Promise((resolve) => child.once("exit", resolve));
+      child.kill("SIGKILL");
+      await ended;
+    }
+    throw error;
+  }
+  return launched;
+}
+
+/**
  * Runs a CommonJS file in the main process of a packaged app before the app's own code. Such an app
  * takes no `-r`, so it is started with `--inspect-brk=<port>`, which holds it at its first line. The
  * app itself holds nothing for this. Rejects unless the file ran to its end, all within the limit.
  */
-export async function runBeforeApp(port: number, file: string, limitMs = 20_000): Promise<void> {
-  const limit = AbortSignal.timeout(limitMs);
+export async function runBeforeApp(
+  port: number,
+  file: string,
+  limitMs = 20_000,
+  gone?: AbortSignal,
+): Promise<void> {
+  const timeout = AbortSignal.timeout(limitMs);
+  const limit = gone ? AbortSignal.any([timeout, gone]) : timeout;
   /** Rejects at the limit, so that nothing here can wait for longer. */
   const over = new Promise<never>((_, reject) => {
-    limit.addEventListener("abort", () =>
-      reject(new Error(`Nothing could be run before the app within ${limitMs} ms`)),
-    );
+    const end = () =>
+      reject(
+        new Error(
+          gone?.aborted
+            ? "The app ended before anything could be run in it"
+            : `Nothing could be run before the app within ${limitMs} ms`,
+        ),
+      );
+    if (limit.aborted) end();
+    else limit.addEventListener("abort", end);
   });
   over.catch(() => undefined);
   const socket = new WebSocket(await debuggerUrl(port, limit, over));

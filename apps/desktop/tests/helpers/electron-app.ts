@@ -17,7 +17,7 @@ import type {
 } from "../../contracts/desktop-state";
 import { resolvePackagedAppExecutable } from "./packaged-app";
 import { TINY_PNG_BASE64 } from "./native-input";
-import { freePort, runBeforeApp } from "./run-before-app";
+import { launchWithPreload } from "./run-before-app";
 
 export {
   copyAppBundle,
@@ -227,23 +227,10 @@ async function launchDesktopExecutable(
       cwd: dirname(executablePath),
       env,
     });
-  if (preload === undefined) return createDesktopHarness(await launch([]));
-
-  const port = await freePort();
-  const launched = launch([`--inspect-brk=${port}`]);
-  try {
-    await runBeforeApp(port, preload);
-  } catch (error) {
-    // Held at its first line or running without the file, it must not stay. While it is held, the
-    // launch gives up by itself, and ends it.
-    await launched.then(
-      (app) => app.process().kill("SIGKILL"),
-      () => undefined,
-    );
-    throw error;
-  }
-  const electronApp = await launched;
-
+  const electronApp =
+    preload === undefined
+      ? await launch([])
+      : await launchWithPreload((port) => launch([`--inspect-brk=${port}`]), preload);
   return createDesktopHarness(electronApp);
 }
 

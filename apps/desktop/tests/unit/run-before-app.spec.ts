@@ -1,12 +1,13 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { freePort, runBeforeApp } from "../helpers/run-before-app";
+import { freePort, launchWithPreload, runBeforeApp } from "../helpers/run-before-app";
 
 /** Node holds a program at its first line in the same way as Electron holds a packaged app. */
 async function startHeld(preload: string) {
@@ -42,6 +43,73 @@ test("a file that fails is an error, and the program is still held", async () =>
 test("without anybody listening it gives up at the limit", async () => {
   const port = await freePort();
   await expect(runBeforeApp(port, "/none.cjs", 300)).rejects.toThrow(/within 300 ms/);
+});
+
+test("an app that does not start fails at once, with its own reason", async () => {
+  const unhandled: unknown[] = [];
+  const note = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", note);
+  try {
+    const started = performance.now();
+    const launch = () => Promise.reject(new Error("no such app"));
+    await expect(launchWithPreload(launch, "/some.cjs", 10_000)).rejects.toThrow("no such app");
+    expect(performance.now() - started).toBeLessThan(2_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", note);
+  }
+});
+
+test("when the file cannot be run, the error comes only once the app has really ended", async () => {
+  const child = Object.assign(new EventEmitter(), {
+    exitCode: null as number | null,
+    signalCode: null as string | null,
+    kill: () => {
+      setTimeout(() => {
+        child.signalCode = "SIGKILL";
+        child.emit("exit", null, "SIGKILL");
+      }, 300);
+      return true;
+    },
+  });
+  const app = { process: () => child as unknown as ChildProcess };
+  // It is there, but nobody listens on its port.
+  await expect(launchWithPreload(() => Promise.resolve(app), "/some.cjs", 200)).rejects.toThrow(
+    /within 200 ms/,
+  );
+  expect(child.signalCode, "it has ended").toBe("SIGKILL");
+});
+
+test("an app that ended by itself is not waited for", async () => {
+  const child = Object.assign(new EventEmitter(), { exitCode: 1, signalCode: null });
+  const app = { process: () => child as unknown as ChildProcess };
+  await expect(launchWithPreload(() => Promise.resolve(app), "/some.cjs", 200)).rejects.toThrow(
+    /within 200 ms/,
+  );
+});
+
+test("a program that was held is given back running, and has ended when its file fails", async () => {
+  const good = await startHeld(`globalThis.before = "the file";`);
+  const app = await launchWithPreload(
+    () => Promise.resolve({ process: () => good.child }),
+    good.file,
+    5_000,
+    good.port,
+  );
+  await good.ended;
+  expect(app.process()).toBe(good.child);
+  expect(good.output()).toBe("saw the file\n");
+  const bad = await startHeld(`throw new Error("broken file");`);
+  await expect(
+    launchWithPreload(
+      () => Promise.resolve({ process: () => bad.child }),
+      bad.file,
+      5_000,
+      bad.port,
+    ),
+  ).rejects.toThrow(/broken file/);
+  expect(bad.child.signalCode ?? bad.child.exitCode).not.toBeNull();
 });
 
 /** A debugger that takes connections, and answers each message with what `answer` gives. */

@@ -249,16 +249,17 @@ export class NotificationPermissionService {
   }
 }
 
-async function readNotificationPermissionStatus(
+export async function readNotificationPermissionStatus(
   window: BrowserWindow | null,
 ): Promise<DesktopNotificationPermissionStatus> {
   if (testPermissionStatus) {
     return testPermissionStatus;
   }
 
-  const packagedMacOsStatus = await readPackagedMacOsNotificationPermissionStatus();
-  if (packagedMacOsStatus) {
-    return packagedMacOsStatus;
+  // Only macOS knows. When its answer is missing for a moment, the page's own would be a guess: it
+  // says "granted" whatever the person chose.
+  if (resolveNotificationStatusHelperPath()) {
+    return (await readPackagedMacOsNotificationPermissionStatus()) ?? "unknown";
   }
 
   return readRendererNotificationPermission(window);
