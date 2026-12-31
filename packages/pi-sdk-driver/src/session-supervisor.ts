@@ -276,7 +276,7 @@ interface ManagedSessionRecord {
   toldNotKept: boolean;
   /** The one that starts a turn of its own. It is still listed until pi starts it. */
   startingQueuedMessage: SessionQueuedMessage | undefined;
-  /** One that did not wait, but is kept until its thread has it. Set until pi starts it. */
+  /** One that did not wait, but is kept until its thread has it. Set while pi starts it. */
   startingSentMessage: SessionQueuedMessage | undefined;
   queuedStartScheduled: boolean;
   /** The latest rebuild of pi's queue from queuedMessages (see fillPiQueue). */
@@ -1265,7 +1265,6 @@ export class SessionSupervisor {
       record.abortOnRunStart = false;
       // Stop can arrive from here on, before Pi has a run to abort.
       record.promptStarting = true;
-      record.startingSentMessage = input.kept;
     }
     record.runningRunId = runId ?? record.runningRunId;
     record.status = isQueuedMessage || isExtensionCommand ? record.status : "running";
@@ -1370,6 +1369,7 @@ export class SessionSupervisor {
               if (this.sendsNoMore) throw new Error(QUITTING);
               began = true;
               record.startedPrompt = prompt;
+              record.startingSentMessage = input.kept;
             },
             (message) => {
               lost = oursIn(message);
@@ -3112,8 +3112,10 @@ export class SessionSupervisor {
           if (own) nameInThread(event.message, own.id);
         }
         if (event.type === "message_start" && event.message.role === "user") {
-          // The first one of a turn that a message of ours starts is that message.
-          const queuedMessage = record.startingQueuedMessage ?? oursIn(event.message);
+          // The first one of a turn that a message of ours starts is that message. Until pi has that
+          // turn, an extension can begin one of its own.
+          const queuedMessage =
+            (record.startedPrompt && record.startingQueuedMessage) ?? oursIn(event.message);
           const own = queuedMessage ?? record.startingSentMessage;
           record.startingSentMessage = undefined;
           if (own) standsFor(event.message, own);

@@ -92,7 +92,7 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
   /** What a person had said, each time the model was asked. */
   const asked: string[][] = [];
   let whenAsked: () => Promise<void> = async () => undefined;
-  let whenSaved: () => Promise<void> = async () => undefined;
+  let whenSaved: (status: string) => Promise<void> = async () => undefined;
   let session!: AgentSession;
   const streamFunction: StreamFunction = async (model, { messages }, options) => {
     asked.push(
@@ -130,7 +130,7 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
     const catalogs = new JsonCatalogStore({ catalogFilePath: join(root, "catalogs.json") });
     const { upsertSession } = catalogs.sessions;
     catalogs.sessions.upsertSession = async (entry) => {
-      await whenSaved();
+      await whenSaved(entry.status);
       await upsertSession.call(catalogs.sessions, entry);
     };
     return new PiSdkDriver({
@@ -246,7 +246,7 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
     /** What the person was told about failures. */
     errors,
     /** What happens when the thread's state is saved outside its file. */
-    whenSaved: (then: () => Promise<void>) => {
+    whenSaved: (then: (status: string) => Promise<void>) => {
       whenSaved = then;
     },
     stop: () => driver.cancelCurrentRun(ref),

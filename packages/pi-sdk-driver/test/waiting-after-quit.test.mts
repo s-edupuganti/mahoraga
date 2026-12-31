@@ -315,6 +315,38 @@ await test("a message that is on its way when the app is killed waits then, with
   assert.deepEqual(thread.left(), [["Third", "notSent"]]);
 });
 
+for (const from of ["box", "queue"])
+  await test(`a message from the ${from} waits when an extension's message began a turn right before it`, async (t) => {
+    let speak!: () => void;
+    const thread = await setUp(t, (pi) => {
+      speak = () => pi.sendUserMessage("From an extension");
+    });
+    assert.equal(await thread.send("First"), "sent");
+    const starting = pause(t);
+    thread.whenSaved(async (status) => {
+      if (status === "running") await starting.here();
+    });
+    if (from === "box") fromBox(thread, "A").sent.catch(() => undefined);
+    else await thread.queue("A", { id: "a" });
+    await starting.arrived;
+    const answer = pause(t);
+    thread.whenAsked(answer.here);
+    speak();
+    await answer.arrived;
+    assert.deepEqual(thread.asked.at(-1), ["First", "From an extension"]);
+    if (from === "queue") {
+      // Pi refuses it now, so it goes back to the queue.
+      starting.release();
+      await until(() => thread.returned.length > 0);
+      assert.deepEqual(thread.started, []);
+    }
+    await thread.restart({ killed: true });
+    assert.deepEqual(
+      thread.snapshot()?.queuedMessages?.map(({ text }) => text),
+      ["A"],
+    );
+  });
+
 await test("a message from the box is kept before the box is emptied, and until its thread has it", async (t) => {
   const thread = await working(t);
   thread.answer.release();
