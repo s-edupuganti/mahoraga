@@ -431,13 +431,43 @@ function isStroke({ verb, args }: { verb: string; args: string }) {
   return verb === "drag" || (verb === "hold" && physicalKeys(verb, args).includes("mouse"));
 }
 
-// A seventh stroke is skipped before dispatch. A hard Guide refusal can
-// legitimately end a batch early, so count only lines claiming a reply.
-function impossibleSuccess(lines: readonly string[], replies: number) {
+// A bad element reference invalidates the entire batch before the first
+// dispatch, even if Guide would normally stop at an earlier command.
+function invalidElement({ command, verb, args }: ReturnType<typeof issuedCommand>) {
+  if (!args.startsWith("#")) return verb === "focus";
+  if (verb === "press" || verb === "click") return !elementPress(command, command);
+  if (verb === "point") return !pointOverlay(args);
+  if (verb === "focus" || verb === "type") {
+    const id = /^#(\p{Nd}{1,6})/u.exec(args);
+    if (!id || !validElementId(id[1]!)) return true;
+    const tail = strip(args.slice(id[0].length));
+    if (verb === "focus") return tail !== "";
+    const text = strip(tail.replace(/^:/, ""));
+    // Unlike ordinary typing, an element edit requires a nonempty quoted value.
+    return text.length < 3 || !/^["']/.test(text) || text.at(-1) !== text[0];
+  }
+  // Drawing commands have their own syntax. A literal # in speech or a
+  // quoted string is not a reference to an editable element.
+  return [
+    "double",
+    "right",
+    "move",
+    "drag",
+    "scroll",
+    "hold",
+    "release",
+    "copy",
+    "wait",
+    "inspect",
+  ].includes(verb);
+}
+
+function impossibleSuccess(commands: readonly ReturnType<typeof issuedCommand>[], replies: number) {
   return (
-    replies > MAX_STROKES &&
-    lines.slice(0, replies).filter((line) => isStroke(issuedCommand(line, undefined))).length >
-      MAX_STROKES
+    commands.some(invalidElement) ||
+    // A seventh stroke is skipped before dispatch. Only count lines that
+    // claim a reply, as a hard Guide refusal can end the batch early.
+    (replies > MAX_STROKES && commands.slice(0, replies).filter(isStroke).length > MAX_STROKES)
   );
 }
 
@@ -448,13 +478,9 @@ export function confirmedAct(
   event: Pick<ToolResultEvent, "content" | "isError">,
   mode?: ScreenMode,
 ) {
-  if (
-    event.isError ||
-    lines.some((line) => /[\r\n]/.test(line)) ||
-    impossibleSuccess(lines, event.content.length)
-  )
-    return false;
+  if (event.isError || lines.some((line) => /[\r\n]/.test(line))) return false;
   const commands = lines.map((line, index) => issuedCommand(line, event.content[index]));
+  if (impossibleSuccess(commands, event.content.length)) return false;
   const expected = commands.map(({ echo }) => echo);
   if ((mode === "guide" || mode === "dry-run") && confirmed(expected, event.content, mode))
     return true;
@@ -552,8 +578,10 @@ export function matchesActForPicture(
   for (const [index, line] of lines.entries()) {
     const part = content[index];
     if (part?.type !== "text" || /[\r\n]/.test(line)) return false;
-    const { verb, args, echo, display } = issuedCommand(line, part);
-    const stroke = isStroke({ verb, args });
+    const issued = issuedCommand(line, part);
+    if (invalidElement(issued)) return false;
+    const { verb, args, echo, display } = issued;
+    const stroke = isStroke(issued);
     if (stroke) strokes++;
     // Direct dispatch stops on a hard denial. Only a drawing refusal or
     // the drawing limit can be soft. After the seventh stroke only releases
@@ -617,7 +645,14 @@ export function returnGuard() {
         return;
       const { lines, select, folder } = pending;
       pending = undefined;
-      if (event.isError || impossibleSuccess(lines, event.content.length)) return;
+      if (
+        event.isError ||
+        impossibleSuccess(
+          lines.map((line) => issuedCommand(line, undefined)),
+          event.content.length,
+        )
+      )
+        return;
       const nonActing =
         select && (mode === "guide" || mode === "dry-run") && confirmed(lines, event.content, mode);
       if (!nonActing && !confirmed(lines, event.content))

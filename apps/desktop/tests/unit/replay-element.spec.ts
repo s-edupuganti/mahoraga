@@ -1158,3 +1158,87 @@ test("pointer phrases cannot earn a picture from plain acknowledgements in a mix
     expect.soft(matchesActForPicture(lines, receipt.content, "ran"), point).toBe(matches);
   }
 });
+
+test("an impossible element reply never settles another input in the batch", () => {
+  for (const line of [
+    "click #0",
+    "wait #0",
+    "sleep #7",
+    "inspect #8",
+    "press #٠",
+    "key #100001",
+    "hotkey #000000",
+    "keypress #１２３４５６７",
+    "press #3 tab",
+    "rightclick #3",
+    "right_click #3",
+    "right click #3",
+    "dblclick #3",
+    "double #3",
+    "focus #0",
+    "point #100001",
+    "hover #3",
+    "drag #3",
+    "scroll #3",
+    'type #0 "hi"',
+    'write #100001: "hi"',
+    'type #3 ""',
+    "type #3 bare",
+  ]) {
+    const batch = act(line, "press cmd+n");
+    const receipt = result(batch, line + " (ok)", "press cmd+n (ok)");
+    expect.soft(confirmedAct(batch.input.lines, receipt, "drive"), line).toBe(false);
+    const guard = replayGuard();
+    guard.dispatched(batch, "drive");
+    guard.received(receipt, "drive");
+    expect.soft(guard.check(undefined, act("press cmd+n"), "drive")?.reason, line).toBeTruthy();
+
+    const key = act(line, "press return");
+    const enter = returnGuard();
+    enter.dispatched(key, "drive");
+    enter.received(result(key, line + " (ok)", "press return (ok)"), "drive");
+    expect.soft(enter.heldBy(key.toolCallId), line).toBe(true);
+    const simulated = result(key, line + " (ok, simulated)", "press return (ok, simulated)");
+    expect.soft(confirmedAct(key.input.lines, simulated, "dry-run"), line).toBe(false);
+    const early = act("press return", line);
+    const refusal = result(early, "press return (refused: guide mode never acts)");
+    expect.soft(confirmedAct(early.input.lines, refusal, "guide"), line).toBe(false);
+  }
+  for (const suffix of [' (ok, into textfield "Search")', secure]) {
+    const line = 'type #0 "hi"';
+    expect.soft(confirmedAct([line], result(act(line), line + suffix), "drive")).toBe(false);
+  }
+});
+
+test("valid element IDs, quoted hashes and coordinate commands still settle", () => {
+  for (const line of [
+    "click #000001",
+    "key #١٠٠٠٠٠",
+    "focus #7",
+    'type #9: "hello"',
+    'write #13 "hi"',
+    'type "#0"',
+    'point #2 "Save"',
+    "scroll 2 4 0 1",
+    "double 22 44",
+    "click 10 20 # note",
+  ]) {
+    const batch = act(line, "press cmd+n");
+    expect
+      .soft(
+        confirmedAct(batch.input.lines, result(batch, line + " (ok)", "press cmd+n (ok)"), "drive"),
+        line,
+      )
+      .toBe(true);
+  }
+});
+
+test("a refusal for an impossible element cannot validate a later picture", () => {
+  for (const [line, matches] of [
+    ["click #0", false],
+    ["click #2", true],
+  ] as const) {
+    const reply = result(act(line), line + " (denied: not confirmed)");
+    expect.soft(matchesActForPicture([line], reply.content, "stopped"), line).toBe(matches);
+  }
+});
