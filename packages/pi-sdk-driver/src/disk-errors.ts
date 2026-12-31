@@ -27,6 +27,19 @@ export function cannotGoOn(error: unknown): unknown {
   );
 }
 
+/** Says in plain words that what waits in a thread is only in this app. */
+export function cannotKeep(error: unknown): string {
+  const lost = "They are saved once that works. If Mahoraga closes before, they are lost.";
+  const words = plainError(
+    error,
+    `There is no room left on the disk, so the messages that wait in this chat are not saved. ${lost}`,
+    `The messages that wait in this chat are not saved, because its folder may not be changed. ${lost}`,
+  );
+  return words === error
+    ? `The messages that wait in this chat could not be saved. ${lost}`
+    : (words as Error).message;
+}
+
 /** Says in plain words why the end of a thread is not in its file. */
 export function cannotSave(error: unknown): unknown {
   return plainError(

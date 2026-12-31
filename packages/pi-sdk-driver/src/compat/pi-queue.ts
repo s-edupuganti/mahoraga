@@ -14,9 +14,9 @@ interface PiQueues {
   readonly followUpQueue?: { readonly messages: readonly object[] };
 }
 
-/** What stands in Pi for a waiting message, and which waiting message that was. */
+/** What stands in Pi for a message of ours, and which one that was. */
 const inPi = new WeakMap<SessionQueuedMessage, object>();
-const waiting = new WeakMap<object, SessionQueuedMessage>();
+const ours = new WeakMap<object, SessionQueuedMessage>();
 
 /** Puts a message at the end of Pi's queue. The caller does so one message at a time. */
 export async function queueInPi(
@@ -34,7 +34,7 @@ export async function queueInPi(
   const add = agent[mode];
   agent[mode] = (queued) => {
     inPi.set(message, queued);
-    waiting.set(queued, message);
+    ours.set(queued, message);
     add.call(agent, queued);
   };
   try {
@@ -52,7 +52,12 @@ export function isLeavingPi(session: AgentSession, message: SessionQueuedMessage
   return ![steeringQueue, followUpQueue].some((queue) => queue?.messages.includes(queued));
 }
 
-/** The waiting message that one of Pi's messages was, if any. */
-export function waitedAs(message: object): SessionQueuedMessage | undefined {
-  return waiting.get(message);
+/** The message of ours that one of Pi's messages stands for, if any. */
+export function oursIn(message: object): SessionQueuedMessage | undefined {
+  return ours.get(message);
+}
+
+/** For one that starts a turn of its own, for which Pi makes its message only then. */
+export function standsFor(message: object, own: SessionQueuedMessage): void {
+  ours.set(message, own);
 }

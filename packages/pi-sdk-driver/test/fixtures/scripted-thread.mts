@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -93,12 +93,6 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
   const asked: string[][] = [];
   let whenAsked: () => Promise<void> = async () => undefined;
   let whenSaved: () => Promise<void> = async () => undefined;
-  const catalogs = new JsonCatalogStore({ catalogFilePath: join(root, "catalogs.json") });
-  const { upsertSession } = catalogs.sessions;
-  catalogs.sessions.upsertSession = async (entry) => {
-    await whenSaved();
-    await upsertSession.call(catalogs.sessions, entry);
-  };
   let session!: AgentSession;
   const streamFunction: StreamFunction = async (model, { messages }, options) => {
     asked.push(
@@ -132,25 +126,34 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
     stream.push({ type: "done", reason: "stop", message });
     return stream;
   };
-  const driver = new PiSdkDriver({
-    agentDir,
-    catalogStorage: catalogs,
-    createAgentSessionRuntimeImpl: async (options) => {
-      const runtime = await createAgentSessionRuntimeWithNpmFallback({
-        ...options,
-        resourceLoaderOptions: {
-          ...options.resourceLoaderOptions,
-          extensionFactories: [
-            ...(options.resourceLoaderOptions?.extensionFactories ?? []),
-            ...(extension ? [extension] : []),
-          ],
-        },
-      });
-      session = runtime.session;
-      session.agent.streamFunction = streamFunction;
-      return runtime;
-    },
-  });
+  const start = () => {
+    const catalogs = new JsonCatalogStore({ catalogFilePath: join(root, "catalogs.json") });
+    const { upsertSession } = catalogs.sessions;
+    catalogs.sessions.upsertSession = async (entry) => {
+      await whenSaved();
+      await upsertSession.call(catalogs.sessions, entry);
+    };
+    return new PiSdkDriver({
+      agentDir,
+      catalogStorage: catalogs,
+      createAgentSessionRuntimeImpl: async (options) => {
+        const runtime = await createAgentSessionRuntimeWithNpmFallback({
+          ...options,
+          resourceLoaderOptions: {
+            ...options.resourceLoaderOptions,
+            extensionFactories: [
+              ...(options.resourceLoaderOptions?.extensionFactories ?? []),
+              ...(extension ? [extension] : []),
+            ],
+          },
+        });
+        session = runtime.session;
+        session.agent.streamFunction = streamFunction;
+        return runtime;
+      },
+    });
+  };
+  let driver = start();
   let quits = false;
   const { ref } = await driver.createSession(
     { workspaceId: "sent-workspace", path: cwd },
@@ -170,15 +173,38 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
   const errors: string[] = [];
   const returned: SessionQueuedMessage[] = [];
   const started: string[] = [];
-  driver.subscribe(ref, (event) => {
-    if (event.type === "sessionUpdated") snapshot = event.snapshot;
-    if (event.type === "runFailed") errors.push(event.error.message);
-    if (event.type === "queuedMessageReturned") returned.push(event.message);
-    if (event.type === "queuedMessageStarted") started.push(event.message.text);
-  });
+  const notices: string[] = [];
+  const listen = () =>
+    driver.subscribe(ref, (event) => {
+      if (event.type === "sessionUpdated") snapshot = event.snapshot;
+      if (event.type === "runFailed") errors.push(event.error.message);
+      if (event.type === "queuedMessageReturned") returned.push(event.message);
+      if (event.type === "queuedMessageStarted") started.push(event.message.text);
+      if (event.type === "hostUiRequest" && event.request.kind === "notify")
+        notices.push(event.request.message);
+    });
+  listen();
   return {
     asked,
     send,
+    ref,
+    driver: () => driver,
+    /** What the thread tells beside its conversation. */
+    notices,
+    /** Quits, unless the app is just gone, and opens the thread in a new start of it. */
+    restart: async ({ killed = false, inUse = false } = {}) => {
+      if (!killed) {
+        driver.stopSending();
+        await driver.releaseSessionLeases();
+      } else if (!inUse) {
+        // Nobody holds the thread for a process that is gone.
+        await rm(`${await driver.getSessionFilePath(ref)}.lease`);
+      }
+      snapshot = undefined;
+      driver = start();
+      await driver.openSession(ref);
+      listen();
+    },
     /** Lets nobody save the next message of a person, once. */
     refuseNextMessage: () => {
       const manager = session.sessionManager;
