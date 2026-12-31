@@ -29,9 +29,9 @@ const TEST_HELPER_FOLLOWS_REQUEST_ENV =
   "PI_APP_TEST_NOTIFICATION_PERMISSION_HELPER_FOLLOWS_REQUEST";
 const NOTIFICATION_STATUS_HELPER_NAME = "pi-gui-notification-status-helper";
 const RECONCILIATION_POLL_INTERVAL_MS = 500;
-const RECONCILIATION_MAX_POLLS = 20;
-/** For a minute: macOS's question stays on the screen longer than anybody waits for its answer. */
-const LATE_ANSWER_MAX_POLLS = 120;
+const RECONCILIATION_MS = 10_000;
+/** macOS's question stays on the screen longer than anybody waits for its answer. */
+const LATE_ANSWER_MS = 60_000;
 
 let testPermissionStatus = normalizePermissionStatus(process.env[TEST_STATUS_ENV]);
 
@@ -47,8 +47,9 @@ export class NotificationPermissionService {
     status: "unknown",
   };
   private reconciliationBaselineStatus: DesktopNotificationPermissionStatus | null = null;
-  private reconciliationPollTimer: ReturnType<typeof setTimeout> | undefined;
-  private reconciliationPollsLeft = 0;
+  private reconciliationPoll:
+    { readonly endsAt: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+  private disposed = false;
   private readonly handleAppReactivation = () => {
     void this.reconcileOnActivation().catch((error: unknown) => {
       console.error("[notification-permission] reconcileOnActivation failed", error);
@@ -61,16 +62,18 @@ export class NotificationPermissionService {
       read: readNotificationPermissionStatus,
       request: requestNotificationPermissionInternal,
     },
+    /** Only ever goes forward, also when the clock of the Mac is set. */
+    private readonly now = () => performance.now(),
   ) {
     app.on("activate", this.handleAppReactivation);
     app.on("browser-window-focus", this.handleAppReactivation);
   }
 
   dispose(): void {
+    this.disposed = true;
     app.off("activate", this.handleAppReactivation);
     app.off("browser-window-focus", this.handleAppReactivation);
-    this.reconciliationBaselineStatus = null;
-    this.clearReconciliationPoll();
+    this.endReconciliation();
     this.trackWindow(null);
     this.listeners.clear();
   }
@@ -138,7 +141,7 @@ export class NotificationPermissionService {
     else if (!isDecision(this.newest.status)) this.learn(rank, status);
     if (this.newest.status === "default") {
       this.reconciliationBaselineStatus ??= "default";
-      this.startReconciliationPoll(LATE_ANSWER_MAX_POLLS);
+      this.startReconciliationPoll(LATE_ANSWER_MS);
     }
     return this.newest.status;
   }
@@ -163,54 +166,58 @@ export class NotificationPermissionService {
     if (baseline === null) {
       return;
     }
-    if (status !== baseline) {
-      this.reconciliationBaselineStatus = null;
-      this.clearReconciliationPoll();
+    const poll = this.reconciliationPoll;
+    if (status !== baseline || (poll && this.now() >= poll.endsAt)) {
+      this.endReconciliation();
       return;
     }
-    this.startReconciliationPoll();
+    // Coming back again and again does not make it look for longer.
+    if (!poll) this.startReconciliationPoll(RECONCILIATION_MS);
   }
 
-  private startReconciliationPoll(polls = RECONCILIATION_MAX_POLLS): void {
-    this.reconciliationPollsLeft = Math.max(this.reconciliationPollsLeft, polls);
-    if (this.reconciliationPollTimer) {
-      return;
-    }
+  /** Looks until something changed or the time is over, however long each look takes. */
+  private startReconciliationPoll(lengthMs: number): void {
+    this.clearReconciliationPoll();
+    if (this.disposed) return;
+    const poll: NonNullable<typeof this.reconciliationPoll> = { endsAt: this.now() + lengthMs };
+    this.reconciliationPoll = poll;
 
-    const tick = async () => {
-      const baseline = this.reconciliationBaselineStatus;
-      if (baseline === null) {
-        this.clearReconciliationPoll();
+    const look = async () => {
+      if (this.now() >= poll.endsAt) {
+        this.endReconciliation();
         return;
       }
-
       const status = await this.getCurrentStatus();
-      if (this.reconciliationBaselineStatus === null) return;
-      this.reconciliationPollsLeft -= 1;
-      if (status !== baseline || this.reconciliationPollsLeft <= 0) {
-        this.reconciliationBaselineStatus = null;
-        this.clearReconciliationPoll();
+      if (this.reconciliationPoll !== poll) return;
+      if (status !== this.reconciliationBaselineStatus) {
+        this.endReconciliation();
         return;
       }
-
-      this.reconciliationPollTimer = setTimeout(() => {
-        void tick().catch((error: unknown) => {
-          console.error("[notification-permission] tick failed", error);
+      schedule();
+    };
+    const schedule = () => {
+      if (this.now() >= poll.endsAt) {
+        this.endReconciliation();
+        return;
+      }
+      poll.timer = setTimeout(() => {
+        look().catch((error: unknown) => {
+          console.error("[notification-permission] look failed", error);
+          if (this.reconciliationPoll === poll) schedule();
         });
       }, RECONCILIATION_POLL_INTERVAL_MS);
     };
+    schedule();
+  }
 
-    this.reconciliationPollTimer = setTimeout(() => {
-      void tick().catch((error: unknown) => {
-        console.error("[notification-permission] tick failed", error);
-      });
-    }, RECONCILIATION_POLL_INTERVAL_MS);
+  private endReconciliation(): void {
+    this.reconciliationBaselineStatus = null;
+    this.clearReconciliationPoll();
   }
 
   private clearReconciliationPoll(): void {
-    clearTimeout(this.reconciliationPollTimer);
-    this.reconciliationPollTimer = undefined;
-    this.reconciliationPollsLeft = 0;
+    clearTimeout(this.reconciliationPoll?.timer);
+    this.reconciliationPoll = undefined;
   }
 
   private begin(): Rank {

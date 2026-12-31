@@ -44,6 +44,7 @@ export async function launchWithPreload<App extends { process(): ChildProcess }>
  * Runs a CommonJS file in the main process of a packaged app before the app's own code. Such an app
  * takes no `-r`, so it is started with `--inspect-brk=<port>`, which holds it at its first line. The
  * app itself holds nothing for this. Rejects unless the file ran to its end, all within the limit.
+ * After that the app can go on without the file, so whoever started it has to end it.
  */
 export async function runBeforeApp(
   port: number,

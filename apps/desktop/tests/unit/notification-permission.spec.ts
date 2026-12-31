@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
@@ -393,36 +393,56 @@ for (const [first, stale] of [
 }
 
 /** Asks a Mac that refuses the helper, and lets time pass with the app in front all along. */
-async function askedAt(answeredAt: number, answer: Status) {
+async function askedAt(
+  answeredAt: number,
+  answer: Status,
+  { lookMs = 0, comesBackEveryMs = 0 } = {},
+) {
   mock.timers.enable({ apis: ["setTimeout"] });
   let ms = 0;
   let asked = 0;
+  let comingBack = false;
   const looks: number[] = [];
-  const truth = () => {
-    looks.push(ms);
-    return Promise.resolve(ms >= answeredAt ? answer : ("default" as const));
+  const truth = async (): Promise<Status> => {
+    const found = ms >= answeredAt ? answer : "default";
+    if (lookMs > 0) await new Promise((resolve) => setTimeout(resolve, lookMs));
+    return found;
   };
-  const service = new NotificationPermissionService(() => null, {
-    read: truth,
-    request: async (_, look) => {
-      asked += 1;
-      return (
-        (await requestFromMacOs({
-          ask: () => Promise.resolve("default"),
-          connect: () => undefined,
-          look: () => look(truth),
-          pause: (length) => new Promise((resolve) => setTimeout(resolve, length)),
-        })) ?? "unknown"
-      );
+  const service = new NotificationPermissionService(
+    () => null,
+    {
+      read: () => {
+        // The one that comes with a return to the app is not the poll's own.
+        if (!comingBack) looks.push(ms);
+        return truth();
+      },
+      request: async (_, look) => {
+        asked += 1;
+        return (
+          (await requestFromMacOs({
+            ask: () => Promise.resolve("default"),
+            connect: () => undefined,
+            look: () => look(truth),
+            pause: (length) => new Promise((resolve) => setTimeout(resolve, length)),
+          })) ?? "unknown"
+        );
+      },
     },
-  });
+    () => ms,
+  );
   const published: { readonly status: Status; readonly ms: number }[] = [];
   service.subscribe((status) => published.push({ status, ms }));
   try {
     let returned: { readonly status: Status; readonly ms: number } | undefined;
     const question = service.requestPermission().then((status) => (returned = { status, ms }));
-    for (; ms < 90_000; ms += 100) {
+    while (ms < 200_000) {
       await turn();
+      if (comesBackEveryMs > 0 && ms % comesBackEveryMs === 0) {
+        comingBack = true;
+        app.emit("activate");
+        comingBack = false;
+      }
+      ms += 100;
       mock.timers.tick(100);
     }
     await question;
@@ -447,12 +467,138 @@ for (const answer of ["granted", "denied"] as const) {
   }
 }
 
-test("a question that nobody answers is looked at for about a minute more, and no longer", async () => {
-  const { published, asked, lastLook } = await askedAt(Number.POSITIVE_INFINITY, "granted");
-  expect(published.map(({ status }) => status)).toEqual(["default"]);
-  expect(asked).toBe(1);
-  expect(lastLook).toBeGreaterThan(60_000);
-  expect(lastLook).toBeLessThan(70_000);
+for (const [how, options] of [
+  ["", {}],
+  [", however long each look takes", { lookMs: 1_000 }],
+  [", also with looks of 20 seconds", { lookMs: 20_000 }],
+  [", however often the person comes back", { comesBackEveryMs: 2_000 }],
+  [", with slow looks and a person who comes back", { lookMs: 1_500, comesBackEveryMs: 700 }],
+] as const) {
+  test(`a question that nobody answers is looked at for a minute more${how}, and no longer`, async () => {
+    const never = Number.POSITIVE_INFINITY;
+    const { returned, published, asked, lastLook } = await askedAt(never, "granted", options);
+    expect(published.map(({ status }) => status)).toEqual(["default"]);
+    expect(asked).toBe(1);
+    const end = (returned?.ms ?? Number.NaN) + 60_000;
+    expect(lastLook).toBeLessThan(end);
+    expect(lastLook).toBeGreaterThan(end - 21_000);
+  });
+}
+
+test("coming back from System Settings is followed for ten seconds, once, however often the person comes back", async () => {
+  // Notes that System Settings would open, and opens nothing.
+  const folder = await mkdtemp(join(tmpdir(), "notification-settings-"));
+  const opened = join(folder, "opened.log");
+  process.env.PI_APP_TEST_NOTIFICATION_SETTINGS_LOG_PATH = opened;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let ms = 0;
+  let looks = 0;
+  let asked = 0;
+  const service = new NotificationPermissionService(
+    () => null,
+    {
+      read: () => {
+        looks += 1;
+        return Promise.resolve("denied");
+      },
+      request: () => {
+        asked += 1;
+        return Promise.resolve("default");
+      },
+    },
+    () => ms,
+  );
+  try {
+    await service.openSystemSettings();
+    expect((await readFile(opened, "utf8")).trim().split("\n")).toHaveLength(1);
+    const perSecond: number[] = [];
+    for (; ms < 30_000;) {
+      if (ms % 1_000 === 0) {
+        app.emit("activate");
+        perSecond.push(0);
+        looks = 0;
+      }
+      await turn();
+      ms += 100;
+      mock.timers.tick(100);
+      await turn();
+      perSecond[perSecond.length - 1] = looks;
+    }
+    // Coming back is one look by itself. The poll adds two in a second.
+    expect(perSecond.slice(1, 9)).toEqual(Array.from({ length: 8 }, () => 2));
+    expect(perSecond.slice(11)).toEqual(Array.from({ length: 19 }, () => 0));
+    expect(asked).toBe(0);
+  } finally {
+    service.dispose();
+    mock.timers.reset();
+    delete process.env.PI_APP_TEST_NOTIFICATION_SETTINGS_LOG_PATH;
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("a look that fails is tried again, and one that never comes back does not hold up a later question", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const logged = mock.method(console, "error", () => undefined);
+  let ms = 0;
+  let read: () => Promise<Status> = () => Promise.reject(new Error("no helper"));
+  const service = new NotificationPermissionService(
+    () => null,
+    { read: () => read(), request: () => Promise.resolve("default") },
+    () => ms,
+  );
+  const published: Status[] = [];
+  service.subscribe((status) => published.push(status));
+  const pass = async (length: number) => {
+    for (const end = ms + length; ms < end;) {
+      ms += 100;
+      mock.timers.tick(100);
+      await turn();
+    }
+  };
+  try {
+    await service.requestPermission();
+    await pass(2_000);
+    expect(logged.mock.callCount(), "it is tried again").toBeGreaterThan(1);
+    read = () => Promise.resolve("denied");
+    await pass(600);
+    expect(published, "one that failed is no answer").toEqual(["default", "denied"]);
+    read = () => Promise.resolve("default");
+    await service.getCurrentStatus();
+    await service.requestPermission();
+    read = () => new Promise(() => undefined);
+    await pass(70_000);
+    read = () => Promise.resolve("granted");
+    await service.requestPermission();
+    await pass(600);
+    expect(published).toEqual(["default", "denied", "default", "granted"]);
+  } finally {
+    service.dispose();
+    logged.mock.restore();
+    mock.timers.reset();
+  }
+});
+
+test("nothing looks any more once the service is closed, also when its question ends after that", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let runOut: (status: Status) => void = () => undefined;
+  let looks = 0;
+  const service = new NotificationPermissionService(() => null, {
+    read: () => {
+      looks += 1;
+      return Promise.resolve("default");
+    },
+    request: () => new Promise((resolve) => (runOut = resolve)),
+  });
+  try {
+    const question = service.requestPermission();
+    service.dispose();
+    runOut("default");
+    await question;
+    mock.timers.tick(2_000);
+    expect(looks).toBe(0);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test("in the packaged app only macOS says what the person chose, also while its helper is missing", async () => {
@@ -470,7 +616,6 @@ test("in the packaged app only macOS says what the person chose, also while its 
     executeJavaScript: () => Promise.resolve("granted"),
   };
   const window = { isDestroyed: () => false, webContents } as unknown as BrowserWindow;
-  const real = setTimeout;
   const before = Object.getOwnPropertyDescriptor(process, "resourcesPath");
   Object.defineProperty(process, "resourcesPath", {
     configurable: true,
@@ -479,29 +624,42 @@ test("in the packaged app only macOS says what the person chose, also while its 
   app.isPackaged = true;
   mock.timers.enable({ apis: ["setTimeout"] });
   let asked = 0;
-  const service = new NotificationPermissionService(() => window, {
-    read: readNotificationPermissionStatus,
-    request: () => {
-      asked += 1;
-      return Promise.resolve("default");
+  let ms = 0;
+  const reads: Promise<Status>[] = [];
+  const service = new NotificationPermissionService(
+    () => window,
+    {
+      read: (from) => {
+        const read = readNotificationPermissionStatus(from);
+        reads.push(read);
+        return read;
+      },
+      request: () => {
+        asked += 1;
+        return Promise.resolve("default");
+      },
     },
-  });
+    () => ms,
+  );
   const published: Status[] = [];
   service.subscribe((status) => published.push(status));
-  /** Lets the next few looks begin, and each real helper end. */
-  const looks = async (count: number) => {
-    for (let look = 0; look < count; look += 1) {
-      mock.timers.tick(500);
-      await new Promise((resolve) => real(resolve, 60));
-    }
+  /** Lets the next look begin, and gives what the real helper said when it has ended. */
+  const nextLook = async () => {
+    const before = reads.length;
+    ms += 500;
+    mock.timers.tick(500);
+    expect(reads.length, "a look has begun").toBe(before + 1);
+    const status = await reads.at(-1);
+    await turn();
+    return status;
   };
   try {
     expect(await service.requestPermission()).toBe("default");
     await rm(answer);
-    await looks(4);
+    for (let look = 0; look < 4; look += 1) expect(await nextLook()).toBe("unknown");
     expect(published, "a missing answer is no answer").toEqual(["default"]);
     await says("denied");
-    await looks(3);
+    expect(await nextLook()).toBe("denied");
     expect(published).toEqual(["default", "denied"]);
     expect(asked).toBe(1);
   } finally {
