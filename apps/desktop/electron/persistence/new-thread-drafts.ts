@@ -338,11 +338,14 @@ export class NewThreadDrafts {
       // They get a folder of their own, where nothing that happens to this id can reach them.
       const apart = path.join(this.root, randomUUID());
       await mkdir(apart);
-      for (const name of unread)
-        await renameIfThere(path.join(folder, name), path.join(apart, name));
+      try {
+        for (const name of unread)
+          await renameIfThere(path.join(folder, name), path.join(apart, name));
+      } finally {
+        // Only if nothing is in it.
+        await rmdir(apart).catch(() => undefined);
+      }
       this.unread.delete(id);
-      // Only if nothing was there any more.
-      await rmdir(apart).catch(() => undefined);
     }
     // Renamed first: whatever happens to it after that, the next start knows that it was to go.
     const removed = `${folder}.${randomUUID()}.removed`;
