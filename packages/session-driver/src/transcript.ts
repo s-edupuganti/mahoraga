@@ -38,8 +38,8 @@ export interface SessionTranscriptToolCall {
   /** The call whose tool made this one, as a codemode script does. */
   readonly parentCallId?: string;
   readonly toolName: string;
-  /** "error" also covers calls whose result never arrived (interrupted runs). */
-  readonly status: "success" | "error";
+  /** "error" also covers calls whose result never arrived; those say so in their output. */
+  readonly status: "running" | "success" | "error";
   readonly input?: unknown;
   readonly output?: unknown;
   readonly createdAt: string;

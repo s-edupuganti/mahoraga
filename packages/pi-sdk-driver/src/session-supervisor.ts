@@ -463,6 +463,7 @@ export class SessionSupervisor {
                 },
               ]
             : []),
+          { name: "pi-gui-open-runs", hidden: true, factory: this.openRuns.extension },
         ],
       },
       ...(this.agentDir ? { agentDir: this.agentDir } : {}),

@@ -1,11 +1,16 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { promisify } from "node:util";
 import {
   SessionManager,
   sessionEntryToContextMessages,
   type AgentSession,
   type AgentSessionEvent,
+  type ExtensionFactory,
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { addTogether, openForAdding, sessionInMemory } from "./compat/pi-session-additions.js";
 import type { LeaseIdentity } from "./session-lease.js";
 
 /**
@@ -15,28 +20,91 @@ import type { LeaseIdentity } from "./session-lease.js";
  * leaves a call without a result, and Pi tells the model only "No result provided", which reads as a
  * failure and invites a second try. That file alone cannot tell a lost step from one that Pi in the
  * terminal, or another copy of the app, is running right now. So each run keeps a small mark beside
- * the thread, `<session file>.run`: who runs it, and the last entry it saved. It is removed when the
- * run ends. A mark whose process is gone, with nothing said in the thread since, proves that nobody
- * can report back any more.
+ * the thread, `<session file>.run`: who runs it, the last entry it saved, and what is known about
+ * the steps after that. It is removed when the run ends. A mark whose process is gone, with nothing
+ * said in the thread since, proves that nobody can report back any more.
  */
 interface RunMark {
   readonly pid: number;
+  /** When that process began: its number can belong to another one later. */
+  readonly began?: string | undefined;
   readonly machineId: string;
   /** The last entry the run saved. */
   readonly leaf: string;
+  /** Steps that never began: a person was still asked, or they were refused. */
+  readonly waiting?: readonly string[];
+  /** Steps that ended. Pi saves the results of one reply together, once all of them ended. */
+  readonly ended?: readonly string[];
+  /** The thread was closed in the middle of the run, and the app went on. */
+  readonly closed?: true;
 }
 
-/** In a tool result's details: nobody knows how the step ended. The desktop shows it as unclear. */
-const UNREPORTED = { unreported: true } as const;
+type StepState = "preparing" | "waiting" | "running" | "ended";
+
+/** A run of this process, by its session file. */
+interface Run {
+  /** Whether each step passes the driver's extension before it begins. */
+  readonly seesSteps: boolean;
+  /** The steps of the newest reply, once Pi got to them. */
+  readonly steps: Map<string, StepState>;
+  leaf?: string | undefined;
+  self?: Pick<RunMark, "pid" | "machineId">;
+}
+
+/** Only a person takes this long to let a step begin, so other steps cost no extra write. */
+const ASKING_AFTER_MS = 300;
+
+/**
+ * In a result's details: whether nobody knows how the step ended. The desktop then shows it as
+ * unclear. It is false for one that certainly never began.
+ */
+type LostDetails = { readonly unreported: boolean };
 /** What a person reads above the line about a cut answer. */
 const SENDER = "Mahoraga";
-const CUT_OFF = "Mahoraga closed before this answer was finished. Nothing was sent again.";
 /** These end with the app: they start nothing that could outlive it. */
 const RUNS_IN_APP: ReadonlySet<string> = new Set(["read", "write", "edit"]);
 
-function lostWords(toolName: string): string {
-  const alive = RUNS_IN_APP.has(toolName) ? "" : ", or still be running";
-  return `Mahoraga closed before this step reported back. It may have run in full, in part or not at all${alive}. Check before doing it again.`;
+/** The desktop knows a step that was held back by how such a sentence begins. */
+const NOT_RUN = "This requested step was not run, because";
+
+interface OpenCall {
+  readonly id: string;
+  readonly name: string;
+  /** Another step of the same reply has this name too, so what is known fits neither. */
+  readonly ambiguous: boolean;
+}
+
+function lostResult(
+  { id, name, ambiguous }: OpenCall,
+  { closed, waiting, ended }: RunMark,
+): { readonly text: string; readonly details: LostDetails } {
+  const byWhom = closed ? "this thread was closed" : "Mahoraga closed";
+  if (!ambiguous && waiting?.includes(id)) {
+    return {
+      text: `${NOT_RUN} it had not begun when ${byWhom}.`,
+      details: { unreported: false },
+    };
+  }
+  if (!ambiguous && ended?.includes(id)) {
+    return {
+      text: `This step had ended, but ${byWhom} before its result was saved. Check what it did before doing it again.`,
+      details: { unreported: true },
+    };
+  }
+  const alive = RUNS_IN_APP.has(name) ? "" : ", or still be running";
+  return {
+    text: `${sentence(byWhom)} before this step reported back. It may have run in full, in part or not at all${alive}. Check before doing it again.`,
+    details: { unreported: true },
+  };
+}
+
+function cutAnswer({ closed }: RunMark): string {
+  const byWhom = closed ? "This thread was closed" : "Mahoraga closed";
+  return `${byWhom} before this answer was finished. Nothing was sent again.`;
+}
+
+function sentence(words: string): string {
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** For a step without a saved result, when it is not proven that it was lost. */
@@ -47,7 +115,7 @@ export const UNREPORTED_OUTPUT = {
       text: "No result was saved for this step, so it is not known whether it ran.",
     },
   ],
-  details: UNREPORTED,
+  details: { unreported: true },
 } as const;
 
 /** Beside the session file, like its lease: Pi lists only names that end in `.jsonl`. */
@@ -55,82 +123,237 @@ export function openRunPath(sessionFile: string): string {
   return `${sessionFile}.run`;
 }
 
+const underWay = new WeakMap<object, ReadonlySet<string>>();
+
+/** The steps that an open thread still waits for in this app: none of them is lost. */
+export function stepsUnderWay(thread: object): ReadonlySet<string> | undefined {
+  return underWay.get(thread);
+}
+
 export class OpenRuns {
-  private readonly running = new WeakSet<AgentSession>();
+  private readonly running = new Map<string, Run>();
+  /** Threads whose words are not saved yet, for want of room. Their old mark has to stay. */
+  private readonly unsaved = new Map<string, () => boolean>();
+  private began: string | undefined;
 
   constructor(
     private readonly options: {
       readonly identity: () => Promise<LeaseIdentity>;
       readonly isPidAlive: (pid: number) => boolean;
+      readonly processStart?: (pid: number) => Promise<string | undefined>;
     },
   ) {}
 
+  /**
+   * Sees each step right before it begins, so it has to come after everything that can hold a step
+   * back. One that comes later only makes the words less certain.
+   */
+  readonly extension: ExtensionFactory = (pi) => {
+    pi.on("agent_start", (_event, { sessionManager }) => {
+      const file = sessionManager.getSessionFile();
+      if (file && !this.running.has(file)) {
+        this.running.set(file, { seesSteps: true, steps: new Map() });
+      }
+    });
+    pi.on("tool_call", ({ toolCallId, parentToolCallId }, { sessionManager }) => {
+      const file = sessionManager.getSessionFile();
+      if (!file || parentToolCallId !== undefined || this.begins(file, toolCallId)) return;
+      return { block: true, reason: `${NOT_RUN} Mahoraga could not note that it begins.` };
+    });
+    pi.on("session_shutdown", ({ reason }, { sessionManager }) => {
+      const file = sessionManager.getSessionFile();
+      const run = file && this.running.get(file);
+      if (!run || reason === "reload") return;
+      // Whatever still runs can no longer be saved, though this app goes on.
+      this.running.delete(file);
+      underWay.delete(sessionManager);
+      run.leaf = sessionManager.getLeafId() ?? undefined;
+      this.save(file, run, { closed: true });
+    });
+  };
+
   /** Keeps the mark of a session's run up to date. Called for each of its events. */
-  follow(session: AgentSession, event: AgentSessionEvent): void {
-    const { sessionManager } = session;
+  follow({ sessionManager }: AgentSession, event: AgentSessionEvent): void {
     const file = sessionManager.getSessionFile();
     if (!file) return;
     if (event.type === "agent_start") {
-      this.running.add(session);
-    } else if (event.type === "agent_settled") {
-      this.running.delete(session);
-      removeMark(file);
-    } else if (event.type === "message_end" || event.type === "compaction_end") {
-      if (!this.running.has(session)) return;
-      // Pi saves the entry right after this event, and starts its tools only after that.
-      this.options
-        .identity()
-        .then(({ pid, machineId }) => {
-          const leaf = sessionManager.getLeafId();
-          if (!machineId || !leaf || !this.running.has(session)) return;
-          const mark: RunMark = { pid, machineId, leaf };
-          // Without a mark, or with half of one, nothing is claimed about the run.
-          writeFileSync(openRunPath(file), JSON.stringify(mark));
-        })
-        .catch((error: unknown) => console.warn("[pi-sdk-driver] marking a run failed:", error));
+      if (!this.running.has(file)) this.running.set(file, { seesSteps: false, steps: new Map() });
+      this.learnStart();
+      return;
     }
+    const run = this.running.get(file);
+    if (!run) return;
+    switch (event.type) {
+      case "agent_settled":
+        this.running.delete(file);
+        underWay.delete(sessionManager);
+        if (!this.isUnsaved(file)) removeMark(file);
+        return;
+      case "message_end":
+      case "compaction_end":
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          run.steps.clear();
+          const { content } = event.message;
+          const calls = content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
+          underWay.set(sessionManager, new Set(calls));
+        }
+        // Pi saves the entry right after this event, and starts its tools only after that.
+        this.options
+          .identity()
+          .then(({ pid, machineId }) => {
+            if (!machineId || this.running.get(file) !== run) return;
+            run.self = { pid, machineId };
+            run.leaf = sessionManager.getLeafId() ?? undefined;
+            this.save(file, run);
+          })
+          .catch((error: unknown) => console.warn("[pi-sdk-driver] marking a run failed:", error));
+        return;
+      case "tool_execution_start":
+        if (event.parentToolCallId === undefined) this.prepares(file, run, event.toolCallId);
+        return;
+      case "tool_execution_end": {
+        if (event.parentToolCallId !== undefined) return;
+        const state = run.steps.get(event.toolCallId);
+        // Pi gives a duration only for a tool that it started.
+        if (event.durationMs !== undefined) run.steps.set(event.toolCallId, "ended");
+        else if (state === "preparing") run.steps.set(event.toolCallId, "waiting");
+        this.save(file, run);
+      }
+    }
+  }
+
+  private prepares(file: string, run: Run, id: string): void {
+    run.steps.set(id, run.seesSteps ? "preparing" : "running");
+    if (!run.seesSteps) return;
+    setTimeout(() => {
+      if (this.running.get(file) !== run || run.steps.get(id) !== "preparing") return;
+      run.steps.set(id, "waiting");
+      this.save(file, run);
+    }, ASKING_AFTER_MS).unref();
+  }
+
+  /** Whether the step may begin: not while its mark says for certain that it never did. */
+  private begins(file: string, id: string): boolean {
+    const run = this.running.get(file);
+    if (!run) return true;
+    const state = run.steps.get(id);
+    run.steps.set(id, "running");
+    // The mark must not come back after a power cut either.
+    if (state !== "waiting" || this.save(file, run, { flush: true }) || removeForGood(file)) {
+      return true;
+    }
+    run.steps.set(id, "waiting");
+    return false;
+  }
+
+  /** Without a mark, or with half of one, nothing is claimed about the run. */
+  private save(
+    file: string,
+    { self, leaf, steps }: Run,
+    { flush = false, closed = false } = {},
+  ): boolean {
+    if (!self || !leaf || this.isUnsaved(file)) return false;
+    const inState = (wanted: StepState) =>
+      [...steps].flatMap(([id, state]) => (state === wanted ? [id] : []));
+    const waiting = inState("waiting");
+    const ended = inState("ended");
+    const mark: RunMark = {
+      ...self,
+      began: this.began,
+      leaf,
+      ...(waiting.length > 0 ? { waiting } : {}),
+      ...(ended.length > 0 ? { ended } : {}),
+      ...(closed ? { closed } : {}),
+    };
+    try {
+      writeFileSync(openRunPath(file), JSON.stringify(mark), { flush });
+      return true;
+    } catch (error) {
+      console.warn("[pi-sdk-driver] marking a run failed:", error);
+      return false;
+    }
+  }
+
+  private isUnsaved(file: string): boolean {
+    if (this.unsaved.get(file)?.()) return true;
+    this.unsaved.delete(file);
+    return false;
+  }
+
+  /** Not waited for: a mark without it only says less, should its number be taken over. */
+  private learnStart(): void {
+    if (this.began !== undefined) return;
+    this.options
+      .identity()
+      .then(({ pid }) => this.startOf(pid))
+      .then(
+        (began) => {
+          this.began = began;
+        },
+        () => undefined,
+      );
+  }
+
+  private startOf(pid: number): Promise<string | undefined> {
+    return (this.options.processStart ?? processStart)(pid);
   }
 
   /** Opens a thread to go on with it, and adds what is missing. Only for the holder of its lease. */
   async settle(file: string): Promise<SessionManager> {
-    const leaf = await this.lostLeaf(file);
-    const opened = SessionManager.open(file);
-    if (!leaf) return opened;
-    try {
-      addLostWords(opened, leaf);
-      removeMark(file);
-      return opened;
-    } catch (error) {
-      console.warn(`[pi-sdk-driver] saving what was cut off in ${file} failed:`, error);
-      // Pi keeps an entry it could not save, and the next one would then follow a missing one.
-      return SessionManager.open(file);
-    }
+    const mark = await this.lostRun(file);
+    if (!mark) return SessionManager.open(file);
+    const opened = openForAdding(file);
+    const isUnsaved = addTogether(opened, () => addLostWords(opened, mark));
+    this.unsaved.set(file, isUnsaved);
+    if (!this.isUnsaved(file)) removeMark(file);
+    return opened;
   }
 
   /** Opens a thread to read it, with the same words. Nothing is saved. */
   async read(file: string): Promise<SessionManager> {
-    const leaf = await this.lostLeaf(file);
-    const opened = SessionManager.open(file);
-    const header = opened.getHeader();
-    if (!leaf || !header) return opened;
-    const copy = SessionManager.inMemory(opened.getCwd(), undefined, [
-      header,
-      ...opened.getEntries(),
-    ]);
-    addLostWords(copy, leaf);
-    return copy;
+    const mark = await this.lostRun(file);
+    if (!mark) return SessionManager.open(file);
+    const opened = sessionInMemory(file);
+    addLostWords(opened, mark);
+    return opened;
   }
 
-  /** The last entry of a run that ended with its process, or undefined unless that is certain. */
-  private async lostLeaf(file: string): Promise<string | undefined> {
+  /** The mark of a run that ended with its process, or undefined unless that is certain. */
+  private async lostRun(file: string): Promise<RunMark | undefined> {
     const mark = readMark(file);
     if (!mark) return undefined;
     // A process number means nothing on another computer, and two can have the same name.
     const { machineId } = await this.options.identity();
-    if (mark.machineId !== machineId || this.options.isPidAlive(mark.pid)) return undefined;
+    if (mark.machineId !== machineId || !(await this.isGone(mark))) return undefined;
     // It may have saved more before it ended. Only now are the mark and the thread final, so the
-    // thread is opened after this.
-    return readMark(file)?.leaf;
+    // thread is opened after this. Another process may have begun a run in it meanwhile.
+    const last = readMark(file);
+    return last?.pid === mark.pid && last.began === mark.began ? last : undefined;
+  }
+
+  private async isGone({ pid, began }: RunMark): Promise<boolean> {
+    if (!this.options.isPidAlive(pid)) return true;
+    if (began === undefined) return false;
+    const now = await this.startOf(pid);
+    return now !== undefined && now !== began;
+  }
+}
+
+/**
+ * When a process began, in macOS's own words. They stay the same for as long as it runs, so they are
+ * asked for in one language and time zone. Elsewhere they are worked out from the clock, which can
+ * be set, so there is no answer.
+ */
+export async function processStart(pid: number): Promise<string | undefined> {
+  if (process.platform !== "darwin") return undefined;
+  try {
+    const { stdout } = await promisify(execFile)("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+      env: { LC_ALL: "C", TZ: "UTC" },
+      timeout: 2_000,
+    });
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -143,17 +366,30 @@ function removeMark(file: string): void {
   }
 }
 
-function readMark(file: string): RunMark | undefined {
-  let raw: string;
+/** Removes a mark so that a power cut does not bring it back. */
+function removeForGood(file: string): boolean {
   try {
-    raw = readFileSync(openRunPath(file), "utf8");
-  } catch {
-    return undefined;
+    rmSync(openRunPath(file), { force: true });
+    const folder = openSync(dirname(file), "r");
+    try {
+      fsyncSync(folder);
+    } finally {
+      closeSync(folder);
+    }
+    return true;
+  } catch (error) {
+    console.warn("[pi-sdk-driver] removing the mark of a run failed:", error);
+    return false;
   }
+}
+
+function readMark(file: string): RunMark | undefined {
   try {
-    const { pid, machineId, leaf } = JSON.parse(raw) as Partial<RunMark>;
-    return typeof pid === "number" && typeof machineId === "string" && typeof leaf === "string"
-      ? { pid, machineId, leaf }
+    const mark = JSON.parse(readFileSync(openRunPath(file), "utf8")) as Partial<RunMark> | null;
+    return typeof mark?.pid === "number" &&
+      typeof mark.machineId === "string" &&
+      typeof mark.leaf === "string"
+      ? (mark as RunMark)
       : undefined;
   } catch {
     return undefined;
@@ -161,9 +397,9 @@ function readMark(file: string): RunMark | undefined {
 }
 
 /** Safe to repeat after a crash at any point: it adds only what is not there yet. */
-function addLostWords(thread: SessionManager, leaf: string): void {
+function addLostWords(thread: SessionManager, mark: RunMark): void {
   const branch = thread.getBranch();
-  const last = branch.findIndex(({ id }) => id === leaf);
+  const last = branch.findIndex(({ id }) => id === mark.leaf);
   if (last < 0) return;
   const since = branch.slice(last + 1).filter((entry) => roleOf(entry) !== undefined);
   // Someone went on with the thread, so what came before is no longer open.
@@ -171,33 +407,39 @@ function addLostWords(thread: SessionManager, leaf: string): void {
 
   const spoken = branch.filter((entry) => roleOf(entry) !== undefined);
   const lost = unansweredCalls(spoken);
-  for (const { id, name } of lost) {
+  for (const call of lost) {
+    const { text, details } = lostResult(call, mark);
     thread.appendMessage({
       role: "toolResult",
-      toolCallId: id,
-      toolName: name,
-      content: [{ type: "text", text: lostWords(name) }],
-      details: UNREPORTED,
+      toolCallId: call.id,
+      toolName: call.name,
+      content: [{ type: "text", text }],
+      details,
       isError: true,
       timestamp: Date.now(),
     });
   }
   // A lost step already says it.
-  if (lost.length === 0 && since.length === 0 && replyWasDue(spoken.at(-1))) {
-    thread.appendCustomMessageEntry(SENDER, CUT_OFF, true, UNREPORTED);
+  if (lost.length === 0 && since.length === 0 && replyWasDue(spoken)) {
+    const details: LostDetails = { unreported: true };
+    thread.appendCustomMessageEntry(SENDER, cutAnswer(mark), true, details);
   }
 }
 
-/** Only the model's own last word ends an answer. After a failed request Pi was to try again. */
-function replyWasDue(last: SessionEntry | undefined): boolean {
+/**
+ * Only the model's own last word ends an answer. After a failed request Pi was to try again. An
+ * extension can add a note to a complete answer before the run ends.
+ */
+function replyWasDue(spoken: readonly SessionEntry[]): boolean {
+  const last = spoken.filter(({ type }) => type !== "custom_message").at(-1);
   return last?.type === "message" && last.message.role === "assistant"
     ? last.message.stopReason === "error"
     : true;
 }
 
 /** Who speaks in an entry; undefined for one that is not part of the conversation. */
-function roleOf(entry: SessionEntry | undefined): string | undefined {
-  return entry && sessionEntryToContextMessages(entry).find(({ role }) => role !== "system")?.role;
+function roleOf(entry: SessionEntry): string | undefined {
+  return sessionEntryToContextMessages(entry).find(({ role }) => role !== "system")?.role;
 }
 
 function isLostWords(entry: SessionEntry): boolean {
@@ -207,13 +449,11 @@ function isLostWords(entry: SessionEntry): boolean {
       : entry.type === "message" && entry.message.role === "toolResult"
         ? entry.message.details
         : undefined;
-  return (details as Partial<typeof UNREPORTED> | undefined)?.unreported === true;
+  return typeof (details as Partial<LostDetails> | undefined)?.unreported === "boolean";
 }
 
 /** The calls of the newest reply that have no result yet, in the order the model made them. */
-function unansweredCalls(
-  spoken: readonly SessionEntry[],
-): readonly { readonly id: string; readonly name: string }[] {
+function unansweredCalls(spoken: readonly SessionEntry[]): readonly OpenCall[] {
   const answered = new Set<string>();
   for (const entry of [...spoken].reverse()) {
     if (entry.type !== "message") return [];
@@ -229,10 +469,11 @@ function unansweredCalls(
       message.stopReason === "error"
     )
       return [];
-    return message.content.flatMap((part) => {
-      if (part.type !== "toolCall" || answered.has(part.id)) return [];
-      answered.add(part.id);
-      return [{ id: part.id, name: part.name }];
+    const calls = message.content.flatMap((part) => (part.type === "toolCall" ? [part] : []));
+    return calls.flatMap(({ id, name }) => {
+      if (answered.has(id)) return [];
+      answered.add(id);
+      return [{ id, name, ambiguous: calls.filter((call) => call.id === id).length > 1 }];
     });
   }
   return [];

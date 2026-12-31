@@ -1,19 +1,33 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, utimesSync } from "node:fs";
+import fs, {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver";
-import { openRunPath } from "../dist/open-runs.js";
+import { OpenRuns, openRunPath } from "../dist/open-runs.js";
 import { openDriver, threadNames } from "./fixtures/unfinished-threads.mts";
 
 const LOST =
   "Mahoraga closed before this step reported back. It may have run in full, in part or not at all, or still be running. Check before doing it again.";
 const LOST_EDIT = LOST.replace(", or still be running", "");
 const CUT = "Mahoraga closed before this answer was finished. Nothing was sent again.";
+const ENDED =
+  "This step had ended, but Mahoraga closed before its result was saved. Check what it did before doing it again.";
+const NOT_RUN = "This requested step was not run, because it had not begun when Mahoraga closed.";
 const UNKNOWN = "No result was saved for this step, so it is not known whether it ran.";
 const LAUNCH = { timeout: 60_000 };
 
@@ -40,9 +54,9 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   command: [`command unclear: ${LOST}`],
   "a file edit": [`edit unclear: ${LOST_EDIT}`],
   script: [`script unclear: ${LOST}`],
-  // Pi saves the results of one reply together, so the quick one had not reported back either.
-  several: [`quick unclear: ${LOST}`, `slow unclear: ${LOST}`],
-  question: [`question unclear: ${LOST}`],
+  // Pi saves the results of one reply together, so the quick one waited for the slow one.
+  several: [`quick unclear: ${ENDED}`, `slow unclear: ${LOST}`],
+  question: [`question error: ${NOT_RUN}`],
   failed: ["failed error: no\n\n\nCommand exited with code 3", `custom: ${CUT}`],
   answer: [`custom: ${CUT}`],
   finished: ["message: All done."],
@@ -57,6 +71,8 @@ await test("threads that were running when the app was killed", LAUNCH, async (t
   );
   t.after(() => killed.kill("SIGKILL"));
   await once(killed.stdout, "data");
+  // A step that waits this long waits for a person, and only then is that written down.
+  await delay(600);
   const refs = JSON.parse(readFileSync(join(root, "refs.json"), "utf8")) as Record<
     string,
     SessionRef
@@ -66,7 +82,7 @@ await test("threads that were running when the app was killed", LAUNCH, async (t
   const saved = new Map<string, string>();
   for (const name of threadNames) saved.set(name, readFileSync(await fileOf(name), "utf8"));
   const unchanged = async (name: string) =>
-    assert.equal(readFileSync(await fileOf(name), "utf8"), saved.get(name), name);
+    assert.ok(readFileSync(await fileOf(name), "utf8") === saved.get(name), `${name} is as it was`);
 
   await t.test("nothing is added while that app is still open", async () => {
     assert.deepEqual(await rows(app, refs.command!), [`command unclear: ${UNKNOWN}`]);
@@ -82,6 +98,8 @@ await test("threads that were running when the app was killed", LAUNCH, async (t
 
   killed.kill("SIGKILL");
   await once(killed, "exit");
+  // The command itself lives on, and finishes with nobody to report to.
+  writeFileSync(app.file("go.txt"), "");
 
   for (const name of threadNames) {
     await t.test(name, async () => {
@@ -137,13 +155,15 @@ await test("a step that runs in this app is never called lost", LAUNCH, async (t
   assert.ok(existsSync(openRunPath(file)), "the run is marked");
 
   await app.driver.openSession(ref);
+  // As when a person first looks at a thread that a schedule started.
+  assert.deepEqual(await rows(app, ref), ["command running: "], "it is simply running");
   // A second reader in the same process, even one that takes the thread over.
   const other = openDriver(root);
   assert.deepEqual(await rows(other, ref), [`command unclear: ${UNKNOWN}`]);
   utimesSync(`${file}.lease`, new Date(0), new Date(0));
   await other.driver.openSession(ref);
   await other.driver.closeSession(ref);
-  assert.equal(readFileSync(file, "utf8"), running, "nothing is added while it runs");
+  assert.ok(readFileSync(file, "utf8") === running, "nothing is added while it runs");
 
   await app.driver.closeSession(ref);
   await app.driver.openSession(ref);
@@ -151,3 +171,107 @@ await test("a step that runs in this app is never called lost", LAUNCH, async (t
   assert.ok(!readFileSync(file, "utf8").includes(LOST));
   assert.equal(existsSync(openRunPath(file)), false, "the mark goes with the run");
 });
+
+await test("the app killed after every single write of a run", LAUNCH, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-every-write-"));
+  const app = openDriver(root);
+  const moments: { readonly file: string; readonly begun: string }[] = [];
+  const real = { appendFileSync, copyFileSync, rmSync, writeFileSync };
+  let watched: string | undefined;
+  const begun = () =>
+    existsSync(app.file("begun.txt")) ? readFileSync(app.file("begun.txt"), "utf8") : "";
+  const watch = <T extends unknown[]>(write: (path: never, ...rest: T) => void) =>
+    ((path: never, ...rest: T) => {
+      write(path, ...rest);
+      if (!watched || !String(path).startsWith(watched) || !existsSync(watched)) return;
+      const file = join(root, `${moments.length}.jsonl`);
+      real.copyFileSync(watched, file);
+      if (existsSync(openRunPath(watched))) {
+        real.copyFileSync(openRunPath(watched), openRunPath(file));
+      }
+      moments.push({ file, begun: begun() });
+    }) as typeof write;
+  Object.assign(fs, {
+    appendFileSync: watch(real.appendFileSync as never),
+    rmSync: watch(real.rmSync as never),
+    writeFileSync: watch(real.writeFileSync as never),
+  });
+  syncBuiltinESMExports();
+  const restore = () => {
+    Object.assign(fs, real);
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+  const ref = await app.create("whole run");
+  watched = (await app.driver.getSessionFilePath(ref))!;
+  await app.driver.sendUserMessage(ref, { text: "whole run" });
+  restore();
+  await app.driver.closeSession(ref);
+  assert.ok(moments.length > 15, `${moments.length} writes`);
+  assert.equal(existsSync(openRunPath(watched)), false);
+
+  const later = new OpenRuns({
+    identity: async () => ({ pid: 1, hostname: "", machineId: "this-mac" }),
+    isPidAlive: () => false,
+  });
+  const messages = (thread: SessionManager) => thread.buildSessionContext().messages;
+  const seen = new Set<string>();
+  for (const { file, begun } of moments) {
+    const saved = readFileSync(file, "utf8");
+    const mark = existsSync(openRunPath(file)) ? readFileSync(openRunPath(file), "utf8") : "";
+    const reading = messages(await later.read(file)).map((message) => ({
+      ...message,
+      timestamp: 0,
+    }));
+    assert.equal(readFileSync(file, "utf8"), saved, "reading saves nothing");
+    const opened = messages(await later.settle(file));
+    assert.deepEqual(
+      opened.map((message) => ({ ...message, timestamp: 0 })),
+      reading,
+    );
+    const now = readFileSync(file, "utf8");
+    assert.ok(now.startsWith(saved), "the file only grows");
+    await later.settle(file);
+    assert.equal(readFileSync(file, "utf8"), now, "opening it again adds nothing");
+
+    // Right after an entry its mark is one behind for a moment. Then nothing may be said.
+    const last = saved.trim().split("\n").at(-1)!;
+    const upToDate =
+      mark !== "" && last.includes(`"id":"${(JSON.parse(mark) as { leaf: string }).leaf}"`);
+    const words = opened.flatMap((message) =>
+      "content" in message ? [JSON.stringify(message.content)] : [],
+    );
+    const complete = saved.includes("Done.");
+    if (!upToDate || complete) assert.equal(now, saved);
+    else assert.notEqual(now, saved);
+    if (upToDate) assert.deepEqual(unanswered(opened), []);
+    for (const message of opened) {
+      if (message.role !== "toolResult") continue;
+      const said = textOf(message);
+      if (said === NOT_RUN) assert.ok(!begun.includes(message.toolCallId), message.toolCallId);
+      if (said === ENDED) assert.ok(begun.includes(message.toolCallId), message.toolCallId);
+      for (const word of [NOT_RUN, ENDED, LOST]) if (said === word) seen.add(word);
+    }
+    if (words.some((text) => text.includes(CUT))) seen.add(CUT);
+  }
+  assert.deepEqual([...seen].sort(), [CUT, ENDED, LOST, NOT_RUN].sort(), "all of it was said");
+});
+
+/** The steps without exactly one result right after their reply. */
+function unanswered(messages: ReturnType<SessionManager["buildSessionContext"]>["messages"]) {
+  let open: string[] = [];
+  const wrong: string[] = [];
+  for (const message of messages) {
+    if (message.role === "toolResult") {
+      if (!open.includes(message.toolCallId)) wrong.push(`${message.toolCallId} twice`);
+      open = open.filter((id) => id !== message.toolCallId);
+      continue;
+    }
+    wrong.push(...open);
+    open =
+      message.role === "assistant"
+        ? message.content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []))
+        : [];
+  }
+  return [...wrong, ...open];
+}

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  appendFileSync,
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,9 +7,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { getModel, stream } from "@earendil-works/pi-ai/compat";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
@@ -19,7 +19,7 @@ import {
   type AgentSession,
   type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
-import { OpenRuns, openRunPath } from "../dist/open-runs.js";
+import { OpenRuns, openRunPath, processStart } from "../dist/open-runs.js";
 
 const THIS_MAC = { pid: 1, hostname: "same-name", machineId: "this-mac" };
 const DEAD = 4242;
@@ -27,6 +27,9 @@ const LOST =
   "Mahoraga closed before this step reported back. It may have run in full, in part or not at all, or still be running. Check before doing it again.";
 const LOST_EDIT =
   "Mahoraga closed before this step reported back. It may have run in full, in part or not at all. Check before doing it again.";
+const ENDED =
+  "This step had ended, but Mahoraga closed before its result was saved. Check what it did before doing it again.";
+const NOT_RUN = "This requested step was not run, because it had not begun when Mahoraga closed.";
 const CUT = "Mahoraga closed before this answer was finished. Nothing was sent again.";
 
 const runs = new OpenRuns({
@@ -301,26 +304,331 @@ await test("a thread that was being shortened when the app closed says it was cu
   assert.deepEqual(added(opened, 1), [`custom: ${CUT}`]);
 });
 
-await test("a line that cannot be saved is not kept in memory either", async (t) => {
-  const { file, open } = thread((manager) => {
-    manager.appendMessage(user("Do both"));
-    manager.appendMessage(assistant(["a", "b"]));
+/** A disk with this much room, for whatever is added to a file. Gives it all back at the end. */
+function limitedDisk(t: TestContext) {
+  let room = Infinity;
+  const append = fs.appendFileSync;
+  const limited = t.mock.method(fs, "appendFileSync", (path: string, text: string) => {
+    const bytes = Buffer.from(text);
+    const fits = bytes.subarray(0, room);
+    append(path, fits);
+    room -= fits.length;
+    if (fits.length < bytes.length) {
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    }
   });
-  const pi = SessionManager.prototype as unknown as { _persist(entry: unknown): void };
-  const persist = pi._persist;
-  const save = t.mock.method(pi, "_persist", function (this: typeof pi, entry: unknown) {
-    if (save.mock.callCount() === 0) return persist.call(this, entry);
-    // On a full disk half a line reaches the file, and Pi has the whole entry in memory already.
-    appendFileSync(file, '{"type":"mess');
-    throw new Error("ENOSPC: no space left on device");
+  syncBuiltinESMExports();
+  t.after(() => {
+    limited.mock.restore();
+    syncBuiltinESMExports();
   });
   t.mock.method(console, "warn", () => undefined);
+  return (bytes: number) => {
+    room = bytes;
+  };
+}
+
+await test("a cut-off thread opens on a full disk, and its words are saved once there is room", async (t) => {
+  const limit = limitedDisk(t);
+  const words = [`a: ${LOST}`, `b: ${LOST}`];
+  for (const [name, room, halfLine] of [
+    ["nothing fits", 0, ""],
+    ["a part of the first word fits", 60, ""],
+    ["one of two fits", 520, ""],
+    ["the run itself ended in the middle of a line", 0, '{"type":"message","id":"half'],
+  ] as const) {
+    await t.test(name, async () => {
+      limit(Infinity);
+      const { file, saved } = thread((manager) => {
+        manager.appendMessage(user("Do both"));
+        manager.appendMessage(assistant(["a", "b"]));
+      });
+      if (halfLine) writeFileSync(file, saved + halfLine);
+      const before = readFileSync(file, "utf8");
+      limit(room);
+      assert.deepEqual(added(await runs.read(file), 2), words, "it can be read");
+      const opened = await runs.settle(file);
+      assert.deepEqual(added(opened, 2), words, "the person and the model have the words");
+      assert.equal(readFileSync(file, "utf8"), before, "no half line is left behind");
+      assert.ok(existsSync(openRunPath(file)), "the mark stays until they are saved");
+
+      // Still no room: the next message fails as ever, and is not lost while the thread is open.
+      limit(room);
+      assert.throws(() => opened.appendMessage(user("Go on")), { code: "ENOSPC" });
+      assert.equal(readFileSync(file, "utf8"), before);
+      // Killed now, the thread says the same again.
+      assert.deepEqual(added(await runs.read(file), 2), words);
+
+      limit(Infinity);
+      opened.appendMessage(user("And now?"));
+      const all = ["user: Do both", "assistant: On it.<toolCall><toolCall>", ...words];
+      const whole = [...all, "user: Go on", "user: And now?"];
+      assert.deepEqual(said(opened), whole);
+      assert.deepEqual(
+        said(SessionManager.open(file)),
+        whole,
+        "all of it is in the file, in order",
+      );
+      assert.ok(readFileSync(file, "utf8").startsWith(before));
+      opened.appendMessage(user("Later"));
+      assert.equal(said(SessionManager.open(file)).length, 7, "and it goes on as usual");
+    });
+  }
+});
+
+await test("a run does not overwrite a mark whose words are not saved yet", async (t) => {
+  const limit = limitedDisk(t);
+  const { file } = thread((manager) => {
+    manager.appendMessage(user("Do it"));
+    manager.appendMessage(assistant(["a"]));
+  });
+  const mark = readFileSync(openRunPath(file), "utf8");
+  limit(0);
   const opened = await runs.settle(file);
-  save.mock.restore();
-  assert.deepEqual(added(opened, 1), [`a: ${LOST}`]);
-  assert.ok(existsSync(openRunPath(file)), "the rest is added next time");
-  const later = await open();
-  assert.deepEqual(added(later.opened, 2), [`a: ${LOST}`, `b: ${LOST}`]);
+  const run = follow(opened);
+  run("agent_start");
+  assert.throws(() => opened.appendMessage(user("Go on")));
+  run("message_end", { message: user("Go on") });
+  await setImmediate();
+  run("agent_settled");
+  assert.equal(readFileSync(openRunPath(file), "utf8"), mark);
+
+  limit(Infinity);
+  run("agent_start");
+  opened.appendMessage(user("And now?"));
+  run("message_end", { message: user("And now?") });
+  await setImmediate();
+  assert.notEqual(readFileSync(openRunPath(file), "utf8"), mark, "a saved one makes room");
+  run("agent_settled");
+  assert.equal(existsSync(openRunPath(file)), false);
+});
+
+/** Events of a run as Pi sends them, with the driver's extension in place. */
+function follow(manager: SessionManager) {
+  const session = { sessionManager: manager } as unknown as AgentSession;
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  runs.extension({
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) =>
+      handlers.set(event, handler),
+  } as unknown as Parameters<typeof runs.extension>[0]);
+  const ctx = { sessionManager: manager };
+  return (type: string, event: object = {}) => {
+    const answer = handlers.get(type)?.({ type, ...event }, ctx);
+    if (type !== "tool_call" && type !== "session_shutdown") {
+      runs.follow(session, { type, ...event } as unknown as AgentSessionEvent);
+    }
+    return answer;
+  };
+}
+
+/** A run whose newest reply asked for these steps, as it is marked when its tools begin. */
+async function stepsOf(calls: Parameters<typeof assistant>[0]) {
+  const { file, manager } = thread((manager) => manager.appendMessage(user("Before")), "");
+  rmSync(openRunPath(file));
+  const run = follow(manager);
+  const say = async (message: Parameters<SessionManager["appendMessage"]>[0]) => {
+    run("message_end", { message });
+    manager.appendMessage(message);
+    await setImmediate();
+  };
+  run("agent_start");
+  await say(user("Do it"));
+  await say(assistant(calls));
+  /** What the thread says when the app is gone now. */
+  const lost = async () => {
+    const mark = readFileSync(openRunPath(file), "utf8");
+    writeFileSync(
+      openRunPath(file),
+      JSON.stringify({ ...(JSON.parse(mark) as object), pid: DEAD }),
+    );
+    const words = said(await runs.read(file)).slice(3);
+    writeFileSync(openRunPath(file), mark);
+    return words;
+  };
+  const mark = () => JSON.parse(readFileSync(openRunPath(file), "utf8")) as { waiting?: string[] };
+  return { file, run, say, lost, mark, manager };
+}
+
+await test("each step says what is known about it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { run, say, lost, mark } = await stepsOf(["quick", "slow", "asked"]);
+  assert.deepEqual(await lost(), [`quick: ${LOST}`, `slow: ${LOST}`, `asked: ${LOST}`]);
+
+  for (const id of ["quick", "slow"]) {
+    run("tool_execution_start", { toolCallId: id });
+    assert.equal(run("tool_call", { toolCallId: id }), undefined);
+  }
+  run("tool_execution_start", { toolCallId: "asked" });
+  run("tool_execution_end", { toolCallId: "quick", durationMs: 3 });
+  assert.equal((await lost())[0], `quick: ${ENDED}`);
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(mark().waiting, ["asked"]);
+  assert.deepEqual(await lost(), [`quick: ${ENDED}`, `slow: ${LOST}`, `asked: ${NOT_RUN}`]);
+
+  // The person says yes: from here on it may have run.
+  assert.equal(run("tool_call", { toolCallId: "asked" }), undefined);
+  assert.deepEqual(await lost(), [`quick: ${ENDED}`, `slow: ${LOST}`, `asked: ${LOST}`]);
+  run("tool_execution_end", { toolCallId: "asked", durationMs: 0 });
+
+  // Pi saves the results one after the other. The next reply starts anew, also with the same name.
+  await say(result("quick"));
+  assert.deepEqual(await lost(), ["quick: result of quick", `slow: ${LOST}`, `asked: ${ENDED}`]);
+  await say(result("slow"));
+  await say(result("asked"));
+  await say(assistant(["quick"]));
+  assert.equal((await lost()).at(-1), `quick: ${LOST}`);
+});
+
+await test("a step that was refused never ran, and one inside a script says nothing about the script", async () => {
+  const { run, lost } = await stepsOf(["refused", "script"]);
+  run("tool_execution_start", { toolCallId: "refused" });
+  run("tool_execution_end", { toolCallId: "refused", isError: true });
+  run("tool_execution_start", { toolCallId: "script" });
+  run("tool_call", { toolCallId: "script" });
+  run("tool_execution_start", { toolCallId: "script/1", parentToolCallId: "script" });
+  run("tool_execution_end", { toolCallId: "script/1", parentToolCallId: "script" });
+  assert.deepEqual(await lost(), [`refused: ${NOT_RUN}`, `script: ${LOST}`]);
+});
+
+await test("two steps with the same name in one reply claim nothing about each other", async () => {
+  const { run, lost } = await stepsOf(["same", "same"]);
+  run("tool_execution_start", { toolCallId: "same" });
+  run("tool_execution_end", { toolCallId: "same", isError: true });
+  assert.deepEqual(await lost(), [`same: ${LOST}`]);
+});
+
+await test("without its last look at each step the driver never says that one was not run", async () => {
+  const { file, manager } = thread((manager) => manager.appendMessage(user("Do it")), "");
+  const session = { sessionManager: manager } as unknown as AgentSession;
+  const event = (type: string, more: object = {}) =>
+    runs.follow(session, { type, ...more } as unknown as AgentSessionEvent);
+  event("agent_start");
+  const message = assistant(["a"]);
+  event("message_end", { message });
+  manager.appendMessage(message);
+  await setImmediate();
+  event("tool_execution_start", { toolCallId: "a" });
+  event("tool_execution_end", { toolCallId: "a", isError: true });
+  assert.ok(!readFileSync(openRunPath(file), "utf8").includes("waiting"));
+});
+
+await test("a step never begins while its mark says that it waits", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => undefined);
+  const { file, run, mark } = await stepsOf(["asked"]);
+  run("tool_execution_start", { toolCallId: "asked" });
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(mark().waiting, ["asked"]);
+
+  const flushed: (boolean | undefined)[] = [];
+  const readOnly = () => {
+    throw Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" });
+  };
+  const write = t.mock.method(fs, "writeFileSync", (...[, , options]: unknown[]) => {
+    flushed.push((options as { flush?: boolean } | undefined)?.flush);
+    readOnly();
+  });
+  const remove = t.mock.method(fs, "rmSync", readOnly);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const answer = run("tool_call", { toolCallId: "asked" }) as { block?: boolean; reason?: string };
+  assert.equal(answer.block, true, "neither changed nor removed, so the step does not run");
+  assert.match(answer.reason!, /^This \w+ step was not run, because [^\n]*$/);
+  assert.equal(flushed[0], true, "a power cut must not bring the old mark back");
+
+  remove.mock.restore();
+  syncBuiltinESMExports();
+  assert.equal(
+    run("tool_call", { toolCallId: "asked" }),
+    undefined,
+    "a removed one claims nothing",
+  );
+  assert.equal(existsSync(openRunPath(file)), false);
+  write.mock.restore();
+});
+
+await test("a thread that was closed inside the app does not say that the app closed", async () => {
+  const { file, run, lost } = await stepsOf(["ran"]);
+  run("tool_execution_start", { toolCallId: "ran" });
+  run("tool_call", { toolCallId: "ran" });
+  run("session_shutdown", { reason: "reload" });
+  assert.deepEqual(await lost(), [`ran: ${LOST}`]);
+  run("session_shutdown", { reason: "quit" });
+  assert.deepEqual(await lost(), [
+    `ran: ${LOST.replace("Mahoraga closed", "This thread was closed")}`,
+  ]);
+  assert.equal((await runs.read(file)).getEntries().length, 3, "nothing while the app is open");
+});
+
+await test("a complete answer with a note of an extension after it is not called cut off", async () => {
+  const note = (manager: SessionManager) =>
+    manager.appendCustomMessageEntry("an-extension", "Done in 3 s", true);
+  const complete = thread((manager) => {
+    manager.appendMessage(user("Tell me"));
+    manager.appendMessage(assistant([]));
+    note(manager);
+  });
+  assert.equal((await complete.open()).added, 0);
+  const cut = thread((manager) => {
+    manager.appendMessage(user("Tell me"));
+    note(manager);
+  });
+  assert.deepEqual(added((await cut.open()).opened, 1), [`custom: ${CUT}`]);
+});
+
+await test("a process number that belongs to another program now does not hide a loss", async (t) => {
+  const pending = (manager: SessionManager) => {
+    manager.appendMessage(user("Send it"));
+    manager.appendMessage(assistant(["a"]));
+  };
+  for (const [name, began, now, count] of [
+    ["another program has the number", "Monday", "Tuesday", 1],
+    ["it is the same process", "Monday", "Monday", 0],
+    ["nobody can say when the process began", "Monday", undefined, 0],
+    ["the mark does not say when its process began", undefined, "Tuesday", 0],
+  ] as const) {
+    await t.test(name, async () => {
+      const { open } = thread(pending, { pid: process.pid, began });
+      const asking = new OpenRuns({
+        identity: async () => THIS_MAC,
+        isPidAlive: () => true,
+        processStart: async () => now,
+      });
+      assert.equal((await open(asking)).added, count);
+    });
+  }
+  await t.test("macOS names the same moment in every language and time zone", async (t) => {
+    if (process.platform !== "darwin") return t.skip("Asks macOS");
+    const here = await processStart(process.pid);
+    assert.ok(here);
+    const { TZ, LC_ALL } = process.env;
+    t.after(() => {
+      for (const [name, value] of Object.entries({ TZ, LC_ALL })) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+    process.env.TZ = "Asia/Tokyo";
+    process.env.LC_ALL = "de_DE.UTF-8";
+    assert.equal(await processStart(process.pid), here);
+    assert.equal(await processStart(2 ** 22), undefined);
+  });
+});
+
+await test("a mark that another process wrote meanwhile is not taken for the old one", async () => {
+  const { file, open } = thread((manager) => manager.appendMessage(user("Tell me")));
+  const takenOver = new OpenRuns({
+    identity: async () => THIS_MAC,
+    isPidAlive: (pid) => {
+      const mark = JSON.parse(readFileSync(openRunPath(file), "utf8")) as object;
+      writeFileSync(openRunPath(file), JSON.stringify({ ...mark, pid: process.pid }));
+      return pid !== DEAD;
+    },
+  });
+  assert.equal((await open(takenOver)).added, 0);
 });
 
 await test("every kind of provider gets one result for each step, in its own form", async () => {
@@ -366,7 +674,8 @@ await test("a mark that cannot be written or removed does not disturb the run", 
   rmSync(openRunPath(file));
   mkdirSync(join(openRunPath(file), "in-the-way"), { recursive: true });
   const session = { sessionManager: manager } as unknown as AgentSession;
-  const event = (type: string) => runs.follow(session, { type } as unknown as AgentSessionEvent);
+  const event = (type: string) =>
+    runs.follow(session, { type, message: user("Send it") } as unknown as AgentSessionEvent);
   event("agent_start");
   event("message_end");
   await setImmediate();

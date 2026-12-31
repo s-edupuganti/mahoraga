@@ -33,7 +33,7 @@ import {
   parseExtensionAction,
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
-import { UNREPORTED_OUTPUT } from "./open-runs.js";
+import { stepsUnderWay, UNREPORTED_OUTPUT } from "./open-runs.js";
 
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
 const FILE_ATTACHMENT_BLOCK_END = "</pi-gui-file-attachments>";
@@ -371,7 +371,11 @@ export function transcriptFromSession(
   fallbackTimestamp = nowIso(),
 ): SessionTranscriptItem[] {
   return [
-    ...transcriptFromSources(displaySourcesFromSession(sessionManager), fallbackTimestamp),
+    ...transcriptFromSources(
+      displaySourcesFromSession(sessionManager),
+      fallbackTimestamp,
+      stepsUnderWay(sessionManager),
+    ),
     ...pinsFromBranch(sessionManager.getBranch()),
   ];
 }
@@ -379,11 +383,17 @@ export function transcriptFromSession(
 function transcriptFromSources(
   sources: readonly DisplaySource[],
   fallbackTimestamp: string,
+  running?: ReadonlySet<string>,
 ): SessionTranscriptItem[] {
   const transcript: SessionTranscriptItem[] = [];
   const toolIndexByCallId = new Map<string, number>();
   const cardIndexById = new Map<string, number>();
   const nestedCallsByCallId = new Map<string, readonly NestedCall[]>();
+
+  // Pi can use an ID again, and only the newest reply has steps that still run.
+  const newestReply = sources
+    .map((source) => source.kind === "message" && isRecord(source.message) && source.message.role)
+    .lastIndexOf("assistant");
 
   for (const [index, source] of sources.entries()) {
     if (source.kind === "card") {
@@ -448,7 +458,8 @@ function transcriptFromSources(
     }
 
     if (role === "assistant") {
-      appendToolCalls(transcript, toolIndexByCallId, message, createdAt);
+      const underWay = index === newestReply ? running : undefined;
+      appendToolCalls(transcript, toolIndexByCallId, message, createdAt, underWay);
     }
   }
 
@@ -720,6 +731,7 @@ function appendToolCalls(
   toolIndexByCallId: Map<string, number>,
   message: Record<string, unknown>,
   createdAt: string,
+  running: ReadonlySet<string> | undefined,
 ): void {
   const { content } = message;
   if (!Array.isArray(content)) {
@@ -737,8 +749,9 @@ function appendToolCalls(
       callId: part.id,
       toolName: typeof part.name === "string" ? part.name : "tool",
       // Replaced by the call's result, which every finished step has.
-      status: "error",
-      output: UNREPORTED_OUTPUT,
+      ...(running?.has(part.id)
+        ? { status: "running" as const }
+        : { status: "error" as const, output: UNREPORTED_OUTPUT }),
       ...(part.arguments !== undefined ? { input: part.arguments } : {}),
       createdAt,
     });

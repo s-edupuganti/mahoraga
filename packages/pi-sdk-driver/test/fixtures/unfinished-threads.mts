@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentSessionRuntime, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver";
@@ -16,9 +17,12 @@ const run = (id: string, command: string) => ({
   arguments: { command },
 });
 
+/** Until the test lets it go on, whether its app is still there or not. For a minute at most. */
+const WAIT = "for i in $(seq 600); do [ -e go.txt ] && break; sleep 0.1; done";
+
 /** What the model answers in each thread, by the first words of the person. */
 const THREADS: Readonly<Record<string, readonly Reply[]>> = {
-  command: [[run("command", "echo sent >> command.txt; sleep 2; echo finished >> command.txt")]],
+  command: [[run("command", `echo sent >> command.txt; ${WAIT}; echo finished >> command.txt`)]],
   "a file edit": [
     [
       {
@@ -36,18 +40,28 @@ const THREADS: Readonly<Record<string, readonly Reply[]>> = {
         id: "script",
         name: "codemode",
         arguments: {
-          code: 'await tools.bash({ command: "true" }); await tools.bash({ command: "touch script.txt; sleep 2" });',
+          code:
+            'await tools.bash({ command: "true" }); await tools.bash({ command: "touch script.txt; ' +
+            WAIT +
+            '" });',
         },
       },
     ],
   ],
-  several: [[run("quick", "true"), run("slow", "touch several.txt; sleep 2")]],
+  several: [[run("quick", "true"), run("slow", `touch several.txt; ${WAIT}`)]],
   question: [[run("question", "touch never.txt")]],
   failed: [[run("failed", "echo no; exit 3")], "cut"],
   answer: ["cut"],
   finished: [[{ type: "text", text: "All done." }]],
 };
 export const threadNames = Object.keys(THREADS);
+
+/** A run to its end, with a step that a person allows late and one that is refused. */
+const WHOLE_RUN: readonly Reply[] = [
+  ["first", "allowed", "refused"].map((id) => run(id, `echo ${id} >> begun.txt`)),
+  [run("next", "echo next >> begun.txt")],
+  [{ type: "text", text: "Done." }],
+];
 
 /** The app's driver on the folders of one test, with a model that follows THREADS. */
 export function openDriver(root: string) {
@@ -89,7 +103,9 @@ export function openDriver(root: string) {
       reached.add("a file edit");
       return never();
     });
-    pi.on("tool_call", ({ toolCallId }) => {
+    pi.on("tool_call", async ({ toolCallId }) => {
+      if (toolCallId === "refused") return { block: true, reason: "No" };
+      if (toolCallId === "allowed") await delay(400);
       if (toolCallId !== "question") return;
       reached.add("question");
       return never();
@@ -106,7 +122,9 @@ export function openDriver(root: string) {
     const goesOn = messages.filter(({ role }) => role === "user").length > 1;
     const next: Reply = goesOn
       ? [{ type: "text", text: "Going on." }]
-      : (THREADS[name!]?.[answers] ?? [{ type: "text", text: "Done." }]);
+      : ((name === "whole run" ? WHOLE_RUN : THREADS[name!])?.[answers] ?? [
+          { type: "text", text: "Done." },
+        ]);
     const stream = createAssistantMessageEventStream();
     const content = next === "cut" ? [{ type: "text" as const, text: "The first half" }] : next;
     const reason = content.some(({ type }) => type === "toolCall") ? "toolUse" : "stop";
@@ -137,7 +155,8 @@ export function openDriver(root: string) {
         ...options,
         resourceLoaderOptions: {
           ...options.resourceLoaderOptions,
-          extensionFactories: [...(options.resourceLoaderOptions?.extensionFactories ?? []), holds],
+          // First, as the app's own questions come before the driver's last look at a step.
+          extensionFactories: [holds, ...(options.resourceLoaderOptions?.extensionFactories ?? [])],
         },
       });
       runtime.session.agent.streamFunction = streamFunction;
@@ -145,15 +164,20 @@ export function openDriver(root: string) {
     },
   });
   const file = (name: string) => join(cwd, name);
+  const create = async (name: string): Promise<SessionRef> => {
+    const { ref } = await driver.createSession(
+      { workspaceId: "lost-workspace", path: cwd },
+      { title: name, initialModel: { provider: "lost-test", modelId: "scripted" } },
+    );
+    return ref;
+  };
   return {
     driver,
     histories,
     file,
+    create,
     start: async (name: string): Promise<SessionRef> => {
-      const { ref } = await driver.createSession(
-        { workspaceId: "lost-workspace", path: cwd },
-        { title: name, initialModel: { provider: "lost-test", modelId: "scripted" } },
-      );
+      const ref = await create(name);
       driver.sendUserMessage(ref, { text: name }).then(
         () => reached.add(name),
         () => undefined,
