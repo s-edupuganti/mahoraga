@@ -35,7 +35,19 @@ const GROUP_ENDS: ReadonlyMap<string, string> = new Map([
 ]);
 const ENDS_GROUP: ReadonlySet<string> = new Set(GROUP_ENDS.values());
 /** After one of these, the next word is still where a command can start. */
-const BEFORE_COMMAND = /^(?:[{}!]|if|while|until|then|else|elif|do|done|fi|esac|time)$/;
+const BEFORE_COMMAND = /^(?:[{}!]|if|while|until|then|else|elif|do|done|fi|esac|time|coproc)$/;
+/** A value for a variable, `a=1` or `a[$i]+=1`, which can stand before a command. */
+export const ASSIGNMENT = /^\w+(?:\[[^=]*\])?\+?=/;
+/** What a function got to run: `$1`, `"$@"` or `"${@:2}"`. */
+const PARAMETER = /^\$\{?(?:([1-9])|[@*])(?::([1-9]))?\}?$/;
+/** Commands that run their words, or a text of which nobody can see which function it calls. */
+const RUNS_WORDS = /^(?:sudo|env|command|exec|nohup|nice|timeout|xargs)$/;
+const CALLS_UNKNOWN = /^(?:[^/$]*\$[^/]*|eval|source|\.|trap|builtin)$/;
+/** Other shells get the functions too, or bash calls one for a command that it does not find. */
+const HANDLER = "command_not_found_handle";
+const SHARES_FUNCTIONS = /^(?:(?:export|declare|typeset) -\w*f|set -\w*a)/;
+/** What follows the `(` of `f()`. */
+const NO_COMMANDS = /[ \t\n]*\)/y;
 /** What prints the functions that the line defines, and these are read where they stand. */
 const PRINTS_FUNCTIONS = /^(?:declare|typeset) -f\b/;
 /** What bash puts in the place of a `<(…)`. */
@@ -74,14 +86,20 @@ export interface ShellStep extends ShellSource {
   readonly input?: string | null;
   /** Where its input can come from. */
   readonly source: ShellSource;
-  /** Whether it is no command but a choice of a `case`, as `a` in `case $x in a)`. */
-  readonly isChoice?: boolean;
+  /** Whether it is no command but a choice of a `case`, `a` in `case $x in a)`, or `f` in `f()`. */
+  readonly isLabel?: boolean;
+  /** For a function that runs its own words: at which of them the command can start. */
+  readonly runsFrom?: ReadonlySet<number>;
 }
 
 interface Source extends ShellSource {
   readonly from: (string | Source)[];
   /** Whether a command that reads from here gets something. */
   isFed?: boolean;
+  /** Whether it goes on with what the shell itself reads, which this line does not tell. */
+  isOpen?: boolean;
+  /** Whether `/dev/null` takes the place of all that comes from around it. */
+  isClosed?: boolean;
   isWritten?: boolean;
 }
 
@@ -103,7 +121,18 @@ interface Step extends Source {
   isAtStart: boolean;
   /** Which of the words is a `case` or `function` that gets a word of its own. */
   headAt?: number;
-  isChoice?: boolean;
+  isLabel?: boolean;
+  runsFrom?: ReadonlySet<number>;
+}
+
+/** All functions of one name: what their calls read and print. */
+interface Calls {
+  readonly reads: Source;
+  readonly prints: Source;
+  /** At which words of a call a command starts that the function runs. */
+  readonly runsFrom: Set<number>;
+  /** How many words it dropped so far. */
+  shifted: number;
 }
 
 /** Commands that read the same input, and what they print together. */
@@ -114,6 +143,9 @@ interface Group {
   readonly end?: string | undefined;
   /** What is read where the group stands. */
   readonly around?: Source;
+  /** The function it is in, and whether it is all of it. That only runs when it is called. */
+  readonly calls?: Calls | undefined;
+  readonly isFunction?: boolean;
 }
 
 interface Reading {
@@ -121,10 +153,11 @@ interface Reading {
   readonly redirectTargets: string[];
   readonly heredocs: string[];
   isPlain: boolean;
-  /** Each input of a group with the one around it, outer ones first. */
+  /** Each input with one that it gets something from. */
   readonly inherited: (readonly [inner: Source, outer: Source])[];
-  /** What any group on the line is given. A function in the group may read it. */
-  readonly forCalls: Source;
+  /** What any group is given, for lines of which it is not certain in which group they are. */
+  readonly anyGroup: Source;
+  readonly functions: Map<string, Calls>;
   /** How many of the steps and redirects stand in the text of a heredoc. */
   inTexts: { readonly steps: number; readonly targets: number };
   /** How many characters may still be read twice, so that no text takes forever. */
@@ -149,10 +182,10 @@ interface Heredoc {
  * to rule one out.
  */
 export function shellCommands(source: string): Commands {
-  return readShell(source).steps.flatMap(({ words, isChoice }) => (isChoice ? [] : [words]));
+  return readShell(source).steps.flatMap(({ words, isLabel }) => (isLabel ? [] : [words]));
 }
 
-/** The same commands, each with what it reads, and the choices of a `case`. */
+/** The same commands, each with what it reads, and what only names a choice or a function. */
 export function shellSteps(source: string): readonly ShellStep[] {
   return readShell(source).steps;
 }
@@ -180,7 +213,8 @@ function newReading(source: string): Reading {
     heredocs: [],
     isPlain: true,
     inherited: [],
-    forCalls: { from: [] },
+    anyGroup: { from: [] },
+    functions: new Map(),
     inTexts: { steps: 0, targets: 0 },
     spare: 20 * source.length,
     openTexts: 3,
@@ -194,6 +228,10 @@ function newStep(readsFrom: Source, words: string[] = []): Step {
   };
 }
 
+function newCalls(): Calls {
+  return { reads: { from: [] }, prints: { from: [] }, runsFrom: new Set(), shifted: 0 };
+}
+
 /** For a group in the one that reads `outer`. */
 function newInput(found: Reading, outer: Source): Source {
   const inner: Source = { from: [outer] };
@@ -205,38 +243,90 @@ function readShell(source: string): Reading {
   const found = newReading(source);
   const doubtFrom = readInto(found, source);
   // Bash 3, the one on every Mac, sees another end of a `$(…)` with a heredoc in it.
-  if (found.heredocs.length > 0 && /[$<>](?:\\\n)*\(|`/.test(source)) {
-    const other = newReading(source);
-    readInto(other, source, { isBash3: true });
-    addNew(found, other);
-  }
+  const isOther = found.heredocs.length > 0 && /[$<>](?:\\\n)*\(|`/.test(source);
   if (doubtFrom !== undefined) {
     found.isPlain = false;
     const rest = source.slice(doubtFrom);
     found.heredocs.push(rest);
     // A group can start on one line and get its input on another, so that counts for all.
-    const reads = newInput(found, found.forCalls);
+    const reads = newInput(found, found.anyGroup);
+    reads.isOpen = true;
     for (const line of rest.split("\n")) {
       readInto(found, line, { group: { reads: newInput(found, reads), prints: { from: [] } } });
     }
     for (const words of wordsBetweenSeparators(rest)) found.steps.push(newStep(reads, words));
   }
   passInputs(found);
+  if (isOther) {
+    const other = newReading(source);
+    readInto(other, source, { isBash3: true });
+    passInputs(other);
+    addNew(found, other);
+  }
   return found;
 }
 
+/** The word that is run, as a script has it. */
+function commandWord({ scripts }: Step): string {
+  return scripts.find((word) => !BEFORE_COMMAND.test(word) && !ASSIGNMENT.test(word)) ?? "";
+}
+
+/** Links each call of a function with the function. */
+function linkCalls({ steps, functions, inherited, anyGroup }: Reading): void {
+  if (functions.size === 0) return;
+  const any = newCalls();
+  for (const { reads, prints } of functions.values()) {
+    reads.from.push(any.reads);
+    any.prints.from.push(prints);
+    inherited.push([reads, any.reads], [anyGroup, reads]);
+  }
+  const isShared =
+    functions.has(HANDLER) || steps.some(({ words }) => SHARES_FUNCTIONS.test(words.join(" ")));
+  for (const step of steps) {
+    if (step.isLabel) continue;
+    const name = commandWord(step);
+    const isUnknown = isShared || CALLS_UNKNOWN.test(name);
+    const calls = functions.get(name) ?? (isUnknown ? any : undefined);
+    if (!calls) continue;
+    const { source, input, readsFrom } = step;
+    calls.reads.from.push(source);
+    if (input === undefined) inherited.push([calls.reads, readsFrom]);
+    else if (input !== "") inherited.push([calls.reads, { from: [], isFed: true }]);
+    step.from.push(calls.prints);
+    step.runsFrom = calls.runsFrom;
+  }
+}
+
 /** Gives the steps in a group the input that the group gets, which can stand behind them. */
-function passInputs({ steps, inherited }: Reading): void {
-  for (const [inner, outer] of inherited) inner.isFed ||= outer.isFed;
-  for (const step of steps) if (step.input === undefined && step.readsFrom.isFed) step.input = null;
+function passInputs(found: Reading): void {
+  linkCalls(found);
+  const { steps, inherited } = found;
+  const inner = new Map<Source, Source[]>();
+  for (const [to, from] of inherited) {
+    const all = inner.get(from);
+    if (all) all.push(to);
+    else inner.set(from, [to]);
+  }
+  for (const key of ["isFed", "isOpen"] as const) {
+    const next = [...inner.keys()].filter((source) => source[key]);
+    for (let from = next.pop(); from; from = next.pop()) {
+      for (const to of inner.get(from) ?? []) {
+        if (to[key] || to.isClosed) continue;
+        to[key] = true;
+        next.push(to);
+      }
+    }
+  }
+  for (const step of steps) {
+    if (step.input !== undefined) continue;
+    if (step.readsFrom.isFed) step.input = null;
+    else if (!step.readsFrom.isOpen) step.input = "";
+  }
 }
 
 /** Adds what only the other reading found. A step in both would make each script on it count twice. */
 function addNew(found: Reading, other: Reading): void {
-  const keyOf = ({ scripts, input, isChoice }: Step) =>
-    JSON.stringify({ scripts, input, isChoice });
-  passInputs(found);
-  passInputs(other);
+  const keyOf = ({ scripts, input, isLabel }: Step) => JSON.stringify({ scripts, input, isLabel });
   const steps = new Map<string, Step[]>();
   for (const step of [...found.steps].reverse()) {
     const key = keyOf(step);
@@ -253,6 +343,7 @@ function addNew(found: Reading, other: Reading): void {
       continue;
     }
     same.source.from.push(step.source);
+    same.runsFrom = new Set([...(same.runsFrom ?? []), ...(step.runsFrom ?? [])]);
     step.fills.forEach((fill, at) => fill && (same.fills[at] ??= { from: [] }).from.push(fill));
   }
   for (const key of ["redirectTargets", "heredocs"] as const) {
@@ -315,7 +406,7 @@ function readInto(
     depth = 0,
     isHeredoc = false,
     isBash3 = false,
-    group = { reads: { from: [] }, prints: { from: [] } } as Group,
+    group = { reads: { from: [], isOpen: true }, prints: { from: [] } } as Group,
   } = {},
 ): number | undefined {
   if (depth > MAX_DEPTH) return 0;
@@ -344,8 +435,9 @@ function readInto(
   let isRefused = false;
   /** Whether the last `$(…)` or `(…)` that was read has its end. */
   let isClosed = false;
-  /** The command that is read now. */
+  /** The command that is read now, and the function it is in. */
   let step = newStep(group.reads);
+  let calls = group.calls;
   let doubtFrom: number | undefined;
 
   /** Whether only the end of a `$(…)` is looked for. */
@@ -376,7 +468,7 @@ function readInto(
   const fillingGroup = (): Group => {
     const prints: Source = { from: [] };
     (step.fill ??= { from: [] }).from.push(prints);
-    return { reads: newInput(out, step.readsFrom), prints };
+    return { reads: newInput(out, step.readsFrom), prints, calls };
   };
 
   const feed = (reads: Source, source: Source) => {
@@ -387,7 +479,7 @@ function readInto(
   /** Gives a whole group an input. */
   const feedGroup = ({ reads }: Group, source: Source) => {
     feed(reads, source);
-    feed(out.forCalls, source);
+    feed(out.anyGroup, source);
   };
 
   const skipJoins = () => {
@@ -598,9 +690,11 @@ function readInto(
         return doubt(at);
       }
       const written = text.slice(at, end[0]);
-      const body = heredoc.isQuoted
+      // Bash joins split lines before it drops the tabs, but in quoted text no line is split.
+      const joined = heredoc.isQuoted
         ? written
         : written.replace(/\\[^]/g, (pair) => (pair === "\\\n" ? "" : pair));
+      const body = heredoc.dropsTabs ? joined.replace(/(^|\n)\t+/g, "$1") : joined;
       out.heredocs.push(body);
       heredoc.step.source.from.push(body);
       if (heredoc.step.heredoc === heredoc) heredoc.step.input = body;
@@ -613,7 +707,8 @@ function readInto(
   const readCommands = (whole: Group, place?: "(" | "$(", heredocs: Heredoc[] = []) => {
     if (depth > MAX_DEPTH) return doubt(at);
     depth += 1;
-    const outerStep = step;
+    const outer = { step, calls };
+    calls = whole.calls;
     /** The groups that are open here: the whole, and those between words such as `if` and `fi`. */
     const groups = [whole];
     const group = () => groups.at(-1) ?? whole;
@@ -621,23 +716,31 @@ function readInto(
     let printed: Source[] = [];
     /** What can be a choice of a `case` so far. Undefined where none can stand. */
     let choices: Step[] | undefined;
-    /** Whether a `()` came last, so that the next group is a function. */
-    let isFunction = false;
+    /** The name of a function, when the next group is what it does. */
+    let functionName: string | undefined;
     let word: string | undefined;
     let hasGlob = false;
     let redirect = "";
     let targetStart = 0;
 
+    /** Whether the command is so far a `case` and what follows it, `count` words together. */
+    const isInCase = (count: number) =>
+      step.headAt === step.words.length - count && step.words[step.headAt] === "case";
+
     const openGroup = (end?: string): Group => {
-      const reads = newInput(out, step.readsFrom);
-      // Nobody can tell where a function is called, so it may read what any group is given.
-      if (isFunction) {
-        reads.from.push(out.forCalls);
-        out.inherited.push([reads, out.forCalls]);
+      if (step.readsFrom.isFed) feed(out.anyGroup, step.readsFrom);
+      const prints: Source = { from: [] };
+      const place = { prints, end, around: step.readsFrom };
+      if (functionName === undefined) {
+        return { ...place, reads: newInput(out, step.readsFrom), calls };
       }
-      isFunction = false;
-      if (step.readsFrom.isFed) feed(out.forCalls, step.readsFrom);
-      return { reads, prints: { from: [] }, end, around: step.readsFrom };
+      // It does not read what stands here, but what its calls get.
+      const own = out.functions.get(functionName) ?? newCalls();
+      out.functions.set(functionName, own);
+      functionName = undefined;
+      own.prints.from.push(prints);
+      own.shifted = 0;
+      return { ...place, reads: newInput(out, own.reads), calls: own, isFunction: true };
     };
 
     const endPipe = () => {
@@ -652,18 +755,32 @@ function readInto(
         const opened = openGroup(end);
         groups.push(opened);
         step.readsFrom = opened.reads;
+        ({ calls } = opened);
       } else if (ENDS_GROUP.has(name)) {
         endPipe();
         // With an end that does not fit, it is not clear what the redirects behind it are for.
         step.ended = group().end === name ? groups.pop() : whole;
         step.readsFrom = step.ended?.around ?? group().reads;
+        ({ calls } = group());
       }
-      if (name === "case" || name === "function") step.headAt = step.words.length - 1;
+      if (/^(?:case|function|coproc)$/.test(name)) step.headAt = step.words.length - 1;
+      // The shell can write to it at any time.
+      if (name === "coproc") step.readsFrom = { from: [], isFed: true };
+      if (!end) functionName = undefined;
       step.isAtStart = BEFORE_COMMAND.test(name);
     };
 
     const endWord = (isWhole = true) => {
       if (word === undefined) return;
+      const { headAt = Infinity } = step;
+      const isNamed = step.words[headAt] === "coproc" && step.words.length === headAt + 2;
+      if (isNamed && !redirect && GROUP_ENDS.has(word)) {
+        // `coproc NAME {` starts a group.
+        const start = word;
+        word = undefined;
+        endStep();
+        word = start;
+      }
       const script = word.replaceAll(FILLED_IN, "$()");
       const bare = word.replaceAll(FILLED_IN, "");
       const { fill } = step;
@@ -686,7 +803,8 @@ function readInto(
         if (isString) step.source.from.push(script);
         if (FROM_INPUT.test(redirect)) {
           const isKnown = isString && !word.includes(FILLED_IN);
-          const input = isKnown ? bare : bare === "/dev/null" ? "" : null;
+          const isEmpty = bare === "/dev/null" || (bare === "-" && redirect.endsWith("&"));
+          const input = isKnown ? bare : isEmpty ? "" : null;
           Object.assign(step, { input, heredoc: undefined });
           if (fill) step.source.from.push(fill);
         }
@@ -700,7 +818,7 @@ function readInto(
           step.from.push(fill);
         }
         // Two groups can end in a row, as in `} }`.
-        if (step.ended) printed.push(step.ended.prints);
+        if (step.ended && !step.ended.isFunction) printed.push(step.ended.prints);
         step.ended = undefined;
         // A choice can have any name, and only an `esac` can stand there instead.
         if (choices?.length === 0 && bare === "esac") choices = undefined;
@@ -717,11 +835,10 @@ function readInto(
       word = undefined;
       hasGlob = false;
       step.fill = undefined;
-      const { headAt = Infinity, words } = step;
-      if (words[headAt] === "function" && words.length === headAt + 2) {
+      if (step.words[headAt] === "function" && step.words.length === headAt + 2) {
         endStep();
-        isFunction = true;
-      } else if (bare === "in" && words.length === headAt + 3) {
+        functionName = bare;
+      } else if (bare === "in" && isInCase(3)) {
         endStep();
         choices = [];
       }
@@ -730,8 +847,7 @@ function readInto(
     /** Adds what fills in a word outside quotes. Where bash splits that into words, this does too. */
     const addFilledIn = (value: string) => {
       const parts = value.split(/[ \t\n]+/);
-      const isInCase = choices !== undefined || step.headAt !== undefined;
-      if (redirect || isInCase || (parts.length > 1 && /^\w+\+?=/.test(word ?? ""))) {
+      if (redirect || choices || isInCase(1) || (parts.length > 1 && /^\w+\+?=/.test(word ?? ""))) {
         word = (word ?? "") + value;
         return;
       }
@@ -749,6 +865,19 @@ function readInto(
       step.input === undefined &&
       !step.ended;
 
+    /** Notes at which of its own words a function runs a command. */
+    const noteParameters = () => {
+      if (!calls) return;
+      const name = commandWord(step);
+      if (name === "shift") calls.shifted += Number(step.words[1] ?? 1) || 1;
+      const words = RUNS_WORDS.test(name) ? step.scripts : [name];
+      for (const script of words) {
+        const parameter = PARAMETER.exec(script);
+        const at = Number(parameter?.[1] ?? parameter?.[2] ?? 1);
+        if (parameter && calls.runsFrom.size < 10) calls.runsFrom.add(calls.shifted + at - 1);
+      }
+    };
+
     /** Ends a command, but not the pipe it stands in. The next one reads the same. */
     const endStep = () => {
       endWord();
@@ -764,6 +893,7 @@ function readInto(
       const isGiven = step.input !== undefined && step.input !== "";
       const isExec = words.at(-1) === "exec" && BEFORE_COMMAND.test(words.at(-2) ?? "!");
       if (isGiven && ended) feedGroup(ended, source);
+      else if (step.input === "" && ended) ended.reads.isClosed = true;
       else if (isGiven && isExec) {
         // From here on, and in a loop also before it.
         if (groups[1]) feedGroup(groups[1], source);
@@ -772,7 +902,8 @@ function readInto(
       }
       step.from.push(source);
       printed.push(step);
-      if (ended) {
+      noteParameters();
+      if (ended && !ended.isFunction) {
         // What it writes to a file goes no further.
         printed.push(step.isWritten ? { from: [ended.prints], isWritten: true } : ended.prints);
       }
@@ -794,7 +925,7 @@ function readInto(
     };
 
     const leave = () => {
-      step = outerStep;
+      ({ step, calls } = outer);
       depth -= 1;
     };
 
@@ -803,8 +934,8 @@ function readInto(
       const process = matchHere(PROCESS);
       if (process) {
         out.isPlain = false;
-        // An end word right before it is longer than what was read.
-        endWord(false);
+        // An end word right before it is longer than what was read, and a value goes on.
+        if (redirect || !ASSIGNMENT.test(word ?? "")) endWord(false);
         at += process.length;
         commentless += 1;
         if (process.startsWith("<")) readSubstitution(fillingGroup());
@@ -813,11 +944,11 @@ function readInto(
           const { from: printing, words, ended } = step;
           const from = [{ from: printing, words }, ...(ended ? [ended.prints] : [])];
           const prints: Source = { from: [] };
-          readSubstitution({ reads: { from, isFed: true }, prints });
+          readSubstitution({ reads: { from, isFed: true }, prints, calls });
           printed.push(prints);
         }
         commentless -= 1;
-        word = PROCESS_FILE;
+        word = (word ?? "") + PROCESS_FILE;
         continue;
       }
       const isDigitInWord = word !== undefined && /\d/.test(text[at] ?? "");
@@ -882,22 +1013,31 @@ function readInto(
       } else if (char === "(") {
         // One before the choices of a `case` starts no group.
         if (choices?.length === 0 && isBlank() && group().end === "esac") continue;
-        const outer = brackets;
         const isList = /^\w+\+?=$/.test(word ?? "");
+        endWord();
+        skipJoins();
+        const canName = !isList && brackets.closers.length === 0;
+        const empty = canName ? matchHere(NO_COMMANDS) : undefined;
+        if (empty && (functionName !== undefined || step.words.length > 0)) {
+          // `f()` only names a function.
+          functionName ??= step.words.at(-1);
+          at += empty.length;
+          if (step.words.length > 0) step.isLabel = true;
+          endStep();
+          continue;
+        }
         endStep();
+        const around = brackets;
         if (isList) brackets = { ...noBrackets(), isList };
         else if (brackets.closers.at(-1) === "]]") brackets = { ...brackets, isTest: true };
-        skipJoins();
-        const start = at;
         const inner = openGroup();
         if (text[at] !== "(" || !readSum(inner, heredocs)) readCommands(inner, "(", heredocs);
-        brackets = outer;
+        brackets = around;
         step.ended = inner;
-        isFunction = !isList && /^\s*\)$/.test(text.slice(start, Math.min(at, start + 99)));
       } else if (char === ")") {
         endStep();
         if (choices && choices.length > 0) {
-          for (const choice of choices) choice.isChoice = true;
+          for (const choice of choices) choice.isLabel = true;
           choices = undefined;
           printed = [];
           step = newStep(group().reads);
@@ -922,8 +1062,7 @@ function readInto(
         if (next === char || isChoiceNext || (isPipe && next === "&")) at += 1;
         if ((char === "&") !== (next === "&")) out.isPlain = false;
         // A line may end after a pipe, after `case $x` and before a choice.
-        const isInCase = step.headAt === step.words.length - 2;
-        if (char !== "\n" || !(isBlank() || isInCase)) {
+        if (char !== "\n" || !(isBlank() || isInCase(2))) {
           const isChoice = isPipe && choices !== undefined;
           endStep();
           // The `|` between the choices of a `case` is no pipe.
@@ -949,8 +1088,13 @@ function readInto(
           openBracket("]");
         } else if (char === "[" && !hasGlob && /^\w+$/.test(word ?? "")) {
           // An index of a variable, but for certain only where bash expects one.
-          if (step.words.length === 0) enterBracket("]");
-          else openBracket("] perhaps");
+          if (step.words.length === 0) {
+            word = `${word ?? ""}[`;
+            enterBracket("]");
+            if (isBash3 && !isSearching()) word += "]";
+            continue;
+          }
+          openBracket("] perhaps");
         }
         if (/[*?[]/.test(char)) {
           if (word) hasGlob = true;

@@ -94,6 +94,16 @@ export const LONG_SHELL_INPUTS: Readonly<Record<string, (length: number) => stri
   "commands with ${ in their names": around("bash -c '", repeated("${a/"), "'"),
   "Python and texts": numbered("python3 <<< 'a #';"),
   "AppleScript and texts": numbered("osascript <<< 'a #';"),
+  "functions with their calls": numbered("f#() { sh; };f# <<< 'rm #';"),
+  "one function and its calls": numbered("f() { sh; };f <<< 'rm #';"),
+  "functions that nobody can tell apart": numbered('f#() { sh; };"$X" <<< a#;'),
+  "a function that runs many words": around('f() { shift; "$@"; };f ', repeated("a "), ""),
+  "functions that run their words": repeated('f() { shift; "$@"; };f a b c;'),
+  "variables before a command": repeated("$a -x A=1 "),
+  "a variable in many others": around("bash -c '", repeated("${a:-"), "'"),
+  "variables for shells": repeated("export BASH_ENV=a;bash -c ls;"),
+  "texts for later": repeated("trap 'rm a' 0;alias a='b';"),
+  "input for the shell in many groups": repeated("{ { sh; } < /dev/null; };coproc { sh; };"),
 };
 
 /** Shell texts of any length that could make a reader look through the same text again and again. */
