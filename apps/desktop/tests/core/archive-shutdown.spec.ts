@@ -11,6 +11,7 @@ import {
   makeWorkspace,
   writeProjectExtension,
 } from "../helpers/electron-app";
+import { appendMessagesToSessionFile, sessionFilePathFromCatalog } from "../helpers/session-file";
 
 test("a pending shutdown in the archive leaves the next thread usable", async () => {
   const userDataDir = await makeUserDataDir();
@@ -81,8 +82,9 @@ test("a pending shutdown in the archive leaves the next thread usable", async ()
   }
 });
 
-test("a restored selection offers its extension before the first new message", async () => {
+test("restoring a thread refreshes its history and commands before the first new message", async () => {
   const workspace = await makeWorkspace("archive-commands");
+  const userDataDir = await makeUserDataDir();
   await writeProjectExtension(
     workspace,
     "resume.ts",
@@ -95,7 +97,7 @@ test("a restored selection offers its extension before the first new message", a
     }
   `,
   );
-  const app = await launchDesktop(await makeUserDataDir(), {
+  const app = await launchDesktop(userDataDir, {
     initialWorkspaces: [workspace],
     testMode: "background",
   });
@@ -110,6 +112,11 @@ test("a restored selection offers its extension before the first new message", a
         (command) => command.name === "resumemark",
       ) ?? false;
     await expect.poll(hasCommand).toBe(true);
+    const path = await sessionFilePathFromCatalog(userDataDir, {
+      workspaceId: state.selectedWorkspaceId,
+      sessionId: state.selectedSessionId,
+    });
+    expect(existsSync(path + ".lease")).toBe(true);
     const row = page
       .locator(".session-list > .session-row")
       .filter({ hasText: "Return here" })
@@ -117,6 +124,11 @@ test("a restored selection offers its extension before the first new message", a
     await row.hover();
     await row.getByLabel("Archive Return here").click();
     await expect(page.locator(".chat-header__title")).toHaveText("Stay here");
+    await expect.poll(() => existsSync(path + ".lease")).toBe(false);
+    // A second writer can now append to the same branch while the app
+    // still has its old transcript and subscription. No focus refresh.
+    const appended = "Added while the thread was archived";
+    await appendMessagesToSessionFile(path, [{ role: "user", text: appended }]);
     await page.locator(".archived-thread-group__toggle").click();
     const archived = page
       .locator(".session-list--archived .session-row")
@@ -126,8 +138,12 @@ test("a restored selection offers its extension before the first new message", a
     await expect(row).toBeVisible();
     await expect(page.locator(".chat-header__title")).toHaveText("Stay here");
     await expect.poll(hasCommand).toBe(false);
+    await expect(page.getByTestId("transcript")).not.toContainText(appended);
     await selectSession(page, "Return here");
     await expect.poll(hasCommand, { timeout: 10000 }).toBe(true);
+    await expect(page.getByTestId("transcript").getByText(appended, { exact: true })).toHaveCount(
+      1,
+    );
     const composer = page.getByTestId("composer");
     await composer.fill("/resumem");
     await expect(page.getByTestId("slash-menu")).toContainText("resumemark");

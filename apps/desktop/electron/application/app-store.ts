@@ -79,6 +79,7 @@ import {
   type UpdateScheduledTaskInput,
 } from "../../contracts/desktop-state";
 import type { PermissionLevel } from "../../contracts/mahoraga";
+import { restoredTimeline } from "./restored-transcript";
 import {
   applyTimelineEvent,
   appendAssistantDelta,
@@ -221,6 +222,7 @@ export class DesktopAppStore {
   private readonly extensionUiListeners = new Set<(update: SessionExtensionUiUpdate) => void>();
   private readonly sessionEventListeners = new Set<SessionEventListener>();
   private readonly sessionEventQueues = new Map<string, Promise<void>>();
+  private readonly restoringTranscripts = new Map<string, Promise<SessionSnapshot>>();
   /**
    * Trailing-edge coalescers for per-session command refreshes, keyed by session
    * key. A refresh request that arrives while one is already in flight marks it
@@ -2859,15 +2861,28 @@ export class DesktopAppStore {
     sessionRef: SessionRef,
     stillSelected?: () => boolean,
   ): Promise<SessionSnapshot | undefined> {
-    await this.ensureTranscriptLoaded(sessionRef);
+    const key = sessionKey(sessionRef);
     let snapshot: SessionSnapshot | undefined;
     // A subscription survives idle archive. Reopen on selection of a
     // restored thread, never from a background command refresh.
-    if (
-      !this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef)) ||
-      (stillSelected?.() && this.driver.needsReopenAfterRestore(sessionRef))
-    ) {
-      snapshot = await this.driver.openSession(sessionRef);
+    const pending = this.restoringTranscripts.get(key);
+    if (pending) {
+      snapshot = await pending;
+    } else if (stillSelected?.() && this.driver.needsReopenAfterRestore(sessionRef)) {
+      const restoring = this.reopenRestoredSession(sessionRef);
+      this.restoringTranscripts.set(key, restoring);
+      try {
+        snapshot = await restoring;
+      } finally {
+        this.restoringTranscripts.delete(key);
+      }
+    } else {
+      await this.ensureTranscriptLoaded(sessionRef);
+      if (!this.sessionState.sessionSubscriptions.has(key)) {
+        snapshot = await this.driver.openSession(sessionRef);
+      }
+    }
+    if (snapshot) {
       this.updateSessionConfig(sessionRef, snapshot.config);
       this.updateLastRunOutcome(snapshot);
     }
@@ -2886,30 +2901,65 @@ export class DesktopAppStore {
     await this.ensureSessionSubscribed(sessionRef);
   }
 
+  private async reopenRestoredSession(sessionRef: SessionRef): Promise<SessionSnapshot> {
+    const key = sessionKey(sessionRef);
+    const { loadedTranscriptKeys, transcriptCache, sessionSubscriptions, runningSinceBySession } =
+      this.sessionState;
+    const owner = sessionSubscriptions.get(key);
+    const position = () => ({
+      transcript: transcriptCache.get(key),
+      runningSince: runningSinceBySession.get(key),
+    });
+    const previous = position();
+    // A sender must wait for the leased branch too. A failed read must leave
+    // this key unloaded so the next request retries instead of using old history.
+    const wasLoaded = loadedTranscriptKeys.delete(key);
+    const snapshot = await this.driver.openSession(sessionRef);
+    if (snapshot.status !== "running" && !snapshot.queuedMessages?.length) {
+      await this.loadTranscript(sessionRef, (history) =>
+        sessionSubscriptions.get(key) === owner
+          ? restoredTimeline(previous, position(), history)
+          : undefined,
+      );
+    }
+    if (sessionSubscriptions.get(key) !== owner) {
+      throw new Error("Session changed during restore.");
+    }
+    if (wasLoaded) loadedTranscriptKeys.add(key);
+    return snapshot;
+  }
+
   private async ensureTranscriptLoaded(sessionRef: SessionRef): Promise<void> {
     const key = sessionKey(sessionRef);
+    const restoring = this.restoringTranscripts.get(key);
+    if (restoring) {
+      await restoring;
+      return;
+    }
     if (this.sessionState.loadedTranscriptKeys.has(key)) {
       return;
     }
+    await this.loadTranscript(sessionRef);
+  }
 
-    const transcript = timelineFromDriverTranscript(
+  private async loadTranscript(
+    sessionRef: SessionRef,
+    restore?: (history: readonly TranscriptMessage[]) => readonly TranscriptMessage[] | undefined,
+  ): Promise<void> {
+    const key = sessionKey(sessionRef);
+    const history = timelineFromDriverTranscript(
       await this.driver.getTranscript(sessionRef),
       extensionToolLabels(this.runtimeByWorkspace.get(sessionRef.workspaceId)),
     );
+    const transcript = restore ? restore(history) : history;
+    if (!transcript) return;
     this.sessionState.loadedTranscriptKeys.add(key);
     this.sessionState.transcriptCache.set(key, transcript);
     await this.recordSelectedTranscriptFileStat(sessionRef);
   }
 
   async reloadTranscriptFromDriver(sessionRef: SessionRef): Promise<void> {
-    const key = sessionKey(sessionRef);
-    const transcript = timelineFromDriverTranscript(
-      await this.driver.getTranscript(sessionRef),
-      extensionToolLabels(this.runtimeByWorkspace.get(sessionRef.workspaceId)),
-    );
-    this.sessionState.loadedTranscriptKeys.add(key);
-    this.sessionState.transcriptCache.set(key, transcript);
-    await this.recordSelectedTranscriptFileStat(sessionRef);
+    await this.loadTranscript(sessionRef);
     this.publishSelectedTranscriptFor(sessionRef);
   }
 
@@ -3163,7 +3213,11 @@ export class DesktopAppStore {
    */
   private enqueueSessionEvent(event: SessionDriverEvent, subscriptionKey: string): void {
     const previous = this.sessionEventQueues.get(subscriptionKey) ?? Promise.resolve();
-    const next = previous
+    // A restored sessionOpened belongs after its freshly leased history. Keep
+    // that order in the FIFO without making the driver await its own read.
+    const restoring =
+      event.type === "sessionOpened" && this.restoringTranscripts.get(sessionKey(event.sessionRef));
+    const next = (restoring ? previous.then(() => restoring) : previous)
       .then(() => this.handleSessionEvent(event, subscriptionKey))
       .catch((error) => {
         console.error(`[app-store] session event queue error for ${subscriptionKey}`, error);
@@ -4560,7 +4614,10 @@ export class DesktopAppStore {
     this.markSessionViewed(sessionRef);
     this.schedulePersistUiState();
     const snapshot = this.emit();
-    if (this.sessionState.loadedTranscriptKeys.has(sessionKey(sessionRef))) {
+    if (
+      this.sessionState.loadedTranscriptKeys.has(sessionKey(sessionRef)) &&
+      !this.driver.needsReopenAfterRestore(sessionRef)
+    ) {
       this.publishSelectedTranscript();
     }
     return snapshot;

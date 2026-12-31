@@ -5,6 +5,7 @@ import {
   appendAssistantDelta,
   applyTimelineEvent,
 } from "../../electron/conversation/app-store-timeline";
+import { restoredTimeline } from "../../electron/application/restored-transcript";
 
 // The window owner skips publishing a transcript whose array is unchanged, so events that
 // leave the transcript alone must keep the same array instead of a copy.
@@ -91,4 +92,64 @@ test("events that change the transcript still replace the array", () => {
   expect(after).not.toBe(before);
   expect(after).toHaveLength(2);
   expect(before).toHaveLength(1);
+});
+
+test("an idle reopen refreshes history even if the previous turn's UI is still draining", () => {
+  const h = fixture();
+  const position = () => ({
+    transcript: h.transcript.get(key),
+    runningSince: h.state.runningSinceBySession.get(key),
+  });
+  h.send({ type: "sessionUpdated", sessionRef, timestamp, snapshot: runningSnapshot });
+  const previous = position();
+  const fresh = [
+    ...(previous.transcript ?? []),
+    {
+      kind: "message",
+      role: "user",
+      id: "new",
+      text: "External append",
+      createdAt: timestamp,
+    } as const,
+  ];
+  expect(restoredTimeline(previous, position(), fresh)).toEqual(fresh);
+  h.send({
+    type: "hostUiRequest",
+    sessionRef,
+    timestamp,
+    request: { kind: "notify", requestId: "n", message: "Startup failed", level: "error" },
+  });
+  h.send({
+    type: "runCompleted",
+    sessionRef,
+    timestamp,
+    snapshot: { ...runningSnapshot, status: "idle" },
+  });
+  const notices = position().transcript?.slice(1) ?? [];
+  expect(notices[0]?.kind).toBe("activity");
+  expect(restoredTimeline(previous, position(), fresh)).toEqual([...fresh, ...notices]);
+});
+
+test("a newer turn or optimistic edit wins over restored history", () => {
+  const h = fixture();
+  const previous = { transcript: h.transcript.get(key) };
+  expect(restoredTimeline(previous, { ...previous, runningSince: timestamp }, [])).toBeUndefined();
+  appendAssistantDelta(
+    h.transcript,
+    h.state.activeAssistantMessageBySession,
+    sessionRef,
+    " update",
+  );
+  expect(restoredTimeline(previous, { transcript: h.transcript.get(key) }, [])).toBeUndefined();
+  const optimistic = [
+    ...(previous.transcript ?? []),
+    {
+      kind: "message",
+      role: "user",
+      id: "new",
+      text: "New prompt",
+      createdAt: timestamp,
+    } as const,
+  ];
+  expect(restoredTimeline(previous, { transcript: optimistic }, [])).toBeUndefined();
 });

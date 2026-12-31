@@ -452,6 +452,37 @@ await test("an index-only archive stays with its original file during replacemen
   });
 });
 
+await test("a cold archive checks the index in the write queue without promoting it", async () => {
+  await withTempDir(async (dir) => {
+    const catalogFilePath = join(dir, "catalogs.json");
+    const store = new JsonCatalogStore({ catalogFilePath });
+    const writer = new JsonCatalogStore({ catalogFilePath });
+    const { sessionRef } = validSession;
+    const file = join(dir, "one.jsonl");
+    await store.sessions.upsertSession(validSession);
+    const archive = (expectedIndex: string | null) =>
+      store.sessions.setArchivedAtForFile(sessionRef, undefined, timestamp, { expectedIndex });
+    const creating = writer.setSessionFile(sessionRef, file);
+    assert.equal(await archive(null), undefined);
+    await creating;
+    assert.deepEqual(await archive(file), { ...validSession, archivedAt: timestamp });
+    const replacement = join(dir, "two.jsonl");
+    const redirecting = writer.setSessionFile(sessionRef, replacement);
+    assert.equal(
+      await store.sessions.setArchivedAtForFile(sessionRef, undefined, undefined, {
+        expectedIndex: file,
+      }),
+      undefined,
+    );
+    await redirecting;
+    assert.deepEqual(await store.sessions.getSession(sessionRef), {
+      ...validSession,
+      archivedAt: timestamp,
+    });
+    assert.equal(await store.getSessionFile(sessionRef), replacement);
+  });
+});
+
 await test("only a matching index binding promotes a row, even on a no-op restore", async () => {
   await withTempDir(async (dir) => {
     const store = new JsonCatalogStore({ catalogFilePath: join(dir, "catalogs.json") });

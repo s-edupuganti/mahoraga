@@ -33,7 +33,12 @@ export interface CatalogStorage {
       sessionRef: SessionRef,
       sessionFile: string | undefined,
       archivedAt: string | undefined,
-      options?: { readonly allowIndex?: boolean; readonly snapshot?: SessionCatalogEntry },
+      options?: {
+        readonly allowIndex?: boolean;
+        readonly snapshot?: SessionCatalogEntry;
+        /** A cold write never promotes an index. Null requires it to stay absent. */
+        readonly expectedIndex?: string | null;
+      },
     ): Promise<SessionCatalogEntry | undefined>;
     /** Update the same existing file and its index together, keeping archive and Stop marks. */
     updateSessionKeepingArchive?(

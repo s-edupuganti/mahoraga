@@ -5388,6 +5388,89 @@ await test(
   },
 );
 
+function pauseCatalogIndexRead(t: TestContext, storage: JsonCatalogStore) {
+  const read = gate();
+  const resume = gate();
+  const get = storage.getSessionFile.bind(storage);
+  t.mock.method(
+    storage,
+    "getSessionFile",
+    async (target: Parameters<typeof get>[0]) => {
+      const current = await get(target);
+      read.release();
+      await resume.promise;
+      return current;
+    },
+    { times: 1 },
+  );
+  return { read, resume };
+}
+
+for (const restore of [false, true]) {
+  for (const change of ["redirected", "deleted", "created", "unchanged"]) {
+    await test(
+      `cold ${restore ? "restore" : "archive"} with index ${change}`,
+      { timeout: 15000 },
+      async (t) => {
+        let storage!: JsonCatalogStore;
+        const h = await fixture(
+          t,
+          (m) => response(m, "unused"),
+          undefined,
+          (catalog) => (storage = catalog),
+        );
+        const writer = new JsonCatalogStore({ catalogFilePath: join(h.root, "catalogs.json") });
+        const ref = { ...h.ref, sessionId: "index-only" };
+        const before = join(h.root, "one.jsonl");
+        const after = join(h.root, "two.jsonl");
+        const entry = {
+          sessionRef: ref,
+          workspaceId: ref.workspaceId,
+          title: "Original",
+          status: "idle" as const,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          ...(restore ? { archivedAt: "2026-01-02T00:00:00.000Z" } : {}),
+        };
+        await writer.sessions.upsertSession(entry);
+        if (change !== "created") await writer.setSessionFile(ref, before);
+        // Let one half of the initial lookup settle while we withhold the
+        // other. The mutation must still compare the original index.
+        const { read, resume } = restore
+          ? pauseCatalogIndexRead(t, storage)
+          : pauseCatalogRead(t, storage);
+        const pending = restore ? h.driver.unarchiveSession(ref) : h.driver.archiveSession(ref);
+        try {
+          await read.promise;
+          await writer.sessions.setStoppedReplyId(ref, "stopped");
+          await writer.sessions.upsertSession({ ...entry, title: "Newer" });
+          if (change === "deleted") await writer.deleteSessionFile(ref);
+          if (change === "created" || change === "redirected")
+            await writer.setSessionFile(ref, after);
+          const latest = await writer.sessions.getSession(ref);
+          const index = await writer.getSessionFile(ref);
+          resume.release();
+          if (change === "unchanged") {
+            await pending;
+            const current = await writer.sessions.getSession(ref);
+            assert.equal(Boolean(current?.archivedAt), !restore);
+            assert.deepEqual(
+              { ...current, archivedAt: undefined },
+              { ...latest, archivedAt: undefined },
+            );
+          } else {
+            await assert.rejects(pending, /catalog/);
+            assert.deepEqual(await writer.sessions.getSession(ref), latest);
+          }
+          assert.equal(await writer.getSessionFile(ref), index);
+        } finally {
+          resume.release();
+          await Promise.allSettled([pending]);
+        }
+      },
+    );
+  }
+}
+
 for (const legacy of [false, true]) {
   await test(
     `cold archive supports catalog-only entries with ${legacy ? "legacy" : "current"} storage`,

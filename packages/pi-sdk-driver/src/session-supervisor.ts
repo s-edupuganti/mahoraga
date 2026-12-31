@@ -4479,7 +4479,15 @@ export class SessionSupervisor {
     } else {
       this.coldArchiveWrites.set(key, intent);
       try {
-        const entry = await this.catalogs.sessions.getSession(sessionRef);
+        // A cold row may identify its file only through the legacy index.
+        // Start both reads from the same catalog generation, before either
+        // can yield to a replacement. Only an actual opener can promote it.
+        const [entry, index] = await Promise.all([
+          this.catalogs.sessions.getSession(sessionRef),
+          !retired && this.catalogs.sessions.setArchivedAtForFile
+            ? this.catalogs.getSessionFile(sessionRef)
+            : undefined,
+        ]);
         // Wait only for a delete already committing, never for a startup or
         // shutdown that may itself be waiting for this read.
         const deleting = this.deletingWorkspaces.get(sessionRef.workspaceId);
@@ -4519,6 +4527,7 @@ export class SessionSupervisor {
               sessionRef,
               entry.sessionFilePath,
               archivedAt,
+              entry.sessionFilePath === undefined ? { expectedIndex: index ?? null } : undefined,
             );
           }
           if (this.coldArchiveWrites.get(key) !== intent) return;

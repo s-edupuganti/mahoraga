@@ -181,7 +181,11 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
       sessionRef: SessionRef,
       sessionFile: string | undefined,
       archivedAt: string | undefined,
-      options?: { readonly allowIndex?: boolean; readonly snapshot?: SessionCatalogEntry },
+      options?: {
+        readonly allowIndex?: boolean;
+        readonly snapshot?: SessionCatalogEntry;
+        readonly expectedIndex?: string | null;
+      },
     ): Promise<SessionCatalogEntry | undefined> => {
       let current: SessionCatalogEntry | undefined;
       // Same-path stores share a queue in this process. Reload completed disk
@@ -191,6 +195,13 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
         const index = state.sessions.findIndex((session) => sessionKey(session.sessionRef) === key);
         const entry = state.sessions[index];
         if (!entry || entry.workspaceId !== sessionRef.workspaceId) return false;
+        if (
+          options?.expectedIndex !== undefined &&
+          (sessionFile !== undefined ||
+            entry.sessionFilePath !== undefined ||
+            (state.sessionFiles[key] ?? null) !== options.expectedIndex)
+        )
+          return false;
         const promote = entry.sessionFilePath !== sessionFile;
         if (promote) {
           if (
