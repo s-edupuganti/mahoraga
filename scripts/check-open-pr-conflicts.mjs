@@ -13,7 +13,10 @@ const EXPECTED_WORKFLOW_EVENT = "pull_request";
 const PULL_REQUESTS_PAGE_SIZE = 25;
 const INITIAL_CONTEXTS_PAGE_SIZE = 25;
 const COMMIT_CONTEXTS_PAGE_SIZE = 100;
+const MATCHING_PRS_PAGE_SIZE = 10;
 export const MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024;
+const DEFAULT_GIT = { file: "git", prefixArgs: [] };
+const DEFAULT_GH = { file: "gh", prefixArgs: [] };
 const VALID_CHECK_STATES = new Set(["passed", "pending", "unrun", "ambiguous", "failed"]);
 const FAILED_CHECK_CONCLUSIONS = new Set([
   "FAILURE",
@@ -35,6 +38,16 @@ const CHECK_RUN_FIELDS = `
     checkSuite {
       app {
         slug
+      }
+      branch {
+        name
+      }
+      matchingPullRequests(first: ${MATCHING_PRS_PAGE_SIZE}) {
+        totalCount
+        nodes {
+          number
+          headRefName
+        }
       }
       workflowRun {
         event
@@ -117,15 +130,29 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $cursor: String) {
 }
 `;
 
-export function conflictedFiles(ours, theirs, cwd = process.cwd()) {
+export function conflictedFiles(
+  ours,
+  theirs,
+  cwd = process.cwd(),
+  { git = DEFAULT_GIT, env = process.env, maxBuffer = MAX_COMMAND_OUTPUT_BYTES } = {},
+) {
   try {
     execFileSync(
-      "git",
-      ["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs],
+      git.file,
+      [
+        ...git.prefixArgs,
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        ours,
+        theirs,
+      ],
       {
         cwd,
+        env,
         encoding: "utf8",
-        maxBuffer: MAX_COMMAND_OUTPUT_BYTES,
+        maxBuffer,
         stdio: ["ignore", "pipe", "ignore"],
       },
     );
@@ -200,7 +227,59 @@ function classifyCheckRunIdentity(run) {
   return "unrelated";
 }
 
-function classifyCheckRuns(contexts) {
+function classifyCheckRunPullAssociation(run, target) {
+  const suite = run?.checkSuite;
+  const matching = suite?.matchingPullRequests;
+  if (
+    !matching ||
+    typeof matching.totalCount !== "number" ||
+    !Number.isInteger(matching.totalCount) ||
+    matching.totalCount <= 0 ||
+    !Array.isArray(matching.nodes) ||
+    matching.nodes.length !== matching.totalCount
+  ) {
+    return "ambiguous";
+  }
+
+  for (const pr of matching.nodes) {
+    if (
+      !pr ||
+      typeof pr !== "object" ||
+      !Number.isInteger(pr.number) ||
+      pr.number <= 0 ||
+      typeof pr.headRefName !== "string" ||
+      pr.headRefName.length === 0
+    ) {
+      return "ambiguous";
+    }
+  }
+
+  const hasSuiteBranch = suite.branch !== null && suite.branch !== undefined;
+  const suiteBranchName = hasSuiteBranch ? suite.branch.name : null;
+  if (hasSuiteBranch && (typeof suiteBranchName !== "string" || suiteBranchName.length === 0)) {
+    return "ambiguous";
+  }
+
+  let owner;
+  if (matching.nodes.length === 1) {
+    owner = matching.nodes[0];
+    if (hasSuiteBranch && suiteBranchName !== owner.headRefName) {
+      return "ambiguous";
+    }
+  } else {
+    if (!hasSuiteBranch) return "ambiguous";
+    const byBranch = matching.nodes.filter((pr) => pr.headRefName === suiteBranchName);
+    if (byBranch.length !== 1) return "ambiguous";
+    owner = byBranch[0];
+  }
+
+  if (owner.number === target.number) {
+    return owner.headRefName === target.headRefName ? "match" : "ambiguous";
+  }
+  return "other-pr";
+}
+
+function classifyCheckRuns(contexts, target) {
   if (!Array.isArray(contexts)) return "unrun";
   const sameName = contexts.filter(
     (node) => node?.__typename === "CheckRun" && node.name === EXPECTED_CHECK_RUN_NAME,
@@ -211,7 +290,10 @@ function classifyCheckRuns(contexts) {
   for (const run of sameName) {
     const identity = classifyCheckRunIdentity(run);
     if (identity === "ambiguous") return "ambiguous";
-    if (identity === "expected") expectedRuns.push(run);
+    if (identity !== "expected") continue;
+    const association = classifyCheckRunPullAssociation(run, target);
+    if (association === "ambiguous") return "ambiguous";
+    if (association === "match") expectedRuns.push(run);
   }
   if (expectedRuns.length === 0) return "unrun";
   // Any non-completed run (queued, in progress, waiting, etc.) could still finish green.
@@ -354,7 +436,10 @@ function parsePullNode(node, fetchCommitContexts) {
     headRefOid: node.headRefOid,
     isDraft: node.isDraft,
     readyAt,
-    conflictCheckState: classifyCheckRuns(contexts),
+    conflictCheckState: classifyCheckRuns(contexts, {
+      number: node.number,
+      headRefName: node.headRefName,
+    }),
   };
 }
 
@@ -574,20 +659,33 @@ export function parseFetchHead(content) {
   return heads;
 }
 
-function run(command, args, cwd = process.cwd()) {
-  return execFileSync(command, args, {
+function runCommand(
+  command,
+  args,
+  { cwd = process.cwd(), env = process.env, maxBuffer = MAX_COMMAND_OUTPUT_BYTES } = {},
+) {
+  return execFileSync(command.file, [...command.prefixArgs, ...args], {
     cwd,
+    env,
     encoding: "utf8",
-    maxBuffer: MAX_COMMAND_OUTPUT_BYTES,
+    maxBuffer,
   }).trim();
 }
 
-export function fetchPullHeads(pulls, cwd = process.cwd()) {
+export function fetchPullHeads(
+  pulls,
+  cwd = process.cwd(),
+  { git = DEFAULT_GIT, env = process.env, maxBuffer = MAX_COMMAND_OUTPUT_BYTES } = {},
+) {
   if (pulls.length === 0) return new Map();
+  const options = { cwd, env, maxBuffer };
   const refs = pulls.map((pull) => `pull/${pull.number}/head`);
   try {
-    run("git", ["fetch", "--quiet", "--no-tags", "origin", ...refs], cwd);
-    const fetchHeadPath = resolve(cwd, run("git", ["rev-parse", "--git-path", "FETCH_HEAD"], cwd));
+    runCommand(git, ["fetch", "--quiet", "--no-tags", "origin", ...refs], options);
+    const fetchHeadPath = resolve(
+      cwd,
+      runCommand(git, ["rev-parse", "--git-path", "FETCH_HEAD"], options),
+    );
     const heads = parseFetchHead(readFileSync(fetchHeadPath, "utf8"));
     if (pulls.every((pull) => heads.has(pull.number))) {
       return heads;
@@ -597,8 +695,12 @@ export function fetchPullHeads(pulls, cwd = process.cwd()) {
   }
   const heads = new Map();
   for (const pull of pulls) {
-    run("git", ["fetch", "--quiet", "--no-tags", "origin", `pull/${pull.number}/head`], cwd);
-    heads.set(pull.number, run("git", ["rev-parse", "FETCH_HEAD"], cwd));
+    runCommand(
+      git,
+      ["fetch", "--quiet", "--no-tags", "origin", `pull/${pull.number}/head`],
+      options,
+    );
+    heads.set(pull.number, runCommand(git, ["rev-parse", "FETCH_HEAD"], options));
   }
   return heads;
 }
@@ -610,9 +712,14 @@ function parseOptionalBooleanEnv(raw, name) {
   throw new Error(`Invalid ${name} value (${raw}); expected "true" or "false".`);
 }
 
-function parseRepoSlug(raw) {
+function parseRepoSlug(raw, gh, runOptions) {
   const slug =
-    raw || run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
+    raw ||
+    runCommand(
+      gh,
+      ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+      runOptions,
+    );
   const parts = slug.split("/");
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     throw new Error(`Invalid repository name (${slug}); expected owner/name.`);
@@ -620,7 +727,7 @@ function parseRepoSlug(raw) {
   return { owner: parts[0], name: parts[1] };
 }
 
-function fetchOpenPullRequestsPage(owner, name, cursor) {
+function fetchOpenPullRequestsPage(owner, name, cursor, gh, runOptions) {
   const args = [
     "api",
     "graphql",
@@ -634,10 +741,10 @@ function fetchOpenPullRequestsPage(owner, name, cursor) {
   if (cursor !== null) {
     args.push("-F", `cursor=${cursor}`);
   }
-  return JSON.parse(run("gh", args));
+  return JSON.parse(runCommand(gh, args, runOptions));
 }
 
-function fetchCommitContextsPage(owner, name, oid, cursor) {
+function fetchCommitContextsPage(owner, name, oid, cursor, gh, runOptions) {
   const args = [
     "api",
     "graphql",
@@ -653,36 +760,48 @@ function fetchCommitContextsPage(owner, name, oid, cursor) {
   if (cursor !== null) {
     args.push("-F", `cursor=${cursor}`);
   }
-  return JSON.parse(run("gh", args));
+  return JSON.parse(runCommand(gh, args, runOptions));
+}
+
+export function runConflictCheck({
+  cwd = process.cwd(),
+  env = process.env,
+  git = DEFAULT_GIT,
+  gh = DEFAULT_GH,
+  maxBuffer = MAX_COMMAND_OUTPUT_BYTES,
+} = {}) {
+  const runOptions = { cwd, env, maxBuffer };
+  const rawHead = env.CONFLICT_HEAD || "HEAD";
+  const head = runCommand(git, ["rev-parse", "--verify", `${rawHead}^{commit}`], runOptions);
+  const rawOwn = env.CONFLICT_PULL;
+  const own = rawOwn === undefined || rawOwn === "" ? 0 : Number(rawOwn);
+  if (rawOwn !== undefined && rawOwn !== "" && (!Number.isInteger(own) || own <= 0)) {
+    throw new Error(`Invalid CONFLICT_PULL value (${rawOwn}).`);
+  }
+  const eventDraft = parseOptionalBooleanEnv(env.CONFLICT_DRAFT, "CONFLICT_DRAFT");
+  const { owner, name } = parseRepoSlug(env.CONFLICT_REPO || "", gh, runOptions);
+
+  const allPulls = listOpenPullRequests(
+    (cursor) => fetchOpenPullRequestsPage(owner, name, cursor, gh, runOptions),
+    (oid, cursor) => fetchCommitContextsPage(owner, name, oid, cursor, gh, runOptions),
+  );
+  const { ownPull, others } = resolveOwnPull(allPulls, { own, head, eventDraft });
+  const heads = fetchPullHeads(others, cwd, { git, env, maxBuffer });
+  verifyFetchedHeads(others, heads);
+
+  const { errors, warnings } = classifyConflicts(
+    others,
+    (pull) => conflictedFiles(head, heads.get(pull.number), cwd, { git, env, maxBuffer }),
+    ownPull
+      ? { own: ownPull.number, ownIsDraft: ownPull.isDraft, ownReadyAt: ownPull.readyAt }
+      : {},
+  );
+  return { errors, warnings, otherCount: others.length };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const rawHead = process.env.CONFLICT_HEAD || "HEAD";
-    const head = run("git", ["rev-parse", "--verify", `${rawHead}^{commit}`]);
-    const rawOwn = process.env.CONFLICT_PULL;
-    const own = rawOwn === undefined || rawOwn === "" ? 0 : Number(rawOwn);
-    if (rawOwn !== undefined && rawOwn !== "" && (!Number.isInteger(own) || own <= 0)) {
-      throw new Error(`Invalid CONFLICT_PULL value (${rawOwn}).`);
-    }
-    const eventDraft = parseOptionalBooleanEnv(process.env.CONFLICT_DRAFT, "CONFLICT_DRAFT");
-    const { owner, name } = parseRepoSlug(process.env.CONFLICT_REPO || "");
-
-    const allPulls = listOpenPullRequests(
-      (cursor) => fetchOpenPullRequestsPage(owner, name, cursor),
-      (oid, cursor) => fetchCommitContextsPage(owner, name, oid, cursor),
-    );
-    const { ownPull, others } = resolveOwnPull(allPulls, { own, head, eventDraft });
-    const heads = fetchPullHeads(others);
-    verifyFetchedHeads(others, heads);
-
-    const { errors, warnings } = classifyConflicts(
-      others,
-      (pull) => conflictedFiles(head, heads.get(pull.number)),
-      ownPull
-        ? { own: ownPull.number, ownIsDraft: ownPull.isDraft, ownReadyAt: ownPull.readyAt }
-        : {},
-    );
+    const { errors, warnings, otherCount } = runConflictCheck();
     if (warnings.length > 0) {
       console.warn(warnings.join("\n"));
     }
@@ -690,7 +809,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       console.error(errors.join("\n"));
       process.exit(1);
     }
-    console.log(`No blocking conflicts with ${others.length} other open pull request(s).`);
+    console.log(`No blocking conflicts with ${otherCount} other open pull request(s).`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

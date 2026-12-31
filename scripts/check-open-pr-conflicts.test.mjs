@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -14,6 +14,7 @@ import {
   listOpenPullRequests,
   parseFetchHead,
   resolveOwnPull,
+  runConflictCheck,
   verifyFetchedHeads,
 } from "./check-open-pr-conflicts.mjs";
 
@@ -69,12 +70,26 @@ function makeCheckRun({
   workflowPath = ".github/workflows/check.yml",
   workflowName = "Check",
   workflowEvent = "pull_request",
+  pullNumber = 20,
+  branchName = `pr-${pullNumber}`,
+  suiteBranch,
+  matchingPullRequests,
   checkSuite,
 } = {}) {
+  const defaultMatching =
+    matchingPullRequests !== undefined
+      ? matchingPullRequests
+      : {
+          totalCount: 1,
+          nodes: [{ number: pullNumber, headRefName: branchName }],
+        };
+  const defaultBranch = suiteBranch !== undefined ? suiteBranch : { name: branchName };
   const defaultSuite =
     appSlug === "github-actions"
       ? {
           app: { slug: appSlug },
+          branch: defaultBranch,
+          matchingPullRequests: defaultMatching,
           workflowRun: {
             event: workflowEvent,
             file: { path: workflowPath },
@@ -83,6 +98,8 @@ function makeCheckRun({
         }
       : {
           app: { slug: appSlug },
+          branch: null,
+          matchingPullRequests: { totalCount: 0, nodes: [] },
           workflowRun: null,
         };
   return {
@@ -426,11 +443,15 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
       timeline: [{ __typename: "ReadyForReviewEvent", createdAt: "2026-12-31T04:00:00Z" }],
       checks: [
         makeCheckRun({
+          pullNumber: 101,
+          branchName: "became-ready",
           conclusion: "FAILURE",
           startedAt: "2026-12-31T03:00:00Z",
           completedAt: "2026-12-31T03:05:00Z",
         }),
         makeCheckRun({
+          pullNumber: 101,
+          branchName: "became-ready",
           conclusion: "SUCCESS",
           startedAt: "2026-12-31T04:01:00Z",
           completedAt: "2026-12-31T04:08:00Z",
@@ -445,12 +466,16 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
       createdAt: "2026-12-31T01:00:00Z",
       checks: [
         makeCheckRun({
+          pullNumber: 102,
+          branchName: "older-in-progress-beside-newer-failure",
           status: "IN_PROGRESS",
           conclusion: null,
           startedAt: "2026-12-31T03:00:00Z",
           completedAt: null,
         }),
         makeCheckRun({
+          pullNumber: 102,
+          branchName: "older-in-progress-beside-newer-failure",
           conclusion: "FAILURE",
           startedAt: "2026-12-31T03:01:00Z",
           completedAt: "2026-12-31T03:01:15Z",
@@ -473,6 +498,8 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
       createdAt: "2026-12-31T01:00:00Z",
       checks: [
         makeCheckRun({
+          pullNumber: 104,
+          branchName: "neutral-check",
           conclusion: "NEUTRAL",
           startedAt: "2026-12-31T03:00:00Z",
           completedAt: "2026-12-31T03:01:00Z",
@@ -527,6 +554,8 @@ test("listOpenPullRequests pages check contexts backwards when >100 unrelated co
     completedAt: "2026-12-31T04:01:00Z",
   }));
   const hiddenSuccess = makeCheckRun({
+    pullNumber: 20,
+    branchName: "many-contexts",
     conclusion: "SUCCESS",
     startedAt: "2026-12-31T02:00:00Z",
     completedAt: "2026-12-31T02:08:00Z",
@@ -865,11 +894,15 @@ test("workflow identity prevents unrelated check runs from displacing the Check 
   // 1. Green Check workflow followed by another workflow's failed "check" job must stay blocked.
   const greenThenOtherFail = singlePull([
     makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
       conclusion: "SUCCESS",
       startedAt: "2026-12-31T02:00:00Z",
       completedAt: "2026-12-31T02:05:00Z",
     }),
     makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
       conclusion: "FAILURE",
       startedAt: "2026-12-31T02:06:00Z",
       completedAt: "2026-12-31T02:07:00Z",
@@ -883,11 +916,15 @@ test("workflow identity prevents unrelated check runs from displacing the Check 
   // Also when the later failed "check" comes from a third-party app.
   const greenThenExternalFail = singlePull([
     makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
       conclusion: "SUCCESS",
       startedAt: "2026-12-31T02:00:00Z",
       completedAt: "2026-12-31T02:05:00Z",
     }),
     makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
       conclusion: "FAILURE",
       startedAt: "2026-12-31T02:06:00Z",
       completedAt: "2026-12-31T02:07:00Z",
@@ -901,11 +938,15 @@ test("workflow identity prevents unrelated check runs from displacing the Check 
   // Check failure (not let the unrelated workflow displace it).
   const failThenOtherGreen = singlePull([
     makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
       conclusion: "FAILURE",
       startedAt: "2026-12-31T02:00:00Z",
       completedAt: "2026-12-31T02:05:00Z",
     }),
     makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
       conclusion: "SUCCESS",
       startedAt: "2026-12-31T02:06:00Z",
       completedAt: "2026-12-31T02:07:00Z",
@@ -922,6 +963,8 @@ test("workflow identity prevents unrelated check runs from displacing the Check 
   // the conflict cannot be waived.
   const onlyOtherFailed = singlePull([
     makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
       conclusion: "FAILURE",
       workflowPath: ".github/workflows/other.yml",
       workflowName: "Other",
@@ -932,6 +975,8 @@ test("workflow identity prevents unrelated check runs from displacing the Check 
 
   const onlyPushFailed = singlePull([
     makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
       conclusion: "FAILURE",
       workflowEvent: "push",
     }),
@@ -942,6 +987,8 @@ test("workflow identity prevents unrelated check runs from displacing the Check 
   // 3. Missing or ambiguous identity on any "check" run leaves the gate in place, even beside a
   // failed real Check run.
   const validFailed = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
     conclusion: "FAILURE",
     startedAt: "2026-12-31T02:00:00Z",
     completedAt: "2026-12-31T02:05:00Z",
@@ -1002,13 +1049,329 @@ test("workflow identity prevents unrelated check runs from displacing the Check 
   }
 });
 
-test("CLI handles a >1 MiB GraphQL response page across pagination and fails closed on truncated output", () => {
-  const scriptPath = fileURLToPath(new URL("./check-open-pr-conflicts.mjs", import.meta.url));
+test("shared-SHA check runs bind to their actual PR in both orders, across pages, and fail closed when ambiguous", () => {
+  const overlap = () => ["shared.txt"];
+  const earlierOwn = { own: 10, ownIsDraft: false, ownReadyAt: "2026-12-31T01:00:00Z" };
+
+  const parsePair = (checksPage1, checksPage2 = null) => {
+    const contextsPageInfo = checksPage2
+      ? { hasPreviousPage: true, startCursor: "ctx-prev" }
+      : { hasPreviousPage: false, startCursor: null };
+    const nodes = [
+      makeGraphqlNode({
+        number: 20,
+        headRefName: "branch-b",
+        headRefOid: SHA_B,
+        isDraft: false,
+        createdAt: "2026-12-31T02:00:00Z",
+        checks: checksPage1,
+        contextsPageInfo,
+      }),
+      makeGraphqlNode({
+        number: 30,
+        headRefName: "branch-c",
+        headRefOid: SHA_B,
+        isDraft: false,
+        createdAt: "2026-12-31T02:05:00Z",
+        checks: checksPage1,
+        contextsPageInfo,
+      }),
+    ];
+    return listOpenPullRequests(
+      () => ({
+        data: {
+          repository: {
+            pullRequests: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes,
+            },
+          },
+        },
+      }),
+      checksPage2
+        ? (oid) => ({
+            data: {
+              repository: {
+                object: {
+                  oid,
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasPreviousPage: false, startCursor: null },
+                      nodes: checksPage2,
+                    },
+                  },
+                },
+              },
+            },
+          })
+        : undefined,
+    );
+  };
+
+  // Order 1: PR #20 (B) passes earlier, PR #30 (C) fails later on the same SHA.
+  // Earlier-ready PR #10 (A) must stay blocked by green PR #20, not waived by #30's failure.
+  const bPassThenCFail = parsePair([
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    }),
+    makeCheckRun({
+      pullNumber: 30,
+      branchName: "branch-c",
+      conclusion: "FAILURE",
+      startedAt: "2026-12-31T02:06:00Z",
+      completedAt: "2026-12-31T02:10:00Z",
+    }),
+  ]);
+  const prB1 = bPassThenCFail.find((p) => p.number === 20);
+  const prC1 = bPassThenCFail.find((p) => p.number === 30);
+  assert.equal(prB1.conflictCheckState, "passed");
+  assert.equal(prC1.conflictCheckState, "failed");
+  const againstB1 = classifyConflicts([prB1], overlap, earlierOwn);
+  assert.equal(againstB1.errors.length, 1);
+  assert.match(againstB1.errors[0], /#20 \(branch-b\)/);
+
+  // Order 2 (reverse): PR #20 (B) fails earlier, PR #30 (C) passes later on the same SHA.
+  // #30's pass must not displace #20's failure, and #20's failure must not waive #30's pass.
+  const bFailThenCPass = parsePair([
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      conclusion: "FAILURE",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    }),
+    makeCheckRun({
+      pullNumber: 30,
+      branchName: "branch-c",
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:06:00Z",
+      completedAt: "2026-12-31T02:10:00Z",
+    }),
+  ]);
+  assert.equal(bFailThenCPass.find((p) => p.number === 20).conflictCheckState, "failed");
+  assert.equal(bFailThenCPass.find((p) => p.number === 30).conflictCheckState, "passed");
+  assert.equal(
+    classifyConflicts([bFailThenCPass.find((p) => p.number === 20)], overlap, earlierOwn).errors
+      .length,
+    0,
+  );
+  assert.equal(
+    classifyConflicts([bFailThenCPass.find((p) => p.number === 30)], overlap, earlierOwn).errors
+      .length,
+    1,
+  );
+
+  // Multi-PR matchingPullRequests disambiguated cleanly by checkSuite.branch.name.
+  const bothMatching = {
+    totalCount: 2,
+    nodes: [
+      { number: 20, headRefName: "branch-b" },
+      { number: 30, headRefName: "branch-c" },
+    ],
+  };
+  const disambiguatedByBranch = parsePair([
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      matchingPullRequests: bothMatching,
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    }),
+    makeCheckRun({
+      pullNumber: 30,
+      branchName: "branch-c",
+      matchingPullRequests: bothMatching,
+      conclusion: "FAILURE",
+      startedAt: "2026-12-31T02:06:00Z",
+      completedAt: "2026-12-31T02:10:00Z",
+    }),
+  ]);
+  assert.equal(disambiguatedByBranch.find((p) => p.number === 20).conflictCheckState, "passed");
+  assert.equal(disambiguatedByBranch.find((p) => p.number === 30).conflictCheckState, "failed");
+
+  // Fork PR with checkSuite.branch === null and a single matching PR binds cleanly.
+  const forkRuns = parsePair([
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      suiteBranch: null,
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    }),
+    makeCheckRun({
+      pullNumber: 30,
+      branchName: "branch-c",
+      suiteBranch: null,
+      conclusion: "FAILURE",
+      startedAt: "2026-12-31T02:06:00Z",
+      completedAt: "2026-12-31T02:10:00Z",
+    }),
+  ]);
+  assert.equal(forkRuns.find((p) => p.number === 20).conflictCheckState, "passed");
+  assert.equal(forkRuns.find((p) => p.number === 30).conflictCheckState, "failed");
+
+  // Across paginated check contexts (both orders): later PR #30 result on page 1, earlier PR #20
+  // result on page 2.
+  const pagedBPassCFail = parsePair(
+    [
+      makeCheckRun({
+        pullNumber: 30,
+        branchName: "branch-c",
+        conclusion: "FAILURE",
+        startedAt: "2026-12-31T02:06:00Z",
+        completedAt: "2026-12-31T02:10:00Z",
+      }),
+    ],
+    [
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "branch-b",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-31T02:00:00Z",
+        completedAt: "2026-12-31T02:05:00Z",
+      }),
+    ],
+  );
+  assert.equal(pagedBPassCFail.find((p) => p.number === 20).conflictCheckState, "passed");
+  assert.equal(pagedBPassCFail.find((p) => p.number === 30).conflictCheckState, "failed");
+  assert.equal(
+    classifyConflicts([pagedBPassCFail.find((p) => p.number === 20)], overlap, earlierOwn).errors
+      .length,
+    1,
+  );
+
+  const pagedBFailCPass = parsePair(
+    [
+      makeCheckRun({
+        pullNumber: 30,
+        branchName: "branch-c",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-31T02:06:00Z",
+        completedAt: "2026-12-31T02:10:00Z",
+      }),
+    ],
+    [
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "branch-b",
+        conclusion: "FAILURE",
+        startedAt: "2026-12-31T02:00:00Z",
+        completedAt: "2026-12-31T02:05:00Z",
+      }),
+    ],
+  );
+  assert.equal(pagedBFailCPass.find((p) => p.number === 20).conflictCheckState, "failed");
+  assert.equal(pagedBFailCPass.find((p) => p.number === 30).conflictCheckState, "passed");
+
+  // Missing or ambiguous PR associations leave the gate in place even beside a valid failure.
+  const validBFail = makeCheckRun({
+    pullNumber: 20,
+    branchName: "branch-b",
+    conclusion: "FAILURE",
+    startedAt: "2026-12-31T02:00:00Z",
+    completedAt: "2026-12-31T02:05:00Z",
+  });
+  const ambiguousAssociations = [
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      matchingPullRequests: null,
+      conclusion: "FAILURE",
+    }),
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      matchingPullRequests: { totalCount: 0, nodes: [] },
+      conclusion: "FAILURE",
+    }),
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      suiteBranch: null,
+      matchingPullRequests: bothMatching,
+      conclusion: "FAILURE",
+    }),
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "shared-name",
+      suiteBranch: { name: "shared-name" },
+      matchingPullRequests: {
+        totalCount: 2,
+        nodes: [
+          { number: 20, headRefName: "shared-name" },
+          { number: 30, headRefName: "shared-name" },
+        ],
+      },
+      conclusion: "FAILURE",
+    }),
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      matchingPullRequests: { totalCount: 10, nodes: bothMatching.nodes },
+      conclusion: "FAILURE",
+    }),
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "branch-b",
+      suiteBranch: { name: "branch-c" },
+      conclusion: "FAILURE",
+    }),
+    makeCheckRun({
+      pullNumber: 20,
+      branchName: "wrong-branch",
+      suiteBranch: { name: "wrong-branch" },
+      conclusion: "FAILURE",
+    }),
+  ];
+  for (const ambiguous of ambiguousAssociations) {
+    const [prB] = parsePair([validBFail, ambiguous]);
+    assert.equal(prB.conflictCheckState, "ambiguous");
+    const res = classifyConflicts([prB], overlap, earlierOwn);
+    assert.equal(res.errors.length, 1);
+    assert.match(res.errors[0], /identity/i);
+  }
+});
+
+function withScrubbedPath(baseEnv, pathValue) {
+  const next = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.toUpperCase() !== "PATH") next[key] = value;
+  }
+  next.PATH = pathValue;
+  return next;
+}
+
+function findExecutableOnPath(name, pathValue = process.env.PATH ?? "") {
+  const candidates = process.platform === "win32" ? [`${name}.exe`, name] : [name];
+  for (const dir of pathValue.split(delimiter).filter(Boolean)) {
+    for (const candidate of candidates) {
+      const full = join(dir, candidate);
+      if (existsSync(full)) return full;
+    }
+  }
+  return name;
+}
+
+test("CLI runner handles a >1 MiB GraphQL page without shell execution, never invokes live gh, and fails closed on truncated output", () => {
+  const scriptSource = readFileSync(
+    fileURLToPath(new URL("./check-open-pr-conflicts.mjs", import.meta.url)),
+    "utf8",
+  );
+  assert.doesNotMatch(scriptSource, /\bshell\s*:/, "production execFileSync must not use a shell");
+
+  const gitBin = findExecutableOnPath("git");
   withRepoBranches((remote) => {
     const clone = mkdtempSync(join(tmpdir(), "pr-conflicts-cli-"));
-    const binDir = mkdtempSync(join(tmpdir(), "pr-conflicts-gh-"));
+    const fixtureDir = mkdtempSync(join(tmpdir(), "pr-conflicts-gh-"));
+    const emptyPathDir = mkdtempSync(join(tmpdir(), "pr-conflicts-empty-path-"));
     try {
-      const gitRemote = (...args) => execFileSync("git", args, { cwd: remote, encoding: "utf8" });
+      const gitRemote = (...args) => execFileSync(gitBin, args, { cwd: remote, encoding: "utf8" });
       const firstSha = gitRemote("rev-parse", "first").trim();
       const secondSha = gitRemote("rev-parse", "second").trim();
       const elsewhereSha = gitRemote("rev-parse", "elsewhere").trim();
@@ -1016,7 +1379,7 @@ test("CLI handles a >1 MiB GraphQL response page across pagination and fails clo
       gitRemote("update-ref", "refs/pull/20/head", elsewhereSha);
       gitRemote("update-ref", "refs/pull/21/head", elsewhereSha);
       gitRemote("update-ref", "refs/pull/30/head", secondSha);
-      execFileSync("git", ["clone", "--quiet", remote, clone], { encoding: "utf8" });
+      execFileSync(gitBin, ["clone", "--quiet", remote, clone], { encoding: "utf8" });
 
       // Build a valid page-1 response exceeding Node's default 1 MiB execFileSync maxBuffer.
       const paddedChecks = Array.from({ length: 1_800 }, (_, i) =>
@@ -1033,7 +1396,14 @@ test("CLI handles a >1 MiB GraphQL response page across pagination and fails clo
           headRefOid: firstSha,
           isDraft: false,
           createdAt: "2026-12-31T02:00:00Z",
-          checks: [makeCheckRun({ status: "IN_PROGRESS", conclusion: null })],
+          checks: [
+            makeCheckRun({
+              pullNumber: 10,
+              branchName: "first",
+              status: "IN_PROGRESS",
+              conclusion: null,
+            }),
+          ],
         }),
         makeGraphqlNode({
           number: 20,
@@ -1041,7 +1411,10 @@ test("CLI handles a >1 MiB GraphQL response page across pagination and fails clo
           headRefOid: elsewhereSha,
           isDraft: false,
           createdAt: "2026-12-31T01:00:00Z",
-          checks: [makeCheckRun({ conclusion: "SUCCESS" }), ...paddedChecks],
+          checks: [
+            makeCheckRun({ pullNumber: 20, branchName: "elsewhere", conclusion: "SUCCESS" }),
+            ...paddedChecks,
+          ],
         }),
       ];
       const page1 = JSON.stringify({
@@ -1071,7 +1444,13 @@ test("CLI handles a >1 MiB GraphQL response page across pagination and fails clo
                   headRefOid: elsewhereSha,
                   isDraft: false,
                   createdAt: "2026-12-31T01:05:00Z",
-                  checks: [makeCheckRun({ conclusion: "SUCCESS" })],
+                  checks: [
+                    makeCheckRun({
+                      pullNumber: 21,
+                      branchName: "elsewhere-two",
+                      conclusion: "SUCCESS",
+                    }),
+                  ],
                 }),
               ],
             },
@@ -1090,7 +1469,9 @@ test("CLI handles a >1 MiB GraphQL response page across pagination and fails clo
                   headRefOid: secondSha,
                   isDraft: false,
                   createdAt: "2026-12-31T01:00:00Z",
-                  checks: [makeCheckRun({ conclusion: "SUCCESS" })],
+                  checks: [
+                    makeCheckRun({ pullNumber: 30, branchName: "second", conclusion: "SUCCESS" }),
+                  ],
                 }),
               ],
             },
@@ -1098,17 +1479,17 @@ test("CLI handles a >1 MiB GraphQL response page across pagination and fails clo
         },
       });
 
-      writeFileSync(join(binDir, "page1.json"), page1);
-      writeFileSync(join(binDir, "page2-clean.json"), page2Clean);
-      writeFileSync(join(binDir, "page2-conflict.json"), page2Conflict);
-      writeFileSync(join(binDir, "truncated.json"), page1.slice(0, 4096));
-      const logPath = join(binDir, "calls.log");
-      const fakeGhJs = join(binDir, "fake-gh.mjs");
+      writeFileSync(join(fixtureDir, "page1.json"), page1);
+      writeFileSync(join(fixtureDir, "page2-clean.json"), page2Clean);
+      writeFileSync(join(fixtureDir, "page2-conflict.json"), page2Conflict);
+      writeFileSync(join(fixtureDir, "truncated.json"), page1.slice(0, 4096));
+      const logPath = join(fixtureDir, "calls.log");
+      const fakeGhJs = join(fixtureDir, "fake-gh.mjs");
       writeFileSync(
         fakeGhJs,
         `import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-const dir = ${JSON.stringify(binDir)};
+const dir = ${JSON.stringify(fixtureDir)};
 const args = process.argv.slice(2);
 const cursorArg = args.find((a) => a.startsWith("cursor=")) ?? "cursor=NONE";
 appendFileSync(${JSON.stringify(logPath)}, cursorArg + "\\n");
@@ -1127,50 +1508,55 @@ if (cursorArg === "cursor=NONE") {
 }
 `,
       );
-      if (process.platform === "win32") {
-        writeFileSync(
-          join(binDir, "gh.cmd"),
-          `@echo off\r\n"${process.execPath}" "${fakeGhJs}" %*\r\n`,
-        );
-      } else {
-        const shim = join(binDir, "gh");
-        writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${fakeGhJs}" "$@"\n`);
-        chmodSync(shim, 0o755);
-      }
 
-      const runCli = (mode) =>
-        spawnSync(process.execPath, [scriptPath], {
+      const isolatedEnv = (mode) => ({
+        ...withScrubbedPath(process.env, emptyPathDir),
+        CONFLICT_HEAD: firstSha,
+        CONFLICT_PULL: "10",
+        CONFLICT_DRAFT: "false",
+        CONFLICT_REPO: "s-edupuganti/mahoraga",
+        FAKE_GH_MODE: mode,
+      });
+
+      // Without an injected double, the scrubbed PATH guarantees live `gh` cannot be invoked.
+      assert.throws(
+        () =>
+          runConflictCheck({
+            cwd: clone,
+            env: isolatedEnv("clean"),
+            git: { file: gitBin, prefixArgs: [] },
+          }),
+        /ENOENT/,
+      );
+
+      // Inject process.execPath + fake-gh.mjs (a real native executable on every OS, no shell).
+      const runDouble = (mode, extra = {}) =>
+        runConflictCheck({
           cwd: clone,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
-            CONFLICT_HEAD: firstSha,
-            CONFLICT_PULL: "10",
-            CONFLICT_DRAFT: "false",
-            CONFLICT_REPO: "s-edupuganti/mahoraga",
-            FAKE_GH_MODE: mode,
-          },
+          env: isolatedEnv(mode),
+          git: { file: gitBin, prefixArgs: [] },
+          gh: { file: process.execPath, prefixArgs: [fakeGhJs] },
+          ...extra,
         });
 
-      const clean = runCli("clean");
-      assert.equal(clean.status, 0, clean.stderr);
-      assert.match(clean.stdout, /No blocking conflicts with 2 other open pull request/);
+      const clean = runDouble("clean");
+      assert.deepEqual(clean.errors, []);
+      assert.equal(clean.otherCount, 2);
       assert.deepEqual(readFileSync(logPath, "utf8").trim().split("\n"), [
         "cursor=NONE",
         "cursor=page-2",
       ]);
 
-      const conflict = runCli("conflict");
-      assert.equal(conflict.status, 1);
-      assert.match(conflict.stderr, /#30 \(second\).*shared\.txt/);
+      const conflict = runDouble("conflict");
+      assert.equal(conflict.errors.length, 1);
+      assert.match(conflict.errors[0], /#30 \(second\).*shared\.txt/);
 
-      const truncated = runCli("truncated");
-      assert.equal(truncated.status, 1);
-      assert.ok(truncated.stderr.length > 0);
+      assert.throws(() => runDouble("truncated"), SyntaxError);
+      assert.throws(() => runDouble("clean", { maxBuffer: 1024 * 1024 }), /ENOBUFS|maxBuffer/);
     } finally {
       rmSync(clone, { recursive: true, force: true });
-      rmSync(binDir, { recursive: true, force: true });
+      rmSync(fixtureDir, { recursive: true, force: true });
+      rmSync(emptyPathDir, { recursive: true, force: true });
     }
   });
 });
