@@ -11,7 +11,7 @@ import {
   scheduledOriginsByMessageId,
 } from "../../contracts/scheduled-tasks";
 import { updateSnapshot, useDesktopAppState } from "./desktop-app-state";
-import { DesktopStartupSurface, toStartupSurfaceState } from "./desktop-recovery";
+import { CrashNotice, DesktopStartupSurface, toStartupSurfaceState } from "./desktop-recovery";
 import { buildFileWorkbenchContexts } from "./file-workbench-contexts";
 import { canTogglePrimarySidebar } from "./app-shell-utils";
 import { useDesktopCommands } from "./use-desktop-commands";
@@ -96,7 +96,8 @@ import { useSessionComposer } from "../features/conversation/hooks/use-session-c
 import { useTranscriptAnnotations } from "../features/conversation/annotations/use-transcript-annotations";
 import { SidebarDrawerBackdrop, useNarrowSidebarDrawer } from "../features/threads/sidebar-drawer";
 
-export default function App() {
+export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boolean }) {
+  const [showsCrashNotice, setShowsCrashNotice] = useState(isBackFromCrash);
   const desktop = useDesktopAppState();
   const workbenchWidth = useWorkbenchWidth();
   const snapshot = desktop.snapshot;
@@ -1037,6 +1038,8 @@ export default function App() {
             />
           ) : null}
         </Topbar>
+
+        {showsCrashNotice ? <CrashNotice onDismiss={() => setShowsCrashNotice(false)} /> : null}
 
         {snapshot.startupDiagnostics.length > 0 ? (
           <div className="startup-diagnostics" role="status" data-testid="startup-diagnostics">

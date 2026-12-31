@@ -410,6 +410,9 @@ export const zhCN: Partial<Messages> = {
   "stoppedScreen.open": "Freefall 已重新打开。请告诉智能体继续。",
   "stoppedScreen.failed": "无法从这里重新打开 Freefall。设置向导会显示它需要什么。",
   "stoppedScreen.setup": "打开设置向导",
+  "crashNotice.text":
+    "此窗口崩溃后已恢复。尚未发送的内容可能丢失：最后输入的文字、批注，或新会话中的消息。",
+  "crashNotice.dismiss": "关闭提示",
   "lostScreen.failed": "Freefall 未连接，智能体无法使用你的屏幕。",
   "lostScreen.stopped": "Freefall 已关闭，智能体无法使用你的屏幕。",
   "lostScreen.needs-permission": "Freefall 正在等待 macOS 授权，智能体无法使用你的屏幕。",
