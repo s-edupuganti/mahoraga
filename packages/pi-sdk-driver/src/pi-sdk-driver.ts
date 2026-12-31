@@ -97,8 +97,9 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.replaceQueuedMessages(sessionRef, messages);
   }
 
-  cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
-    return this.supervisor.cancelCurrentRun(sessionRef);
+  async cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
+    await this.supervisor.stopHeldMessage(sessionRef);
+    await this.supervisor.cancelCurrentRun(sessionRef);
   }
 
   setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {

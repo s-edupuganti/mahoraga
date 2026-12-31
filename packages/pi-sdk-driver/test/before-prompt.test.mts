@@ -22,6 +22,7 @@ const words = ({ content }: Message) =>
 const users = (messages: readonly Message[]) =>
   messages.filter(({ role }) => role === "user").map(words);
 const turn = () => new Promise<void>((done) => setImmediate(done));
+const pause = () => new Promise<void>((done) => setTimeout(done, 100));
 
 async function until(check: () => boolean, what: string) {
   for (let left = 2_000; !check(); left -= 1) {
@@ -101,7 +102,7 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
   let holding = false;
   let compaction = Promise.resolve();
   let compacting = false;
-  let onStart: (() => Promise<void>) | undefined;
+  let onInput: (() => Promise<void>) | undefined;
   let runtime!: AgentSessionRuntime;
   const driver = new PiSdkDriver({
     agentDir,
@@ -129,7 +130,7 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
             ...(options?.resourceLoaderOptions?.extensionFactories ?? []),
             (pi) => {
               pi.on("session_shutdown", () => held?.letGo());
-              pi.on("before_agent_start", () => onStart?.());
+              pi.on("input", () => onInput?.());
               pi.on("session_before_compact", async ({ preparation }) => {
                 compacting = true;
                 await compaction;
@@ -181,9 +182,9 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
       holding = false;
       held?.letGo();
     },
-    /** Runs while pi prepares a run. */
-    whenStarting: (act: () => Promise<void>) => {
-      onStart = act;
+    /** Runs once pi has the message, before it counts as running. */
+    whenPiHasIt: (act: () => Promise<void>) => {
+      onInput = act;
     },
     /** Once, as the driver says that the thread runs and before the message goes further. */
     whenRunning: (act: () => Promise<void>) => {
@@ -254,8 +255,8 @@ await test("Stop is over only once the message is saved, so the next one cannot 
   await until(all.isHeld, "the wait");
   let stopped = false;
   let tooEarly = false;
-  all.whenStarting(async () => {
-    await new Promise((done) => setTimeout(done, 100));
+  all.whenPiHasIt(async () => {
+    await pause();
     tooEarly = stopped;
   });
   await all.driver.cancelCurrentRun(all.ref).then(() => (stopped = true));
@@ -278,7 +279,8 @@ await test("a message sent while another one waits goes after it, once", async (
   const first = all.hold("First");
   await until(all.isHeld, "the wait");
   const second = all.send("Second");
-  await turn();
+  // Time enough to overtake, if it could.
+  await pause();
   all.letGo();
   await Promise.all([first, second]);
   assert.deepEqual(all.asked, [["First"], ["First", "Second"]]);

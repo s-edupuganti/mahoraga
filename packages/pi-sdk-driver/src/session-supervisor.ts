@@ -1271,8 +1271,8 @@ export class SessionSupervisor {
 
   /**
    * Lets a message wait for `beforePrompt`. The thread counts as busy already, so what is queued
-   * goes behind it. Stop only ends the wait: pi then saves the message in the thread and stops there,
-   * as when Stop comes right after a send. Nothing but closing the thread drops a message.
+   * goes behind it. Stop only ends the wait (see stopHeldMessage), and nothing but closing the thread
+   * drops the message.
    */
   private async promptWhenReady(
     record: ManagedSessionRecord,
@@ -1301,6 +1301,25 @@ export class SessionSupervisor {
     const sent = send();
     record.held = { stop: () => stopped.abort(), sent };
     await sent;
+  }
+
+  /**
+   * Stop for a message that waits: pi gets it, saves it in the thread and stops there. It is saved
+   * before Stop is over, so a new message cannot get ahead of it.
+   */
+  async stopHeldMessage(sessionRef: SessionRef): Promise<void> {
+    const record = this.records.get(sessionKey(sessionRef));
+    if (!record?.held || !record.session) return;
+    const { stop, sent } = record.held;
+    record.cancellationRequested = true;
+    record.abortOnRunStart = true;
+    // Nothing queued behind it may start once it is out of the way.
+    record.queuedMessages = [];
+    record.session.clearQueue();
+    stop();
+    // By now it can also be waiting for another run to end.
+    await record.session.abort().catch(() => undefined);
+    await sent.catch(() => undefined);
   }
 
   /**
@@ -1512,11 +1531,9 @@ export class SessionSupervisor {
 
     record.cancellationRequested = true;
     if (record.runAwaitingSettle) record.stopBeforeSettle = true;
-    const { held } = record;
-    if (record.promptStarting && (held || !record.session.isStreaming)) {
+    if (record.promptStarting && !record.session.isStreaming) {
       record.abortOnRunStart = true;
     }
-    held?.stop();
     try {
       await record.session.abort();
     } catch (error) {
@@ -1535,8 +1552,6 @@ export class SessionSupervisor {
     this.changeQueue(record, () => {
       record.queuedMessages = [];
     }).catch(() => undefined);
-    // Saved as stopped before the thread is idle, so a new message cannot get ahead of it.
-    await held?.sent.catch(() => undefined);
     record.runningRunId = undefined;
     record.status = "idle";
     await this.persistSnapshot(record);
