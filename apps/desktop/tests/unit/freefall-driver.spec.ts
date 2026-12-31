@@ -358,7 +358,8 @@ for (const route of ["direct", "delegated"] as const)
     }
     expect((await soon(driver.status(second.binding, signal))).decision).toBe("unverified");
     expect((await soon(driver.observe(second.binding, signal))).observation).toBeUndefined();
-    all.pass(60_000);
+    // Longer would also run out the time limit of the test itself, which waits on the same clock.
+    all.pass(10_000);
     await settle();
     expect(all.ops()).toEqual(["input"]);
     expect(owner.current().unresolvedAction).toBe(true);
