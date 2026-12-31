@@ -46,7 +46,6 @@ import type {
   SelectedTranscriptPatch,
   SelectedTranscriptRecord,
   SessionExtensionUiUpdate,
-  KeptThreadInput,
   StartThreadInput,
   ThemePresetId,
   ThreadGrouping,
@@ -957,11 +956,14 @@ export interface PiDesktopApi {
    * are the same as in its last save can be left out. Resolves with what the person has to know.
    */
   saveNewThreadDraft(draft: StartThreadInput): Promise<string | undefined>;
-  /** The newest kept one that no window shows, best of this folder. This window shows it then. */
+  /**
+   * The newest kept one that no window shows, best of this folder. This window shows it then.
+   * `problem` is what the person has to know, such as what did not come back.
+   */
   takeNewThreadDraft(from: {
     readonly rootWorkspaceId?: string;
     readonly onlyThere: boolean;
-  }): Promise<KeptThreadInput | undefined>;
+  }): Promise<(StartThreadInput & { readonly problem?: string }) | undefined>;
   /** Saves the draft typed in `target`, even if another task is selected by the time it lands. */
   updateComposerDraft(composerDraft: string, target: SessionRef): Promise<DesktopAppState>;
   /**

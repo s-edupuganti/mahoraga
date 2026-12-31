@@ -654,6 +654,9 @@ test("nothing is removed that is not known to be done with", async () => {
   await writeFile(join(removed, "draft.json"), SECRET);
 
   const drafts = opened();
+  // The page says it once, and only of the one that has words.
+  const problem = expect.stringContaining("cannot be read");
+  expect(await take(drafts)).toEqual({ ...good, problem });
   expect(await take(drafts)).toEqual(good);
   await drafts.settled();
   for (const [name, words] of Object.entries(there))
@@ -662,6 +665,27 @@ test("nothing is removed that is not known to be done with", async () => {
   const lines = logged.mock.calls.map(({ arguments: words }) => words.map(String).join(" "));
   expect(lines).toHaveLength(3);
   expect(lines.join("\n")).not.toContain(SECRET);
+
+  const elsewhere = { rootWorkspaceId: "other", onlyThere: true };
+  expect(await take(opened(), elsewhere)).toMatchObject({ rootWorkspaceId: "other", problem });
+  await rm(join(root(), damaged), { recursive: true });
+  expect(await take(opened(), elsewhere)).toBeUndefined();
+});
+
+test("when none can be read at all, the page says so", async () => {
+  mock.method(console, "error", () => {});
+  await writeFile(root(), "not a folder");
+  const problem = expect.stringContaining("cannot be read");
+  expect(await take(opened())).toMatchObject({ problem });
+});
+
+test("quitting right after the start saves what was typed before all were read", async () => {
+  await opened().save(written(), FIRST);
+  const drafts = opened();
+  const saving = drafts.save(written({ prompt: "Typed at once" }), FIRST);
+  await drafts.settled();
+  expect(await allKept()).toEqual(["Typed at once", SECRET]);
+  await saving;
 });
 
 test("pictures that cannot be read are not passed over in silence, and stay", async () => {

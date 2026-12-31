@@ -482,12 +482,6 @@ export interface RemoveWorktreeInput {
   readonly worktreeId: string;
 }
 
-/** A start that was only written so far, as it comes back. */
-export type KeptThreadInput = StartThreadInput & {
-  /** What the person has to know, such as what did not come back. */
-  readonly problem?: string;
-};
-
 export interface StartupDiagnostic {
   readonly scope: "application" | "workspace";
   readonly message: string;

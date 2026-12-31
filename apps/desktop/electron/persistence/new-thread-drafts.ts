@@ -4,11 +4,7 @@ import { mkdir, open, readdir, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver/types";
-import type {
-  ComposerAttachment,
-  KeptThreadInput,
-  StartThreadInput,
-} from "../../contracts/desktop-state";
+import type { ComposerAttachment, StartThreadInput } from "../../contracts/desktop-state";
 import { readJsonWithBackup, writeFileAtomicQueued } from "./atomic-file-write";
 import { decodeAttachments } from "./attachment-store";
 
@@ -45,6 +41,8 @@ const NOT_SAVED =
   "A first message you wrote could not be saved on this Mac, and would be lost if Mahoraga closed now. Check that the disk has room, and leave Mahoraga open: it keeps trying.";
 const NOT_REMOVED =
   "A first message you cleared could not be removed from this Mac, and would come back if Mahoraga closed now. Leave Mahoraga open: it keeps trying.";
+const NOT_READ =
+  "A first message that was kept here cannot be read. Nothing of it was removed from this Mac.";
 const TRY_AGAIN_MS = 5_000;
 
 const UUID = "[\\da-f]{8}(?:-[\\da-f]{4}){3}-[\\da-f]{12}";
@@ -60,6 +58,8 @@ const ATTACHMENTS = new RegExp(`^attachments-${UUID}\\.json$`);
 export class NewThreadDrafts {
   private readonly root: string;
   private loading: Promise<void> | undefined;
+  /** Whether one of them could not be read, until a page says so. */
+  private hasUnreadable = false;
   /** As they should be on disk. */
   private readonly drafts = new Map<string, Draft>();
   /** As they are there. */
@@ -138,7 +138,7 @@ export class NewThreadDrafts {
     }: { readonly rootWorkspaceId?: string; readonly onlyThere: boolean },
     windowId: number,
     isOpen: (windowId: number) => boolean,
-  ): Promise<KeptThreadInput | undefined> {
+  ): Promise<(StartThreadInput & { readonly problem?: string }) | undefined> {
     await this.load();
     this.show(undefined, windowId);
     const free = [...this.drafts.values()]
@@ -151,7 +151,12 @@ export class NewThreadDrafts {
     const found =
       free.find((draft) => draft.rootWorkspaceId === rootWorkspaceId) ??
       (onlyThere ? undefined : free[0]);
-    if (!found) return undefined;
+    if (!found) {
+      const problem = this.sayUnreadable();
+      return problem
+        ? { rootWorkspaceId: rootWorkspaceId ?? "", environment: "local", problem }
+        : undefined;
+    }
     this.show(found.draftId, windowId);
     const { attachmentsIn, savedAt: _at, ...draft } = found;
     const { attachments, problem } = attachmentsIn
@@ -159,7 +164,11 @@ export class NewThreadDrafts {
       : { attachments: [] };
     // The window asked for another meanwhile, and shows that one.
     if (this.shownIn.get(found.draftId) !== windowId) return undefined;
-    const problems = [problem, this.failed.has(found.draftId) && NOT_SAVED].filter(Boolean);
+    const problems = [
+      problem,
+      this.failed.has(found.draftId) && NOT_SAVED,
+      this.sayUnreadable(),
+    ].filter(Boolean);
     return {
       ...draft,
       attachments,
@@ -241,6 +250,8 @@ export class NewThreadDrafts {
 
   /** Writes what is not on disk yet, and then waits for threads that are being started. */
   async settled(): Promise<void> {
+    // What is given before that waits for it.
+    await this.load();
     await this.storeFailed();
     await Promise.allSettled(this.starting.values());
     // One that Pi is saving right now would else be in its thread and here.
@@ -257,6 +268,12 @@ export class NewThreadDrafts {
     for (const [shown, shownIn] of this.shownIn)
       if (shownIn === windowId) this.shownIn.delete(shown);
     if (id !== undefined) this.shownIn.set(id, windowId);
+  }
+
+  private sayUnreadable(): string | undefined {
+    if (!this.hasUnreadable) return undefined;
+    this.hasUnreadable = false;
+    return NOT_READ;
   }
 
   private remove(id: string): Promise<boolean> {
@@ -389,15 +406,21 @@ export class NewThreadDrafts {
   private async readAll(): Promise<void> {
     const entries = await readdir(this.root, { withFileTypes: true }).catch((error: unknown) => {
       const { code } = error as NodeJS.ErrnoException;
-      if (code !== "ENOENT") console.error(`[new-thread-drafts] none could be read: ${code}`);
+      if (code === "ENOENT") return [];
+      console.error(`[new-thread-drafts] none could be read: ${code}`);
+      this.hasUnreadable = true;
       return [];
     });
     for (const { name } of entries.filter((entry) => entry.isDirectory())) {
       const folder = path.join(this.root, name);
+      let hasWords = false;
       try {
         if (REMOVED.test(name)) await rm(folder, { recursive: true, force: true });
         if (!DRAFT.test(name)) continue;
-        const { value } = await readJsonWithBackup(this.file(name, "draft.json"));
+        hasWords = true;
+        const { value, corrupted } = await readJsonWithBackup(this.file(name, "draft.json"));
+        // Without any it was never saved, or only its pictures were left here.
+        hasWords = corrupted || value !== undefined;
         const { unread, ...draft } = decodeSaved(value, name);
         this.drafts.set(name, draft);
         this.onDisk.set(name, draft);
@@ -405,6 +428,7 @@ export class NewThreadDrafts {
         if (unread) this.unread.set(name, new Set(unread));
       } catch {
         console.error(`[new-thread-drafts] ${name} is not a whole draft, and stays as it is`);
+        this.hasUnreadable ||= hasWords;
       }
     }
   }

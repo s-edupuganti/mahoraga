@@ -187,7 +187,11 @@ export function useNewThreadDraft(
         const question = (questionRef.current += 1);
         const kept = await api?.takeNewThreadDraft(from);
         // Something was typed, chosen or asked since. The next save gives this one back.
-        if (!kept?.draftId || questionRef.current !== question || !isBlank(pageRef.current)) return;
+        if (!kept || questionRef.current !== question || !isBlank(pageRef.current)) return;
+        if (!kept.draftId) {
+          if (kept.problem) tell(kept.problem);
+          return;
+        }
         const { draftId: id, prompt = "", attachments = [], problem, ...rest } = kept;
         // A save leaves out what is the same, so main keeps also those that did not come back.
         draftRef.current = { id, kept: true, attachments };

@@ -73,7 +73,6 @@ import type {
   SetChildSupervisionLoopInput,
   SelectedTranscriptRecord,
   SessionExtensionUiUpdate,
-  KeptThreadInput,
   StartThreadInput,
   ThemePresetId,
   ThreadGrouping,
@@ -613,7 +612,9 @@ contextBridge.exposeInMainWorld("piApp", {
   saveNewThreadDraft: (draft: StartThreadInput) =>
     ipcRenderer.invoke(desktopIpc.saveNewThreadDraft, draft) as Promise<string | undefined>,
   takeNewThreadDraft: (from: { readonly rootWorkspaceId?: string; readonly onlyThere: boolean }) =>
-    ipcRenderer.invoke(desktopIpc.takeNewThreadDraft, from) as Promise<KeptThreadInput | undefined>,
+    ipcRenderer.invoke(desktopIpc.takeNewThreadDraft, from) as ReturnType<
+      PiDesktopApi["takeNewThreadDraft"]
+    >,
   updateComposerDraft: (composerDraft: string, target: SessionRef) =>
     ipcRenderer.invoke(
       desktopIpc.updateComposerDraft,

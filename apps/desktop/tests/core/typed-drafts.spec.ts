@@ -1136,3 +1136,27 @@ for (const how of [
       await harness.close();
     }
   });
+
+test("a message that cannot be read any more is not passed over in silence", async () => {
+  test.setTimeout(60_000);
+  const { open, drafts, inDraft } = await mac("damaged");
+  let harness = await open();
+  let window = await harness.firstWindow();
+  await openNewThread(window);
+  await fresh(window).fill("Words that get damaged");
+  await harness.close();
+  const [{ draftId }] = (await drafts()) as [Kept];
+  await writeFile(inDraft(draftId, "draft.json"), "{half");
+  await writeFile(inDraft(draftId, "draft.json.bak"), "{half");
+  harness = await open();
+  try {
+    window = await harness.firstWindow();
+    await openNewThread(window);
+    const page = window.locator(".new-thread");
+    await expect(page).toContainText("A first message that was kept here cannot be read");
+    await expect(fresh(window)).toHaveValue("");
+    expect(await readFile(inDraft(draftId, "draft.json"), "utf8")).toBe("{half");
+  } finally {
+    await harness.close();
+  }
+});
