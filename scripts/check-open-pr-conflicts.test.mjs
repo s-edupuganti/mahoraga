@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import {
+  TREE_ONLY_CONFLICT_LABEL,
   classifyConflicts,
   conflictErrors,
   conflictedFiles,
@@ -14,6 +15,7 @@ import {
   listOpenPullRequests,
   parseFetchHead,
   resolveOwnPull,
+  runCli,
   runConflictCheck,
   verifyFetchedHeads,
 } from "./check-open-pr-conflicts.mjs";
@@ -2559,7 +2561,6 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
         '    "cwd=" + process.cwd() + "/.git/HEAD win=C:\\\\Users\\\\alice\\\\secret\\\\repo " +',
         '    "home=~/private/token url=file:///private/var/tmp/repo " +',
         '    "remote=https://user:superpass@github.com/org/repo.git " +',
-        '    "GITHUB_TOKEN=ghs_supersecret123456 GIT_DIR=/tmp/secret/.git " +',
         '    "Bearer topsecretbearer " + "detail ".repeat(80) + "\\n",',
         "  );",
         "  process.exit(128);",
@@ -2572,6 +2573,11 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
         '    "GIT_WORK_TREE=" + process.cwd() + "\\n",',
         "  );",
         "  process.exit(128);",
+        "}",
+        'if (mode === "custom-stderr") {',
+        '  process.stderr.write(process.env.FAKE_GIT_STDERR || "");',
+        '  process.stdout.write(process.env.FAKE_GIT_STDOUT || "");',
+        '  process.exit(Number(process.env.FAKE_GIT_EXIT || "128"));',
         "}",
         'if (mode === "empty") {',
         "  process.exit(129);",
@@ -2608,9 +2614,6 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       "~/private",
       "file:///private",
       "superpass",
-      "GITHUB_TOKEN",
-      "ghs_supersecret123456",
-      "GIT_DIR",
       "topsecretbearer",
       "\x1b",
     ]) {
@@ -2658,6 +2661,106 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       );
     }
 
+    // 2c. Complete assignment redaction (authorization scheme+value and quoted assignments with
+    // spaces) and fail-closed omission when structure is ambiguous, plus malformed exit-1 stdout.
+    const assignmentCases = [
+      {
+        stderr: "fatal: rejected AUTHORIZATION=Bearer synth_secret_tail\n",
+        expected: "git merge-tree failed (exit 128): fatal: rejected <env>",
+        forbidden: ["AUTHORIZATION", "Bearer", "synth_secret_tail"],
+      },
+      {
+        stderr: 'fatal: bad config MY_VAR="alpha beta finalword" while loading\n',
+        expected: "git merge-tree failed (exit 128): fatal: bad config <env> while loading",
+        forbidden: ["MY_VAR", "alpha", "beta", "finalword"],
+      },
+      {
+        stderr: "fatal: bad config MY_SINGLE='one two finalword'\n",
+        expected: "git merge-tree failed (exit 128): fatal: bad config <env>",
+        forbidden: ["MY_SINGLE", "one", "two", "finalword"],
+      },
+      {
+        stderr: 'fatal: bad config GIT_DIR="/Users/Alice Smith/secret dir/.git"\n',
+        expected: "git merge-tree failed (exit 128): fatal: bad config <env>",
+        forbidden: ["GIT_DIR", "Alice", "Smith", "secret", "dir"],
+      },
+      {
+        stderr: 'fatal: bad auth Authorization="Bearer alpha finalword"\n',
+        expected: "git merge-tree failed (exit 128): fatal: bad auth <env>",
+        forbidden: ["Authorization", "Bearer", "alpha", "finalword"],
+      },
+      // Ambiguous structures omit the detail completely instead of leaking fragments.
+      {
+        stderr: "fatal: rejected AUTHORIZATION=CustomScheme finalword\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["AUTHORIZATION", "CustomScheme", "finalword"],
+      },
+      {
+        stderr: "fatal: rejected AUTHORIZATION=Bearer tok1 finalword\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["AUTHORIZATION", "Bearer", "tok1", "finalword"],
+      },
+      {
+        stderr: 'fatal: bad config MY_VAR="unclosed finalword\n',
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["MY_VAR", "unclosed", "finalword"],
+      },
+      {
+        stderr: "fatal: bad config MY_CONFIG=unquoted finalword\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["MY_CONFIG", "unquoted", "finalword"],
+      },
+      {
+        stderr: "fatal: error GIT_DIR=/Users/Alice Smith/extra dir/.git\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["GIT_DIR", "Alice", "Smith", "extra", "dir"],
+      },
+    ];
+    for (const tc of assignmentCases) {
+      let caught;
+      try {
+        conflictedFiles(SHA_A, SHA_B, dir, {
+          git: { file: process.execPath, prefixArgs: [fakeGitScript] },
+          env: {
+            ...process.env,
+            FAKE_GIT_MODE: "custom-stderr",
+            FAKE_GIT_STDERR: tc.stderr,
+            HOME: "/Users/Alice Smith",
+          },
+        });
+      } catch (error) {
+        caught = error;
+      }
+      assert.ok(caught instanceof Error);
+      assert.equal(caught.message, tc.expected);
+      for (const word of tc.forbidden) {
+        assert.equal(
+          caught.message.includes(word),
+          false,
+          `assignment diagnostic leaked "${word}": ${caught.message}`,
+        );
+      }
+    }
+
+    // Malformed exit-1 output without a valid tree SHA still fails closed.
+    let malformedTreeError;
+    try {
+      conflictedFiles(SHA_A, SHA_B, dir, {
+        git: { file: process.execPath, prefixArgs: [fakeGitScript] },
+        env: {
+          ...process.env,
+          FAKE_GIT_MODE: "custom-stderr",
+          FAKE_GIT_EXIT: "1",
+          FAKE_GIT_STDOUT: "not-a-valid-tree-sha\n",
+          FAKE_GIT_STDERR: "fatal: corrupt tree\n",
+        },
+      });
+    } catch (error) {
+      malformedTreeError = error;
+    }
+    assert.ok(malformedTreeError instanceof Error);
+    assert.equal(malformedTreeError.message, "git merge-tree failed (exit 1): fatal: corrupt tree");
+
     // 3. Empty stderr still gives bounded safe exit status without raw command line.
     let emptyError;
     try {
@@ -2690,5 +2793,379 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
     assert.equal(enoentError.cause?.code, "ENOENT");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI displays bounded sanitized merge-tree error messages for quoted paths, assignments, and ambiguous stderr without printing raw input", () => {
+  const gitBin = findExecutableOnPath("git");
+  withRepoBranches((remote) => {
+    const clone = mkdtempSync(join(tmpdir(), "pr-conflicts-cli-diag-"));
+    const fixtureDir = mkdtempSync(join(tmpdir(), "pr-conflicts-cli-shims-"));
+    try {
+      const gitRemote = (...args) => execFileSync(gitBin, args, { cwd: remote, encoding: "utf8" });
+      const firstSha = gitRemote("rev-parse", "first").trim();
+      const secondSha = gitRemote("rev-parse", "second").trim();
+      const mainSha = gitRemote("rev-parse", "main").trim();
+      gitRemote("update-ref", "refs/pull/10/head", firstSha);
+      gitRemote("update-ref", "refs/pull/20/head", secondSha);
+      execFileSync(gitBin, ["clone", "--quiet", remote, clone], { encoding: "utf8" });
+
+      const pagePath = join(fixtureDir, "page.json");
+      writeFileSync(
+        pagePath,
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequests: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  makeGraphqlNode({
+                    number: 10,
+                    headRefName: "first",
+                    headRefOid: firstSha,
+                    baseRefOid: mainSha,
+                    isDraft: false,
+                    createdAt: "2026-12-31T01:00:00Z",
+                    checks: [
+                      makeCheckRun({
+                        pullNumber: 10,
+                        branchName: "first",
+                        status: "IN_PROGRESS",
+                        conclusion: null,
+                      }),
+                    ],
+                  }),
+                  makeGraphqlNode({
+                    number: 20,
+                    headRefName: "second",
+                    headRefOid: secondSha,
+                    baseRefOid: mainSha,
+                    isDraft: false,
+                    createdAt: "2026-12-31T02:00:00Z",
+                    checks: [
+                      makeCheckRun({
+                        pullNumber: 20,
+                        branchName: "second",
+                        conclusion: "FAILURE",
+                      }),
+                    ],
+                  }),
+                ],
+              },
+            },
+          },
+        }),
+      );
+      const fakeGh = join(fixtureDir, "fake-gh.mjs");
+      writeFileSync(
+        fakeGh,
+        `import { readFileSync } from "node:fs"; process.stdout.write(readFileSync(${JSON.stringify(pagePath)}, "utf8"));`,
+      );
+      const fakeGit = join(fixtureDir, "fake-git.mjs");
+      writeFileSync(
+        fakeGit,
+        [
+          'import { spawnSync } from "node:child_process";',
+          "const args = process.argv.slice(2);",
+          'if (args[0] === "merge-tree") {',
+          '  process.stderr.write(process.env.FAKE_MERGE_TREE_STDERR || "");',
+          "  process.exit(128);",
+          "}",
+          `const res = spawnSync(${JSON.stringify(gitBin)}, args, { stdio: "inherit" });`,
+          "process.exit(res.status ?? 1);",
+        ].join("\n"),
+      );
+
+      const cliCases = [
+        {
+          stderr: "fatal: dubious ownership at '/Users/alice/My Secret Repo/.git'\n",
+          expected: "git merge-tree failed (exit 128): fatal: dubious ownership at '<path>'",
+          forbidden: ["/Users/alice", "My Secret Repo"],
+        },
+        {
+          stderr: "fatal: denied AUTHORIZATION=Bearer synth_cli_tail\n",
+          expected: "git merge-tree failed (exit 128): fatal: denied <env>",
+          forbidden: ["AUTHORIZATION", "Bearer", "synth_cli_tail"],
+        },
+        {
+          stderr: 'fatal: invalid MY_VAR="first second synth_cli_tail"\n',
+          expected: "git merge-tree failed (exit 128): fatal: invalid <env>",
+          forbidden: ["MY_VAR", "first", "second", "synth_cli_tail"],
+        },
+        {
+          stderr: 'fatal: invalid MY_VAR="unclosed synth_cli_tail\n',
+          expected: "git merge-tree failed (exit 128)",
+          forbidden: ["MY_VAR", "unclosed", "synth_cli_tail"],
+        },
+      ];
+      for (const tc of cliCases) {
+        const logged = [];
+        const warned = [];
+        const errored = [];
+        const exitCode = runCli({
+          cwd: clone,
+          env: {
+            ...withScrubbedPath(process.env, fixtureDir),
+            CONFLICT_REPO: "owner/repo",
+            CONFLICT_HEAD: firstSha,
+            CONFLICT_PULL: "10",
+            CONFLICT_DRAFT: "false",
+            FAKE_MERGE_TREE_STDERR: tc.stderr,
+          },
+          git: { file: process.execPath, prefixArgs: [fakeGit] },
+          gh: { file: process.execPath, prefixArgs: [fakeGh] },
+          log: (line) => logged.push(line),
+          warn: (line) => warned.push(line),
+          error: (line) => errored.push(line),
+        });
+        assert.equal(exitCode, 1);
+        assert.deepEqual(logged, []);
+        assert.deepEqual(warned, []);
+        assert.deepEqual(errored, [tc.expected]);
+        for (const word of tc.forbidden) {
+          assert.equal(
+            errored.join("\n").includes(word),
+            false,
+            `CLI stderr leaked "${word}": ${errored.join("\n")}`,
+          );
+        }
+      }
+    } finally {
+      rmSync(clone, { recursive: true, force: true });
+      rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+});
+
+test("tree-only merge-tree conflicts are represented explicitly for both sibling PR and base-branch handling", () => {
+  const gitBin = findExecutableOnPath("git");
+  const remote = mkdtempSync(join(tmpdir(), "pr-conflicts-tree-only-remote-"));
+  const clone = mkdtempSync(join(tmpdir(), "pr-conflicts-tree-only-clone-"));
+  const fixtureDir = mkdtempSync(join(tmpdir(), "pr-conflicts-tree-only-gh-"));
+  try {
+    const gitRemote = (...args) => execFileSync(gitBin, args, { cwd: remote, encoding: "utf8" });
+    gitRemote("init", "--quiet", "--initial-branch=main");
+    gitRemote("config", "user.email", "test@example.com");
+    gitRemote("config", "user.name", "Test");
+    gitRemote("config", "commit.gpgsign", "false");
+    mkdirSync(join(remote, "d"));
+    writeFileSync(join(remote, "d", "f0.txt"), "content 0\n");
+    writeFileSync(join(remote, "d", "f1.txt"), "content 1\n");
+    writeFileSync(join(remote, "shared.txt"), "base\n");
+    gitRemote("add", ".");
+    gitRemote("commit", "--quiet", "-m", "base");
+
+    // Branch "split-dir" splits d/ into d1/f0.txt and d2/f1.txt.
+    gitRemote("switch", "--quiet", "-c", "split-dir", "main");
+    mkdirSync(join(remote, "d1"));
+    mkdirSync(join(remote, "d2"));
+    gitRemote("mv", "d/f0.txt", "d1/f0.txt");
+    gitRemote("mv", "d/f1.txt", "d2/f1.txt");
+    gitRemote("commit", "--quiet", "-m", "split directory");
+    const splitSha = gitRemote("rev-parse", "split-dir").trim();
+
+    // Branch "add-in-dir" adds d/new.txt (triggers a real Git tree-only directory-rename split
+    // conflict with split-dir: exit 1, stdout = "<tree-oid>\n", zero filenames).
+    gitRemote("switch", "--quiet", "-c", "add-in-dir", "main");
+    writeFileSync(join(remote, "d", "new.txt"), "added in old dir\n");
+    writeFileSync(join(remote, "shared.txt"), "from add-in-dir\n");
+    gitRemote("add", ".");
+    gitRemote("commit", "--quiet", "-m", "add file in old dir");
+    const addInDirSha = gitRemote("rev-parse", "add-in-dir").trim();
+
+    // Direct conflictedFiles returns the explicit tree-only conflict marker (non-empty, no throw).
+    const directFiles = conflictedFiles(splitSha, addInDirSha, remote);
+    assert.deepEqual(directFiles, [TREE_ONLY_CONFLICT_LABEL]);
+
+    // Sibling PR handling: ready own PR (#10 at split-dir) vs sibling PR (#20 at add-in-dir)
+    // exercises draft, earlier-ready vs failed later-ready, and later-ready vs earlier-ready.
+    const baseMainSha = gitRemote("rev-parse", "main").trim();
+    gitRemote("update-ref", "refs/pull/10/head", splitSha);
+    gitRemote("update-ref", "refs/pull/20/head", addInDirSha);
+    execFileSync(gitBin, ["clone", "--quiet", remote, clone], { encoding: "utf8" });
+
+    const pagePath = join(fixtureDir, "page.json");
+    const fakeGh = join(fixtureDir, "fake-gh.mjs");
+    writeFileSync(
+      fakeGh,
+      `import { readFileSync } from "node:fs"; process.stdout.write(readFileSync(${JSON.stringify(pagePath)}, "utf8"));`,
+    );
+    const runWithNodes = (nodes, { own, head }) => {
+      writeFileSync(
+        pagePath,
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequests: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes,
+              },
+            },
+          },
+        }),
+      );
+      return runConflictCheck({
+        cwd: clone,
+        env: {
+          ...withScrubbedPath(process.env, fixtureDir),
+          CONFLICT_REPO: "owner/repo",
+          CONFLICT_HEAD: head,
+          CONFLICT_PULL: String(own),
+          CONFLICT_DRAFT: "false",
+        },
+        git: { file: gitBin, prefixArgs: [] },
+        gh: { file: process.execPath, prefixArgs: [fakeGh] },
+      });
+    };
+
+    const ownPr10 = (createdAt) =>
+      makeGraphqlNode({
+        number: 10,
+        headRefName: "split-dir",
+        headRefOid: splitSha,
+        baseRefOid: baseMainSha,
+        isDraft: false,
+        createdAt,
+        checks: [
+          makeCheckRun({
+            pullNumber: 10,
+            branchName: "split-dir",
+            status: "IN_PROGRESS",
+            conclusion: null,
+          }),
+        ],
+      });
+
+    // Sibling (a): ready own PR #10 vs draft sibling PR #20 -> warning naming tree-only conflict.
+    const draftSibling = runWithNodes(
+      [
+        ownPr10("2026-12-31T02:00:00Z"),
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "add-in-dir",
+          headRefOid: addInDirSha,
+          baseRefOid: baseMainSha,
+          isDraft: true,
+          createdAt: "2026-12-31T01:00:00Z",
+        }),
+      ],
+      { own: 10, head: splitSha },
+    );
+    assert.deepEqual(draftSibling.errors, []);
+    assert.equal(draftSibling.warnings.length, 1);
+    assert.ok(draftSibling.warnings[0].includes("#20"));
+    assert.ok(draftSibling.warnings[0].includes(TREE_ONLY_CONFLICT_LABEL));
+
+    // Sibling (b): earlier ready PR #10 vs failed later ready PR #20 -> warning naming tree-only conflict.
+    const earlierSibling = runWithNodes(
+      [
+        ownPr10("2026-12-31T01:00:00Z"),
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "add-in-dir",
+          headRefOid: addInDirSha,
+          baseRefOid: baseMainSha,
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [
+            makeCheckRun({ pullNumber: 20, branchName: "add-in-dir", conclusion: "FAILURE" }),
+          ],
+        }),
+      ],
+      { own: 10, head: splitSha },
+    );
+    assert.deepEqual(earlierSibling.errors, []);
+    assert.equal(earlierSibling.warnings.length, 1);
+    assert.ok(earlierSibling.warnings[0].includes(TREE_ONLY_CONFLICT_LABEL));
+
+    // Sibling (c): later ready PR #10 vs earlier ready PR #20 -> blocking error naming tree-only conflict.
+    const laterSibling = runWithNodes(
+      [
+        ownPr10("2026-12-31T02:00:00Z"),
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "add-in-dir",
+          headRefOid: addInDirSha,
+          baseRefOid: baseMainSha,
+          isDraft: false,
+          createdAt: "2026-12-31T01:00:00Z",
+          checks: [
+            makeCheckRun({ pullNumber: 20, branchName: "add-in-dir", conclusion: "FAILURE" }),
+          ],
+        }),
+      ],
+      { own: 10, head: splitSha },
+    );
+    assert.equal(laterSibling.errors.length, 1);
+    assert.ok(laterSibling.errors[0].includes("#20"));
+    assert.ok(laterSibling.errors[0].includes(TREE_ONLY_CONFLICT_LABEL));
+
+    // Base-branch handling: advance main to split-dir so competing unrun/CONFLICTING PR #20
+    // (add-in-dir) has a tree-only base conflict against main, and create own PR #30 (on new main)
+    // that also conflicts with PR #20 in shared.txt.
+    gitRemote("switch", "--quiet", "main");
+    gitRemote("merge", "--quiet", "--ff-only", "split-dir");
+    const newMainSha = gitRemote("rev-parse", "main").trim();
+    gitRemote("switch", "--quiet", "-c", "own-on-new-main", "main");
+    writeFileSync(join(remote, "shared.txt"), "from own-on-new-main\n");
+    gitRemote("commit", "--quiet", "-am", "edit shared on new main");
+    const ownNewMainSha = gitRemote("rev-parse", "own-on-new-main").trim();
+    gitRemote("update-ref", "refs/pull/30/head", ownNewMainSha);
+    execFileSync(gitBin, ["fetch", "--quiet", "origin", "refs/pull/30/head"], { cwd: clone });
+
+    const ownPr30 = (createdAt) =>
+      makeGraphqlNode({
+        number: 30,
+        headRefName: "own-on-new-main",
+        headRefOid: ownNewMainSha,
+        baseRefOid: newMainSha,
+        isDraft: false,
+        createdAt,
+        checks: [
+          makeCheckRun({
+            pullNumber: 30,
+            branchName: "own-on-new-main",
+            status: "IN_PROGRESS",
+            conclusion: null,
+          }),
+        ],
+      });
+    const baseConflictingPr20 = (createdAt) =>
+      makeGraphqlNode({
+        number: 20,
+        headRefName: "add-in-dir",
+        headRefOid: addInDirSha,
+        baseRefName: "main",
+        baseRefOid: newMainSha,
+        mergeable: "CONFLICTING",
+        isDraft: false,
+        createdAt,
+        checks: [],
+      });
+
+    // Base (a): earlier ready PR #30 vs later ready PR #20 with tree-only base conflict -> unblocks
+    // with warning naming #20 and its base conflict against main.
+    const baseEarlier = runWithNodes(
+      [ownPr30("2026-12-31T01:00:00Z"), baseConflictingPr20("2026-12-31T02:00:00Z")],
+      { own: 30, head: ownNewMainSha },
+    );
+    assert.deepEqual(baseEarlier.errors, []);
+    assert.equal(baseEarlier.warnings.length, 1);
+    assert.match(baseEarlier.warnings[0], /#20.*merge conflict against main/i);
+    assert.ok(baseEarlier.warnings[0].includes(TREE_ONLY_CONFLICT_LABEL));
+
+    // Base (b): later ready PR #30 vs earlier ready PR #20 with tree-only base conflict -> stays
+    // blocking and names base resolution against main instead of waiting for a nonexistent check.
+    const baseLater = runWithNodes(
+      [ownPr30("2026-12-31T02:00:00Z"), baseConflictingPr20("2026-12-31T01:00:00Z")],
+      { own: 30, head: ownNewMainSha },
+    );
+    assert.equal(baseLater.errors.length, 1);
+    assert.match(baseLater.errors[0], /#20.*merge conflict against main/i);
+    assert.ok(baseLater.errors[0].includes(TREE_ONLY_CONFLICT_LABEL));
+  } finally {
+    rmSync(remote, { recursive: true, force: true });
+    rmSync(clone, { recursive: true, force: true });
+    rmSync(fixtureDir, { recursive: true, force: true });
   }
 });

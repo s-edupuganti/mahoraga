@@ -15,7 +15,13 @@ const INITIAL_CONTEXTS_PAGE_SIZE = 25;
 const COMMIT_CONTEXTS_PAGE_SIZE = 100;
 const MATCHING_PRS_PAGE_SIZE = 10;
 export const MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024;
+export const TREE_ONLY_CONFLICT_LABEL = "(tree-level conflict)";
 const MAX_DIAGNOSTIC_LENGTH = 200;
+const SENSITIVE_KEY_PATTERN =
+  /(?:AUTH|TOKEN|SECRET|PASS|PWD|CRED|COOKIE|API_?KEY|SIGNATURE|PRIVATE|BEARER|SESSION|HEADER)/i;
+const ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]{2,}$/;
+const AUTH_SCHEME_VALUE_PATTERN = /^(?:Bearer|Basic|Token|Digest|OAuth|ApiKey)\s+[^\s,;)\]]+/i;
+const UNAMBIGUOUS_ASSIGNMENT_FOLLOW_PATTERN = /^(?:\s*$|\s*[,;)\]]|\s+[A-Za-z_][A-Za-z0-9_-]*=)/;
 const DEFAULT_GIT = { file: "git", prefixArgs: [] };
 const DEFAULT_GH = { file: "gh", prefixArgs: [] };
 const VALID_CHECK_STATES = new Set(["passed", "pending", "unrun", "ambiguous", "failed"]);
@@ -167,10 +173,72 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function redactUnquotedAssignments(input) {
+  let out = "";
+  let pos = 0;
+  const assignPattern = /\b([A-Za-z_][A-Za-z0-9_-]*)=/g;
+  while (pos < input.length) {
+    assignPattern.lastIndex = pos;
+    const match = assignPattern.exec(input);
+    if (!match) {
+      out += input.slice(pos);
+      break;
+    }
+    const key = match[1];
+    const start = match.index;
+    const valueStart = start + match[0].length;
+    const isSensitive = ENV_KEY_PATTERN.test(key) || SENSITIVE_KEY_PATTERN.test(key);
+    if (!isSensitive) {
+      out += input.slice(pos, valueStart);
+      pos = valueStart;
+      continue;
+    }
+    const rest = input.slice(valueStart);
+    if (rest.length === 0 || /^\s/.test(rest)) {
+      return null;
+    }
+    if (rest[0] === '"' || rest[0] === "'" || rest[0] === "`") {
+      return null;
+    }
+    const schemeMatch = AUTH_SCHEME_VALUE_PATTERN.exec(rest);
+    const tokenMatch = /^[^\s,;)\]]+/.exec(rest);
+    if (!schemeMatch && !tokenMatch) {
+      return null;
+    }
+    const valueLen = schemeMatch ? schemeMatch[0].length : tokenMatch[0].length;
+    const after = rest.slice(valueLen);
+    if (!UNAMBIGUOUS_ASSIGNMENT_FOLLOW_PATTERN.test(after)) {
+      return null;
+    }
+    out += input.slice(pos, start);
+    out += "<env>";
+    pos = valueStart + valueLen;
+  }
+  return out;
+}
+
 function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
-  let text = stripAnsiAndControlChars(raw)
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1<redacted>@")
-    .replace(/(['"`])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^'"`]+\1/g, "$1<path>$1");
+  let text = stripAnsiAndControlChars(raw).replace(
+    /\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi,
+    "$1<redacted>@",
+  );
+  // Redact well-formed quoted assignments (including values with spaces) before partial patterns.
+  text = text.replace(
+    /\b[A-Za-z_][A-Za-z0-9_-]*=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/g,
+    "<env>",
+  );
+  // Any remaining assignment opening with a quote mark is unclosed -> omit ambiguous detail.
+  if (/\b[A-Za-z_][A-Za-z0-9_-]*=['"`]/.test(text)) {
+    return "";
+  }
+  // Redact quoted local paths (including paths with spaces).
+  text = text.replace(/(['"`])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^'"`]+\1/g, "$1<path>$1");
+  // Unbalanced double quotes or backticks indicate ambiguous quoting -> omit detail.
+  if ((text.match(/"/g)?.length ?? 0) % 2 !== 0 || (text.match(/`/g)?.length ?? 0) % 2 !== 0) {
+    return "";
+  }
+  // Redact complete known paths (sorted longest-first) before unquoted assignment and partial
+  // path passes so unquoted spaced paths collapse cleanly.
   const sensitivePaths = new Set();
   if (typeof cwd === "string" && cwd.length >= 3) {
     sensitivePaths.add(cwd);
@@ -192,9 +260,20 @@ function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
     const pattern = new RegExp(`${escapeRegExp(sensitive)}(?:[\\\\/][^\\s'"\`),;:]*)?`, "g");
     text = text.replace(pattern, "<path>");
   }
+  const afterAssignments = redactUnquotedAssignments(text);
+  if (afterAssignments === null) {
+    return "";
+  }
+  text = afterAssignments;
+  text = text.replace(
+    /\bAuthorization\s*:\s*(?:Bearer|Basic|Token|Digest|OAuth|ApiKey)\s+[^\s,;)\]]+(?=\s*$|\s*[,;)\]])/gi,
+    "<redacted>",
+  );
+  if (/\bAuthorization\s*:/i.test(text)) {
+    return "";
+  }
   text = text
-    .replace(/\b[A-Z][A-Z0-9_]{2,}=\S+/g, "<env>")
-    .replace(/\bBearer\s+\S+/gi, "Bearer <redacted>")
+    .replace(/\b(?:Bearer|Basic)\s+\S+/gi, "<redacted>")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, "<redacted>")
     .replace(/\bfile:\/\/[^\s'"`),;:]+/gi, "<path>")
     .replace(/(^|[\s(=:,])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^\s'"`),;:]+/g, "$1<path>")
@@ -255,8 +334,9 @@ export function conflictedFiles(
         .trim()
         .split("\n")
         .filter(Boolean);
-      if (lines.length >= 2 && SHA_PATTERN.test(lines[0])) {
-        return [...new Set(lines.slice(1))];
+      if (lines.length >= 1 && SHA_PATTERN.test(lines[0])) {
+        const files = [...new Set(lines.slice(1))];
+        return files.length > 0 ? files : [TREE_ONLY_CONFLICT_LABEL];
       }
     }
     throw formatMergeTreeError(error, { cwd, env });
@@ -1092,19 +1172,42 @@ export function runConflictCheck({
   return { errors, warnings, otherCount: others.length };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+export function runCli({
+  cwd = process.cwd(),
+  env = process.env,
+  git = DEFAULT_GIT,
+  gh = DEFAULT_GH,
+  maxBuffer = MAX_COMMAND_OUTPUT_BYTES,
+  log = console.log,
+  warn = console.warn,
+  error = console.error,
+} = {}) {
   try {
-    const { errors, warnings, otherCount } = runConflictCheck();
+    const { errors, warnings, otherCount } = runConflictCheck({
+      cwd,
+      env,
+      git,
+      gh,
+      maxBuffer,
+    });
     if (warnings.length > 0) {
-      console.warn(warnings.join("\n"));
+      warn(warnings.join("\n"));
     }
     if (errors.length > 0) {
-      console.error(errors.join("\n"));
-      process.exit(1);
+      error(errors.join("\n"));
+      return 1;
     }
-    console.log(`No blocking conflicts with ${otherCount} other open pull request(s).`);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    log(`No blocking conflicts with ${otherCount} other open pull request(s).`);
+    return 0;
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const code = runCli();
+  if (code !== 0) {
+    process.exit(code);
   }
 }
