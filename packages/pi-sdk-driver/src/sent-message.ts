@@ -6,13 +6,13 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { MessageSentError } from "@pi-gui/session-driver";
 
-/** Sessions whose model was asked since their newest message was sent. */
-const asked = new Set<string>();
+/** The managers of sessions whose model was asked since their newest message was sent. */
+const asked = new WeakSet<object>();
 
 /** Pi fires `context` right before each request, once it has saved the message. */
 export const sentMessageExtension: ExtensionFactory = (pi) => {
   pi.on("context", (_event, { sessionManager }) => {
-    asked.add(sessionManager.getSessionId());
+    asked.add(sessionManager);
   });
 };
 
@@ -24,8 +24,8 @@ export const sentMessageExtension: ExtensionFactory = (pi) => {
  */
 export async function sendOnce(session: AgentSession, prompt: () => Promise<void>): Promise<void> {
   const { sessionManager } = session;
-  const before = sessionManager.getLeafId();
-  asked.delete(sessionManager.getSessionId());
+  const before = sessionManager.getBranch().at(-1)?.id;
+  asked.delete(sessionManager);
   let failure: { readonly error: unknown } | undefined;
   try {
     await prompt();
@@ -33,24 +33,27 @@ export async function sendOnce(session: AgentSession, prompt: () => Promise<void
     failure = { error };
   }
   const message = messageAfter(sessionManager, before);
-  if (asked.has(sessionManager.getSessionId()) || (message && isSaved(sessionManager, message))) {
+  if (asked.has(sessionManager) || (message && isSaved(sessionManager, message))) {
     if (failure) throw new MessageSentError(failure.error);
     return;
   }
-  const { errorMessage } = session.agent.state;
-  // Pi keeps a message that it could not save, and would send it along with the next one.
-  if (message) await session.navigateTree(message);
+  if (message) {
+    const { errorMessage } = session.agent.state;
+    // Pi keeps a message that it could not save, and would send it along with the next one.
+    await session.navigateTree(message);
+    // If it could still save its own note about the failure, Pi ends the run without an error.
+    failure ??= {
+      error: new Error(errorMessage ?? "The message could not be saved, so it was not sent."),
+    };
+  }
   if (failure) throw failure.error;
-  // If it could still save its own note about the failure, Pi ends the run without an error.
-  if (message)
-    throw new Error(errorMessage ?? "The message could not be saved, so it was not sent.");
 }
 
 /** The first message of a person that came after an entry. */
-function messageAfter(manager: SessionManager, before: string | null): string | undefined {
+function messageAfter(manager: SessionManager, before: string | undefined): string | undefined {
   const branch = manager.getBranch();
-  const from = before === null ? 0 : branch.findIndex(({ id }) => id === before) + 1;
-  if (before !== null && from === 0) return undefined;
+  const from = before === undefined ? 0 : branch.findIndex(({ id }) => id === before) + 1;
+  if (before !== undefined && from === 0) return undefined;
   return branch
     .slice(from)
     .find((entry) => entry.type === "message" && entry.message.role === "user")?.id;
