@@ -204,6 +204,36 @@ for (const [what, length] of [
     }
   });
 
+test("the first message of a thread is sent once, and is there later, when its answer cannot be saved", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread();
+  try {
+    await createNamedThread(thread.window(), THREAD);
+    await thread.attach();
+    thread.whenAsked(async () => {
+      thread.disk.fill();
+      return LONG;
+    });
+    await thread.box().fill("First");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 1.");
+    await thread.expectSent(["First"]);
+
+    thread.disk.free();
+    thread.whenAsked(async () => LONG);
+    await thread.restart();
+    await thread.expectSent(["First"]);
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    expect(thread.asked()).toBe(2);
+    expect(thread.told()).toEqual(["First", "Second"]);
+  } finally {
+    await thread.close();
+  }
+});
+
 for (const [what, left, message] of [
   ["nothing can be saved", 0, "Second"],
   // Pi can still save its own note about the failure, and then reports none.

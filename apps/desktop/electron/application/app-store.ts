@@ -273,10 +273,10 @@ export class DesktopAppStore {
   private readonly scheduledTasksFilePath: string;
   private scheduledTasksWritable = false;
   private readonly attachmentStore: AttachmentStore;
-  /** Threads whose box holds other attachments than the disk, because saving them failed. */
-  private readonly unsavedAttachments = new Set<string>();
   private readonly sessionState = new SessionStateMap();
   private readonly taskWorkbenchTemplatesBySession = new Map<string, TaskWorkbenchTemplate>();
+  /** Threads whose box holds other attachments than the disk, because saving them failed. */
+  private readonly unsavedAttachments = new Set<string>();
   private readonly runtimeByWorkspace = new Map<string, RuntimeSnapshot>();
   private readonly extensionCommandCompatibilityByWorkspace = new Map<
     string,
