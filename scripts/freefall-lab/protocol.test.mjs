@@ -684,7 +684,7 @@ const SERIES_MS = 400;
 
 // A small display, fake browser and fake control socket. The fake browser learns what
 // was clicked from the coordinates alone, without seeing the seed or expected target.
-async function fakeSeries(t, fault) {
+async function fakeSeries(t, fault, lookFirst = false) {
   const pass = holdClock(t);
   const home = makeHome();
   const names = [
@@ -751,7 +751,15 @@ async function fakeSeries(t, fault) {
   };
   let seq = 1;
   let afterCount = 0;
-  let acknowledged;
+  // The series looks twice before a step. Then it sends the step and looks for its effect at the
+  // same time, on two connections that can arrive in either order. That third look waits for its
+  // own step here: a picture from before the step would count as an unrelated one, and the pauses
+  // between pictures could use up the time for the reply. `lookFirst` forces the harder order.
+  const steps = fault === "covered" ? 0 : fault && fault !== "late" ? 1 : 22;
+  const perStep = () => Array.from({ length: 22 }, () => Promise.withResolvers());
+  const looked = perStep();
+  const taken = perStep();
+  let looks = 0;
   let seeClick;
   const clickSeen = new Promise((resolve) => (seeClick = resolve));
   // The series closes its side of a connection as soon as it has read the answer.
@@ -759,8 +767,12 @@ async function fakeSeries(t, fault) {
   const requests = await mockFreefall(t, home, async ({ op, lines }, socket) => {
     if (op === "tasks") return { value: [] };
     if (op === "observe") {
-      // Else the pauses between pictures could use up the time for the reply. "late" is about that.
-      if (fault !== "late") await acknowledged;
+      looks += 1;
+      const due = Math.min(Math.floor(looks / 3), steps);
+      if (due > 0) {
+        looked[due - 1].resolve();
+        await taken[due - 1].promise;
+      }
       if (fault === "beforeError" || (fault === "afterError" && state.count))
         return { error: PRIVATE };
       if (state.count && ++afterCount > 1) {
@@ -786,7 +798,10 @@ async function fakeSeries(t, fault) {
     }
     assert.equal(op, "act");
     assert.equal(lines.length, 1);
-    acknowledged = read(socket);
+    const step = state.count;
+    if (lookFirst) await looked[step].promise;
+    // The look also waits until the series has the reply, except in "late", which is about that.
+    if (fault !== "late") void read(socket).then(taken[step].resolve);
     const [action, x, y, x2, y2] = lines[0].split(" ");
     const at = (a, b) =>
       names.find(
@@ -800,6 +815,7 @@ async function fakeSeries(t, fault) {
     state.hit = fault === "wrongTarget" ? "fieldA" : hit;
     state.count += fault === "duplicate" ? 2 : 1;
     await report();
+    if (fault === "late") taken[step].resolve();
     if (fault === "actError") return { error: PRIVATE };
     if (fault?.suffix) return { value: [lines[0] + " (" + fault.suffix + ")"] };
     if (fault === "lost") return { chunks: [] };
@@ -828,11 +844,10 @@ async function fakeSeries(t, fault) {
   return { ...result, requests, lines: requests.flatMap(({ lines }) => lines ?? []) };
 }
 
-test(
-  "Drive measures 20 independent clicks plus scroll and drag without exposing the answer",
-  unix,
-  async (t) => {
-    const { passed, rows, requests, lines } = await fakeSeries(t);
+for (const order of ["", ", look first"]) {
+  const name = `Drive measures 20 independent clicks plus scroll and drag without exposing the answer${order}`;
+  test(name, unix, async (t) => {
+    const { passed, rows, requests, lines } = await fakeSeries(t, undefined, order !== "");
     assert.ok(passed, JSON.stringify(rows.find((r) => !r.correct)));
     assert.equal(rows.length, 22);
     assert.equal(lines.length, 22);
@@ -847,6 +862,7 @@ test(
         ),
       );
       assert.ok(row.visibleSeq > row.beforeSeq);
+      assert.equal(row.unrelatedFrames, 0);
       assert.equal(row.sourceTimestampMissing, true);
       assert.equal(row.captureMs, null);
     }
@@ -857,15 +873,15 @@ test(
       );
     }
     assert.doesNotMatch(JSON.stringify(rows), /jpeg|token|127\.0\.0\.1/);
-  },
-);
+  });
+}
 
 // One at a time, because they hold the same clock.
 describe(
   "Drive stops on uncertainty, even when a button really changed",
   { concurrency: 1 },
   () => {
-    for (const fault of [
+    for (const name of [
       "before",
       "after",
       "mode",
@@ -881,11 +897,16 @@ describe(
       "uncertain",
       "simulated",
       "late",
+      "stale, look first",
+      "stall, look first",
+      "late, look first",
     ]) {
-      test(fault, unix, async (t) => {
-        const { passed, rows, lines } = await fakeSeries(t, fault);
+      const [fault, order] = name.split(", ");
+      test(name, unix, async (t) => {
+        const { passed, rows, lines } = await fakeSeries(t, fault, order !== undefined);
         if (fault === "late") {
           assert.ok(rows[0].visibleMs !== null && rows[0].visibleMs < rows[0].ackMs);
+          assert.equal(rows[0].unrelatedFrames, 0);
           assert.equal(rows[0].captureMs, 123456);
           assert.equal(rows[0].sourceTimestampMissing, false);
           return;
