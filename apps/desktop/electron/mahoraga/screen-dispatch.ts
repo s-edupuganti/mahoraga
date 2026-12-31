@@ -40,9 +40,20 @@ function readCapture(value: ScreenCaptureEvidence): ScreenCaptureEvidence | unde
   return { freshness, frameId, capturedAtMs };
 }
 
-// A binding is one call, even across wrappers. Claim it before policy or
-// approval can reenter. A refusal or failure requires a fresh call.
+// A binding is one call, even across wrappers. Reserve it before the input
+// getter can reenter, but never spend it on someone else's step.
 const attempted = new WeakSet<ScreenBinding>();
+function claim(binding: ScreenBinding, input: ScreenStep) {
+  if (attempted.has(binding)) return false;
+  attempted.add(binding);
+  let matches = false;
+  try {
+    matches = input.binding === binding;
+    return matches;
+  } finally {
+    if (!matches) attempted.delete(binding);
+  }
+}
 
 /** Dormant. The owner holds any possible dispatch until independent resolution.
  * Even a fully acknowledged batch and newer picture cannot settle its effect. */
@@ -53,7 +64,14 @@ export function createScreenDispatch(
 ): ScreenDriver<never>["actAndObserve"] {
   return async (input, signal) => {
     signal.throwIfAborted();
-    const step = Object.freeze({ ...input, lines: Object.freeze([...input.lines] as const) });
+    const claimed = owner.current().binding === binding && claim(binding, input);
+    const step = Object.freeze({
+      binding,
+      lines: Object.freeze([...input.lines] as const),
+      deadlineMs: input.deadlineMs,
+      targetRef: input.targetRef,
+      observationRef: input.observationRef,
+    });
     const { deadlineMs, lines } = step;
     const known: Line[] = lines.map(() => "unknown");
     const timeout = new AbortController();
@@ -69,12 +87,19 @@ export function createScreenDispatch(
     let previous = 0;
     let clockFailure: "timeout" | "unknown" | undefined;
 
+    const failClock = (reason: "timeout" | "unknown") => {
+      clockFailure ??= reason;
+      // Abort invokes listeners synchronously. Reentrant reports must see the failure.
+      timeout.abort();
+      return clockFailure;
+    };
     const invalid = (): Reason => {
-      let clock = previous;
+      if (clockFailure) return clockFailure;
+      let clock: number;
       try {
-        if (!clockFailure) clock = now();
+        clock = now();
       } catch {
-        clockFailure ??= "unknown";
+        return failClock("unknown");
       }
       // A report can reenter during now(). Never forget its first clock failure.
       if (clockFailure) return clockFailure;
@@ -83,7 +108,6 @@ export function createScreenDispatch(
       if (
         lifetime.aborted ||
         current.binding !== binding ||
-        step.binding !== binding ||
         (!sent && current.unresolvedAction !== undefined)
       )
         return "stale";
@@ -94,8 +118,7 @@ export function createScreenDispatch(
         !Number.isFinite(deadlineMs) ||
         clock >= deadlineMs
       ) {
-        clockFailure = "timeout";
-        return clockFailure;
+        return failClock("timeout");
       }
       previous = clock;
     };
@@ -126,6 +149,7 @@ export function createScreenDispatch(
     };
 
     try {
+      if (!claimed) return finish(lifetime.reason === "stop" ? "cancelled" : "stale");
       const first = invalid();
       if (first) return finish(first);
       if (
@@ -135,8 +159,6 @@ export function createScreenDispatch(
         lines.some((line) => typeof line !== "string" || !line.trim())
       )
         return finish("unsupported");
-      if (attempted.has(binding)) return finish("stale");
-      attempted.add(binding);
       if (allowed(step) !== true) return finish("denied");
       const before = invalid();
       if (before) return finish(before);

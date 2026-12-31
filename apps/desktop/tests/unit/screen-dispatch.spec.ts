@@ -543,3 +543,101 @@ test("a clock failure reported reentrantly during the last check stays latched",
   });
   expect(f.owner.current().unresolvedAction).toBe(true);
 });
+
+test("a clock fault aborts a hanging transport immediately and preserves earlier evidence", async () => {
+  for (const fault of ["expired", "rollback", "nonfinite", "throw"]) {
+    const f = fixture("direct");
+    let aborted = 0;
+    let fail = false;
+    const send = f.make({
+      now: () => {
+        if (!fail) return f.state.time;
+        if (fault === "throw") throw Error("clock");
+        return fault === "expired" ? 110 : fault === "rollback" ? 9 : Number.NaN;
+      },
+      dispatch: async ({ binding }, signal, line) => {
+        signal.addEventListener("abort", () => {
+          aborted++;
+          fail = false;
+          line(binding, 1, "acknowledged");
+        });
+        line(binding, 0, "acknowledged");
+        fail = true;
+        line(binding, 1, "acknowledged");
+        return new Promise<never>(() => {});
+      },
+    });
+    const result = send(f.step, f.caller.signal);
+    await f.entered.wait;
+    expect(aborted, fault).toBe(1);
+    // No clock tick or transport response to release this promise.
+    const { receipt } = await result;
+    expect(receipt).toMatchObject({
+      dispatch: "partial",
+      lines: ["acknowledged", "unknown"],
+      capture: { freshness: "unknown" },
+      reason: fault === "throw" ? "unknown" : "timeout",
+    });
+    expect(f.owner.current().unresolvedAction).toBe(true);
+    expect(f.sent).toHaveLength(1);
+  }
+});
+
+test("an initial clock failure consumes only the matching binding", async () => {
+  for (const fault of ["throw", "expired"]) {
+    const f = fixture("delegated");
+    const send = f.make({
+      now: () => {
+        if (fault === "throw") throw Error("clock");
+        return 110;
+      },
+    });
+    const foreign = fixture("direct");
+    const rejected = await send(foreign.step, f.caller.signal);
+    expect(rejected.receipt.dispatch).toBe("not-sent");
+    expect((await send(f.step, f.caller.signal)).receipt.reason).toBe(
+      fault === "throw" ? "unknown" : "timeout",
+    );
+    expect((await f.make()(f.step, f.caller.signal)).receipt.reason).toBe("stale");
+    expect(f.sent).toHaveLength(0);
+    expect(f.owner.current().unresolvedAction).toBeUndefined();
+    expect((await foreign.make()(foreign.step, foreign.caller.signal)).receipt.dispatch).toBe(
+      "sent",
+    );
+  }
+});
+
+for (const phase of ["clock", "binding", "lines"]) {
+  test(`a reentrant ${phase} cannot claim the original attempt`, async () => {
+    const f = fixture("direct");
+    const other = f.make();
+    let nested: ReturnType<typeof other> | undefined;
+    const reenter = (at: string) => {
+      if (phase === at) nested ??= other(f.step, f.caller.signal);
+    };
+    const send = f.make({
+      now: () => {
+        reenter("clock");
+        return f.state.time;
+      },
+      approve: async () => false,
+    });
+    const { receipt } = await send(
+      {
+        ...f.step,
+        get binding() {
+          reenter("binding");
+          return f.binding;
+        },
+        get lines() {
+          reenter("lines");
+          return f.step.lines;
+        },
+      },
+      f.caller.signal,
+    );
+    expect(receipt.reason).toBe("denied");
+    expect((await nested)?.receipt.reason).toBe("stale");
+    expect(f.sent).toHaveLength(0);
+  });
+}
