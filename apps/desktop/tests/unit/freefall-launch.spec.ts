@@ -1,0 +1,499 @@
+import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createConnection, createServer, Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mock } from "node:test";
+import { inspect } from "node:util";
+import { expect, test } from "@playwright/test";
+import { pinLaunch, type PinnedLaunch } from "../../electron/freefall/launch";
+
+const PORT = 8765;
+let home: string;
+let launches: Launch[] = [];
+
+test.beforeEach(async () => {
+  // Never the person's own folder. A short name, because a socket's path may not be long.
+  home = await mkdtemp(join(tmpdir(), "ff-"));
+  await mkdir(join(home, ".freefall"), { mode: 0o700 });
+});
+
+test.afterEach(async () => {
+  mock.timers.reset();
+  mock.restoreAll();
+  for (const launch of launches) launch.kill();
+  launches = [];
+  await rm(home, { recursive: true, force: true });
+});
+
+const file = (kind: "sock" | "token") => join(home, ".freefall", `control-${PORT}.${kind}`);
+const tick = () => new Promise<void>((done) => setImmediate(done));
+
+interface Request {
+  readonly op: string;
+  readonly probe?: string;
+  readonly token?: string;
+}
+type Answering = (request: Request, socket: Socket) => void;
+
+let made = 0;
+
+/** One launch of Freefall's brain, in the steps of the public 0.4.0 (server/__init__.py): the secret
+ * is in place before the socket is. With `checks: false` it is 0.3.2, which has no secret and
+ * ignores any it is sent. Each step is separate, so that a test can put others in between. */
+class Launch {
+  private readonly name = `${file("sock")}.${++made}`;
+  secret = String(made).padStart(8, "0").repeat(8);
+  /** All it was sent, and what it went on to do. */
+  readonly heard: Request[] = [];
+  readonly did: Request[] = [];
+  private readonly open = new Set<Socket>();
+  private readonly server = createServer((socket) => {
+    this.open.add(socket);
+    socket.on("close", () => this.open.delete(socket));
+    socket.on("error", () => undefined); // The other end may leave first.
+    socket.once("data", (line: Buffer) => this.control(line, socket));
+  });
+
+  constructor(
+    readonly checks = true,
+    private readonly answer: Answering = (request, socket) => socket.end(usual(request)),
+  ) {
+    launches.push(this);
+  }
+
+  private control(line: Buffer, socket: Socket) {
+    const request = JSON.parse(line.toString()) as Request;
+    this.heard.push(request);
+    if (this.checks && request.token !== this.secret) {
+      socket.end('{"error": "unauthorized"}\n');
+      return;
+    }
+    this.did.push(request);
+    this.answer(request, socket);
+  }
+
+  writeSecret(text = `${this.secret}\n`) {
+    if (!this.checks) return;
+    writeFileSync(`${file("token")}.tmp`, text, { mode: 0o600 });
+    renameSync(`${file("token")}.tmp`, file("token"));
+  }
+
+  async listen() {
+    // Under a name of its own at first, so that closing it leaves the file, as a crash does.
+    await new Promise<void>((done) => this.server.listen(this.name, done));
+  }
+
+  /** From here on, whoever asks at the port reaches this launch. */
+  bind() {
+    renameSync(this.name, file("sock"));
+  }
+
+  async start() {
+    this.writeSecret();
+    await this.listen();
+    this.bind();
+    if (this.checks) chmodSync(file("sock"), 0o600);
+    return this;
+  }
+
+  quit() {
+    if (this.checks) rmSync(file("token"), { force: true });
+    rmSync(file("sock"), { force: true });
+    this.kill();
+  }
+
+  /** Both files stay. */
+  kill() {
+    this.server.close();
+    for (const socket of this.open) socket.destroy();
+  }
+
+  /** What it did, apart from the lists of tasks that pinning asks for. */
+  get work() {
+    return this.did.filter(({ op }) => op !== "tasks").map(({ op, probe }) => probe ?? op);
+  }
+}
+
+function usual({ op }: Request): string {
+  const value =
+    op === "tasks" ? [] : op === "stop" ? { stopped: true } : { mode: "drive", seq: 1, jpeg: "" };
+  return `${JSON.stringify(op === "status" ? { error: "unknown operation" } : { value })}\n`;
+}
+
+async function pinned(): Promise<PinnedLaunch> {
+  const pin = await pinLaunch(PORT, { home });
+  if (!pin.bound) throw new Error(`not bound: ${pin.why}`);
+  return pin.launch;
+}
+
+const signal = new AbortController().signal;
+const status = (probe: string) => ({ op: "status", probe }) as const;
+
+test("a pinned launch gets each request, with the secret it had when the work began", async () => {
+  const launch = await new Launch().start();
+  const pin = await pinned();
+  expect(pin.port).toBe(PORT);
+  expect(await pin.look({ op: "observe" }, signal)).toEqual({
+    kind: "answered",
+    reply: { value: { mode: "drive", seq: 1, jpeg: "" } },
+  });
+  // The next launch writes its secret first. Until it listens, this one still answers.
+  new Launch().writeSecret();
+  expect(await pin.look(status("one"), signal)).toMatchObject({ kind: "answered" });
+  expect(launch.work).toEqual(["observe", "one"]);
+});
+
+for (const end of ["quit", "kill"] as const) {
+  for (const checks of [true, false]) {
+    test(`after a ${end}, a new launch ${checks ? "" : "without a check "}gets nothing meant for the old one`, async () => {
+      const old = await new Launch().start();
+      const pin = await pinned();
+      old[end]();
+      const next = await new Launch(checks).start();
+      expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "not-sent" });
+      expect(await pin.askToStopAll()).toBe("unconfirmed");
+      expect(next.heard).toEqual([]);
+      expect(old.work).toEqual([]);
+    });
+  }
+}
+
+test("a new launch refuses the old secret even when nothing here shows the change", async () => {
+  const launch = await new Launch().start();
+  const pin = await pinned();
+  launch.secret = "f".repeat(64); // Another launch behind the same file.
+  expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "refused" });
+  expect(await pin.askToStopAll()).toBe("unconfirmed");
+  expect(launch.work).toEqual([]);
+});
+
+/** Does something at the last moment before a connection is made, where only another program could. */
+function beforeConnecting(change: () => void) {
+  const connect = Socket.prototype.connect as (this: Socket, ...args: unknown[]) => Socket;
+  const swapped = mock.method(
+    Socket.prototype,
+    "connect",
+    function (this: Socket, ...args: unknown[]) {
+      swapped.mock.restore();
+      change();
+      return connect.apply(this, args);
+    },
+  );
+}
+
+test("a launch without a check that takes the port at the last moment is sent nothing", async () => {
+  const old = await new Launch().start();
+  const pin = await pinned();
+  const next = new Launch(false);
+  await next.listen();
+  beforeConnecting(() => {
+    old.kill();
+    next.bind();
+  });
+  expect(await pin.askToStopAll()).toBe("unconfirmed");
+  expect(next.heard).toEqual([]);
+});
+
+for (const left of [false, true]) {
+  test(`a version that checks no secret is not bound${left ? ", also with a secret left by another" : ""}`, async () => {
+    if (left) new Launch().writeSecret();
+    const launch = await new Launch(false).start();
+    expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "checks-no-secret" });
+    // One read. A secret that is not for it is not shown to it.
+    expect(launch.heard).toEqual([{ op: "tasks", token: expect.any(String) as unknown }]);
+    expect(launch.heard[0]?.token).not.toBe(launches[0]?.secret);
+  });
+}
+
+test("a version that checks no secret is recognized without its app too", async () => {
+  await new Launch(false, (_, socket) => socket.end('{"offline": true}\n')).start();
+  expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "checks-no-secret" });
+});
+
+for (const [name, text, why] of [
+  ["missing", undefined, "no-secret"],
+  ["empty", "", "no-secret"],
+  ["too short", "a".repeat(31), "no-secret"],
+  ["half written", "half", "another-secret"],
+  ["of another launch", "b".repeat(64), "another-secret"],
+] as const) {
+  test(`with a secret that is ${name} there is no pin`, async () => {
+    const launch = await new Launch().start();
+    if (text === undefined) rmSync(file("token"));
+    else launch.writeSecret(text === "half" ? launch.secret.slice(0, 40) : text);
+    expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why });
+    expect(launch.did).toEqual([]);
+  });
+}
+
+for (const [name, answer] of [
+  ["without its app", (_, socket) => socket.end('{"offline": true}\n')],
+  ["with an error", (_, socket) => socket.end('{"error": "control request failed"}\n')],
+  ["with no list of tasks", (_, socket) => socket.end('{"value": {}}\n')],
+  ["with something unreadable", (_, socket) => socket.end("not json\n")],
+  ["with nothing", (_, socket) => socket.end()],
+] as readonly (readonly [string, Answering])[]) {
+  test(`a launch that answers ${name} is not bound`, async () => {
+    await new Launch(true, answer).start();
+    expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
+  });
+}
+
+test("nobody at the port, or only the file of one that crashed, is not bound", async () => {
+  expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
+  (await new Launch().start()).kill();
+  expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
+});
+
+/** Waits for a request to arrive that nobody answers. */
+function silence(op: string) {
+  let heard!: (socket: Socket) => void;
+  const arrived = new Promise<Socket>((resolve) => (heard = resolve));
+  const answer: Answering = (request, socket) =>
+    request.op === op ? heard(socket) : void socket.end(usual(request));
+  return { arrived, answer };
+}
+
+test("pinning ends after five seconds of silence, both questions together", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const { arrived, answer } = silence("tasks");
+  await new Launch(true, answer).start();
+  const pin = pinLaunch(PORT, { home });
+  let ended = false;
+  pin.then(() => (ended = true)).catch(() => undefined);
+  await arrived;
+  mock.timers.tick(4_999);
+  await tick();
+  expect(ended).toBe(false);
+  mock.timers.tick(1);
+  expect(await pin).toEqual({ bound: false, why: "no-answer" });
+});
+
+for (const how of ["caller", "limit"]) {
+  test(`a look nobody answers ends at the ${how}'s word, and may have arrived`, async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const { arrived, answer } = silence("observe");
+    const launch = await new Launch(true, answer).start();
+    const pin = await pinned();
+    const caller = new AbortController();
+    const look = pin.look({ op: "observe" }, caller.signal);
+    const socket = await arrived;
+    if (how === "caller") caller.abort();
+    else mock.timers.tick(5_000);
+    expect(await look).toEqual({ kind: "no-answer" });
+    socket.end(usual({ op: "observe" })); // Too late for anyone.
+    // One that ended before it began is not sent at all.
+    caller.abort();
+    expect(await pin.look({ op: "observe" }, caller.signal)).toEqual({ kind: "not-sent" });
+    expect(launch.work).toEqual(["observe"]);
+  });
+}
+
+test("a stop is only ever asked for, once", async () => {
+  const launch = await new Launch().start();
+  const pin = await pinned();
+  expect(await Promise.all([pin.askToStopAll(), pin.askToStopAll()])).toEqual(["asked", "asked"]);
+  expect(await pin.askToStopAll()).toBe("asked");
+  expect(launch.did.at(-1)).toEqual({ op: "stop", token: launch.secret });
+  expect(launch.work).toEqual(["stop"]);
+});
+
+for (const [name, reply] of [
+  ["an app that left", '{"offline": true}\n'],
+  ["a failure", '{"error": "control request failed"}\n'],
+  ["another word", '{"value": {"stopped": "yes"}}\n'],
+  ["no word", '{"value": null}\n'],
+  ["half an answer", '{"value": {"stopped": tr'],
+  ["no answer", ""],
+] as const) {
+  test(`a stop that meets ${name} is not confirmed, and not sent again`, async () => {
+    const launch = await new Launch(true, (request, socket) =>
+      socket.end(request.op === "stop" ? reply : usual(request)),
+    ).start();
+    const pin = await pinned();
+    expect(await pin.askToStopAll()).toBe("unconfirmed");
+    expect(await pin.askToStopAll()).toBe("unconfirmed");
+    expect(launch.work).toEqual(["stop"]);
+  });
+}
+
+test("a stop without an answer ends after five seconds, and a late answer changes nothing", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const { arrived, answer } = silence("stop");
+  const launch = await new Launch(true, answer).start();
+  const pin = await pinned();
+  const stop = pin.askToStopAll();
+  const socket = await arrived;
+  mock.timers.tick(5_000);
+  expect(await stop).toBe("unconfirmed");
+  socket.end(usual({ op: "stop" }));
+  await tick();
+  expect(await pin.askToStopAll()).toBe("unconfirmed");
+  expect(launch.work).toEqual(["stop"]);
+});
+
+test("a stop does not wait for a look that is still out", async () => {
+  const { arrived, answer } = silence("observe");
+  await new Launch(true, answer).start();
+  const pin = await pinned();
+  const look = pin.look({ op: "observe" }, signal);
+  const socket = await arrived;
+  expect(await pin.askToStopAll()).toBe("asked");
+  socket.end(usual({ op: "observe" }));
+  expect(await look).toMatchObject({ kind: "answered" });
+});
+
+test("the secret shows nowhere: not in the pin, an answer, an error or the output", async () => {
+  const written: unknown[] = [];
+  for (const method of ["log", "info", "warn", "error", "debug"] as const)
+    mock.method(console, method, (...words: unknown[]) => written.push(words));
+  for (const stream of [process.stdout, process.stderr])
+    mock.method(stream, "write", (text: unknown) => (written.push(text), true));
+
+  let repeats = false;
+  const launch = await new Launch(true, (request, socket) => {
+    if (repeats) socket.end(`${JSON.stringify({ error: `bad ${request.token}` })}\n`);
+    else socket.end(usual(request));
+  }).start();
+  const seen: unknown[] = [];
+  const pin = await pinLaunch(PORT, { home });
+  if (!pin.bound) throw new Error(pin.why);
+  seen.push(pin, await pin.launch.look({ op: "observe" }, signal));
+  repeats = true;
+  const echoed = await pin.launch.look({ op: "observe" }, signal);
+  expect(echoed).toEqual({ kind: "no-answer" });
+  seen.push(echoed, await pin.launch.askToStopAll());
+  launch.quit();
+  seen.push(await pin.launch.look({ op: "observe" }, signal), await pinLaunch(PORT, { home }));
+  mock.restoreAll();
+
+  const text = [
+    JSON.stringify([seen, written]),
+    inspect([seen, written], { depth: Infinity, showHidden: true, getters: true }),
+    ...Object.values(pin.launch).map(String),
+  ].join("\n");
+  expect(text).toContain("port");
+  expect(text).not.toContain(launch.secret);
+  expect(Object.isFrozen(pin.launch)).toBe(true);
+});
+
+/** Today's way, for comparison: read the secret, then ask whoever has the port. */
+async function unpinned(probe: string) {
+  let token: string | undefined;
+  try {
+    token = readFileSync(file("token"), "utf8").trim();
+  } catch {
+    // 0.3.2 has none.
+  }
+  await new Promise<void>((done) => {
+    const socket = createConnection(file("sock"));
+    socket.once("connect", () => socket.write(`${JSON.stringify({ ...status(probe), token })}\n`));
+    socket.on("data", () => undefined);
+    for (const end of ["error", "close"]) socket.once(end, () => done());
+  });
+}
+
+test("in any order of starts, stops and requests, a pinned request reaches its launch or nobody", async () => {
+  test.setTimeout(60_000);
+  let seed = 1;
+  const random = (below: number) => {
+    seed = (seed * 48_271) % 2_147_483_647;
+    return seed % below;
+  };
+  const counts = { bound: 0, answered: 0, turnedAway: 0, stops: 0, astray: 0 };
+  for (let round = 0; round < 1_500; round += 1) {
+    const slow: Answering = (request, socket) => {
+      let left = random(4);
+      const wait = () => (left-- > 0 ? void setImmediate(wait) : void socket.end(usual(request)));
+      wait();
+    };
+    const row = [0, 1, 2].map(() => new Launch(random(3) > 0, slow));
+    for (const launch of row) await launch.listen();
+    // The steps of each launch in their order. Now and then the next one starts before the last has
+    // ended, which the port should not allow.
+    const steps = row.flatMap((launch, index) => {
+      const start = [
+        () => launch.writeSecret(),
+        () => rmSync(file("sock"), { force: true }),
+        () => launch.bind(),
+        () => (launch.checks ? chmodIfThere() : undefined),
+      ];
+      const end = random(2)
+        ? [
+            () => rmSync(file("token"), { force: true }),
+            () => rmSync(file("sock"), { force: true }),
+            () => launch.kill(),
+          ]
+        : [() => launch.kill()];
+      return index === 2 ? start : [...start, ...end];
+    });
+    if (random(4) === 0) {
+      const at = random(steps.length - 1);
+      steps.splice(at, 2, steps[at + 1]!, steps[at]!);
+    }
+    const step = () => steps.shift()?.();
+    // Usually one is up already. Some rounds change much meanwhile, others little.
+    for (let before = 2 + random(4); before > 0; before -= 1) step();
+    const pace = 2 + random(60);
+
+    let over = false;
+    const chaos = (async () => {
+      while (!over) {
+        if (random(pace) === 0) step();
+        await tick();
+      }
+    })();
+    const maybeAtTheLastMoment = () => {
+      if (random(6) === 0) beforeConnecting(() => step());
+    };
+
+    maybeAtTheLastMoment();
+    const pin = await pinLaunch(PORT, { home });
+    const others = () => row.filter((launch) => launch !== home1);
+    // Its secret was accepted, so this is the launch that must get everything else.
+    const home1 = row.find(({ did, secret, checks }) =>
+      did.some(({ token }) => checks && token === secret),
+    );
+    if (pin.bound) {
+      counts.bound += 1;
+      expect(home1).toBeDefined();
+      for (let look = 0; look < 3; look += 1) {
+        const probe = `${round}-${look}`;
+        if (random(4) === 0) for (let many = random(9); many > 0; many -= 1) step();
+        maybeAtTheLastMoment();
+        const { kind } = await pin.launch.look(status(probe), signal);
+        const ran = home1!.work.includes(probe);
+        if (kind === "answered") expect(ran).toBe(true);
+        if (kind === "refused" || kind === "not-sent") expect(ran).toBe(false);
+        counts[kind === "answered" ? "answered" : "turnedAway"] += 1;
+        await unpinned(`astray-${probe}`);
+      }
+      maybeAtTheLastMoment();
+      if ((await pin.launch.askToStopAll()) === "asked") {
+        counts.stops += 1;
+        expect(home1!.work.filter((op) => op === "stop")).toHaveLength(1);
+      }
+    }
+    over = true;
+    await chaos;
+    mock.restoreAll();
+    for (const launch of others()) {
+      expect(launch.work.filter((probe) => !probe.startsWith("astray"))).toEqual([]);
+      counts.astray += launch.work.length;
+    }
+    for (const launch of row) launch.kill();
+    launches = [];
+    for (const kind of ["sock", "token"] as const) rmSync(file(kind), { force: true });
+  }
+  // All of it happened, and the same orders do send today's requests to another launch.
+  for (const [name, count] of Object.entries(counts)) expect(count, name).toBeGreaterThan(20);
+});
+
+function chmodIfThere() {
+  try {
+    chmodSync(file("sock"), 0o600);
+  } catch {
+    // The steps were out of order.
+  }
+}

@@ -1,7 +1,7 @@
 /** What the companion can see and do outside this app: Freefall's bundle, file, process and socket. */
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -90,9 +90,7 @@ export function createFreefallHost(
     "Freefall",
     "readiness.json",
   );
-  // `freefall mcp` reaches the app through these same sockets.
-  const control = (port: number, kind: "sock" | "token") =>
-    path.join(home, ".freefall", `control-${port}.${kind}`);
+  const control = (port: number, kind: "sock" | "token") => controlFile(home, port, kind);
   const turnover = new WeakMap<BrainReply, () => boolean>();
   const askAt = (port: number, request: string, signal: AbortSignal) => {
     const socket = control(port, "sock");
@@ -243,11 +241,16 @@ function readReadiness(readinessPath: string): FreefallReadiness | undefined {
   };
 }
 
+/** `freefall mcp` reaches the app through these same sockets. */
+export function controlFile(home: string, port: number, kind: "sock" | "token"): string {
+  return path.join(home, ".freefall", `control-${port}.${kind}`);
+}
+
 /**
  * What releases after 0.3.2 want in each request, or `undefined` for an older one. The rule for a
  * valid token is Freefall's own.
  */
-function readToken(tokenPath: string): string | undefined {
+export function readToken(tokenPath: string): string | undefined {
   try {
     const token = readFileSync(tokenPath, "utf8").trim();
     return /^[a-z0-9]{32,}$/i.test(token) ? token : undefined;
@@ -258,7 +261,7 @@ function readToken(tokenPath: string): string | undefined {
 
 // Turnover can disqualify a reply. Unchanged files cannot prove that the
 // same app is connected. Older releases have no token file at all.
-function stamp(file: string): string | undefined {
+export function stamp(file: string): string | undefined {
   try {
     const info = statSync(file, { bigint: true, throwIfNoEntry: false });
     return info && `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;
@@ -276,8 +279,6 @@ function askBrain(
   replaced: () => boolean,
 ): Promise<BrainReply> {
   return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let bytes = 0;
     let connected = false;
     const socket = createConnection(socketPath);
     const finish = (reply: BrainReply) => {
@@ -294,21 +295,28 @@ function askBrain(
       if (replaced()) return finish({ kind: "replaced" });
       socket.write(`${JSON.stringify({ op: request, token })}\n`);
     });
-    // One JSON line per connection. Older helpers can send just the JSON and close.
-    const answer = () => finish(parseReply(port, Buffer.concat(chunks, bytes)));
-    socket.on("data", (chunk: Buffer) => {
-      const newline = chunk.indexOf(10);
-      const part = newline < 0 ? chunk : chunk.subarray(0, newline);
-      bytes += part.length;
-      if (bytes > MAX_REPLY_BYTES) return finish(unreadable());
-      chunks.push(part);
-      if (newline >= 0) answer();
-    });
-    socket.once("end", answer);
+    onAnswer(socket, (bytes) => finish(bytes ? parseReply(port, bytes) : unreadable()));
     socket.on("error", (error) =>
       finish(connected ? { kind: "error", message: error.message } : { kind: "no-brain" }),
     );
   });
+}
+
+/** Hands over the first line, or nothing when it is too long. Only the first call counts. */
+export function onAnswer(socket: Socket, answered: (bytes: Buffer | undefined) => void): void {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  // One JSON line per connection. Older helpers can send just the JSON and close.
+  const answer = () => answered(Buffer.concat(chunks, bytes));
+  socket.on("data", (chunk: Buffer) => {
+    const newline = chunk.indexOf(10);
+    const part = newline < 0 ? chunk : chunk.subarray(0, newline);
+    bytes += part.length;
+    if (bytes > MAX_REPLY_BYTES) return answered(undefined);
+    chunks.push(part);
+    if (newline >= 0) answer();
+  });
+  socket.once("end", answer);
 }
 
 function parseReply(port: number, bytes: Buffer): BrainReply {
