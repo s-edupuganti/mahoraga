@@ -352,12 +352,44 @@ function taskReceipt(event: ToolResultEvent, tool: "run_task" | "task_status") {
   }
 }
 
+// Pi reports Bash exit status separately from stdout. A successful process
+// settles this dispatch only. It cannot establish the effect on the screen.
+function shellCompleted(event: ToolResultEvent) {
+  const result = event.structuredContent;
+  if (!result || typeof result !== "object" || !("wall_time_seconds" in result)) return false;
+  const time = result.wall_time_seconds;
+  const [reply] = event.content;
+  return (
+    event.toolName === "bash" &&
+    event.isError === false &&
+    event.details === undefined &&
+    event.content.length === 1 &&
+    reply?.type === "text" &&
+    typeof reply.text === "string" &&
+    "output" in result &&
+    typeof result.output === "string" &&
+    reply.text === (result.output || "(no output)") &&
+    typeof time === "number" &&
+    Number.isFinite(time) &&
+    time >= 0 &&
+    isDeepStrictEqual(result, {
+      output: result.output,
+      truncated: false,
+      exit_code: 0,
+      wall_time_seconds: time,
+    })
+  );
+}
+
 /** One request only. Keep no text, screenshots or approvals. Each unresolved
  * dispatch has its own claim, even when an approved retry overlaps the original. */
 export function replayGuard() {
   const key = randomBytes(32);
   const digest = (text: string) => createHmac("sha256", key).update(text).digest("hex");
   const uncertain = new Map<string, number>();
+  // Like a task, a shell screen command can act anywhere. A missing
+  // result must protect both tools, including an equivalent Freefall edit.
+  const shellCalls = new WeakMap<object, string | null>();
   // A whole task can do any input. A lost start stays counted without an ID
   // and no later poll can claim it. IDs stay reserved even after completion.
   let outstanding = 0;
@@ -630,8 +662,8 @@ export function replayGuard() {
           if (earlier?.reason) check = earlier;
         }
       }
-      const taskHeld = outstanding > 0 || (awaitingMode && awaitingMode !== mode);
-      if (check?.reason || (!uncertain.size && !taskHeld)) return check;
+      const unresolved = outstanding > 0 || (awaitingMode && awaitingMode !== mode);
+      if (check?.reason || (!uncertain.size && !unresolved)) return check;
       const lines = actLines(event);
       // A shell command known to drive the screen can repeat any unresolved
       // input. Its target cannot be compared to a Freefall coordinate or field.
@@ -641,13 +673,25 @@ export function replayGuard() {
         (lines &&
           claims(lines, true).keys.some(
             (key) =>
-              taskHeld || uncertain.has(key) || (key.startsWith("click:") && nearbyClick(key)),
+              unresolved || uncertain.has(key) || (key.startsWith("click:") && nearbyClick(key)),
           ));
       return repeat
         ? { ...check, reason: "may repeat an earlier action whose result is unknown" }
         : check;
     },
-    dispatched(event: ToolCallEvent, mode?: ScreenMode, next?: Transition, before?: Transition) {
+    dispatched(
+      event: ToolCallEvent,
+      mode?: ScreenMode,
+      next?: Transition,
+      before?: Transition,
+      step = classifyToolCall(event.toolName, event.input, mode),
+    ) {
+      if (step.surface === "shell" && step.kind === "drive") {
+        outstanding++;
+        // Two dispatches sharing the same argument object are ambiguous.
+        shellCalls.set(event.input, shellCalls.has(event.input) ? null : signature(event));
+        return;
+      }
       if (mode && mode === awaitingMode) awaitingMode = undefined;
       const tool = screenToolName(event.toolName);
       if (tool === "run_task") {
@@ -698,6 +742,12 @@ export function replayGuard() {
     },
     received(event: ToolResultEvent, mode?: ScreenMode) {
       const tool = screenToolName(event.toolName);
+      if (shellCalls.has(event.input)) {
+        const issued = shellCalls.get(event.input);
+        shellCalls.set(event.input, null);
+        if (issued && issued === signature(event) && shellCompleted(event)) outstanding--;
+        return;
+      }
       const task = taskCalls.get(event.input);
       if (task) {
         taskCalls.delete(event.input);

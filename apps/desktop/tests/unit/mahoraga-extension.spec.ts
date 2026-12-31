@@ -126,6 +126,7 @@ async function load(
       isError = false,
       toolCallId = "t1",
       parentToolCallId?: string,
+      structuredContent?: unknown,
     ) =>
       handlers.get("tool_result")?.(
         {
@@ -138,7 +139,8 @@ async function load(
             type: "text",
             text: reply,
           })),
-          details: { server: "freefall" },
+          details: toolName === "bash" ? undefined : { server: "freefall" },
+          structuredContent,
           isError,
         },
         ctx(true),
@@ -234,7 +236,12 @@ test("a yes to a command that captures or drives the screen covers no ordinary c
   const click = `osascript -e 'tell application "System Events" to click button 1 of window 1'`;
   for (const first of ["screencapture a.png", click]) {
     const harness = await load("look");
-    await harness.call("bash", { command: first });
+    const input = { command: first };
+    await harness.call("bash", input);
+    await harness.result("bash", input, "(no output)", false, "t1", undefined, {
+      ...completedShell,
+      output: "",
+    });
     await harness.call("bash", { command: first });
     expect(harness.asked).toHaveLength(1);
     await harness.call("bash", { command: "npm install" });
@@ -1621,12 +1628,87 @@ const shellClick = {
   command: `osascript -e 'tell application "System Events" to click button 1 of window 1'`,
 };
 
+// Pi's built-in Bash reports process completion separately from command output.
+const completedShell = { exit_code: 0, output: "done", truncated: false, wall_time_seconds: 0.1 };
+
+test("a lost shell screen step protects shell and Freefall input without blocking recovery", async () => {
+  for (const parent of [undefined, "script"]) {
+    const h = await load("drive");
+    expect(await h.call("bash", { ...shellClick }, true, "first", parent)).toBeUndefined();
+    h.setAnswer(false);
+    expect(isHeld(await h.call("bash", { ...shellClick }))).toBe(true);
+    expect(h.asked[0]).toContain("repeat");
+    for (const tool of ["observe", "stop"])
+      expect(await h.call(screen(tool), {}, false)).toBeUndefined();
+    for (const command of ["pwd", "screencapture a.png"])
+      expect(await h.call("bash", { command }, false)).toBeUndefined();
+    for (const caller of [undefined, "fast", "work"])
+      expect(
+        isHeld(await h.call(screen("act"), { lines: ["click 10 20"] }, false, "retry", caller)),
+      ).toBe(true);
+    expect(isHeld(await h.call(screen("run_task"), { text: "Click the button" }, false))).toBe(
+      true,
+    );
+    expect(h.asked).toHaveLength(1);
+  }
+});
+
+test("only the matching successful shell exit settles its own screen input", async () => {
+  for (const fault of [
+    "error",
+    "lost",
+    "nonzero",
+    "copy",
+    "id",
+    "parent",
+    "changed",
+    "malformed",
+    "none",
+  ]) {
+    const h = await load("drive");
+    const input = { ...shellClick };
+    expect(await h.call("bash", input, true, "first", "script")).toBeUndefined();
+    const result =
+      fault === "nonzero"
+        ? { ...completedShell, exit_code: 1 }
+        : fault === "lost"
+          ? undefined
+          : fault === "malformed"
+            ? { exit_code: 0 }
+            : completedShell;
+    if (fault === "changed") input.command += " ";
+    await h.result(
+      "bash",
+      fault === "copy" ? { ...input } : input,
+      "done",
+      fault === "error",
+      fault === "id" ? "next" : "first",
+      fault === "parent" ? undefined : "script",
+      result,
+    );
+    const retry = await h.call(screen("act"), { lines: ["press tab"] }, false);
+    if (fault === "none") expect(retry).toBeUndefined();
+    else expect(isHeld(retry), fault).toBe(true);
+  }
+});
+
+test("a successful shell retry cannot discharge a lost call with the same ID", async () => {
+  const h = await load("drive");
+  const second = { ...shellClick };
+  expect(await h.call("bash", { ...shellClick })).toBeUndefined();
+  expect(await h.call("bash", second)).toBeUndefined();
+  await h.result("bash", second, "done", false, "t1", undefined, completedShell);
+  expect(h.asked).toHaveLength(1);
+  expect(isHeld(await h.call("bash", { ...shellClick }, false))).toBe(true);
+});
+
 test("shell replay after an unresolved screen step asks once per input, even after a Drive grant", async () => {
   // The side session calls the same raw tool under its screen_work parent.
   // The shell call belongs to the main thread. Only the hooks run here.
   for (const parent of [undefined, "fast", "work"]) {
     const h = await load("look");
     expect(await h.call("bash", shellClick)).toBeUndefined();
+    await h.result("bash", shellClick, "done", false, "t1", undefined, completedShell);
     h.setLevel("drive");
     const action = { lines: ["click 10 20"] };
     expect(await h.call(screen("act"), action, true, "first", parent)).toBeUndefined();
@@ -1667,6 +1749,7 @@ test("shell replay holds headless input but not reads, captures or an acknowledg
   const h = await load("drive");
   expect(await acknowledged(h, ["click 10 20"])).toBeUndefined();
   expect(await h.call("bash", shellClick, false)).toBeUndefined();
+  await h.result("bash", shellClick, "done", false, "t1", undefined, completedShell);
   expect(await h.call(screen("act"), { lines: ["press tab"] })).toBeUndefined();
   for (const command of ["pwd", "npm test", "screencapture a.png"])
     expect(await h.call("bash", { command }, false)).toBeUndefined();
@@ -1781,7 +1864,7 @@ test("codemode holds Return or a task launch if a prior nested screen input is s
   expect(
     isHeld(await h.call(screen("run_task"), { text: "Check the window" }, true, "job", "script")),
   ).toBe(true);
-  await h.result("bash", shellClick, "done", false, "click");
+  await h.result("bash", shellClick, "done", false, "click", "script", completedShell);
   expect(await h.call(screen("act"), input, true, "later", "script")).toBeUndefined();
 });
 
