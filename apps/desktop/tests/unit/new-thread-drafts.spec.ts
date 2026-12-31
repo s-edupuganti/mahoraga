@@ -35,6 +35,7 @@ test.beforeEach(async () => {
 });
 test.afterEach(async () => {
   mock.restoreAll();
+  mock.timers.reset();
   await rm(home, { recursive: true, force: true });
 });
 
