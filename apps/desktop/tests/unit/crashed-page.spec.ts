@@ -16,7 +16,7 @@ function open() {
       isSameDocument: false,
       ...how,
     });
-  reopenCrashedPage(
+  const page = reopenCrashedPage(
     Object.assign(contents, {
       isDestroyed: () => state.destroyed,
       loadURL: (url: string) => {
@@ -32,6 +32,7 @@ function open() {
     state,
     opened,
     navigate,
+    shows: page.shows,
     crash: async (reason = "crashed") => {
       contents.emit("render-process-gone", {}, { reason, exitCode: 5 });
       await new Promise((resolve) => setImmediate(resolve));
@@ -103,6 +104,23 @@ test("from the sentence a person opens the page, which then counts as the page a
   state.clock += 60_000;
   await crash();
   expect(opened).toEqual([ONCE, AGAIN, AGAIN, ONCE]);
+});
+
+test("it tells a page that comes back from one that does not", async () => {
+  const { crash, navigate, shows } = open();
+  expect(shows()).toBe("app");
+  await crash();
+  expect(shows()).toBe("app");
+  await crash();
+  expect(shows()).toBe("sentence");
+  navigate(APP, { isSameDocument: true });
+  navigate("pi-gui-extension://view/", { isMainFrame: false });
+  expect(shows()).toBe("sentence");
+  await crash();
+  expect(shows()).toBe("nothing");
+  // View > Reload.
+  navigate(APP);
+  expect(shows()).toBe("app");
 });
 
 for (const how of ["leaving", "destroyed"] as const)

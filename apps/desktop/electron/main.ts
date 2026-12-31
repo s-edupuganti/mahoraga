@@ -701,12 +701,12 @@ function createWindow(): BrowserWindow {
 function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
   const window = createWindow();
   const webContentsId = window.webContents.id;
-  windowOwner.add(window, sourceView);
-  themeManager.trackWindow(window);
-  reopenCrashedPage(window.webContents, {
+  const page = reopenCrashedPage(window.webContents, {
     url: appRendererUrl(),
     isLeaving: () => quitFlush !== "idle",
   });
+  windowOwner.add(window, page, sourceView);
+  themeManager.trackWindow(window);
 
   const forgetFocus = () => {
     terminalFocusedWebContentsIds.delete(webContentsId);

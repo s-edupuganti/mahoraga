@@ -10,6 +10,14 @@ interface CrashedPageOptions {
   readonly now?: () => number;
 }
 
+export interface CrashedPage {
+  /**
+   * What the window has or gets: the app, the sentence with its button, or nothing more until
+   * somebody reloads it.
+   */
+  readonly shows: () => "app" | "sentence" | "nothing";
+}
+
 /**
  * Opens a window's page again after its process ended. Why it ended makes no difference: the
  * window is empty until then, and opening the page touches nothing that runs. The page learns from
@@ -21,9 +29,9 @@ interface CrashedPageOptions {
 export function reopenCrashedPage(
   contents: WebContents,
   { url, isLeaving, now = () => performance.now() }: CrashedPageOptions,
-): void {
+): CrashedPage {
   let reopenedAt = Number.NEGATIVE_INFINITY;
-  let showsSentence = false;
+  let shows: ReturnType<CrashedPage["shows"]> = "app";
 
   const isSentence = (address: string) => new URL(address).searchParams.get("crashed") === "again";
   const open = (crashed: "once" | "again") => {
@@ -33,12 +41,13 @@ export function reopenCrashedPage(
   };
 
   contents.on("did-start-navigation", ({ url: address, isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) showsSentence = isSentence(address);
+    if (isMainFrame && !isSameDocument) shows = isSentence(address) ? "sentence" : "app";
   });
   contents.on("render-process-gone", () => {
+    if (shows === "sentence") shows = "nothing";
     // Electron is still clearing the old page away while it tells of this.
     setImmediate(() => {
-      if (contents.isDestroyed() || isLeaving() || showsSentence) return;
+      if (contents.isDestroyed() || isLeaving() || shows !== "app") return;
       if (now() - reopenedAt < LIMIT_MS) {
         open("again");
       } else {
@@ -47,4 +56,5 @@ export function reopenCrashedPage(
       }
     });
   });
+  return { shows: () => shows };
 }

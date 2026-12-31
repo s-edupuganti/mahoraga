@@ -7,6 +7,7 @@ import {
   actInWindow,
   crashWindow,
   createNamedThread,
+  emitTestSessionEvent,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
@@ -116,6 +117,8 @@ test("a crashed window comes back by itself with everything, and nothing happens
     const page = await harness.firstWindow();
     const window = windowOf(harness);
     await createNamedThread(page, "Counting");
+    const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+      await getDesktopState(page);
     await selectSidePanel(page, "Terminal");
     const terminal = page.getByTestId("integrated-terminal").locator(".xterm");
     await terminal.locator("textarea").focus();
@@ -188,11 +191,25 @@ test("a crashed window comes back by itself with everything, and nothing happens
     });
 
     await test.step("a second crash, while the page loads, ends in one sentence with one button", async () => {
-      await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      await harness.electronApp.evaluate(({ BrowserWindow }, channel) => {
         const { webContents } = BrowserWindow.fromId(1)!;
+        const updates: unknown[] = [];
+        Object.assign(globalThis, { updates });
+        const send = webContents.send.bind(webContents);
+        webContents.send = (to, ...values: unknown[]) => {
+          if (to === channel) updates.push(values[0]);
+          send(to, ...values);
+        };
+        webContents.on("did-start-navigation", ({ url }) => {
+          if (url.endsWith("?crashed=again")) updates.length = 0;
+        });
         webContents.once("dom-ready", () => webContents.forcefullyCrashRenderer());
         webContents.reload();
-      });
+      }, desktopIpc.selectedTranscriptChanged);
+      const updates = () =>
+        harness.electronApp.evaluate(
+          () => (globalThis as unknown as { updates: { transcript?: unknown[] }[] }).updates,
+        );
       await expect
         .poll(() => window.text("shell-status-card"), { timeout: 20_000 })
         .toContain("keeps crashing");
@@ -202,10 +219,21 @@ test("a crashed window comes back by itself with everything, and nothing happens
           `[...document.querySelectorAll('[data-testid="shell-status-card"] button')].map((b) => b.innerText)`,
         ),
       ).toEqual(["Open it again"]);
+      // This page has no thread, so it is sent none, also when the agent goes on.
+      await emitTestSessionEvent(harness, {
+        type: "assistantDelta",
+        sessionRef: { workspaceId, sessionId },
+        timestamp: new Date().toISOString(),
+        text: "And one more.",
+      });
+      expect(await updates()).toEqual([]);
       await window.click("hydrate-retry");
       await expect
         .poll(() => window.text("transcript"), { timeout: 20_000 })
-        .toContain("All counted.");
+        .toMatch(/All counted\.[^]*And one more\./);
+      expect(await updates()).toEqual([
+        expect.objectContaining({ sessionId, transcript: expect.any(Array) }),
+      ]);
       expect(await window.text("crash-notice")).toBe("");
       expect([await count(), asked()]).toEqual([1, 2]);
     });
@@ -297,6 +325,89 @@ test("a crash neither closes a question nor loses an answer, and does not hold u
     });
   } finally {
     if (!closed) await close();
+  }
+});
+
+test("a question stays open while a window can still show it, and no longer", async () => {
+  test.setTimeout(120_000);
+  const { harness, asked, count, close } = await openApp("last-window");
+  try {
+    const page = await harness.firstWindow();
+    const window = windowOf(harness);
+    await createNamedThread(page, "Counting");
+    await page.getByTestId("composer").fill(ASK);
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("extension-dialog")).toContainText(COMMAND);
+    await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      // Background tests hide their windows, and nobody sees a question in a hidden one.
+      BrowserWindow.fromId(1)!.isVisible = () => true;
+    });
+    /** Opens the thread in another window, does something to the first, and closes the other. */
+    const closeOtherAfter = async (then: () => Promise<unknown>) => {
+      const opened = harness.electronApp.waitForEvent("window");
+      await harness.electronApp.evaluate(
+        ({ BrowserWindow }, modifier) => {
+          BrowserWindow.fromId(1)!.webContents.sendInputEvent({
+            type: "keyDown",
+            keyCode: "n",
+            modifiers: [modifier, "shift"],
+          });
+        },
+        process.platform === "darwin" ? ("meta" as const) : ("control" as const),
+      );
+      const other = await opened;
+      await expect(other.getByTestId("extension-dialog")).toContainText(COMMAND);
+      await then();
+      const gone = other.waitForEvent("close");
+      await harness.electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()
+          .find(({ id }) => id !== 1)!
+          .close(),
+      );
+      await gone;
+    };
+    const questionIsOpen = async () => {
+      await expect
+        .poll(() => window.text("extension-dialog"), { timeout: 20_000 })
+        .toContain(COMMAND);
+      expect([await count(), asked()]).toEqual([0, 1]);
+    };
+    const keepsCrashing = async () => {
+      await window.crash();
+      await expect
+        .poll(() => window.text("shell-status-card"), { timeout: 20_000 })
+        .toContain("keeps crashing");
+    };
+
+    await test.step("an ordinary reload keeps it", async () => {
+      await closeOtherAfter(() =>
+        harness.electronApp.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.fromId(1)!.webContents.reload(),
+        ),
+      );
+      await questionIsOpen();
+    });
+
+    await test.step("so does the page with the button", async () => {
+      await window.crash();
+      await questionIsOpen();
+      await closeOtherAfter(keepsCrashing);
+      expect([await count(), asked()]).toEqual([0, 1]);
+      await window.click("hydrate-retry");
+      await questionIsOpen();
+    });
+
+    await test.step("with nothing left in the window, closing the other one closes the question", async () => {
+      await closeOtherAfter(async () => {
+        await keepsCrashing();
+        await window.crash();
+        expect(asked()).toBe(1);
+      });
+      await expect.poll(asked).toBe(2);
+      expect(await count()).toBe(0);
+    });
+  } finally {
+    await close();
   }
 });
 

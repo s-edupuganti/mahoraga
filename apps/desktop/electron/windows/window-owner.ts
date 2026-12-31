@@ -10,6 +10,7 @@ import type {
 import { selectedTranscriptPatch } from "../../contracts/desktop-state";
 import { desktopIpc } from "../../contracts/ipc";
 import { SerializedActionQueue } from "./action-queue";
+import type { CrashedPage } from "./crashed-page";
 
 interface WindowViewState {
   readonly selectedWorkspaceId: string;
@@ -80,6 +81,7 @@ export class WindowOwner {
   private readonly lastPublishedCatalog = new Map<number, DesktopAppState["runtimeByWorkspace"]>();
   private readonly windows = new Set<BrowserWindow>();
   private readonly windowIds = new WeakMap<BrowserWindow, number>();
+  private readonly pages = new WeakMap<BrowserWindow, CrashedPage>();
   private readonly views = new Map<number, WindowViewState>();
   private readonly stopPublishingState = new Map<number, () => void>();
   private readonly stopPublishingTranscript = new Map<number, () => void>();
@@ -96,8 +98,9 @@ export class WindowOwner {
     private readonly options: WindowOwnerOptions = {},
   ) {}
 
-  add(window: BrowserWindow, sourceView?: DesktopAppViewState): void {
+  add(window: BrowserWindow, page: CrashedPage, sourceView?: DesktopAppViewState): void {
     const webContentsId = window.webContents.id;
+    this.pages.set(window, page);
     this.windows.add(window);
     this.windowIds.set(window, webContentsId);
     this.setView(webContentsId, this.resolveView(sourceView));
@@ -226,8 +229,9 @@ export class WindowOwner {
   }
 
   private showsSession(window: BrowserWindow, sessionRef: SessionRef): boolean {
-    // One whose page crashed comes back to its thread, and to the question that is open there.
-    if (window.isDestroyed()) return false;
+    // One whose page crashed comes back to its thread, and to the question that is open there. One
+    // that has nothing left does not.
+    if (window.isDestroyed() || this.pages.get(window)?.shows() === "nothing") return false;
     const view = this.views.get(window.webContents.id);
     return (
       view?.activeView === "threads" &&
@@ -584,7 +588,8 @@ export class WindowOwner {
       stopPublishing();
     });
     window.webContents.on("did-finish-load", () => {
-      if (!recovering) {
+      // The page that says the window keeps crashing has no use for a thread.
+      if (!recovering || this.pages.get(window)?.shows() !== "app") {
         return;
       }
       recovering = false;
