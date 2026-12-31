@@ -520,7 +520,9 @@ export function replayGuard() {
     // field. Keep both interpretations of element echoes in lockstep, never
     // a Cartesian product. At most 12 lines, only digests leave this call.
     const edits: { field: number | undefined; short: string; full: string }[] = [];
-    const held = new Set<string>();
+    // A release of all keys can also finish a drag. Remember whether
+    // each outstanding hold in this batch is a printable key.
+    const held = new Map<string, boolean>();
     // A joined edit adds only fragments crossing a line boundary. Do not
     // invent substrings inside a physical chord or broaden a retry's keys.
     function joined(value: string, first: string, last: string) {
@@ -551,8 +553,15 @@ export function replayGuard() {
       // across printable holds seen in this batch, never a mouse release.
       if (verb === "release") {
         const [key] = physicalKeys(verb, args);
-        if (key && held.delete(key)) return [];
-        if (key === "all") held.clear();
+        if (key === "all") {
+          const onlyPrintable = held.size > 0 && [...held.values()].every(Boolean);
+          held.clear();
+          if (onlyPrintable) return [];
+        } else if (key) {
+          const printable = held.get(key);
+          held.delete(key);
+          if (printable) return [];
+        }
       }
       const physical = (verb === "press" && !args.startsWith("#")) || verb === "hold";
       if (!physical && verb !== "type" && verb !== "wait") edits.length = 0;
@@ -568,6 +577,7 @@ export function replayGuard() {
         if (verb === "drag") return [digest(verb), "click:" + (pixelPair(args) ?? "*")];
         if (verb === "hold") {
           edits.length = 0;
+          held.set("mouse", false);
           // Only a move immediately before the hold in this batch gives us
           // an intended pixel. A separate call has no reliable cursor position.
           const before = parseScreenCommandLine(lines[i - 1] ?? "");
@@ -610,11 +620,11 @@ export function replayGuard() {
           if (key !== main) keys.push("edit:modified");
           if (key === main || /^shift\+[a-z]$/.test(key)) printable.set(key, glyph);
         }
+        if (verb === "hold") held.set(presses[0]!, printable.has(presses[0]!));
         if (!printable.size) {
           edits.length = 0;
           return keys;
         }
-        if (verb === "hold") held.add(presses[0]!);
         // Freefall sends the main keys in order. A Tab or other boundary
         // ends one run, leaving the next free to join only later input.
         const seen = new Set<string>();

@@ -2421,6 +2421,27 @@ test("a late receipt after a denied Return cannot release the hold", async () =>
   expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
 });
 
+test("release all joins printable edits without blocking releases or settled repeats", async () => {
+  const act = screen("act");
+  for (const settled of [false, true]) {
+    const h = await load("drive");
+    h.setAnswer(false);
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    const input = { lines: ["hold a", "release all", "press b"] };
+    expect(await h.call(act, input)).toBeUndefined();
+    if (settled)
+      await h.result(
+        act,
+        input,
+        input.lines.map((line) => line + " (ok)"),
+      );
+    expect(await h.call(act, { lines: ["release all"] })).toBeUndefined();
+    expect(h.asked).toEqual([]);
+    expect(isHeld(await h.call(act, { lines: ['type "ab"'] }))).toBe(!settled);
+    expect(h.asked).toHaveLength(settled ? 0 : 1);
+  }
+});
+
 test("an unanswered act cannot be repeated under another spelling, even after a new frame", async () => {
   for (const [lines, again] of [
     [["click １０ ２０"], ["double click(10, 20)"]],
