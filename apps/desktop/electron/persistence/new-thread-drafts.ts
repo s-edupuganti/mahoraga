@@ -15,6 +15,8 @@ type Saved = Omit<StartThreadInput, "attachments"> & {
   readonly draftId: string;
   /** Every set of attachments has a file of its own, so words are never paired with another's. */
   readonly attachmentsIn?: string;
+  /** Files of attachments that could not be read. They stay whatever happens. */
+  readonly unread?: readonly string[];
   readonly savedAt: number;
   /** The thread it was sent to, until that thread is known to have it on disk. */
   readonly sentTo?: SessionRef;
@@ -45,8 +47,10 @@ export class NewThreadDrafts {
     string,
     { readonly id: string; readonly text: string; readonly attachments: Attachments }
   >();
-  /** Drafts whose attachments could not be read. Those files stay whatever happens. */
-  private readonly unread = new Set<string>();
+  /** Attachments that are not on disk yet. When that fails, the next save has to bring them. */
+  private readonly waiting = new Map<string, { readonly in: string; readonly all: Attachments }>();
+  /** The attachments' file that the draft on disk names. */
+  private readonly stored = new Map<string, string | undefined>();
   private readonly writing = new Map<string, Promise<void>>();
   private readonly checking = new Map<string, Promise<void>>();
 
@@ -67,7 +71,7 @@ export class NewThreadDrafts {
     const id = draft.draftId;
     if (this.sent.has(id)) return;
     this.show(id, windowId);
-    const before = this.drafts.get(id)?.attachmentsIn;
+    const { attachmentsIn: before, unread } = this.drafts.get(id) ?? {};
     const attachmentsIn = !attachments
       ? before
       : attachments.length > 0
@@ -78,18 +82,11 @@ export class NewThreadDrafts {
       ...rest,
       savedAt: Date.now(),
       ...(attachmentsIn ? { attachmentsIn } : {}),
+      ...(unread ? { unread } : {}),
     };
-    this.drafts.set(id, saved);
-    await this.write(id, async () => {
-      if (attachments && attachmentsIn) {
-        const file = this.file(id, attachmentsIn);
-        await writeFileAtomicQueued(file, JSON.stringify(attachments), (value) => value);
-      }
-      await this.writeDraft(saved);
-      // Only now does nothing on disk belong to the attachments before.
-      if (before && before !== attachmentsIn && !this.unread.has(id))
-        await rm(this.file(id, before), { force: true });
-    });
+    if (attachments && attachmentsIn) this.waiting.set(id, { in: attachmentsIn, all: attachments });
+    else if (attachments) this.waiting.delete(id);
+    await this.change(saved);
   }
 
   /**
@@ -118,7 +115,7 @@ export class NewThreadDrafts {
       (onlyThere ? undefined : free[0]);
     if (!found) return undefined;
     this.show(found.draftId, windowId);
-    const { attachmentsIn, savedAt: _at, sentTo: _to, sentAs: _as, ...draft } = found;
+    const { attachmentsIn, unread: _un, savedAt: _at, sentTo: _to, sentAs: _as, ...draft } = found;
     const attachments = attachmentsIn
       ? await this.readAttachments(draft.draftId, attachmentsIn)
       : [];
@@ -175,7 +172,7 @@ export class NewThreadDrafts {
     // By now Pi has saved everything of the turn.
     pi.on("turn_end", (_event, ctx) => {
       this.removeArrived(ctx.sessionManager.getSessionId()).catch(() => {
-        console.error("[new-thread-drafts] a sent draft could not be removed");
+        console.error("[new-thread-drafts] sent drafts could not be looked for");
       });
     });
   }
@@ -210,16 +207,24 @@ export class NewThreadDrafts {
   private async checkArrived(sessionId: string): Promise<void> {
     for (const { draftId: id, sentTo, sentAs } of [...this.drafts.values()])
       if (sentTo && sentAs && (!sessionId || sentTo.sessionId === sessionId))
-        if (await isInFile(await this.fileOf(sentTo), sentAs)) await this.remove(id);
+        try {
+          if (await isInFile(await this.fileOf(sentTo), sentAs)) await this.remove(id);
+        } catch {
+          console.error(`[new-thread-drafts] ${id} stays: it could not be looked for or removed`);
+        }
   }
 
   private async remove(id: string): Promise<void> {
+    const unread = this.drafts.get(id)?.unread ?? [];
     this.drafts.delete(id);
+    this.waiting.delete(id);
     const folder = path.join(this.root, id);
     await this.write(id, async () => {
-      if (this.unread.has(id)) {
-        for (const name of ["draft.json", "draft.json.bak"])
-          await rm(path.join(folder, name), { force: true });
+      this.stored.delete(id);
+      if (unread.length > 0) {
+        for (const name of await readdir(folder))
+          if (!unread.includes(name))
+            await rm(path.join(folder, name), { recursive: true, force: true });
         return;
       }
       // Renamed first: if the app ends in between, the next start knows that this one was to go.
@@ -236,8 +241,12 @@ export class NewThreadDrafts {
   }
 
   private change(saved: Saved): Promise<void> {
-    this.drafts.set(saved.draftId, saved);
-    return this.write(saved.draftId, () => this.writeDraft(saved));
+    const id = saved.draftId;
+    this.drafts.set(id, saved);
+    return this.write(id, async () => {
+      // One that was changed again meanwhile is written with that change.
+      if (this.drafts.get(id) === saved) await this.writeDraft(saved);
+    });
   }
 
   /** The changes to one draft, in the order they were asked for. */
@@ -251,9 +260,21 @@ export class NewThreadDrafts {
     return done;
   }
 
-  private writeDraft(saved: Saved): Promise<void> {
-    const file = this.file(saved.draftId, "draft.json");
-    return writeFileAtomicQueued(file, JSON.stringify(saved), (value) => value);
+  private async writeDraft(saved: Saved): Promise<void> {
+    const { draftId: id, attachmentsIn, unread } = saved;
+    const write = (name: string, value: unknown) =>
+      writeFileAtomicQueued(this.file(id, name), JSON.stringify(value), (existing) => existing);
+    const waiting = this.waiting.get(id);
+    if (waiting) {
+      await write(waiting.in, waiting.all);
+      if (this.waiting.get(id) === waiting) this.waiting.delete(id);
+    }
+    await write("draft.json", saved);
+    // Only now does nothing on disk belong to the attachments before.
+    const before = this.stored.get(id);
+    this.stored.set(id, attachmentsIn);
+    if (before && before !== attachmentsIn && !unread?.includes(before))
+      await rm(this.file(id, before), { force: true });
   }
 
   private async readAttachments(id: string, name: string): Promise<Attachments | undefined> {
@@ -261,8 +282,12 @@ export class NewThreadDrafts {
     try {
       return decodeAttachments((await readJsonWithBackup(this.file(id, name))).value);
     } catch {
-      this.unread.add(id);
       console.error(`[new-thread-drafts] the attachments of ${id} cannot be read, and stay`);
+      const draft = this.drafts.get(id);
+      if (draft && !draft.unread?.includes(name))
+        await this.change({ ...draft, unread: [...(draft.unread ?? []), name] }).catch(() => {
+          console.error(`[new-thread-drafts] ${id} could not be noted as such`);
+        });
       return undefined;
     }
   }
@@ -275,15 +300,15 @@ export class NewThreadDrafts {
         if (REMOVED.test(name)) await rm(folder, { recursive: true, force: true });
         if (!DRAFT.test(name)) continue;
         const { value } = await readJsonWithBackup(this.file(name, "draft.json"));
-        this.drafts.set(name, decodeSaved(value, name));
+        const saved = decodeSaved(value, name);
+        this.drafts.set(name, saved);
+        this.stored.set(name, saved.attachmentsIn);
       } catch {
         console.error(`[new-thread-drafts] ${name} is not a whole draft, and stays as it is`);
       }
     }
     // What is not found in its thread is a draft again.
-    await this.removeArrived().catch(() => {
-      console.error("[new-thread-drafts] a sent draft could not be removed");
-    });
+    await this.removeArrived();
   }
 
   private file(id: string, name: string): string {
@@ -347,6 +372,7 @@ function decodeSaved(value: unknown, id: string): Saved {
     typeof saved.prompt !== "string" ||
     typeof saved.savedAt !== "number" ||
     (saved.attachmentsIn !== undefined && !ATTACHMENTS.test(saved.attachmentsIn)) ||
+    (saved.unread !== undefined && !saved.unread.every?.((name) => ATTACHMENTS.test(name))) ||
     typeof (saved.sentTo?.sessionId ?? "") !== "string" ||
     (saved.environment !== "local" && saved.environment !== "worktree") ||
     !optional.every((each) => each === undefined || typeof each === "string") ||

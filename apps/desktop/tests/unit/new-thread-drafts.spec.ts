@@ -317,6 +317,46 @@ test("words never come back with the pictures of another save, wherever the app 
   }
 });
 
+test("words that are saved after their pictures failed bring the pictures along", async () => {
+  const drafts = opened();
+  const old = written({ prompt: "Old words", attachments: [picture("OLD")] });
+  await drafts.save(old, FIRST);
+  const rename = files.rename;
+  let full = true;
+  mock.method(files, "rename", async (from: string, to: string) => {
+    if (full && basename(to).startsWith("attachments")) {
+      full = false;
+      throw new Error("No space left");
+    }
+    return rename(from, to);
+  });
+  const next = { ...old, prompt: "New words", attachments: [picture("NEW")] };
+  const { attachments: _same, ...words } = { ...next, prompt: "New words, and more" };
+  const failed = drafts.save(next, FIRST);
+  // The page does not know yet that the pictures before did not get there.
+  const later = failed.catch(() => drafts.save(words, FIRST));
+  await expect(failed).rejects.toThrow("No space left");
+  await later;
+  expect(await take(opened())).toEqual({ ...words, attachments: next.attachments });
+  expect((await onDisk()).filter((name) => name.includes("attachments"))).toHaveLength(1);
+});
+
+test("a thread's file that cannot be read is no proof, and does not stop the rest", async () => {
+  const logged = mock.method(console, "error", () => {});
+  const drafts = opened();
+  const draft = await sent(drafts, { attachments: [picture()] });
+  await pi(drafts).say({ text: SECRET, images: imagesOf([picture()]) }, { saves: "nothing" });
+  await mkdir(sessionFile(thread.sessionId));
+  const other = written({ prompt: "Typed as the app quits", rootWorkspaceId: "other" });
+  const saving = drafts.save(other, SECOND);
+  await drafts.settled();
+  await saving;
+  const next = opened();
+  expect(await take(next, { rootWorkspaceId: "folder", onlyThere: true })).toEqual(draft);
+  expect(await take(next, { rootWorkspaceId: "other", onlyThere: true })).toEqual(other);
+  expect(logged.mock.calls.flatMap(({ arguments: given }) => given).join()).not.toContain(SECRET);
+});
+
 test("nothing is removed that is not known to be done with", async () => {
   const logged = mock.method(console, "error", () => {});
   const good = written({ attachments: [picture()] });
@@ -362,9 +402,9 @@ test("pictures that cannot be read are not passed over in silence, and stay", as
   const { attachments: _none, ...words } = draft;
   await drafts.save({ ...words, prompt: "Only the words were changed" }, FIRST);
   await drafts.save({ ...draft, attachments: [picture("NEW")] }, FIRST);
-  await drafts.save({ ...draft, prompt: "", attachments: [] }, FIRST);
-  expect(await onDisk()).toContain(pictures);
-  expect((await onDisk()).filter((name) => name.includes("draft.json"))).toEqual([]);
+  // Also when the app was opened again before the person clears it.
+  await opened().save({ ...draft, prompt: "", attachments: [] }, FIRST);
+  expect(await onDisk()).toEqual([draft.draftId, pictures]);
   expect(logged.mock.calls.flatMap(({ arguments: given }) => given).join()).not.toContain(SECRET);
 });
 
