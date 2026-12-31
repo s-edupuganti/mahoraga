@@ -496,12 +496,10 @@ export function replayGuard() {
     if (head.length > limit) {
       const start = head.slice(0, limit).join("");
       const end = tail.slice(-limit).join("");
-      // Exactly 16 scalars generated only a whole key on the individual
-      // line. A longer retry crossing that boundary needs an end key too.
-      if (!joined?.first.startsWith(start) || joined.first === start)
-        keys.push(digest((literal ? "exact-start:" : "start:") + start));
-      if (!joined?.last.endsWith(end) || joined.last === end)
-        keys.push(digest((literal ? "exact-end:" : "end:") + end));
+      // A retry can cross a line even when its 16-scalar fingerprint fits
+      // entirely inside a physical chord, which has only a whole-edit key.
+      keys.push(digest((literal ? "exact-start:" : "start:") + start));
+      keys.push(digest((literal ? "exact-end:" : "end:") + end));
     }
     if (retry) return keys;
     // Don't manufacture a plain field value by cutting off a literal

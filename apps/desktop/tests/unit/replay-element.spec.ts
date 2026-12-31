@@ -761,6 +761,41 @@ test("combined edit ends cross line boundaries only within the same target", () 
   }
 });
 
+test("a long physical run protects a typed retry crossing either end of the run", () => {
+  for (const [first, last, retry, unrelated] of [
+    [
+      "press a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q",
+      'type "rst"',
+      "abcdefghijklmnopqr",
+      "xbcdefghijklmnopqr",
+    ],
+    [
+      'type "abc"',
+      "press d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t",
+      "cdefghijklmnopqrst",
+      "cdefghijklmnopqrsx",
+    ],
+    [
+      "press shift+a+2+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q",
+      'type "rst"',
+      "A@CDEFGHIJKLMNOPQr",
+      "A2CDEFGHIJKLMNOPQr",
+    ],
+  ] as const) {
+    const guard = replayGuard();
+    const original = act(first, last);
+    const check = (text: string) => guard.check(undefined, act(`type "${text}"`), "drive")?.reason;
+    guard.dispatched(original, "drive");
+    expect.soft(check(retry), retry).toContain("unknown");
+    expect.soft(check(unrelated), unrelated).toBeUndefined();
+    guard.received(result(original, first + " (ok)", last + " (ok)"), "drive");
+    expect.soft(check(retry), retry).toBeUndefined();
+
+    guard.dispatched(act(first, "press tab", last), "drive");
+    expect.soft(check(retry), retry).toBeUndefined();
+  }
+});
+
 test("a combined retry compares contiguous edits that can share a field", () => {
   for (const [lines, retry, held] of [
     [['type "Dear "', 'note "progress"', 'type "Sam"'], "Dear Sam", true],
