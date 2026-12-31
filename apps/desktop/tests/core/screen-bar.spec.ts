@@ -32,10 +32,14 @@ const commandUntil = (name: string) => ({
   args: { command: `for i in $(seq 600); do [ -e ${name} ] && break; sleep 0.05; done` },
 });
 
+/** Of the window with this id, or of the app's one full window. */
 const placeOf = ({ electronApp }: DesktopHarness, id?: number) =>
   electronApp.evaluate(({ BrowserWindow, screen: displays }, windowId) => {
-    const window =
-      windowId === undefined ? BrowserWindow.getAllWindows()[0]! : BrowserWindow.fromId(windowId)!;
+    const window = BrowserWindow.getAllWindows().find((candidate) =>
+      windowId === undefined
+        ? !candidate.webContents.getURL().includes("screen-bar.html")
+        : candidate.id === windowId,
+    )!;
     const bounds = window.getBounds();
     const area = displays.getDisplayMatching(bounds).workArea;
     return {

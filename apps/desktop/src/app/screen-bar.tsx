@@ -85,7 +85,7 @@ function ScreenBar({
         <LoadingWheel />
         <span className="screen-bar__text">
           {thread === undefined ? null : (
-            <span id={threadId} className="screen-bar__thread" dir="auto">
+            <span id={threadId} className="screen-bar__thread" dir="auto" title={thread}>
               {thread}
             </span>
           )}

@@ -17,7 +17,6 @@ export function openScreenBarWindow(
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
-    skipTaskbar: true,
     show: false,
     acceptFirstMouse: true,
     title: "Mahoraga",
