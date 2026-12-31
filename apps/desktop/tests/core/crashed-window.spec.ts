@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import type { SessionDriverEvent } from "@pi-gui/session-driver";
 import { desktopCommands, desktopIpc } from "../../contracts/ipc";
 import {
   actInWindow,
@@ -708,6 +709,93 @@ test("a person in front of the page with the button is told what the agent does"
       .toContain("keeps crashing");
     await emitCompletedEvent(harness, session, "Unseen");
     await expect.poll(notifications).toContain("Agent finished responding");
+  } finally {
+    await close();
+  }
+});
+
+test("what the agent does between two pages is told, and the next page goes on with it", async () => {
+  test.setTimeout(120_000);
+  const { harness, notifications, close } = await openApp("between-pages");
+  try {
+    const page = await harness.firstWindow();
+    const window = windowOf(harness);
+    const session = await createThread(page, "Between");
+    const bodies = async () =>
+      (await notifications())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => (JSON.parse(line) as { body: string }).body);
+    await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      // Background tests hide their windows. This one counts as the one in front.
+      Object.assign(BrowserWindow.fromId(1)!, { isVisible: () => true, isFocused: () => true });
+    });
+    for (const how of ["reload", "crash"] as const) {
+      await test.step(`after a ${how}`, async () => {
+        const told = (await bodies()).length;
+        const at = { sessionRef: session.sessionRef, timestamp: new Date().toISOString() };
+        const snapshot = {
+          ref: session.sessionRef,
+          workspace: session.workspace,
+          title: session.title,
+          status: "idle",
+          updatedAt: at.timestamp,
+        } as const;
+        const question = `Go on after the ${how}?`;
+        const events: SessionDriverEvent[] = [
+          { ...at, type: "runCompleted", runId: how, snapshot },
+          {
+            ...at,
+            type: "hostUiRequest",
+            request: {
+              kind: "confirm",
+              requestId: how,
+              title: question,
+              message: "Say yes or no.",
+            },
+          },
+        ];
+        await harness.electronApp.evaluate(
+          ({ BrowserWindow }, [leave, during]) => {
+            const { webContents } = BrowserWindow.fromId(1)!;
+            const { __PI_APP_TEST_HOOKS: hooks } = globalThis as unknown as {
+              __PI_APP_TEST_HOOKS: { emitSessionEvent: (event: unknown) => Promise<void> };
+            };
+            // The next page is there and not ready. Real Electron can still tell of the one before
+            // now: that it was ready, or that it broke off, also if it had the same address.
+            webContents.once("did-navigate", (_event, address) => {
+              const code = [-355, "ERR_INCOMPLETE_CHUNKED_ENCODING"] as const;
+              webContents.emit("dom-ready", {});
+              webContents.emit("did-fail-load", {}, ...code, address, true, 0, 0);
+              for (const event of during) hooks.emitSessionEvent(event).catch(console.error);
+            });
+            if (leave === "reload") webContents.reload();
+            else webContents.forcefullyCrashRenderer();
+          },
+          [how, events] as const,
+        );
+        await expect
+          .poll(async () => (await bodies()).slice(told).sort())
+          .toEqual(["Agent finished responding", question]);
+
+        await expect
+          .poll(() => window.text("extension-dialog"), { timeout: 20_000 })
+          .toContain(question);
+        await emitTestSessionEvent(harness, {
+          ...at,
+          type: "assistantDelta",
+          text: `Still here after the ${how}.`,
+        });
+        await expect
+          .poll(() => window.text("transcript"))
+          .toContain(`Still here after the ${how}.`);
+        // A person sees it now, so it does not stay unread.
+        await expect.poll(() => window.text(".session-row__status--unseen")).toBe("");
+        expect(await window.text("extension-dialog")).toContain(question);
+        await window.click("extension-dialog-confirm");
+        await expect.poll(() => window.text("extension-dialog")).toBe("");
+      });
+    }
   } finally {
     await close();
   }
