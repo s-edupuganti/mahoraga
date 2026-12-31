@@ -1146,6 +1146,7 @@ export class SessionSupervisor {
       await this.persistSnapshot(record);
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
+      if (runId) return this.startFailed(record, runId, error);
       record.promptStarting = false;
       throw error;
     }
@@ -1247,19 +1248,13 @@ export class SessionSupervisor {
       // A card button's command failing says nothing about the thread, which may be mid-run:
       // leave its state alone and let the app report the failure.
       if (input.extensionCommandOnly) throw error;
-      if (!isQueuedMessage) {
+      if (runId) return this.startFailed(record, runId, error);
+      if (isExtensionCommand) {
         record.runningRunId = undefined;
-      }
-      if (!isQueuedMessage && !isExtensionCommand) {
-        record.promptStarting = false;
-        // A prompt that failed before a run started has no turn end to run the reload.
-        this.whenIdle(record);
-      }
-      if (isQueuedMessage) {
+        record.status = "idle";
+      } else if (record.session?.isStreaming || isRecordBusy(record)) {
         // The run may have settled while the message waited to be queued.
-        if (record.session?.isStreaming || isRecordBusy(record)) record.status = "running";
-      } else {
-        record.status = isExtensionCommand ? "idle" : "failed";
+        record.status = "running";
       }
       record.updatedAt = nowIso();
       record.preview = error instanceof Error ? error.message : String(error);
@@ -1269,11 +1264,42 @@ export class SessionSupervisor {
         sessionRef: record.ref,
         timestamp: nowIso(),
         error: toSessionErrorInfo(error, "SEND_FAILED"),
-        ...(runId ? { runId } : {}),
       });
       await this.emit(record, sessionUpdatedEvent(record));
       throw error;
     }
+  }
+
+  /** The turn of this start ended or never began. One that something else started goes on. */
+  private async startFailed(
+    record: ManagedSessionRecord,
+    runId: string,
+    error: unknown,
+  ): Promise<never> {
+    const ended = !record.session?.isStreaming;
+    record.promptStarting = false;
+    if (ended) {
+      record.runningRunId = undefined;
+      record.status = "failed";
+      // A Stop was for this start, and there is nothing left to stop.
+      record.cancellationRequested = false;
+      record.abortOnRunStart = false;
+    }
+    record.updatedAt = nowIso();
+    record.preview = error instanceof Error ? error.message : String(error);
+    // A prompt that failed before a run started has no turn end to run the reload.
+    this.whenIdle(record);
+    await this.tryPersistSnapshot(record);
+    if (ended)
+      await this.emit(record, {
+        type: "runFailed",
+        sessionRef: record.ref,
+        timestamp: record.updatedAt,
+        error: toSessionErrorInfo(error, "SEND_FAILED"),
+        runId,
+      });
+    await this.emit(record, sessionUpdatedEvent(record));
+    throw error;
   }
 
   /**
@@ -1446,10 +1472,11 @@ export class SessionSupervisor {
         } catch (error) {
           if (!isMessageSent(error) && !record.closed) {
             // pi does not have it: back to the front, and no more starts until the person acts.
+            const returned = { ...starting, mode: "followUp" as const };
             await this.changeQueue(record, () => {
               record.startedQueuedMessageIds.delete(starting.id);
               record.queuedStartFailed = true;
-              record.queuedMessages = [starting, ...record.queuedMessages];
+              record.queuedMessages = [returned, ...record.queuedMessages];
             });
             // What pi told of its start is still on its way, and shows the queue without it.
             await record.eventQueue;
@@ -1459,7 +1486,7 @@ export class SessionSupervisor {
               type: "queuedMessageReturned",
               sessionRef: record.ref,
               timestamp: record.updatedAt,
-              message: starting,
+              message: returned,
             });
             await this.emit(record, sessionUpdatedEvent(record));
           }
@@ -2762,7 +2789,7 @@ export class SessionSupervisor {
       record.eventQueue,
       async () => {
         if (options?.persistSnapshot !== false) {
-          await this.persistSnapshot(record);
+          await this.tryPersistSnapshot(record);
         }
         for (const event of events) {
           await this.emit(record, event);

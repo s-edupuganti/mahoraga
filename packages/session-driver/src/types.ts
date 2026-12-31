@@ -230,7 +230,7 @@ export interface QueuedMessageStartedEvent extends SessionEventBase {
   readonly message: SessionQueuedMessage;
 }
 
-/** It could not be sent after it started, and waits in the queue again. */
+/** It could not be sent after it started, and waits in the queue again, for a turn of its own. */
 export interface QueuedMessageReturnedEvent extends SessionEventBase {
   readonly type: "queuedMessageReturned";
   readonly message: SessionQueuedMessage;

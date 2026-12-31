@@ -238,9 +238,8 @@ export function applyTimelineEvent(
       appendQueuedUserMessage(transcriptCache, event.sessionRef, event.message);
       return;
     case "queuedMessageReturned": {
-      // A waiting steer is shown here and not above the box, so its row stays.
       const index = transcript.findIndex((item) => item.id === event.message.id);
-      if (index >= 0 && event.message.mode === "followUp") transcript.splice(index, 1);
+      if (index >= 0) transcript.splice(index, 1);
       break;
     }
     case "toolStarted": {

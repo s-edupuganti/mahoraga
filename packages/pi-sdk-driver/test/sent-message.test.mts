@@ -8,9 +8,15 @@ import {
   SessionManager,
   type AgentSession,
   type AgentSessionRuntime,
+  type ExtensionAPI,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import { isMessageSent, type SessionSnapshot } from "@pi-gui/session-driver";
+import { JsonCatalogStore } from "@pi-gui/catalogs/node";
+import {
+  isMessageSent,
+  type SessionQueuedMessage,
+  type SessionSnapshot,
+} from "@pi-gui/session-driver";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
 
@@ -82,8 +88,15 @@ async function setUp(t: TestContext, extension?: ExtensionFactory) {
   /** What a person had said, each time the model was asked. */
   const asked: string[][] = [];
   let whenAsked: () => Promise<void> = async () => undefined;
+  let whenSaved: () => Promise<void> = async () => undefined;
+  const catalogs = new JsonCatalogStore({ catalogFilePath: join(root, "catalogs.json") });
+  const { upsertSession } = catalogs.sessions;
+  catalogs.sessions.upsertSession = async (entry) => {
+    await whenSaved();
+    await upsertSession.call(catalogs.sessions, entry);
+  };
   let session!: AgentSession;
-  const streamFunction: StreamFunction = async (model, { messages }) => {
+  const streamFunction: StreamFunction = async (model, { messages }, options) => {
     asked.push(
       messages.filter(({ role }) => role === "user").map(({ content }) => textOf(content)),
     );
@@ -106,13 +119,18 @@ async function setUp(t: TestContext, extension?: ExtensionFactory) {
       stopReason: "stop",
       timestamp: Date.now(),
     };
+    if (options?.signal?.aborted) {
+      const error = { ...message, content: [], stopReason: "aborted" as const };
+      stream.push({ type: "error", reason: "aborted", error });
+      return stream;
+    }
     stream.push({ type: "start", partial: { ...message, content: [] } });
     stream.push({ type: "done", reason: "stop", message });
     return stream;
   };
   const driver = new PiSdkDriver({
     agentDir,
-    catalogFilePath: join(root, "catalogs.json"),
+    catalogStorage: catalogs,
     createAgentSessionRuntimeImpl: async (options) => {
       const runtime = await createAgentSessionRuntimeWithNpmFallback({
         ...options,
@@ -143,8 +161,12 @@ async function setUp(t: TestContext, extension?: ExtensionFactory) {
       (error: unknown) => (isMessageSent(error) ? ("sent, with an error" as const) : "not sent"),
     );
   let snapshot: SessionSnapshot | undefined;
+  const errors: string[] = [];
+  const returned: SessionQueuedMessage[] = [];
   driver.subscribe(ref, (event) => {
     if (event.type === "sessionUpdated") snapshot = event.snapshot;
+    if (event.type === "runFailed") errors.push(event.error.message);
+    if (event.type === "queuedMessageReturned") returned.push(event.message);
   });
   return {
     asked,
@@ -159,13 +181,23 @@ async function setUp(t: TestContext, extension?: ExtensionFactory) {
         throw new Error("no room for the message");
       };
     },
-    queue: (text: string) => {
+    queue: (text: string, mode: "steer" | "followUp" = "followUp") => {
       const now = new Date().toISOString();
       return driver.replaceQueuedMessages(ref, [
-        { id: text, mode: "followUp", text, createdAt: now, updatedAt: now },
+        { id: "waiting", mode, text, createdAt: now, updatedAt: now },
       ]);
     },
     waiting: () => (snapshot?.queuedMessages ?? []).map(({ text }) => text),
+    /** Waiting messages that started, could not be sent and wait again. */
+    returned,
+    snapshot: () => snapshot,
+    /** What the person was told about failures. */
+    errors,
+    /** What happens when the thread's state is saved outside its file. */
+    whenSaved: (then: () => Promise<void>) => {
+      whenSaved = then;
+    },
+    stop: () => driver.cancelCurrentRun(ref),
     close: () => driver.closeSession(ref),
     compact: () => driver.compactSession(ref),
     session: () => session,
@@ -188,11 +220,12 @@ const saidIn = (manager: SessionManager) =>
   });
 
 await test("a message whose answer cannot be saved is sent, and is not sent again", async (t) => {
-  const { asked, send, file, whenAsked, said } = await setUp(t);
+  const { asked, send, file, whenAsked, said, snapshot } = await setUp(t);
   assert.equal(await send("First"), "sent");
   const path = await file();
   whenAsked(() => chmod(path, 0o444));
   assert.equal(await send("Second"), "sent, with an error");
+  assert.equal(snapshot()?.status, "failed");
   assert.deepEqual(asked, [["First"], ["First", "Second"]]);
   assert.deepEqual(said().slice(0, 4), ["First", "Answer 1", "Second", "Answer 2"]);
   whenAsked(() => chmod(path, 0o644));
@@ -297,7 +330,7 @@ await test("of two messages with the same words at once, one is sent and the oth
 
 await test("a message is not sent when a turn that something else started comes first", async (t) => {
   let interrupt = false;
-  const { asked, send, session, whenAsked } = await setUp(t, (pi) => {
+  const { asked, send, session, whenAsked, snapshot } = await setUp(t, (pi) => {
     pi.on("input", async () => {
       if (!interrupt) return;
       interrupt = false;
@@ -314,6 +347,9 @@ await test("a message is not sent when a turn that something else started comes 
   whenAsked(answer.here);
   interrupt = true;
   assert.equal(await send("Second"), "not sent");
+  // The other turn goes on, and the thread shows it.
+  assert.equal(snapshot()?.status, "running");
+  assert.ok(snapshot()?.runningRunId);
   answer.release();
   await session().waitForIdle();
   assert.deepEqual(asked, [["First"], ["First", "Note"]]);
@@ -456,9 +492,12 @@ await test("a message that was not sent is not left in a summary that is being m
 await test("a waiting message that could not be saved waits again, and is sent once", async (t) => {
   const settling = pause(t);
   let hold = false;
-  const { asked, send, queue, waiting, refuseNextMessage, said, saved } = await setUp(t, (pi) => {
-    pi.on("agent_settled", () => (hold ? settling.here() : undefined));
-  });
+  const { asked, send, queue, waiting, returned, refuseNextMessage, said, saved } = await setUp(
+    t,
+    (pi) => {
+      pi.on("agent_settled", () => (hold ? settling.here() : undefined));
+    },
+  );
   assert.equal(await send("First"), "sent");
   hold = true;
   const second = send("Second");
@@ -467,7 +506,7 @@ await test("a waiting message that could not be saved waits again, and is sent o
   refuseNextMessage();
   settling.release();
   assert.equal(await second, "sent");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await until(() => returned.length > 0 && waiting().length > 0);
   assert.deepEqual(waiting(), ["Third"]);
   assert.equal(asked.length, 2);
   assert.deepEqual(said(), ["First", "Answer 1", "Second", "Answer 2"]);
@@ -476,4 +515,125 @@ await test("a waiting message that could not be saved waits again, and is sent o
   assert.deepEqual(asked.at(-1), ["First", "Second", "Third"]);
   assert.deepEqual(waiting(), []);
   assert.deepEqual(await saved(), said());
+});
+
+const noRoom = async () => {
+  throw new Error("no room for the thread's state");
+};
+
+await test("a waiting message waits again when its thread cannot be saved, and the next change sends it once", async (t) => {
+  const settling = pause(t);
+  let hold = false;
+  const thread = await setUp(t, (pi) => {
+    pi.on("agent_settled", () => (hold ? settling.here() : undefined));
+  });
+  const { asked, send, queue, waiting, returned, snapshot, errors, whenSaved, said, saved } =
+    thread;
+  assert.equal(await send("First"), "sent");
+  hold = true;
+  const second = send("Second");
+  await settling.arrived;
+  whenSaved(noRoom);
+  await queue("Third");
+  settling.release();
+  assert.equal(await second, "sent");
+  await until(() => returned.length > 0 && waiting().length > 0);
+  assert.deepEqual(errors, ["no room for the thread's state"]);
+  assert.deepEqual(waiting(), ["Third"]);
+  assert.equal(snapshot()?.status, "failed");
+  assert.equal(snapshot()?.runningRunId, undefined);
+  assert.equal(asked.length, 2);
+
+  whenSaved(async () => undefined);
+  await queue("Third, changed");
+  await until(() => said().includes("Answer 3") && snapshot()?.status === "idle");
+  assert.deepEqual(asked.slice(2), [["First", "Second", "Third, changed"]]);
+  assert.deepEqual(waiting(), []);
+  assert.deepEqual(await saved(), said());
+});
+
+/** Pi with a message whose start waits until its thread is saved, which then fails. */
+async function setUpFailingStart(t: TestContext) {
+  let pi!: ExtensionAPI;
+  const thread = await setUp(t, (api) => {
+    pi = api;
+  });
+  assert.equal(await thread.send("First"), "sent");
+  await until(() => thread.snapshot()?.status === "idle");
+  const saving = pause(t);
+  thread.whenSaved(async () => {
+    thread.whenSaved(async () => undefined);
+    await saving.here();
+    await noRoom();
+  });
+  const second = thread.send("Second");
+  await saving.arrived;
+  return {
+    ...thread,
+    second,
+    fail: saving.release,
+    /** Another turn, which no person started. */
+    note: () =>
+      pi.sendMessage(
+        { customType: "note", content: "Note", display: false },
+        { triggerTurn: true },
+      ),
+  };
+}
+
+await test("a message that could not start leaves a turn alone that something else started since", async (t) => {
+  const { asked, send, second, fail, note, whenAsked, snapshot, session } =
+    await setUpFailingStart(t);
+  const answer = pause(t);
+  whenAsked(answer.here);
+  note();
+  await answer.arrived;
+  await until(() => snapshot()?.status === "running");
+  const run = snapshot()?.runningRunId;
+  fail();
+  assert.equal(await second, "not sent");
+  assert.equal(snapshot()?.status, "running");
+  assert.equal(snapshot()?.runningRunId, run);
+  answer.release();
+  await session().waitForIdle();
+  await until(() => snapshot()?.status === "idle");
+  assert.equal(await send("Second"), "sent");
+  assert.deepEqual(asked, [["First"], ["First", "Note"], ["First", "Note", "Second"]]);
+});
+
+await test("a Stop for a message that could not start does not stop a later turn", async (t) => {
+  const { second, fail, note, stop, said, snapshot } = await setUpFailingStart(t);
+  await stop();
+  fail();
+  assert.equal(await second, "not sent");
+  note();
+  await until(() => said().includes("Answer 2") && snapshot()?.status === "idle");
+});
+
+await test("a thread is told as idle after its turn, also while its state cannot be saved", async (t) => {
+  const { send, whenAsked, whenSaved, snapshot, said } = await setUp(t);
+  whenAsked(async () => whenSaved(noRoom));
+  assert.equal(await send("First"), "sent");
+  await until(() => snapshot()?.status === "idle");
+  assert.deepEqual(said(), ["First", "Answer 1"]);
+  whenSaved(async () => undefined);
+});
+
+await test("a waiting message that should go first waits like any other when it could not be sent", async (t) => {
+  const settling = pause(t);
+  let hold = false;
+  const { send, queue, returned, refuseNextMessage } = await setUp(t, (pi) => {
+    pi.on("agent_settled", () => (hold ? settling.here() : undefined));
+  });
+  assert.equal(await send("First"), "sent");
+  hold = true;
+  const second = send("Second");
+  await settling.arrived;
+  await queue("Third", "steer");
+  refuseNextMessage();
+  settling.release();
+  assert.equal(await second, "sent");
+  await until(() => returned.length > 0);
+  // No turn is running that it could steer.
+  assert.equal(returned[0]?.mode, "followUp");
 });
