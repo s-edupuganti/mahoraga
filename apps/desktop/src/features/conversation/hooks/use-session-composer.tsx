@@ -5,6 +5,7 @@ import {
   type KeyboardEvent,
   type MutableRefObject,
   type SetStateAction,
+  useRef,
   useState,
 } from "react";
 import {
@@ -15,6 +16,7 @@ import {
 import type { ClipboardImageRead } from "../../../../contracts/composer-attachments";
 import { updateSnapshot } from "../../../app/desktop-app-state";
 import {
+  ADDED_TOO_LATE,
   extractFilesFromDataTransfer,
   extractImageFilesFromClipboardData,
   handleClipboardImageShortcut,
@@ -74,6 +76,8 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   // whole agent turn finishes; a blanket flag hid every attachment added mid-run.
   const [submittedAttachmentIds, setSubmittedAttachmentIds] =
     useState<ReadonlySet<string>>(EMPTY_ID_SET);
+  const shownSessionIdRef = useRef(selectedSession?.id);
+  shownSessionIdRef.current = selectedSession?.id;
   const snapshotAttachments = snapshot?.composerAttachments ?? [];
   const composerAttachments =
     submittedAttachmentIds.size === 0
@@ -270,6 +274,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     if (!api) {
       return;
     }
+    const sessionId = shownSessionIdRef.current;
     const valid = await readComposerAttachmentsFromFiles(
       files,
       snapshot?.composerAttachments ?? [],
@@ -277,6 +282,8 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     if (valid.length === 0) {
       return;
     }
+    // Main adds them to the thread that is shown now, which can be one of another project.
+    if (shownSessionIdRef.current !== sessionId) throw new Error(ADDED_TOO_LATE);
     void updateSnapshot(setSnapshot, () => api.addComposerAttachments(valid)).catch(
       (error: unknown) => {
         console.error("[renderer] addComposerAttachments failed", error);

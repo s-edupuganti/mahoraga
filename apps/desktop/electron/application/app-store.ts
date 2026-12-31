@@ -9,6 +9,7 @@ import { join, resolve, sep } from "node:path";
 import {
   applyHostUiRequestToExtensionUiState,
   type GenerateThreadTitleOptions,
+  injectFileAttachmentPreamble,
   isExtensionUiDialogRequest,
   PiSdkDriver,
   ProviderKeyRejectedError,
@@ -98,6 +99,7 @@ import {
   writePersistedUiState,
 } from "../persistence/app-store-persistence";
 import { AttachmentStore } from "../persistence/attachment-store";
+import { NewThreadDrafts } from "../persistence/new-thread-drafts";
 import {
   type PendingRuntimeCommandExecution,
   getLearnedCommandCompatibility,
@@ -273,6 +275,7 @@ export class DesktopAppStore {
   private readonly scheduledTasksFilePath: string;
   private scheduledTasksWritable = false;
   private readonly attachmentStore: AttachmentStore;
+  readonly newThreadDrafts: NewThreadDrafts;
   private readonly sessionState = new SessionStateMap();
   private readonly taskWorkbenchTemplatesBySession = new Map<string, TaskWorkbenchTemplate>();
   private readonly runtimeByWorkspace = new Map<string, RuntimeSnapshot>();
@@ -292,6 +295,7 @@ export class DesktopAppStore {
   private composerDraftSyncTarget: SessionRef | undefined;
   private composerDraftProjectionNonce = 0;
   private persistUiStateTimer: NodeJS.Timeout | undefined;
+  private persistUiStateSince: number | undefined;
   private persistenceReadiness: "pending" | "ready" | "blocked" = "pending";
   private orchestrationSupervisionTimer: NodeJS.Timeout | undefined;
   private scheduledOrchestrationSupervisionRunAt: string | undefined;
@@ -317,6 +321,18 @@ export class DesktopAppStore {
     const driverOptions: PiSdkDriverConfig = {
       catalogStorage: this.catalogStore,
       ...(options.driverOptions ?? {}),
+      builtinExtensions: options.driverOptions?.builtinExtensions?.map((extension) =>
+        // In the one that is never switched off, so every thread has it.
+        extension.name === PERMISSION_LEVELS_EXTENSION
+          ? {
+              ...extension,
+              factory: (pi) => {
+                this.newThreadDrafts.watch(pi);
+                return extension.factory(pi);
+              },
+            }
+          : extension,
+      ),
       accountModelsPath: join(options.userDataDir, "account-models.json"),
       isBuiltinExtensionEnabled: (name) =>
         name === PERMISSION_LEVELS_EXTENSION || !this.disabledBuiltinExtensions.has(name),
@@ -337,6 +353,10 @@ export class DesktopAppStore {
     this.uiStateFilePath = join(options.userDataDir, "ui-state.json");
     this.scheduledTasksFilePath = join(options.userDataDir, "scheduled-tasks.json");
     this.attachmentStore = new AttachmentStore(options.userDataDir);
+    this.newThreadDrafts = new NewThreadDrafts(
+      options.userDataDir,
+      (attachments) => quarantinePersistedComposerAttachments(attachments).kept,
+    );
     this.initialWorkspacePaths = options.initialWorkspacePaths;
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
     this.getWindow = options.getWindow ?? (() => null);
@@ -443,6 +463,11 @@ export class DesktopAppStore {
 
     this.workspaceOwner = createWorkspaceOwner({
       driver: this.driver,
+      markNewThreadSent: (draftId, thread, { text, attachments = [] }) =>
+        this.newThreadDrafts.markSent(draftId, thread, {
+          text: injectFileAttachmentPreamble(text, attachments),
+          images: attachments.filter((each) => each.kind === "image"),
+        }),
       catalogStore: this.catalogStore,
       worktreeManager: this.worktreeManager,
       worktreeRoot: this.worktreeRoot,
@@ -790,6 +815,19 @@ export class DesktopAppStore {
   }
 
   async flushPersistence(): Promise<void> {
+    await this.initialize();
+    // A thread that is being started can take longer than quitting may, so nothing waits for it.
+    const drafts = this.newThreadDrafts.settled();
+    try {
+      await this.flushState();
+    } finally {
+      await drafts;
+    }
+    // One that did start has changed the state since.
+    if (this.persistUiStateTimer) await this.persistUiState();
+  }
+
+  private async flushState(): Promise<void> {
     this.streamingUiPublisher.clear();
     await this.initialize();
     if (this.persistUiStateTimer) {
@@ -2387,6 +2425,9 @@ export class DesktopAppStore {
       this.startSelectedSessionHydration(restoredSessionRef, { markViewed: false });
       this.scheduleOrchestrationSupervision();
       this.scheduleScheduledTasks();
+      void this.newThreadDrafts.load().catch((error: unknown) => {
+        console.error("[app-store] reading the kept first messages failed", error);
+      });
       this.publishStartupDiagnostics(startupDiagnostics);
       void this.refreshAccountModels().catch((error: unknown) => {
         console.error("[app-store] refreshAccountModels failed", error);
@@ -4282,6 +4323,7 @@ export class DesktopAppStore {
       clearTimeout(this.persistUiStateTimer);
       this.persistUiStateTimer = undefined;
     }
+    this.persistUiStateSince = undefined;
     if (this.persistenceReadiness !== "ready") {
       return;
     }
@@ -4348,12 +4390,19 @@ export class DesktopAppStore {
       clearTimeout(this.persistUiStateTimer);
     }
 
-    this.persistUiStateTimer = setTimeout(() => {
-      this.persistUiStateTimer = undefined;
-      void this.persistUiState().catch((error: unknown) => {
-        console.error("[app-store] persistUiState failed", error);
-      });
-    }, 250);
+    // A streaming answer asks for this many times a second, and would put it off for as long as it
+    // runs, with a draft that is typed meanwhile.
+    this.persistUiStateSince ??= performance.now();
+    const waited = performance.now() - this.persistUiStateSince;
+    this.persistUiStateTimer = setTimeout(
+      () => {
+        this.persistUiStateTimer = undefined;
+        void this.persistUiState().catch((error: unknown) => {
+          console.error("[app-store] persistUiState failed", error);
+        });
+      },
+      Math.max(0, Math.min(250, 750 - waited)),
+    );
   }
 
   private blockPersistence(): void {

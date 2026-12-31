@@ -234,6 +234,8 @@ export const desktopIpc = {
   removeQueuedComposerMessage: "pi-gui:remove-queued-composer-message",
   steerQueuedComposerMessage: "pi-gui:steer-queued-composer-message",
   persistComposerDraft: "pi-gui:persist-composer-draft",
+  saveNewThreadDraft: "pi-gui:save-new-thread-draft",
+  takeNewThreadDraft: "pi-gui:take-new-thread-draft",
   updateComposerDraft: "pi-gui:update-composer-draft",
   flushPendingComposerDraft: "pi-gui:flush-pending-composer-draft",
   pendingComposerDraftFlushed: "pi-gui:pending-composer-draft-flushed",
@@ -963,6 +965,19 @@ export interface PiDesktopApi {
     readonly target: SessionRef;
     readonly draft: string;
   }): Promise<void>;
+  /**
+   * Keeps a start that is only written so far, or forgets it when it is empty. Attachments that
+   * are the same as in its last save can be left out. Resolves with what the person has to know.
+   */
+  saveNewThreadDraft(draft: StartThreadInput): Promise<string | undefined>;
+  /**
+   * The newest kept one that no window shows, best of this folder. This window shows it then.
+   * `problem` is what the person has to know, such as what did not come back.
+   */
+  takeNewThreadDraft(from: {
+    readonly rootWorkspaceId?: string;
+    readonly onlyThere: boolean;
+  }): Promise<(StartThreadInput & { readonly problem?: string }) | undefined>;
   /** Saves the draft typed in `target`, even if another task is selected by the time it lands. */
   updateComposerDraft(composerDraft: string, target: SessionRef): Promise<DesktopAppState>;
   /**

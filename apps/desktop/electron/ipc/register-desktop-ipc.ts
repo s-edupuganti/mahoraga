@@ -65,6 +65,7 @@ import {
   expectSessionTarget,
   expectRecord,
   expectSetChildSupervisionLoopInput,
+  expectNewThreadDraft,
   expectStartThreadInput,
   expectCreateScheduledTaskInput,
   expectUpdateScheduledTaskInput,
@@ -119,6 +120,7 @@ type ConversationOwner = Pick<
   | "setSessionPinned"
   | "createSession"
   | "startThread"
+  | "newThreadDrafts"
   | "forkThread"
   | "cancelCurrentRun"
   | "addComposerAttachments"
@@ -842,7 +844,9 @@ export function registerDesktopIpc({
     if (input.attachments?.length) {
       assertComposerAttachmentPixels(input.attachments);
     }
-    return run(event, () => owners.conversation.startThread(input));
+    return owners.conversation.newThreadDrafts.whileStarting(input.draftId, () =>
+      run(event, () => owners.conversation.startThread(input)),
+    );
   });
   ipcMain.handle(desktopIpc.forkThread, (event, rawInput: unknown) =>
     run(event, () => owners.conversation.forkThread(expectForkThreadInput(rawInput))),
@@ -1008,6 +1012,23 @@ export function registerDesktopIpc({
         owners.conversation.updateComposerDraft(target, draft),
       );
     },
+  );
+  handleMainFrame(desktopIpc.saveNewThreadDraft, expectNewThreadDraft, (draft, { contents }) =>
+    owners.conversation.newThreadDrafts.save(draft, contents.id),
+  );
+  handleMainFrame(
+    desktopIpc.takeNewThreadDraft,
+    (raw) => {
+      const from = expectRecord(raw, "from");
+      return {
+        rootWorkspaceId: expectOptionalString(from.rootWorkspaceId, "from.rootWorkspaceId"),
+        onlyThere: expectBoolean(from.onlyThere, "from.onlyThere"),
+      };
+    },
+    (from, { contents }) =>
+      owners.conversation.newThreadDrafts.take(from, contents.id, (id) =>
+        windows.allWindows().some((open) => !open.isDestroyed() && open.webContents.id === id),
+      ),
   );
   handleMainFrame(
     desktopIpc.pendingComposerDraftFlushed,

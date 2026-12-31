@@ -274,7 +274,22 @@ export function expectStartThreadInput(value: unknown): StartThreadInput {
       record.extensionFlags === undefined
         ? undefined
         : expectExtensionFlags(record.extensionFlags, "input.extensionFlags"),
+    draftId: record.draftId === undefined ? undefined : expectDraftId(record.draftId),
   };
+}
+
+/** It names a folder on disk. */
+function expectDraftId(value: unknown): string {
+  if (typeof value !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(value))
+    throw new TypeError("A draft's id must be a UUID");
+  return value;
+}
+
+export function expectNewThreadDraft(
+  value: unknown,
+): StartThreadInput & { readonly draftId: string } {
+  const input = expectStartThreadInput(value);
+  return { ...input, draftId: expectDraftId(input.draftId) };
 }
 
 /** Flag values keyed by flag name; which names and types are valid is checked against the runtime in main. */

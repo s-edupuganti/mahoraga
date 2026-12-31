@@ -734,8 +734,7 @@ export default function App() {
 
   useEffect(() => {
     const removeWorkspacePickedListener = window.piApp?.onWorkspacePicked?.((workspaceId) => {
-      newThread.setPendingWorkspaceId(workspaceId);
-      newThread.resetSurface();
+      newThread.openPickedFolder(workspaceId);
     });
     const removeClipboardImageListener = window.piApp?.onClipboardImagePasted?.(
       handlePastedClipboardImage,
@@ -995,6 +994,7 @@ export default function App() {
           onNewThread={sidebarDrawer.thenDismiss((workspaceId?: string) =>
             newThread.openSurface(
               workspaceId ?? selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id,
+              { onlyThere: workspaceId !== undefined },
             ),
           )}
           onSetActiveView={setActiveView}
@@ -1075,6 +1075,7 @@ export default function App() {
               <NewThreadView
                 workspaces={rootWorkspaceOptions}
                 selectedWorkspaceId={newThread.rootWorkspaceId || rootWorkspaceOptions[0]?.id || ""}
+                folderGone={newThread.folderGone}
                 runtime={newThread.runtime}
                 environment={newThread.environment}
                 prompt={newThread.prompt}
@@ -1124,7 +1125,7 @@ export default function App() {
                 }}
                 onSelectMention={newThread.mentionMenu.insertMention}
                 onEnableMentionExtension={newThread.mentionMenu.enableMentionExtension}
-                onAddAttachments={newThread.addAttachments}
+                onPickAttachments={newThread.pickAttachments}
                 onRemoveAttachment={newThread.removeAttachment}
                 onSubmit={newThread.startThread}
               />
@@ -1310,6 +1311,7 @@ export default function App() {
                     onClick={() =>
                       newThread.openSurface(
                         selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id,
+                        { onlyThere: true },
                       )
                     }
                   >
