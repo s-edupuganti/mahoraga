@@ -4,6 +4,7 @@ import fs, {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -20,8 +21,10 @@ import {
   type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
 import { OpenRuns, openRunPath, processStart } from "../dist/open-runs.js";
+import { buildOwnLease, sessionLeasePath, type LeaseIdentity } from "../dist/session-lease.js";
 
-const THIS_MAC = { pid: 1, hostname: "same-name", machineId: "this-mac" };
+const THIS_MAC = { pid: 1, hostname: "same-name", machineId: "this-mac", token: "this-app" };
+const OTHER_APP = { ...THIS_MAC, pid: 2, token: "other-app" };
 const DEAD = 4242;
 const LOST =
   "Mahoraga closed before this step reported back. It may have run in full, in part or not at all, or still be running. Check before doing it again.";
@@ -36,6 +39,10 @@ const runs = new OpenRuns({
   identity: async () => THIS_MAC,
   isPidAlive: (pid) => pid !== DEAD,
 });
+
+/** From now on this one holds the thread. */
+const hold = (file: string, holder: LeaseIdentity = THIS_MAC) =>
+  writeFileSync(sessionLeasePath(file), JSON.stringify(buildOwnLease(holder, 0)));
 
 const user = (text: string) => ({ role: "user" as const, content: text, timestamp: 1 });
 const result = (toolCallId: string, isError = false): ToolResultMessage => ({
@@ -84,7 +91,14 @@ function thread(
     openRunPath(file),
     typeof mark === "string"
       ? mark
-      : JSON.stringify({ ...THIS_MAC, pid: DEAD, leaf: manager.getLeafId(), ...mark }),
+      : JSON.stringify({
+          pid: DEAD,
+          machineId: THIS_MAC.machineId,
+          owner: "app-that-is-gone",
+          session: manager.getSessionId(),
+          leaf: manager.getLeafId(),
+          ...mark,
+        }),
   );
   const saved = readFileSync(file, "utf8");
   const open = async (by = runs) => {
@@ -307,19 +321,25 @@ await test("a thread that was being shortened when the app closed says it was cu
 /** A disk with this much room, for whatever is added to a file. Gives it all back at the end. */
 function limitedDisk(t: TestContext) {
   let room = Infinity;
-  const append = fs.appendFileSync;
-  const limited = t.mock.method(fs, "appendFileSync", (path: string, text: string) => {
+  const full = () =>
+    Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  const { appendFileSync, writeSync } = fs;
+  t.mock.method(fs, "appendFileSync", (path: string, text: string) => {
     const bytes = Buffer.from(text);
     const fits = bytes.subarray(0, room);
-    append(path, fits);
+    appendFileSync(path, fits);
     room -= fits.length;
-    if (fits.length < bytes.length) {
-      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
-    }
+    if (fits.length < bytes.length) throw full();
+  });
+  t.mock.method(fs, "writeSync", (handle: number, bytes: Buffer, from: number) => {
+    if (room === 0) throw full();
+    const written = writeSync(handle, bytes, from, Math.min(room, bytes.length - from));
+    room -= written;
+    return written;
   });
   syncBuiltinESMExports();
   t.after(() => {
-    limited.mock.restore();
+    t.mock.restoreAll();
     syncBuiltinESMExports();
   });
   t.mock.method(console, "warn", () => undefined);
@@ -349,29 +369,260 @@ await test("a cut-off thread opens on a full disk, and its words are saved once 
       assert.deepEqual(added(await runs.read(file), 2), words, "it can be read");
       const opened = await runs.settle(file);
       assert.deepEqual(added(opened, 2), words, "the person and the model have the words");
-      assert.equal(readFileSync(file, "utf8"), before, "no half line is left behind");
+      const whole = readFileSync(file, "utf8");
+      assert.ok(whole.startsWith(before), "it only grows");
+      if (name !== "one of two fits") assert.equal(whole, before, "no half line is left behind");
+      else assert.match(whole.slice(before.length), /^\{.*"toolCallId":"a".*\}\n$/, "nor here");
       assert.ok(existsSync(openRunPath(file)), "the mark stays until they are saved");
 
       // Still no room: the next message fails as ever, and is not lost while the thread is open.
-      limit(room);
+      limit(Math.min(room, 60));
       assert.throws(() => opened.appendMessage(user("Go on")), { code: "ENOSPC" });
-      assert.equal(readFileSync(file, "utf8"), before);
+      assert.equal(readFileSync(file, "utf8"), whole);
       // Killed now, the thread says the same again.
       assert.deepEqual(added(await runs.read(file), 2), words);
 
       limit(Infinity);
       opened.appendMessage(user("And now?"));
       const all = ["user: Do both", "assistant: On it.<toolCall><toolCall>", ...words];
-      const whole = [...all, "user: Go on", "user: And now?"];
-      assert.deepEqual(said(opened), whole);
+      const everything = [...all, "user: Go on", "user: And now?"];
+      assert.deepEqual(said(opened), everything);
       assert.deepEqual(
         said(SessionManager.open(file)),
-        whole,
+        everything,
         "all of it is in the file, in order",
       );
       assert.ok(readFileSync(file, "utf8").startsWith(before));
       opened.appendMessage(user("Later"));
       assert.equal(said(SessionManager.open(file)).length, 7, "and it goes on as usual");
+    });
+  }
+});
+
+await test("what another program adds to a thread is never cut", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const theirs = `${JSON.stringify({ type: "message", id: "theirs", parentId: null, timestamp: "", message: user("From the terminal") })}\n`;
+  const failed = (code: string) => Object.assign(new Error(code), { code });
+  const { appendFileSync, readSync, writeSync, writeFileSync: replace } = fs;
+  for (const [name, method, act, left] of [
+    [
+      "a read fails before anything is written",
+      "readSync",
+      (file: string) => {
+        appendFileSync(file, theirs);
+        throw failed("EIO");
+      },
+      (saved: string) => saved + theirs,
+    ],
+    [
+      "they add a line before our half one",
+      "writeSync",
+      (file: string, ...[handle, bytes]: Parameters<typeof writeSync>) => {
+        appendFileSync(file, theirs);
+        return writeSync(handle, (bytes as unknown as Buffer).subarray(0, 40));
+      },
+      (saved: string, ours: string) => saved + theirs + ours,
+    ],
+    [
+      "they add a line after our half one",
+      "writeSync",
+      (file: string, ...[handle, bytes]: Parameters<typeof writeSync>) => {
+        const written = writeSync(handle, (bytes as unknown as Buffer).subarray(0, 40));
+        appendFileSync(file, `\n${theirs}`);
+        return written;
+      },
+      (saved: string, ours: string) => `${saved + ours}\n${theirs}`,
+    ],
+    [
+      "they write the file anew, just as long",
+      "writeSync",
+      (file: string, ...[handle, bytes]: Parameters<typeof writeSync>) => {
+        const written = writeSync(handle, (bytes as unknown as Buffer).subarray(0, 40));
+        replace(file, readFileSync(file, "utf8").replace(/.{40}$/s, `${"x".repeat(39)}\n`));
+        return written;
+      },
+      (saved: string) => `${saved}${"x".repeat(39)}\n`,
+    ],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const { file, saved } = thread((manager) => {
+        manager.appendMessage(user("Do both"));
+        manager.appendMessage(assistant(["a", "b"]));
+      });
+      let calls = 0;
+      const mocked = t.mock.method(fs, method, (...args: never[]) => {
+        calls += 1;
+        // Pi reads the end of the file too when it opens it, before any of this.
+        if (calls === 1) return (act as (file: string, ...args: never[]) => number)(file, ...args);
+        if (method === "writeSync") throw failed("ENOSPC");
+        return (readSync as (...args: never[]) => number)(...args);
+      });
+      const pi = SessionManager.open(file);
+      const open = t.mock.method(SessionManager, "open", () => pi);
+      syncBuiltinESMExports();
+      const opened = await runs.settle(file);
+      mocked.mock.restore();
+      open.mock.restore();
+      syncBuiltinESMExports();
+      assert.ok(calls > 0, "it happened");
+      const words = [`a: ${LOST}`, `b: ${LOST}`];
+      assert.deepEqual(added(opened, 2), words, "the thread is open, with its words");
+      const line = JSON.stringify(
+        opened.getEntries().find(({ id }) => id === opened.getBranch().at(-2)!.id),
+      );
+      const now = left(saved, line.slice(0, 40));
+      assert.equal(readFileSync(file, "utf8"), now);
+
+      opened.appendMessage(user("Go on"));
+      assert.ok(readFileSync(file, "utf8").startsWith(now), "and later it only grows");
+      assert.deepEqual(added(SessionManager.open(file), 3), [...words, "user: Go on"]);
+    });
+  }
+});
+
+await test("a previous owner leaves the mark of the new one alone", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const other = new OpenRuns({ identity: async () => OTHER_APP, isPidAlive: () => true });
+  for (const [name, act] of [
+    ["its run ends", (run) => run("agent_settled")],
+    ["it is closed in the middle", (run) => run("session_shutdown", { reason: "quit" })],
+    ["a step of it ends", (run) => run("tool_execution_end", { toolCallId: "a", durationMs: 1 })],
+    [
+      "a person says yes there",
+      (run) => assert.equal(run("tool_call", { toolCallId: "a" }), undefined),
+    ],
+    [
+      "it starts another run",
+      async (run) => {
+        run("agent_settled");
+        run("agent_start");
+        run("message_end", { message: user("Again") });
+        await setImmediate();
+      },
+    ],
+  ] as readonly (readonly [string, (run: ReturnType<typeof follow>) => unknown])[]) {
+    for (const after of ["runs", "was closed in the middle", "ended its run"]) {
+      await t.test(`${name}, and the new one ${after}`, async () => {
+        const { file, run, manager } = await stepsOf(["a"]);
+        run("tool_execution_start", { toolCallId: "a" });
+        t.mock.timers.tick(1_000);
+
+        hold(file, OTHER_APP);
+        const theirs = follow(SessionManager.open(file), other);
+        theirs("agent_start");
+        theirs("message_end", { message: user("Mine now") });
+        await setImmediate();
+        if (after === "was closed in the middle") {
+          theirs("session_shutdown", { reason: "quit" });
+          rmSync(sessionLeasePath(file));
+        }
+        if (after === "ended its run") theirs("agent_settled");
+        const mark = () =>
+          existsSync(openRunPath(file)) ? readFileSync(openRunPath(file), "utf8") : "none";
+        const before = mark();
+        assert.equal(before.includes(OTHER_APP.token), after !== "ended its run");
+        await act(run);
+        assert.equal(mark(), before);
+        assert.ok(manager);
+      });
+    }
+  }
+});
+
+await test("nothing is believed from a mark that is wrong in any part", async (t) => {
+  const pending = (manager: SessionManager) => {
+    manager.appendMessage(user("Send it"));
+    manager.appendMessage(assistant(["a", "b"]));
+  };
+  const right = thread(pending, { began: "Monday", waiting: ["a"], ended: ["b"], new: 1 });
+  assert.deepEqual(added((await right.open()).opened, 2), [`a: ${NOT_RUN}`, `b: ${ENDED}`]);
+  const lists = [
+    "a",
+    5,
+    true,
+    null,
+    {},
+    { 0: "a", length: 1 },
+    [1],
+    [null],
+    ["a", 1],
+    [["a"]],
+    [""],
+  ];
+  const wrong: readonly (readonly [string, readonly unknown[]])[] = [
+    ["waiting", lists],
+    ["ended", lists],
+    ["closed", ["yes", false, null, 1]],
+    ["began", [5, null, "", {}]],
+    ["pid", ["4242", 0, -1, 1.5, 2 ** 40, null, [DEAD]]],
+    ["machineId", [null, "", 5]],
+    ["owner", [undefined, null, "", 5]],
+    ["session", [undefined, null, "", 5]],
+    ["leaf", [undefined, null, "", 5, {}]],
+  ];
+  const marks = wrong.flatMap(([field, values]) =>
+    values.map((value) => [`${field}: ${JSON.stringify(value)}`, { [field]: value }] as const),
+  );
+  const whole = ["null", "[]", "5", '"text"', "true", "{}", '{"pid":4242,"waiting":["a"', "\0"];
+  const gone = new OpenRuns({
+    identity: async () => THIS_MAC,
+    isPidAlive: () => false,
+    processStart: async () => "Tuesday",
+  });
+  const alive = new OpenRuns({
+    identity: async () => THIS_MAC,
+    isPidAlive: () => true,
+    processStart: async () => "Tuesday",
+  });
+  for (const [name, mark] of [
+    ...marks,
+    ["a step both waits and ended", { waiting: ["a"], ended: ["a"] }] as const,
+    ...whole.map((text) => [text, text] as const),
+  ]) {
+    await t.test(name, async () => {
+      const { file, saved, open } = thread(pending, mark);
+      for (const by of [gone, alive]) {
+        assert.equal(said(await by.read(file)).length, 2);
+        assert.equal((await open(by)).added, 0, "it opens, and nothing is said");
+      }
+      assert.equal(readFileSync(file, "utf8"), saved);
+    });
+  }
+});
+
+await test("nothing is added when the thread changed hands or files during the check", async (t) => {
+  const pending = (manager: SessionManager) => {
+    manager.appendMessage(user("Send it"));
+    manager.appendMessage(assistant(["a"]));
+  };
+  for (const [name, change] of [
+    ["another copy took it over", (file: string) => hold(file, OTHER_APP)],
+    ["the file is another thread now", (file: string) => renameSync(thread(pending).file, file)],
+    [
+      "the file is a copy of it now, as a fork is",
+      (file: string) =>
+        writeFileSync(file, readFileSync(file, "utf8").replace(/"id":"[^"]+"/, '"id":"a-fork"')),
+    ],
+  ] as const) {
+    await t.test(name, async () => {
+      const { file } = thread(pending);
+      hold(file);
+      const mark = readFileSync(openRunPath(file), "utf8");
+      let now = "";
+      const checking = new OpenRuns({
+        identity: async () => THIS_MAC,
+        isPidAlive: () => {
+          change(file);
+          now = readFileSync(file, "utf8");
+          return false;
+        },
+      });
+      if (!name.startsWith("another copy")) {
+        assert.equal(said(await checking.read(file)).length, 2, "nor is anything shown");
+      }
+      assert.equal(said(await checking.settle(file)).length, 2);
+      assert.equal(readFileSync(file, "utf8"), now, "the file is as it was");
+      assert.equal(readFileSync(openRunPath(file), "utf8"), mark, "and so is the mark");
     });
   }
 });
@@ -383,6 +634,7 @@ await test("a run does not overwrite a mark whose words are not saved yet", asyn
     manager.appendMessage(assistant(["a"]));
   });
   const mark = readFileSync(openRunPath(file), "utf8");
+  hold(file);
   limit(0);
   const opened = await runs.settle(file);
   const run = follow(opened);
@@ -404,10 +656,10 @@ await test("a run does not overwrite a mark whose words are not saved yet", asyn
 });
 
 /** Events of a run as Pi sends them, with the driver's extension in place. */
-function follow(manager: SessionManager) {
+function follow(manager: SessionManager, by = runs) {
   const session = { sessionManager: manager } as unknown as AgentSession;
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-  const extend = runs.extension as (pi: unknown) => void;
+  const extend = by.extension as (pi: unknown) => void;
   extend({
     on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) =>
       handlers.set(event, handler),
@@ -416,7 +668,7 @@ function follow(manager: SessionManager) {
   return (type: string, event: object = {}) => {
     const answer = handlers.get(type)?.({ type, ...event }, ctx);
     if (type !== "tool_call" && type !== "session_shutdown") {
-      runs.follow(session, { type, ...event } as unknown as AgentSessionEvent);
+      by.follow(session, { type, ...event } as unknown as AgentSessionEvent);
     }
     return answer;
   };
@@ -505,6 +757,7 @@ await test("two steps with the same name in one reply claim nothing about each o
 
 await test("without its last look at each step the driver never says that one was not run", async () => {
   const { file, manager } = thread((manager) => manager.appendMessage(user("Do it")), "");
+  hold(file);
   const session = { sessionManager: manager } as unknown as AgentSession;
   const event = (type: string, more: object = {}) =>
     runs.follow(session, { type, ...more } as unknown as AgentSessionEvent);
@@ -515,7 +768,8 @@ await test("without its last look at each step the driver never says that one wa
   await setImmediate();
   event("tool_execution_start", { toolCallId: "a" });
   event("tool_execution_end", { toolCallId: "a", isError: true });
-  assert.ok(!readFileSync(openRunPath(file), "utf8").includes("waiting"));
+  const mark = JSON.parse(readFileSync(openRunPath(file), "utf8")) as { waiting?: string[] };
+  assert.equal(mark.waiting, undefined);
 });
 
 await test("a step never begins while its mark says that it waits", async (t) => {
@@ -630,7 +884,7 @@ await test("a mark that another process wrote meanwhile is not taken for the old
     identity: async () => THIS_MAC,
     isPidAlive: (pid) => {
       const mark = JSON.parse(readFileSync(openRunPath(file), "utf8")) as object;
-      writeFileSync(openRunPath(file), JSON.stringify({ ...mark, pid: process.pid }));
+      writeFileSync(openRunPath(file), JSON.stringify({ ...mark, owner: "a new one" }));
       return pid !== DEAD;
     },
   });
@@ -678,6 +932,7 @@ await test("a mark that cannot be written or removed does not disturb the run", 
   const warned = t.mock.method(console, "warn", () => undefined);
   const { file, manager } = thread((thread) => thread.appendMessage(user("Send it")));
   rmSync(openRunPath(file));
+  hold(file);
   mkdirSync(join(openRunPath(file), "in-the-way"), { recursive: true });
   const session = { sessionManager: manager } as unknown as AgentSession;
   const event = (type: string) =>

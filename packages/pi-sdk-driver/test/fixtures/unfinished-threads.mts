@@ -122,11 +122,14 @@ export function openDriver(root: string) {
     histories.set(name!, messages);
     const answers = messages.filter(({ role }) => role === "assistant").length;
     const goesOn = messages.filter(({ role }) => role === "user").length > 1;
-    const next: Reply = goesOn
-      ? [{ type: "text", text: "Going on." }]
-      : ((name === "whole run" ? WHOLE_RUN : THREADS[name!])?.[answers] ?? [
-          { type: "text", text: "Done." },
-        ]);
+    const asked = JSON.stringify(messages.at(-1)).includes("Take your time");
+    const next: Reply = asked
+      ? [run("long", "echo ours > long.txt; sleep 60")]
+      : goesOn
+        ? [{ type: "text", text: "Going on." }]
+        : ((name === "whole run" ? WHOLE_RUN : THREADS[name!])?.[answers] ?? [
+            { type: "text", text: "Done." },
+          ]);
     const stream = createAssistantMessageEventStream();
     const content = next === "cut" ? [{ type: "text" as const, text: "The first half" }] : next;
     const reason = content.some(({ type }) => type === "toolCall") ? "toolUse" : "stop";
@@ -198,8 +201,13 @@ if (process.argv[1] === import.meta.filename) {
   const root = process.argv[2]!;
   const app = openDriver(root);
   const refs: Record<string, SessionRef> = {};
-  for (const name of threadNames) refs[name] = await app.start(name);
-  while (!app.ready()) await new Promise((done) => setTimeout(done, 20));
+  const only = process.argv[3];
+  for (const name of only ? [only] : threadNames) refs[name] = await app.start(name);
+  while (!(only ? existsSync(app.file(`${only}.txt`)) : app.ready())) await delay(20);
+  const leave = () => process.exit();
+  process.once("SIGTERM", () => {
+    Promise.all(Object.values(refs).map((ref) => app.driver.closeSession(ref))).then(leave, leave);
+  });
   writeFileSync(join(root, "refs.json"), JSON.stringify(refs));
   process.stdout.write("ready\n");
   setInterval(() => undefined, 1_000);

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { link, open, readFile, rm, stat, utimes } from "node:fs/promises";
 import { hostname } from "node:os";
 import { writeJsonFileAtomic } from "@pi-gui/catalogs/node/atomic-write";
@@ -149,6 +150,18 @@ export function leaseBlocksBinding(snapshot: LeaseSnapshot, opts: LeaseStaleness
 /** Read a lease. Missing and corrupt leases both read as undefined. */
 export async function readLeaseSnapshot(leasePath: string): Promise<LeaseSnapshot | undefined> {
   return (await readLeaseFileState(leasePath))?.snapshot;
+}
+
+/** Who holds a session right now, for a check that must not wait. */
+export function leaseHeldBy(sessionFile: string, self: LeaseIdentity): "us" | "other" | "nobody" {
+  let raw: string;
+  try {
+    raw = readFileSync(sessionLeasePath(sessionFile), "utf8");
+  } catch (error) {
+    return isMissingFileError(error) ? "nobody" : "other";
+  }
+  const info = parseLeaseInfo(raw);
+  return info && isSameHolder(info, self) ? "us" : "other";
 }
 
 function parseLeaseInfo(raw: string): LeaseInfo | undefined {

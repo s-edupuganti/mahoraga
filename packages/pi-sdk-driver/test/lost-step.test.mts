@@ -62,13 +62,17 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   finished: ["message: All done."],
 };
 
-await test("threads that were running when the app was killed", LAUNCH, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "pi-lost-step-"));
-  const killed = spawn(
+/** The app in a process of its own. It says so when its threads are in the middle of their work. */
+const launch = (root: string, ...only: string[]) =>
+  spawn(
     process.execPath,
-    [join(import.meta.dirname, "fixtures/unfinished-threads.mts"), root],
+    [join(import.meta.dirname, "fixtures/unfinished-threads.mts"), root, ...only],
     { stdio: ["ignore", "pipe", "inherit"] },
   );
+
+await test("threads that were running when the app was killed", LAUNCH, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-lost-step-"));
+  const killed = launch(root);
   t.after(() => killed.kill("SIGKILL"));
   await once(killed.stdout, "data");
   // A step that waits this long waits for a person, and only then is that written down.
@@ -193,6 +197,45 @@ await test(
     const after = await rows(app, ref);
     assert.deepEqual(after.slice(0, 2), [quick, wrong], "as it is saved");
     assert.match(after[2]!, /^slow success: /);
+  },
+);
+
+await test(
+  "a copy that wakes up leaves the mark of the one that took its thread over",
+  LAUNCH,
+  async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pi-taken-over-"));
+    const asleep = launch(root, "command");
+    t.after(() => asleep.kill("SIGKILL"));
+    await once(asleep.stdout, "data");
+    const refs = JSON.parse(readFileSync(join(root, "refs.json"), "utf8")) as {
+      command: SessionRef;
+    };
+    const ref = refs.command;
+    const app = openDriver(root);
+    const file = (await app.driver.getSessionFilePath(ref))!;
+    const mark = () => readFileSync(openRunPath(file), "utf8");
+    const old = mark();
+
+    utimesSync(`${file}.lease`, new Date(0), new Date(0));
+    await app.driver.openSession(ref);
+    app.driver.sendUserMessage(ref, { text: "Take your time" }).catch(() => undefined);
+    while (!existsSync(app.file("long.txt"))) await delay(20);
+    await delay(100);
+    const ours = mark();
+    assert.notEqual(ours, old, "the new owner marks its run");
+
+    // The old owner's command ends, it saves the result, gets an answer, and is closed.
+    writeFileSync(app.file("go.txt"), "");
+    while (!readFileSync(file, "utf8").includes("Done.")) await delay(20);
+    await delay(100);
+    assert.equal(mark(), ours, "after its run");
+    asleep.kill("SIGTERM");
+    await once(asleep, "exit");
+    assert.equal(mark(), ours, "after it was closed");
+
+    await app.driver.closeSession(ref);
+    assert.equal(existsSync(openRunPath(file)), false, "the new owner removes its own");
   },
 );
 

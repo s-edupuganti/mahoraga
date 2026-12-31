@@ -1,11 +1,12 @@
 import {
-  appendFileSync,
   closeSync,
+  constants,
+  fstatSync,
+  ftruncateSync,
   openSync,
   readFileSync,
   readSync,
-  statSync,
-  truncateSync,
+  writeSync,
 } from "node:fs";
 import { dirname } from "node:path";
 import {
@@ -42,8 +43,8 @@ export function openForAdding(file: string): SessionManager {
 }
 
 /**
- * Whatever `add` appends to the session reaches its file in one write, all of it or nothing. When
- * it does not fit, the open session keeps it, and it is saved in its place, before the next entry.
+ * Whatever `add` appends to the session is added to its file together. What does not fit is kept
+ * in the open session, and it is saved in its place, before the next entry.
  * Pi itself would forget it, and the next entry would then follow one that is not in the file.
  * Returns whether something is still not saved.
  */
@@ -53,18 +54,10 @@ export function addTogether(session: SessionManager, add: () => void): () => boo
   let waiting: SessionEntry[] = [];
   let adding = true;
   const save = () => {
-    const { size } = statSync(file);
-    const lines = waiting.map((entry) => `${JSON.stringify(entry)}\n`).join("");
-    try {
-      appendFileSync(file, endsLine(file, size) ? lines : `\n${lines}`);
-    } catch (error) {
-      // Only our own half line goes. If even that fails, the next try ends it with a line end.
-      try {
-        truncateSync(file, size);
-      } catch {}
-      throw error;
-    }
-    waiting = [];
+    const lines = waiting.map((entry) => `${JSON.stringify(entry)}\n`);
+    appendLines(file, lines, () => {
+      waiting = waiting.slice(1);
+    });
   };
   session._persist = (entry) => {
     // After a move to another file, that one was written from memory and has everything.
@@ -84,13 +77,46 @@ export function addTogether(session: SessionManager, add: () => void): () => boo
   return () => waiting.length > 0 && session.getSessionFile() === file;
 }
 
-function endsLine(file: string, size: number): boolean {
-  const last = Buffer.alloc(1);
-  const handle = openSync(file, "r");
+/** Adds lines to the end of a file, and says of each that it is there as a whole. */
+function appendLines(file: string, lines: readonly string[], onAdded: () => void): void {
+  const handle = openSync(file, constants.O_RDWR | constants.O_APPEND);
   try {
-    readSync(handle, last, 0, 1, size - 1);
+    const { size } = fstatSync(handle);
+    const start = size === 0 || bytesAt(handle, size - 1, 1).toString() === "\n" ? "" : "\n";
+    let before = size;
+    for (const [index, line] of lines.entries()) {
+      const bytes = Buffer.from(index === 0 ? start + line : line);
+      let written = 0;
+      try {
+        while (written < bytes.length) written += writeSync(handle, bytes, written);
+      } catch (error) {
+        takeBack(handle, before, bytes.subarray(0, written));
+        throw error;
+      }
+      before += written;
+      onAdded();
+    }
   } finally {
     closeSync(handle);
   }
-  return last.toString() === "\n";
+}
+
+/**
+ * Takes away the part of a line that did not fit. Another program can add to the file at any time,
+ * so this is done only when nothing else came to it: it grew by just these bytes, and ends in them.
+ * Otherwise they stay. Pi skips such a line, and the next one here begins with a line end.
+ */
+function takeBack(handle: number, before: number, written: Buffer): void {
+  try {
+    const { size } = fstatSync(handle);
+    if (written.length === 0 || size !== before + written.length) return;
+    if (bytesAt(handle, before, written.length).equals(written)) ftruncateSync(handle, before);
+  } catch (error) {
+    console.warn("[pi-sdk-driver] half a line stays in a session:", error);
+  }
+}
+
+function bytesAt(handle: number, position: number, length: number): Buffer {
+  const bytes = Buffer.alloc(length);
+  return bytes.subarray(0, readSync(handle, bytes, 0, length, position));
 }

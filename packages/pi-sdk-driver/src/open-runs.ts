@@ -1,5 +1,13 @@
 import { execFile } from "node:child_process";
-import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -11,7 +19,7 @@ import {
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { addTogether, openForAdding, sessionInMemory } from "./compat/pi-session-additions.js";
-import type { LeaseIdentity } from "./session-lease.js";
+import { leaseHeldBy, type LeaseIdentity } from "./session-lease.js";
 
 /**
  * Says in a thread what was cut off when the app was gone in the middle of a run.
@@ -29,6 +37,9 @@ interface RunMark {
   /** When that process began: its number can belong to another one later. */
   readonly began?: string | undefined;
   readonly machineId: string;
+  /** The one that wrote it, as in the thread's lease. No other process has the same. */
+  readonly owner: string;
+  readonly session: string;
   /** The last entry the run saved. */
   readonly leaf: string;
   /** Steps that never began: a person was still asked, or they were refused. */
@@ -39,6 +50,7 @@ interface RunMark {
   readonly closed?: true;
 }
 
+type Thread = Pick<SessionManager, "getSessionFile" | "getSessionId">;
 type StepState = "preparing" | "waiting" | "running" | "ended";
 
 /** A run of this process, by its session file. */
@@ -48,7 +60,7 @@ interface Run {
   /** The steps of the newest reply, once Pi got to them. */
   readonly steps: Map<string, StepState>;
   leaf?: string | undefined;
-  self?: Pick<RunMark, "pid" | "machineId">;
+  self?: LeaseIdentity;
 }
 
 /** Only a person takes this long to let a step begin, so other steps cost no extra write. */
@@ -164,7 +176,8 @@ export class OpenRuns {
     });
     pi.on("tool_call", ({ toolCallId, parentToolCallId }, { sessionManager }) => {
       const file = sessionManager.getSessionFile();
-      if (!file || parentToolCallId !== undefined || this.begins(file, toolCallId)) return;
+      if (!file || parentToolCallId !== undefined || this.begins(sessionManager, toolCallId))
+        return;
       return { block: true, reason: `${NOT_RUN} Mahoraga could not note that it begins.` };
     });
     pi.on("session_shutdown", ({ reason }, { sessionManager }) => {
@@ -175,7 +188,7 @@ export class OpenRuns {
       this.running.delete(file);
       underWay.delete(sessionManager);
       run.leaf = sessionManager.getLeafId() ?? undefined;
-      this.save(file, run, { closed: true });
+      this.save(sessionManager, run, { closed: true });
     });
   };
 
@@ -194,7 +207,7 @@ export class OpenRuns {
       case "agent_settled":
         this.running.delete(file);
         underWay.delete(sessionManager);
-        if (!this.isUnsaved(file)) removeMark(file);
+        if (run.self && !this.isUnsaved(file) && mayTouch(file, run.self)) removeMark(file);
         return;
       case "message_end":
       case "compaction_end":
@@ -207,16 +220,18 @@ export class OpenRuns {
         // Pi saves the entry right after this event, and starts its tools only after that.
         this.options
           .identity()
-          .then(({ pid, machineId }) => {
-            if (!machineId || this.running.get(file) !== run) return;
-            run.self = { pid, machineId };
+          .then((self) => {
+            if (this.running.get(file) !== run) return;
+            run.self = self;
             run.leaf = sessionManager.getLeafId() ?? undefined;
-            this.save(file, run);
+            this.save(sessionManager, run);
           })
           .catch((error: unknown) => console.warn("[pi-sdk-driver] marking a run failed:", error));
         return;
       case "tool_execution_start":
-        if (event.parentToolCallId === undefined) this.prepares(file, run, event.toolCallId);
+        if (event.parentToolCallId === undefined) {
+          this.prepares(sessionManager, run, event.toolCallId);
+        }
         return;
       case "tool_execution_end": {
         if (event.parentToolCallId !== undefined) return;
@@ -226,49 +241,57 @@ export class OpenRuns {
         // Pi gives a duration only for a tool that it started.
         if (event.durationMs !== undefined) run.steps.set(event.toolCallId, "ended");
         else if (state === "preparing") run.steps.set(event.toolCallId, "waiting");
-        this.save(file, run);
+        this.save(sessionManager, run);
       }
     }
   }
 
-  private prepares(file: string, run: Run, id: string): void {
+  private prepares(thread: Thread, run: Run, id: string): void {
     run.steps.set(id, run.seesSteps ? "preparing" : "running");
     if (!run.seesSteps) return;
     setTimeout(() => {
-      if (this.running.get(file) !== run || run.steps.get(id) !== "preparing") return;
+      if (this.running.get(thread.getSessionFile()!) !== run) return;
+      if (run.steps.get(id) !== "preparing") return;
       run.steps.set(id, "waiting");
-      this.save(file, run);
+      this.save(thread, run);
     }, ASKING_AFTER_MS).unref();
   }
 
   /** Whether the step may begin: not while its mark says for certain that it never did. */
-  private begins(file: string, id: string): boolean {
+  private begins(thread: Thread, id: string): boolean {
+    const file = thread.getSessionFile()!;
     const run = this.running.get(file);
     if (!run) return true;
     const state = run.steps.get(id);
     run.steps.set(id, "running");
+    if (state !== "waiting" || !run.self) return true;
+    // One of another owner says nothing about this step.
+    if (markOf(file, run.self) !== "ours") return true;
     // The mark must not come back after a power cut either.
-    if (state !== "waiting" || this.save(file, run, { flush: true }) || removeForGood(file)) {
-      return true;
-    }
+    if (this.save(thread, run, { flush: true }) || removeForGood(file)) return true;
     run.steps.set(id, "waiting");
     return false;
   }
 
   /** Without a mark, or with half of one, nothing is claimed about the run. */
   private save(
-    file: string,
+    thread: Thread,
     { self, leaf, steps }: Run,
     { flush = false, closed = false } = {},
   ): boolean {
-    if (!self || !leaf || this.isUnsaved(file)) return false;
+    const file = thread.getSessionFile()!;
+    if (!self?.machineId || !self.token || !leaf || this.isUnsaved(file)) return false;
+    if (!mayTouch(file, self)) return false;
     const inState = (wanted: StepState) =>
       [...steps].flatMap(([id, state]) => (state === wanted ? [id] : []));
     const waiting = inState("waiting");
     const ended = inState("ended");
     const mark: RunMark = {
-      ...self,
+      pid: self.pid,
       began: this.began,
+      machineId: self.machineId,
+      owner: self.token,
+      session: thread.getSessionId(),
       leaf,
       ...(waiting.length > 0 ? { waiting } : {}),
       ...(ended.length > 0 ? { ended } : {}),
@@ -309,9 +332,13 @@ export class OpenRuns {
 
   /** Opens a thread to go on with it, and adds what is missing. Only for the holder of its lease. */
   async settle(file: string): Promise<SessionManager> {
+    const self = await this.options.identity();
     const mark = await this.lostRun(file);
-    if (!mark) return SessionManager.open(file);
+    // That took a moment, in which another copy of the app can have taken the thread over.
+    if (!mark || leaseHeldBy(file, self) === "other") return SessionManager.open(file);
     const opened = openForAdding(file);
+    // The file can have been replaced by that of another thread.
+    if (opened.getSessionId() !== mark.session) return opened;
     const isUnsaved = addTogether(opened, () => addLostWords(opened, mark));
     this.unsaved.set(file, isUnsaved);
     if (!this.isUnsaved(file)) removeMark(file);
@@ -323,7 +350,7 @@ export class OpenRuns {
     const mark = await this.lostRun(file);
     if (!mark) return SessionManager.open(file);
     const opened = sessionInMemory(file);
-    addLostWords(opened, mark);
+    if (opened.getSessionId() === mark.session) addLostWords(opened, mark);
     return opened;
   }
 
@@ -337,7 +364,7 @@ export class OpenRuns {
     // It may have saved more before it ended. Only now are the mark and the thread final, so the
     // thread is opened after this. Another process may have begun a run in it meanwhile.
     const last = readMark(file);
-    return last?.pid === mark.pid && last.began === mark.began ? last : undefined;
+    return last?.owner === mark.owner ? last : undefined;
   }
 
   private async isGone({ pid, began }: RunMark): Promise<boolean> {
@@ -394,15 +421,56 @@ function removeForGood(file: string): boolean {
 
 function readMark(file: string): RunMark | undefined {
   try {
-    const mark = JSON.parse(readFileSync(openRunPath(file), "utf8")) as Partial<RunMark> | null;
-    return typeof mark?.pid === "number" &&
-      typeof mark.machineId === "string" &&
-      typeof mark.leaf === "string"
-      ? (mark as RunMark)
-      : undefined;
+    const mark: unknown = JSON.parse(readFileSync(openRunPath(file), "utf8"));
+    return isRunMark(mark) ? mark : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** One that is wrong in any part proves nothing, so then nothing in it is believed. */
+function isRunMark(value: unknown): value is RunMark {
+  if (typeof value !== "object" || value === null) return false;
+  const mark = value as Readonly<Record<keyof RunMark, unknown>>;
+  const { pid, began, waiting = [], ended = [], closed } = mark;
+  return (
+    // Others are no process numbers, and would look like a process that is gone.
+    typeof pid === "number" &&
+    pid > 0 &&
+    (pid | 0) === pid &&
+    [mark.machineId, mark.owner, mark.session, mark.leaf].every(isText) &&
+    (began === undefined || isText(began)) &&
+    isTextList(waiting) &&
+    isTextList(ended) &&
+    !waiting.some((id) => ended.includes(id)) &&
+    (closed === undefined || closed === true)
+  );
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string" && value !== "";
+}
+
+function isTextList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(isText);
+}
+
+function markOf(file: string, self: LeaseIdentity): "ours" | "other" | "none" {
+  const owner = readMark(file)?.owner;
+  if (owner !== undefined && owner === self.token) return "ours";
+  return existsSync(openRunPath(file)) ? "other" : "none";
+}
+
+/**
+ * Whether this process may write or remove the thread's mark. Another copy of the app takes a
+ * thread over from one that was not heard of for minutes. That one can wake up and go on, but the
+ * mark is then the new owner's.
+ */
+function mayTouch(file: string, self: LeaseIdentity): boolean {
+  const mark = markOf(file, self);
+  if (mark === "ours") return true;
+  const holder = leaseHeldBy(file, self);
+  return holder === "us" || (holder === "nobody" && mark === "none");
 }
 
 /** Safe to repeat after a crash at any point: it adds only what is not there yet. */
