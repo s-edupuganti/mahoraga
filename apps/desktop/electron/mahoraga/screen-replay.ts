@@ -5,6 +5,7 @@ import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { asScreenMode, screenToolName, type ScreenMode } from "../../contracts/screen-tools";
 import { confirmedAct } from "./return-guard";
+import { classifyToolCall } from "./surface";
 import { documentShortcut, physicalKeys } from "./screen-keys";
 import { deniedBeforeTyping, MAX_ACT_LINES } from "./screen-fast-tools";
 
@@ -15,6 +16,17 @@ export type Transition = { readonly clicks: readonly string[] } | { readonly new
 
 function isClick(verb: string): boolean {
   return verb === "click" || verb === "double";
+}
+
+// A drag starts with a button press even when its two endpoints coincide.
+// Releasing a button or moving the pointer alone must stay available.
+function pressesTarget({ verb, args }: ReturnType<typeof parseScreenCommandLine>) {
+  return (
+    isClick(verb) ||
+    (verb === "press" && args.startsWith("#")) ||
+    verb === "drag" ||
+    (verb === "hold" && physicalKeys(verb, args).includes("mouse"))
+  );
 }
 
 // Python accepts every Unicode decimal digit. Decimal sets always run from
@@ -81,9 +93,7 @@ export function checkReplay(
   const next = document ? ({ newDocument: true } as const) : { clicks };
   if (previous && "newDocument" in previous) {
     if (document) return { reason: "may repeat New Document", next };
-    if (
-      lines.some(({ verb, args }) => isClick(verb) || (verb === "press" && args.startsWith("#")))
-    ) {
+    if (lines.some(pressesTarget)) {
       return {
         reason: "may click a target that disappeared when the document changed",
         // An element number alone cannot identify the target of a later retry.
@@ -368,6 +378,7 @@ export function replayGuard() {
     }
     if (retry) {
       if (chars.length < 2) keys.push("edit:split");
+      if (!chars.length) keys.push("edit:separator");
       const glyph = value.normalize("NFC");
       if (/^.\p{M}*$/u.test(glyph)) {
         keys.push("edit:modified");
@@ -377,6 +388,9 @@ export function replayGuard() {
     }
     keys.push("edit:printable");
     if (chars.length > 1) keys.push("edit:split");
+    // Folding can leave zero or one scalar. Protect a split-off punctuation or
+    // whitespace fragment without treating every unrelated letter as a retry.
+    else if (/^.{2}/su.test(value.normalize("NFC"))) keys.push("edit:separator");
     // Don't manufacture a plain field value by cutting off a literal
     // quote in a longer payload or a format mark such as a leading BOM.
     const cut = (i: number) => !/["'\p{Cf}]/u.test(chars.slice(i - 1, i + 1).join(""));
@@ -430,8 +444,18 @@ export function replayGuard() {
         pointer = true;
         return ["click:*", digest("drag"), digest("scroll"), digest("move")];
       }
-      if (isClick(verb) || (verb === "press" && args.startsWith("#")))
+      if (pressesTarget(command)) {
+        if (verb === "drag") return [digest(verb), "click:" + (pixelPair(args) ?? "*")];
+        if (verb === "hold") {
+          edits.length = 0;
+          // Only a move immediately before the hold in this batch gives us
+          // an intended pixel. A separate call has no reliable cursor position.
+          const before = parseScreenCommandLine(lines[i - 1] ?? "");
+          const point = before.verb === "move" ? pixelPair(before.args) : undefined;
+          return [digest("press:mouse"), "click:" + (point ?? "*")];
+        }
         return ["click:" + (position(command) ?? "*")];
+      }
       if (verb === "type") {
         const values = payloads(args);
         const keys = values.flatMap((value) => typing(value, retry));
@@ -444,19 +468,10 @@ export function replayGuard() {
         return payloads(args).map((value) =>
           digest("open:" + value.toLowerCase().normalize("NFC")),
         );
-      // A drag starts with a mouse down even if the cursor never moves.
-      if (verb === "drag") return [digest(verb), "click:" + (pixelPair(args) ?? "*")];
       if (physical) {
         const presses = physicalKeys(verb, args);
         const distinct = new Set(presses);
         const keys = [...distinct].map((key) => digest("press:" + key));
-        if (verb === "hold" && presses.includes("mouse")) {
-          // Only a move immediately before the hold in this batch gives us
-          // an intended pixel. A separate call has no reliable cursor position.
-          const before = parseScreenCommandLine(lines[i - 1] ?? "");
-          const point = before.verb === "move" ? pixelPair(before.args) : undefined;
-          keys.push("click:" + (point ?? "*"));
-        }
         let joinable = !retry;
         for (const key of distinct) {
           const main = /^(?:alt\+)?(?:shift\+)?(.|space)$/u.exec(key)?.[1];
@@ -498,12 +513,20 @@ export function replayGuard() {
     return { keys, pointer };
   }
   return {
-    check(previous: Transition | undefined, event: ToolCallEvent, mode?: ScreenMode) {
+    check(
+      previous: Transition | undefined,
+      event: ToolCallEvent,
+      mode?: ScreenMode,
+      step = classifyToolCall(event.toolName, event.input, mode),
+    ) {
       const check = checkReplay(previous, event, mode);
       const taskHeld = outstanding > 0 || (awaitingMode && awaitingMode !== mode);
       if (check?.reason || (!uncertain.size && !taskHeld)) return check;
       const lines = actLines(event);
+      // A shell command known to drive the screen can repeat any unresolved
+      // input. Its target cannot be compared to a Freefall coordinate or field.
       const repeat =
+        (step.surface === "shell" && step.kind === "drive") ||
         screenToolName(event.toolName) === "run_task" ||
         (lines &&
           claims(lines, true).keys.some(

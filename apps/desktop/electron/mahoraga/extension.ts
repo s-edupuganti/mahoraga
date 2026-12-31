@@ -49,10 +49,9 @@ import {
   type ToolCallClass,
 } from "./surface";
 
-const SUPERSEDED_STEP = notRunReason(
-  "screen",
-  "the person sent a new message. Do not retry the earlier step.",
-);
+function supersededStep(surface: Surface) {
+  return notRunReason(surface, "the person sent a new message. Do not retry the earlier step.");
+}
 
 /** Freefall loses the previous focus evidence on a switch, even if the batch waits. */
 function actRefusal({ toolName, input }: ToolCallEvent): string | undefined {
@@ -327,13 +326,15 @@ export function createMahoragaExtension(options: {
       const refusal = screenWork?.refusal(event, ctx);
       if (refusal) return { block: true, reason: refusal };
       const work = screenWork?.of(event);
-      const { surface, kind } = classifyToolCall(event.toolName, event.input, screenMode);
+      const initial = classifyToolCall(event.toolName, event.input, screenMode);
+      const { surface, kind } = initial;
       // Stop and status checks must still reach a job that already started.
       const steer =
-        surface === "screen" && !SCREEN_LOOK_TOOLS.has(screenToolName(event.toolName) ?? "")
+        (surface === "screen" && !SCREEN_LOOK_TOOLS.has(screenToolName(event.toolName) ?? "")) ||
+        (surface === "shell" && kind === "drive")
           ? screenRequest.signal
           : undefined;
-      if (steer?.aborted) return { block: true, reason: SUPERSEDED_STEP };
+      if (steer?.aborted) return { block: true, reason: supersededStep(surface) };
       const yesFor = surface === "screen" ? surface : `${surface} ${kind}`;
       const ownSettings =
         surface === "screen" || kind === "read"
@@ -341,11 +342,15 @@ export function createMahoragaExtension(options: {
           : ownSettingsHit(event.input, ctx.cwd, options.ownFolders);
       const askedFor = request;
       const previous = transition;
-      const check = replays.check(previous, event, screenMode);
+      const check = replays.check(previous, event, screenMode, initial);
       const askedAfter = clock;
       const lastMode = modeSetAt;
-      const everyTime =
-        everyTimeReason(event.toolName, event.input, () => pi.getAllTools()) ?? check?.reason;
+      const everyTime = [
+        everyTimeReason(event.toolName, event.input, () => pi.getAllTools()),
+        check?.reason,
+      ]
+        .filter(Boolean)
+        .join(" and ");
       // Never remembered: a yes to one settings change or delete must not open the next.
       const remembered = !ownSettings && !everyTime;
       // Judged afresh each time: the level and the screen's mode can change while a question waits or
@@ -399,7 +404,7 @@ export function createMahoragaExtension(options: {
         return {
           block: true,
           reason: notRunReason(
-            "screen",
+            surface,
             "the target may have changed or the action may already have happened. Nobody can confirm this step. Do not retry.",
           ),
         };
@@ -439,14 +444,14 @@ export function createMahoragaExtension(options: {
       };
       /** Why the step may not run, or undefined once it may. */
       const askUntilCovered = async (agreed?: PermissionLevel): Promise<string | undefined> => {
-        if (steer?.aborted) return SUPERSEDED_STEP;
+        if (steer?.aborted) return supersededStep(surface);
         const { level, needed, decision, returnHold, step } = judge(agreed);
         // Lowered to Talk meanwhile, which a yes does not lift.
         if (decision === "block") return levelTooLowReason(surface, needed, level);
         // A dry run can become real while an approval is pending.
         const reason = returnHold ?? actRefusal(event);
         if (reason) return reason;
-        const current = replays.check(transition, event, screenMode);
+        const current = replays.check(transition, event, screenMode, step);
         if (
           (check && askedFor !== request) ||
           current?.reason !== check?.reason ||
@@ -454,7 +459,7 @@ export function createMahoragaExtension(options: {
             (previous !== transition || askedAfter !== clock || lastMode !== modeSetAt))
         ) {
           return notRunReason(
-            "screen",
+            surface,
             "the screen or request changed while waiting. Do not retry.",
           );
         }
@@ -471,14 +476,14 @@ export function createMahoragaExtension(options: {
         try {
           approved = await confirm(title, message);
         } catch {
-          if (steer?.aborted) return SUPERSEDED_STEP;
+          if (steer?.aborted) return supersededStep(surface);
           // A failed dialog must return an explicit block to Pi, just like a refusal.
           return notRunReason(
             surface,
             "approval was unavailable. Do not try another way to do it.",
           );
         }
-        if (steer?.aborted) return SUPERSEDED_STEP;
+        if (steer?.aborted) return supersededStep(surface);
         if (approved !== true || signal?.aborted || unanswered) {
           return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
         }
@@ -490,7 +495,8 @@ export function createMahoragaExtension(options: {
       const askedAt = Date.now();
       const reason = await answer;
       if (work) work.waitedMs += Date.now() - askedAt;
-      if (reason === undefined && steer?.aborted) return { block: true, reason: SUPERSEDED_STEP };
+      if (reason === undefined && steer?.aborted)
+        return { block: true, reason: supersededStep(surface) };
       return reason === undefined ? undefined : { block: true, reason };
     });
   };

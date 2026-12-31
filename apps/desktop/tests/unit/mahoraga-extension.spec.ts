@@ -1484,6 +1484,100 @@ const shellClick = {
   command: `osascript -e 'tell application "System Events" to click button 1 of window 1'`,
 };
 
+test("shell replay after an unresolved screen step asks once per input, even after a Drive grant", async () => {
+  // The side session calls the same raw tool under its screen_work parent.
+  // The shell call belongs to the main thread. Only the hooks run here.
+  for (const parent of [undefined, "fast", "work"]) {
+    const h = await load("look");
+    expect(await h.call("bash", shellClick)).toBeUndefined();
+    h.setLevel("drive");
+    const action = { lines: ["click 10 20"] };
+    expect(await h.call(screen("act"), action, true, "first", parent)).toBeUndefined();
+    if (parent) await h.result(screen("act"), action, "lost", true, "first", parent);
+    await h.result(screen("observe"), {}, '{"mode":"drive","seq":2}');
+    expect(await h.call("bash", shellClick)).toBeUndefined();
+    expect(h.asked).toHaveLength(2);
+    expect(h.asked[1]).toContain("repeat");
+    expect(h.asked[1]).toContain(shellClick.command);
+    h.setLevel("look");
+    h.setAnswer(false);
+    const key = {
+      command: shellClick.command.replace("click button 1 of window 1", "key code 48"),
+    };
+    expect(isHeld(await h.call("bash", key))).toBe(true);
+    expect(h.asked).toHaveLength(3);
+    expect(h.asked[2]).toContain("repeat");
+    expect(h.asked[2]).toContain(key.command);
+    h.setLevel("drive");
+    expect(isHeld(await h.call(screen("act"), { lines: [...action.lines] }))).toBe(true);
+    expect(h.asked[3]).toContain("repeat");
+  }
+});
+
+test("shell replay warns about both an uncertain click and a separate destructive operation", async () => {
+  const h = await load("drive");
+  h.setAnswer(false);
+  expect(await h.call(screen("act"), { lines: ["click 10 20"] })).toBeUndefined();
+  const command = shellClick.command + " && rm draft.txt";
+  expect(isHeld(await h.call("bash", { command }))).toBe(true);
+  expect(h.asked).toHaveLength(1);
+  expect(h.asked[0]).toContain("deletes files");
+  expect(h.asked[0]).toContain("repeat");
+  expect(h.asked[0]).toContain(command);
+});
+
+test("shell replay holds headless input but not reads, captures or an acknowledged click", async () => {
+  const h = await load("drive");
+  expect(await acknowledged(h, ["click 10 20"])).toBeUndefined();
+  expect(await h.call("bash", shellClick, false)).toBeUndefined();
+  expect(await h.call(screen("act"), { lines: ["press tab"] })).toBeUndefined();
+  for (const command of ["pwd", "npm test", "screencapture a.png"])
+    expect(await h.call("bash", { command }, false)).toBeUndefined();
+  const refusal = await h.call("bash", shellClick, false);
+  expect(isHeld(refusal)).toBe(true);
+  expect(refusal).toMatchObject({
+    block: true,
+    reason: expect.stringMatching(/^This shell step was not run, because .*Nobody can confirm/),
+  });
+  expect(h.asked).toEqual([]);
+});
+
+test("shell replay rechecks an ordinary pending approval after new screen uncertainty", async () => {
+  const h = await load("look");
+  const approve = openAnswer(h);
+  const pending = h.call("bash", shellClick, true, "shell");
+  await expect.poll(() => h.asked.length).toBe(1);
+  h.setLevel("drive");
+  expect(await h.call(screen("act"), { lines: ["click 10 20"] }, true, "first")).toBeUndefined();
+  approve(true);
+  expect(isHeld(await pending)).toBe(true);
+  expect(h.asked).toHaveLength(1);
+});
+
+test("shell replay refuses a stale yes when the screen or the request changes", async () => {
+  for (const change of ["reconnect", "steer", "receipt"]) {
+    const h = await load("drive");
+    const first = { lines: ["click 10 20"] };
+    expect(await h.call(screen("act"), first, true, "first")).toBeUndefined();
+    h.setLevel("look");
+    const approve = openAnswer(h);
+    const pending = h.call("bash", shellClick, true, "shell");
+    await expect.poll(() => h.asked.length).toBe(1);
+    if (change === "reconnect") h.screenIs({ status: "stopped" });
+    if (change === "steer") await h.steer();
+    if (change === "receipt")
+      await h.result(screen("act"), first, "click 10 20 (ok)", false, "first");
+    approve(true);
+    const refusal = await pending;
+    expect(isHeld(refusal), change).toBe(true);
+    expect.soft(refusal, change).toMatchObject({
+      block: true,
+      reason: expect.stringMatching(/^This shell step was not run, because /),
+    });
+    expect(h.asked).toHaveLength(1);
+  }
+});
+
 test("a codemode boundary survives nested fast actions, a good receipt and a look", async () => {
   for (const line of ["hotkey(cmd+shift+g)", "key enter"]) {
     const h = await load("drive");

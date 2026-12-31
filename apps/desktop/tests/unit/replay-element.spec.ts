@@ -165,6 +165,72 @@ test("split edit evidence is bounded and only the original receipt can retire it
   expect(guard.check(undefined, act('type "note"'), "drive")?.reason).toBeUndefined();
 });
 
+test("split protection survives punctuation or whitespace folding without storing each glyph", () => {
+  for (const [payload, fragment] of [
+    ["...", "."],
+    ["    ", " "],
+    ["!?", "?"],
+    ["…;:", "…"],
+    ["a!", "!"],
+    [".".repeat(10000), ".."],
+  ]) {
+    const guard = replayGuard();
+    const lost = act('type "' + payload + '"');
+    const retry = act('write #3 "' + fragment + '"');
+    guard.dispatched(lost, "drive");
+    expect.soft(guard.check(undefined, retry, "drive")?.reason, fragment).toContain("unknown");
+    expect(guard.check(undefined, act('type "next"'), "drive")?.reason).toBeUndefined();
+    expect(guard.check(undefined, act('type "z"'), "drive")?.reason).toBeUndefined();
+    expect(guard.check(undefined, act("press tab"), "drive")?.reason).toBeUndefined();
+    guard.dispatched(retry, "drive");
+    guard.received(result(retry, retry.input.lines[0] + " (ok)"), "drive");
+    expect.soft(guard.check(undefined, retry, "drive")?.reason, fragment).toContain("unknown");
+    guard.received(result(lost, lost.input.lines[0] + " (ok)"), "drive");
+    expect(guard.check(undefined, retry, "drive")?.reason).toBeUndefined();
+  }
+  for (const one of [".", " ", "🌎", "e\u0301"]) {
+    const guard = replayGuard();
+    guard.dispatched(act('type "' + one + '"'), "drive");
+    expect(guard.check(undefined, act('type "z"'), "drive")?.reason, one).toBeUndefined();
+  }
+});
+
+test("an acknowledged New Document still guards mouse downs but leaves releases available", () => {
+  const guard = replayGuard();
+  const open = act("press cmd+n");
+  const document = guard.check(undefined, open, "drive")?.next;
+  expect(document).toEqual({ newDocument: true });
+  guard.dispatched(open, "drive");
+  guard.received(result(open, "press cmd+n (ok)"), "drive");
+  expect(guard.check(undefined, open, "drive")?.reason).toBeUndefined();
+  for (const lines of [
+    ["move 640 480", "hold mouse", "release mouse"],
+    ["mouse_move(640,480)", "hold(mouse,right)", "release mouse"],
+    ["hover 640 480", "HOLD MOUSE middle"],
+    ["hold mouse left"],
+    ["drag 640 480 640 480"],
+    ["drag(６４０,４８０,６４０,４８０)"],
+    ["drag 640 480 700 530"],
+    ["dblclick 640 480"],
+    ["keypress #2"],
+  ]) {
+    expect
+      .soft(guard.check(document, act(...lines), "drive")?.reason, lines.join())
+      .toContain("document changed");
+  }
+  for (const line of [
+    "move 640 480",
+    "hover 640 480",
+    "release mouse",
+    "release all",
+    "hold a",
+    "point 640 480",
+    'type "hold mouse"',
+  ]) {
+    expect(guard.check(document, act(line), "drive")?.reason, line).toBeUndefined();
+  }
+});
+
 test("an unresolved click and a mouse down share protection in both directions", () => {
   for (const alternate of [
     ["move 640 480", "hold mouse", "release mouse"],
