@@ -1389,7 +1389,10 @@ for (const phase of ["restore", "archive", "cold restore", "cold archive", "seco
           return catalog;
         },
       );
-      await h.driver.archiveSession(h.ref);
+      // Only the same supervisor can join its own pending shutdown.
+      // A cold restart begins after the original writer released its lease.
+      if (phase.startsWith("cold")) await retire(h);
+      else await h.driver.archiveSession(h.ref);
       if (archive || phase === "second restore") await h.driver.unarchiveSession(h.ref);
       if (phase === "second restore") beforeRead = () => h.driver.archiveSession(h.ref);
       const driver = phase.startsWith("cold") ? h.restartedDriver(storage) : h.driver;
@@ -1463,7 +1466,7 @@ for (const intent of [
         },
       );
       const archive = intent.endsWith("archive");
-      await h.driver.archiveSession(h.ref);
+      await retire(h);
       if (archive) await h.driver.unarchiveSession(h.ref);
       const driver = h.restartedDriver(storage);
       const opening = gate();
