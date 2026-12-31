@@ -1,5 +1,7 @@
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { desktopCommands, desktopIpc } from "../../contracts/ipc";
@@ -18,7 +20,9 @@ import {
   selectSidePanel,
   type DesktopHarness,
 } from "../helpers/electron-app";
+import { emitCompletedEvent, readOptionalLog } from "../helpers/notification-events";
 import { startScriptedOpenAiServer, type ScriptedReply } from "../helpers/scripted-openai-server";
+import { createThread } from "../helpers/session-event-test-helpers";
 
 const ASK = "Count this.";
 const COMMAND = "echo counted >> count.txt";
@@ -65,11 +69,13 @@ async function openApp(name: string) {
     initialWorkspaces: [workspace],
     scrubProviderEnv: true,
     testMode: "background",
+    notificationLogPath: join(userDataDir, "notifications.jsonl"),
     envOverrides: { HOME: userDataDir, MAHORAGA_LEVEL: "look" },
   });
   return {
     harness,
     workspace,
+    notifications: () => readOptionalLog(join(userDataDir, "notifications.jsonl")),
     /** What the model was asked by the thread itself, so without its title. */
     asked: () => server.requests.filter(({ toolNames }) => toolNames.includes("bash")).length,
     count: async () => {
@@ -112,7 +118,7 @@ function windowOf(harness: DesktopHarness) {
 
 test("a crashed window comes back by itself with everything, and nothing happens twice", async () => {
   test.setTimeout(120_000);
-  const { harness, asked, count, log, close } = await openApp("crashed-window");
+  const { harness, workspace, asked, count, log, close } = await openApp("crashed-window");
   try {
     const page = await harness.firstWindow();
     const window = windowOf(harness);
@@ -138,7 +144,9 @@ test("a crashed window comes back by itself with everything, and nothing happens
       .toEqual([DRAFT, 1]);
     // The terminal prints while the page is away, and the side panel has the keys when it goes.
     await terminal.locator("textarea").focus();
-    await page.keyboard.type("sleep 0.2; echo away-$((40+2))\n");
+    await page.keyboard.type(
+      "sleep 0.2; echo away-$((40+2)); until [ -f go ]; do sleep 0.1; done; echo later-$((40+2)); touch went\n",
+    );
     await page.getByTestId("workbench").getByRole("tab", { name: "Terminal", exact: true }).focus();
 
     await test.step("the thread, its open question, the draft, its picture and the terminal are back", async () => {
@@ -191,24 +199,25 @@ test("a crashed window comes back by itself with everything, and nothing happens
     });
 
     await test.step("a second crash, while the page loads, ends in one sentence with one button", async () => {
-      await harness.electronApp.evaluate(({ BrowserWindow }, channel) => {
+      await harness.electronApp.evaluate(({ BrowserWindow }) => {
         const { webContents } = BrowserWindow.fromId(1)!;
-        const updates: unknown[] = [];
+        const updates: { channel: string; value: unknown }[] = [];
         Object.assign(globalThis, { updates });
         const send = webContents.send.bind(webContents);
-        webContents.send = (to, ...values: unknown[]) => {
-          if (to === channel) updates.push(values[0]);
-          send(to, ...values);
+        webContents.send = (channel, ...values: unknown[]) => {
+          updates.push({ channel, value: values[0] });
+          send(channel, ...values);
         };
         webContents.on("did-start-navigation", ({ url }) => {
           if (url.endsWith("?crashed=again")) updates.length = 0;
         });
         webContents.once("dom-ready", () => webContents.forcefullyCrashRenderer());
         webContents.reload();
-      }, desktopIpc.selectedTranscriptChanged);
+      });
       const updates = () =>
         harness.electronApp.evaluate(
-          () => (globalThis as unknown as { updates: { transcript?: unknown[] }[] }).updates,
+          () =>
+            (globalThis as unknown as { updates: { channel: string; value: unknown }[] }).updates,
         );
       await expect
         .poll(() => window.text("shell-status-card"), { timeout: 20_000 })
@@ -219,7 +228,9 @@ test("a crashed window comes back by itself with everything, and nothing happens
           `[...document.querySelectorAll('[data-testid="shell-status-card"] button')].map((b) => b.innerText)`,
         ),
       ).toEqual(["Open it again"]);
-      // This page has no thread, so it is sent none, also when the agent goes on.
+      // This page has no thread, so it is sent none, also when the agent and the terminal go on.
+      await writeFile(join(workspace, "go"), "");
+      await expect.poll(() => existsSync(join(workspace, "went"))).toBe(true);
       await emitTestSessionEvent(harness, {
         type: "assistantDelta",
         sessionRef: { workspaceId, sessionId },
@@ -231,9 +242,13 @@ test("a crashed window comes back by itself with everything, and nothing happens
       await expect
         .poll(() => window.text("transcript"), { timeout: 20_000 })
         .toMatch(/All counted\.[^]*And one more\./);
-      expect(await updates()).toEqual([
+      const threads = (await updates()).filter(
+        ({ channel }) => channel === desktopIpc.selectedTranscriptChanged,
+      );
+      expect(threads.map(({ value }) => value)).toEqual([
         expect.objectContaining({ sessionId, transcript: expect.any(Array) }),
       ]);
+      await expect.poll(() => window.text("integrated-terminal")).toMatch(/away-42[^]*later-42/);
       expect(await window.text("crash-notice")).toBe("");
       expect([await count(), asked()]).toEqual([1, 2]);
     });
@@ -491,50 +506,252 @@ test("a click in a window is made once, also if its answer is late or never come
   try {
     await harness.firstWindow();
     const window = windowOf(harness);
-    // Every page gets the button, also the one that comes back after the crash.
+    // Every page gets the button, also the one that comes back after the crash. The page's answer to
+    // a click is held here until the test lets it go.
     await harness.electronApp.evaluate(async ({ BrowserWindow }) => {
       const { webContents } = BrowserWindow.fromId(1)!;
-      const state = { clicks: 0, crashes: false };
+      const state = { clicks: 0, answer: () => {} };
       Object.assign(globalThis, { state });
+      const execute = webContents.executeJavaScript.bind(webContents);
+      webContents.executeJavaScript = async (code, isGesture) => {
+        const answer: unknown = await execute(code, isGesture);
+        if (code.includes(".click()")) {
+          await new Promise<void>((resolve) => (state.answer = resolve));
+        }
+        return answer;
+      };
       const addButton = () =>
-        webContents.executeJavaScript(`(() => {
+        execute(`(() => {
           const button = document.createElement("button");
           button.dataset.testid = "slow";
-          button.onclick = () => {
-            console.log("slow button clicked");
-            for (const end = performance.now() + 3_000; performance.now() < end; );
-          };
+          button.onclick = () => console.log("slow button clicked");
           document.body.append(button);
         })()`);
       webContents.on("console-message", ({ message }) => {
-        if (message !== "slow button clicked") return;
-        state.clicks += 1;
-        if (state.crashes) webContents.forcefullyCrashRenderer();
+        if (message === "slow button clicked") state.clicks += 1;
       });
       webContents.on("did-finish-load", () => {
         addButton().catch(console.error);
       });
       await addButton();
     });
-    const state = () =>
+    const clicks = () =>
       harness.electronApp.evaluate(
-        () => (globalThis as unknown as { state: { clicks: number; crashes: boolean } }).state,
+        () => (globalThis as unknown as { state: { clicks: number } }).state.clicks,
       );
 
-    await window.click("slow");
-    expect((await state()).clicks).toBe(1);
-
-    await harness.electronApp.evaluate(() => {
-      (globalThis as unknown as { state: { crashes: boolean } }).state.crashes = true;
+    await test.step("a late answer", async () => {
+      let isDone = false;
+      const click = window.click("slow").then(() => (isDone = true));
+      await expect.poll(clicks).toBe(1);
+      // Reading goes on meanwhile, and does not click again.
+      await expect.poll(() => window.read("document.readyState")).toBe("complete");
+      expect([isDone, await clicks()]).toEqual([false, 1]);
+      await harness.electronApp.evaluate(() =>
+        (globalThis as unknown as { state: { answer: () => void } }).state.answer(),
+      );
+      await click;
+      expect(await clicks()).toBe(1);
     });
-    await expect(window.click("slow")).rejects.toThrow("uncertain");
+
+    await test.step("an answer that never comes", async () => {
+      const click = expect(window.click("slow")).rejects.toThrow("uncertain");
+      await expect.poll(clicks).toBe(2);
+      await window.crash();
+      await click;
+      await expect
+        .poll(() => window.text("crash-notice"), { timeout: 20_000 })
+        .toContain("may be missing");
+      await expect
+        .poll(() => window.read(`document.querySelector('[data-testid="slow"]') !== null`))
+        .toBe(true);
+      expect(await clicks()).toBe(2);
+    });
+  } finally {
+    await close();
+  }
+});
+
+test("a window that is back goes on although one of its pictures does not arrive", async () => {
+  const { harness, close } = await openApp("slow-picture");
+  const held = createServer(() => {});
+  await new Promise<void>((resolve) => held.listen(0, "127.0.0.1", resolve));
+  try {
+    const page = await harness.firstWindow();
+    await createNamedThread(page, "Pictures");
+    const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+      await getDesktopState(page);
+    await harness.electronApp.evaluate(
+      ({ BrowserWindow }, address) => {
+        const { webContents } = BrowserWindow.fromId(1)!;
+        webContents.once("did-navigate", () => {
+          webContents.mainFrame
+            .executeJavaScript(`void (window.held = new Image()).setAttribute("src", "${address}")`)
+            .catch(console.error);
+        });
+      },
+      `http://127.0.0.1:${(held.address() as AddressInfo).port}/picture.png`,
+    );
+    await crashWindow(harness);
+    /** What the page shows, and whether it still waits for the picture. */
+    const now = () =>
+      harness.electronApp.evaluate(async ({ BrowserWindow }) => {
+        const { webContents } = BrowserWindow.fromId(1)!;
+        const text: unknown = await webContents.mainFrame
+          .executeJavaScript(`document.querySelector('[data-testid="transcript"]')?.innerText`)
+          .catch(() => "");
+        return { text: String(text ?? ""), isLoading: webContents.isLoadingMainFrame() };
+      });
+    await expect
+      .poll(
+        () =>
+          harness.electronApp.evaluate(({ BrowserWindow }) =>
+            BrowserWindow.fromId(1)!
+              .webContents.mainFrame.executeJavaScript(
+                `document.querySelector('[data-testid="crash-notice"]') !== null`,
+              )
+              .catch(() => false),
+          ),
+        { timeout: 20_000 },
+      )
+      .toBe(true);
+    await emitTestSessionEvent(harness, {
+      type: "assistantDelta",
+      sessionRef: { workspaceId, sessionId },
+      timestamp: new Date().toISOString(),
+      text: "Still going on.",
+    });
+    await expect.poll(async () => (await now()).text).toContain("Still going on.");
+    expect((await now()).isLoading).toBe(true);
+  } finally {
+    held.closeAllConnections();
+    held.close();
+    await close();
+  }
+});
+
+test("what the page before saves at the last moment does not keep the next one from saving", async () => {
+  const { harness, close } = await openApp("late-layout");
+  try {
+    const page = await harness.firstWindow();
+    await createNamedThread(page, "Layout");
+    const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+      await getDesktopState(page);
+    await selectSidePanel(page, "Files");
+    const saved = () =>
+      page.evaluate(
+        async (target) => {
+          const { piApp } = window as unknown as {
+            piApp: {
+              getTaskWorkbenchTemplate(
+                of: object,
+              ): Promise<{ selection: { toolId?: string } } | null>;
+            };
+          };
+          return (await piApp.getTaskWorkbenchTemplate(target))?.selection.toolId;
+        },
+        { workspaceId, sessionId },
+      );
+    await expect.poll(saved).toBe("files");
+    // The next page is on its way and held back, so the page before is still there and saves.
+    await harness.electronApp.evaluate(
+      async ({ BrowserWindow }, target) => {
+        const { webContents } = BrowserWindow.fromId(1)!;
+        const { webRequest } = webContents.session;
+        const letGo = await new Promise<() => void>((resolve) => {
+          webRequest.onBeforeRequest(({ resourceType }, answer) => {
+            if (resourceType === "mainFrame") resolve(() => answer({}));
+            else answer({});
+          });
+          webContents.reload();
+        });
+        await webContents.mainFrame.executeJavaScript(`(async () => {
+          const target = ${JSON.stringify(target)};
+          const template = await window.piApp.getTaskWorkbenchTemplate(target);
+          await window.piApp.saveTaskWorkbenchTemplate({ target, template, sequence: 1000 });
+        })()`);
+        webRequest.onBeforeRequest(null);
+        letGo();
+      },
+      { workspaceId, sessionId },
+    );
+    // The panel comes back with the saved layout. Before that, a click would close it again.
+    await expect(
+      page.getByTestId("workbench").getByRole("tab", { name: "Files", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await selectSidePanel(page, "Terminal");
+    await expect.poll(saved).toBe("terminal");
+  } finally {
+    await close();
+  }
+});
+
+test("a person in front of the page with the button is told what the agent does", async () => {
+  const { harness, notifications, close } = await openApp("unseen-answer");
+  try {
+    const page = await harness.firstWindow();
+    const window = windowOf(harness);
+    const session = await createThread(page, "Unseen");
+    await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      // Background tests hide their windows. This one counts as the one in front.
+      Object.assign(BrowserWindow.fromId(1)!, { isVisible: () => true, isFocused: () => true });
+    });
+    await emitCompletedEvent(harness, session, "Seen");
+    await window.crash();
     await expect
       .poll(() => window.text("crash-notice"), { timeout: 20_000 })
       .toContain("may be missing");
+    expect(await notifications()).toBe("");
+    await window.crash();
     await expect
-      .poll(() => window.read(`document.querySelector('[data-testid="slow"]') !== null`))
-      .toBe(true);
-    expect((await state()).clicks).toBe(2);
+      .poll(() => window.text("shell-status-card"), { timeout: 20_000 })
+      .toContain("keeps crashing");
+    await emitCompletedEvent(harness, session, "Unseen");
+    await expect.poll(notifications).toContain("Agent finished responding");
+  } finally {
+    await close();
+  }
+});
+
+test("a window that closes while its page comes back leaves the app as it is", async () => {
+  const { harness, log, close } = await openApp("closed-meanwhile");
+  try {
+    const page = await harness.firstWindow();
+    await createNamedThread(page, "Closing");
+    for (const moment of ["after the crash", "while it loads"]) {
+      const opened = harness.electronApp.waitForEvent("window");
+      await harness.electronApp.evaluate(
+        ({ BrowserWindow }, modifier) => {
+          BrowserWindow.fromId(1)!.webContents.sendInputEvent({
+            type: "keyDown",
+            keyCode: "n",
+            modifiers: [modifier, "shift"],
+          });
+        },
+        process.platform === "darwin" ? ("meta" as const) : ("control" as const),
+      );
+      await expect((await opened).getByTestId("composer")).toBeVisible();
+      await harness.electronApp.evaluate(async ({ BrowserWindow }, when) => {
+        const other = BrowserWindow.getAllWindows().find(({ id }) => id !== 1)!;
+        const { webContents } = other;
+        await new Promise<void>((resolve) => {
+          webContents.once("destroyed", () => setTimeout(resolve, 50));
+          if (when === "after the crash") {
+            webContents.once("render-process-gone", () => other.destroy());
+          } else {
+            webContents.once("did-start-navigation", () => setImmediate(() => other.destroy()));
+          }
+          webContents.forcefullyCrashRenderer();
+        });
+      }, moment);
+      expect(
+        await harness.electronApp.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows().map(({ id }) => id),
+        ),
+      ).toEqual([1]);
+    }
+    await expect(page.getByTestId("composer")).toBeVisible();
+    expect((await log()).filter((line) => line.includes(" app.error "))).toEqual([]);
   } finally {
     await close();
   }

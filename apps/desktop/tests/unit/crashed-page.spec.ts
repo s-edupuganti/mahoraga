@@ -255,6 +255,15 @@ test("the page with the button does not count as the app when it finishes after 
   expect(page.now()).toBe("app");
 });
 
+test("a window has nothing when the load that brings it back is refused before it begins", async () => {
+  const page = open();
+  loads(page);
+  page.contents.loadURL = () => Promise.reject(new Error("ERR_INVALID_URL"));
+  await crashes(page);
+  await nextTick();
+  expect(page.changes).toEqual(["returning", "nothing"]);
+});
+
 test("a load that was given up, and what a frame does, change nothing", async () => {
   const page = open();
   loads(page);
