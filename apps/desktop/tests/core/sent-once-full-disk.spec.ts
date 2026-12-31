@@ -587,7 +587,7 @@ test("a message that was not sent comes back to its own thread when another one 
     await thread.goOn();
     await thread.boxIsSaved("Second\n\nLater");
     await expectBoth();
-    await expect(thread.window().getByTestId("transcript")).toContainText("EACCES");
+    await expect(thread.window().getByTestId("transcript")).toContainText("SEND_FAILED");
 
     await thread.allowMessages(true);
     await selectSession(thread.window(), "Other thread");
@@ -631,7 +631,7 @@ test("a thread shows what went wrong after it got a message from another project
     // Opening a thread takes the banner away, and what went wrong is still there to read.
     await selectSession(thread.window(), "Sender");
     await selectSession(thread.window(), THREAD);
-    await expect(thread.window().getByTestId("transcript")).toContainText("ENOSPC");
+    await expect(thread.window().getByTestId("transcript")).toContainText("SEND_FAILED");
   } finally {
     await thread.close();
   }
@@ -652,7 +652,7 @@ test("a waiting message whose thread could not be saved is sent once, as it was 
     await thread.box().press("Enter");
     await expect(waiting()).toContainText("Third");
     await thread.goOn();
-    await expect(thread.window().getByTestId("transcript")).toContainText("ENOSPC");
+    await expect(thread.window().getByTestId("transcript")).toContainText("SEND_FAILED");
     await expect(waiting()).toContainText("Third");
     await expect(thread.window().getByRole("button", { name: "Stop" })).toHaveCount(0);
     await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
@@ -697,6 +697,8 @@ test("what was cleared since does not come back with a message that was not sent
     await expect(thread.box()).toHaveValue("Second");
     await letDraftsThrough();
     await thread.boxIsSaved("Second");
+    // Saving the box takes the banner away, and the thread still says what went wrong.
+    await expect(thread.window().getByTestId("transcript")).toContainText("SEND_FAILED");
 
     await thread.allowMessages(true);
     await thread.quit();
