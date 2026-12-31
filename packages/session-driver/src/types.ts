@@ -307,7 +307,7 @@ export type HostUiRequest =
       readonly title: string;
       /** The asker's own words. With a `step`, nothing of that is in here. */
       readonly message: string;
-      /** Exactly what a yes lets run, for a place of its own. Empty is a step with nothing in it. */
+      /** The exact command, text, keys or script that a yes is for, shown in a place of its own. */
       readonly step?: string;
       readonly defaultValue?: boolean;
       readonly timeoutMs?: number;

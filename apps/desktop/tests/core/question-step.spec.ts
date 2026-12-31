@@ -186,6 +186,23 @@ const sidesOf = (part: Locator) =>
     return { left, right, top, bottom };
   });
 
+/** Its last character is the last one of the step, in its box, and can be seen above the buttons. */
+async function expectEndInView(end: string) {
+  const last = await step().evaluate((element) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let node: Node | null = null;
+    while (walker.nextNode()) node = walker.currentNode;
+    const { length } = node!.textContent!;
+    const range = document.createRange();
+    range.setStart(node!, length - 1);
+    range.setEnd(node!, length);
+    return { bottom: range.getBoundingClientRect().bottom, text: element.textContent! };
+  });
+  expect(last.text.endsWith(end)).toBe(true);
+  expect(last.bottom).toBeLessThan((await sidesOf(box())).bottom);
+  expect(last.bottom).toBeLessThanOrEqual((await sidesOf(content())).bottom);
+}
+
 /** All text of the step is within its box, all of the words above it, and each is unchanged. */
 async function expectApart(asked: Required<Question>) {
   expect(await textOf(words())).toBe(asked.message);
@@ -305,7 +322,7 @@ for (const [name, width, height, zoom] of [
   test(`the words and a long step have one end, which can be reached, in ${name}`, async () => {
     await resize(width, height, zoom);
     for (const [long, last] of [
-      [LINES, "line 199 of the script"],
+      [LINES, 'line 199 of the script"'],
       [ONE_LINE, " last"],
     ] as const) {
       await ask({ ...QUESTION, step: long });
@@ -337,19 +354,7 @@ for (const [name, width, height, zoom] of [
 
       await window.keyboard.press("End");
       await expect(more()).toBeHidden();
-      const end = await step().evaluate((element, text) => {
-        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-        let node: Node | null = null;
-        while (walker.nextNode()) node = walker.currentNode;
-        const range = document.createRange();
-        const { length } = node!.textContent!;
-        range.setStart(node!, length - 1);
-        range.setEnd(node!, length);
-        const { bottom } = range.getBoundingClientRect();
-        return { bottom, isLast: element.textContent!.trimEnd().replace(/"$/, "").endsWith(text) };
-      }, last);
-      expect(end.isLast).toBe(true);
-      expect(end.bottom).toBeLessThanOrEqual((await sidesOf(content())).bottom);
+      await expectEndInView(last);
       await expect(yes()).toHaveAttribute("aria-disabled", "false");
 
       // Somebody who goes back to read again has still seen all of it.
@@ -363,6 +368,59 @@ for (const [name, width, height, zoom] of [
       await expect.poll(answers).toEqual([[QUESTION.title, true]]);
     }
   });
+
+/** What the steps of the screen are made of: exact text, a script, keys, or many steps at once. */
+const EXACT = {
+  "a letter to type": Array.from(
+    { length: 60 },
+    (_, n) =>
+      `Dear Ann,  this is paragraph ${n}. 👩‍💻 It is “quoted”, and… it goes on – 你好 – for a while.`,
+  ).join("\n\n"),
+  "a script": `(() => {\n${"  for (const a of document.links) a.href = `https://x.test/${a.id}?q=<b>&amp;`;\n".repeat(80)}\n})()`,
+  "a list of keys": "cmd+a\nbackspace\ncmd+shift+s\n↵\nreturn",
+  "a list of many steps": Array.from({ length: 150 }, (_, n) => `${n + 1}. Click “Next”`).join(
+    "\n",
+  ),
+  "more text than a window draws at once": "All work and no play. ".repeat(4_000),
+};
+for (const [name, exact] of Object.entries(EXACT))
+  test(`all of ${name} is shown, and copied as it is`, async () => {
+    await resize(1000, 800, 1);
+    const message = "Type this into the text area of “Untitled” (TextEdit).";
+    await ask({ title: "Allow this screen step?", message, step: exact });
+    await expect.poll(async () => (await textOf(step())) === exact).toBe(true);
+    expect(await textOf(words())).toBe(message);
+    expect((await copied(step())) === exact).toBe(true);
+    await window.keyboard.press("End");
+    await expect(more()).toHaveCount(exact.length < 100 ? 0 : 1);
+    await expect(more()).toBeHidden();
+    await expectEndInView(exact.slice(-10));
+    await expect(dialog()).toHaveAttribute("data-ready", "true");
+    await no().click();
+    await expect(dialog()).toHaveCount(0);
+  });
+
+test("the next step has to be seen to its own end", async () => {
+  await resize(1000, 800, 1);
+  await ask(
+    { ...QUESTION, title: "First", step: LINES },
+    { ...QUESTION, title: "Second", step: LINES },
+  );
+  await window.keyboard.press("End");
+  await expect(dialog()).toHaveAttribute("data-ready", "true");
+  const before = await waitsBegun();
+  await yes().press("Enter");
+  await expect(window.getByRole("dialog", { name: "Second" })).toBeVisible();
+  await expect(more()).toBeVisible();
+  expect(await waitsBegun()).toBe(before);
+  await yes().press("Enter");
+  expect(await waitsBegun()).toBe(before);
+  await window.keyboard.press("End");
+  await expect(dialog()).toHaveAttribute("data-ready", "true");
+  await expect.poll(answers).toEqual([["First", true]]);
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toHaveCount(0);
+});
 
 test("no yes counts before all of the step is there, and then it is for that step", async () => {
   await resize(1000, 800, 1);

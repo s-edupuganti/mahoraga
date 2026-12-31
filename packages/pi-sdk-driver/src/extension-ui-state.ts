@@ -25,8 +25,9 @@ export type ExtensionUiDialogRequest = Extract<
  */
 export interface ConfirmDialogOptions extends ExtensionUIDialogOptions {
   /**
-   * Exactly what a yes lets run. The window shows it in a place of its own, so that nothing in it
-   * passes for the `message`, which should not repeat it. Pi's own terminal does not show it.
+   * The exact command, text, keys or script that a yes is for, of any length. The window shows all
+   * of it in a place of its own, so that nothing in it passes for the `message`, which should not
+   * repeat it. Pi's own terminal does not show it.
    */
   readonly step?: string;
 }
