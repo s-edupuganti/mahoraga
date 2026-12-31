@@ -304,6 +304,20 @@ await test("a result whose call was lost still reaches the model, in a form a se
   ]);
 });
 
+await test("a stray result, told as text, does not leave another result without its call", async () => {
+  const chat = saved("one", "two");
+  chat.manager.appendMessage(answer("doing", ["a"]));
+  chat.manager.appendMessage(result("unknown", "a stray result"));
+  chat.manager.appendMessage(result("a", "result a"));
+  chat.manager.appendMessage(answer("done"));
+  chat.damage("one!", gone);
+  const { messages } = (await opened(chat.file)).buildSessionContext();
+  assert.deepEqual(
+    messages.filter(({ role }) => role === "toolResult"),
+    [],
+  );
+});
+
 await test("what a summary kept is still there when its first message was lost", async () => {
   const chat = saved("one", "two", "three");
   chat.manager.appendCompaction("in short", entryOf(chat.lines()[3]!).id, 10);
