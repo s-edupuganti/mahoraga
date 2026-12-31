@@ -473,7 +473,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
   const {
     treeModalState,
     forkModalState,
-    notDone,
+    withNotDone,
     closeTreeModal,
     openTreeModal,
     navigateTreeSelection,
@@ -1273,11 +1273,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 extensionDockExpanded={isSelectedExtensionDockExpanded}
                 onToggleExtensionDock={handleToggleExtensionDock}
                 onDismissExtensionDock={shownExtensionDock.dismiss}
-                extensionNotices={
-                  notDone
-                    ? [...(selectedExtensionUi?.notices ?? []), notDone]
-                    : selectedExtensionUi?.notices
-                }
+                extensionNotices={withNotDone(selectedExtensionUi?.notices)}
                 annotations={transcriptAnnotations}
               />
               <ExtensionQuestions

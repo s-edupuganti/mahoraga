@@ -307,7 +307,9 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
   return {
     treeModalState,
     forkModalState,
-    notDone,
+    /** The notices of the thread, and after them that a window was closed and nothing done. */
+    withNotDone: (notices: readonly SessionExtensionNoticeRecord[] | undefined) =>
+      notDone ? [...(notices ?? []), notDone] : notices,
     closeTreeModal,
     openTreeModal,
     navigateTreeSelection,
