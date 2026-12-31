@@ -18,7 +18,8 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import { builtInScreenTool } from "../../contracts/screen-driver-tools";
+import type { ScreenNames } from "../../contracts/built-in-screen-words";
+import { builtInScreenPictures, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   FREEFALL_STOPPED_NOTE,
   foundFreefallStopped,
@@ -41,6 +42,7 @@ import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
+import { createScreenNames } from "./screen-names";
 import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
@@ -83,24 +85,49 @@ function actRefusal({ toolName, input }: ToolCallEvent): string | undefined {
   return undefined;
 }
 
-function describeCall(toolName: string, input: Readonly<Record<string, unknown>>): string {
+function describeCall(
+  toolName: string,
+  input: Readonly<Record<string, unknown>>,
+  names: ScreenNames,
+): string {
   if (toolName === "bash" && typeof input.command === "string") {
     return input.command;
   }
   return (
-    screenRequestWords(toolName, input) ??
+    screenRequestWords(toolName, input, names) ??
     (typeof input.path === "string" ? `${toolName} ${input.path}` : toolName)
   );
+}
+
+function keeperOf(owner: OwnSettingsHit["owner"]): string {
+  return owner === "Pi" ? "Pi, the agent inside Mahoraga," : "Mahoraga";
+}
+
+function pictureRefusal(
+  { toolName, input }: ToolCallEvent,
+  cwd: string,
+  folders: OwnFolders,
+): string | undefined {
+  if (builtInScreenTool(toolName) === undefined) return undefined;
+  for (const path of builtInScreenPictures(input)) {
+    const hit = ownSettingsHit({ path }, cwd, folders);
+    if (hit) {
+      return notRunReason(
+        "screen",
+        `it would save a picture in the folder where ${keeperOf(hit.owner)} keeps its own settings. Choose another folder for the picture.`,
+      );
+    }
+  }
+  return undefined;
 }
 
 function ownSettingsQuestion(
   { owner, path }: OwnSettingsHit,
   { command }: Readonly<Record<string, unknown>>,
 ): readonly [title: string, message: string] {
-  const keeper = owner === "Pi" ? "Pi, the agent inside Mahoraga," : "Mahoraga";
   return [
     `Allow a change to ${owner}'s own settings?`,
-    `This step may change ${path}. It is in the folder where ${keeper} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.${typeof command === "string" ? ` The command is “${command}”.` : ""}`,
+    `This step may change ${path}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.${typeof command === "string" ? ` The command is “${command}”.` : ""}`,
   ];
 }
 
@@ -110,8 +137,11 @@ function stepQuestion(
   needed: PermissionLevel,
   level: PermissionLevel,
   everyTime: string | undefined,
+  names: ScreenNames,
 ): readonly [title: string, message: string] {
-  const words = `“${describeCall(toolName, input)}”`;
+  const call = describeCall(toolName, input, names);
+  const words = `“${call}”`;
+  const step = builtInScreenTool(toolName) === undefined ? words : `${call} This`;
   const covers =
     screenToolName(toolName) === "run_task" ? "One yes covers this whole job, and" : "A yes covers";
   const steps =
@@ -122,7 +152,7 @@ function stepQuestion(
     `Allow this ${surface} step?`,
     everyTime
       ? `This ${everyTime}, and Mahoraga cannot undo it: ${words}. You are asked every time, and a yes covers this one step.`
-      : `${words} needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`,
+      : `${step} needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`,
   ];
 }
 
@@ -150,6 +180,7 @@ export function createMahoragaExtension(options: {
   options.screen.subscribe(() => setMode(undefined));
   return (pi) => {
     const fast = fastScreenTools(pi);
+    const seenNames = createScreenNames();
     let returns = returnGuard();
     const screenWork =
       options.screenModel &&
@@ -217,6 +248,7 @@ export function createMahoragaExtension(options: {
     };
     pi.on("tool_result", (event, ctx) => {
       reply.script.received(event.toolCallId);
+      seenNames.received(event);
       const screenTool = screenToolName(event.toolName);
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
@@ -331,6 +363,8 @@ export function createMahoragaExtension(options: {
           : undefined;
       if (steer?.aborted) return { block: true, reason: SUPERSEDED_STEP };
       const yesFor = surface === "screen" ? surface : `${surface} ${kind}`;
+      const picture = pictureRefusal(event, ctx.cwd, options.ownFolders);
+      if (picture) return { block: true, reason: picture };
       const ownSettings =
         surface === "screen" || kind === "read"
           ? undefined
@@ -462,7 +496,7 @@ export function createMahoragaExtension(options: {
         if (unanswered) return nobodyAnsweredReason(surface);
         const [title, message] = ownSettings
           ? ownSettingsQuestion(ownSettings, event.input)
-          : stepQuestion(event, surface, needed, level, everyTime);
+          : stepQuestion(event, surface, needed, level, everyTime, seenNames);
         let approved: boolean;
         try {
           approved = await confirm(title, message);
