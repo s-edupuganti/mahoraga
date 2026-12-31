@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs, { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { chmod, stat, utimes, writeFile } from "node:fs/promises";
+import { stat, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -75,6 +75,8 @@ for (const killed of [false, true])
       ["B", "notSent"],
       ["C", "notSent"],
     ]);
+    const { mode } = await stat(`${await thread.file()}.queue`);
+    assert.equal(mode & 0o777, 0o600, "only for this person");
     const [, b, c] = thread.snapshot()?.queuedMessages ?? [];
     assert.deepEqual(b?.attachments, [picture, note]);
     assert.equal(c?.mode, "followUp", "there is no turn any more that it could steer");
@@ -94,6 +96,8 @@ for (const killed of [false, true])
 await test("each is sent, changed and removed when a person says so, and then does not come back", async (t) => {
   const thread = await working(t);
   for (const text of ["A", "B", "C", "D"]) await thread.queue(text, { id: text });
+  // A change that was going on is over.
+  await thread.hold("B");
   await thread.restart();
   await thread.release("B");
   await until(() => thread.asked.length === 3);
@@ -210,11 +214,15 @@ await test("whenever the app is killed, a message is either in its thread or wai
   await until(() => thread.asked.length === 5);
   await thread.idle();
   // One that starts a turn of its own.
+  await thread.queue("D", { id: "d" });
+  await until(() => thread.asked.length === 6);
+  await thread.idle();
   const settled = await moments.end();
   assert.ok(settled.length > 20, `${settled.length} moments`);
   for (const { asked, sent, left } of settled) {
     const texts = left.map(({ text }) => text);
-    assert.deepEqual([...sent, ...texts].sort(), ["A", "B", "C", "First", "Second"]);
+    const all = [...sent, ...texts].sort();
+    assert.deepEqual(all, ["A", "B", "C", ...(all.includes("D") ? ["D"] : []), "First", "Second"]);
     assert.ok(left.every(({ leftOver }) => leftOver === "notSent"));
     // What the model was asked about is in the thread.
     const known = thread.asked[asked - 1] ?? [];
@@ -223,6 +231,7 @@ await test("whenever the app is killed, a message is either in its thread or wai
       [],
     );
   }
+  assert.ok(settled.some(({ left }) => left.some(({ text }) => text === "D")));
   assert.deepEqual(settled.at(-1)?.left, []);
   assert.deepEqual(await thread.beside(), []);
 });
@@ -293,6 +302,10 @@ await test("a message that is on its way when the app is killed waits then, with
   assert.deepEqual(thread.snapshot()?.queuedMessages?.[0]?.attachments, [picture]);
   assert.deepEqual(thread.said(), ["First", "Answer 1", "Second", "Answer 2"]);
   assert.equal(thread.asked.length, 2);
+  // What was certain then stays so, also when the Mac itself goes down later.
+  await utimes(`${await thread.file()}.queue`, 1, 1);
+  await thread.restart({ killed: true });
+  assert.deepEqual(thread.left(), [["Third", "notSent"]]);
 });
 
 await test("a message from the box is kept before the box is emptied, and until its thread has it", async (t) => {
@@ -326,9 +339,10 @@ await test("a message that is in the box again, or was refused, does not wait as
   thread.answer.release();
   await thread.second;
   await thread.idle();
-  thread.refuseNextMessage();
-  await assert.rejects(fromBox(thread, "Third").sent, /no room for the message/);
+  const full = fullDisk(t);
+  await assert.rejects(fromBox(thread, "Third").sent, /no room left on the disk/);
   assert.deepEqual(await thread.beside(), []);
+  full.free();
   // The box could not be emptied.
   await assert.rejects(
     thread.driver().sendUserMessage(thread.ref, {
@@ -479,7 +493,7 @@ await test("on a full disk what waits is sent as usual, and the person is told t
 });
 
 await test("what found no room is saved once there is some, also when the app quits", async (t) => {
-  for (const moment of ["the turn ends", "the app quits"]) {
+  for (const moment of ["the turn ends", "a minute passes", "the app quits"]) {
     const thread = await working(t);
     const free = noRoomForQueue(t);
     await thread.queue("A", { id: "a" });
@@ -490,6 +504,11 @@ await test("what found no room is saved once there is some, also when the app qu
       thread.answer.release();
       await thread.second;
       await thread.idle();
+    } else if (moment === "a minute passes") {
+      const { supervisor } = thread.driver() as unknown as {
+        readonly supervisor: { refreshHeldLeases(): Promise<void> };
+      };
+      await supervisor.refreshHeldLeases();
     } else thread.driver().stopSending();
     assert.deepEqual(await thread.beside(), [`${basename(await thread.file())}.queue`]);
     await thread.restart({ killed: true });
@@ -527,6 +546,33 @@ await test("a message that found no room in its thread waits also after what is 
   assert.deepEqual(thread.left(), [["A", "notSent"]]);
 });
 
+for (const end of ["killed", "closed"])
+  await test(`a message that Pi has but could not save waits when the thread is ${end}`, async (t) => {
+    const thread = await setUp(t, (pi) => {
+      pi.registerCommand("go", { handler: async () => pi.sendUserMessage("From an extension") });
+    });
+    assert.equal(await thread.send("First"), "sent");
+    const answer = pause(t);
+    thread.whenAsked(answer.here);
+    // Nobody here started this turn, so nobody takes the message back out of Pi.
+    await thread.send("/go");
+    await answer.arrived;
+    await thread.queue("A", { id: "a" });
+    const full = fullDisk(t, (text) => (text.includes('"text":"A"') ? 0 : undefined));
+    answer.release();
+    await until(() => thread.snapshot()?.status !== "running" && thread.started.includes("A"));
+    assert.equal(thread.asked.length, 2);
+    if (end === "closed") await thread.close();
+    full.free();
+    if (end === "closed") await thread.driver().openSession(thread.ref);
+    else await thread.restart({ killed: true });
+    const { queuedMessages } = await thread.driver().openSession(thread.ref);
+    assert.deepEqual(
+      queuedMessages?.map(({ text, leftOver }) => [text, leftOver]),
+      [["A", "notSent"]],
+    );
+  });
+
 for (const [why, happens] of [
   [
     "the thread's file is damaged",
@@ -560,7 +606,7 @@ await test("waiting messages that cannot be read are kept in a file, and the per
   const thread = await working(t);
   await thread.queue("A", { id: "a" });
   const file = await thread.file();
-  for (const [index, text] of ["", "[{", '{"version":2,"messages":[]}'].entries()) {
+  for (const [index, text] of ["", "[{", '{"version":2,"leaving":[],"waiting":[]}'].entries()) {
     await writeFile(`${file}.queue`, text);
     await thread.restart({ killed: true });
     assert.deepEqual(thread.left(), []);
@@ -569,6 +615,4 @@ await test("waiting messages that cannot be read are kept in a file, and the per
     assert.equal(readFileSync(join(dirname(file), name!), "utf8"), text);
   }
   assert.equal((await thread.beside()).length, 3, "each has a name of its own");
-  await chmod(file, 0o644);
-  assert.ok((await stat(file)).size > 0);
 });

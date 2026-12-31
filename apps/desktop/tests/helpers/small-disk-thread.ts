@@ -236,9 +236,11 @@ export async function openThread({
       await gone;
     },
     quit: () => app.close(),
-    start: async () => {
+    /** `beforeOpening` runs once the app is there and has not opened this thread yet. */
+    start: async (beforeOpening: () => Promise<void> = async () => undefined) => {
       app = await launch();
       window = await app.firstWindow();
+      await beforeOpening();
       await selectSession(window, THREAD);
     },
     close: async () => {

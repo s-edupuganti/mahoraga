@@ -255,6 +255,8 @@ test("a Stop and a restart keep the message that is being changed, and the draft
     thread.whenAsked(async () => LONG);
     await thread.quit();
     await thread.start();
+    // It waits as it was, and what became of it is in the box.
+    await expect(thread.waiting()).toHaveText([/^ThirdSend/]);
     await expect(thread.box()).toHaveValue("Third, changed\n\nDraft");
     await expect(thread.attached()).toHaveCount(2);
   } finally {

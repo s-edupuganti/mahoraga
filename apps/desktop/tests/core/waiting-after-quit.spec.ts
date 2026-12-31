@@ -1,3 +1,5 @@
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   createNamedThread,
@@ -169,6 +171,44 @@ for (const end of ["quit", "forceQuit"] as const)
       await thread.close();
     }
   });
+
+/** An extension that is not loaded, and so holds the opening of a thread, while there is a file. */
+const LOADS_LATE = `
+  const { existsSync } = require("node:fs");
+  module.exports = async () => {
+    while (existsSync(__dirname + "/hold")) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+`;
+
+test("a message that is sent while its thread is still being opened is in the box after a force quit", async () => {
+  const thread = await openThread({ extension: LOADS_LATE });
+  const hold = join(thread.disk.at, "app", "agent", "extensions", "hold");
+  try {
+    await thread.askFirst();
+    // The app opens the thread that was selected last before it shows a window.
+    await createNamedThread(thread.window(), "Other");
+    await thread.quit();
+    await thread.start(async () => {
+      await thread.box().fill("Draft");
+      await thread.boxIsSaved("Draft");
+      writeFileSync(hold, "");
+    });
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect(thread.box()).toHaveValue("");
+    await thread.boxIsSaved("Second");
+    await thread.forceQuit();
+    rmSync(hold);
+    await thread.start();
+    await expect(thread.box()).toHaveValue("Second");
+    await expect(thread.rows()).toHaveText([/First$/]);
+    await expect(thread.window().getByTestId("queued-composer-message")).toHaveCount(0);
+    expect(thread.asked()).toBe(1);
+  } finally {
+    rmSync(hold, { force: true });
+    await thread.close();
+  }
+});
 
 test("on a full disk the person is told that what waits is not saved, and it is once there is room", async () => {
   const thread = await working();
