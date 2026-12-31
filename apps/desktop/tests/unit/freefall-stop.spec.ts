@@ -165,6 +165,19 @@ for (const [who, controller] of [
   });
 }
 
+for (const name of ["build", "session"] as const) {
+  test(`a controller without a ${name} is never sent the stop, even when the call has none either`, async () => {
+    const nameless = { [name]: " " };
+    const binding = Object.freeze({
+      ...pin(),
+      target: Object.freeze({ ...target, ...nameless }),
+    }) as ScreenBinding;
+    const { did, stop, now } = fixture(binding, nameless);
+    expect((await stop(binding, "stop", now())).state).toBe("unknown");
+    expect(did).toEqual(["invalidate stop"]);
+  });
+}
+
 /** Two controllers that take the same port one after the other. Each call keeps its connection. */
 function replaced() {
   const [older, newer] = [pin("older"), pin("newer")];
@@ -539,6 +552,25 @@ for (const [what, readings] of [
     expect(await onClock(...readings)).toEqual({ state: "unknown", requests: 1, unhandled: [] });
   });
 }
+
+test("an answer right at the deadline is late, and one just before it is not", async () => {
+  expect((await onClock(1_000, 1_000, 1_400, 1_499)).state).toBe("released");
+  expect((await onClock(1_000, 1_000, 1_400, 1_500)).state).toBe("unknown");
+});
+
+test("a caller without a deadline waits for the answer, and no timer is left behind", async () => {
+  mock.timers.reset();
+  const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+  const { binding, sent, stop } = fixture();
+  const before = timers();
+  const receipt = stop(binding, "stop", Number.POSITIVE_INFINITY);
+  // The five seconds of the stop, and those of its caller.
+  expect(timers()).toBe(before + 2);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  sent[0]?.answer();
+  expect((await receipt).state).toBe("released");
+  expect(timers()).toBe(before);
+});
 
 test("a clock that stands still or moves on is fine", async () => {
   expect((await onClock(1_000)).state).toBe("released");

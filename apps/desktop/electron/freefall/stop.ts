@@ -25,8 +25,9 @@ type Target = ScreenBinding["target"];
 export interface StopConnection {
   /** Who answered when it was opened, never copied from the binding. */
   readonly controller: Required<Pick<Target, "port" | "build" | "session" | "generation">>;
-  /** Writes once, on this connection. It never opens another one or finds one by its port, where
-   * another controller may listen by now. Once this one has closed, it fails. */
+  /** Writes once, on this connection and before it returns: a moment later the next call can have
+   * begun. It never opens another one or finds one by its port, where another controller may listen
+   * by now. Once this one has closed, it fails. */
   request(
     request: { readonly op: "stop"; readonly stopId: string },
     signal: AbortSignal,
@@ -60,6 +61,8 @@ function allUp({ complete, inputs }: StopReport): boolean {
 function isTheirs({ target }: ScreenBinding, { controller }: StopConnection): boolean {
   const { port, build, session, generation } = controller;
   return (
+    build.trim() !== "" &&
+    session.trim() !== "" &&
     port === target.port &&
     build === target.build &&
     session === target.session &&
