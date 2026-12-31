@@ -40,7 +40,7 @@ export interface WindowStateOwner {
 export interface WindowOwnerOptions {
   readonly onActiveWindowChanged?: (window: BrowserWindow | null) => void;
   readonly onWindowClosed?: (window: BrowserWindow) => void;
-  /** A window went to another thread or view, or its page came or went. */
+  /** A window went to another thread or view. */
   readonly onViewChanged?: () => void;
 }
 
@@ -600,6 +600,7 @@ export class WindowOwner {
         // What came while the page was away was not seen. In a window with the focus it is now.
         if (window.isFocused()) this.activate(window);
       }
+      // An empty window shows no thread any more, and one that is back shows it again.
       this.options.onViewChanged?.();
     });
   }
@@ -608,7 +609,9 @@ export class WindowOwner {
     const webContentsId = window.webContents.id;
     this.stopTrackingActivation.get(webContentsId)?.();
     const handleActivation = () => this.activate(window);
-    const notifyFocused = () => this.pageOf(window.webContents)?.send(desktopIpc.windowFocused);
+    const notifyFocused = () => {
+      this.pageOf(window.webContents)?.send(desktopIpc.windowFocused);
+    };
     const stop = () => {
       window.off("focus", notifyFocused);
       window.off("focus", handleActivation);

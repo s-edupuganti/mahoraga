@@ -302,9 +302,17 @@ test("nothing is opened while the app quits", async () => {
 
 test("a window that closes is not opened again and has nothing more to tell", async () => {
   // Its contents live on for a moment, so each step can still be told of.
-  for (const last of ["the crash", "the rejection", "the moment after it"] as const) {
+  for (const last of [
+    "before the crash",
+    "after the crash",
+    "the rejection",
+    "the moment after it",
+  ] as const) {
     const page = open();
-    if (last === "the crash") {
+    if (last === "before the crash") {
+      page.close();
+      page.crash();
+    } else if (last === "after the crash") {
       page.crash();
       page.close();
     } else {
@@ -325,9 +333,9 @@ test("a window that closes is not opened again and has nothing more to tell", as
     expect([last, page.changes, page.opened.length]).toEqual([
       last,
       before,
-      last === "the crash" ? 0 : 1,
+      last.endsWith("crash") ? 0 : 1,
     ]);
-    expect(before).toEqual(["returning"]);
+    expect(before).toEqual(last === "before the crash" ? [] : ["returning"]);
   }
 });
 

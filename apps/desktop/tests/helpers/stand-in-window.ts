@@ -191,7 +191,14 @@ export async function settleWindow(page: StandInWindow): Promise<void> {
 /** The steps a window can take now. */
 export function stepsOf(page: StandInWindow, url: string): [string, () => unknown][] {
   if (page.is.closed) {
-    return page.is.contentsGone ? [] : [["contents go", page.destroyContents]];
+    // For a few milliseconds a closed window's contents still tell of things.
+    if (page.is.contentsGone) return [];
+    return [
+      ["contents go", page.destroyContents],
+      ["late crash", page.crash],
+      ["late reload", () => page.start(url)],
+      ["late stop", page.giveUp],
+    ];
   }
   const here = page.here();
   const steps: [string, (() => unknown) | false | undefined][] = [

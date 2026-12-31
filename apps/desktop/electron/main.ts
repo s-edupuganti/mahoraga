@@ -819,9 +819,11 @@ async function pickWorkspaceViaDialog(
 }
 
 async function runManualUpdateCheck(): Promise<void> {
-  const window = resolveDialogWindow();
-  const showDialog = (options: MessageBoxOptions) =>
-    window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
+  // The answer takes a while, so it is shown on a window that is there then.
+  const showDialog = (options: MessageBoxOptions) => {
+    const window = resolveDialogWindow();
+    return window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
+  };
 
   try {
     const result = await checkForUpdate();
@@ -1290,8 +1292,9 @@ app
         await runWindowScopedForWindow(window, () => store.selectSession(sessionRef), {
           forceActiveWindow: true,
         });
-        // Also a window whose page is away, which the manager does not see.
-        if (!window.isDestroyed()) bringForward(window);
+        // Also a window whose page is away, which the manager does not see. Background tests keep
+        // every window off the screen.
+        if (!window.isDestroyed() && windowTestMode !== "background") bringForward(window);
       },
     );
     stopNotifications = notificationManager.start();
