@@ -77,8 +77,7 @@ function strip(text: string) {
   return text.slice(start, end);
 }
 
-/** Read one leading command. Freefall validates the arguments. Text is never another command. */
-export function parseScreenCommandLine(line: string) {
+function cleanCommand(line: string) {
   // Remove just one list prefix or run of backticks, then unwrap click(10,20).
   const unlisted = strip(line).replace(
     /^(?:[-*•>]+|\p{Nd}+[.)](?=[\p{White_Space}\u001c-\u001f])|`+)/u,
@@ -93,6 +92,18 @@ export function parseScreenCommandLine(line: string) {
     /^([A-Za-z_]+)\(([^\r\n]*)\)[\p{White_Space}\u001c-\u001f]*;?$/u,
     "$1 $2",
   );
+  return { source, unwrapped };
+}
+
+/** Freefall 0.4 commands.py _clean translates quotes and retains comments.
+ * Apply only to the issued line, never to the received acknowledgement. */
+export function expectedScreenCommandEcho(line: string) {
+  return cleanCommand(line.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'")).unwrapped;
+}
+
+/** Read one leading command. Freefall validates the arguments. Text is never another command. */
+export function parseScreenCommandLine(line: string) {
+  const { source, unwrapped } = cleanCommand(line);
   let echo = unwrapped;
   const word = /^[a-z_]+\b/i.exec(echo)?.[0] ?? "";
   const raw = word.toLowerCase();

@@ -2,6 +2,61 @@ import { expect, test } from "@playwright/test";
 import { freefallToolName, SCREEN_DO } from "../../contracts/screen-tools";
 import { inputBatchRefusal, returnGuard, screenReply } from "../../electron/mahoraga/return-guard";
 
+function heldAfter(lines: string[], receipts: string[]) {
+  const guard = returnGuard();
+  const action = {
+    toolCallId: "step-0/1",
+    parentToolCallId: "step-0",
+    toolName: freefallToolName("act"),
+    input: { lines },
+  };
+  guard.dispatched({ type: "tool_call", ...action }, "drive");
+  expect(guard.heldBy(action.toolCallId)).toBe(true);
+  guard.received(
+    {
+      type: "tool_result",
+      ...action,
+      isError: false,
+      details: {},
+      content: receipts.map((text) => ({ type: "text" as const, text })),
+    },
+    "drive",
+  );
+  return guard.heldBy(action.toolCallId);
+}
+
+test("Return matches only the controller's cleaned issued command", () => {
+  for (const line of [
+    "\u0085press return",
+    "1.\u001fpress(return)\u001f;",
+    "\u001c٣)\u001dpress(return)\u001e",
+    "•\u0085press(return)\u2028;\u001c",
+  ]) {
+    expect(heldAfter([line], ["press return (ok)"]), line).toBe(false);
+    for (const receipt of [
+      line + " (ok)",
+      "\u0085press return (ok)",
+      "press return (ok)\u001f",
+      "\ufeffpress return (ok)",
+      "press return (denied: not confirmed) (ok)",
+      "press return (ok)\n",
+    ])
+      expect(heldAfter([line], [receipt]), receipt).toBe(true);
+  }
+});
+
+test("Return preserves BOM, quoted whitespace and comments in the expected echo", () => {
+  for (const [issued, exact, changed] of [
+    ["type draft\ufeff", "type draft\ufeff", "type draft"],
+    ["type(“a\u001fb”)\u0085;", 'type "a\u001fb"', 'type "a b"'],
+    ["\u0085press tab # keep", "press tab # keep", "press tab"],
+  ] as const) {
+    const lines = [issued, "press return"];
+    expect(heldAfter(lines, [exact + " (ok)", "press return (ok)"])).toBe(false);
+    expect(heldAfter(lines, [changed + " (ok)", "press return (ok)"])).toBe(true);
+  }
+});
+
 // Freefall 0.4.0 commands.py uses Python whitespace for the verb, first key and
 // individual chord parts. The first five separators below are missing from JS \s.
 for (const code of [0x85, 0x1c, 0x1d, 0x1e, 0x1f, 0xb, 0xc, 0x2028, 0x2029]) {
@@ -82,26 +137,7 @@ for (const code of [0x85, 0x1c, 0x1d, 0x1e, 0x1f, 0xb, 0xc, 0x2028, 0x2029]) {
       expect(reply.refusal(SCREEN_DO, call.arguments)).toContain("separate");
     }
     // Both routes eventually use the same raw act. A missing or refused receipt holds input.
-    const guard = returnGuard();
-    const action = {
-      toolCallId: "step-0/1",
-      parentToolCallId: "step-0",
-      toolName: freefallToolName("act"),
-      input: { lines: [enter] },
-    };
-    guard.dispatched({ type: "tool_call", ...action }, "drive");
-    expect(guard.heldBy(action.toolCallId)).toBe(true);
-    guard.received(
-      {
-        type: "tool_result",
-        ...action,
-        isError: false,
-        details: {},
-        content: [{ type: "text", text: enter + " (denied: not confirmed)" }],
-      },
-      "drive",
-    );
-    expect(guard.heldBy(action.toolCallId)).toBe(true);
+    expect(heldAfter([enter], [enter + " (denied: not confirmed)"])).toBe(true);
   });
 }
 

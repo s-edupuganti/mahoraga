@@ -1,6 +1,6 @@
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { notRunReason } from "../../contracts/held-step";
-import { parseScreenCommandLine } from "../../contracts/screen-command";
+import { expectedScreenCommandEcho, parseScreenCommandLine } from "../../contracts/screen-command";
 import { screenOutcomeOf } from "../../contracts/screen-outcome";
 import {
   isOwnScreenTool,
@@ -23,19 +23,6 @@ const UNVERIFIED_MODIFIER = notRunReason(
   "Mahoraga cannot verify a held modifier key across steps. Check the screen and use one press command for the complete shortcut. Do not replay earlier input.",
 );
 const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
-
-// Freefall 0.4 commands.py _clean changes the issued line before echoing it.
-// Leave the receipt untouched, including all its punctuation and status text.
-function commandEcho(line: string) {
-  return line
-    .replace(/[“”„]/g, '"')
-    .replace(/[‘’]/g, "'")
-    .trim()
-    .replace(/^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)/u, "")
-    .replace(/(?<!`)`+$/, "")
-    .trim()
-    .replace(/^([A-Za-z_]+)\((.*)\)\s*;?$/, "$1 $2");
-}
 
 // commands.py recognises history before removing an optional colon. Only a
 // complete quoted payload and a recognised element description can drop the
@@ -382,7 +369,7 @@ export function returnGuard() {
       const folder = mode === "drive" && !notified && steps.includes("folder");
       if (!select && !folder) return;
       if (select) heldBy = toolCallId;
-      pending = { id: toolCallId, lines: lines.map(commandEcho), select, folder };
+      pending = { id: toolCallId, lines: lines.map(expectedScreenCommandEcho), select, folder };
     },
     received(event: ToolResultEvent, mode: ScreenMode | undefined) {
       if (!pending || pending.id !== event.toolCallId || screenToolName(event.toolName) !== "act")
