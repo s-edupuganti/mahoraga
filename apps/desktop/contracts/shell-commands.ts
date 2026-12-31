@@ -540,7 +540,7 @@ function readInto(
       if (operator) {
         if (operator.includes("<")) out.isPlain = false;
         endWord();
-        const isInBrackets = brackets.closers.length > 0 || brackets.isList;
+        const isInBrackets = brackets.closers.length > 0;
         if (isInBrackets) brackets.heredoc = Math.min(brackets.heredoc, at);
         // Bash refuses it in a list, and goes on with the next line.
         if (brackets.isList) endList(at);

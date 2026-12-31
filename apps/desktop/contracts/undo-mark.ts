@@ -366,7 +366,6 @@ function commandReason(words: Args, line: Line): string | undefined {
       return DELETES_FILES;
     case "eval": {
       const script = args.join(" ");
-      if (line.isInput && script.trim() && FILLED_IN.test(script)) return UNKNOWN_SCRIPT;
       if (script.trim()) return joined(bashReasons(script, line));
       // `eval "$(…)"` and `source <(…)` set up many tools, so only a download is judged.
       return line.runsDownload ? UNKNOWN_SCRIPT : undefined;

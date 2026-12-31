@@ -147,7 +147,7 @@ const ON_THE_LINE: Readonly<Record<string, (run: string) => string>> = {
   "a string in double quotes": (run) => `zsh -s <<< "cd app && ${run}"`,
   "a heredoc for -c": (run) => `bash -lc "$(cat <<'EOF'\n${run}\nEOF\n)"`,
   "a heredoc for -c, in backticks": (run) => `bash -c "\`cat <<'EOF'\n${run}\nEOF\n\`"`,
-  "a filled in heredoc for -c": (run) => `bash -c "$(cat <<EOF\ncd $DIR\n${run}\nEOF\n)" | tail`,
+  "a filled in heredoc for -c": (run) => `bash -c "$(cat <<EOF\ncd $(pwd)\n${run}\nEOF\n)" | tail`,
   "$'…' for -c": (run) => `bash -c $'cd app\\n${run}'`,
   "$'…' as a string": (run) => `bash <<< $'cd app\\n${run}'`,
   "$'…' for eval": (run) => `eval $'ls\\t-l\\n${run}'`,
@@ -287,6 +287,10 @@ const NOT_ASKED = [
   "bash <<'EOF'\ncd app\nls | wc -l\nEOF",
   "bash <<'EOF' || echo failed\nls\nEOF",
   "zsh -l <<'EOF'\nwhich node\nEOF",
+  // Bash 3 would refuse this script.
+  "bash -c \"$(cat <<'EOF'\nx=$(cat <<E\nit's\nE\n)\nEOF\n)\"",
+  // This is not what the shell reads.
+  "bash 3<<'EOF'\nrm -rf build\nEOF",
   // The pipe is behind the shell, or somewhere else.
   "bash <<'EOF' 2>&1 | tail -20\nnpm test\nEOF",
   "bash <<'EOF' | tee log\nls\nEOF",
@@ -370,29 +374,49 @@ test("the work for a line with many shells grows with its length, and not faster
   }
 });
 
-/** Each is a script in a script in a script; bash 3 reads some of them in another way. */
-const NESTED: Readonly<Record<string, (script: string, level: number) => string>> = {
-  "a heredoc": (script, n) => `bash <<'E${n}'\n${script}\nE${n}`,
-  "a heredoc beside a $(…)": (script, n) => `x=$(ls)\nbash <<'E${n}'\n${script}\nE${n}`,
-  "a filled in heredoc": (script, n) => `bash <<E${n}\n${script}\nE${n}`,
-  "a heredoc for -c": (script, n) => `bash -c "$(cat <<'E${n}'\n${script}\nE${n}\n)"`,
-  "a heredoc without an end": (script, n) => `x=$(ls)\nbash <<'E${n}'\n${script}`,
-  "a heredoc that bash 3 ends early": (script, n) =>
-    `x=$(bash <<'E${n}'\n${script}\n1) a\n${script}\nE${n}\n)`,
-  "two heredocs": (script, n) => `bash <<'E${n}'\n${script}\nE${n}\nbash <<'F${n}'\nls $(a)\nF${n}`,
+type Around = (script: string, level: number) => string;
+/** Each is a script in a script in a script, with what it asks. */
+const NESTED: Readonly<Record<string, readonly [asks: readonly string[], around: Around]>> = {
+  "a heredoc": [[], (script, n) => `bash <<'E${n}'\n${script}\nE${n}`],
+  "a heredoc beside a $(…)": [[], (script, n) => `x=$(ls)\nbash <<'E${n}'\n${script}\nE${n}`],
+  "a filled in heredoc": [[], (script, n) => `bash <<E${n}\n${script}\nE${n}`],
+  "a heredoc for -c": [[], (script, n) => `bash -c "$(cat <<'E${n}'\n${script}\nE${n}\n)"`],
+  "two heredocs": [
+    [],
+    (script, n) => `bash <<'E${n}'\n${script}\nE${n}\nbash <<'F${n}'\nls $(a)\nF${n}`,
+  ],
+  "a heredoc behind a pipe": [
+    [UNKNOWN],
+    (script, n) => `x=$(ls)\ncat <<'E${n}' | bash\n${script}\nE${n}`,
+  ],
+  "a heredoc without an end": [[UNKNOWN], (script, n) => `x=$(ls)\nbash <<'E${n}'\n${script}`],
 };
+const nested = (around: Around, depth: number) =>
+  Array.from({ length: depth }).reduce<string>(
+    (script, _, level) => around(script, level),
+    "ls -l $(echo a)",
+  );
 
-test("the work for scripts within scripts stays in proportion to the text, however deep", () => {
-  for (const [name, around] of Object.entries(NESTED)) {
-    // The one that bash 3 ends early holds its script twice, so it doubles by itself.
-    const depths = name.includes("early") ? [2, 4, 8, 10] : [2, 4, 8, 16, 32];
-    for (const depth of depths) {
-      let script = "ls -l $(echo a)";
-      for (let level = 0; level < depth; level += 1) script = around(script, level);
+test("a script in a script is read once per level, and not twice as often at each", () => {
+  for (const [name, [asks, around]] of Object.entries(NESTED)) {
+    for (const depth of [2, 4, 8, 16]) {
+      const script = nested(around, depth);
+      expect.soft(everyTimeReasons(script), `${name}, ${depth} deep`).toEqual(asks);
       const work = readingWork(() => everyTimeReasons(script)) / script.length;
-      // Each of at most 20 levels reads what is inside it a few times.
-      expect.soft(work, `${name}, ${depth} deep: ${Math.round(work)}`).toBeLessThan(4_000);
+      expect.soft(work, `${name}, ${depth} deep`).toBeLessThan(60 + 20 * depth);
     }
+  }
+});
+
+test("scripts that do double at each level are given up after a bounded amount of work", () => {
+  // Bash 3 ends the text at the `)`, so both the whole and a part of it may run.
+  const around: Around = (script, n) => `x=$(bash <<'E${n}'\n${script}\n1) a\n${script}\nE${n}\n)`;
+  expect(everyTimeReasons(nested(around, 2))).toEqual([]);
+  for (const depth of [6, 8, 10]) {
+    const script = nested(around, depth);
+    expect.soft(everyTimeReasons(script), `${depth} deep`).toContain(UNKNOWN);
+    const work = readingWork(() => everyTimeReasons(script)) / script.length;
+    expect.soft(work, `${depth} deep`).toBeLessThan(1_500);
   }
 });
 

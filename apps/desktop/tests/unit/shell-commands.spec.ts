@@ -71,6 +71,7 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "<< in a test over two lines": (run) => `[[ a == b ||\n  x =~ (<<true) ]]\n${run}\ntrue`,
   "below a heredoc after a test": (run) => `[[ -n $a ]] && cat <<E\nit's\nE\n${run}`,
   "below a heredoc for a command named like a test": (run) => `echo [[ a <<E\nit's\nE\n${run}`,
+  "below a heredoc between words named like a test": (run) => `echo [[ a <<E ]]\nit's\nE\n${run}`,
   "<< in a list": (run) => `a=(<<true)\n${run}\ntrue`,
   "<< in a list over two lines": (run) => `a=(x\n  <<true)\n${run}\ntrue`,
   "in a list that is none": (run) => `a=(x;\n${run}\n)`,
