@@ -246,11 +246,12 @@ test("a first message sent as the app quits is in its thread or still there to s
 
 test("two windows keep a first message each", async () => {
   test.setTimeout(90_000);
-  const { open } = await mac("two-windows");
+  const { open, kept } = await mac("two-windows");
   let harness = await open();
   const first = await harness.firstWindow();
   await openNewThread(first);
   await fresh(first).fill("Written in the first window");
+  await expect.poll(kept).not.toEqual([]);
   const opened = harness.electronApp.waitForEvent("window");
   await harness.electronApp.evaluate(
     ({ BrowserWindow }, modifier) => {
@@ -265,6 +266,11 @@ test("two windows keep a first message each", async () => {
   const second = await opened;
   await second.waitForFunction(() => Boolean(globalThis.window.piApp));
   await openNewThread(second);
+  // Main's own answer: an empty page could also be one that has not been filled yet.
+  const offered = await second.evaluate(() =>
+    globalThis.window.piApp!.takeNewThreadDraft({ onlyThere: false }),
+  );
+  expect(offered).toBeUndefined();
   await expect(fresh(second)).toHaveValue("");
   await fresh(second).fill("Written in the second window");
   await expect(fresh(first)).toHaveValue("Written in the first window");
@@ -289,6 +295,8 @@ test("a first message whose folder is gone is kept, and says so", async () => {
   let window = await harness.firstWindow();
   await openNewThread(window);
   await window.locator(".new-thread__workspace").selectOption({ label: "goes" });
+  await pick(window, 1, "Low");
+  const level = await badge(window, 1).innerText();
   await fresh(window).fill("Written for a folder that goes");
   await window.evaluate(async () => {
     const app = globalThis.window.piApp!;
@@ -303,6 +311,7 @@ test("a first message whose folder is gone is kept, and says so", async () => {
   await openNewThread(window);
   await expect(fresh(window)).toHaveValue("Written for a folder that goes");
   await expect(folderOf(window)).toHaveText("stays");
+  await expect(badge(window, 1)).toHaveText(level);
   await expect(window.locator(".new-thread")).toContainText("folder this was written for");
   await harness.close();
 });
