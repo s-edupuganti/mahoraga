@@ -2103,6 +2103,38 @@ test("an unanswered act cannot be repeated under another spelling, even after a 
   }
 });
 
+test("lost point phrases and clicks guard each other without treating drawings or text as clicks", async () => {
+  const act = screen("act");
+  for (const [point, held] of [
+    ['point "Click the Apply button"', true],
+    ['point("Click the Apply button")', true],
+    ["point 10 20", false],
+    ["point #3", false],
+    [`type 'point "Click the Apply button"'`, false],
+  ] as const) {
+    for (const click of ["click 10 20", "click #3", "key #4"]) {
+      for (const [first, again] of [
+        [point, click],
+        [click, point],
+      ] as const) {
+        const h = await load("drive");
+        h.setAnswer(false);
+        await h.result(screen("observe"), {}, '{"mode":"drive"}');
+        const input = { lines: [first] };
+        expect(await h.call(act, input)).toBeUndefined();
+        await h.result(act, input, "lost", true);
+        const retry = { lines: [again] };
+        const parent = point.startsWith("point(") ? "fast" : undefined;
+        if (parent) expect(await h.call("screen_do", retry, true, parent)).toBeUndefined();
+        const result = await h.call(act, retry, true, "retry", parent);
+        expect.soft(isHeld(result), `${first} → ${again}`).toBe(held);
+        if (held) expect.soft(h.asked[0]).toContain("repeat");
+        else expect(h.asked).toEqual([]);
+      }
+    }
+  }
+});
+
 test("uncertain clicks round signed ties to even on either axis", async () => {
   const act = screen("act");
   for (const [value, even] of [

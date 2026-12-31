@@ -171,6 +171,8 @@ export function replayGuard() {
       // Always leave a release available, even if its own reply was lost.
       // It neither repeats nor clears the batch's uncertain key down.
       if (display || verb === "release") return [];
+      // A point phrase can click a target whose coordinates we never saw.
+      if (verb === "point") return ["click:*"];
       if (isClick(verb) || (verb === "press" && args.startsWith("#")))
         return ["click:" + (position(command) ?? "*")];
       if (verb === "type" || verb === "open")
