@@ -15,12 +15,22 @@ function isClick(verb: string): boolean {
   return verb === "click" || verb === "double";
 }
 
+// Python accepts every Unicode decimal digit. Decimal sets always run from
+// zero to nine, sometimes adjacent to another set. NFKC alone misses e.g. ٣.
+function decimalDigit(digit: string): string {
+  const code = digit.codePointAt(0)!;
+  if (code <= 57) return digit;
+  let first = code;
+  while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
+  return String((code - first) % 10);
+}
+
 function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): string | undefined {
   // Element numbers are local to a frame. A later #3 can mean a different control.
   if (!isClick(verb)) return;
   const click =
     /^\(?[\p{White_Space}\u001c-\u001f]*([+-]?\d+(?:\.\d+)?)[\p{White_Space}\u001c-\u001f,]+([+-]?\d+(?:\.\d+)?)(?=$|[\p{White_Space}\u001c-\u001f,;)#])/u.exec(
-      args.normalize("NFKC"),
+      args.normalize("NFKC").replace(/\p{Nd}/gu, decimalDigit),
     );
   if (!click) return;
   // Freefall converts a fractional JPEG coordinate to the nearest pixel, with ties to even.

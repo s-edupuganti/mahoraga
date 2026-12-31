@@ -2368,3 +2368,46 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 }
+
+for (const route of ["direct", "delegated"]) {
+  test(`${route} Pi file selection cannot acknowledge a shortcut`, async () => {
+    const first = "press cmd+s";
+    const steps = [look, act(first), look, act("key command+s")];
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: steps }
+        : { chat: steps }),
+      freefall: ([line]) => [
+        line + " (ok, its window came to the front first, the file is selected now)",
+      ],
+      answer: async () => false,
+    });
+    try {
+      await pi.session.prompt("Test the shortcut.");
+      expect.soft(pi.steps.filter((step) => step !== "look")).toEqual([first]);
+      expect.soft(pi.asked).toHaveLength(1);
+      expect.soft(pi.asked[0]).toContain("repeat");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
+  test(`${route} Pi Unicode decimal coordinates still need a fresh frame and a replay decision`, async () => {
+    const batch = ["click ٢٠.٥ ٢٩.٥", "click 𐒧𐒩.𐒥 𐒣𐒠.𐒥"];
+    const steps = [look, act(...batch), act("click 20 30", "click 80 30")];
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: steps }
+        : { chat: steps }),
+      answer: async () => false,
+    });
+    try {
+      await pi.session.prompt("Test the pair.");
+      expect.soft(pi.steps).toEqual(["look", batch.join("; "), "look", "look"]);
+      expect.soft(pi.asked).toHaveLength(1);
+      expect.soft(pi.asked[0]).toContain("repeat");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}

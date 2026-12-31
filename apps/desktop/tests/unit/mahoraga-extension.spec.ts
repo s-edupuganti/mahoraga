@@ -2520,3 +2520,66 @@ test("controller click spacing cannot hide a repeated batch after a full receipt
     }
   }
 });
+
+test("target-specific reports cannot release a different kind of input", async () => {
+  const raised = "its window came to the front first, ";
+  const selected = "the file is selected now";
+  const redrawn = "the row's look changed after the press";
+  const menu = "its menu is open now: press an item of it";
+  for (const [line, status, held] of [
+    ["press cmd+s", raised + selected, true],
+    ["key tab", selected, true],
+    ["press cmd+s", redrawn, true],
+    ["press tab", menu, true],
+    ["press esc // dismiss", "its menu closed", true],
+    ["press cmd+p", "no menu showed", true],
+    ["click 10 20", raised + menu, true],
+    ["click 10 20", selected, true],
+    ["double 10 20", redrawn, true],
+    ["click #2", menu, false],
+    ["press #3", raised + selected, false],
+    ["click #2 // choose", selected, false],
+    ["press #4", redrawn, false],
+    ["click 10 20", menu, false],
+    ["click 10 20", "its menu closed", false],
+    ["click 10 20", "no menu showed", false],
+    ["press #2", menu + ", " + selected, true],
+  ] as const) {
+    const h = await load("drive");
+    h.setAnswer(false);
+    const input = { lines: [line] };
+    expect(await h.call(screen("act"), input)).toBeUndefined();
+    await h.result(screen("act"), input, line + " (ok, " + status + ")");
+    expect
+      .soft(isHeld(await h.call(screen("act"), { lines: [line] })), line + " / " + status)
+      .toBe(held);
+  }
+});
+
+test("controller decimal digits match pixel pairs across scripts and fractional ties", async () => {
+  for (const zero of [0x660, 0x966, 0x104a0, 0x1d7d8, 0x1e950]) {
+    const digits = (text: string) =>
+      text.replace(/\d/g, (d) => String.fromCodePoint(zero + Number(d)));
+    const localized = [digits("click 20.5 29.5"), digits("double 79.5,30.5")];
+    const plain = ["click 20 30", "click 80 30"];
+    for (const [first, retry] of [
+      [localized, plain],
+      [plain, localized],
+    ]) {
+      const h = await load("drive");
+      h.setAnswer(false);
+      await h.result(screen("observe"), {}, '{"mode":"drive"}');
+      expect(await acknowledged(h, first)).toBeUndefined();
+      expect
+        .soft(isHeld(await h.call(screen("act"), { lines: retry })), first.join("; "))
+        .toBe(true);
+    }
+    const h = await load("drive");
+    h.setAnswer(false);
+    const input = { lines: [localized[0]] };
+    expect(await h.call(screen("act"), input)).toBeUndefined();
+    await h.result(screen("act"), input, "lost", true);
+    expect.soft(await acknowledged(h, ["click 21 30"])).toBeUndefined();
+    expect.soft(isHeld(await h.call(screen("act"), { lines: [plain[0]] }))).toBe(true);
+  }
+});

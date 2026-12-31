@@ -363,9 +363,9 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
     const part = event.content[index];
     const text = straightQuotes(line);
     const full = replayEcho(text);
-    const { echo, verb } = parseScreenCommandLine(text);
+    const { echo, verb, args } = parseScreenCommandLine(text);
     const kept = full && part?.type === "text" && part.text.startsWith(full + " (");
-    return { verb, echo: kept ? full : echo };
+    return { verb, args, echo: kept ? full : echo };
   });
   const expected = commands.map(({ echo }) => echo);
   if (confirmed(expected, event.content)) return true;
@@ -375,7 +375,7 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
   // whole, known live replies only. These must never loosen the Return guard.
   return (
     event.content.length === lines.length &&
-    commands.every(({ echo, verb }, index) => {
+    commands.every(({ echo, verb, args }, index) => {
       const part = event.content[index];
       if (part?.type !== "text") return false;
       if (confirmed([echo], [part])) return true;
@@ -391,10 +391,21 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
             confirmed([echo], [{ type: "text", text: echo + " (ok" + tail }]))
         );
       }
-      return (
-        (verb === "click" || verb === "double" || verb === "press") &&
-        /^ \(ok, (?:its window came to the front first, )?(?:its menu is open now(?:: press an item of it)?|its menu closed|no menu showed|the file is selected now|the row's look changed after the press)\)$/.test(
+      // A keyboard press has no element to raise, select or redraw.
+      // Keep the existing plain menu reports for clicks at coordinates.
+      const report =
+        /^ \(ok, (its window came to the front first, )?(?:(its menu is open now(?:: press an item of it)?|its menu closed|no menu showed)|the file is selected now|the row's look changed after the press)\)$/.exec(
           status,
+        );
+      if (!report || (verb !== "press" && verb !== "click")) return false;
+      if (/^#\p{Nd}{1,6}$/u.test(args)) return true;
+      const [, raised, menu] = report;
+      return (
+        verb === "click" &&
+        !raised &&
+        !!menu &&
+        /^-?\p{Nd}+(?:\.\p{Nd}+)?[\p{White_Space}\u001c-\u001f,]+-?\p{Nd}+(?:\.\p{Nd}+)?(?:[\p{White_Space}\u001c-\u001f,]+(?:left|right|middle|x[1-3]))*$/iu.test(
+          args,
         )
       );
     })
