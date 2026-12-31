@@ -360,3 +360,83 @@ test("one approval per binding across reentry, overlapping wrappers and a declin
   expect(prompts).toBe(2);
   expect(f.sent).toHaveLength(1);
 });
+
+test("a rejected step cannot leak or later mutate the pinned receipt", async () => {
+  const f = fixture("direct");
+  const binding = {
+    ...f.binding,
+    path: "private/path",
+    target: { ...f.binding.target, text: "private" },
+  };
+  const { receipt } = await f.make()({ ...f.step, binding }, f.caller.signal);
+  binding.callId = "private";
+  binding.target.session = "private";
+  expect(receipt).toMatchObject({ dispatch: "not-sent", reason: "stale" });
+  expect(JSON.stringify(receipt)).not.toContain("private");
+  expect(receipt.binding).toBe(f.binding);
+  expect(f.sent).toHaveLength(0);
+});
+
+test("missing acknowledgements preserve only a current matching picture", async () => {
+  for (const fault of ["missing", "prefix", "foreign", "malformed", "expired"]) {
+    const f = fixture("delegated");
+    const capture = {
+      ...f.capture,
+      frameId: fault === "malformed" ? "private/path" : "next",
+      text: "private",
+    };
+    const send = f.make({
+      dispatch: async ({ binding }, _signal, line) => {
+        if (fault === "prefix") line(binding, 0, "acknowledged");
+        if (fault === "expired") f.state.time = 111;
+        return { binding: fault === "foreign" ? { ...binding } : binding, capture };
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    capture.frameId = "private";
+    expect(receipt, fault).toMatchObject({
+      dispatch: fault === "prefix" ? "partial" : "unknown",
+      capture: ["missing", "prefix"].includes(fault) ? f.capture : { freshness: "unknown" },
+      reason: fault === "expired" ? "timeout" : "lost-ack",
+      effect: "unverified",
+    });
+    expect(receipt.stop).toBeUndefined();
+    expect(JSON.stringify(receipt)).not.toContain("private");
+    expect(f.owner.current().unresolvedAction).toBe(true);
+    await f.make()(f.step, f.caller.signal);
+    expect(f.sent).toHaveLength(1);
+  }
+});
+
+test("only matching non-dispatch is conclusive and only refusal counts as denial", async () => {
+  for (const [first, fault, dispatch, reason] of [
+    ["not-sent", "none", "not-sent", undefined],
+    ["acknowledged", "none", "partial", undefined],
+    ["refused", "none", "unknown", "denied"],
+    ["unknown", "none", "unknown", "lost-ack"],
+    ["not-sent", "foreign", "unknown", "lost-ack"],
+    ["not-sent", "conflict", "unknown", "lost-ack"],
+  ] as const) {
+    const f = fixture("direct");
+    const send = f.make({
+      dispatch: async ({ binding }, _signal, line) => {
+        line(binding, 0, first);
+        line(binding, 1, "not-sent");
+        if (fault === "conflict") line(binding, 2, "acknowledged");
+        return { binding: fault === "foreign" ? { ...binding } : binding, capture: f.capture };
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(receipt).toMatchObject({
+      dispatch,
+      lines: [first, "not-sent"],
+      lastCompletedIndex: first === "acknowledged" ? 0 : null,
+      effect: "unverified",
+    });
+    expect(receipt.reason).toBe(reason);
+    expect(receipt.stop).toBeUndefined();
+    expect(f.owner.current().unresolvedAction).toBe(true);
+    await f.make()(f.step, f.caller.signal);
+    expect(f.sent).toHaveLength(1);
+  }
+});

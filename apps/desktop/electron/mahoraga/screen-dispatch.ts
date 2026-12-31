@@ -94,18 +94,23 @@ export function createScreenDispatch(
         return "timeout";
       previous = clock;
     };
-    const finish = (reason?: Reason, capture: ScreenCaptureEvidence = { freshness: "unknown" }) => {
+    const finish = (
+      reason?: Reason,
+      capture: ScreenCaptureEvidence = { freshness: "unknown" },
+      confirmedUnsent = false,
+    ) => {
       if (!sent) signal.throwIfAborted();
       const last = known.lastIndexOf("acknowledged");
       const receipt: ScreenStepReceipt = {
-        binding: step.binding,
-        dispatch: !sent
-          ? "not-sent"
-          : last < 0
-            ? "unknown"
-            : !conflict && known.every((x) => x === "acknowledged")
-              ? "sent"
-              : "partial",
+        binding,
+        dispatch:
+          !sent || confirmedUnsent
+            ? "not-sent"
+            : last < 0
+              ? "unknown"
+              : !conflict && known.every((x) => x === "acknowledged")
+                ? "sent"
+                : "partial",
         lines: sent ? known.slice() : lines.map(() => "not-sent"),
         lastCompletedIndex: last < 0 ? null : last,
         capture,
@@ -168,9 +173,11 @@ export function createScreenDispatch(
       // Reading the final evidence can itself cross the deadline or retire the call.
       const reason = invalid();
       if (reason) return finish(reason);
-      if (!received || conflict || known.includes("unknown")) return finish("lost-ack");
-      if (!capture) return finish("unknown");
-      return finish(known.every((x) => x === "acknowledged") ? undefined : "denied", capture);
+      if (!received || conflict) return finish("lost-ack");
+      if (known.includes("unknown")) return finish("lost-ack", capture);
+      const confirmedUnsent = known.every((x) => x === "not-sent");
+      const outcome = known.includes("refused") ? "denied" : capture ? undefined : "unknown";
+      return finish(outcome, capture, confirmedUnsent);
     } catch {
       return finish(invalid() ?? (sent ? "lost-ack" : "unknown"));
     } finally {
