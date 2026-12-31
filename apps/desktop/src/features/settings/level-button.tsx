@@ -25,6 +25,7 @@ export function LevelButton({ state }: { readonly state: PermissionLevelState })
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const open = menu !== undefined;
+  const asksAboutDrive = menu?.view === "to-drive";
 
   const close = () => {
     if (menuRef.current?.contains(document.activeElement)) buttonRef.current?.focus();
@@ -61,6 +62,10 @@ export function LevelButton({ state }: { readonly state: PermissionLevelState })
         event.preventDefault();
         event.stopPropagation();
         close();
+      } else if (outside(event) && asksAboutDrive && event.key === "Enter" && !event.isComposing) {
+        // Meant as an answer here, it would send what is half written in the message box.
+        event.preventDefault();
+        event.stopPropagation();
       } else if (outside(event) && !MODIFIERS.has(event.key)) {
         // Meant for the message box or the app, which get it.
         setMenu(undefined);
@@ -74,7 +79,7 @@ export function LevelButton({ state }: { readonly state: PermissionLevelState })
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open]);
+  }, [open, asksAboutDrive]);
 
   const pick = (next: PermissionLevel) => {
     if (!menu || state.permissionLevelOverride) return;

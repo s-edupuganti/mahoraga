@@ -217,6 +217,38 @@ test("no key or click meant for something else picks a level", async () => {
       await expect(menu.root).toHaveCount(0);
     });
 
+    await test.step("a click made before the step before Drive was there does not answer it", async () => {
+      // What a second click is while the window is busy: made first, delivered after the step is there.
+      const early = await window.evaluateHandle(
+        () => new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+      );
+      await menu.button.click();
+      await menu.choice("Drive").click();
+      await expect(menu.toDrive).toBeVisible();
+      await menu.confirm.evaluate((confirm, click) => confirm.dispatchEvent(click), early);
+      await expect(menu.toDrive).toBeVisible();
+      expect(await levelNow(window)).toBe("look");
+      await window.keyboard.press("Escape");
+      await expect(menu.root).toHaveCount(0);
+    });
+
+    await test.step("Enter at the step before Drive does not send what is in the box", async () => {
+      await box.fill("Half a sentence");
+      await menu.button.click();
+      await menu.choice("Drive").click();
+      await expect(menu.toDrive).toBeVisible();
+      await window.keyboard.down("Enter");
+      await window.keyboard.down("Enter");
+      await window.keyboard.up("Enter");
+      await expect(menu.toDrive).toBeVisible();
+      await expect(box).toHaveValue("Half a sentence");
+      expect(await levelNow(window)).toBe("look");
+      await window.keyboard.type("!");
+      await expect(menu.root).toHaveCount(0);
+      await expect(box).toHaveValue("Half a sentence!");
+      await box.fill("");
+    });
+
     await test.step("opened with the keyboard it starts on the level now", async () => {
       await menu.button.focus();
       await window.keyboard.press("Enter");
@@ -359,7 +391,10 @@ test("a run that goes on, a question and another window", async () => {
         release();
         await expect(dialog).toBeVisible();
         await expect(menu.root).toHaveCount(0);
-        await expect(dialog.getByTestId("extension-dialog-cancel")).toBeFocused();
+        // Where in the question the keyboard starts is for the question to say.
+        await expect
+          .poll(() => dialog.evaluate((question) => question.contains(document.activeElement)))
+          .toBe(true);
         expect(await levelNow(window)).toBe("look");
         await dialog.getByTestId("extension-dialog-cancel").click();
         await expect(transcript).toContainText(`Done with ${how}.txt.`);
@@ -507,6 +542,12 @@ test("a lower level waits for nothing, and counts even when it cannot be saved",
       await expect(menu.button).toHaveText("Look: asks before any change");
       // A message is not sent either until there is room again.
       await rm(state, { recursive: true });
+      await menu.button.click();
+      await menu.choice("Talk").click();
+      await expect(menu.button).toHaveText("Talk: only chats");
+      // Saved now, so nothing says any more that it was not.
+      await expect(window.getByTestId("composer-error-banner")).toHaveCount(0);
+      await setLevel(window, "look");
       await ask(window, "one.txt");
       await expect(dialog).toContainText("you are at look");
       await dialog.getByTestId("extension-dialog-cancel").click();

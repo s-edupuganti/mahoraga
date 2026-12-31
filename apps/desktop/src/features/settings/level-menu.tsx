@@ -1,4 +1,4 @@
-import { useId, type KeyboardEvent, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
 import { CheckIcon } from "../../ui/icons";
@@ -36,6 +36,11 @@ export function LevelMenu({
   const { t } = useTranslation();
   const id = useId();
   const toDrive = view === "to-drive";
+  const shownAt = useRef(Infinity);
+
+  useLayoutEffect(() => {
+    shownAt.current = performance.now();
+  }, [view]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isHeldPress(event)) {
@@ -61,8 +66,9 @@ export function LevelMenu({
       data-testid="level-menu"
       ref={menuRef}
       onClickCapture={(event) => {
-        // The second half of a double click is for what was here before it.
-        if (event.detail > 1) event.stopPropagation();
+        // The second half of a double click is for what was here before it. So is a click made
+        // before this was shown, which a busy window hands over late.
+        if (event.detail > 1 || event.timeStamp < shownAt.current) event.stopPropagation();
       }}
       onKeyDown={handleKeyDown}
       // A click leaves the focus where the person writes.
