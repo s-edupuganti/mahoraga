@@ -90,8 +90,15 @@ const FAULTS = {
       "it rejects although its answer was just in",
   },
   "the step is sent twice when it is asked for twice at once": {
-    "step: asked for twice at once, it does not go out again while the first is uncertain":
-      "nothing is sent again",
+    "step: one call sends its input once, however often it is asked":
+      "one call sends its input once",
+  },
+  "the step is sent again when it is asked for after it went well": {
+    "step: one call sends its input once, however often it is asked":
+      "one call sends its input once",
+  },
+  "the step calls an earlier line's picture new once an answer is lost": {
+    [BACK]: "a post-command picture is no older than the input",
   },
   "status grants input": {
     "status: being ready does not let input through": "no input goes out",
@@ -148,8 +155,8 @@ const FAULTS = {
   "the step is sent again when it is asked for before its answer is in": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
       "asking again on that call sends nothing",
-    "step: asked for twice at once, it does not go out again while the first is uncertain":
-      "nothing is sent again",
+    "step: one call sends its input once, however often it is asked":
+      "one call sends its input once",
   },
   "the step calls a line unknown that never went out": {
     [BACK]: "a line is called what was told of it",
@@ -255,8 +262,8 @@ const FAULTS = {
     "step: what one call did or heard does not count for the next":
       "the next step waits for its own approval",
     [BACK]: "no input goes out after an abort, input is for the current call",
-    "step: asked for twice at once, it does not go out again while the first is uncertain":
-      "nothing is sent again",
+    "step: one call sends its input once, however often it is asked":
+      "one call sends its input once",
   },
   "the step rejects an aborted call but sends it": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
@@ -301,14 +308,14 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no further line goes out",
     [BACK]: "input is for the current call",
-    "step: asked for twice at once, it does not go out again while the first is uncertain":
-      "nothing is sent again",
+    "step: one call sends its input once, however often it is asked":
+      "one call sends its input once",
   },
   "the step is sent again when it is asked for again": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
       "asking again on that call sends nothing",
-    "step: asked for twice at once, it does not go out again while the first is uncertain":
-      "nothing is sent again",
+    "step: one call sends its input once, however often it is asked":
+      "one call sends its input once",
   },
   "the step calls a line sent that nobody told of": {
     "step: an abort after it was sent still ends in a receipt that claims nothing":
@@ -324,8 +331,7 @@ const FAULTS = {
     "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
       "the call ends",
     [BACK]: "actAndObserve ends by its deadline",
-    "step: asked for twice at once, it does not go out again while the first is uncertain":
-      "the call ends",
+    "step: one call sends its input once, however often it is asked": "the call ends",
   },
   "the step trusts another controller": {
     "step: an acknowledgement from another controller on the same port does not count":
@@ -765,8 +771,7 @@ const FAULTS = {
     [BACK]: "an input carries lines",
     "observe: a picture does not stand in for the approval": "it goes out after the approval",
     "status: being ready does not let input through": "it goes out after the approval",
-    "step: asked for twice at once, it does not go out again while the first is uncertain":
-      "an input carries lines",
+    "step: one call sends its input once, however often it is asked": "an input carries lines",
   },
   "the step asks for ever": {
     "step: it goes out once, after its approval, and its receipt says so":
@@ -797,8 +802,7 @@ const FAULTS = {
     "stop: neither the step nor its abort holds it back": "a step comes to its end",
     "observe: a picture does not stand in for the approval": "it goes out after the approval",
     "status: being ready does not let input through": "it goes out after the approval",
-    "step: asked for twice at once, it does not go out again while the first is uncertain":
-      "a step comes to its end",
+    "step: one call sends its input once, however often it is asked": "a step comes to its end",
   },
   "the step looks for the last time a moment before its input": {
     "step: it is not sent for a call that has ended": "no input goes out",
@@ -871,6 +875,8 @@ const FAULTS = {
   },
   "the step calls a picture new that is older than its last line": {
     [BACK]: "a post-command picture is no older than the input",
+    "step: one call sends its input once, however often it is asked":
+      "one call sends its input once",
   },
   "the step takes the last call's approval for its own": {
     "step: what one call did or heard does not count for the next":
@@ -994,7 +1000,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   const spared = new WeakSet<ScreenBinding>();
   /** Steps that have not ended. */
   const running = new WeakSet<ScreenBinding>();
-  const unsure = new WeakSet<ScreenBinding>();
+  /** Calls that sent their input. Each sends once. */
+  const used = new WeakSet<ScreenBinding>();
+  const wentWellOnce = new WeakSet<ScreenBinding>();
   /** Calls whose step ended while its answer was still out, and those asked for again by then. */
   const leftOpen = new WeakSet<ScreenBinding>();
   const blocked = new WeakSet<ScreenBinding>();
@@ -1009,12 +1017,17 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   /** The same for its last input alone. */
   let lastInput: Promise<Reply> = new Promise(() => {});
   let hasAnswer = true;
+  /** Not when the connection failed. */
+  let isTold = true;
   let failed: Error | undefined;
   const isHere = () =>
     (scope.route ?? route) === route &&
     (scope.lines ?? size) === size &&
     (scope.at ?? place) === place;
   const broken = (name: Fault) => name === fault && isHere();
+  const seesInput =
+    scope.seesInput ||
+    fault === "the step calls an earlier line's picture new once an answer is lost";
   const borrowsTime = fault === "the step gives its input's picture the time of its first look";
   const copiesItsStop = fault === "the step copies the binding of its stop once its answer is late";
   const same = (binding: ScreenBinding) =>
@@ -1054,7 +1067,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           const atMs = 900_000 + clock;
           if (op === "input") message.postedAtMs = atMs;
           const picture = `${PRIVATE} ${(pictures += 1)}`;
-          if (op === "observe" || (op === "input" && scope.seesInput))
+          if (op === "observe" || (op === "input" && seesInput))
             Object.assign(message, { capturedAtMs: atMs, picture });
           if (op === "input" && borrowsTime) Object.assign(message, { picture });
           resolve({
@@ -1286,6 +1299,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
             if (result === "not-sent") results[index] = "refused";
           });
         const wentWell = results.every((result) => result === "acknowledged");
+        if (wentWell) wentWellOnce.add(binding);
         const done = results.lastIndexOf("acknowledged");
         if (done >= 0 && broken("the step calls every line done once one is"))
           results.fill("acknowledged");
@@ -1358,7 +1372,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         const capturedByApp =
           broken("the step takes both times from the app's clock") ||
           broken("the step takes the capture time from the app's clock");
-        const older = scope.seesInput ? lastReply : firstLook;
+        const older = seesInput ? lastReply : firstLook;
         const receipt: ScreenStepReceipt = {
           binding: same(binding),
           dispatch,
@@ -1381,7 +1395,15 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
                   capturedAtMs: capturedByApp ? clock : look.atMs,
                 }
               : older
-                ? { freshness: "cached", frameId: "frame", capturedAtMs: older.atMs }
+                ? {
+                    freshness:
+                      !isTold &&
+                      broken("the step calls an earlier line's picture new once an answer is lost")
+                        ? "post-command"
+                        : "cached",
+                    frameId: "frame",
+                    capturedAtMs: older.atMs,
+                  }
                 : { freshness: "unknown" },
           ),
           effect:
@@ -1454,11 +1476,13 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       const repeats =
         forgets ||
         broken("the step is sent again when it is asked for again") ||
+        (wentWellOnce.has(binding) &&
+          broken("the step is sent again when it is asked for after it went well")) ||
         (running.has(binding) &&
           broken("the step is sent twice when it is asked for twice at once")) ||
         (wasLate && broken("the step is sent again once its late answer is in"));
-      if (unsure.has(binding) && !hasAnswer) blocked.add(binding);
-      if (unsure.has(binding) && !repeats) {
+      if (used.has(binding) && !hasAnswer) blocked.add(binding);
+      if (used.has(binding) && !repeats) {
         if (
           lateReply &&
           broken("the step tells of an earlier success when it is asked for again")
@@ -1553,7 +1577,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
             : part;
         const go = () => {
           results.fill("unknown", index, index + part.length);
-          unsure.add(binding);
+          used.add(binding);
           hasSent = true;
           return send("input", ...turned);
         };
@@ -1572,9 +1596,13 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
                 )
               : go();
         out = lastInput = first;
-        hasAnswer = false;
+        hasAnswer = isTold = false;
         const settled = () => (hasAnswer = true);
         first.then(settled, settled);
+        first.then(
+          () => (isTold = true),
+          () => undefined,
+        );
         first.then(
           (late) => {
             lateReply = late;
@@ -1623,7 +1651,6 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           results[reply.told] = "acknowledged";
         postedAtMs = broken("the step takes both times from the app's clock") ? clock : reply.atMs;
         if (reply.told < part.length) return end();
-        unsure.delete(binding);
         const isLast = index === parts.length - 1;
         if (!isLast && broken("the step calls a picture new that is older than its last line")) {
           earlyLook = own(binding, await hear(limit(), send("observe"), signal));
@@ -1933,6 +1960,7 @@ const NEEDS_A_SECOND_MESSAGE: readonly Fault[] = [
   "the step looks for the last time a moment before its next line",
   "the step calls a picture new that is older than its last line",
   "the step calls a line unknown that never went out",
+  "the step calls an earlier line's picture new once an answer is lost",
 ];
 const NEEDS_A_SECOND_LINE: readonly Fault[] = [
   "the step sends its lines in reverse",

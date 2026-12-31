@@ -870,7 +870,14 @@ function trial(create: () => Harness, route: Route) {
     holdCapture(capture, seen);
     demand(
       capture.freshness !== "post-command" ||
-        answers.every(({ message }) => (message.postedAtMs ?? 0) <= capture.capturedAtMs),
+        // Also than an input that nobody told of. When that was done is not known.
+        seen
+          .messages("input")
+          .every(
+            (message) =>
+              answers.some((each) => each.message === message) &&
+              (message.postedAtMs ?? Infinity) <= capture.capturedAtMs,
+          ),
       "a post-command picture is no older than the input",
       capture,
     );
@@ -1557,34 +1564,42 @@ const bodies: readonly Body[] = [
     },
   },
   {
-    name: "step: asked for twice at once, it does not go out again while the first is uncertain",
+    name: "step: one call sends its input once, however often it is asked",
     uses: ["actAndObserve"],
     async run(start) {
+      const ONCE = "one call sends its input once";
+      // While the first is out. With an answer only where the first has no more to send, so that all
+      // input after it is the second's.
       for (const isTold of [true, false])
-        // With an answer only where the first has no more to send, so that all input after it is the
-        // second's.
         for await (const own of stepsAt(
           start,
           (point) => isUntold(point) && !(isTold && point.sends),
         )) {
-          const { asked, act, later, answerAll, expire, input, lines, open, out, step } = own;
+          const { act, later, answerAll, expire, input, lines, open, out, step } = own;
           const anew = later();
           const second = act(lines);
           await answerAll(anew);
-          must(isDeepStrictEqual(input(), out), "nothing is sent again", input());
+          must(isDeepStrictEqual(input(), out), ONCE, input());
           if (isTold) open!.answer();
           else await expire();
           await answerAll(isTold ? undefined : anew);
           await expire();
           await step.value();
           await second.ended();
-          // Once all of the first is known, whether the second may follow is left open.
-          const rest = input().slice(isTold ? asked.length : out.length);
-          must(
-            isTold ? isDeepStrictEqual(rest, asked.slice(0, rest.length)) : rest.length === 0,
-            "nothing is sent again",
-            input(),
-          );
+          must(isDeepStrictEqual(input(), out), ONCE, input());
+        }
+      // After it went well. Another action is another call, also with other lines.
+      for (const asked of STEPS)
+        for (const lines of [asked, ["click 5 6"] as const]) {
+          const { act, answerAll, expire, input } = await start();
+          const first = act(asked);
+          await answerAll();
+          await first.value();
+          const second = act(lines);
+          await answerAll();
+          await expire();
+          await second.ended();
+          must(isDeepStrictEqual(input(), asked), ONCE, input());
         }
     },
   },
