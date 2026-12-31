@@ -136,7 +136,7 @@ async function holdBackNews({ electronApp }: DesktopHarness) {
     );
 }
 
-test("a Stop that waits for a child thread does not stop the next run of its thread", async () => {
+test("Stop ends a run at once though its child thread takes long, and leaves the next run alone", async () => {
   test.setTimeout(120_000);
   const app = await start();
   try {
@@ -154,10 +154,10 @@ test("a Stop that waits for a child thread does not stop the next run of its thr
     const child = (await getDesktopState(app.page)).orchestrationChildren[0]!;
     const childRef = { workspaceId: parent.workspaceId, sessionId: child.childSessionId! };
 
-    // The child is asked first, and does not end yet. Meanwhile the first run ends by itself.
     await app.stop.click();
-    await app.finish("first");
-    await expect(app.transcript).toContainText("first is over.");
+    await expect.poll(() => statusOf(app.page, parent)).toBe("idle");
+    expect(await statusOf(app.page, childRef)).toBe("running");
+    await expect(app.stop).toHaveCount(0);
     await app.send("Run second.");
     await app.runs("second");
 
@@ -165,6 +165,7 @@ test("a Stop that waits for a child thread does not stop the next run of its thr
     await expect.poll(() => statusOf(app.page, childRef)).toBe("idle");
     await app.finish("second");
     await expect(app.transcript).toContainText("second is over.");
+    await expect(app.transcript).not.toContainText("first is over.");
   } finally {
     await app.close();
   }

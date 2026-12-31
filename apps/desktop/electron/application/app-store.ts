@@ -1245,9 +1245,12 @@ export class DesktopAppStore {
     if (!session) {
       return this.emit();
     }
-    // The child threads that go on now are those of the run that goes on now.
+    // The child threads that go on now are those of the run that goes on now. It does not wait for
+    // them: one that takes long to stop would keep it working on.
     if (runId === undefined || runId === (session.runId ?? runId)) {
-      await this.orchestrationOwner.cancelChildRunsForParent(sessionRef);
+      this.orchestrationOwner.cancelChildRunsForParent(sessionRef).catch((error: unknown) => {
+        console.error("[app-store] stopping the child threads failed", error);
+      });
     }
     return this.conversationOwner.cancelCurrentRun(sessionRef, runId, whenLate);
   }

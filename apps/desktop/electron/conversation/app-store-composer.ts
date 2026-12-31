@@ -770,7 +770,8 @@ async function cancelCurrentRun(
     // The queued message-end event owns this clear, so a delayed host event queue
     // can still associate the partial live row with its persisted Pi entry.
     store.conversationState.sessionErrorsBySession.delete(sessionKey(sessionRef));
-    store.clearConversationError();
+    // The error in sight is that of the selected thread, which can be another one.
+    if (store.isSelectedSession(sessionRef)) store.clearConversationError();
     store.schedulePersistUiState();
     return store.emit();
   } catch (error) {
