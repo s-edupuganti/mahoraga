@@ -620,7 +620,13 @@ export function replayGuard() {
           if (key !== main) keys.push("edit:modified");
           if (key === main || /^shift\+[a-z]$/.test(key)) printable.set(key, glyph);
         }
-        if (verb === "hold") held.set(presses[0]!, printable.has(presses[0]!));
+        if (verb === "hold") {
+          // The controller sends no second key-down until a release.
+          // Keep the key claim without inserting that glyph twice.
+          const key = presses[0]!;
+          if (held.get(key)) return keys;
+          held.set(key, printable.has(key));
+        }
         if (!printable.size) {
           edits.length = 0;
           return keys;
