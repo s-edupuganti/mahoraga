@@ -865,10 +865,24 @@ test.describe("a message whose thread is being started, when that fails", () => 
     // It can still be sent, or the app can end.
     expect(await take(opened())).toEqual(old);
     const quitting = drafts.settled();
-    await fail();
+    const failed = fail();
     await quitting;
     expect(await onDisk()).toEqual([]);
+    await failed;
     expect(await take(drafts)).toBeUndefined();
+  });
+
+  test("quitting saves what waits before it waits for a start that may never end", async () => {
+    mock.method(console, "error", () => {});
+    const drafts = opened();
+    const { fail } = await failing(drafts);
+    const full = fullFor(() => true);
+    expect(await drafts.save(other(), FIRST)).toEqual(NOT_SAVED);
+    full.mock.restore();
+    const quitting = drafts.settled();
+    await expect.poll(allKept).toEqual(["Another message", SECRET]);
+    await fail();
+    await quitting;
   });
 
   test("one that was cleared after that is cleared at once", async () => {

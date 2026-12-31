@@ -141,8 +141,8 @@ export function useNewThreadDraft(
     [api, save],
   );
 
-  return useMemo(() => {
-    return {
+  return useMemo(
+    () => ({
       save,
       /** Returns the id of what is on the page, with which a thread is being started. */
       start: (): string => {
@@ -190,6 +190,7 @@ export function useNewThreadDraft(
         savedRef.current = pageRef.current;
         if (problem) tell(problem);
       },
-    };
-  }, [api, pageRef, save, tell]);
+    }),
+    [api, pageRef, save, tell],
+  );
 }

@@ -484,7 +484,7 @@ export interface RemoveWorktreeInput {
 
 /** A start that was only written so far, as it comes back. */
 export type KeptThreadInput = StartThreadInput & {
-  /** What of it did not come back, in words for the person. */
+  /** What the person has to know, such as what did not come back. */
   readonly problem?: string;
 };
 

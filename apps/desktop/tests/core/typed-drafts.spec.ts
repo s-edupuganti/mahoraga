@@ -4,7 +4,6 @@ import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
 import type { ComposerImageAttachment } from "../../contracts/desktop-state";
 import {
-  clickSession,
   commitAllInGitRepo,
   createNamedThread,
   dropFilesOnComposer,
@@ -84,6 +83,15 @@ async function mac(...names: readonly string[]) {
     scrubProviderEnv: true,
     envOverrides: { MAHORAGA_LEVEL: "drive" },
   };
+  /** Those that are whole. A folder can be on its way in or out while this looks. */
+  const drafts = async () => {
+    const root = join(userDataDir, "new-thread-drafts");
+    const ids = await readdir(root).catch(() => []);
+    const texts = await Promise.all(
+      ids.map((id) => readFile(join(root, id, "draft.json"), "utf8").catch(() => "")),
+    );
+    return texts.filter(Boolean).map((text) => JSON.parse(text) as Kept);
+  };
   return {
     folders,
     server,
@@ -102,15 +110,8 @@ async function mac(...names: readonly string[]) {
     kept: () =>
       readdir(join(userDataDir, "new-thread-drafts"), { recursive: true }).catch(() => []),
     inDraft: (...names: string[]) => join(userDataDir, "new-thread-drafts", ...names),
-    /** Those that are whole. A folder can be on its way in or out while this looks. */
-    drafts: async () => {
-      const root = join(userDataDir, "new-thread-drafts");
-      const ids = await readdir(root).catch(() => []);
-      const texts = await Promise.all(
-        ids.map((id) => readFile(join(root, id, "draft.json"), "utf8").catch(() => "")),
-      );
-      return texts.filter(Boolean).map((text) => JSON.parse(text) as Kept);
-    },
+    drafts,
+    prompts: async () => (await drafts()).map(({ prompt }) => prompt).sort(),
   };
 }
 
@@ -525,6 +526,46 @@ for (const later of ["Another one: This one is swallowed", "This one is swallowe
     }
   });
 
+test("a first message that its thread could not save was not sent, also if that is made up for later", async () => {
+  test.setTimeout(90_000);
+  const { open, extend, inData, prompts, server } = await mac("full");
+  const text = "Never sent";
+  // As on a disk that is full at just this moment.
+  await extend(`import { chmodSync } from "node:fs";
+    export default (pi) => pi.on("message_end", ({ message }, { sessionManager }) => {
+      if (message.role === "user" && JSON.stringify(message.content).includes("${text}"))
+        chmodSync(sessionManager.getSessionFile(), 0o400);
+    });`);
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    await openNewThread(window);
+    await fresh(window).fill(text);
+    await window.getByRole("button", { name: "Start thread" }).click();
+    await expect(window.locator(".composer__error")).toBeVisible();
+    const asked = server.requests.filter(({ toolNames }) => toolNames.includes("bash"));
+    expect(asked).toEqual([]);
+    expect(await prompts()).toEqual([text]);
+
+    const sessions = inData(join("agent", "sessions"));
+    for (const name of await readdir(sessions, { recursive: true }))
+      if (name.endsWith(".jsonl")) await chmod(join(sessions, name), 0o600);
+    await window.getByTestId("composer").fill("Sent after it");
+    await window.getByTestId("composer").press("Enter");
+    await expect(window.getByTestId("transcript")).toContainText("Answered.");
+    expect(await prompts()).toEqual([text]);
+    await harness.close();
+    expect(await prompts()).toEqual([text]);
+
+    harness = await open();
+    window = await harness.firstWindow();
+    await openNewThread(window);
+    await expect(fresh(window)).toHaveValue(text);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("a first message is only in its thread after the app is killed while it answers", async () => {
   test.setTimeout(90_000);
   const { answers, open, kept } = await mac("killed");
@@ -570,8 +611,8 @@ for (const leaves of [false, true]) {
             .find((button) => button.textContent?.trim() === "New thread")!
             .click();
       }, leaves);
-      // Both pages were asked for, and either can come out on top.
-      if (leaves) await clickSession(window, "New thread");
+      // Both pages were asked for, and either can come out on top. Its title can be there already.
+      if (leaves) await window.locator(".session-row__select").click();
       await expect(window.getByTestId("composer")).toBeVisible();
       await expect(window.getByTestId("transcript")).toContainText("Start with this");
       await expect(window.getByTestId("transcript")).not.toContainText("one thing more");
@@ -632,7 +673,7 @@ test("a picture that is ready late does not land on another message", async () =
 
 test("a kept message does not come on top of what a person chose meanwhile", async () => {
   test.setTimeout(90_000);
-  const { open, drafts } = await mac("first", "second");
+  const { open, prompts } = await mac("first", "second");
   let harness = await open();
   try {
     let window = await harness.firstWindow();
@@ -662,10 +703,7 @@ test("a kept message does not come on top of what a person chose meanwhile", asy
       await expect(fresh(window)).toHaveValue(chosen === "words" ? "Typed at once" : "");
     }
     await harness.close();
-    expect((await drafts()).map(({ prompt }) => prompt).sort()).toEqual([
-      "Typed at once",
-      "Words for the first",
-    ]);
+    expect(await prompts()).toEqual(["Typed at once", "Words for the first"]);
   } finally {
     await harness.close();
   }
@@ -699,9 +737,8 @@ for (const [how, steps, stay] of [
 ] as const)
   test(`when a start fails, only what was cleared on purpose is gone: ${how}`, async () => {
     test.setTimeout(60_000);
-    const { folders, open, drafts } = await mac("repository");
+    const { folders, open, prompts } = await mac("repository");
     const fail = await slowRepository(folders[0]!);
-    const prompts = async () => (await drafts()).map(({ prompt }) => prompt).sort();
     let harness = await open();
     try {
       let window = await harness.firstWindow();
@@ -785,7 +822,7 @@ test("quitting saves everything else while a thread is still being started", asy
 
 test("a message that could not be saved stays when the page goes on, and is saved later", async () => {
   test.setTimeout(90_000);
-  const { open, drafts, inDraft } = await mac("first", "second");
+  const { open, drafts, prompts, inDraft } = await mac("first", "second");
   let harness = await open();
   try {
     let window = await harness.firstWindow();
@@ -810,13 +847,10 @@ test("a message that could not be saved stays when the page goes on, and is save
     await expect(window.locator(".composer-attachment")).toHaveCount(1);
     await expect(page()).toContainText("could not be saved on this Mac");
     await plus("second").click();
-    expect((await drafts()).map(({ prompt }) => prompt)).toContain("Older words");
+    expect(await prompts()).toContain("Older words");
     await chmod(inDraft(draftId), 0o700);
     await harness.close();
-    expect((await drafts()).map(({ prompt }) => prompt).sort()).toEqual([
-      "Newer words",
-      "Words for the second",
-    ]);
+    expect(await prompts()).toEqual(["Newer words", "Words for the second"]);
 
     harness = await open();
     window = await harness.firstWindow();
