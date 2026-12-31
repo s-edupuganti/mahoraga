@@ -154,6 +154,7 @@ export const en = {
   "screenBar.working": "Using the screen…",
   "screenBar.open": "Show Mahoraga",
   "screenBar.stop": "Stop",
+  "screenBar.missedStop": "Not stopped. Press Stop again.",
   "stoppedScreen.why":
     "Freefall is not taking steps. Most likely someone stopped it, with Esc twice or its Stop button.",
   "stoppedScreen.reopen": "Reopen Freefall to continue",

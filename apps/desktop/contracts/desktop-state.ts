@@ -130,6 +130,8 @@ export interface SessionRecord {
   readonly preview: string;
   readonly status: SessionStatus;
   readonly runningSince?: string;
+  /** The run that goes on, while it is known. A Stop names it, so that a late one stops no other. */
+  readonly runId?: string;
   readonly hasUnseenUpdate: boolean;
   readonly config?: SessionConfig;
 }

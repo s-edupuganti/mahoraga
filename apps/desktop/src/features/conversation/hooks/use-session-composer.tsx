@@ -25,7 +25,7 @@ import {
 import { parseTreeComposerCommand } from "../composer-commands";
 import { formatAnnotatedPrompt } from "../annotations/annotation-prompt";
 import type { TranscriptAnnotations } from "../annotations/use-transcript-annotations";
-import type { PiDesktopApi } from "../../../../contracts/ipc";
+import type { PiDesktopApi, RunTarget } from "../../../../contracts/ipc";
 
 interface UseSessionComposerParams {
   readonly api: PiDesktopApi | undefined;
@@ -89,11 +89,22 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     setSubmittedAttachmentIds((current) => (current === submittedIds ? EMPTY_ID_SET : current));
   };
 
+  /** What Stop is for on this page, which main may have moved to another thread already. */
+  const stopTarget: RunTarget | null =
+    snapshot && selectedSession?.status === "running"
+      ? {
+          workspaceId: snapshot.selectedWorkspaceId,
+          sessionId: selectedSession.id,
+          runId: selectedSession.runId,
+        }
+      : null;
   const stopCurrentRun = () => {
-    if (!api || selectedSession?.status !== "running") return;
-    void updateSnapshot(setSnapshot, () => api.cancelCurrentRun()).catch((error: unknown) => {
-      console.error("[renderer] cancelCurrentRun failed", error);
-    });
+    if (!api || !stopTarget) return;
+    void updateSnapshot(setSnapshot, () => api.cancelCurrentRun(stopTarget)).catch(
+      (error: unknown) => {
+        console.error("[renderer] cancelCurrentRun failed", error);
+      },
+    );
   };
 
   const submitComposerDraft = (options: { readonly deliverAs?: "steer" | "followUp" } = {}) => {
@@ -406,6 +417,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   return {
     composerAttachments,
     submitComposerDraft,
+    stopTarget,
     stopCurrentRun,
     handlePickAttachments,
     handleRemoveAttachment,

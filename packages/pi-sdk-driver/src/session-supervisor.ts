@@ -1468,10 +1468,13 @@ export class SessionSupervisor {
       });
   }
 
-  async cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
+  async cancelCurrentRun(sessionRef: SessionRef, runId?: string): Promise<boolean> {
     const record = this.records.get(sessionKey(sessionRef));
+    // Asked here, as nothing can come between this and the abort below.
+    const running = record?.runningRunId;
+    if (runId !== undefined && runId !== running) return false;
     if (!record?.session) {
-      return;
+      return true;
     }
 
     record.cancellationRequested = true;
@@ -1486,6 +1489,8 @@ export class SessionSupervisor {
       // reset local run state below so the UI does not stay stuck on "running".
       console.warn(`[pi-sdk-driver] abort failed for ${sessionKey(record.ref)}:`, error);
     }
+    // The next run can begin as this one ends. Its state and its queue are its own.
+    if (record.runningRunId !== undefined && record.runningRunId !== running) return true;
 
     // Aborting ends the current turn, so any steer/follow-up messages queued
     // against it can never be delivered. Clear both the SDK queue and our
@@ -1502,6 +1507,7 @@ export class SessionSupervisor {
     await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
     this.whenIdle(record);
+    return true;
   }
 
   async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {

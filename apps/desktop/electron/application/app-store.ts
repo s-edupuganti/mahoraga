@@ -918,6 +918,17 @@ export class DesktopAppStore {
     this.scheduleOrchestrationSupervision();
   }
 
+  /** Leaves a lasting error in a thread about something the app did there on its own. */
+  async tellThread(sessionRef: SessionRef, message: string): Promise<void> {
+    await this.initialize();
+    await this.handleSessionEvent({
+      type: "hostUiRequest",
+      sessionRef,
+      timestamp: new Date().toISOString(),
+      request: { kind: "notify", requestId: randomUUID(), message, level: "error" },
+    });
+  }
+
   async emitTestSessionEvent(event: SessionDriverEvent): Promise<void> {
     await this.initialize();
     await this.handleSessionEvent(event);
@@ -1267,13 +1278,25 @@ export class DesktopAppStore {
     return this.conversationOwner.steerQueuedComposerMessage(sessionRef, messageId);
   }
 
-  async cancelCurrentRun(sessionRef: SessionRef | undefined): Promise<DesktopAppState> {
+  async cancelCurrentRun(
+    sessionRef: SessionRef | undefined,
+    runId?: string,
+    whenLate?: string,
+  ): Promise<DesktopAppState> {
     await this.initialize();
-    if (!sessionRef || !this.sessionFromState(sessionRef)) {
+    const session = sessionRef && this.sessionFromState(sessionRef);
+    if (!session) {
       return this.emit();
     }
-    await this.orchestrationOwner.cancelChildRunsForParent(sessionRef);
-    return this.conversationOwner.cancelCurrentRun(sessionRef);
+    // The child threads that go on now are those of the run that goes on now. If none does, they are
+    // those of the run that has just ended, so a Stop meant for it still stops them. It does not wait
+    // for them: one that takes long to stop would keep the run working on.
+    if (runId === undefined || runId === (session.runId ?? runId)) {
+      this.orchestrationOwner.cancelChildRunsForParent(sessionRef).catch((error: unknown) => {
+        console.error("[app-store] stopping the child threads failed", error);
+      });
+    }
+    return this.conversationOwner.cancelCurrentRun(sessionRef, runId, whenLate);
   }
 
   async getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot> {
@@ -2655,6 +2678,7 @@ export class DesktopAppStore {
         this.sessionState.lastViewedAtBySession,
         this.sessionState.lastInteractedAtBySession,
         this.sessionState.pinnedAtBySession,
+        this.sessionState.runMetricsBySession,
       );
       const worktreesByWorkspace = buildWorktreeRecords(
         workspacesSnapshot.workspaces,

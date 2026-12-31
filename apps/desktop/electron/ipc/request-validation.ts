@@ -36,6 +36,7 @@ import type {
   McpServerScope,
   NewMcpServerInput,
   TerminalSize,
+  RunTarget,
 } from "../../contracts/ipc";
 import {
   assertScheduledTaskSchedule,
@@ -133,6 +134,14 @@ export function expectSessionTarget(value: unknown, name = "target"): WorkspaceS
   return {
     workspaceId: expectNonEmptyString(record.workspaceId, `${name}.workspaceId`),
     sessionId: expectNonEmptyString(record.sessionId, `${name}.sessionId`),
+  };
+}
+
+export function expectRunTarget(value: unknown, name = "target"): RunTarget {
+  const { runId } = expectRecord(value, name);
+  return {
+    ...expectSessionTarget(value, name),
+    ...(runId === undefined ? {} : { runId: expectNonEmptyString(runId, `${name}.runId`) }),
   };
 }
 

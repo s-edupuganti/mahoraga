@@ -403,6 +403,7 @@ export const zhCN: Partial<Messages> = {
   "screenBar.working": "正在使用屏幕…",
   "screenBar.open": "显示 Mahoraga",
   "screenBar.stop": "停止",
+  "screenBar.missedStop": "尚未停止，请再按一次“停止”。",
   "stoppedScreen.why": "Freefall 没有执行步骤。很可能有人按了两次 Esc 或它的停止按钮。",
   "stoppedScreen.reopen": "重新打开 Freefall 以继续",
   "stoppedScreen.reopening": "正在重新打开 Freefall…",

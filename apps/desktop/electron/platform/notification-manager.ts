@@ -417,14 +417,16 @@ export class NotificationManager {
     );
   }
 
-  private async openSession(sessionRef: SessionRef): Promise<void> {
+  /** Brings a window to the front with this thread open. */
+  async openSession(sessionRef: SessionRef): Promise<void> {
     if (this.selectSessionInWindow) {
       await this.selectSessionInWindow(sessionRef);
     } else {
       await this.store.selectSession(sessionRef);
     }
     const window = this.getWindow();
-    if (!window || window.isDestroyed()) {
+    // Background tests keep every window off the screen.
+    if (!window || window.isDestroyed() || process.env.PI_APP_TEST_MODE === "background") {
       return;
     }
     if (window.isMinimized()) {
