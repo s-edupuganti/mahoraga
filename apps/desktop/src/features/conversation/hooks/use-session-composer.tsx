@@ -13,6 +13,7 @@ import {
   type SessionRecord,
 } from "../../../../contracts/desktop-state";
 import type { ClipboardImageRead } from "../../../../contracts/composer-attachments";
+import { withReturnedText } from "../../../../contracts/returned-message";
 import { updateSnapshot } from "../../../app/desktop-app-state";
 import {
   extractFilesFromDataTransfer,
@@ -137,12 +138,19 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       ? formatAnnotatedPrompt(sentAnnotations.taken, previousDraft)
       : previousDraft;
     setComposerDraft("");
+    // What the box shows now is newer than what the app knows of it, also when it was cleared.
+    const returnToBox = () => {
+      const since = composerDraftRef.current;
+      if (text && withReturnedText(text, since) === since) return;
+      sentAnnotations?.undo();
+      setComposerDraft(withReturnedText(previousDraft, since));
+    };
     const submittedIds = new Set(composerAttachments.map((attachment) => attachment.id));
     if (submittedIds.size > 0) {
       setSubmittedAttachmentIds(submittedIds);
     }
     void (async () => {
-      const nextState = await updateSnapshot(setSnapshot, () =>
+      const { notSent, selectedSessionId } = await updateSnapshot(setSnapshot, () =>
         api.submitComposer(
           text,
           selectedSession.status === "running"
@@ -150,21 +158,8 @@ export function useSessionComposer(params: UseSessionComposerParams) {
             : undefined,
         ),
       );
-      // A failed send hands the text back as the draft; give back the annotations and the
-      // typed text rather than their formatted blocks.
-      const failedToSend =
-        Boolean(nextState.lastError) &&
-        (nextState.composerDraft === text || nextState.composerDraft.startsWith(`${text}\n\n`));
-      const returnsAnnotations = failedToSend && Boolean(sentAnnotations?.taken.length);
-      if (returnsAnnotations) sentAnnotations?.undo();
-      const typedSince = composerDraftRef.current;
-      // The resolved draft must not clobber what the user typed during the in-flight submit, and
-      // a message that was not sent must not get lost for it.
-      if (typedSince === "") {
-        setComposerDraft(returnsAnnotations ? previousDraft : nextState.composerDraft);
-      } else if (failedToSend && previousDraft && typedSince !== nextState.composerDraft) {
-        setComposerDraft(`${previousDraft}\n\n${typedSince}`);
-      }
+      // In another thread's box it has no place. Its own has it when that thread is opened again.
+      if (notSent && selectedSessionId === selectedSession.id) returnToBox();
       clearSubmittedAttachmentIds(submittedIds);
     })().catch(() => {
       if (composerDraftRef.current === "") {

@@ -47,6 +47,7 @@ import type {
   SelectedTranscriptRecord,
   SessionExtensionUiUpdate,
   StartThreadInput,
+  SubmittedState,
   ThemePresetId,
   ThreadGrouping,
   WorkspaceSessionTarget,
@@ -959,7 +960,7 @@ export interface PiDesktopApi {
   submitComposer(
     text: string,
     options?: { readonly deliverAs?: "steer" | "followUp" },
-  ): Promise<DesktopAppState>;
+  ): Promise<SubmittedState>;
   getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot>;
   navigateSessionTree(
     target: WorkspaceSessionTarget,

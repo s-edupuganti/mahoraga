@@ -74,6 +74,7 @@ import type {
   SelectedTranscriptRecord,
   SessionExtensionUiUpdate,
   StartThreadInput,
+  SubmittedState,
   ThemePresetId,
   ThreadGrouping,
   WorkspaceSessionTarget,
@@ -622,7 +623,7 @@ contextBridge.exposeInMainWorld("piApp", {
     };
   },
   submitComposer: (text: string, options?: { readonly deliverAs?: "steer" | "followUp" }) =>
-    ipcRenderer.invoke(desktopIpc.submitComposer, text, options) as Promise<DesktopAppState>,
+    ipcRenderer.invoke(desktopIpc.submitComposer, text, options) as Promise<SubmittedState>,
   getSessionTree: (target: WorkspaceSessionTarget) =>
     ipcRenderer.invoke(desktopIpc.getSessionTree, target) as Promise<SessionTreeSnapshot>,
   navigateSessionTree: (

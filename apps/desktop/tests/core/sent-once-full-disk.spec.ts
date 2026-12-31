@@ -6,6 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  COMPOSER_IMAGE_MAX_BYTES_TOTAL,
+  totalComposerImageBytes,
+} from "../../contracts/composer-attachments";
+import { desktopIpc } from "../../contracts/ipc";
+import {
   createNamedThread,
   getDesktopState,
   launchDesktop,
@@ -14,6 +19,7 @@ import {
   runOrchestrationRuntimeTool,
   selectSession,
   stubNextOpenDialog,
+  TINY_PNG_BASE64,
   writeTinyPng,
   type DesktopHarness,
 } from "../helpers/electron-app";
@@ -26,12 +32,12 @@ const unseen = (bytes: number) => `\n\n[unseen]: https://example.com/${"a".repea
 const LONG = 6_000;
 
 /** A disk of its own that can really be full. It is not shown in Finder. */
-async function smallDisk() {
+async function smallDisk(size: string) {
   const folder = await mkdtemp(join(tmpdir(), "full-disk-"));
   const image = join(folder, "small.dmg");
   const at = join(folder, "disk");
   const hdiutil = (...args: readonly string[]) => execFileSync("/usr/bin/hdiutil", args);
-  hdiutil("create", "-quiet", "-size", "80m", "-fs", "HFS+", "-volname", "small", image);
+  hdiutil("create", "-quiet", "-size", size, "-fs", "HFS+", "-volname", "small", image);
   hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
   const filler = join(at, "filler");
   let filling: NodeJS.Timeout | undefined;
@@ -67,8 +73,16 @@ async function smallDisk() {
 }
 
 /** A thread in which one message was answered, with everything the app saves on a small disk. */
-async function openThread(extension?: string, otherProject?: string) {
-  const disk = await smallDisk();
+async function openThread({
+  extension,
+  otherProject,
+  diskSize = "80m",
+}: {
+  readonly extension?: string;
+  readonly otherProject?: string;
+  readonly diskSize?: string;
+} = {}) {
+  const disk = await smallDisk(diskSize);
   const userDataDir = join(disk.at, "app");
   const agentDir = join(userDataDir, "agent");
   await mkdir(userDataDir);
@@ -146,6 +160,36 @@ async function openThread(extension?: string, otherProject?: string) {
       await stubNextOpenDialog(app, files);
       await window.getByRole("button", { name: "Attach files" }).click();
       await expect(window.locator(".composer-attachment")).toHaveCount(2);
+    },
+    /** Real pictures, each of nine megabytes. */
+    attachPictures: async (...names: readonly string[]) => {
+      const files = names.map((name) => join(workspace, name));
+      const picture = Buffer.alloc(9 * 1024 * 1024);
+      Buffer.from(TINY_PNG_BASE64, "base64").copy(picture);
+      for (const file of files) await writeFile(file, picture);
+      await stubNextOpenDialog(app, files);
+      await window.getByRole("button", { name: "Attach files" }).click();
+    },
+    /** From now on the app is told of no change in the box, until the returned function is called. */
+    holdDrafts: async () => {
+      await app.electronApp.evaluate(({ ipcMain }, channel) => {
+        type Handler = (...args: unknown[]) => unknown;
+        const handlers = (ipcMain as typeof ipcMain & { _invokeHandlers?: Map<string, Handler> })
+          ._invokeHandlers;
+        const original = handlers?.get(channel);
+        if (!original) throw new Error(`Nobody handles ${channel}`);
+        const hooks = globalThis as { __letDraftsThrough?: () => void };
+        const released = new Promise<void>((resolve) => (hooks.__letDraftsThrough = resolve));
+        ipcMain.removeHandler(channel);
+        ipcMain.handle(channel, async (...args) => {
+          await released;
+          return original(...args);
+        });
+      }, desktopIpc.updateComposerDraft);
+      return () =>
+        app.electronApp.evaluate(() => {
+          (globalThis as { __letDraftsThrough?: () => void }).__letDraftsThrough?.();
+        });
     },
     /** The box once it is on the disk, so that a full one does not lose what was typed. */
     boxIsSaved: async (text: string) => {
@@ -432,7 +476,7 @@ const holds = (moment: "before_agent_start" | "agent_settled") => `
 
 test("a message that was not sent comes back beside what was typed since", async () => {
   test.skip(process.platform !== "darwin", "Uses a small disk image");
-  const thread = await openThread(holds("before_agent_start"));
+  const thread = await openThread({ extension: holds("before_agent_start") });
   try {
     const attached = () => thread.window().locator(".composer-attachment");
     await thread.askFirst();
@@ -472,7 +516,7 @@ test("a message that was not sent comes back beside what was typed since", async
 
 test("a waiting message that could not be saved is shown only where it waits, until it is sent", async () => {
   test.skip(process.platform !== "darwin", "Uses a small disk image");
-  const thread = await openThread(holds("agent_settled"));
+  const thread = await openThread({ extension: holds("agent_settled") });
   const waiting = () => thread.window().getByTestId("queued-composer-message");
   try {
     await thread.askFirst();
@@ -487,6 +531,12 @@ test("a waiting message that could not be saved is shown only where it waits, un
     await thread.allowMessages(false);
     await thread.goOn();
     await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expect(waiting()).toContainText("Third");
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
+    expect(thread.asked()).toBe(2);
+    // Also when it should go before the others: there is no turn for it to steer.
+    await waiting().getByRole("button", { name: "Steer" }).click();
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/, /Third$/]);
     await expect(waiting()).toContainText("Third");
     await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
     expect(thread.asked()).toBe(2);
@@ -509,7 +559,7 @@ test("a waiting message that could not be saved is shown only where it waits, un
 
 test("a message that was not sent comes back to its own thread when another one is open", async () => {
   test.skip(process.platform !== "darwin", "Uses a small disk image");
-  const thread = await openThread(holds("before_agent_start"));
+  const thread = await openThread({ extension: holds("before_agent_start") });
   const attached = () => thread.window().locator(".composer-attachment");
   const expectBoth = async () => {
     await expect(thread.box()).toHaveValue("Other");
@@ -553,7 +603,7 @@ test("a message that was not sent comes back to its own thread when another one 
 
 test("a thread shows what went wrong after it got a message from another project", async () => {
   test.skip(process.platform !== "darwin", "Uses a small disk image");
-  const thread = await openThread(undefined, "other-project");
+  const thread = await openThread({ otherProject: "other-project" });
   try {
     await createNamedThread(thread.window(), "Sender", { workspaceName: "other-project" });
     const from = await getDesktopState(thread.window());
@@ -582,6 +632,173 @@ test("a thread shows what went wrong after it got a message from another project
     await selectSession(thread.window(), "Sender");
     await selectSession(thread.window(), THREAD);
     await expect(thread.window().getByTestId("transcript")).toContainText("ENOSPC");
+  } finally {
+    await thread.close();
+  }
+});
+
+test("a waiting message whose thread could not be saved is sent once, as it was changed since", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread({ extension: holds("agent_settled") });
+  const waiting = () => thread.window().getByTestId("queued-composer-message");
+  try {
+    await thread.askFirst();
+    await thread.hold();
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    thread.disk.fill();
+    await thread.box().fill("Third");
+    await thread.box().press("Enter");
+    await expect(waiting()).toContainText("Third");
+    await thread.goOn();
+    await expect(thread.window().getByTestId("transcript")).toContainText("ENOSPC");
+    await expect(waiting()).toContainText("Third");
+    await expect(thread.window().getByRole("button", { name: "Stop" })).toHaveCount(0);
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
+
+    thread.disk.free();
+    await waiting().getByRole("button", { name: "Edit" }).click();
+    await expect(thread.box()).toHaveValue("Third");
+    await thread.box().fill("Third, changed");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 3.");
+    await expect(waiting()).toHaveCount(0);
+    // Time for what must not happen: the message as it was before.
+    await thread.window().waitForTimeout(500);
+    await idle(thread.window());
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/, /Third, changed$/]);
+    await thread.quit();
+    await thread.start();
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/, /Third, changed$/]);
+    await expect(thread.box()).toHaveValue("");
+    expect(thread.asked()).toBe(3);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("what was cleared since does not come back with a message that was not sent", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread({ extension: holds("before_agent_start") });
+  try {
+    await thread.askFirst();
+    await thread.box().fill("Second");
+    await thread.allowMessages(false);
+    await thread.hold();
+    await thread.box().press("Enter");
+    await expect(thread.box()).toHaveValue("");
+    await thread.box().fill("Later");
+    await thread.boxIsSaved("Later");
+    const letDraftsThrough = await thread.holdDrafts();
+    await thread.box().fill("");
+    await thread.goOn();
+    await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expect(thread.box()).toHaveValue("Second");
+    await letDraftsThrough();
+    await thread.boxIsSaved("Second");
+
+    await thread.allowMessages(true);
+    await thread.quit();
+    await thread.start();
+    await expect(thread.box()).toHaveValue("Second");
+    await expect(thread.rows()).toHaveText([/First$/]);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("what was cleared while the model worked does not come back with the answer", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread();
+  try {
+    await thread.askFirst();
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    thread.whenAsked(async () => {
+      await answered;
+      return LONG;
+    });
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect.poll(thread.asked).toBe(2);
+    await thread.box().fill("Later");
+    await thread.boxIsSaved("Later");
+    const letDraftsThrough = await thread.holdDrafts();
+    await thread.box().fill("");
+    answer();
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    await idle(thread.window());
+    // Time for what must not happen.
+    await thread.window().waitForTimeout(300);
+    await expect(thread.box()).toHaveValue("");
+    await letDraftsThrough();
+    await thread.quit();
+    await thread.start();
+    await expect(thread.box()).toHaveValue("");
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("pictures that do not all fit in one message are kept, named, and join when there is room", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  test.setTimeout(120_000);
+  const thread = await openThread({
+    extension: holds("before_agent_start"),
+    diskSize: "600m",
+  });
+  const inBox = () => thread.window().locator(".composer-attachment__preview");
+  const waiting = () => thread.window().getByTestId("waiting-attachments");
+  const names = (...expected: readonly string[]) =>
+    expect
+      .poll(() => inBox().evaluateAll((all) => all.map((each) => each.getAttribute("title"))))
+      .toEqual(expected);
+  const expectOneToWait = async () => {
+    await expect(thread.box()).toHaveValue("Second\n\nLater");
+    await names("a.png", "b.png", "c.png");
+    await expect(waiting()).toContainText("d.png");
+    const { composerAttachments } = await getDesktopState(thread.window());
+    expect(totalComposerImageBytes(composerAttachments)).toBeLessThanOrEqual(
+      COMPOSER_IMAGE_MAX_BYTES_TOTAL,
+    );
+  };
+  try {
+    await thread.askFirst();
+    await thread.attachPictures("a.png", "b.png");
+    await names("a.png", "b.png");
+    await thread.box().fill("Second");
+    await thread.allowMessages(false);
+    await thread.hold();
+    await thread.box().press("Enter");
+    await names();
+    await thread.attachPictures("c.png", "d.png");
+    await names("c.png", "d.png");
+    await thread.box().fill("Later");
+    await thread.boxIsSaved("Later");
+    await thread.goOn();
+    await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expectOneToWait();
+
+    await thread.allowMessages(true);
+    await thread.quit();
+    await thread.start();
+    await expectOneToWait();
+    await expect(thread.window().getByTestId("startup-diagnostics")).toHaveCount(0);
+
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    await expect(thread.rows().last().locator(".timeline-item__attachment")).toHaveCount(3);
+    await names("d.png");
+    await expect(waiting()).toHaveCount(0);
+    expect(thread.asked()).toBe(2);
+    await idle(thread.window());
+    await thread.quit();
+    await thread.start();
+    await names("d.png");
   } finally {
     await thread.close();
   }

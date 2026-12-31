@@ -496,6 +496,8 @@ export interface DesktopAppState {
   readonly composerDraftSyncSource: ComposerDraftSyncSource;
   readonly composerDraftSyncNonce: number;
   readonly composerAttachments: readonly ComposerAttachment[];
+  /** Pictures of this thread that find no room beside those. They join when there is some. */
+  readonly waitingAttachments?: readonly Pick<ComposerAttachment, "id" | "name">[];
   readonly queuedComposerMessages: readonly QueuedComposerMessage[];
   readonly editingQueuedMessageId?: string;
   readonly runtimeByWorkspace: Readonly<Record<string, RuntimeSnapshot>>;
@@ -543,6 +545,12 @@ export interface DesktopAppState {
   readonly revision: number;
   readonly lastError?: string;
 }
+
+/** What a submit answers. */
+export type SubmittedState = DesktopAppState & {
+  /** Nobody has the message, so it belongs in the box again. */
+  readonly notSent?: true;
+};
 
 export interface CreateSessionInput {
   readonly workspaceId: string;

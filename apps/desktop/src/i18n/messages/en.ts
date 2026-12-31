@@ -451,6 +451,9 @@ export const en = {
   "modelRefused.pickAnother": "Choose another model below.",
   "modelRefused.switch": "Switch to {model}",
   "modelRefused.switchAndResend": "Switch to {model} and send again",
+  "waitingAttachments.noRoom":
+    "No room in this message for these pictures. They join when it is sent or when you remove others.",
+  "waitingAttachments.remove": "Remove {name}",
   "models.notOffered.title": "Not available to you",
   "models.notOffered.description":
     "The provider does not let your current sign-in or key use these. Connect it again to check afresh.",

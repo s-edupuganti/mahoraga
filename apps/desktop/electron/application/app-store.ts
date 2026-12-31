@@ -77,6 +77,7 @@ import {
   type CreateScheduledTaskInput,
   type ScheduledTaskRecord,
   type UpdateScheduledTaskInput,
+  type SubmittedState,
 } from "../../contracts/desktop-state";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
@@ -129,7 +130,10 @@ import type {
 } from "../../contracts/ipc";
 import { resolveRepoWorkspaceId } from "../../contracts/workspace-roots";
 import { decodeTaskWorkbenchTemplate, type TaskWorkbenchTemplate } from "../../contracts/workbench";
-import { composerImageSavedSkipMessage } from "../../contracts/composer-attachments";
+import {
+  attachmentsWithRoom,
+  composerImageSavedSkipMessage,
+} from "../../contracts/composer-attachments";
 import { extensionToolLabels } from "../../contracts/tool-labels";
 import { quarantinePersistedComposerAttachments } from "../ipc/composer-attachment-pixels";
 import { SessionStateMap, type QueuedComposerEditState } from "../conversation/session-state-map";
@@ -384,13 +388,13 @@ export class DesktopAppStore {
         }
         this.state = { ...this.state, lastError: undefined, revision: this.state.revision + 1 };
       },
-      publishComposerAttachments: (sessionRef, attachments) => {
+      publishComposerAttachments: (sessionRef) => {
         this.state = {
           ...this.state,
           composerAttachments:
             this.state.selectedWorkspaceId === sessionRef.workspaceId &&
             this.state.selectedSessionId === sessionRef.sessionId
-              ? cloneComposerAttachments(attachments)
+              ? this.resolveComposerAttachments(sessionRef.workspaceId, sessionRef.sessionId)
               : this.state.composerAttachments,
           revision: this.state.revision + 1,
         };
@@ -777,6 +781,9 @@ export class DesktopAppStore {
           ? this.allocateComposerDraftSyncNonce(state.composerDraftSyncNonce)
           : state.composerDraftSyncNonce,
       composerAttachments: this.resolveComposerAttachments(selectedWorkspaceId, selectedSessionId),
+      waitingAttachments: this.boxOf(selectedWorkspaceId, selectedSessionId).waiting.map(
+        ({ id, name }) => ({ id, name }),
+      ),
       queuedComposerMessages: this.resolveQueuedComposerMessages(
         selectedWorkspaceId,
         selectedSessionId,
@@ -1177,7 +1184,7 @@ export class DesktopAppStore {
     sessionRef: SessionRef | undefined,
     textInput: string,
     options?: { readonly deliverAs?: "steer" | "followUp" },
-  ): Promise<DesktopAppState> {
+  ): Promise<SubmittedState> {
     return this.conversationOwner.submitComposer(sessionRef, textInput, options);
   }
 
@@ -4852,14 +4859,13 @@ export class DesktopAppStore {
     selectedWorkspaceId: string,
     selectedSessionId: string,
   ): readonly ComposerAttachment[] {
-    if (!selectedWorkspaceId || !selectedSessionId) {
-      return [];
-    }
+    return this.boxOf(selectedWorkspaceId, selectedSessionId).inBox.map(cloneComposerAttachment);
+  }
 
-    return (
-      this.sessionState.composerAttachmentsBySession
-        .get(sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }))
-        ?.map(cloneComposerAttachment) ?? []
+  private boxOf(workspaceId: string, sessionId: string): ReturnType<typeof attachmentsWithRoom> {
+    return attachmentsWithRoom(
+      this.sessionState.composerAttachmentsBySession.get(sessionKey({ workspaceId, sessionId })) ??
+        [],
     );
   }
 

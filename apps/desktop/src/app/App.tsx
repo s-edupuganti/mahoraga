@@ -1198,6 +1198,7 @@ export default function App() {
                 activeSlashCommand={slashMenu.activeSlashFlow?.command}
                 activeSlashCommandMeta={slashMenu.activeSlashFlow?.command?.description}
                 attachments={composerAttachments}
+                waitingAttachments={snapshot.waitingAttachments}
                 queuedMessages={queuedComposerMessages}
                 editingQueuedMessageId={editingQueuedMessageId}
                 composerDraft={composerDraft}

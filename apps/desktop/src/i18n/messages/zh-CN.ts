@@ -376,4 +376,7 @@ export const zhCN: Partial<Messages> = {
   "lostScreen.stopped": "Freefall 已关闭，智能体无法使用你的屏幕。",
   "lostScreen.needs-permission": "Freefall 正在等待 macOS 授权，智能体无法使用你的屏幕。",
   "lostScreen.dismiss": "关闭提示",
+  "waitingAttachments.noRoom":
+    "这条消息放不下这些图片。消息发送后，或移除其他图片后，它们会自动加入。",
+  "waitingAttachments.remove": "移除 {name}",
 };
