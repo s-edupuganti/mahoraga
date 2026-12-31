@@ -450,6 +450,8 @@ export const en = {
     "Choose “Bypass System Protections”, not “Choose Apps”: with a list, the windows for opening and saving files stay out of reach.",
   "setup.builtIn.perApp":
     "With “Choose Apps”, macOS lets it use only the apps on your list. Other apps refuse, and saving or opening files through a window will not work. To change that, choose “Bypass System Protections” for “{listedAs}” in System Settings.",
+  "setup.builtIn.refused":
+    "Mahoraga Screen takes no commands now, because {reason}. Quit Mahoraga and open it again. If that does not help, install it again.",
   "setup.builtIn.ask": "Allow {name}",
   "setup.builtIn.settings": "Open {name} settings",
   "setup.level.drive":

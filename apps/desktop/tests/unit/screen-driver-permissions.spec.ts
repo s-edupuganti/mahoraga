@@ -23,7 +23,15 @@ if (mode === "refuses") {
   process.stderr.write("mahoraga-screen: refused, because the program that started it is not dev.mahoraga.desktop\\n");
   process.exit(77);
 }
-if (args[0] === "request") process.exit(0);
+if (args[0] === "request") {
+  process.stdin.once("data", (word) => {
+    appendFileSync(log, "heard " + word);
+    // The real helper cannot see who is there once the other end is closed.
+    process.stdin.once("end", () => appendFileSync(log, "closed too early\\n"));
+    setTimeout(() => process.exit(0), 300);
+  });
+  return;
+}
 if (mode === "silent") setInterval(() => {}, 1000);
 let buffer = "";
 process.stdin.on("data", (chunk) => {
@@ -116,8 +124,12 @@ test("a helper that refuses, stays silent or is missing reads as not known, with
   const refuses = helper("refuses");
   const silent = helper("silent", 1_500);
   try {
-    expect(await refuses.source.readScreenPermissions()).toEqual(NOTHING_KNOWN);
-    expect(refuses.problems.join()).toContain("refused, because");
+    const reason = "the program that started it is not dev.mahoraga.desktop";
+    expect(await refuses.source.readScreenPermissions()).toEqual({
+      ...NOTHING_KNOWN,
+      refused: reason,
+    });
+    expect(refuses.problems).toEqual([`Mahoraga’s screen helper refused, because ${reason}.`]);
     expect(await silent.source.readScreenPermissions()).toEqual(NOTHING_KNOWN);
     expect(silent.problems.join()).toContain("did not answer in time");
   } finally {
@@ -139,20 +151,22 @@ test("asking goes through the helper and opens the page too, since macOS may sho
   const run = helper("{}");
   try {
     await run.source.askFor("screenRecording");
-    expect(run.did()).toEqual(["request screen"]);
+    expect(run.did()).toEqual(["request", "heard screen"]);
     expect(run.opened).toEqual([SETTINGS_PAGE.screenRecording]);
     await run.source.askFor("appControl");
-    expect(run.did()).toEqual(["request screen", "request control"]);
+    expect(run.did()).toEqual(["request", "heard screen", "request", "heard control"]);
     expect(run.opened).toEqual([SETTINGS_PAGE.screenRecording, SETTINGS_PAGE.appControl]);
     await run.source.openSettingsFor("screenRecording");
     expect(run.opened).toHaveLength(3);
-    expect(run.did()).toHaveLength(2);
+    expect(run.did()).toHaveLength(4);
   } finally {
     run.remove();
   }
   const refuses = helper("refuses");
   try {
-    await expect(refuses.source.askFor("appControl")).rejects.toThrow("refused, because");
+    await expect(refuses.source.askFor("appControl")).rejects.toThrow(
+      "refused, because the program",
+    );
     expect(refuses.opened).toEqual([]);
   } finally {
     refuses.remove();

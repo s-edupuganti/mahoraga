@@ -256,6 +256,8 @@ export const zhCN: Partial<Messages> = {
     "选择“Bypass System Protections”（绕过系统保护），不要选“Choose Apps”（选择应用）：只选部分应用时，它无法使用打开和存储文件的窗口。",
   "setup.builtIn.perApp":
     "选择“Choose Apps”（选择应用）时，macOS 只允许它使用你列表中的应用。其他应用会拒绝，也无法通过窗口存储或打开文件。要改变这一点，请在“系统设置”中为“{listedAs}”选择“Bypass System Protections”（绕过系统保护）。",
+  "setup.builtIn.refused":
+    "Mahoraga Screen 目前不接受指令。原因（英文）：{reason}。请退出 Mahoraga 后重新打开；如果仍然不行，请重新安装。",
   "setup.builtIn.ask": "允许“{name}”",
   "setup.builtIn.settings": "打开“{name}”设置",
   "setup.level.drive":

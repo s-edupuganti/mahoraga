@@ -10,8 +10,10 @@ export interface BuiltInPermissions {
    */
   readonly appControl: "none" | "per_app" | "all_apps" | "unknown";
   readonly screenRecording: "on" | "off" | "unknown";
+  /** Why nothing is known, in the helper's own words: it took no commands from Mahoraga. */
+  readonly refused?: string;
 }
-export type BuiltInPermission = keyof BuiltInPermissions;
+export type BuiltInPermission = "appControl" | "screenRecording";
 
 /**
  * The name under which macOS lists each of them. For a helper inside `Mahoraga.app`, macOS 27 files

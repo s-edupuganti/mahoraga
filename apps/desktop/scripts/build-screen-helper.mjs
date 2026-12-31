@@ -111,6 +111,7 @@ export async function driverArchive({
 export async function buildScreenHelper({
   app = screenHelperApp,
   findDriver = driverArchive,
+  fromSource = false,
 } = {}) {
   const archive = await findDriver();
   await rm(app, { recursive: true, force: true });
@@ -133,6 +134,8 @@ export async function buildScreenHelper({
       `arm64-apple-macosx${await oldestMacOS(app)}`,
       path.join(desktopDir, "resources", "screen-helper.swift"),
       "-O",
+      "-lbsm",
+      ...(fromSource ? ["-D", "RUN_FROM_SOURCE"] : []),
       "-module-cache-path",
       path.join(nativeDir, "module-cache"),
       "-o",
@@ -151,7 +154,12 @@ export async function buildScreenHelper({
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.platform === "darwin") {
-    buildScreenHelper().catch((error) => {
+    // It takes commands from this checkout's Electron only, so it must never be the packed one.
+    const fromSource = process.argv.includes("--from-source");
+    const app = fromSource
+      ? path.join(nativeDir, "from-source", "Mahoraga Screen.app")
+      : screenHelperApp;
+    buildScreenHelper({ app, fromSource }).catch((error) => {
       console.error(error instanceof Error ? error.message : error);
       process.exitCode = 1;
     });

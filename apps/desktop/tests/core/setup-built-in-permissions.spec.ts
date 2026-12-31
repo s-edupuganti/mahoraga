@@ -323,6 +323,22 @@ test("a late, missing or failed answer is never shown as what macOS says now", a
       await expect(step.getByRole("alert")).toHaveCount(0);
       expect(await helper.did()).toEqual(["open screenRecording"]);
     });
+
+    await test.step("a helper that takes no commands says why, and once", async () => {
+      const reason = "macOS cannot say which program is at the other end of its connection";
+      await helper.source.evaluate((source, refused) => {
+        const answer = { appControl: "unknown", screenRecording: "unknown", refused } as const;
+        source.readScreenPermissions = () => Promise.resolve(answer);
+        source.askFor = () => Promise.reject(new Error("The helper refused."));
+      }, reason);
+      await helper.comeBack();
+      const said = `Mahoraga Screen takes no commands now, because ${reason}. Quit Mahoraga and open it again. If that does not help, install it again.`;
+      await expect(step.getByRole("alert")).toHaveText(said);
+      await expect(status).toHaveText("Screen Recording Not known");
+      await step.getByRole("button", { name: "Open App control settings" }).click();
+      await expect(step.getByRole("alert")).toHaveText(said);
+      await capture(page, "refused");
+    });
   } finally {
     await harness.close();
   }
