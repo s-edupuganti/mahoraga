@@ -15,6 +15,7 @@ const INITIAL_CONTEXTS_PAGE_SIZE = 25;
 const COMMIT_CONTEXTS_PAGE_SIZE = 100;
 const MATCHING_PRS_PAGE_SIZE = 10;
 export const MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024;
+const MAX_DIAGNOSTIC_LENGTH = 200;
 const DEFAULT_GIT = { file: "git", prefixArgs: [] };
 const DEFAULT_GH = { file: "gh", prefixArgs: [] };
 const VALID_CHECK_STATES = new Set(["passed", "pending", "unrun", "ambiguous", "failed"]);
@@ -143,6 +144,71 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $cursor: String) {
 }
 `;
 
+function stripAnsiAndControlChars(raw) {
+  const text = String(raw ?? "");
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x1b && text[i + 1] === "[") {
+      i += 2;
+      while (i < text.length) {
+        const c = text.charCodeAt(i);
+        if (c >= 0x40 && c <= 0x7e) break;
+        i += 1;
+      }
+      continue;
+    }
+    out += code < 0x20 || code === 0x7f ? " " : text[i];
+  }
+  return out;
+}
+
+function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
+  let text = stripAnsiAndControlChars(raw)
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1<redacted>@")
+    .replace(/\bfile:\/\/[^\s'"`),;:]+/gi, "<path>")
+    .replace(/\b[A-Z][A-Z0-9_]{2,}=\S+/g, "<env>")
+    .replace(/\bBearer\s+\S+/gi, "Bearer <redacted>")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, "<redacted>")
+    .replace(/(['"`])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^'"`]+\1/g, "$1<path>$1")
+    .replace(/(^|[\s(=:,])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^\s'"`),;:]+/g, "$1<path>");
+  const sensitivePaths = new Set();
+  if (typeof cwd === "string" && cwd.length >= 3) {
+    sensitivePaths.add(cwd);
+    sensitivePaths.add(resolve(cwd));
+  }
+  for (const key of ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"]) {
+    const value = env?.[key];
+    if (typeof value === "string" && value.length >= 3) {
+      sensitivePaths.add(value);
+    }
+  }
+  for (const sensitive of [...sensitivePaths].sort((a, b) => b.length - a.length)) {
+    text = text.replaceAll(sensitive, "<path>");
+  }
+  text = text.replace(/\s+/g, " ").trim();
+  if (text.length > MAX_DIAGNOSTIC_LENGTH) {
+    return `${text.slice(0, MAX_DIAGNOSTIC_LENGTH - 3).trimEnd()}...`;
+  }
+  return text;
+}
+
+function formatMergeTreeError(error, { cwd, env } = {}) {
+  const detail =
+    typeof error?.status === "number"
+      ? `exit ${error.status}`
+      : error?.signal
+        ? `signal ${error.signal}`
+        : error?.code
+          ? `code ${error.code}`
+          : "unknown error";
+  const reason = sanitizeDiagnosticText(error?.stderr, { cwd, env });
+  const message = reason
+    ? `git merge-tree failed (${detail}): ${reason}`
+    : `git merge-tree failed (${detail})`;
+  return new Error(message, { cause: error });
+}
+
 export function conflictedFiles(
   ours,
   theirs,
@@ -166,16 +232,21 @@ export function conflictedFiles(
         env,
         encoding: "utf8",
         maxBuffer,
-        stdio: ["ignore", "pipe", "ignore"],
+        stdio: ["ignore", "pipe", "pipe"],
       },
     );
     return [];
   } catch (error) {
-    if (error.status !== 1) throw error;
-    const lines = String(error.stdout ?? "")
-      .trim()
-      .split("\n");
-    return [...new Set(lines.slice(1).filter(Boolean))];
+    if (error.status === 1) {
+      const lines = String(error.stdout ?? "")
+        .trim()
+        .split("\n")
+        .filter(Boolean);
+      if (lines.length >= 2 && SHA_PATTERN.test(lines[0])) {
+        return [...new Set(lines.slice(1))];
+      }
+    }
+    throw formatMergeTreeError(error, { cwd, env });
   }
 }
 

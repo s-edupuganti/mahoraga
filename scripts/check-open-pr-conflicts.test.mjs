@@ -2389,3 +2389,143 @@ test("check run ordering selects current execution/attempt by workflow ordering 
     assert.match(res.errors[0], /identity/i);
   }
 });
+
+test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons without local paths or env details", () => {
+  // 1. Real git merge-tree failures: exit 1 without conflict output (invalid object) and exit 128
+  // (unrelated histories) both fail closed with their diagnostic reason and preserved cause.
+  withRepoBranches((cwd) => {
+    const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    git("checkout", "--quiet", "--orphan", "unrelated");
+    writeFileSync(join(cwd, "orphan.txt"), "separate\n");
+    git("add", "orphan.txt");
+    git("commit", "--quiet", "-m", "unrelated");
+
+    let missingError;
+    try {
+      conflictedFiles("first", "1111111111111111111111111111111111111111", cwd);
+    } catch (error) {
+      missingError = error;
+    }
+    assert.ok(missingError instanceof Error, "expected invalid-object merge-tree exit to throw");
+    assert.match(missingError.message, /git merge-tree failed \(exit 1\):/i);
+    assert.match(missingError.message, /not something we can merge/i);
+    assert.equal(missingError.message.includes(cwd), false);
+    assert.equal(missingError.cause?.status, 1);
+    assert.match(String(missingError.cause?.stderr ?? ""), /not something we can merge/i);
+
+    let unrelatedError;
+    try {
+      conflictedFiles("first", "unrelated", cwd);
+    } catch (error) {
+      unrelatedError = error;
+    }
+    assert.ok(unrelatedError instanceof Error, "expected unrelated-histories exit 128 to throw");
+    assert.match(unrelatedError.message, /git merge-tree failed \(exit 128\):/i);
+    assert.match(unrelatedError.message, /unrelated histories/i);
+    assert.equal(unrelatedError.message.includes(cwd), false);
+    assert.equal(unrelatedError.cause?.status, 128);
+    assert.match(String(unrelatedError.cause?.stderr ?? ""), /unrelated histories/i);
+  });
+
+  // 2. Synthetic git double with raw local paths, env vars, credentials, ANSI codes, and huge stderr.
+  const dir = mkdtempSync(join(tmpdir(), "pr-conflicts-diag-"));
+  try {
+    const fakeGitScript = join(dir, "fake-git.mjs");
+    writeFileSync(
+      fakeGitScript,
+      [
+        'const mode = process.env.FAKE_GIT_MODE || "noisy";',
+        'if (mode === "noisy") {',
+        "  process.stderr.write(",
+        "    \"\\x1b[31mfatal:\\x1b[0m dubious ownership at '/Users/alice/My Secret Repo/.git' \" +",
+        '    "cwd=" + process.cwd() + " win=C:\\\\Users\\\\alice\\\\secret\\\\repo " +',
+        '    "home=~/private/token url=file:///private/var/tmp/repo " +',
+        '    "remote=https://user:superpass@github.com/org/repo.git " +',
+        '    "GITHUB_TOKEN=ghs_supersecret123456 GIT_DIR=/tmp/secret/.git " +',
+        '    "Bearer topsecretbearer " + "detail ".repeat(80) + "\\n",',
+        "  );",
+        "  process.exit(128);",
+        "}",
+        'if (mode === "empty") {',
+        "  process.exit(129);",
+        "}",
+      ].join("\n"),
+    );
+
+    let noisyError;
+    try {
+      conflictedFiles(SHA_A, SHA_B, dir, {
+        git: { file: process.execPath, prefixArgs: [fakeGitScript] },
+        env: { ...process.env, FAKE_GIT_MODE: "noisy", HOME: "/Users/alice" },
+      });
+    } catch (error) {
+      noisyError = error;
+    }
+    assert.ok(noisyError instanceof Error);
+    assert.match(
+      noisyError.message,
+      /^git merge-tree failed \(exit 128\): fatal: dubious ownership/i,
+    );
+    assert.ok(
+      noisyError.message.length <= 260,
+      `expected bounded diagnostic, got length ${noisyError.message.length}: ${noisyError.message}`,
+    );
+    assert.match(noisyError.message, /\.\.\.$/);
+    for (const forbidden of [
+      dir,
+      fakeGitScript,
+      "/Users/alice",
+      "My Secret Repo",
+      "C:\\Users\\alice",
+      "~/private",
+      "file:///private",
+      "superpass",
+      "GITHUB_TOKEN",
+      "ghs_supersecret123456",
+      "GIT_DIR",
+      "topsecretbearer",
+      "\x1b",
+    ]) {
+      assert.equal(
+        noisyError.message.includes(forbidden),
+        false,
+        `diagnostic leaked "${forbidden}": ${noisyError.message}`,
+      );
+    }
+    assert.equal(noisyError.cause?.status, 128);
+    assert.match(String(noisyError.cause?.stderr ?? ""), /dubious ownership/);
+
+    // 3. Empty stderr still gives bounded safe exit status without raw command line.
+    let emptyError;
+    try {
+      conflictedFiles(SHA_A, SHA_B, dir, {
+        git: { file: process.execPath, prefixArgs: [fakeGitScript] },
+        env: { ...process.env, FAKE_GIT_MODE: "empty" },
+      });
+    } catch (error) {
+      emptyError = error;
+    }
+    assert.ok(emptyError instanceof Error);
+    assert.equal(emptyError.message, "git merge-tree failed (exit 129)");
+    assert.equal(emptyError.message.includes(fakeGitScript), false);
+    assert.equal(emptyError.cause?.status, 129);
+
+    // 4. Spawn failure (ENOENT) does not leak local binary path in message and preserves cause.
+    const missingBin = join(dir, "nonexistent-git-binary");
+    let enoentError;
+    try {
+      conflictedFiles(SHA_A, SHA_B, dir, {
+        git: { file: missingBin, prefixArgs: [] },
+      });
+    } catch (error) {
+      enoentError = error;
+    }
+    assert.ok(enoentError instanceof Error);
+    assert.equal(enoentError.message, "git merge-tree failed (code ENOENT)");
+    assert.equal(enoentError.message.includes(missingBin), false);
+    assert.equal(enoentError.message.includes(dir), false);
+    assert.equal(enoentError.cause?.code, "ENOENT");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
