@@ -2198,6 +2198,17 @@
   gap: 2px;
 }
 
+.permission-levels > .drive-step {
+  margin: 4px 0;
+  scroll-margin-block: 24px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .settings-group > .permission-levels {
   padding: 8px 18px;
 }
@@ -3123,7 +3134,8 @@
 }
 
 /* A question that has only just come cannot get a yes yet. It looks like any button that is off. */
-.extension-dialog__buttons > .button--primary[aria-disabled="true"]:is(*, :hover:not(:disabled)) {
+:is(.extension-dialog__buttons, .drive-step__answers)
+  > .button--primary[aria-disabled="true"]:is(*, :hover:not(:disabled)) {
   border-color: var(--button-primary-disabled-border);
   background: var(--button-primary-disabled-bg);
   color: var(--button-primary-disabled-ink);

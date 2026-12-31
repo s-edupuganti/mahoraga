@@ -10,6 +10,7 @@ import {
   stubNextOpenDialog,
 } from "../helpers/electron-app";
 import { makeFreefall } from "../helpers/freefall";
+import { levelsIn } from "../helpers/levels";
 
 const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/setup-layout");
 /** Where the traffic lights end, from the top of the window (see `trafficLightPosition`). */
@@ -166,6 +167,7 @@ test("setup lines up, says what each part is, and keeps clear of the window butt
       expect.soft(colours.radio).toBe(colours.ink);
       await expect.soft(setup.getByText(/^Freefall’s mode above/)).toBeVisible();
       await setup.getByRole("radio", { name: "Drive" }).click();
+      await levelsIn(setup).confirm.click();
       await expect.soft(setup.getByText(/^Freefall’s mode above/)).toHaveCount(0);
     });
 
