@@ -17,13 +17,20 @@ const MISSED: FreefallState = { status: "starting", missedOn: 8765 };
 async function load(initial: FreefallState) {
   let state = initial;
   const listeners = new Set<(state: FreefallState) => void>();
-  const handlers = new Map<string, (event?: unknown, ctx?: unknown) => void>();
+  const handlers = new Map<string, (event?: unknown, ctx?: unknown) => unknown>();
   const notices: string[] = [];
   const servers = new Map<string, unknown>();
   const now = {
     level: "drive" as PermissionLevel,
     runsTasks: true as boolean | Promise<boolean>,
     lookups: 0,
+    /** Stands for the Freefall that is connected. */
+    identity: {} as object | undefined,
+    /** Whether that one is there when a call waits for its answer, or a Stop is checked. */
+    there: true as boolean | Promise<boolean>,
+    checks: 0,
+    checkFails: false,
+    waits: [] as { identity: object; ms: number; end: AbortSignal | undefined }[],
   };
   // Pi's registry: what each tool's exposure is, and which tools the model is told about.
   const tools = new Map<string, string>([["bash", "direct"]]);
@@ -34,7 +41,7 @@ async function load(initial: FreefallState) {
     setActiveTools: (names: string[]) => {
       active = names;
     },
-    on: (event: string, handler: (event?: unknown, ctx?: unknown) => void) => {
+    on: (event: string, handler: (event?: unknown, ctx?: unknown) => unknown) => {
       handlers.set(event, handler);
       return () => undefined;
     },
@@ -52,9 +59,28 @@ async function load(initial: FreefallState) {
         now.lookups += 1;
         return Promise.resolve(now.runsTasks);
       },
+      readyIdentity: () => now.identity,
+      isStillThere: async (identity, ms, end) => {
+        now.waits.push({ identity, ms, end });
+        return identity === now.identity && (await now.there);
+      },
+      check: () => {
+        now.checks += 1;
+        return now.checkFails ? Promise.reject(new Error("check failed")) : Promise.resolve();
+      },
     },
     () => now.level,
   )(pi);
+  const result = (tool: string, text: string, isError = false) =>
+    handlers.get("tool_result")?.(
+      {
+        toolCallId: tool === "bash" ? tool : `mcp__freefall__freefall_${tool}`,
+        toolName: tool === "bash" ? tool : `mcp__freefall__freefall_${tool}`,
+        content: [{ type: "text", text }],
+        isError,
+      },
+      { hasUI: true, ui: { notify: (message: string) => notices.push(message) } },
+    ) as Promise<{ content: { text: string }[]; isError: boolean } | undefined> | undefined;
   return {
     now,
     /** Registers tools as Pi does, which tells the model about them. */
@@ -85,29 +111,26 @@ async function load(initial: FreefallState) {
     },
     startSession: () => handlers.get("session_start")?.(),
     endSession: () => handlers.get("session_shutdown")?.(),
-    call: (toolName: string, parentToolCallId?: string) =>
-      handlers.get("tool_call")?.({
-        toolCallId: toolName,
-        toolName,
-        input: {},
-        ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
-      }) as unknown as { block: boolean; reason: string } | undefined,
+    call: (toolName: string, parentToolCallId?: string, signal?: AbortSignal) =>
+      handlers.get("tool_call")?.(
+        {
+          toolCallId: toolName,
+          toolName,
+          input: {},
+          ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
+        },
+        { signal },
+      ) as Promise<{ block: boolean; reason: string } | undefined>,
     /** The model's reply, before any of its calls. */
     replies: (calls: number) =>
       handlers.get("message_end")?.({
         message: { role: "assistant", content: Array(calls).fill({ type: "toolCall" }) },
       }),
     notices,
-    finish: (tool: string, text: string, isError = false) =>
-      handlers.get("tool_result")?.(
-        {
-          toolCallId: tool === "bash" ? tool : `mcp__freefall__freefall_${tool}`,
-          toolName: tool === "bash" ? tool : `mcp__freefall__freefall_${tool}`,
-          content: [{ type: "text", text }],
-          isError,
-        },
-        { hasUI: true, ui: { notify: (message: string) => notices.push(message) } },
-      ),
+    finish: (tool: string, text: string, isError = false) => {
+      result(tool, text, isError)?.catch(() => undefined);
+    },
+    result,
   };
 }
 
@@ -168,34 +191,34 @@ test("one missed answer leaves an open session its server, and gives a new one n
   expect(fresh.servers.has("freefall")).toBe(true);
 });
 
-test("a look that may still wait beside another call takes the connection with it", async () => {
+test("a look or a Stop that may still wait beside another call takes the connection with it", async () => {
   // Whether the connection stays when an answer goes missing now.
   const stays = async (
     calls: number,
-    then: (session: Awaited<ReturnType<typeof load>>) => void,
+    then: (session: Awaited<ReturnType<typeof load>>) => Promise<unknown>,
   ) => {
     const session = await connected();
     session.startSession();
     session.replies(calls);
-    then(session);
+    await then(session);
     session.set(MISSED);
     return session.servers.size === 1;
   };
   const look = screen("observe");
-  expect(await stays(2, ({ call }) => void call(look))).toBe(false);
-  expect(await stays(2, ({ call }) => void call(screen("decide")))).toBe(false);
+  for (const tool of ["observe", "decide", "task_status", "tasks", "stop"])
+    expect(await stays(2, ({ call }) => call(screen(tool)))).toBe(false);
   // Alone in its reply, or inside another step, it runs as soon as it is let through.
-  expect(await stays(1, ({ call }) => void call(look))).toBe(true);
-  expect(await stays(2, ({ call }) => void call(look, "screen_do"))).toBe(true);
-  expect(await stays(2, ({ call }) => void call(screen("task_status")))).toBe(true);
-  const done = await stays(2, ({ call, finish }) => {
-    call(look);
+  expect(await stays(1, ({ call }) => call(look))).toBe(true);
+  expect(await stays(2, ({ call }) => call(look, "screen_do"))).toBe(true);
+  expect(await stays(2, ({ call }) => call(screen("task_status"), "screen_task"))).toBe(true);
+  const done = await stays(2, async ({ call, finish }) => {
+    await call(look);
     finish("observe", "{}");
   });
   expect(done).toBe(true);
   // One that never came back belongs to the reply before.
-  const earlier = await stays(2, ({ call, replies }) => {
-    call(look);
+  const earlier = await stays(2, async ({ call, replies }) => {
+    await call(look);
     replies(2);
   });
   expect(earlier).toBe(true);
@@ -255,25 +278,102 @@ test("while an answer is missing no input goes out and no picture is taken, whoe
   const held = (tool: string) => session.call(`mcp__freefall__freefall_${tool}`);
   const input = ["act", "point", "run_task", "set_mode", "something_new"];
   const looks = ["observe", "decide"];
-  for (const tool of [...input, ...looks]) expect(held(tool)).toBeUndefined();
+  for (const tool of [...input, ...looks]) expect(await held(tool)).toBeUndefined();
   session.set(MISSED);
   for (const tool of [...input, ...looks]) {
     const none = looks.includes(tool) ? "No picture was taken." : "No input was sent.";
-    expect(held(tool)).toEqual({ block: true, reason: expect.stringContaining(none) });
+    const answer = await held(tool);
+    expect(answer).toEqual({ block: true, reason: expect.stringContaining(none) });
     // So the thread and the log say that it did not run, and nothing is marked as done.
     const step = {
       toolName: `mcp__freefall__freefall_${tool}`,
       input: { lines: ["click 10 10"] },
-      output: { content: [{ type: "text", text: held(tool)?.reason }] },
+      output: { content: [{ type: "text", text: answer?.reason }] },
       status: "error",
     } as const;
     expect(wasHeldBack(step.output)).toBe(true);
     expect(undoMarkOf(step)).toBeUndefined();
   }
-  for (const tool of ["task_status", "tasks", "stop"]) expect(held(tool)).toBeUndefined();
-  expect(session.call("bash")).toBeUndefined();
+  expect(await session.call("bash")).toBeUndefined();
   session.set(READY);
-  for (const tool of [...input, ...looks]) expect(held(tool)).toBeUndefined();
+  for (const tool of [...input, ...looks]) expect(await held(tool)).toBeUndefined();
+});
+
+const MAY_RUN = expect.stringContaining("A task it was doing may still be running.");
+
+test("what is asked about running work waits for the Freefall that has it, a Stop not too long", async () => {
+  const session = await load(READY);
+  session.startSession();
+  session.set(MISSED);
+  const { signal } = new AbortController();
+  for (const tool of ["task_status", "tasks", "stop"]) {
+    for (const there of [true, false]) {
+      let answered = false;
+      let answer = (_: boolean) => {};
+      session.now.there = new Promise((done) => (answer = done));
+      const call = session.call(screen(tool), undefined, signal).finally(() => (answered = true));
+      await new Promise((done) => setImmediate(done));
+      expect(answered).toBe(false);
+      answer(there);
+      expect(await call).toEqual(there ? undefined : { block: true, reason: MAY_RUN });
+      const wait = session.now.waits.at(-1);
+      expect(wait?.identity).toBe(session.now.identity);
+      // The run is over when the person presses Stop, and Mahoraga's own Stop comes after that.
+      expect(wait?.end).toBe(tool === "stop" ? undefined : signal);
+      // `screen_task` waits five seconds for its Stop, and then would say nothing about the task.
+      expect((wait?.ms ?? 0) < 5_000).toBe(tool === "stop");
+    }
+  }
+});
+
+test("a task belongs to the Freefall it was started on, also when another one is ready", async () => {
+  const session = await load(READY);
+  session.startSession();
+  const about = (tool: string, parent?: string) => session.call(screen(tool), parent);
+  await about("run_task", "job");
+  expect(await about("task_status", "job")).toBeUndefined();
+  session.now.identity = {};
+  for (const tool of ["task_status", "stop"])
+    expect(await about(tool, "job")).toEqual({ block: true, reason: MAY_RUN });
+  // The next task is the new one's, and so is what the agent asks for itself.
+  await about("run_task", "next job");
+  await about("run_task", "job");
+  for (const parent of ["next job", "job", undefined])
+    expect(await about("stop", parent)).toBeUndefined();
+});
+
+test("a Stop is only said to have arrived when Freefall still answers after it", async () => {
+  const session = await load(READY);
+  session.startSession();
+  const stop = async (after: Partial<typeof session.now> = {}) => {
+    Object.assign(session.now, { there: true, checkFails: false });
+    expect(await session.call(screen("stop"))).toBeUndefined();
+    const { checks } = session.now;
+    Object.assign(session.now, after);
+    const result = await session.result("stop", '{"stopped":true}');
+    expect(session.now.checks).toBe(checks + 1);
+    return result;
+  };
+  const unknown = { content: [{ type: "text", text: MAY_RUN }], isError: true };
+  expect(await stop()).toBeUndefined();
+  expect(await stop({ there: false })).toEqual(unknown);
+  expect(await stop({ identity: {} })).toEqual(unknown);
+  expect(await stop({ checkFails: true })).toEqual(unknown);
+  // One that failed says so itself.
+  await session.call(screen("stop"));
+  expect(await session.result("stop", "MCP connection closed", true)).toBeUndefined();
+});
+
+test("a Freefall that Mahoraga did not connect is asked as before", async () => {
+  // A server of that name in the person's own mcp.json wins.
+  const session = await load({ status: "stopped" });
+  session.startSession();
+  session.now.identity = undefined;
+  await session.call(screen("run_task"), "job");
+  for (const tool of ["task_status", "tasks", "stop"])
+    expect(await session.call(screen(tool), "job")).toBeUndefined();
+  expect(await session.result("stop", '{"stopped":true}')).toBeUndefined();
+  expect(session.now).toMatchObject({ waits: [], checks: 0 });
 });
 
 test("Freefall becoming ready between load and session start is not missed", async () => {

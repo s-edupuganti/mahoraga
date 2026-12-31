@@ -50,6 +50,8 @@ export type FreefallState =
 export class FreefallCompanion implements ScreenCompanion {
   private current: FreefallState = { status: "stopped" };
   private readyReplaced: (() => boolean) | undefined;
+  /** Stands for the Freefall that is ready, also while one answer of it is missing. */
+  private identity: object | undefined;
   /** The copy of Freefall that became ready. */
   private readyCopy: string | undefined;
   private answersOwed = 0;
@@ -80,6 +82,35 @@ export class FreefallCompanion implements ScreenCompanion {
 
   state(): FreefallState {
     return this.current;
+  }
+
+  /**
+   * Stands for the Freefall that is ready, or was until its last answer did not come. Any other one
+   * has another object, also on the same port.
+   */
+  readyIdentity(): object | undefined {
+    return this.identity;
+  }
+
+  /**
+   * Whether that very Freefall is ready, once an answer that is missing has come. Its socket and
+   * secret are looked at last, so one in its place is not taken for it before a check notices.
+   */
+  async isStillThere(identity: object, waitMs: number, end?: AbortSignal): Promise<boolean> {
+    if (missedOn(this.current) !== undefined && !end?.aborted) {
+      await new Promise<void>((done) => {
+        const finish = () => {
+          clearTimeout(limit);
+          unsubscribe();
+          end?.removeEventListener("abort", finish);
+          done();
+        };
+        const limit = setTimeout(finish, waitMs);
+        const unsubscribe = this.subscribe(finish);
+        end?.addEventListener("abort", finish);
+      });
+    }
+    return this.current.status === "ready" && this.identity === identity && !this.readyReplaced?.();
   }
 
   subscribe(listener: (state: FreefallState) => void): () => void {
@@ -353,6 +384,9 @@ export class FreefallCompanion implements ScreenCompanion {
     const same = isDeepStrictEqual(next, this.current);
     if (same && !reconnected) return;
     if (next.status === "ready") this.readyCopy = this.copy();
+    // `check` lets only the very same Freefall come back from a missed answer.
+    const waited = missedOn(next) ?? (next.status === "ready" ? missedOn(this.current) : undefined);
+    if (waited === undefined) this.identity = next.status === "ready" ? next : undefined;
     this.tasksAsked = undefined;
     this.forgetMode();
     // Reopen binds to this object, even if subscribers see the same port and status.

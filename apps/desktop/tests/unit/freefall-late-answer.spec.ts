@@ -59,7 +59,12 @@ function setUp() {
     const { port, generation } = mac;
     const said: BrainReply =
       mac.answer === "good"
-        ? { kind: "value", port, ...(request === "observe" && mac.mode ? { mode: mac.mode } : {}) }
+        ? {
+            kind: "value",
+            port,
+            // A look that works brings a picture.
+            ...(request === "observe" ? { mode: mac.mode, picture: true } : {}),
+          }
         : mac.answer === "offline"
           ? { kind: "offline" }
           : mac.answer === "nobody"
@@ -253,6 +258,78 @@ test.describe("the rule", () => {
       expect(mac.did).toEqual(restart === "open" ? ["open"] : ["quit", "save background", "open"]);
     });
   }
+});
+
+// A status or a Stop is about work that one Freefall has, so nobody else may get it.
+test.describe("the Freefall that has the work", () => {
+  const ENOUGH = 60_000;
+  const identityOf = (companion: FreefallCompanion) => {
+    const identity = companion.readyIdentity();
+    if (!identity) throw new Error("no Freefall is ready");
+    return identity;
+  };
+
+  test("is the same one after a missed answer, and is waited for", async () => {
+    const { companion, check } = await waiting();
+    const identity = identityOf(companion);
+    let known = false;
+    const there = companion.isStillThere(identity, ENOUGH).finally(() => (known = true));
+    await settle();
+    expect(known).toBe(false);
+    await check({ answer: "good" });
+    expect(await there).toBe(true);
+    expect(companion.readyIdentity()).toBe(identity);
+  });
+
+  for (const [name, changes] of [
+    ["another one answers on another port", { port: 8766 }],
+    ["another one answers in its place", { generation: 1 }],
+    ["another version answers", { version: "0.5.0" }],
+    ["it misses the next answer too", { answer: "late" }],
+    ["nobody answers any more", { answer: "nobody" }],
+    ["it is replaced during the check", { answer: "replaced meanwhile" }],
+  ] as const) {
+    test(`is not there when ${name}`, async () => {
+      const { companion, check } = await waiting();
+      const identity = identityOf(companion);
+      const there = companion.isStillThere(identity, ENOUGH);
+      await check({ answer: "good", ...changes });
+      expect(await there).toBe(false);
+      expect(companion.readyIdentity()).toBeUndefined();
+      // Whoever is ready next is not taken for it.
+      for (let turn = 0; turn < 2; turn += 1) await check({ answer: "good" });
+      expect(companion.state()).toMatchObject({ status: "ready" });
+      expect(await companion.isStillThere(identity, ENOUGH)).toBe(false);
+      expect(await companion.isStillThere(identityOf(companion), ENOUGH)).toBe(true);
+    });
+  }
+
+  test("is not there once another one took its place, before and after a check sees it", async () => {
+    const { mac, companion, seen, check } = setUp();
+    await check();
+    const identity = identityOf(companion);
+    expect(await companion.isStillThere(identity, ENOUGH)).toBe(true);
+    mac.generation = 1;
+    expect(await companion.isStillThere(identity, ENOUGH)).toBe(false);
+    await check();
+    // Nobody is told, as the port and the tools are the same.
+    expect(seen).toStrictEqual([ready()]);
+    expect(await companion.isStillThere(identity, ENOUGH)).toBe(false);
+    expect(await companion.isStillThere(identityOf(companion), ENOUGH)).toBe(true);
+  });
+
+  test("is not known to be there when the wait ends before the next answer", async () => {
+    const { companion, check } = await waiting();
+    const identity = identityOf(companion);
+    expect(await companion.isStillThere(identity, 0)).toBe(false);
+    const over = new AbortController();
+    const there = companion.isStillThere(identity, ENOUGH, over.signal);
+    over.abort();
+    expect(await there).toBe(false);
+    expect(await companion.isStillThere(identity, ENOUGH, over.signal)).toBe(false);
+    await check({ answer: "good" });
+    expect(await companion.isStillThere(identity, 0)).toBe(true);
+  });
 });
 
 test.describe("until the next answer", () => {

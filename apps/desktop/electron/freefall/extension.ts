@@ -26,9 +26,19 @@ const NO_PICTURE = notRunReason(
   "screen",
   "Freefall did not answer its last check. No picture was taken. Look again in a moment.",
 );
+const OTHER_FREEFALL = notRunReason(
+  "screen",
+  "the Freefall it was meant for has not shown that it is still there. A task it was doing may still be running. Look before you start it again.",
+);
+const STOP_NOT_CONFIRMED =
+  "Freefall did not confirm that it got this Stop. A task it was doing may still be running. Look before you start it again.";
 const TAKES_PICTURE: ReadonlySet<string> = new Set(["observe", "decide"]);
-/** These neither send input nor take a picture. */
-const NEEDS_NO_ANSWER: ReadonlySet<string> = new Set(["task_status", "tasks", "stop"]);
+/** These are about what runs already. So they are for the Freefall that has it, and for no other. */
+const ABOUT_RUNNING: ReadonlySet<string> = new Set(["task_status", "tasks", "stop"]);
+/** The next check begins a quarter of a second after a missed answer, and takes five seconds at most. */
+const NEXT_ANSWER_MS = 6_000;
+/** Whoever stops a task waits five seconds for it. The reason has to come before that. */
+const STOP_WAITS_MS = 4_500;
 const WHOLE_TASKS: ReadonlySet<string> = new Set([freefallToolName("run_task"), SCREEN_TASK]);
 
 /** Whether a tool of Freefall's own does more than look, tell a status or stop. */
@@ -47,7 +57,7 @@ export function missedAnswerRefusal(
   toolName: string,
 ): string | undefined {
   const tool = screenToolName(toolName);
-  if (tool === undefined || NEEDS_NO_ANSWER.has(tool)) return undefined;
+  if (tool === undefined || ABOUT_RUNNING.has(tool)) return undefined;
   if (missedOn(companion.state()) === undefined) return undefined;
   return TAKES_PICTURE.has(tool) ? NO_PICTURE : NO_INPUT;
 }
@@ -58,16 +68,22 @@ export function missedAnswerRefusal(
  * written; a server of the same name there wins.
  */
 export function createFreefallExtension(
-  companion: Pick<FreefallCompanion, "state" | "subscribe" | "runsTasks">,
+  companion: Pick<
+    FreefallCompanion,
+    "state" | "subscribe" | "runsTasks" | "readyIdentity" | "isStillThere" | "check"
+  >,
   level: () => PermissionLevel,
 ): ExtensionFactory {
   return (pi) => {
     let registeredPort: number | undefined;
     let waiting = false;
-    // Pi lets every call of a reply through before it runs the first. So a look can wait for the
-    // person's answer to another call, where nothing but the end of the connection stops it.
+    // Pi lets every call of a reply through before it runs the first. So one can wait for the
+    // person's answer to another, where nothing but the end of the connection stops it.
     let severalCalls = false;
-    const looking = new Set<string>();
+    const letThrough = new Set<string>();
+    /** The Freefall that a call gave its last whole task to, and the one that each Stop is for. */
+    const tasksOn = new Map<string, object>();
+    const stopsFor = new Map<string, object>();
     const apply = (state: FreefallState) => {
       // A step may be running there, and Stop has to reach it, so connected tools stay until the next
       // answer. New input finds no tool meanwhile, just as when Freefall is gone.
@@ -75,7 +91,7 @@ export function createFreefallExtension(
         missedOn(state) !== undefined &&
         missedOn(state) === registeredPort &&
         isConnected() &&
-        looking.size === 0
+        letThrough.size === 0
       ) {
         waiting = true;
         return arrange(false);
@@ -169,16 +185,43 @@ export function createFreefallExtension(
     // Looks stay offered, so that the model is told why there is no picture. Of input only a call that
     // was already on its way gets here, after the level check has noted it. It would go out without
     // this. When Freefall is gone it is noted and fails too.
-    pi.on("tool_call", ({ toolCallId, toolName, parentToolCallId }) => {
+    pi.on("tool_call", async ({ toolCallId, toolName, parentToolCallId }, { signal }) => {
       const reason = missedAnswerRefusal(companion, toolName);
       if (reason !== undefined) return { block: true, reason };
-      const takesPicture = TAKES_PICTURE.has(screenToolName(toolName) ?? "");
-      if (takesPicture && severalCalls && parentToolCallId === undefined) looking.add(toolCallId);
+      const tool = screenToolName(toolName);
+      if (tool === undefined) return undefined;
+      const now = companion.readyIdentity();
+      if (tool === "run_task" && now !== undefined && parentToolCallId !== undefined)
+        tasksOn.set(parentToolCallId, now);
+      const isAboutRunning = ABOUT_RUNNING.has(tool);
+      const identity = tasksOn.get(parentToolCallId ?? "") ?? now;
+      // Freefall's own MCP server asks whoever has the socket at each call, and when nobody has, it
+      // answers by itself. A Stop names no task, so elsewhere it would end somebody else's work.
+      if (isAboutRunning && identity !== undefined) {
+        const there = await (tool === "stop"
+          ? companion.isStillThere(identity, STOP_WAITS_MS)
+          : companion.isStillThere(identity, NEXT_ANSWER_MS, signal));
+        if (!there) return { block: true, reason: OTHER_FREEFALL };
+        if (tool === "stop") stopsFor.set(toolCallId, identity);
+      }
+      const isAlone = parentToolCallId !== undefined || !severalCalls;
+      if (!isAlone && (isAboutRunning || TAKES_PICTURE.has(tool))) letThrough.add(toolCallId);
       return undefined;
     });
+    /** Freefall got a Stop if the one it was sent to answers after it too. */
+    const confirmStop = async (identity: object) => {
+      const checked = await companion.check().then(
+        () => true,
+        () => false,
+      );
+      if (checked && (await companion.isStillThere(identity, 0))) return undefined;
+      return { content: [{ type: "text" as const, text: STOP_NOT_CONFIRMED }], isError: true };
+    };
     pi.on("message_end", ({ message }) => {
       if (message.role !== "assistant") return;
-      looking.clear();
+      letThrough.clear();
+      tasksOn.clear();
+      stopsFor.clear();
       severalCalls = message.content.filter(({ type }) => type === "toolCall").length > 1;
     });
     pi.on("session_tree", () => {
@@ -187,20 +230,23 @@ export function createFreefallExtension(
     let mode: ScreenMode | undefined;
     let told = false;
     pi.on("tool_result", ({ toolCallId, toolName, content, isError }, ctx) => {
-      looking.delete(toolCallId);
+      letThrough.delete(toolCallId);
       const tool = screenToolName(toolName);
-      if (tool === undefined) return;
+      if (tool === undefined) return undefined;
+      const stopFor = stopsFor.get(toolCallId);
+      if (stopFor !== undefined) return isError ? undefined : confirmStop(stopFor);
       const refused =
         isError && content.some((part) => part.type === "text" && part.text.includes(MODE_REFUSED));
       if (!isError && (tool === "observe" || tool === "set_mode")) {
         mode = screenModeFromResult(content);
       }
-      if (told || !ctx.hasUI) return;
+      if (told || !ctx.hasUI) return undefined;
       const cannotAct = mode === "dry-run" || (mode === undefined && refused);
       if (cannotAct && (refused || SCREEN_ACT_TOOLS.has(tool))) {
         told = true;
         ctx.ui.notify(PRACTISING, "warning");
       }
+      return undefined;
     });
     pi.on("session_shutdown", () => {
       unsubscribe?.();

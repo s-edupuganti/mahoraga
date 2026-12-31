@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { chmod, mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -16,6 +16,8 @@ import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 
 const PACKAGES = resolve(__dirname, "../../../../packages/pi-sdk-driver");
 const MCP_FIXTURE = join(PACKAGES, "test/fixtures/mcp-stdio-server.mjs");
+/** Asks whoever has the socket at each call, as Freefall's own does. The other one never connects. */
+const RELAY = "relay";
 const freefall = (tool: string) => `mcp__freefall__freefall_${tool}`;
 const LOOK = { name: freefall("observe"), arguments: {} };
 const DO_CLICK = { name: "screen_do", arguments: { lines: ["click 10 10"] } };
@@ -78,6 +80,37 @@ test.afterEach(async () => {
   }
 });
 
+/**
+ * One launch of Freefall, with its own socket and secret in the usual place, as the last one there.
+ * `got` notes what reached it, besides the checks.
+ */
+async function launch(name: string, folder: string, line: () => Line, got: string[]) {
+  const secret = name.repeat(32);
+  const task = { task_id: name.charCodeAt(0) * 100, state: "active", notes: [], outcome: null };
+  const server = createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.once("data", (data: Buffer) => {
+      const { op, token, id } = JSON.parse(data.toString()) as Record<string, unknown>;
+      if (op === "tasks") {
+        const says = line();
+        return void (says !== "silent" && socket.end(LINES[says]));
+      }
+      const answer = (reply: object) => void socket.end(`${JSON.stringify(reply)}\n`);
+      if (token !== secret) return answer({ error: "unauthorized" });
+      got.push(`${name} ${String(op)}`);
+      if (op === "stop") return answer({ value: { stopped: true } });
+      if (op === "run_task" || id === task.task_id) return answer({ value: task });
+      return answer({ error: "unknown task: not started in this app session" });
+    });
+  });
+  const own = join(folder, `${name}.sock`);
+  await new Promise<void>((done) => server.listen(own, done));
+  await writeFile(`${own}.token`, `${secret}\n`);
+  await rename(`${own}.token`, join(folder, "control-8765.token"));
+  await rename(own, join(folder, "control-8765.sock"));
+  return server;
+}
+
 async function start(mcp = "", halfWay = () => {}) {
   const { PiSdkDriver } = await import("@pi-gui/pi-sdk-driver");
   const { createAgentSessionRuntimeWithNpmFallback: createRuntime } = (await import(
@@ -92,10 +125,12 @@ async function start(mcp = "", halfWay = () => {}) {
   const bin = join(appPath, "Contents/Resources/brain/python/bin");
   const folders = [agentDir, markers, bin, join(root, "project"), join(root, ".freefall")];
   await Promise.all(folders.map((path) => mkdir(path, { recursive: true })));
-  await writeFile(
-    join(bin, "python3"),
-    `#!/bin/sh\nexec "${process.execPath}" "${MCP_FIXTURE}" "${markers}" picked=background record-tools ${mcp}\n`,
-  );
+  const control = join(root, ".freefall");
+  const relays = mcp === RELAY;
+  const tools = relays
+    ? `"${resolve(__dirname, "../helpers/freefall-relay.mjs")}" "${control}" "${markers}"`
+    : `"${MCP_FIXTURE}" "${markers}" picked=background record-tools ${mcp}`;
+  await writeFile(join(bin, "python3"), `#!/bin/sh\nexec "${process.execPath}" ${tools}\n`);
   await chmod(join(bin, "python3"), 0o755);
   process.env[AGENT_DIR] = agentDir;
   halfWay();
@@ -123,14 +158,14 @@ async function start(mcp = "", halfWay = () => {}) {
     asked: [] as string[],
     answers: (_question: string): boolean | Promise<boolean> => true,
   };
-  const token = join(root, ".freefall/control-8765.token");
-  const newToken = (letter: string) => writeFile(token, `${letter.repeat(32)}\n`);
-  await newToken("a");
-  const brain = createServer((socket) => {
-    socket.on("error", () => undefined);
-    socket.once("data", () => void (mac.line !== "silent" && socket.end(LINES[mac.line])));
-  });
-  await new Promise<void>((done) => brain.listen(join(root, ".freefall/control-8765.sock"), done));
+  const newToken = (letter: string) =>
+    writeFile(join(control, "control-8765.token"), `${letter.repeat(32)}\n`);
+  const got: string[] = [];
+  const launched: Server[] = [];
+  const launchAs = async (name: string) => {
+    launched.push(await launch(name, control, () => mac.line, got));
+  };
+  await launchAs("a");
   const refuse = () => Promise.reject(new Error("Nothing here opens or closes Freefall"));
   const companion = new FreefallCompanion({
     ...createFreefallHost({ home: root, appPath }),
@@ -152,6 +187,8 @@ async function start(mcp = "", halfWay = () => {}) {
   /** The tools each request offered. */
   const offered: string[][] = [];
   const results: { readonly text: string; readonly isError: boolean }[] = [];
+  /** Every call that began, also the ones that a tool made. */
+  const begun: string[] = [];
   let runtime!: AgentSessionRuntime;
   let calls = 0;
   const streamFunction = (used: { api: string; provider: string; id: string }) => {
@@ -227,6 +264,7 @@ async function start(mcp = "", halfWay = () => {}) {
       runtime = await createRuntime(options);
       runtime.session.agent.streamFunction = streamFunction as never;
       runtime.session.subscribe((event) => {
+        if (event.type === "tool_execution_start") begun.push(event.toolName);
         if (event.type !== "tool_execution_end") return;
         const { content } = event.result as { content: readonly { text?: string }[] };
         results.push({
@@ -264,7 +302,7 @@ async function start(mcp = "", halfWay = () => {}) {
     companion.stop();
     await driver.closeSession(ref).catch(() => undefined);
     for (const pid of processes()) if (alive(pid)) process.kill(pid, "SIGKILL");
-    brain.close();
+    for (const server of launched) server.close();
   });
   return {
     companion,
@@ -285,10 +323,19 @@ async function start(mcp = "", halfWay = () => {}) {
     /** While on, a step that reached Freefall does not end. */
     holdSteps: async (on: boolean) =>
       on ? writeFile(join(markers, "hold"), "") : rmSync(join(markers, "hold")),
-    /** Freefall's app is gone, and nothing listens in its place. */
-    quit: () => {
+    /** What reached which Freefall, in order. */
+    got,
+    begun: (tool: string) => begun.filter((name) => name === freefall(tool)).length,
+    /** Another Freefall takes the place of the one before, which is gone. */
+    replaceWith: async (name: string) => {
+      await launchAs(name);
+      launched.shift()?.close();
+    },
+    /** Freefall's app is gone, and nothing listens in its place. Killed, it leaves its socket there. */
+    quit: ({ killed = false } = {}) => {
       mac.running = false;
-      brain.close();
+      launched.shift()?.close();
+      if (!killed) rmSync(join(control, "control-8765.sock"));
     },
     /** One regular check, and how Freefall answers it. */
     check: async (line: Line) => {
@@ -495,6 +542,7 @@ test("a look beside other calls that is done does not end the step that still ru
   await until(() => all.reached().includes("task_status"), "the task to be followed");
   await until(() => all.results.length > 1, "the look to end");
   await all.check("closes");
+  await all.check("good");
   const checks = all.reached().length;
   await until(() => all.reached().length > checks, "another look at the task");
   expect(all.processes()).toHaveLength(1);
@@ -577,9 +625,11 @@ test("a whole task is followed to its end through one missed answer", async () =
   const run = all.say(JOB);
   await until(() => all.reached().includes("task_status"), "the task to be followed");
   await all.check("closes");
-  // Still followed while nobody knows.
+  // The next look at it waits for Freefall's next answer.
+  const looks = all.begun("task_status");
   const checks = all.reached().length;
-  await until(() => all.reached().length > checks, "another look at the task");
+  await until(() => all.begun("task_status") > looks, "another look at the task");
+  expect(all.reached()).toHaveLength(checks);
   await all.check("good");
   await run;
   expect(all.results.at(-1)?.text).toContain('"outcome":"completed"');
@@ -587,25 +637,18 @@ test("a whole task is followed to its end through one missed answer", async () =
   expect(all.stops()).toBe(0);
 });
 
-for (const what of ["a whole task", "a step"] as const) {
-  test(`Stop reaches ${what} while an answer is missing`, async () => {
-    const all = await start("task=1000:completed");
-    const started = what === "a step" ? "act" : "task_status";
-    if (what === "a step") await all.holdSteps(true);
-    const run = all.say(what === "a step" ? CLICK : JOB);
-    await until(() => all.reached().includes(started), `${what} to run`);
-    await all.check("closes");
-    await all.driver.cancelCurrentRun(all.ref);
-    await run;
-    expect(all.companion.state()).toEqual(LET_PASS);
-    expect(all.results.at(-1)?.text).not.toContain("(ok)");
-    if (what === "a whole task") {
-      expect(all.results.at(-1)?.text).toContain("Freefall was told to stop it.");
-      expect(all.stops()).toBe(1);
-    }
-    expect(all.reached().filter((name) => name === "act" || name === "run_task")).toHaveLength(1);
-  });
-}
+test("the person's Stop ends a step while an answer is missing", async () => {
+  const all = await start();
+  await all.holdSteps(true);
+  const run = all.say(CLICK);
+  await until(() => all.reached().includes("act"), "the step to run");
+  await all.check("closes");
+  await all.driver.cancelCurrentRun(all.ref);
+  await run;
+  expect(all.companion.state()).toEqual(LET_PASS);
+  expect(all.results.at(-1)?.text).not.toContain("(ok)");
+  expect(all.reached()).toEqual(["act"]);
+});
 
 test("a whole task that loses Freefall for good is said to be neither done nor stopped", async () => {
   const all = await start("task=1000:completed");
@@ -618,4 +661,142 @@ test("a whole task that loses Freefall for good is said to be neither done nor s
   expect(text).toContain("The task could not be followed");
   expect(text).toContain("Freefall could not be told to stop it");
   expect(text).not.toContain("completed");
+});
+
+// Stop names no task, so another Freefall would end whatever it is doing itself. And `freefall mcp`
+// says "stopped" by itself when nobody is there to ask.
+const STOP = { name: freefall("stop"), arguments: {} };
+const MAY_RUN = "may still be running";
+type Pi = Awaited<ReturnType<typeof start>>;
+
+/** A whole task that runs on the first Freefall. */
+async function following(seconds = 30) {
+  const all = await start(RELAY);
+  const run = all.say({ ...JOB, arguments: { ...JOB.arguments, seconds } });
+  await until(() => all.got.includes("a task_status"), "the task to be followed");
+  let pressed: Promise<unknown> = Promise.resolve();
+  return {
+    ...all,
+    miss: async () => expect(await all.check("closes")).toEqual(LET_PASS),
+    pressStop: () => {
+      pressed = all.driver.cancelCurrentRun(all.ref);
+    },
+    ended: async () => {
+      await Promise.all([run, pressed]);
+      return all.results.at(-1)?.text;
+    },
+  };
+}
+/** All but pictures, and the looks at the task on the Freefall that has it. */
+const asked = ({ got }: Pi) =>
+  got.filter((what) => what !== "a task_status" && !what.endsWith("observe"));
+
+const GOES = [
+  ["another one took its place", (all: Pi) => all.replaceWith("b")],
+  ["it was closed", (all: Pi) => Promise.resolve(all.quit())],
+  ["it was killed", (all: Pi) => Promise.resolve(all.quit({ killed: true }))],
+] as const;
+
+for (const [name, goes] of GOES) {
+  for (const stops of [false, true]) {
+    const asks = stops ? "the person presses Stop" : "the task is looked at";
+    test(`${name} after a missed answer and ${asks} before the next: nobody is told to stop`, async () => {
+      const all = await following();
+      await all.miss();
+      await goes(all);
+      const looks = all.begun("task_status");
+      if (stops) all.pressStop();
+      await until(
+        () => (stops ? all.begun("stop") > 0 : all.begun("task_status") > looks),
+        "the question about the task",
+      );
+      expect((await all.check("good")).status).not.toBe("ready");
+      const text = await all.ended();
+      expect(asked(all)).toEqual(["a run_task"]);
+      expect(text).toContain(MAY_RUN);
+      expect(text).not.toContain("Freefall was told to stop it");
+      expect(text).toContain('"outcome":null');
+    });
+  }
+
+  test(`${name} and nobody noticed: the person's Stop is not said to have arrived`, async () => {
+    const all = await following(300);
+    await goes(all);
+    all.pressStop();
+    const text = await all.ended();
+    expect(asked(all)).toEqual(["a run_task"]);
+    expect(text).toContain(MAY_RUN);
+    expect(text).not.toContain("Freefall was told to stop it");
+  });
+}
+
+for (const stops of [false, true]) {
+  test(`a task is not ${stops ? "stopped" : "looked at"} on the Freefall that is ready in place of its own`, async () => {
+    const all = await following(stops ? 300 : 30);
+    await all.miss();
+    await all.replaceWith("b");
+    expect(await all.check("good")).toEqual({ status: "starting" });
+    expect(await all.check("good")).toMatchObject({ status: "ready" });
+    await until(() => all.processes().length === 2 && all.hasScreen(), "the tools of the new one");
+    if (stops) all.pressStop();
+    const text = await all.ended();
+    expect(asked(all)).toEqual(["a run_task"]);
+    expect(text).not.toContain("Freefall was told to stop it");
+  });
+}
+
+test("Stop waits for the missing answer, and then reaches the Freefall that has the task", async () => {
+  const all = await following();
+  await all.miss();
+  all.pressStop();
+  await until(() => all.begun("stop") > 0, "Stop");
+  expect(asked(all)).toEqual(["a run_task"]);
+  expect(await all.check("good")).toMatchObject({ status: "ready" });
+  expect(await all.ended()).toContain("Freefall was told to stop it.");
+  expect(asked(all)).toEqual(["a run_task", "a stop"]);
+});
+
+test("Stop is given up when Freefall stays silent, and the task is said to be open", async () => {
+  const all = await following();
+  await all.miss();
+  all.pressStop();
+  await until(() => all.begun("stop") > 0, "Stop");
+  expect(await all.check("closes")).toEqual({ status: "starting" });
+  expect(await all.ended()).toContain(MAY_RUN);
+  await all.check("good");
+  expect(asked(all)).toEqual(["a run_task"]);
+});
+
+for (const back of [true, false]) {
+  test(`the agent's own Stop after a missed answer ${back ? "waits for it" : "does not reach another Freefall"}`, async () => {
+    const all = await start(RELAY);
+    const run = all.say({
+      ...STOP,
+      meanwhile: async () => {
+        await all.check("closes");
+        if (!back) await all.replaceWith("b");
+      },
+    });
+    await until(() => all.begun("stop") > 0, "Stop");
+    expect(all.got).toEqual([]);
+    await all.check("good");
+    await run;
+    expect(all.got).toEqual(back ? ["a stop"] : []);
+    expect(all.results).toEqual([
+      { text: expect.stringContaining(back ? '"stopped":true' : MAY_RUN), isError: !back },
+    ]);
+  });
+}
+
+test("a Stop that waited for the question about another call does not reach another Freefall", async () => {
+  const all = await start(RELAY);
+  all.person.answers = async () => {
+    await all.check("closes");
+    await all.replaceWith("b");
+    return false;
+  };
+  const remove = { name: "bash", arguments: { command: "rm no-such-file.txt" } };
+  await all.say({ ...STOP, beside: remove });
+  expect(all.person.asked).toHaveLength(1);
+  expect(all.got).toEqual([]);
 });
