@@ -49,7 +49,7 @@ function connect(controller: { port: number; build: string; session: string; gen
 
 /** The assembled driver with the real owner of calls. The controllers, and what puts input out, are
  * made up: nothing leaves this file. */
-function assemble() {
+function assemble({ lineByLine = false } = {}) {
   const owner = createScreenCallOwner();
   const sent: (SentMessage & { readonly signal: AbortSignal })[] = [];
   const watchers = new Set<(reason: Ended) => void>();
@@ -125,36 +125,46 @@ function assemble() {
     return { ...line.controller, reply: { value } };
   }
 
-  /** In place of Core's dispatch (#379): asks, looks again, and lets the lines out once. */
+  /** In place of Core's dispatch (#379): asks, looks again before each message, and lets each line
+   * out once. */
   const act: Act = async ({ binding, lines: asked, deadlineMs }, caller) => {
     caller.throwIfAborted();
-    const own = [...asked];
+    const messages = lineByLine ? asked.map((each) => [each]) : [[...asked]];
+    const results = asked.map((): ScreenStepReceipt["lines"][number] => "not-sent");
     let over = () => {};
     const ended = new Promise<undefined>((resolve) => (over = () => resolve(undefined)));
     const timer = setTimeout(over, deadlineMs - clock);
     caller.addEventListener("abort", over);
-    const receipt = (told?: number) => ({
-      receipt: {
-        binding,
-        dispatch: told === undefined ? "not-sent" : told === own.length ? "sent" : "unknown",
-        lines: own.map((_, index) =>
-          told === undefined ? "not-sent" : index < told ? "acknowledged" : "unknown",
-        ),
-        lastCompletedIndex: told ? told - 1 : null,
-        capture: { freshness: "unknown" },
-        effect: "unverified",
-      } satisfies ScreenStepReceipt,
-    });
     try {
       await Promise.race([approval, ended]);
       caller.throwIfAborted();
-      if (!allowed || clock >= deadlineMs || !owner.beginInput(binding)) return receipt();
-      const told = write("input", binding, caller, own).catch(() => 0);
-      return receipt((await Promise.race([told, ended])) ?? 0);
+      let at = 0;
+      for (const message of messages) {
+        if (!allowed || clock >= deadlineMs || caller.aborted) break;
+        if (at === 0 ? !owner.beginInput(binding) : owner.current().binding !== binding) break;
+        results.fill("unknown", at, at + message.length);
+        const answer = write("input", binding, caller, message).catch(() => 0);
+        const told = (await Promise.race([answer, ended])) ?? 0;
+        results.fill("acknowledged", at, at + told);
+        if (told < message.length) break;
+        at += message.length;
+      }
     } finally {
       clearTimeout(timer);
       caller.removeEventListener("abort", over);
     }
+    const last = results.lastIndexOf("acknowledged");
+    const sent = results.includes("not-sent") ? "partial" : "sent";
+    return {
+      receipt: {
+        binding,
+        dispatch: results.includes("unknown") ? "unknown" : last < 0 ? "not-sent" : sent,
+        lines: results,
+        lastCompletedIndex: last < 0 ? null : last,
+        capture: { freshness: "unknown" },
+        effect: "unverified",
+      },
+    };
   };
 
   const source: Source = {
@@ -273,7 +283,11 @@ const good = (binding: ScreenBinding) => [
   { binding, capture: { freshness: "unknown" }, observation: { seq: 1, jpeg: JPEG } },
 ];
 
-testScreenDriver("the assembled Freefall driver", () => assemble().harness);
+testScreenDriver("the assembled driver, lines in one message", () => assemble().harness);
+testScreenDriver(
+  "the assembled driver, line by line",
+  () => assemble({ lineByLine: true }).harness,
+);
 
 for (const route of ["direct", "delegated"] as const)
   for (const [name, reason, change] of [
@@ -417,6 +431,16 @@ test("another mode ends the call, which can still be stopped", async () => {
   const stopped = all.stop(binding);
   sent.at(-1)!.answer();
   expect(await soon(stopped)).toEqual({ binding, state: "released" });
+});
+
+test("a stop for a call that another one followed is not sent, as it would stop that one", async () => {
+  const all = assemble();
+  const older = all.begin();
+  const newer = all.begin();
+  expect(await soon(all.stop(older.binding))).toEqual({ binding: older.binding, state: "unknown" });
+  expect(all.owner.current().binding).toBe(newer.binding);
+  expect(newer.signal.aborted).toBe(false);
+  expect(all.sent).toEqual([]);
 });
 
 test("stopping a call while the next one begins leaves the next one alone", async () => {
