@@ -940,6 +940,51 @@ const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });
 
 for (const route of ["raw", "fast", "delegated"]) {
+  test(`persistent modifier holds never reach ${route} Pi's controller across modes or calls`, async () => {
+    const send = (...lines: string[]): Call =>
+      route === "raw" ? { tool: screen("act"), args: { lines } } : act(...lines);
+    const steps = [
+      look,
+      send("hold ctrl"),
+      send("press tab", "hold command", "press shift+g", "release cmd"),
+      { calls: [send("hold ⌃"), send("press m")] },
+      look,
+      { calls: [send("key shift+g"), send("hold rightwin")] },
+      send("hold fn"),
+      send("release all"),
+      send("hotkey(cmd+a)"),
+      send("press ctrl+m"),
+      send("press return"),
+      send("press return"),
+      look,
+    ];
+    const delegated = route === "delegated";
+    const pi = await startPi({
+      mode: (index) => (index === 1 ? "guide" : "drive"),
+      ...(delegated ? { choice: EYES, chat: [handOver], eyes: steps } : { chat: steps }),
+      freefall: (lines) =>
+        lines.map(
+          (line) => line + (line === "press return" ? " (denied: not confirmed)" : " (ok)"),
+        ),
+    });
+    try {
+      await pi.session.prompt("Check the shortcuts.");
+      expect(pi.steps.filter((line) => line !== "look")).toEqual([
+        "release all",
+        "hotkey(cmd+a)",
+        "press ctrl+m",
+        "press return",
+      ]);
+      expect(pi.steps.at(-1)).toBe("look");
+      const text = (delegated ? pi.requests.eyes : pi.requests.chat).at(-1)!.text;
+      expect(text).toContain("modifier");
+      expect(text).toContain("Return was not confirmed");
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
   for (const initial of ["guide", "dry-run", "background"]) {
     test(`a stale ${initial} look cannot batch Go to Folder with typing on ${route} Pi`, async () => {
       const go = "press cmd+shift+g";
@@ -1280,6 +1325,61 @@ test("codemode leaves input after a folder shortcut or acknowledged Return to th
     await pi.session.dispose();
   }
 });
+
+test("mixed siblings and scripts cannot dispatch a persistent modifier, even when Stop follows", async () => {
+  const code = `
+    try { await tools.${screen("act")}({lines:["hold rightctrl"]}); } catch {}
+    await tools.${screen("observe")}({});
+    await tools.${screen("stop")}({});
+  `;
+  const pi = await startPi({
+    stdio: true,
+    codemode: true,
+    chat: [
+      { calls: [act("press m"), rawType("hold ctl")] },
+      { calls: [act("hold ⌘"), rawType("key shift+g")] },
+      { tool: "codemode", args: { code } },
+    ],
+  });
+  try {
+    await pi.session.prompt("Check the shortcuts and stop.");
+    expect(await pi.dispatched()).toEqual(["freefall_observe", "freefall_stop"]);
+    expect(pi.asked).toEqual([]);
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
+for (const order of ["nested", "modifier first", "script first"]) {
+  test(`a script cannot send the rest of a split shortcut: ${order}`, async () => {
+    const hold =
+      "try { await tools." + screen("act") + '({ lines: ["hold rightctrl"] }); } catch {}';
+    const code = `
+      ${order === "nested" ? hold : ""}
+      await tools.${screen("observe")}({});
+      try { await tools.${screen("act")}({ lines: ["press m"] }); } catch {}
+      await tools.${screen("stop")}({});
+    `;
+    const script = { tool: "codemode", args: { code } };
+    const modifier = rawType("hold ⌃");
+    const calls: Call[] = [script];
+    if (order === "modifier first") calls.unshift(modifier);
+    if (order === "script first") calls.push(modifier);
+    const pi = await startPi({
+      stdio: true,
+      codemode: true,
+      chat: [{ calls }, rawType("release all")],
+    });
+    try {
+      await pi.session.prompt("Check the shortcut, stop, then release.");
+      expect(await pi.dispatched()).toEqual(["freefall_observe", "freefall_stop", "freefall_act"]);
+      expect(pi.requests.chat.at(-1)?.text).toContain("release all (ok)");
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
 
 test("parallel raw Freefall actions never reach MCP or ask to replay, even with duplicate IDs", async () => {
   const step = rawType("press cmd+n");
