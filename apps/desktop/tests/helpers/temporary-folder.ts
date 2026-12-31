@@ -3,6 +3,7 @@ import {
   inspectFolder,
   keepsFolders,
   makeFolder,
+  releaseFolder,
   removeFolder,
   removeQuietFolders,
   type FolderState,
@@ -47,8 +48,12 @@ export function temporaryFolder(prefix: string): string {
       removeQuietFolders(made!.filter(passed).map(({ folder }) => folder));
     });
   }
-  if (!keepsFolders())
-    made = made.filter((one) => one.users[0]!.file === info.file || staysFor(one));
+  made = made.filter((one) => {
+    if (one.users[0]!.file === info.file || staysFor(one)) return true;
+    // Nobody comes back to it. If it was not removed, it stays for people to look into.
+    releaseFolder(one.folder);
+    return false;
+  });
   const folder = makeFolder(prefix);
   made.push({ folder, users: [info] });
   return folder.path;
@@ -77,7 +82,7 @@ export function useTemporaryFolder(path: string): () => void {
 /** For a folder of a file that is done: a worker runs one file after the other. Looks at it first,
  * and removes it at a later call if nothing has changed. Returns whether to come back to it. */
 function staysFor(one: Made): boolean {
-  if (!passed(one)) return false;
+  if (keepsFolders() || !passed(one)) return false;
   if (!one.seen) {
     one.seen = { state: inspectFolder(one.folder), at: performance.now() };
     return true;

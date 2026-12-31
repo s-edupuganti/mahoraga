@@ -2,7 +2,7 @@
 // A failed test keeps its folders, because people look into them. A run that is killed leaves
 // its folders too. PI_APP_TEST_KEEP_FOLDERS=1 keeps all of them.
 import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync } from "node:fs";
-import { readdirSync, realpathSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -27,16 +27,41 @@ export function makeFolder(prefix) {
   return { path, prefix };
 }
 
+/** Lets go of a folder that stays. Without the handle it is never removed any more. */
+export function releaseFolder({ path }) {
+  const handle = made.get(path);
+  if (handle === undefined) return;
+  made.delete(path);
+  closeSync(handle);
+}
+
 /** Why this path may not be the folder that was made here, or nothing when it surely is. */
 export function notOurs(path) {
   const handle = made.get(path);
   if (handle === undefined) return "it was not made here";
-  const now = lstatSync(path, { bigint: true });
-  if (!now.isDirectory()) return "it is not a folder";
-  // The numbers alone prove it while the handle is open. The times are there in case they do not.
-  const own = fstatSync(handle, { bigint: true });
-  const same = ["dev", "ino", "birthtimeNs", "ctimeNs"].every((key) => now[key] === own[key]);
-  return same ? undefined : "it is another folder";
+  try {
+    const now = lstatSync(path, { bigint: true });
+    if (!now.isDirectory()) return "it is not a folder";
+    // The numbers alone prove it while the handle is open. The times are there in case they do not.
+    const own = fstatSync(handle, { bigint: true });
+    const same = ["dev", "ino", "birthtimeNs", "ctimeNs"].every((key) => now[key] === own[key]);
+    return same ? undefined : "it is another folder";
+  } catch (error) {
+    return error.message;
+  }
+}
+
+/** Whether something is mounted in the folder. On a Mac and on Windows, a mount shows in the number
+ * of its disk. Elsewhere it can have the same number, so the system's list decides, and a system
+ * without that list keeps the folder. */
+function hasMount(path) {
+  if (process.platform === "darwin" || process.platform === "win32") return false;
+  const real = realpathSync(path);
+  return readFileSync("/proc/self/mountinfo", "utf8")
+    .split("\n")
+    .map((line) => line.split(" ")[4] ?? "")
+    .map((at) => at.replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8))))
+    .some((at) => at === real || at.startsWith(`${real}/`));
 }
 
 /**
@@ -64,6 +89,7 @@ export function inspectFolder({ path, prefix }) {
       }
     };
     list(path);
+    if (hasMount(path)) return { refusal: "something is mounted in it" };
     return { state: entries.sort().join("\n") };
   } catch (error) {
     return { refusal: error.message };
@@ -80,9 +106,9 @@ export function removeFolder(folder, before) {
     // Once more, because looking through a large folder takes a while.
     const other = notOurs(folder.path);
     if (other) return other;
+    // Windows does not surely remove a folder that is open.
+    releaseFolder(folder);
     rmSync(folder.path, { recursive: true });
-    closeSync(made.get(folder.path));
-    made.delete(folder.path);
   } catch (error) {
     return error.message;
   }
@@ -113,6 +139,7 @@ export function temporaryFolder(prefix) {
     });
   }
   const folder = makeFolder(prefix);
-  folders.push(folder);
+  if (keepsFolders()) releaseFolder(folder);
+  else folders.push(folder);
   return folder.path;
 }

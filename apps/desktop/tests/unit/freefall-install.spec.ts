@@ -19,8 +19,10 @@ let putBack: (() => void) | undefined;
 
 test.afterEach(async () => {
   putBack?.();
-  if (home) await detachImages(home);
+  const folder = home;
+  // Before anything can fail, so that the next test does not get them.
   home = putBack = undefined;
+  if (folder) await detachImages(folder);
 });
 
 async function setUp() {

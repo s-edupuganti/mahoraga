@@ -11,3 +11,4 @@ export function removeFolder(folder: TemporaryFolder, before: FolderState): stri
 export function removeQuietFolders(folders: readonly TemporaryFolder[]): void;
 export function keepsFolders(): boolean;
 export function temporaryFolder(prefix: string): string;
+export function releaseFolder(folder: TemporaryFolder): void;

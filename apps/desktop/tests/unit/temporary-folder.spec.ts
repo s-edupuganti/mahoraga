@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -13,9 +14,12 @@ import { expect, test } from "@playwright/test";
 import {
   inspectFolder,
   makeFolder,
+  notOurs,
+  releaseFolder,
   removeFolder,
   removeQuietFolders,
 } from "../../../../scripts/temporary-folder.mjs";
+import { detachImages } from "../helpers/disk-images";
 import { useTemporaryFolder } from "../helpers/temporary-folder";
 
 const exec = promisify(execFile);
@@ -214,6 +218,60 @@ test.describe("a folder stays", () => {
     expect(readFileSync(join(folder.path, "theirs"), "utf8")).toBe("x");
   });
 
+  test.describe("on Linux, where a mount can have the number of the same disk", () => {
+    const { platform } = process;
+    test.afterEach(() => Object.defineProperty(process, "platform", { value: platform }));
+    /** Only what the helper reads is made up. Nothing is mounted. */
+    const pretend = (mountinfo: () => string) => {
+      Object.defineProperty(process, "platform", { value: "linux" });
+      const { readFileSync: read } = fs;
+      mock.method(fs, "readFileSync", ((at: string, options: "utf8") =>
+        at === "/proc/self/mountinfo" ? mountinfo() : read(at, options)) as typeof read);
+      syncBuiltinESMExports();
+    };
+    const line = (at: string) =>
+      `36 35 98:0 /theirs ${at.replaceAll(" ", "\\040")} rw,noatime master:1 - ext4 /dev/root rw\n`;
+
+    test("when a folder is mounted in it, or on it", () => {
+      const folder = makeFolder("mine-");
+      mkdirSync(join(folder.path, "with space"));
+      writeFileSync(join(folder.path, "with space/theirs"), "x");
+      const real = fs.realpathSync(folder.path);
+      let mounts = line("/");
+      pretend(() => mounts);
+      const before = inspectFolder(folder);
+      expect(before).toHaveProperty("state");
+      for (const at of [real, join(real, "with space")]) {
+        mounts = line("/") + line(at);
+        expect(removeFolder(folder, before)).toBe("something is mounted in it");
+        removeQuietFolders([folder]);
+        expect(readFileSync(join(folder.path, "with space/theirs"), "utf8")).toBe("x");
+      }
+      // A neighbour whose name only begins the same does not count.
+      mounts = line("/") + line(`${real}-other`);
+      expect(removeFolder(folder, before)).toBeUndefined();
+    });
+
+    test("when the mounts cannot be read", () => {
+      const folder = makeFolder("mine-");
+      pretend(() => {
+        throw new Error("EACCES");
+      });
+      expect(inspectFolder(folder)).toEqual({ refusal: "EACCES" });
+      removeQuietFolders([folder]);
+      expect(existsSync(folder.path)).toBe(true);
+    });
+  });
+
+  test("once its handle was released", () => {
+    const folder = makeFolder("mine-");
+    const before = inspectFolder(folder);
+    releaseFolder(folder);
+    releaseFolder(folder);
+    expect(removeFolder(folder, before)).toBe("it was not made here");
+    expect(existsSync(folder.path)).toBe(true);
+  });
+
   test("when the system gave no handle on it", () => {
     mock.method(fs, "openSync", () => {
       throw new Error("EMFILE");
@@ -223,6 +281,36 @@ test.describe("a folder stays", () => {
     expect(removeFolder(folder, { state: "" })).toBe("it was not made here");
     expect(existsSync(folder.path)).toBe(true);
   });
+});
+
+test("a folder that is gone gives a reason, and nothing is detached for it", async () => {
+  const folder = makeFolder("gone-");
+  rmSync(folder.path, { recursive: true });
+  expect(notOurs(folder.path)).toContain("ENOENT");
+  await detachImages(folder.path, () => {
+    throw new Error("asked about disk images");
+  });
+});
+
+test("no handle is open any more when the folder is removed", () => {
+  const { openSync, closeSync, rmSync: remove } = fs;
+  const steps: string[] = [];
+  mock.method(fs, "openSync", ((...args: Parameters<typeof openSync>) => {
+    steps.push("open");
+    return openSync(...args);
+  }) as typeof openSync);
+  mock.method(fs, "closeSync", (handle: number) => {
+    steps.push("close");
+    closeSync(handle);
+  });
+  mock.method(fs, "rmSync", ((...args: Parameters<typeof remove>) => {
+    steps.push("remove");
+    remove(...args);
+  }) as typeof remove);
+  syncBuiltinESMExports();
+  const folder = makeFolder("mine-");
+  expect(removeFolder(folder, inspectFolder(folder))).toBeUndefined();
+  expect(steps).toEqual(["open", "close", "remove"]);
 });
 
 test("a name that leads elsewhere is refused before anything is made", () => {
@@ -320,6 +408,43 @@ test("in Playwright, a folder that tests share stays when any of them failed", a
   expect(left()).toEqual([]);
 });
 
+test.describe("folders that stay do not keep their handles", () => {
+  test.skip(process.platform === "win32", "Counts the open files in /dev/fd");
+  const count = `const open = () => readdirSync("/dev/fd").length;`;
+  const make = `const before = open();
+    const paths = Array.from({ length: 20 }, () => temporaryFolder("stays-"));`;
+  const first = `${count} test("makes them", () => { ${make} process.env.BEFORE = before; process.env.PATHS = paths; });`;
+  const few = `expect(open() - Number(process.env.BEFORE)).toBeLessThan(10);`;
+
+  test("in Playwright, when all are kept", async () => {
+    const second = `${count} test("counts", () => { temporaryFolder("next-"); ${few} });`;
+    expect(await playwright({ a: first, b: second }, KEEP).ended).toBe(0);
+    expect(left()).toEqual(["next", ...Array<string>(20).fill("stays")]);
+  });
+
+  test("in Playwright, when something still writes to them", async () => {
+    const second = `${count} test("counts", async () => {
+      temporaryFolder("next-");
+      for (const path of process.env.PATHS.split(",")) writeFileSync(path + "/late", "x");
+      await new Promise((done) => setTimeout(done, 150));
+      temporaryFolder("next-");
+      ${few}
+    });`;
+    expect(await playwright({ a: first, b: second }).ended).toBe(0);
+    expect(left()).toEqual(Array<string>(20).fill("stays"));
+  });
+
+  test("in node --test, when all are kept", async () => {
+    const body = `import { readdirSync } from "node:fs";
+      ${count} test("counts", () => { ${make} if (open() - before > 9) throw new Error("open"); });`;
+    expect(await nodeTest(body, KEEP)).toEqual({
+      folders: Array<string>(20).fill("stays"),
+      passed: 1,
+      failed: 0,
+    });
+  });
+});
+
 /** Waits for the whole number of a process, which ends with a line break. The file can be there
  * before what is in it, and an empty one would read as 0: that means this process and its group. */
 async function readWorker(find: () => string | undefined): Promise<number> {
@@ -392,14 +517,14 @@ test.describe("a process that ends in the middle leaves the folder", () => {
   }
   test("in a test of node --test", async () => {
     const body = `test("ends", () => { temporaryFolder("cut-"); process.exit(0); });`;
-    expect(await nodeTest(body)).toEqual(["cut"]);
+    expect((await nodeTest(body)).folders).toEqual(["cut"]);
   });
 });
 
-/** Runs one file with `node --test`. */
+/** Runs one file with `node --test`, and says what it left and how many of its tests ran. */
 async function nodeTest(body: string, env: NodeJS.ProcessEnv = {}) {
   const file = join(own, "x.test.mjs");
-  const helper = JSON.stringify(join(root, "scripts/temporary-folder.mjs"));
+  const helper = JSON.stringify(pathToFileURL(join(root, "scripts/temporary-folder.mjs")).href);
   writeFileSync(
     file,
     `import test from "node:test";
@@ -409,15 +534,19 @@ async function nodeTest(body: string, env: NodeJS.ProcessEnv = {}) {
   // A test that itself runs under `node --test` would report to that one.
   const { NODE_TEST_CONTEXT: _, ...outer } = process.env;
   const clean = { ...outer, PI_APP_TEST_KEEP_FOLDERS: "", ...env };
-  await exec(process.execPath, ["--test", file], { env: clean }).catch(() => undefined);
-  return left();
+  const { stdout } = await exec(process.execPath, ["--test", "--test-reporter=tap", file], {
+    env: clean,
+  }).catch((error: { stdout: string }) => error);
+  const total = (name: string) => Number(new RegExp(`^# ${name} (\\d+)$`, "m").exec(stdout)?.[1]);
+  return { folders: left(), passed: total("pass"), failed: total("fail") };
 }
 
 test("in node --test, the folders go when the whole file passed", async () => {
   const good = `test("a", () => { temporaryFolder("first-"); }); test("b", () => { temporaryFolder("second-"); });`;
   const bad = `${good} test("c", () => { throw new Error("no"); });`;
-  expect(await nodeTest(good)).toEqual([]);
-  expect(await nodeTest(good, KEEP)).toEqual(["first", "second"]);
+  expect(await nodeTest(good)).toEqual({ folders: [], passed: 2, failed: 0 });
+  const both = ["first", "second"];
+  expect(await nodeTest(good, KEEP)).toEqual({ folders: both, passed: 2, failed: 0 });
   for (const name of readdirSync(own)) rmSync(join(own, name), { recursive: true });
-  expect(await nodeTest(bad)).toEqual(["first", "second"]);
+  expect(await nodeTest(bad)).toEqual({ folders: both, passed: 2, failed: 1 });
 });
