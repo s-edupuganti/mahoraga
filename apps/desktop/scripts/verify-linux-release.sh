@@ -35,6 +35,7 @@ if $install_package && [[ "${CI:-}" != "true" ]]; then
   exit 1
 fi
 
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 release_dir="$(cd "$1" && pwd)"
 version="$2"
 proof_dir="${3:-$release_dir/linux-package-proof}"
@@ -327,23 +328,13 @@ verify_install_upgrade_launch_remove() {
     echo "Installed Debian package is missing the node-pty module directory." >&2
     exit 1
   fi
-  ELECTRON_RUN_AS_NODE=1 /opt/pi-gui/pi-gui -e '
-    const nodePty = require(process.argv[1]);
-    const terminal = nodePty.spawn("/bin/sh", ["-c", "printf pi-gui-node-pty-ok"], {
-      name: "xterm-color",
-      cols: 80,
-      rows: 24,
-      cwd: "/tmp",
-      env: process.env,
-    });
-    const timer = setTimeout(() => process.exit(2), 5000);
-    terminal.onData((data) => process.stdout.write(data));
-    terminal.onExit(({ exitCode }) => {
-      clearTimeout(timer);
-      process.exit(exitCode);
-    });
-  ' "$installed_node_pty" | tee "$proof_dir/native-node-pty-runtime.txt"
-  grep -F "pi-gui-node-pty-ok" "$proof_dir/native-node-pty-runtime.txt"
+  # The package does not run as Node, so its own terminal has to load that module and open a shell.
+  PI_APP_TEST_MODE=background \
+    PI_APP_TEST_PACKAGED_EXECUTABLE=/usr/bin/pi-gui \
+    xvfb-run -a pnpm --dir "$repo_dir" exec playwright test \
+    -c apps/desktop/playwright.config.ts \
+    apps/desktop/tests/production/packaged-as-shipped.spec.ts \
+    2>&1 | tee "$proof_dir/packaged-as-shipped.txt"
 
   local smoke_home="$temporary_root/smoke-home"
   mkdir -p "$smoke_home/.config" "$smoke_home/.cache"

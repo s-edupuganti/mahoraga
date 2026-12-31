@@ -412,7 +412,7 @@ async function focusElectronAppProcess(electronApp: ElectronApplication): Promis
   }
 }
 
-function buildDesktopLaunchEnv(
+export function buildDesktopLaunchEnv(
   userDataDir: string,
   agentDir: string,
   options: LaunchDesktopOptions,
