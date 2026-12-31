@@ -5,6 +5,15 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/i;
+const VALID_CHECK_STATES = new Set(["passed", "pending", "unrun", "failed"]);
+const FAILED_CHECK_CONCLUSIONS = new Set([
+  "FAILURE",
+  "CANCELLED",
+  "TIMED_OUT",
+  "ACTION_REQUIRED",
+  "STARTUP_FAILURE",
+  "STALE",
+]);
 
 const OPEN_PULL_REQUESTS_QUERY = `
 query($owner: String!, $name: String!, $cursor: String) {
@@ -33,6 +42,10 @@ query($owner: String!, $name: String!, $cursor: String) {
               oid
               statusCheckRollup {
                 contexts(last: 100) {
+                  pageInfo {
+                    hasPreviousPage
+                    startCursor
+                  }
                   nodes {
                     __typename
                     ... on CheckRun {
@@ -44,6 +57,36 @@ query($owner: String!, $name: String!, $cursor: String) {
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const COMMIT_CONTEXTS_QUERY = `
+query($owner: String!, $name: String!, $oid: GitObjectID!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(last: 100, before: $cursor) {
+            pageInfo {
+              hasPreviousPage
+              startCursor
+            }
+            nodes {
+              __typename
+              ... on CheckRun {
+                name
+                status
+                conclusion
+                startedAt
+                completedAt
               }
             }
           }
@@ -86,47 +129,109 @@ function parseTimestamp(value, label) {
   return ms;
 }
 
-function checkRunRank(run) {
-  const isCompleted = run.status === "COMPLETED";
-  const started =
-    typeof run.startedAt === "string" && Number.isFinite(Date.parse(run.startedAt))
-      ? Date.parse(run.startedAt)
-      : isCompleted
-        ? Number.NEGATIVE_INFINITY
-        : Number.POSITIVE_INFINITY;
+function completedCheckRank(run) {
   const completed =
     typeof run.completedAt === "string" && Number.isFinite(Date.parse(run.completedAt))
       ? Date.parse(run.completedAt)
-      : isCompleted
-        ? Number.NEGATIVE_INFINITY
-        : Number.POSITIVE_INFINITY;
-  return { started, completed, isCompleted };
+      : Number.NEGATIVE_INFINITY;
+  const started =
+    typeof run.startedAt === "string" && Number.isFinite(Date.parse(run.startedAt))
+      ? Date.parse(run.startedAt)
+      : Number.NEGATIVE_INFINITY;
+  const isPassing = !FAILED_CHECK_CONCLUSIONS.has(run.conclusion);
+  return { completed, started, isPassing };
 }
 
-function latestCheckPassed(contexts) {
-  if (!Array.isArray(contexts)) return false;
+function classifyCheckRuns(contexts) {
+  if (!Array.isArray(contexts)) return "unrun";
   const runs = contexts.filter((node) => node?.__typename === "CheckRun" && node.name === "check");
-  if (runs.length === 0) return false;
+  if (runs.length === 0) return "unrun";
+  // Any non-completed run (queued, in progress, waiting, etc.) could still finish green.
+  if (runs.some((run) => run.status !== "COMPLETED")) return "pending";
+
   let latest = runs[0];
-  let latestRank = checkRunRank(latest);
+  let latestRank = completedCheckRank(latest);
   for (const run of runs.slice(1)) {
-    const rank = checkRunRank(run);
+    const rank = completedCheckRank(run);
     const newer =
-      rank.started > latestRank.started ||
-      (rank.started === latestRank.started &&
-        (rank.completed > latestRank.completed ||
-          (rank.completed === latestRank.completed &&
-            !rank.isCompleted &&
-            latestRank.isCompleted)));
+      rank.completed > latestRank.completed ||
+      (rank.completed === latestRank.completed &&
+        (rank.started > latestRank.started ||
+          (rank.started === latestRank.started && rank.isPassing && !latestRank.isPassing)));
     if (newer) {
       latest = run;
       latestRank = rank;
     }
   }
-  return latest.status === "COMPLETED" && latest.conclusion === "SUCCESS";
+  return FAILED_CHECK_CONCLUSIONS.has(latest.conclusion) ? "failed" : "passed";
 }
 
-function parsePullNode(node) {
+function validateContextsConnection(contexts, prNumber) {
+  if (
+    !contexts ||
+    !Array.isArray(contexts.nodes) ||
+    !contexts.pageInfo ||
+    typeof contexts.pageInfo.hasPreviousPage !== "boolean"
+  ) {
+    throw new Error(
+      `Incomplete pull request snapshot: missing statusCheckRollup contexts pageInfo for #${prNumber}.`,
+    );
+  }
+  return contexts;
+}
+
+function collectCheckContexts(commit, prNumber, fetchCommitContexts) {
+  if (!("statusCheckRollup" in commit)) {
+    throw new Error(
+      `Incomplete pull request snapshot: missing statusCheckRollup for #${prNumber}.`,
+    );
+  }
+  if (commit.statusCheckRollup === null) return [];
+
+  let connection = validateContextsConnection(commit.statusCheckRollup?.contexts, prNumber);
+  const allNodes = [...connection.nodes];
+  const seenCursors = new Set();
+
+  while (connection.pageInfo.hasPreviousPage) {
+    const cursor = connection.pageInfo.startCursor;
+    if (typeof fetchCommitContexts !== "function") {
+      throw new Error(
+        `Incomplete check context history for pull request #${prNumber}: cannot paginate earlier check contexts.`,
+      );
+    }
+    if (typeof cursor !== "string" || cursor.length === 0 || seenCursors.has(cursor)) {
+      throw new Error(
+        `Incomplete check context history for pull request #${prNumber}: invalid or repeated context cursor.`,
+      );
+    }
+    seenCursors.add(cursor);
+
+    const payload = fetchCommitContexts(commit.oid, cursor);
+    if (!payload || typeof payload !== "object") {
+      throw new Error(
+        `Incomplete check context history for pull request #${prNumber}: empty GraphQL response.`,
+      );
+    }
+    if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+      const detail = payload.errors
+        .map((error) => error?.message || "unknown GraphQL error")
+        .join("; ");
+      throw new Error(`Incomplete check context history for pull request #${prNumber}: ${detail}`);
+    }
+    const obj = payload.data?.repository?.object;
+    if (!obj || typeof obj.oid !== "string" || obj.oid.toLowerCase() !== commit.oid.toLowerCase()) {
+      throw new Error(
+        `Stale snapshot for pull request #${prNumber}: commit ${commit.oid} could not be read for check context history.`,
+      );
+    }
+    connection = validateContextsConnection(obj.statusCheckRollup?.contexts, prNumber);
+    allNodes.push(...connection.nodes);
+  }
+
+  return allNodes;
+}
+
+function parsePullNode(node, fetchCommitContexts) {
   if (!node || typeof node !== "object") {
     throw new Error("Incomplete pull request snapshot: encountered non-object node.");
   }
@@ -174,31 +279,18 @@ function parsePullNode(node) {
       `Stale snapshot for pull request #${node.number}: headRefOid ${node.headRefOid} does not match latest commit ${commit.oid}.`,
     );
   }
-  if (!("statusCheckRollup" in commit)) {
-    throw new Error(
-      `Incomplete pull request snapshot: missing statusCheckRollup for #${node.number}.`,
-    );
-  }
-  if (
-    commit.statusCheckRollup !== null &&
-    !Array.isArray(commit.statusCheckRollup?.contexts?.nodes)
-  ) {
-    throw new Error(
-      `Incomplete pull request snapshot: invalid statusCheckRollup contexts for #${node.number}.`,
-    );
-  }
-  const contexts = commit.statusCheckRollup?.contexts?.nodes ?? [];
+  const contexts = collectCheckContexts(commit, node.number, fetchCommitContexts);
   return {
     number: node.number,
     headRefName: node.headRefName,
     headRefOid: node.headRefOid,
     isDraft: node.isDraft,
     readyAt,
-    conflictCheckPassed: latestCheckPassed(contexts),
+    conflictCheckState: classifyCheckRuns(contexts),
   };
 }
 
-export function listOpenPullRequests(fetchPage) {
+export function listOpenPullRequests(fetchPage, fetchCommitContexts) {
   const byNumber = new Map();
   const seenCursors = new Set();
   let cursor = null;
@@ -225,7 +317,7 @@ export function listOpenPullRequests(fetchPage) {
       throw new Error("Incomplete pull request snapshot: missing pullRequests page structure.");
     }
     for (const node of connection.nodes) {
-      const parsed = parsePullNode(node);
+      const parsed = parsePullNode(node, fetchCommitContexts);
       const existing = byNumber.get(parsed.number);
       if (
         existing &&
@@ -361,10 +453,24 @@ export function classifyConflicts(pulls, conflictsWith, { own = 0, ownIsDraft, o
       continue;
     }
 
+    if (!VALID_CHECK_STATES.has(pull.conflictCheckState)) {
+      throw new Error(
+        `Authoritative conflictCheckState is required for pull request #${pull.number}.`,
+      );
+    }
+
     const otherReadyMs = parseTimestamp(pull.readyAt, `readyAt for #${pull.number}`);
-    if (pull.conflictCheckPassed === true) {
+    if (pull.conflictCheckState === "passed") {
       errors.push(
         `Pull request #${pull.number} (${pull.headRefName}) already has a passing check and changes the same lines in: ${list}. Wait for #${pull.number} to merge, then merge main into this branch and resolve the conflict.`,
+      );
+    } else if (pull.conflictCheckState === "pending") {
+      errors.push(
+        `Pull request #${pull.number} (${pull.headRefName}) has a check currently in progress and changes the same lines in: ${list}. Wait for #${pull.number}'s check to finish before re-running this check.`,
+      );
+    } else if (pull.conflictCheckState === "unrun") {
+      errors.push(
+        `Pull request #${pull.number} (${pull.headRefName}) has no completed check yet on its current head and changes the same lines in: ${list}. Wait for #${pull.number}'s check to finish before re-running this check.`,
       );
     } else if (otherReadyMs < ownReadyMs || (otherReadyMs === ownReadyMs && pull.number < own)) {
       errors.push(
@@ -453,6 +559,25 @@ function fetchOpenPullRequestsPage(owner, name, cursor) {
   return JSON.parse(run("gh", args));
 }
 
+function fetchCommitContextsPage(owner, name, oid, cursor) {
+  const args = [
+    "api",
+    "graphql",
+    "-f",
+    `query=${COMMIT_CONTEXTS_QUERY}`,
+    "-F",
+    `owner=${owner}`,
+    "-F",
+    `name=${name}`,
+    "-F",
+    `oid=${oid}`,
+  ];
+  if (cursor !== null) {
+    args.push("-F", `cursor=${cursor}`);
+  }
+  return JSON.parse(run("gh", args));
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const rawHead = process.env.CONFLICT_HEAD || "HEAD";
@@ -465,8 +590,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const eventDraft = parseOptionalBooleanEnv(process.env.CONFLICT_DRAFT, "CONFLICT_DRAFT");
     const { owner, name } = parseRepoSlug(process.env.CONFLICT_REPO || "");
 
-    const allPulls = listOpenPullRequests((cursor) =>
-      fetchOpenPullRequestsPage(owner, name, cursor),
+    const allPulls = listOpenPullRequests(
+      (cursor) => fetchOpenPullRequestsPage(owner, name, cursor),
+      (oid, cursor) => fetchCommitContextsPage(owner, name, oid, cursor),
     );
     const { ownPull, others } = resolveOwnPull(allPulls, { own, head, eventDraft });
     const heads = fetchPullHeads(others);

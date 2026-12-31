@@ -53,9 +53,9 @@ function makePull({
   headRefOid = SHA_A,
   isDraft = false,
   readyAt = isDraft ? null : "2026-12-31T01:00:00Z",
-  conflictCheckPassed = false,
+  conflictCheckState = "failed",
 }) {
-  return { number, headRefName, headRefOid, isDraft, readyAt, conflictCheckPassed };
+  return { number, headRefName, headRefOid, isDraft, readyAt, conflictCheckState };
 }
 
 function makeGraphqlNode({
@@ -67,6 +67,7 @@ function makeGraphqlNode({
   timeline = [],
   commitOid = headRefOid,
   checks = [],
+  contextsPageInfo = { hasPreviousPage: false, startCursor: null },
 }) {
   return {
     number,
@@ -81,7 +82,9 @@ function makeGraphqlNode({
             {
               commit: {
                 oid: commitOid,
-                statusCheckRollup: checks ? { contexts: { nodes: checks } } : null,
+                statusCheckRollup: checks
+                  ? { contexts: { pageInfo: contextsPageInfo, nodes: checks } }
+                  : null,
               },
             },
           ]
@@ -164,11 +167,11 @@ test("draft-to-ready transitions in either order leave at most one conflicting r
       ownIsDraft: own.isDraft,
       ownReadyAt: own.readyAt,
     });
-    own.conflictCheckPassed = errors.length === 0;
+    own.conflictCheckState = errors.length === 0 ? "passed" : "failed";
   };
   const assertAtMostOneReadyGreen = (state, label) => {
     const readyGreen = [...state.values()].filter(
-      (pr) => pr.open && !pr.isDraft && pr.conflictCheckPassed,
+      (pr) => pr.open && !pr.isDraft && pr.conflictCheckState === "passed",
     );
     assert.ok(
       readyGreen.length <= 1,
@@ -184,21 +187,21 @@ test("draft-to-ready transitions in either order leave at most one conflicting r
     ]);
     runCheck(state, 10);
     runCheck(state, 20);
-    assert.equal(state.get(10).conflictCheckPassed, false);
-    assert.equal(state.get(20).conflictCheckPassed, false);
+    assert.equal(state.get(10).conflictCheckState, "failed");
+    assert.equal(state.get(20).conflictCheckState, "failed");
 
     // #10 marked ready at t1 (rechecks #10 only)
     state.get(10).isDraft = false;
     state.get(10).readyAt = "2026-12-31T02:00:00Z";
     runCheck(state, 10);
-    assert.equal(state.get(10).conflictCheckPassed, true);
+    assert.equal(state.get(10).conflictCheckState, "passed");
     assertAtMostOneReadyGreen(state, "order1-t1");
 
     // #20 marked ready at t2 without a push (rechecks #20 only)
     state.get(20).isDraft = false;
     state.get(20).readyAt = "2026-12-31T02:05:00Z";
     runCheck(state, 20);
-    assert.equal(state.get(20).conflictCheckPassed, false);
+    assert.equal(state.get(20).conflictCheckState, "failed");
     assertAtMostOneReadyGreen(state, "order1-t2");
   }
 
@@ -215,74 +218,130 @@ test("draft-to-ready transitions in either order leave at most one conflicting r
     state.get(20).isDraft = false;
     state.get(20).readyAt = "2026-12-31T02:00:00Z";
     runCheck(state, 20);
-    assert.equal(state.get(20).conflictCheckPassed, true);
+    assert.equal(state.get(20).conflictCheckState, "passed");
     assertAtMostOneReadyGreen(state, "order2-t1");
 
     // #10 marked ready LAST at t2 (rechecks #10 only; #20 keeps its green check)
     state.get(10).isDraft = false;
     state.get(10).readyAt = "2026-12-31T02:05:00Z";
     runCheck(state, 10);
-    assert.equal(state.get(10).conflictCheckPassed, false);
-    assert.equal(state.get(20).conflictCheckPassed, true);
+    assert.equal(state.get(10).conflictCheckState, "failed");
+    assert.equal(state.get(20).conflictCheckState, "passed");
     assertAtMostOneReadyGreen(state, "order2-t2");
 
     // Return to draft: #20 converts back to draft at t3 (rechecks #20 only)
     state.get(20).isDraft = true;
     state.get(20).readyAt = null;
     runCheck(state, 20);
-    assert.equal(state.get(20).conflictCheckPassed, false);
+    assert.equal(state.get(20).conflictCheckState, "failed");
     assertAtMostOneReadyGreen(state, "order2-return-to-draft");
 
     // Re-running #10 unblocks #10 now that #20 is a draft
     runCheck(state, 10);
-    assert.equal(state.get(10).conflictCheckPassed, true);
+    assert.equal(state.get(10).conflictCheckState, "passed");
     assertAtMostOneReadyGreen(state, "order2-10-unblocked");
 
     // #20 returns to ready at t4 > t2 (rechecks #20 only): must NOT turn green
     state.get(20).isDraft = false;
     state.get(20).readyAt = "2026-12-31T02:10:00Z";
     runCheck(state, 20);
-    assert.equal(state.get(20).conflictCheckPassed, false);
-    assert.equal(state.get(10).conflictCheckPassed, true);
+    assert.equal(state.get(20).conflictCheckState, "failed");
+    assert.equal(state.get(10).conflictCheckState, "passed");
     assertAtMostOneReadyGreen(state, "order2-20-re-ready");
 
     // Closing conflict: #10 closes at t5, re-running #20 unblocks #20
     state.get(10).open = false;
     runCheck(state, 20);
-    assert.equal(state.get(20).conflictCheckPassed, true);
+    assert.equal(state.get(20).conflictCheckState, "passed");
     assertAtMostOneReadyGreen(state, "order2-10-closed");
 
     // Reopening #10 at t6 > t4 (rechecks #10 only): must NOT turn green alongside #20
     state.get(10).open = true;
     state.get(10).readyAt = "2026-12-31T02:15:00Z";
     runCheck(state, 10);
-    assert.equal(state.get(10).conflictCheckPassed, false);
-    assert.equal(state.get(20).conflictCheckPassed, true);
+    assert.equal(state.get(10).conflictCheckState, "failed");
+    assert.equal(state.get(20).conflictCheckState, "passed");
     assertAtMostOneReadyGreen(state, "order2-10-reopened");
   }
 });
 
-test("an older ready PR that introduces a conflict with an already-green newer PR fails closed", () => {
-  const newerGreen = makePull({
-    number: 20,
-    headRefName: "newer-green",
-    isDraft: false,
-    readyAt: "2026-12-31T02:00:00Z",
-    conflictCheckPassed: true,
-  });
-  const { errors } = classifyConflicts([newerGreen], () => ["shared.txt"], {
-    own: 10,
-    ownIsDraft: false,
-    ownReadyAt: "2026-12-31T01:00:00Z",
-  });
-  assert.equal(errors.length, 1);
-  assert.match(errors[0], /#20 \(newer-green\)/);
+test("an earlier-ready PR blocks when a competing later-ready PR is passed, pending, or unrun", () => {
+  const overlap = () => ["shared.txt"];
+  for (const [state, pattern] of [
+    ["passed", /passing check/i],
+    ["pending", /in progress/i],
+    ["unrun", /no completed check/i],
+  ]) {
+    const competing = makePull({
+      number: 20,
+      headRefName: `later-${state}`,
+      isDraft: false,
+      readyAt: "2026-12-31T02:00:00Z",
+      conflictCheckState: state,
+    });
+    const { errors, warnings } = classifyConflicts([competing], overlap, {
+      own: 10,
+      ownIsDraft: false,
+      ownReadyAt: "2026-12-31T01:00:00Z",
+    });
+    assert.equal(errors.length, 1, `expected error for competing state ${state}`);
+    assert.deepEqual(warnings, []);
+    assert.match(errors[0], /#20/);
+    assert.match(errors[0], pattern);
+  }
 });
 
-test("between two ready PRs running concurrently without a green check, earlier readyAt (then number) wins", () => {
+test("later-ready PR clearing conflict check while IN_PROGRESS cannot finish green alongside earlier-ready PR", () => {
   const overlap = () => ["shared.txt"];
-  const prA = makePull({ number: 416, isDraft: false, readyAt: "2026-12-31T03:00:00Z" });
-  const prB = makePull({ number: 450, isDraft: false, readyAt: "2026-12-31T03:00:00Z" });
+  const pr10 = makePull({
+    number: 10,
+    headRefName: "earlier",
+    isDraft: false,
+    readyAt: "2026-12-31T01:00:00Z",
+    conflictCheckState: "passed",
+  });
+  const pr20 = makePull({
+    number: 20,
+    headRefName: "later",
+    isDraft: false,
+    readyAt: "2026-12-31T02:00:00Z",
+    conflictCheckState: "pending",
+  });
+
+  // #20 cleared its conflict check before #10 pushed an overlapping edit, so #20 is IN_PROGRESS.
+  // #10 now pushes an overlapping edit and runs its conflict check: must fail closed.
+  const pr10Check = classifyConflicts([pr20], overlap, {
+    own: pr10.number,
+    ownIsDraft: false,
+    ownReadyAt: pr10.readyAt,
+  });
+  assert.equal(pr10Check.errors.length, 1);
+
+  // If #20 later fails check (e.g., baseline test failure), re-running #10 succeeds without deadlock.
+  pr20.conflictCheckState = "failed";
+  const pr10Rerun = classifyConflicts([pr20], overlap, {
+    own: pr10.number,
+    ownIsDraft: false,
+    ownReadyAt: pr10.readyAt,
+  });
+  assert.deepEqual(pr10Rerun.errors, []);
+  assert.equal(pr10Rerun.warnings.length, 1);
+});
+
+test("between two failed ready PRs, earlier readyAt (then number) wins without deadlocking", () => {
+  const overlap = () => ["shared.txt"];
+  const prA = makePull({
+    number: 416,
+    isDraft: false,
+    readyAt: "2026-12-31T03:00:00Z",
+    conflictCheckState: "failed",
+  });
+  const prB = makePull({
+    number: 450,
+    isDraft: false,
+    readyAt: "2026-12-31T03:00:00Z",
+    conflictCheckState: "failed",
+  });
 
   assert.deepEqual(
     classifyConflicts([prB], overlap, { own: 416, ownIsDraft: false, ownReadyAt: prA.readyAt })
@@ -296,16 +355,26 @@ test("between two ready PRs running concurrently without a green check, earlier 
   );
 });
 
-test("classifyConflicts requires authoritative draft and readyAt state when own PR is specified", () => {
+test("classifyConflicts requires authoritative draft, readyAt, and conflictCheckState when own PR is specified", () => {
   const other = makePull({ number: 20, isDraft: false });
   assert.throws(() => classifyConflicts([other], () => ["shared.txt"], { own: 10 }), /draft/i);
   assert.throws(
     () => classifyConflicts([other], () => ["shared.txt"], { own: 10, ownIsDraft: false }),
     /readyAt/i,
   );
+  const missingState = { number: 20, headRefName: "pr-20", isDraft: false, readyAt: other.readyAt };
+  assert.throws(
+    () =>
+      classifyConflicts([missingState], () => ["shared.txt"], {
+        own: 10,
+        ownIsDraft: false,
+        ownReadyAt: "2026-12-31T01:00:00Z",
+      }),
+    /conflictCheckState/i,
+  );
 });
 
-test("listOpenPullRequests paginates across >100 open PRs and computes readyAt and check status", () => {
+test("listOpenPullRequests paginates across >100 open PRs and computes readyAt and check state", () => {
   const page1Nodes = Array.from({ length: 100 }, (_, i) =>
     makeGraphqlNode({ number: i + 1, headRefOid: SHA_A }),
   );
@@ -338,7 +407,7 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
     }),
     makeGraphqlNode({
       number: 102,
-      headRefName: "in-progress-rerun",
+      headRefName: "older-in-progress-beside-newer-failure",
       headRefOid: SHA_C,
       isDraft: false,
       createdAt: "2026-12-31T01:00:00Z",
@@ -346,18 +415,43 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
         {
           __typename: "CheckRun",
           name: "check",
-          status: "COMPLETED",
-          conclusion: "SUCCESS",
+          status: "IN_PROGRESS",
+          conclusion: null,
           startedAt: "2026-12-31T03:00:00Z",
-          completedAt: "2026-12-31T03:05:00Z",
+          completedAt: null,
         },
         {
           __typename: "CheckRun",
           name: "check",
-          status: "IN_PROGRESS",
-          conclusion: null,
-          startedAt: "2026-12-31T04:01:00Z",
-          completedAt: null,
+          status: "COMPLETED",
+          conclusion: "FAILURE",
+          startedAt: "2026-12-31T03:01:00Z",
+          completedAt: "2026-12-31T03:01:15Z",
+        },
+      ],
+    }),
+    makeGraphqlNode({
+      number: 103,
+      headRefName: "fresh-head",
+      headRefOid: SHA_A,
+      isDraft: false,
+      createdAt: "2026-12-31T01:00:00Z",
+      checks: null,
+    }),
+    makeGraphqlNode({
+      number: 104,
+      headRefName: "neutral-check",
+      headRefOid: SHA_B,
+      isDraft: false,
+      createdAt: "2026-12-31T01:00:00Z",
+      checks: [
+        {
+          __typename: "CheckRun",
+          name: "check",
+          status: "COMPLETED",
+          conclusion: "NEUTRAL",
+          startedAt: "2026-12-31T03:00:00Z",
+          completedAt: "2026-12-31T03:01:00Z",
         },
       ],
     }),
@@ -391,12 +485,128 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
   });
 
   assert.deepEqual(cursors, [null, "cursor-1"]);
-  assert.equal(pulls.length, 102);
-  const pr101 = pulls.find((p) => p.number === 101);
-  assert.equal(pr101.readyAt, "2026-12-31T04:00:00Z");
-  assert.equal(pr101.conflictCheckPassed, true);
-  const pr102 = pulls.find((p) => p.number === 102);
-  assert.equal(pr102.conflictCheckPassed, false);
+  assert.equal(pulls.length, 104);
+  assert.equal(pulls.find((p) => p.number === 101).readyAt, "2026-12-31T04:00:00Z");
+  assert.equal(pulls.find((p) => p.number === 101).conflictCheckState, "passed");
+  assert.equal(pulls.find((p) => p.number === 102).conflictCheckState, "pending");
+  assert.equal(pulls.find((p) => p.number === 103).conflictCheckState, "unrun");
+  assert.equal(pulls.find((p) => p.number === 104).conflictCheckState, "passed");
+});
+
+test("listOpenPullRequests pages check contexts backwards when >100 unrelated contexts hide an earlier check", () => {
+  const unrelated = Array.from({ length: 100 }, (_, i) => ({
+    __typename: "CheckRun",
+    name: `other-job-${i}`,
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    startedAt: "2026-12-31T04:00:00Z",
+    completedAt: "2026-12-31T04:01:00Z",
+  }));
+  const hiddenSuccess = {
+    __typename: "CheckRun",
+    name: "check",
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    startedAt: "2026-12-31T02:00:00Z",
+    completedAt: "2026-12-31T02:08:00Z",
+  };
+  const nodeWithTruncatedContexts = makeGraphqlNode({
+    number: 20,
+    headRefName: "many-contexts",
+    headRefOid: SHA_B,
+    isDraft: false,
+    createdAt: "2026-12-31T02:00:00Z",
+    checks: unrelated,
+    contextsPageInfo: { hasPreviousPage: true, startCursor: "ctx-cursor-1" },
+  });
+
+  const contextCalls = [];
+  const pulls = listOpenPullRequests(
+    () => ({
+      data: {
+        repository: {
+          pullRequests: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [nodeWithTruncatedContexts],
+          },
+        },
+      },
+    }),
+    (oid, beforeCursor) => {
+      contextCalls.push([oid, beforeCursor]);
+      return {
+        data: {
+          repository: {
+            object: {
+              oid,
+              statusCheckRollup: {
+                contexts: {
+                  pageInfo: { hasPreviousPage: false, startCursor: null },
+                  nodes: [hiddenSuccess],
+                },
+              },
+            },
+          },
+        },
+      };
+    },
+  );
+
+  assert.deepEqual(contextCalls, [[SHA_B, "ctx-cursor-1"]]);
+  assert.equal(pulls[0].conflictCheckState, "passed");
+  const { errors } = classifyConflicts(pulls, () => ["shared.txt"], {
+    own: 10,
+    ownIsDraft: false,
+    ownReadyAt: "2026-12-31T01:00:00Z",
+  });
+  assert.equal(errors.length, 1);
+
+  // Without a context pager (or on incomplete/stuck history), fail closed instead of warning.
+  assert.throws(
+    () =>
+      listOpenPullRequests(() => ({
+        data: {
+          repository: {
+            pullRequests: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [nodeWithTruncatedContexts],
+            },
+          },
+        },
+      })),
+    /incomplete check context history/i,
+  );
+  assert.throws(
+    () =>
+      listOpenPullRequests(
+        () => ({
+          data: {
+            repository: {
+              pullRequests: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [nodeWithTruncatedContexts],
+              },
+            },
+          },
+        }),
+        (oid) => ({
+          data: {
+            repository: {
+              object: {
+                oid,
+                statusCheckRollup: {
+                  contexts: {
+                    pageInfo: { hasPreviousPage: true, startCursor: "ctx-cursor-1" },
+                    nodes: [],
+                  },
+                },
+              },
+            },
+          },
+        }),
+      ),
+    /cursor/i,
+  );
 });
 
 test("listOpenPullRequests fails closed on incomplete pagination, GraphQL errors, or stale commit OID", () => {
@@ -463,6 +673,24 @@ test("listOpenPullRequests fails closed on incomplete pagination, GraphQL errors
         };
       }),
     /statusCheckRollup/i,
+  );
+  assert.throws(
+    () =>
+      listOpenPullRequests(() => {
+        const node = makeGraphqlNode({ number: 1 });
+        delete node.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo;
+        return {
+          data: {
+            repository: {
+              pullRequests: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [node],
+              },
+            },
+          },
+        };
+      }),
+    /pageInfo/i,
   );
 });
 
