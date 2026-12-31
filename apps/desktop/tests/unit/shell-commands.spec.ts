@@ -106,6 +106,7 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "in the text, in a split $(…)": (run) => `cat <<E\n$\\\n(${run})\nE`,
   "in the text, in a split $(…) after an escaped backslash": (run) =>
     `cat <<E\n\\\\$\\\n\\\n(${run})\nE`,
+  "in the text, below an escaped backslash at a line end": (run) => `cat <<E\na\\\\\n$(${run})\nE`,
   "in double quotes, in a split $(…)": (run) => `echo "$\\\n(${run})"`,
   "a shift in a sum that starts split": (run) => `echo $(\\\n(1<<E))\n${run}\nE`,
   "a shift in a sum that ends split": (run) => `echo $((1<<E)\\\n)\n${run}\nE`,
@@ -123,6 +124,10 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "in a text without an end line": (run) => `cat <<E\nit's $(${run})\n`,
   // Bash 3.2 looks for the `)` first and ends the text there.
   "in the text, below a } that ends ${…}": (run) => `echo \${x:-$(cat <<'E'\na }\n${run}\nE\n)}`,
+  "in the text, below a pair of brackets in ${…}": (run) =>
+    `echo \${x:-$(cat <<'E'\n{ a }\n${run}\nE\n)}`,
+  "in the text, below a ) that ends a split $(…)": (run) =>
+    `x=$\\\n(cat <<'E'\n1) foo\n${run}\nE\n)`,
   "in the text, below a ] that ends $[…]": (run) => `echo $[1 $(cat <<'E'\n1 ]\n${run}\nE\n)]`,
   "in the text, below a ] that ends an index": (run) => `a[$(cat <<'E'\n1 ]\n${run}\nE\n)]=1`,
   "in the text, below a ) that ends $(…)": (run) => `x=$(cat <<'E'\n1) foo\n${run}\nE\n)`,
@@ -225,6 +230,7 @@ const WRITES: Readonly<Record<string, (run: string) => string>> = {
   "conflict marks": (run) =>
     `cat > a.txt <<'EOF'\n<<<<<<< HEAD\n${run}\n=======\nit's\n>>>>>>> main\nEOF`,
   "a shift before it": (run) => `n=$((1 << 4))\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
+  "a split shift before it": (run) => `n=$(\\\n(1 << 4))\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
   "an index before it": (run) => `a[1<<4]=1\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
   "a name in the redirect": (run) => `cat > "\${dir}/\${a[1]}.sh" <<'EOF'\nit's\n${run}\nEOF`,
   "backticks around it": (run) => `x=\`cat <<'E'\nit's\n${run}\nE\n\``,

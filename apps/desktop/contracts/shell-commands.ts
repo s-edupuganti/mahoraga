@@ -222,12 +222,10 @@ function readInto(
     at += 1;
     openBracket("))");
     readCommands("(", heredocs);
-    const isCertain = text[at] === ")";
-    skipJoins();
     const isSum = text[at] === ")";
     if (isSum) at += 1;
     // `((a) b)` is a subshell in another, and bash can take the text of a heredoc in it from below.
-    if (!isCertain && HEREDOC_SIGN.test(text.slice(start, at))) doubt(start);
+    else if (HEREDOC_SIGN.test(text.slice(start, at))) doubt(start);
     closeBrackets(count);
     return isSum;
   };
