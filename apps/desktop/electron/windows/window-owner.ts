@@ -143,16 +143,25 @@ export class WindowOwner {
 
   /**
    * The app's page in a window, if there is one. Whatever sends to a window sends to this page, and
-   * takes it before it waits for something, unless what it sends is for any page of the window.
+   * takes it before it waits for something, unless what it sends is for any page of the window. It
+   * may not be ready yet: a page can ask before main hears that, and what it misses it reads itself.
    */
   pageOf(contents: WebContents): AppPage | undefined {
     return this.pages.get(contents)?.app();
   }
 
-  /** The active window while the app is in it, so that a person there can see its thread. */
+  /**
+   * The same page, but only once it is ready. Whatever counts something as seen, sent or typed there
+   * asks for this one, so that a window between two pages counts for none of them.
+   */
+  readyPageOf(window: BrowserWindow): AppPage | undefined {
+    return window.isDestroyed() ? undefined : this.pages.get(window.webContents)?.ready();
+  }
+
+  /** The active window while the app is ready in it, so that a person there can see its thread. */
   viewed(): BrowserWindow | null {
     const window = this.activeWindow;
-    return window && !window.isDestroyed() && this.pageOf(window.webContents) ? window : null;
+    return window && this.readyPageOf(window) ? window : null;
   }
 
   /** Whether a window has a page, or gets one back, or is one of the small ones without a thread. */
@@ -320,7 +329,7 @@ export class WindowOwner {
       return state;
     }
     const projected = this.projectAndRemember(window.webContents.id, state);
-    const page = this.publishedPage(window);
+    const page = this.readyPageOf(window);
     if (page) {
       this.sentTo(page).catalog = projected.runtimeByWorkspace;
       page.send(desktopIpc.stateChanged, stateForPush(projected));
@@ -385,13 +394,6 @@ export class WindowOwner {
     return projected;
   }
 
-  /** The page that is sent the thread. One that is coming back gets the whole once it is there. */
-  private publishedPage(window: BrowserWindow): AppPage | undefined {
-    if (window.isDestroyed()) return undefined;
-    const page = this.pages.get(window.webContents);
-    return page?.state() === "app" ? page.app() : undefined;
-  }
-
   private sentTo(page: AppPage): SentToPage {
     const sent = this.sentToPages.get(page) ?? { startedReads: 0, newestRead: 0 };
     this.sentToPages.set(page, sent);
@@ -402,7 +404,7 @@ export class WindowOwner {
     window: BrowserWindow,
     state: DesktopAppState = this.stateOwner.snapshot(),
   ): void {
-    const page = this.publishedPage(window);
+    const page = this.readyPageOf(window);
     if (!page) {
       return;
     }
@@ -425,7 +427,7 @@ export class WindowOwner {
   }
 
   private async publishTranscript(window: BrowserWindow): Promise<void> {
-    const page = this.publishedPage(window);
+    const page = this.readyPageOf(window);
     if (!page) {
       return;
     }
@@ -476,7 +478,7 @@ export class WindowOwner {
   // The window could not apply a patch (it reloaded or missed one), so send it the whole transcript.
   resendSelectedTranscript(sender: WebContents): void {
     const window = this.windowOf(sender);
-    const page = window && this.publishedPage(window);
+    const page = window && this.readyPageOf(window);
     if (!page) {
       return;
     }
@@ -582,7 +584,7 @@ export class WindowOwner {
   private attachStatePublisher(window: BrowserWindow, page: CrashedPage): void {
     const stops = [
       this.stateOwner.subscribeToExtensionUi((update) => {
-        this.publishedPage(window)?.send(desktopIpc.extensionUiChanged, update);
+        this.readyPageOf(window)?.send(desktopIpc.extensionUiChanged, update);
       }),
       this.stateOwner.subscribe((state) => {
         this.publishState(window, state);
@@ -595,6 +597,7 @@ export class WindowOwner {
     });
     page.onChange((state) => {
       if (state === "app") {
+        // Nothing was sent to it before, so it starts with the whole.
         this.publishState(window);
         this.publishTranscriptSoon(window);
         // What came while the page was away was not seen. In a window with the focus it is now.

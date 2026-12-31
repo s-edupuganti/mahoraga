@@ -14,7 +14,7 @@ interface WaitingFlush {
  * queue, since the draft save goes through that queue.
  * Each request resolves when the window's main frame acknowledges it after its draft
  * writes settled, or when its page goes or the bound elapses, so shutdown never waits
- * on an unresponsive renderer. A window without the app in it has no draft to wait for.
+ * on an unresponsive renderer. A window without a ready app in it has no draft to wait for.
  */
 export class PendingComposerDraftFlusher {
   private nextRequestId = 1;
@@ -22,7 +22,7 @@ export class PendingComposerDraftFlusher {
 
   constructor(
     private readonly timeoutMs: number,
-    private readonly pageOf: (contents: WebContents) => AppPage | undefined,
+    private readonly readyPageOf: (window: BrowserWindow) => AppPage | undefined,
   ) {}
 
   flush(windows: readonly BrowserWindow[]): Promise<void> {
@@ -36,9 +36,9 @@ export class PendingComposerDraftFlusher {
   }
 
   private flushWindow(window: BrowserWindow): Promise<void> {
-    const contents = window.isDestroyed() ? undefined : window.webContents;
-    const page = contents && this.pageOf(contents);
+    const page = this.readyPageOf(window);
     if (!page) return Promise.resolve();
+    const contents = window.webContents;
     const requestId = this.nextRequestId++;
     return new Promise<void>((resolve) => {
       const done = () => {

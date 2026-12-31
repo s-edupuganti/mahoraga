@@ -310,8 +310,8 @@ const QUIT_FLUSH_TIMEOUT_MS = 5_000;
 const QUIT_LEASE_TIMEOUT_MS = 2_000;
 // Part of the quit budget above: renderers get this long to send their debounced drafts.
 const DRAFT_FLUSH_TIMEOUT_MS = 2_000;
-const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS, (contents) =>
-  windowOwner.pageOf(contents),
+const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS, (window) =>
+  windowOwner.readyPageOf(window),
 );
 // Windows whose draft was flushed and whose close is now allowed through.
 const windowsClosingAfterDraftFlush = new WeakSet<BrowserWindow>();

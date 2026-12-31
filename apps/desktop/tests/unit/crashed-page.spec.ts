@@ -17,21 +17,23 @@ const AGAIN = `${APP}?crashed=again`;
 function open() {
   const page = openStandInWindow(APP);
   const state = { leaving: false, clock: 1_000 };
-  const { now, app, onChange } = (() => {
-    const crashed = reopenCrashedPage(page.window, {
-      url: APP,
-      isLeaving: () => state.leaving,
-      now: () => state.clock,
-    });
-    return { now: crashed.state, app: crashed.app, onChange: crashed.onChange };
-  })();
+  const {
+    state: now,
+    app,
+    ready: readyApp,
+    onChange,
+  } = reopenCrashedPage(page.window, {
+    url: APP,
+    isLeaving: () => state.leaving,
+    now: () => state.clock,
+  });
   const changes: string[] = [];
   onChange((next) => changes.push(next));
   const opened: string[] = [];
   page.events.on("did-start-navigation", ({ url }: { url: string }) => {
     if (url !== APP) opened.push(url);
   });
-  return { ...page, state, now, app, changes, opened };
+  return { ...page, state, now, app, readyApp, changes, opened };
 }
 
 let errors: unknown[][] = [];
@@ -55,6 +57,11 @@ const crashes = async (page: Page) => {
   await nextTick();
 };
 const reloads = (page: Page) => page.start(APP);
+const breaksOff = async (page: Page) => {
+  page.commit();
+  page.breakOff();
+  await nextTick();
+};
 const fails = async (page: Page) => {
   page.fail();
   page.ready();
@@ -121,56 +128,62 @@ test("from the sentence a person opens the page, which then counts as the page a
 
 // The table above PageState, row by row, and orders in which Electron tells of the same thing.
 for (const [what, steps, states] of [
-  ["it loads, and is reloaded", [loads, reloads, loads], []],
-  ["it crashes and comes back", [loads, crashes, loads], ["returning", "app"]],
-  ["it crashes while it loads for the first time", [crashes, loads], ["returning", "app"]],
+  ["it loads, and is reloaded", [loads, reloads, loads], ["app", "returning", "app"]],
+  ["it crashes and comes back", [loads, crashes, loads], ["app", "returning", "app"]],
+  ["it crashes while it loads for the first time", [crashes, loads], ["app"]],
   [
     "it crashes again while it comes back",
-    [crashes, ({ commit }) => commit(), crashes, loads],
-    ["returning", "sentence"],
+    [loads, crashes, ({ commit }) => commit(), crashes, loads],
+    ["app", "returning", "sentence"],
   ],
   [
     "its button is clicked",
     [crashes, crashes, loads, reloads, loads],
-    ["returning", "sentence", "returning", "app"],
+    ["sentence", "returning", "app"],
   ],
   [
     "its button is clicked, and the load is given up",
     [crashes, crashes, loads, reloads, ({ giveUp }) => giveUp()],
-    ["returning", "sentence", "returning", "sentence"],
+    ["sentence"],
   ],
   [
     "the page with the button crashes",
     [crashes, crashes, loads, crashes],
-    ["returning", "sentence", "nothing"],
+    ["sentence", "returning", "nothing"],
   ],
   [
     "the page with the button crashes while it loads",
     [crashes, crashes, ({ commit }) => commit(), crashes],
-    ["returning", "sentence", "nothing"],
+    ["nothing"],
   ],
   [
     "it is reloaded when nothing was left",
     [crashes, crashes, loads, crashes, reloads, loads],
-    ["returning", "sentence", "nothing", "returning", "app"],
+    ["sentence", "returning", "nothing", "returning", "app"],
   ],
-  ["the load that brings it back fails", [crashes, fails], ["returning", "nothing"]],
+  ["the load that brings it back fails", [crashes, fails], ["nothing"]],
   [
     "the load that brings it back ends without a page",
     [crashes, ({ giveUp }) => giveUp()],
-    ["returning", "nothing"],
+    ["nothing"],
   ],
   [
     "the page with the button does not load, and is reloaded",
     [crashes, crashes, fails, ({ start }) => start(AGAIN), loads, reloads, loads],
-    ["returning", "sentence", "nothing", "sentence", "returning", "app"],
+    ["nothing", "returning", "sentence", "returning", "app"],
   ],
   ["the first load fails", [fails], ["nothing"]],
-  ["a reload fails", [loads, reloads, fails], ["nothing"]],
+  ["a reload fails", [loads, reloads, fails], ["app", "returning", "nothing"]],
+  ["a reload is given up", [loads, reloads, ({ giveUp }) => giveUp()], ["app"]],
+  [
+    "the page of a reload breaks off halfway, and is reloaded",
+    [loads, reloads, breaksOff, reloads, loads],
+    ["app", "returning", "nothing", "returning", "app"],
+  ],
   [
     "it is reloaded after a load failed",
     [crashes, fails, reloads, loads],
-    ["returning", "nothing", "returning", "app"],
+    ["nothing", "returning", "app"],
   ],
   [
     "a load fails while a newer one goes on",
@@ -185,7 +198,7 @@ for (const [what, steps, states] of [
       },
       loads,
     ],
-    ["returning", "app"],
+    ["app"],
   ],
   [
     "a load of the same address fails while a newer one goes on",
@@ -198,7 +211,31 @@ for (const [what, steps, states] of [
       ({ ready, finish }) => (ready(), finish()),
       loads,
     ],
-    [],
+    ["app", "returning", "app"],
+  ],
+  [
+    "a page of the same address breaks off, which is told after a newer one took its place",
+    [
+      loads,
+      reloads,
+      reloads,
+      ({ commitOlder, commit }) => (commitOlder(), commit()),
+      ({ breakOffReplaced }) => breakOffReplaced(),
+      nextTick,
+      ({ ready, finish }) => (ready(), finish()),
+    ],
+    ["app", "returning", "app"],
+  ],
+  [
+    "the same is told once the newer one is ready",
+    [
+      crashes,
+      reloads,
+      ({ commitOlder, commit, ready }) => (commitOlder(), commit(), ready()),
+      ({ breakOffReplaced }) => breakOffReplaced(),
+      ({ finish }) => finish(),
+    ],
+    ["app"],
   ],
   [
     "the failure of an older load is told after a newer one has loaded",
@@ -209,18 +246,7 @@ for (const [what, steps, states] of [
       nextTick,
       ({ events }) => events.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", ONCE, true),
     ],
-    ["returning", "app"],
-  ],
-  [
-    "the failure of an older load is told while a newer one still finishes",
-    [
-      crashes,
-      reloads,
-      ({ commit, ready }) => (commit(), ready()),
-      ({ events }) => events.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", ONCE, true),
-      ({ finish }) => finish(),
-    ],
-    ["returning", "app"],
+    ["app"],
   ],
 ] as const satisfies readonly (readonly [string, readonly ((page: Page) => unknown)[], unknown])[])
   test(`what the window has when ${what}`, async () => {
@@ -228,7 +254,8 @@ for (const [what, steps, states] of [
     for (const step of steps) await step(page);
     await nextTick();
     expect(page.changes).toEqual(states);
-    expect(page.now()).toBe(states.at(-1) ?? "app");
+    expect(page.now()).toBe(states.at(-1));
+    expect(page.app()).toBe(page.readyApp());
     expect(page.app() !== undefined).toBe(page.now() === "app");
   });
 
@@ -237,7 +264,25 @@ test("the app is there before its pictures are", async () => {
   await crashes(page);
   page.commit();
   page.ready();
-  expect(page.changes).toEqual(["returning", "app"]);
+  expect(page.changes).toEqual(["app"]);
+});
+
+test("a page is ready when its own scripts have run, not those of the page before", async () => {
+  const page = open();
+  loads(page);
+  reloads(page);
+  // Until the next one takes its place, the page before is the one a person sees.
+  expect(page.readyApp()).toBe(page.app());
+  reloads(page);
+  page.commitOlder();
+  page.commit();
+  page.readyReplaced();
+  expect(page.now()).toBe("returning");
+  expect(page.app()?.isThere()).toBe(true);
+  expect(page.readyApp()).toBeUndefined();
+  page.ready();
+  expect(page.readyApp()).toBe(page.app());
+  expect(page.changes).toEqual(["app", "returning", "app"]);
 });
 
 test("the page with the button does not count as the app when it finishes after the click", async () => {
@@ -249,7 +294,7 @@ test("the page with the button does not count as the app when it finishes after 
   page.ready();
   page.finish();
   await nextTick();
-  expect(page.now()).toBe("returning");
+  expect(page.now()).toBe("sentence");
   expect(page.app()).toBeUndefined();
   loads(page);
   expect(page.now()).toBe("app");
@@ -261,7 +306,7 @@ test("a window has nothing when the load that brings it back is refused before i
   page.contents.loadURL = () => Promise.reject(new Error("ERR_INVALID_URL"));
   await crashes(page);
   await nextTick();
-  expect(page.changes).toEqual(["returning", "nothing"]);
+  expect(page.changes).toEqual(["app", "returning", "nothing"]);
 });
 
 test("a load that was given up, and what a frame does, change nothing", async () => {
@@ -276,28 +321,30 @@ test("a load that was given up, and what a frame does, change nothing", async ()
   ])
     page.events.emit("did-start-navigation", { url: AGAIN, ...how });
   await nextTick();
-  expect(page.changes).toEqual([]);
-  expect(page.app()).toBe(app);
+  expect(page.changes).toEqual(["app"]);
+  expect(page.readyApp()).toBe(app);
 });
 
 test("a page that somebody reloads right after its crash is not opened twice", async () => {
   const page = open();
+  loads(page);
   page.crash();
   reloads(page);
   await nextTick();
   expect(page.opened).toEqual([]);
-  expect(page.changes).toEqual(["returning"]);
+  expect(page.changes).toEqual(["app", "returning"]);
 });
 
 test("nothing is opened while the app quits", async () => {
   const page = open();
+  loads(page);
   // It can also start to quit right after the crash.
   page.crash();
   page.state.leaving = true;
   await nextTick();
   await crashes(page);
   expect(page.opened).toEqual([]);
-  expect(page.changes).toEqual(["returning"]);
+  expect(page.changes).toEqual(["app", "returning"]);
 });
 
 test("a window that closes is not opened again and has nothing more to tell", async () => {
@@ -309,6 +356,7 @@ test("a window that closes is not opened again and has nothing more to tell", as
     "the moment after it",
   ] as const) {
     const page = open();
+    loads(page);
     if (last === "before the crash") {
       page.close();
       page.crash();
@@ -335,7 +383,7 @@ test("a window that closes is not opened again and has nothing more to tell", as
       before,
       last.endsWith("crash") ? 0 : 1,
     ]);
-    expect(before).toEqual(last === "before the crash" ? [] : ["returning"]);
+    expect(before).toEqual(last === "before the crash" ? ["app"] : ["app", "returning"]);
   }
 });
 
@@ -393,7 +441,7 @@ async function follow(choose: (count: number) => number, length: number): Promis
   const onlyTheNewestIsThere = () => {
     const app = page.app();
     if (app && !pages.includes(app)) pages.push(app);
-    check("an app that is not there", (app !== undefined) <= (page.shows() === "app"));
+    check("an app that is not there", (app !== undefined) <= (page.here()?.kind === "app"));
     check(
       "two pages at once",
       pages.every((each) => each === app || !each.isThere()),
@@ -410,8 +458,13 @@ async function follow(choose: (count: number) => number, length: number): Promis
       told.push(`=${change}`);
       if (change === "nothing")
         check("nothing too early", page.shows() === "nothing" && !page.isLoading());
-      if (change === "app") check("app too early", page.shows() === "app");
     }
+    // At every moment, and not only in the end: the app counts exactly while it runs.
+    if (!page.is.closed)
+      check(
+        `${page.now()} while the app ${page.runsApp() ? "runs" : "does not run"}`,
+        (page.now() === "app") === page.runsApp(),
+      );
     if (page.is.closed) closedAt ??= page.changes.length;
     onlyTheNewestIsThere();
   }

@@ -35,6 +35,7 @@ function standInStore() {
   const states = new Set<(state: DesktopAppState) => void>();
   const transcripts = new Set<() => void>();
   const updates = new Set<(update: never) => void>();
+  let activations = 0;
   const reads: (() => void)[] = [];
   const listen = <T>(listeners: Set<T>, listener: T) => {
     listeners.add(listener);
@@ -55,13 +56,15 @@ function standInStore() {
     subscribeToSelectedTranscript: (listener) => listen(transcripts, listener),
     subscribeToExtensionUi: (listener) => listen(updates, listener as never),
     emit: () => states.forEach((listener) => listener(state)),
-    handleWindowActivation: () => {},
+    handleWindowActivation: () => void (activations += 1),
   };
   return {
     owner,
     reads,
     record,
     state: () => state,
+    /** How often a person came to a window, and so saw what is in it. */
+    activations: () => activations,
     /** The agent goes on: another row, and everybody is told. */
     goOn: () => {
       rows = [...rows, { id: `row-${rows.length}` }];
@@ -93,7 +96,7 @@ function open() {
       wasSent: false,
       wrong: [] as string[],
     };
-    page.events.on("dom-ready", () => {
+    page.frame.on("dom-ready", () => {
       if (page.shows() !== "app") return;
       Object.assign(app, {
         transcript: store.record(),
@@ -303,13 +306,37 @@ test("a window counts as showing its thread until nothing is left, and is seen o
   await crash(page);
   expect([page.state(), ...counts()]).toEqual(["nothing", 0, false, false]);
   // The small bar hears of it too, so an empty window does not stay one.
-  expect(viewChanges()).toBe(before + 3);
+  expect(viewChanges()).toBe(before + 4);
+});
+
+test("an answer between two pages is not seen before the next one is ready, and then it is", async () => {
+  const { store, windows, add } = open();
+  const page = add(1);
+  page.is.focused = true;
+  for (const leave of [() => page.start(APP), () => crash(page)]) {
+    await load(page);
+    await leave();
+    page.commit();
+    // It is there, but a person sees nothing in it, and it does not listen yet.
+    expect(windows.pageOf(page.contents)?.isThere()).toBe(true);
+    expect(windows.readyPageOf(page.window)).toBeUndefined();
+    expect(windows.viewed()).toBeNull();
+    expect(windows.windowsShowing(THREAD)).toEqual([page.window]);
+    store.goOn();
+    const before = store.activations();
+    page.ready();
+    expect(windows.viewed()).toBe(page.window);
+    expect(store.activations()).toBe(before + 1);
+    expect(page.app.revision).toBe(store.state().revision);
+    page.finish();
+    page.start(APP);
+  }
 });
 
 test("a draft is asked for only where the app is, and not waited for once its page is gone", async () => {
   const { windows, add } = open();
   const page = add(1);
-  const flusher = new PendingComposerDraftFlusher(600_000, (contents) => windows.pageOf(contents));
+  const flusher = new PendingComposerDraftFlusher(600_000, (window) => windows.readyPageOf(window));
   await load(page);
   let done = 0;
   const flush = () => flusher.flush([page.window]).then(() => (done += 1));
@@ -330,16 +357,23 @@ test("a draft is asked for only where the app is, and not waited for once its pa
 
 /** Any order of what a window, the agent and slow reads can do. In the end the app shows it all. */
 async function follow(choose: (count: number) => number, length: number): Promise<void> {
-  const { store, add } = open();
+  const { store, windows, add } = open();
   const page = add(1);
   await load(page);
   await endReads(store);
   const told: string[] = [];
+  const goOn = () => {
+    // Without a window that counts, the person gets a notification instead.
+    const isSeen = windows.viewed() !== null;
+    store.goOn();
+    if (isSeen && !(page.runsApp() && page.app.revision === store.state().revision))
+      page.app.wrong.push("an answer counted as seen, and the app did not get it");
+  };
   for (let step = 0; step < length; step += 1) {
     const steps: [string, () => unknown][] = [
       ...stepsOf(page, APP),
       ["tick", nextTick],
-      ["the agent goes on", store.goOn],
+      ["the agent goes on", goOn],
     ];
     if (store.reads.length > 0) steps.push(["oldest read ends", () => store.reads.shift()!()]);
     if (store.reads.length > 1) steps.push(["newest read ends", () => store.reads.pop()!()]);

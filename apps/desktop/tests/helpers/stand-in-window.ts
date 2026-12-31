@@ -3,6 +3,9 @@ import type { BrowserWindow } from "electron";
 
 interface StandInDocument {
   readonly kind: "app" | "sentence" | "error";
+  readonly address: string;
+  /** Its answer ended halfway, so its scripts never run. */
+  isBroken: boolean;
   isReady: boolean;
   isFinished: boolean;
 }
@@ -13,9 +16,10 @@ export const nextTick = () => new Promise<void>((resolve) => setImmediate(resolv
 
 /**
  * A window whose page loads, fails, crashes and closes step by step, and tells of it in the orders
- * that Electron 37 was seen to use. Three of them are easy to miss: a load can commit or fail after
- * a newer one began, `loadURL` is then rejected for a load that goes on, and a window that closes is
- * destroyed before its contents are.
+ * that Electron 37 was seen to use. Four of them are easy to miss: a load can commit or fail after
+ * a newer one began, `loadURL` is then rejected for a load that goes on, a page can be told to be
+ * ready or broken after the next one took its place, and a window that closes is destroyed before
+ * its contents are.
  */
 export function openStandInWindow(url: string, id = 1) {
   const contents = new EventEmitter();
@@ -24,6 +28,8 @@ export function openStandInWindow(url: string, id = 1) {
   /** The load on its way, and the one it took over from, which can still end. */
   let pending: string | undefined;
   let older: string | undefined;
+  /** The address of a page that gave way before it was ready. It can still tell of itself. */
+  let replaced: string | undefined;
   const is = { crashed: false, closed: false, contentsGone: false, focused: false };
   let onSend = (_channel: string, _value: unknown) => {};
 
@@ -41,15 +47,19 @@ export function openStandInWindow(url: string, id = 1) {
       isSameDocument: false,
     });
   };
-  const put = (kind: StandInDocument["kind"]) => {
-    here = { kind, isReady: false, isFinished: false };
+  const put = (kind: StandInDocument["kind"], address: string) => {
+    replaced = here && !here.isReady && !here.isBroken ? here.address : undefined;
+    here = { kind, address, isBroken: false, isReady: false, isFinished: false };
+    is.crashed = false;
   };
+  const tellBroken = (address: string) =>
+    contents.emit("did-fail-load", {}, -355, "ERR_INCOMPLETE_CHUNKED_ENCODING", address, true);
   const commit = (address: string) => {
-    put(kindOf(address));
+    put(kindOf(address), address);
     contents.emit("did-navigate", {}, address, 200, "");
   };
   const fail = (address: string) => {
-    put("error");
+    put("error", address);
     contents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", address, true);
   };
   /** Settled by whatever Electron tells next, whichever load that is about. */
@@ -89,11 +99,21 @@ export function openStandInWindow(url: string, id = 1) {
       return contents;
     },
   });
+  // Tells only of the page that is there, while the contents tell of every page.
+  const mainFrame = new EventEmitter();
+  Object.defineProperty(mainFrame, "origin", {
+    // Chromium gives its error page an origin of its own, and so does a window that is still empty.
+    get: () => {
+      if (is.crashed || is.contentsGone) throw new Error("Render frame was disposed");
+      return here === undefined || here.kind === "error" ? "null" : "file://";
+    },
+  });
   Object.assign(contents, {
     id,
     isDestroyed: () => is.contentsGone,
     isCrashed: () => is.crashed,
     isLoadingMainFrame: isLoading,
+    mainFrame,
     loadURL,
     send: (channel: string, value: unknown) => {
       sent.push({ channel, value });
@@ -107,6 +127,7 @@ export function openStandInWindow(url: string, id = 1) {
     window: window as unknown as BrowserWindow,
     contents: contents as unknown as BrowserWindow["webContents"],
     events: contents,
+    frame: mainFrame,
     is,
     sent,
     onSend: (listener: typeof onSend) => {
@@ -114,10 +135,13 @@ export function openStandInWindow(url: string, id = 1) {
     },
     /** What a person would find in the window. */
     shows: (): "app" | "sentence" | "nothing" =>
-      here === undefined || here.kind === "error" ? "nothing" : here.kind,
+      here === undefined || here.isBroken || here.kind === "error" ? "nothing" : here.kind,
+    /** Whether the app in it runs, so that a person sees it and what is sent arrives. */
+    runsApp: () => here?.kind === "app" && here.isReady,
     here: () => here,
     pending: () => pending,
     older: () => older,
+    replaced: () => replaced,
     isLoading,
     start,
     commit: () => {
@@ -141,6 +165,23 @@ export function openStandInWindow(url: string, id = 1) {
       older = undefined;
       fail(address);
     },
+    /** The answer of the page that is there ends halfway. */
+    breakOff: () => {
+      const { address } = here!;
+      here!.isBroken = here!.isFinished = true;
+      tellBroken(address);
+      stopIfDone();
+    },
+    /** The same of the page before, told only now. Or it was ready just before it gave way. */
+    breakOffReplaced: () => {
+      const address = replaced!;
+      replaced = undefined;
+      tellBroken(address);
+    },
+    readyReplaced: () => {
+      replaced = undefined;
+      contents.emit("dom-ready");
+    },
     /** The load on its way ends without a page of its own. */
     giveUp: () => {
       pending = older = undefined;
@@ -148,6 +189,7 @@ export function openStandInWindow(url: string, id = 1) {
     },
     ready: () => {
       here!.isReady = true;
+      mainFrame.emit("dom-ready");
       contents.emit("dom-ready");
     },
     finish: () => {
@@ -183,7 +225,7 @@ export async function settleWindow(page: StandInWindow): Promise<void> {
     quiet = page.isLoading() && !page.is.closed ? 0 : quiet + 1;
     if (page.is.closed) continue;
     if (page.pending()) page.commit();
-    if (page.here()?.isReady === false) page.ready();
+    if (page.here()?.isReady === false && !page.here()!.isBroken) page.ready();
     if (page.here()?.isFinished === false) page.finish();
   }
 }
@@ -198,9 +240,16 @@ export function stepsOf(page: StandInWindow, url: string): [string, () => unknow
       ["late crash", page.crash],
       ["late reload", () => page.start(url)],
       ["late stop", page.giveUp],
+      ...(page.replaced() === undefined
+        ? []
+        : ([
+            ["late break", page.breakOffReplaced],
+            ["late ready", page.readyReplaced],
+          ] as [string, () => unknown][])),
     ];
   }
   const here = page.here();
+  const isUnfinished = here?.isReady === false && !here.isBroken;
   const steps: [string, (() => unknown) | false | undefined][] = [
     ["reload", () => page.start(url)],
     ["commit", page.pending() !== undefined && page.commit],
@@ -208,7 +257,10 @@ export function stepsOf(page: StandInWindow, url: string): [string, () => unknow
     ["give up", page.pending() !== undefined && page.giveUp],
     ["older commit", page.older() !== undefined && page.commitOlder],
     ["older fail", page.older() !== undefined && page.failOlder],
-    ["ready", here?.isReady === false && page.ready],
+    ["break", isUnfinished && here.kind !== "error" && page.breakOff],
+    ["older break", page.replaced() !== undefined && page.breakOffReplaced],
+    ["older ready", page.replaced() !== undefined && page.readyReplaced],
+    ["ready", isUnfinished && page.ready],
     ["finish", here?.isReady && !here.isFinished && page.finish],
     ["crash", (here ?? page.pending()) !== undefined && page.crash],
     ["close", page.close],
