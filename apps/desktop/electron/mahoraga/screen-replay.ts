@@ -686,11 +686,11 @@ export function replayGuard() {
         // ends one run, leaving the next free to join only later input.
         const seen = new Set<string>();
         const run: string[] = [];
+        const ansi: string[] = [];
         const finish = () => {
           if (!run.length) return;
           const text = run.join("");
-          // Keep the ANSI fallback alongside the requested glyphs.
-          const fallback = reading === "us" ? text : text.replaceAll("+", "=");
+          const fallback = ansi.join("");
           if (run.length > 1 && !seen.has(text)) {
             seen.add(text);
             if (reading === "us") keys.push(exact(text));
@@ -699,11 +699,16 @@ export function replayGuard() {
           }
           combine(keys, [text, text, fallback, fallback]);
           run.length = 0;
+          ansi.length = 0;
         };
         for (const key of presses) {
           const glyph = printable.get(key);
-          if (glyph !== undefined) run.push(glyph);
-          else {
+          if (glyph !== undefined) {
+            run.push(glyph);
+            // Only a bare Plus can fall back to Equal. A plus produced by
+            // Shift+Equal must stay intact even next to a bare Plus.
+            ansi.push(key === "+" ? "=" : glyph);
+          } else {
             finish();
             edits.length = 0;
           }

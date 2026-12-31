@@ -880,6 +880,10 @@ test("shifted punctuation protects the exact US edit without removing the symbol
     [["key rightshift+a+spacebar+1", "keypress ⇧+b"], "A !B", ["A B", "A 1B"]],
     [['type "Hi"', "press shift+1", "key i"], "Hi!i", ["Hii", "Hi1i"]],
     [["press shift+a+equals+b"], "A+B", ["A=B", "AB"]],
+    [["press plus", "press shift+2"], "=@", ["=2", "+2"]],
+    [["press plus", "press shift+2"], "+@", ["=2", "+2"]],
+    [["press shift+equals", "press plus", "press shift+2"], "+=@", ["==@", "=+@"]],
+    [["press shift+2", "press a+plus"], "@a=", ["2a=", "a=@"]],
     [["press shift+a+2+slash+3+b"], "A@?#B", ["A@#B", "A2/3B"]],
     [["press shift+1+2+3+4+5+6+7+8+9+0"], "!@#$%^&*()", ["1234567890"]],
   ] as const) {
