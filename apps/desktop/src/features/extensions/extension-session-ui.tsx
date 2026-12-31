@@ -420,7 +420,7 @@ const OTHER_WINDOW = "[aria-modal='true']";
 const isCovered = (dialog: HTMLElement | null) =>
   Array.from(document.querySelectorAll(OTHER_WINDOW)).some((other) => other !== dialog);
 
-function useIsInFront(dialogRef: RefObject<HTMLElement | null>): boolean {
+export function useIsInFront(dialogRef: RefObject<HTMLElement | null>): boolean {
   // Known from the start, so that it never takes the keyboard from a window over it.
   const [isInFront, setIsInFront] = useState(() => !isCovered(null));
   useLayoutEffect(() => {
@@ -462,7 +462,7 @@ const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Fn", "
  * of a double-click, a word being typed, a key held down, or a click made while the app was too
  * busy to show the question. Every such press starts the wait again.
  */
-function useOwnPresses(
+export function useOwnPresses(
   dialogRef: RefObject<HTMLElement | null>,
   requestId: string,
   /** Whether all of the question is on the page. A very long one takes a while. */

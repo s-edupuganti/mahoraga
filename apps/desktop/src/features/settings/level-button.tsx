@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { effectivePermissionLevel } from "../../../contracts/desktop-state";
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
-import { isHeldPress, LevelMenu, type LevelMenuView } from "./level-menu";
+import { isHeldPress } from "./drive-step";
+import { LevelMenu, type LevelMenuView } from "./level-menu";
 import type { PermissionLevelState } from "./permission-level-picker";
 import { takesSecondStep } from "./permission-levels";
 

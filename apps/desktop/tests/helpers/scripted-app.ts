@@ -51,13 +51,13 @@ export async function scriptedApp(
       },
     }),
   );
-  const launch = (level?: string) =>
+  const launch = (level?: string, env: Readonly<Record<string, string>> = {}) =>
     launchDesktop(userDataDir, {
       agentDir,
       initialWorkspaces: [workspace],
       scrubProviderEnv: true,
       testMode: "background",
-      envOverrides: { MAHORAGA_LEVEL: level },
+      envOverrides: { MAHORAGA_LEVEL: level, ...env },
     });
   const ask = async (window: Page, files: string) => {
     const composer = window.getByTestId("composer");
