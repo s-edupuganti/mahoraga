@@ -1186,6 +1186,8 @@ export class SessionSupervisor {
     const holder = this.sessionHolder(file);
     if (holder === "released") return;
     if (holder === "other") throw new Error("Another copy of the app has this chat open now.");
+    // One that an extension just began has no file yet, and without it nobody finds what waits.
+    if (kept.leaving.length > 0 || kept.waiting.length > 0) forcePersistPiSession(manager);
     saveQueue(file, kept);
     record.keptMessages = kept;
   }

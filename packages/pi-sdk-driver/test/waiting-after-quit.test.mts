@@ -443,6 +443,14 @@ await test("an extension's new thread gets what waits, and the one that was left
   assert.equal(existsSync(`${left}.queue`), false);
   const file = (await thread.driver().getSessionFilePath(now))!;
   assert.match(readFileSync(`${file}.queue`, "utf8"), /"A"/);
+  // Nothing was said in the new one yet, and it is there again all the same.
+  await thread.restart();
+  const { queuedMessages } = await thread.driver().openSession(now);
+  assert.deepEqual(
+    queuedMessages?.map(({ text, leftOver }) => [text, leftOver]),
+    [["A", "notSent"]],
+  );
+  await thread.driver().closeSession(now);
 });
 
 await test("a fork has nothing that waits, and its thread keeps it", async (t) => {
@@ -509,11 +517,11 @@ await test("a second copy of the app does not get what waits, and changes nothin
   await writeFile(`${file}.lease`, JSON.stringify(lease));
 });
 
-/** A disk on which no waiting message finds room. */
-function noRoomForQueue(t: TestContext) {
+/** A disk on which no waiting message finds room, or no file that starts in this way. */
+function noRoomForQueue(t: TestContext, start = '{"version"') {
   const real = fs.writeFileSync;
   const full = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof real>) => {
-    if (String(args[1]).startsWith('{"version"')) {
+    if (String(args[1]).startsWith(start)) {
       real(args[0], String(args[1]).slice(0, 20));
       throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
     }
@@ -528,6 +536,35 @@ function noRoomForQueue(t: TestContext) {
   t.after(free);
   return free;
 }
+
+await test("what waits stays with the thread before when an extension's new one finds no room", async (t) => {
+  const thread = await working(t, (pi) => {
+    pi.registerCommand("fresh", {
+      handler: async (_args, ctx) => {
+        await ctx.newSession();
+      },
+    });
+  });
+  await thread.queue("A", { id: "a" });
+  await thread.restart();
+  const left = await thread.file();
+  const free = noRoomForQueue(t, '{"type":"session"');
+  assert.equal(await thread.send("/fresh"), "sent");
+  await until(() => thread.notices.length > 0);
+  assert.match(thread.notices[0]!, /no room left on the disk.*not saved/i);
+  assert.match(readFileSync(`${left}.queue`, "utf8"), /"A"/);
+  free();
+  // Half a file would keep Pi from making it with the first message.
+  const now = thread.snapshot()!.ref;
+  const file = (await thread.driver().getSessionFilePath(now))!;
+  const saved = () => (existsSync(file) ? readFileSync(file, "utf8") : "");
+  const third = thread.driver().sendUserMessage(now, { text: "Third" });
+  await until(() => saved().includes("Third"));
+  assert.equal((JSON.parse(saved().split("\n")[0]!) as { readonly type: string }).type, "session");
+  await thread.driver().closeSession(now);
+  await third.catch(() => undefined);
+  assert.match(readFileSync(`${file}.queue`, "utf8"), /"A"/);
+});
 
 await test("on a full disk what waits is sent as usual, and the person is told that it is not saved", async (t) => {
   const thread = await working(t);
