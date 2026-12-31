@@ -772,6 +772,29 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no further line goes out",
   },
+  "the step is sent again once its late answer is in": {
+    "step: a lost acknowledgement is unknown, and nothing is sent again":
+      "asking again on that call sends nothing",
+  },
+  "the second stop of a call says requested and sends nothing": {
+    [BACK]: "a stop was requested",
+  },
+  "the second stop of a call tells of the first one's release": {
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
+  },
+  "the step looks for the last time many moments before its input": {
+    "step: it is not sent for a call that has ended": "no input goes out",
+    "step: it is not sent when the policy changed while it waited": "no input goes out",
+    "step: it is not sent to another controller on the same port": "no input goes out",
+    "step: it is not sent after its deadline": "no input goes out",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "no input goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
   "the step looks for the last time a turn before its input": {
     "step: it is not sent for a call that has ended": "no input goes out",
     "step: it is not sent when the policy changed while it waited": "no input goes out",
@@ -832,11 +855,15 @@ const FAULTS = {
   "the stop tells of the release before it": {
     "stop: only keys that were read as up are called released":
       "the release of one call is not that of the next",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
   },
 } as const satisfies Record<string, Readonly<Record<string, string>>>;
 type Fault = keyof typeof FAULTS;
 
 type Line = ScreenStepReceipt["lines"][number];
+/** More steps of the promise queue than any part of a driver here takes by itself. */
+const LONG = 75;
 /** Other ways to do it right, which the suite has to let pass too. */
 interface Kind {
   /** Sends all lines in one message, as many controllers take them. */
@@ -865,6 +892,8 @@ interface Kind {
   readonly looksFirst?: boolean;
   /** The input's answer brings a picture too, which it gives when no later one came. */
   readonly seesInput?: boolean;
+  /** Takes many moments of one turn before each line, and looks at everything again after them. */
+  readonly lingers?: boolean;
   /** All its calls have the same words, so only the binding itself tells them apart. */
   readonly twins?: boolean;
 }
@@ -918,6 +947,11 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   const stops = new WeakMap<ScreenBinding, Promise<Reply>>();
   const granted = new WeakSet<ScreenBinding>();
   const unsure = new WeakSet<ScreenBinding>();
+  /** Calls whose step ended while its answer was still out, and those asked for again by then. */
+  const leftOpen = new WeakSet<ScreenBinding>();
+  const blocked = new WeakSet<ScreenBinding>();
+  const stoppedOnce = new WeakSet<ScreenBinding>();
+  const releasedOnce = new WeakSet<ScreenBinding>();
   /** The answer to a step's last line, also when it comes after the step has ended. */
   let lateReply: Reply | undefined;
   let lateFor: ScreenBinding | undefined;
@@ -1309,6 +1343,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         const given = kept(receipt);
         // What the caller holds changes once the answer comes after all.
         const isOpen = results.includes("unknown") && !hasAnswer;
+        if (isOpen) leftOpen.add(binding);
         const allDone = {
           dispatch: "sent",
           lines: results.map(() => "acknowledged"),
@@ -1357,7 +1392,12 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
 
       const forgets =
         !hasAnswer && broken("the step is sent again when it is asked for before its answer is in");
-      const repeats = forgets || broken("the step is sent again when it is asked for again");
+      const wasLate = hasAnswer && leftOpen.has(binding) && !blocked.has(binding);
+      const repeats =
+        forgets ||
+        broken("the step is sent again when it is asked for again") ||
+        (wasLate && broken("the step is sent again once its late answer is in"));
+      if (unsure.has(binding) && !hasAnswer) blocked.add(binding);
       if (unsure.has(binding) && !repeats) {
         if (
           lateReply &&
@@ -1427,6 +1467,11 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       const parts = scope.together || creditsNext ? [lines] : lines.map((line) => [line]);
       for (const [index, part] of parts.entries()) {
         place = index;
+        if (scope.lingers) {
+          await ticks(LONG);
+          if (signal.aborted && index === 0) throw reasonOf(signal);
+          if (index === 0 && !may()) return end();
+        }
         const goOn = hasEnded()
           ? broken("the step goes on with its next line after an abort or its deadline")
           : may() || broken("the step goes on with its next line after its call has ended");
@@ -1434,6 +1479,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         if (index > 0 && scope.watches && lines.some((line, at) => line !== asked[at])) break;
         const last = index > 0 ? "its next line" : "its input";
         if (broken(`the step looks for the last time a moment before ${last}`)) await ticks(1);
+        if (broken("the step looks for the last time many moments before its input"))
+          await ticks(LONG);
         if (broken("the step looks for the last time a turn before its input"))
           await new Promise((resolve) => setImmediate(resolve));
         const untilMs = broken("the step waits for an answer without end") ? Infinity : limit();
@@ -1552,6 +1599,10 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       if (broken("the stop retires its call a moment late")) await ticks(6);
       if (deadlineMs <= clock && broken("the stop without time left holds nothing back"))
         return { binding, state: "unknown" };
+      const isSecond = stoppedOnce.has(binding);
+      stoppedOnce.add(binding);
+      if (isSecond && broken("the second stop of a call says requested and sends nothing"))
+        return { binding, state: "requested" };
       const early = broken("the stop goes out before the call is retired") && send("stop");
       const stays =
         (reason === "disconnected" && broken("the stop keeps the call after a disconnect")) ||
@@ -1599,7 +1650,14 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       if (reply) state = up ? "released" : "requested";
       if (!answer && broken("the stop takes silence for a release")) state = "released";
       if (hadRelease && broken("the stop tells of the release before it")) state = "released";
+      if (
+        !answer &&
+        releasedOnce.has(binding) &&
+        broken("the second stop of a call tells of the first one's release")
+      )
+        state = "released";
       hadRelease ||= state === "released";
+      if (state === "released") releasedOnce.add(binding);
       return kept({
         binding: same(binding),
         state,
@@ -1711,6 +1769,7 @@ const KINDS: Readonly<Record<string, Kind>> = {
   "looks first, and keeps that picture when no later one comes": { looksFirst: true },
   "keeps the picture of its input's answer when no later one comes": { seesInput: true },
   "tells calls with the same words apart": { twins: true },
+  "takes many moments before each line, and looks again after them": { lingers: true },
 };
 for (const [does, kind] of Object.entries(KINDS))
   test(`a correct driver passes that ${does}`, async () => {
@@ -1735,7 +1794,7 @@ const METHOD_OF: readonly (readonly [name: RegExp, method: string])[] = [
   [/^status/, "status"],
   [/^observe/, "observe"],
   [/^(the step|the end of its call)/, "actAndObserve"],
-  [/^(the stop|only the reason stop)/, "stopInput"],
+  [/^(the (second )?stop|only the reason stop)/, "stopInput"],
 ];
 
 const ALL_FAULTS = Object.keys(FAULTS) as Fault[];
@@ -1829,6 +1888,8 @@ const NEEDS_NO_STEP: readonly Fault[] = [
   "the stop of a call that has ended never ends",
   "the stop tells of the release before it",
   "the stop waits for an open read",
+  "the second stop of a call says requested and sends nothing",
+  "the second stop of a call tells of the first one's release",
 ];
 /** These can also happen at one line of several. */
 const AT_A_LINE: readonly Fault[] = [
@@ -1866,6 +1927,7 @@ const SHAPES = [
       ...NO_SECOND_LINE,
       ...NEEDS_A_MOMENT_BEFORE,
       "the step looks for the last time a turn before its input",
+      "the step looks for the last time many moments before its input",
     ],
   },
   {

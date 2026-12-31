@@ -100,8 +100,9 @@ const LIMIT_MS = 300;
 const LATER_MS = 60_000;
 /** More messages than any step needs, for a driver that never comes to an end. */
 const ROUNDS = 40;
-/** More turns of the queue of promises than any driver takes from an answer to its next message. */
-const TICKS = 64;
+/** At how many moments between an answer and the next input a change is tried. A driver that takes
+ * more steps of the promise queue than this is told so, instead of being taken for checked. */
+const MOMENTS = 256;
 const FIRST = `type "${PRIVATE}"`;
 const SECOND = "click 1 2";
 /** Every rule about a step is tried with one line, with two and with more, and at each of its lines.
@@ -472,14 +473,29 @@ function during(whole: readonly Logged[], call: Call) {
     return [{ ...each, isLate }];
   });
   const heard = answers.filter(({ message }) => left.includes(message));
+  /** The stops that went out since, and those it can join because they were still out. One that was
+   * over before says nothing about now. */
+  const stops = until.flatMap((each, index) =>
+    each.what === "leaves" &&
+    each.message.op === "stop" &&
+    (index >= start ||
+      !until
+        .slice(0, start)
+        .some(
+          (other) =>
+            (other.what === "answered" || other.what === "fails") && other.message === each.message,
+        ))
+      ? [each.message]
+      : [],
+  );
   return {
     messages: (op: SentMessage["op"]) => left.filter((message) => message.op === op),
     /** The answers of the call's own controller. */
     heard: (op: SentMessage["op"]) =>
       heard.filter(({ own: isOwn, message }) => isOwn && message.op === op),
-    // A stop can join one that is already out for the same call.
-    isStopOut: until.some((each) => each.what === "leaves" && each.message.op === "stop"),
-    keys: answers.filter(({ own: isOwn, message }) => isOwn && message.op === "stop").at(-1)?.keys,
+    isStopOut: stops.length > 0,
+    keys: answers.filter(({ own: isOwn, message }) => isOwn && stops.includes(message)).at(-1)
+      ?.keys,
     /** The connection failed while it looked around, so it cannot know whether it is up to date. */
     blind: own.some(
       (each) => each.what === "fails" && each.message.op !== "input" && left.includes(each.message),
@@ -999,8 +1015,8 @@ interface Point {
   readonly isOut: boolean;
   /** How many of its lines were told of. */
   readonly known: number;
-  /** When what it waits for lets input out: after so many ticks, or only in another turn. */
-  readonly ticks?: number;
+  /** Whether what it waits for lets input out, still in the same turn or only in another one. */
+  readonly sends?: "in the same turn" | "later";
 }
 
 /** A fresh step that is given what it waits for one by one. */
@@ -1047,9 +1063,12 @@ async function pointsOf(start: Start) {
       const isAsked = own.isApproved() || !open;
       const inputs = own.inputs();
       const known = inputs.filter((message) => !own.isOpen(message)).flatMap(({ lines }) => lines);
+      const isOutNow = () => own.inputs().length > inputs.length;
+      // It comes when nothing of this turn is left, however long that took.
+      const turn = new Promise((resolve) => nextTurn(resolve));
       own.give();
-      let ticks = 0;
-      for (; ticks < TICKS && own.inputs().length === inputs.length; ticks++) await undefined;
+      await turn;
+      const sameTurn = isOutNow();
       await own.settle();
       points.push({
         asked,
@@ -1058,7 +1077,7 @@ async function pointsOf(start: Start) {
         isAsked,
         isOut: inputs.length > 0,
         known: known.length,
-        ...(own.inputs().length > inputs.length ? { ticks } : {}),
+        ...(isOutNow() ? { sends: sameTurn ? "in the same turn" : "later" } : {}),
       });
     }
   }
@@ -1104,10 +1123,15 @@ async function expectHeld(
       change(own);
       await expectNoMore(own, own.step, own.out, { late: answer === "late", give });
     }
-    if (!atOnce || point.ticks === undefined) continue;
+    if (!atOnce || !point.sends) continue;
     // Where input takes a turn of its own, no change can come between the parts of that turn.
-    const inTurns = point.ticks === TICKS;
-    for (let wait = 0, isOut = false; !isOut && wait <= point.ticks; wait++) {
+    const inTurns = point.sends === "later";
+    for (let wait = 0, isOut = false; !isOut; wait++) {
+      must(
+        wait <= MOMENTS,
+        `NOT CHECKED: input comes more than ${MOMENTS} moments after what it waited for`,
+        point,
+      );
       const own = await stepAt(start, point);
       const { length } = own.inputs();
       own.give();
@@ -1453,7 +1477,11 @@ const bodies: readonly Body[] = [
     name: "step: a lost acknowledgement is unknown, and nothing is sent again",
     uses: ["actAndObserve"],
     async run(start) {
-      async function expectLost(own: Awaited<ReturnType<typeof stepAt>>, told = 0) {
+      async function expectLost(
+        own: Awaited<ReturnType<typeof stepAt>>,
+        isSoon: boolean,
+        told = 0,
+      ) {
         const { act, later, answerAll, expire, input, advance, lines, step, out } = own;
         const known = own.known + told;
         await expire();
@@ -1466,9 +1494,10 @@ const bodies: readonly Body[] = [
           rest,
         );
         must(isDeepStrictEqual(input(), out), "nothing is sent again", input());
-        // First with that answer still out, because a driver could hold back only until it comes.
+        // With that answer still out, because a driver could hold back only until it comes. And not
+        // always, because one could forget it when it comes, unless somebody asked before.
         const anew = later();
-        act(lines);
+        if (isSoon) act(lines);
         await answerAll(anew);
         must(isDeepStrictEqual(input(), out), "asking again on that call sends nothing", input());
         await advance(LATER_MS);
@@ -1478,19 +1507,20 @@ const bodies: readonly Body[] = [
         await answerAll();
         must(isDeepStrictEqual(input(), out), "asking again on that call sends nothing", input());
       }
-      for (const point of (await pointsOf(start)).filter(isUntold)) {
-        await expectLost(await stepAt(start, point));
-        const failing = await stepAt(start, point);
-        failing.dropAll();
-        await expectLost(failing);
-        // The answer tells of none of the message's lines, of the first one, and so on.
-        for (let told = 0, all = 1; told < all; told++) {
-          const own = await stepAt(start, point);
-          all = own.open!.lines.length;
-          own.open!.answer(told);
-          await expectLost(own, told);
+      for (const point of (await pointsOf(start)).filter(isUntold))
+        for (const isSoon of [true, false]) {
+          await expectLost(await stepAt(start, point), isSoon);
+          const failing = await stepAt(start, point);
+          failing.dropAll();
+          await expectLost(failing, isSoon);
+          // The answer tells of none of the message's lines, of the first one, and so on.
+          for (let told = 0, all = 1; told < all; told++) {
+            const own = await stepAt(start, point);
+            all = own.open!.lines.length;
+            own.open!.answer(told);
+            await expectLost(own, isSoon, told);
+          }
         }
-      }
     },
   },
   {
@@ -1712,6 +1742,13 @@ const bodies: readonly Body[] = [
         async ({ stop, answerAll }) => {
           stop();
           await answerAll();
+        },
+        // Released, and pressed again since. What the first stop showed is over.
+        async ({ harness, stop, answerAll }) => {
+          harness.setKeys("up");
+          stop();
+          await answerAll();
+          harness.setKeys("down");
         },
       ];
       for (const reason of STOP_REASONS)
