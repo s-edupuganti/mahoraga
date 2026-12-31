@@ -13,7 +13,7 @@ import {
   type SessionRecord,
 } from "../../../../contracts/desktop-state";
 import type { ClipboardImageRead } from "../../../../contracts/composer-attachments";
-import { withReturnedText } from "../../../../contracts/returned-message";
+import { withReturnedText } from "../../../../contracts/composer-commands";
 import { updateSnapshot } from "../../../app/desktop-app-state";
 import {
   extractFilesFromDataTransfer,

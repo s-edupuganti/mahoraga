@@ -16,7 +16,6 @@ import {
   assertComposerAttachmentsAccepted,
   attachmentsWithRoom,
 } from "../../contracts/composer-attachments";
-import { withReturnedText } from "../../contracts/returned-message";
 import {
   formatSessionConfigStatus,
   composerSubmitNeedsSenderView,
@@ -24,6 +23,7 @@ import {
   incompleteComposerCommandMessage,
   parseComposerCommand,
   resolveRuntimeSlashCommand,
+  withReturnedText,
 } from "../../contracts/composer-commands";
 import {
   appendQueuedUserMessage,

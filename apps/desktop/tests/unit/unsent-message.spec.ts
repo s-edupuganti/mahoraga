@@ -5,8 +5,8 @@ import {
   attachmentsWithRoom,
   COMPOSER_IMAGE_MAX_BYTES,
 } from "../../contracts/composer-attachments";
+import { withReturnedText } from "../../contracts/composer-commands";
 import type { ComposerAttachment, QueuedComposerMessage } from "../../contracts/desktop-state";
-import { withReturnedText } from "../../contracts/returned-message";
 import { createConversationOwner } from "../../electron/conversation/app-store-composer";
 
 const sessionRef = { workspaceId: "workspace", sessionId: "session" };
