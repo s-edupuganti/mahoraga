@@ -385,6 +385,47 @@ for (const [first, stale] of [
   });
 }
 
+/** What looks that overlap come to, from what was known before they began. */
+function settle(before: Status, found: readonly Status[]): Status {
+  const readable = found.filter((status) => status !== "unknown");
+  const answers = readable.filter((status) => status !== "default");
+  // With an answer known, the look that began last counts. Otherwise any answer beats finding none.
+  const known = before === "granted" || before === "denied";
+  return (known ? undefined : answers.at(-1)) ?? readable.at(-1) ?? before;
+}
+
+for (const before of ["unknown", "default", "granted", "denied"] as const) {
+  test(`with ${before} known, what three overlapping looks come to does not depend on which ends first`, async () => {
+    const all: readonly Status[] = ["unknown", "default", "granted", "denied"];
+    const wrong: string[] = [];
+    for (const found of all.flatMap((a) => all.flatMap((b) => all.map((c) => [a, b, c])))) {
+      for (const order of orders([["0"], ["1"], ["2"]])) {
+        const looks: ((status: Status) => void)[] = [];
+        const service = new NotificationPermissionService(() => null, {
+          read: () => new Promise((resolve) => looks.push(resolve)),
+          request: () => Promise.reject(new Error("nobody asked")),
+        });
+        const first = service.getCurrentStatus();
+        looks[0]?.(before);
+        await first;
+        const running = found.map(() => service.getCurrentStatus());
+        for (const index of order.map(Number)) {
+          looks[index + 1]?.(found[index]!);
+          await running[index];
+        }
+        const last = service.getCurrentStatus();
+        looks.at(-1)?.("unknown");
+        const came = await last;
+        const expected = settle(before, found);
+        if (came !== expected)
+          wrong.push(`${found.join(", ")} ending as ${order.join("")}: ${came}, not ${expected}`);
+        service.dispose();
+      }
+    }
+    expect(wrong.slice(0, 5), `${wrong.length} of 384`).toEqual([]);
+  });
+}
+
 /** Every order of these steps in which each list keeps its own. */
 function orders(lists: readonly (readonly string[])[]): readonly (readonly string[])[] {
   if (lists.every((list) => list.length === 0)) return [[]];

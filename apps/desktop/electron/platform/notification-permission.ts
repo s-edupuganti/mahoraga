@@ -34,10 +34,11 @@ export class NotificationPermissionService {
   private newest: {
     readonly order: number;
     readonly status: DesktopNotificationPermissionStatus;
-    readonly learnedAt: number;
-  } = { order: 0, status: "unknown", learnedAt: 0 };
-  /** The look that last found an answer, or that found it gone. */
-  private settled = 0;
+  } = { order: 0, status: "unknown" };
+  /** The looks begun when the answer became known. Only a later one can find it gone. */
+  private answeredAt = 0;
+  /** The looks begun when the last answer was found gone. */
+  private resetAt = 0;
   private reconciliationBaselineStatus: DesktopNotificationPermissionStatus | null = null;
   private reconciliationPollTimer: ReturnType<typeof setTimeout> | undefined;
   private reconciliationPollCount = 0;
@@ -123,10 +124,11 @@ export class NotificationPermissionService {
     const order = ++this.looks;
     const status = await this.macOs.request(this.getWindow(), this.look);
     if (status === "seen") return this.newest.status;
-    if (isDecision(status)) return this.learn(++this.looks, status);
-    // Running out of time says nothing about what the person chose.
-    if (isDecision(this.newest.status)) return this.newest.status;
-    return this.learn(order, status);
+    // An answer to the question itself is the newest there is. Running out of time says nothing
+    // about what the person chose.
+    if (isDecision(status)) this.learn(++this.looks, status);
+    else if (!isDecision(this.newest.status)) this.learn(order, status);
+    return this.newest.status;
   }
 
   async ensurePermission(): Promise<DesktopNotificationPermissionStatus> {
@@ -202,25 +204,24 @@ export class NotificationPermissionService {
   }
 
   /**
-   * Looks overlap, and the person can answer at any moment. Of two answers, or of two looks that
-   * found none, the one that began last counts. An answer beats finding none, unless that look began
-   * after the answer was known. Then the answer is gone, and no look from before brings one back.
+   * Looks overlap, and the person can answer at any moment, so which one ends first must not matter.
+   * Of looks that began while an answer was known, the one that began last counts. Of the others,
+   * any answer beats finding none, except in a look that began after that answer was known.
    */
-  private learn(
-    order: number,
-    status: DesktopNotificationPermissionStatus,
-  ): DesktopNotificationPermissionStatus {
-    const { newest } = this;
+  private learn(order: number, status: DesktopNotificationPermissionStatus): void {
     // A look that could not be read says nothing about the status, also when nothing is known yet.
-    if (status === "unknown") return newest.status;
-    const answered = isDecision(status);
-    const known = isDecision(newest.status);
-    const since = answered ? this.settled : known ? newest.learnedAt + 1 : newest.order;
-    if (order < since) return newest.status;
-    if (answered || known) this.settled = order;
-    this.newest = { order, status, learnedAt: this.looks };
+    if (status === "unknown") return;
+    const known = isDecision(this.newest.status);
+    const beganKnowing = known || order <= this.resetAt;
+    if (isDecision(status)) {
+      if (beganKnowing && order < this.newest.order) return;
+      if (!beganKnowing) this.answeredAt = this.looks;
+    } else {
+      if (order < this.newest.order || (known && order <= this.answeredAt)) return;
+      if (known) this.resetAt = this.looks;
+    }
+    this.newest = { order, status };
     this.publish(status);
-    return status;
   }
 
   private publish(status: DesktopNotificationPermissionStatus): void {
