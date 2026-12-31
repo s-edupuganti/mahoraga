@@ -69,7 +69,7 @@ interface NewThreadViewProps {
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
   readonly levelState: PermissionLevelState;
-  readonly onOpenSettings: (section: ModelOnboardingSettingsSection | "general") => void;
+  readonly onOpenSettings: (section: ModelOnboardingSettingsSection) => void;
   readonly onComposerKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onComposerPaste: (event: ClipboardEvent<HTMLDivElement>) => void;
   readonly onComposerDrop: (event: DragEvent<HTMLDivElement>) => void;
@@ -254,7 +254,6 @@ export function NewThreadView({
                   thinkingLevel={thinkingLevel}
                   modelOnboarding={modelOnboarding}
                   levelState={levelState}
-                  onOpenLevel={() => onOpenSettings("general")}
                   hasContent={!folderGone && Boolean(prompt.trim() || attachments.length > 0)}
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
@@ -282,7 +281,6 @@ interface NewThreadComposerFooterProps {
   readonly thinkingLevel: string | undefined;
   readonly modelOnboarding: ModelOnboardingState;
   readonly levelState: PermissionLevelState;
-  readonly onOpenLevel: () => void;
   readonly hasContent: boolean;
   readonly fileInputRef: RefObject<HTMLInputElement | null>;
   readonly onSelectEnvironment: (environment: NewThreadEnvironment) => void;

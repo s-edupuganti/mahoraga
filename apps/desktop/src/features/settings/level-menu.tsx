@@ -139,7 +139,7 @@ export function LevelMenu({
             ))}
             {levelChoices(level, view).length < levelChoices(level, "all").length ? (
               <button
-                className="level-menu__item level-menu__more"
+                className="level-menu__item"
                 role="menuitem"
                 tabIndex={-1}
                 type="button"
