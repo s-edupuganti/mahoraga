@@ -104,6 +104,97 @@ test("an element report recognized for replay cannot release the stricter Return
 
 const secure = " (ok, typed into a secure field, not read back)";
 
+test("an unresolved edit protects its ends, spelling and printable keys, not unrelated edits", () => {
+  const edit = 'type "Dear Sam"';
+  const guard = replayGuard();
+  const first = act(edit);
+  guard.dispatched(first, "drive");
+  const held = (...lines: string[]) =>
+    Boolean(guard.check(undefined, act(...lines), "drive")?.reason);
+  for (const line of [
+    'type "Dear "',
+    'write #2 "Sam"',
+    'type "DE"',
+    'type "am"',
+    'type "r"',
+    'type "dearSam!"',
+    'type "Dear Sam."',
+    'type "Dear Sam "',
+    'type "dEaR SaM"',
+    "press d",
+    "key shift+s",
+    "hotkey(⇧+d)",
+    "press spacebar",
+    "keypress comma",
+    "press ,",
+    "hold a",
+  ])
+    expect.soft(held(line), line).toBe(true);
+  for (const line of [
+    'type "Draft"',
+    'type "Day"',
+    'type "Same"',
+    'type "other"',
+    "press tab",
+    "press esc",
+    "press arrowleft",
+    "press cmd+s",
+    "release d",
+    "click 20 30",
+  ])
+    expect.soft(held(line), line).toBe(false);
+  expect.soft(held('type "dear"', 'write "sam"')).toBe(true);
+  const next = act('type "Sam"');
+  guard.dispatched(next, "drive");
+  guard.received(result(next, 'type "Sam" (ok)'), "drive");
+  expect.soft(held('type "Sam"')).toBe(true);
+  guard.received(result(first, edit + " (ok)"), "drive");
+  expect(held('type "Sam"', 'type "Dear "', "key d", edit)).toBe(false);
+});
+
+test("split edit evidence is bounded and only the original receipt can retire it", () => {
+  const prefix = "Café " + "文字".repeat(5000);
+  const suffix = "🌎".repeat(40) + " Sam";
+  const first = act('type "' + prefix + suffix + '"');
+  const guard = replayGuard();
+  guard.dispatched(first, "drive");
+  guard.received(result(first, 'type "other" (ok)'), "drive");
+  for (const text of ["cafe\u0301", prefix, suffix, "🌎 sam"]) {
+    expect.soft(guard.check(undefined, act("write " + text), "drive")?.reason).toContain("unknown");
+  }
+  expect(guard.check(undefined, act('type "note"'), "drive")?.reason).toBeUndefined();
+});
+
+test("an unresolved click and a mouse down share protection in both directions", () => {
+  for (const alternate of [
+    ["move 640 480", "hold mouse", "release mouse"],
+    ["hold mouse left"],
+    ["drag 640 480 640 480"],
+    ["drag(６４０,４８０,６４０,４８０)"],
+  ]) {
+    const click = ["click 640 480"];
+    for (const [first, again] of [
+      [click, alternate],
+      [alternate, click],
+    ] as const) {
+      const guard = replayGuard();
+      const step = act(...first);
+      guard.dispatched(step, "drive");
+      expect
+        .soft(guard.check(undefined, act(...again), "drive")?.reason, first.join())
+        .toContain("unknown");
+      expect(guard.check(undefined, act("release mouse"), "drive")?.reason).toBeUndefined();
+      const echoes = first.map((line) => line.replace(/^drag\((.*)\)$/, "drag $1") + " (ok)");
+      guard.received(result(step, ...echoes), "drive");
+      expect(guard.check(undefined, act(...again), "drive")?.reason, first.join()).toBeUndefined();
+    }
+  }
+  const guard = replayGuard();
+  guard.dispatched(act("click 640 480"), "drive");
+  expect(guard.check(undefined, act("drag 10 20 30 40"), "drive")?.reason).toBeUndefined();
+  expect(guard.check(undefined, act("move 10 20", "hold mouse"), "drive")?.reason).toBeUndefined();
+});
+
 test("only the exact secure typing dispatch and exact Unicode separators settle replay", () => {
   const edit = 'type "fixture"';
   const click = "click 20\u202830";

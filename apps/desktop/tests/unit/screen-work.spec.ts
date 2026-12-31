@@ -2052,6 +2052,39 @@ for (const delegated of [false, true]) {
   }
 }
 
+test("Pi stops a script rebuilding a lost click from separate calls before mouse down", async () => {
+  const click = "click 640 480";
+  const move = "move 640 480";
+  const pi = await startPi({
+    codemode: true,
+    chat: [
+      look,
+      {
+        tool: "codemode",
+        args: {
+          code: `
+            try { await tools.${screen("act")}({ lines: ["${click}"] }); } catch {}
+            await tools.${screen("observe")}({});
+            await tools.${screen("act")}({ lines: ["${move}"] });
+            await tools.${screen("act")}({ lines: ["hold mouse", "release mouse"] });
+          `,
+        },
+      },
+    ],
+    freefall: ([line]) => {
+      if (line === click) throw new Error("Lost receipt");
+    },
+    answer: async () => false,
+  });
+  try {
+    await pi.session.prompt("Click once.");
+    expect(pi.steps.filter((step) => step !== "look")).toEqual([click, move]);
+    expect(pi.asked).toEqual([expect.stringContaining("repeat")]);
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
 for (const route of ["direct", "delegated", "script"]) {
   test("unclear act blocks an unapproved replay through " + route + " Pi", async () => {
     const track = [look, act("click 10 20"), look, act("click １０ ２０")];
@@ -2501,6 +2534,43 @@ for (const route of ["direct", "delegated"]) {
 }
 
 for (const route of ["direct", "delegated"]) {
+  for (const [kind, first, retry] of [
+    ["split edit", ['type "Dear Sam"'], ['type "Dear "', 'write "Sam"']],
+    ["modified edit", ['type "Dear Sam"'], ['type "DEAR sam."']],
+    ["key after edit", ['type "Dear Sam"'], ["press shift+d"]],
+    ["mouse down", ["click 640 480"], ["move 640 480", "hold mouse", "release mouse"]],
+    ["drag", ["click 640 480"], ["drag 640 480 640 480"]],
+    ["click after hold", ["move 640 480", "hold mouse", "release mouse"], ["click 640 480"]],
+  ] as const) {
+    for (const outcome of ["lost", "mismatched", "confirmed"]) {
+      test(route + " Pi counts " + kind + " attempts after " + outcome + " reply", async () => {
+        const steps = [look, act(...first), look, act(...retry)];
+        const pi = await startPi({
+          ...(route === "delegated"
+            ? { choice: EYES, chat: [handOver], eyes: steps }
+            : { chat: steps }),
+          answer: async () => false,
+          freefall: ([line]) => {
+            if (line !== first[0]) return;
+            if (outcome === "lost") throw new Error("Lost receipt");
+            if (outcome === "mismatched") return ["press tab (ok)"];
+          },
+        });
+        try {
+          await pi.session.prompt("Check the edit.");
+          const confirmed = outcome === "confirmed";
+          expect(pi.steps.filter((step) => step !== "look")).toEqual([
+            first.join("; "),
+            ...(confirmed ? [retry.join("; ")] : []),
+          ]);
+          expect(pi.asked).toEqual(confirmed ? [] : [expect.stringContaining("repeat")]);
+        } finally {
+          await pi.session.dispose();
+        }
+      });
+    }
+  }
+
   test(`${route} Pi replay preserves a leading BOM across quoted retries`, async () => {
     const first = "type: \uFEFFdraft";
     const other = 'type "draft"';

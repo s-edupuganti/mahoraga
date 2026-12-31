@@ -30,6 +30,10 @@ function decimalDigit(digit: string): string {
 function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): string | undefined {
   // Element numbers are local to a frame. A later #3 can mean a different control.
   if (!isClick(verb)) return;
+  return pixelPair(args);
+}
+
+function pixelPair(args: string) {
   const click =
     /^\(?[\p{White_Space}\u001c-\u001f]*([+-]?\d+(?:\.\d+)?)[\p{White_Space}\u001c-\u001f,]+([+-]?\d+(?:\.\d+)?)(?=$|[\p{White_Space}\u001c-\u001f,;)#])/u.exec(
       args.normalize("NFKC").replace(/\p{Nd}/gu, decimalDigit),
@@ -335,9 +339,44 @@ export function replayGuard() {
       pointer: boolean;
     }
   >();
-  function claims(lines: readonly string[]) {
+
+  // Compare a retry's whole edit with the earlier edit or either end of it.
+  // Bound the index, including for a large paste. Longer fragments compare
+  // by their first or last 16 scalars. Never index individual characters.
+  function typing(value: string, retry: boolean) {
+    const keys = [digest("type:" + value.normalize("NFC"))];
+    if (!value) return keys;
+    const text = value
+      .toUpperCase()
+      .normalize("NFC")
+      .replace(/[\p{White_Space}\u001c-\u001f\p{Sentence_Terminal},;:…]/gu, "");
+    const chars = Array.from(text);
+    const limit = 16;
+    const part = (s: string) => digest("edit:" + s);
+    if (text) keys.push(part(text));
+    if (chars.length > limit) {
+      keys.push(digest("start:" + chars.slice(0, limit).join("")));
+      keys.push(digest("end:" + chars.slice(-limit).join("")));
+    }
+    if (retry) {
+      if (chars.length < 2) keys.push("edit:split");
+      return keys;
+    }
+    keys.push("edit:printable");
+    if (chars.length > 1) keys.push("edit:split");
+    // Don't manufacture a plain field value by cutting off a literal
+    // quote in a longer payload or a format mark such as a leading BOM.
+    const cut = (i: number) => !/["'\p{Cf}]/u.test(chars.slice(i - 1, i + 1).join(""));
+    for (let n = 2; n <= limit && n < chars.length; n++) {
+      if (cut(n)) keys.push(part(chars.slice(0, n).join("")));
+      if (cut(chars.length - n)) keys.push(part(chars.slice(-n).join("")));
+    }
+    return keys;
+  }
+
+  function claims(lines: readonly string[], retry: boolean) {
     let pointer = false;
-    const keys = lines.flatMap((line) => {
+    const keys = lines.flatMap((line, i) => {
       const command = parseScreenCommandLine(line);
       const { verb, args, display } = command;
       // Always leave a release available, even if its own reply was lost.
@@ -350,12 +389,32 @@ export function replayGuard() {
       }
       if (isClick(verb) || (verb === "press" && args.startsWith("#")))
         return ["click:" + (position(command) ?? "*")];
-      if (verb === "type" || verb === "open")
+      if (verb === "type") return payloads(args).flatMap((value) => typing(value, retry));
+      if (verb === "open")
         return payloads(args).map((value) =>
-          digest(verb + ":" + (verb === "open" ? value.toLowerCase() : value).normalize("NFC")),
+          digest("open:" + value.toLowerCase().normalize("NFC")),
         );
-      if (verb === "press" || verb === "hold")
-        return physicalKeys(verb, args).map((key) => digest("press:" + key));
+      // A drag starts with a mouse down even if the cursor never moves.
+      if (verb === "drag") return [digest(verb), "click:" + (pixelPair(args) ?? "*")];
+      if (verb === "press" || verb === "hold") {
+        const presses = physicalKeys(verb, args);
+        const keys = presses.map((key) => digest("press:" + key));
+        if (verb === "hold" && presses.includes("mouse")) {
+          // Only a move immediately before the hold in this batch gives us
+          // an intended pixel. A separate call has no reliable cursor position.
+          const before = parseScreenCommandLine(lines[i - 1] ?? "");
+          const point = before.verb === "move" ? pixelPair(before.args) : undefined;
+          keys.push("click:" + (point ?? "*"));
+        }
+        // A physical key doesn't identify the glyph on this keyboard layout.
+        if (
+          retry &&
+          (args.startsWith(",") ||
+            presses.some((key) => /^(?:alt\+)?(?:shift\+)?(?:.|space)$/u.test(key)))
+        )
+          keys.push("edit:printable");
+        return keys;
+      }
       // A lost drag or scroll cannot be located reliably from a later picture.
       return [digest(verb)];
     });
@@ -370,7 +429,7 @@ export function replayGuard() {
       const repeat =
         screenToolName(event.toolName) === "run_task" ||
         (lines &&
-          claims(lines).keys.some(
+          claims(lines, true).keys.some(
             (key) =>
               taskHeld || uncertain.has(key) || (key.startsWith("click:") && nearbyClick(key)),
           ));
@@ -411,7 +470,7 @@ export function replayGuard() {
       }
       const lines = actLines(event);
       if (!lines) return;
-      const { keys: actions, pointer } = claims(lines);
+      const { keys: actions, pointer } = claims(lines, false);
       if (!actions.length) return;
       for (const key of actions) uncertain.set(key, (uncertain.get(key) ?? 0) + 1);
       pending.set(event.input, {
