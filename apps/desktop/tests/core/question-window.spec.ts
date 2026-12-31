@@ -104,6 +104,7 @@ test.beforeAll(async () => {
     },
   });
   window = await harness.firstWindow();
+  await takeTimers();
   await createNamedThread(window, "Questions");
 });
 
@@ -118,8 +119,85 @@ const no = () => window.getByTestId("extension-dialog-cancel");
 const yes = () => window.getByTestId("extension-dialog-confirm");
 const more = () => dialog().getByText("More below");
 
-/** Whether a press can say yes by now. */
-const ready = (is: boolean) => expect(dialog()).toHaveAttribute("data-ready", String(is));
+/** How long a question has to be there before it can get a yes. */
+const SETTLE_MS = 600;
+
+/**
+ * Two timers of the window, in the hands of the test. So a slow computer changes nothing in it, and
+ * each side of the moment when a question can get a yes can be tried.
+ */
+interface Timers {
+  /** The next piece of a long text, while the test holds those back. */
+  readonly pieces: (() => void)[];
+  holdsPieces: boolean;
+  /** The ends of the waits before a yes, by their number. More than one would be a mistake. */
+  readonly waits: Map<number, () => void>;
+  /** How many of these waits the window has begun so far. */
+  begun: number;
+  holdsWaits: boolean;
+}
+const takeTimers = () =>
+  window.evaluate((settleMs) => {
+    const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
+    const timers: Timers = {
+      ...{ pieces: [], holdsPieces: false },
+      ...{ waits: new Map(), begun: 0, holdsWaits: true },
+    };
+    let last = 0;
+    const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
+      // Playwright has timers of its own on this page.
+      const isOurs = new Error().stack?.includes("/renderer/assets/");
+      if (isOurs && !ms && timers.holdsPieces) timers.pieces.push(then);
+      else if (isOurs && ms === settleMs && timers.holdsWaits) {
+        timers.begun += 1;
+        timers.waits.set((last -= 1), then);
+        return last;
+      } else return set.call(globalThis, then, ms, ...rest);
+      return (last -= 1);
+    };
+    const forget = (which: number) => {
+      if (!timers.waits.delete(which)) clear.call(globalThis, which);
+    };
+    Object.assign(globalThis, { timers, setTimeout: later, clearTimeout: forget });
+  }, SETTLE_MS);
+
+type WithTimers = typeof globalThis & { readonly timers: Timers };
+const waitsBegun = () => window.evaluate(() => (globalThis as WithTimers).timers.begun);
+const waitsGoingOn = () => window.evaluate(() => (globalThis as WithTimers).timers.waits.size);
+
+/** Whether a press can say yes by now. For a yes, the wait that is going on comes to its end. */
+async function ready(is: boolean) {
+  if (is)
+    await expect
+      .poll(() =>
+        window.evaluate(() => {
+          const { waits } = (globalThis as WithTimers).timers;
+          const ends = [...waits.values()];
+          waits.clear();
+          for (const end of ends) end();
+          return ends.length > 0 || document.querySelector("[data-ready=true]") !== null;
+        }),
+      )
+      .toBe(true);
+  await expect(dialog()).toHaveAttribute("data-ready", String(is));
+}
+
+/** Something is missing, or lies over it: the wait before a yes has not even begun. */
+async function expectNotCounting() {
+  await window.waitForTimeout(150);
+  await ready(false);
+  expect(await waitsGoingOn()).toBe(0);
+}
+
+/** This press says nothing, and the wait before a yes begins again. */
+async function expectToWaitAgain(press: () => Promise<unknown>) {
+  await expect.poll(waitsGoingOn).toBe(1);
+  const before = await waitsBegun();
+  await press();
+  await expect.poll(waitsBegun).toBeGreaterThan(before);
+  await expect.poll(waitsGoingOn).toBe(1);
+  await ready(false);
+}
 
 /** In view as a whole, and not under anything, such as the window's own buttons. */
 async function expectReachable(...parts: readonly Locator[]) {
@@ -243,6 +321,7 @@ test("a question shows the step exactly as it will run", async () => {
       return selection?.toString();
     });
     expect(copied).toBe(message);
+    await ready(true);
     await yes().click();
     await expect(window.getByTestId("transcript")).toContainText("Finished.");
     expect(await readFile(join(workspace, "printed.txt"), "utf8")).toBe(PRINTED);
@@ -329,32 +408,16 @@ test("a long gap is a number, not an empty page", async () => {
   await no().click();
 });
 
-/** The window asks for the next piece of a long text without a time. A test can hold it back. */
-interface PieceGate {
-  readonly held: (() => void)[];
-  readonly timer: typeof globalThis.setTimeout;
-}
 const holdPieces = () =>
-  window.evaluate(() => {
-    const gate: PieceGate = { held: [], timer: globalThis.setTimeout.bind(globalThis) };
-    const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
-      // Playwright has timers of its own on this page.
-      const isOurs = new Error().stack?.includes("/renderer/assets/");
-      return isOurs && !ms ? -gate.held.push(then) : gate.timer(then, ms, ...rest);
-    };
-    Object.assign(globalThis, { pieceGate: gate, setTimeout: later });
-  });
+  window.evaluate(() => void ((globalThis as WithTimers).timers.holdsPieces = true));
 const drawNextPiece = () =>
   window.evaluate(() => {
-    const { held } = (globalThis as unknown as { pieceGate: PieceGate }).pieceGate;
-    for (const draw of held.splice(0)) draw();
+    for (const draw of (globalThis as WithTimers).timers.pieces.splice(0)) draw();
   });
-const drawAllPieces = () =>
-  window.evaluate(() => {
-    const { held, timer } = (globalThis as unknown as { pieceGate: PieceGate }).pieceGate;
-    globalThis.setTimeout = timer;
-    for (const draw of held.splice(0)) draw();
-  });
+async function drawAllPieces() {
+  await window.evaluate(() => void ((globalThis as WithTimers).timers.holdsPieces = false));
+  await drawNextPiece();
+}
 
 /** React gives an element new properties each time it draws it. The same ones: it was left alone. */
 const propertiesOf = (part: Locator) =>
@@ -363,14 +426,6 @@ const propertiesOf = (part: Locator) =>
     if (!entry) throw new Error("React keeps its properties elsewhere now.");
     return entry[1] as unknown;
   });
-
-/** Nothing said yes: the same question is there, and it still cannot get one. */
-async function expectStillPending() {
-  // Longer than a question has to be there before it can get a yes, and than an answer takes.
-  await window.waitForTimeout(900);
-  await expect(dialog()).toContainText("Held");
-  await ready(false);
-}
 
 test("a very long step is drawn piece by piece, and the window goes on meanwhile", async () => {
   await resize(1000, 800, 1);
@@ -385,6 +440,7 @@ test("a very long step is drawn piece by piece, and the window goes on meanwhile
   await holdPieces();
   // Asked by the agent, because news waits while a command of an extension asks.
   await send("Ask me.");
+  await ready(true);
   await yes().click();
   await expect(dialog()).toContainText("Held");
   const shows = (count: number) =>
@@ -417,7 +473,7 @@ test("a very long step is drawn piece by piece, and the window goes on meanwhile
       await expect(window.locator("html")).toHaveCSS("color-scheme", theme);
     }
     expect(await wasLeftAlone()).toBe(true);
-    await expectStillPending();
+    await expectNotCounting();
     await shows(pieces.length - 1);
   });
 
@@ -467,7 +523,7 @@ test("nothing says yes before all of the question is there, and then one press d
       // The same one twice: what was there of the first says nothing about the second.
       await ask(question, { ...question }, next);
       await drawNextPiece();
-      await expectStillPending();
+      await expectNotCounting();
       const box = (await button().boundingBox())!;
       // A choice of many lines goes on far below the window.
       const place = [box.x + box.width / 2, box.y + Math.min(box.height, 30) / 2] as const;
@@ -477,7 +533,7 @@ test("nothing says yes before all of the question is there, and then one press d
       await button().evaluate((element: HTMLElement) => element.click());
       if (question.kind !== "select")
         for (const key of ["Meta+Enter", "Control+Enter"]) await window.keyboard.press(key);
-      await expectStillPending();
+      await expectNotCounting();
 
       await drawAllPieces();
       await ready(true);
@@ -489,7 +545,7 @@ test("nothing says yes before all of the question is there, and then one press d
       if (question.kind !== "select") {
         // The next one starts from nothing, and can get a no at once.
         await ready(false);
-        await expectStillPending();
+        await expectNotCounting();
       }
       await window.keyboard.press("Escape");
       await expect(dialog()).toContainText("Next");
@@ -511,7 +567,7 @@ test("a title that is still being drawn says all the while that it goes on", asy
   await expect(title).toBeFocused();
   await window.keyboard.press("End");
   await expect.poll(left).toBeLessThanOrEqual(1);
-  await expectStillPending();
+  await expectNotCounting();
   await expect(goesOn).toBeVisible();
   await drawAllPieces();
   await ready(true);
@@ -850,6 +906,7 @@ test("the other questions of an extension stay whole in a small window", async (
     const question: Question = { kind: "input", title: "Your name", value: "Name" };
     await writeFile(join(workspace, "ask.json"), JSON.stringify([question]));
     await send("Ask me.");
+    await ready(true);
     await yes().click();
     const name = dialog().getByPlaceholder("Name");
     await name.pressSequentially("Zoë");
@@ -905,7 +962,7 @@ test("the second click of a double-click says nothing to the next step", async (
   for (const file of ["one.txt", "two.txt"]) await writeFile(join(workspace, file), "");
   await send("Delete both.");
   await expect(body()).toContainText("rm one.txt");
-  await expect(yes()).toBeEnabled();
+  await ready(true);
   const place = await middleOf(yes());
   await clickAt(place);
   await shown("rm two.txt");
@@ -951,9 +1008,10 @@ test("only a press that began while a question could be read says yes to it", as
   });
 
   await test.step("not one made while the app was too busy to show it", async () => {
-    const shownAt = Date.now();
     await window.keyboard.press("ControlOrMeta+Enter");
     await shown("Fifth");
+    const past = Date.now();
+    await window.waitForTimeout(50);
     await ready(true);
     // As the app gets it then: a click of the past, delivered once the question looks ready.
     const input = await window.context().newCDPSession(window);
@@ -961,7 +1019,7 @@ test("only a press that began while a question could be read says yes to it", as
     for (const type of ["mousePressed", "mouseReleased"] as const)
       await input.send("Input.dispatchMouseEvent", {
         ...{ type, x, y, button: "left", clickCount: 1 },
-        timestamp: shownAt / 1_000 + 0.2,
+        timestamp: past / 1_000,
       });
     await input.detach();
     await expectNoAnswer("Fifth");
@@ -985,20 +1043,22 @@ test("a slow double-click, and a window that comes back, start the wait again", 
   await expectNoAnswer("Second");
 
   await setVisibility("hidden");
-  await ready(false);
-  await window.waitForTimeout(900);
-  await ready(false);
+  await expectNotCounting();
   // The picture can be late as well, and then so is the reader.
-  const drawFrame = await window.evaluateHandle(() => globalThis.requestAnimationFrame);
-  await window.evaluate((draw) => {
-    globalThis.requestAnimationFrame = (then) => Number(setTimeout(() => draw(then), 500));
-  }, drawFrame);
+  await window.evaluate(() => {
+    const [frames, draw] = [[] as FrameRequestCallback[], globalThis.requestAnimationFrame];
+    const drawAgain = () => {
+      globalThis.requestAnimationFrame = draw;
+      for (const frame of frames) draw(frame);
+    };
+    Object.assign(globalThis, { drawAgain, requestAnimationFrame: frames.push.bind(frames) });
+  });
   await setVisibility("visible");
-  await window.waitForTimeout(900);
-  await ready(false);
+  await expectNotCounting();
   await clickAt(place, 3);
+  await expectNotCounting();
+  await window.evaluate(() => (globalThis as unknown as { drawAgain: () => void }).drawAgain());
   await expectNoAnswer("Second");
-  await window.evaluate((draw) => void (globalThis.requestAnimationFrame = draw), drawFrame);
   // Somebody who has set a slow double-click is not kept waiting for ever.
   await clickAt(place, 4);
   await expect(dialog()).toHaveCount(0);
@@ -1099,13 +1159,11 @@ test("a word that is being typed when a question comes says nothing to it", asyn
   ] as const)
     await test.step(kind, async () => {
       await askLater({ kind, title: "Dangerous command. Allow?", value });
-      for (const key of "move all of the old files to a new place ") {
-        await window.keyboard.press(key === " " ? "Space" : key);
-        await window.waitForTimeout(60);
-      }
-      await ready(false);
-      await window.keyboard.press("Enter");
-      await window.keyboard.press("ControlOrMeta+Enter");
+      const type = (key: string) => window.keyboard.press(key === " " ? "Space" : key);
+      while (!(await dialog().count())) for (const key of "the old ") await type(key);
+      for (const key of "a new place") await expectToWaitAgain(() => type(key));
+      for (const key of ["Space", "Enter", "ControlOrMeta+Enter"])
+        await expectToWaitAgain(() => window.keyboard.press(key));
       await expectNoAnswer("Dangerous command. Allow?");
       if (kind === "confirm" || kind === "select") {
         await expect(dialog()).toBeFocused();
@@ -1141,8 +1199,7 @@ test("a question under another window of the app waits until it is in front", as
         await window.keyboard.press("ControlOrMeta+K");
         await expect(palette).toBeFocused();
         await expect(dialog()).toBeVisible();
-        await window.waitForTimeout(900);
-        await ready(false);
+        await expectNotCounting();
         await expect(palette).toBeFocused();
         await window.keyboard.type("no such command");
         await window.keyboard.press("Enter");
@@ -1150,7 +1207,7 @@ test("a question under another window of the app waits until it is in front", as
 
         await window.keyboard.press("Escape");
         await expect(palette).toHaveCount(0);
-        await window.keyboard.press("ControlOrMeta+Enter");
+        await expectToWaitAgain(() => window.keyboard.press("ControlOrMeta+Enter"));
         await expectNoAnswer(title);
         await expect(kind === "input" ? dialog().locator("input") : dialog()).toBeFocused();
         await window.keyboard.press("Escape");
@@ -1233,28 +1290,281 @@ test("a no pressed twice is one no, and a no of its own needs no wait", async ()
 test("clicking on and on, as at an app that seems stuck, says nothing more until a pause", async () => {
   await resize(1000, 800, 1);
   const question = { kind: "confirm", value: "Go on?" } as const;
-  for (const [every, isRun, where] of [
-    [120, true, yes()],
-    [400, false, yes()],
+  for (const [isRun, where] of [
+    [true, yes()],
+    [false, yes()],
     // The buttons of the next question can be somewhere else.
-    [120, true, body()],
+    [true, body()],
   ] as const) {
     await ask({ ...question, title: "One" }, { ...question, title: "Two" });
     await ready(true);
     const place = await middleOf(yes());
     const goesOn = await middleOf(where);
-    const until = Date.now() + 2_500;
-    let clicks = 1;
     await clickAt(place);
-    while (Date.now() < until) {
-      await window.waitForTimeout(every);
+    await shown("Two");
+    let clicks = 1;
+    for (const slow of [false, false, true, false]) {
+      // The time of the test itself does not matter, only the wait of the window.
+      if (slow) await window.waitForTimeout(SETTLE_MS + 200);
       clicks += 1;
       // The Mac counts on when they come quickly.
-      await clickAt(goesOn, isRun ? clicks : 1);
+      await expectToWaitAgain(() => clickAt(goesOn, isRun ? clicks : 1));
     }
-    await ready(false);
     await expectNoAnswer("Two");
     await clickAt(place, isRun ? clicks + 1 : 1);
     await expect(dialog()).toHaveCount(0);
   }
+});
+
+test("a yes counts from the end of the wait on, and not a moment before", async () => {
+  await resize(1000, 800, 1);
+  const place = async () => middleOf(yes());
+  for (const [way, press] of [
+    ["a click", async () => clickAt(await place())],
+    ["Enter on the button", () => yes().press("Enter")],
+    ["Space on the button", () => yes().press("Space")],
+    ["the shortcut", () => window.keyboard.press("ControlOrMeta+Enter")],
+  ] as const)
+    await test.step(way, async () => {
+      await ask({ kind: "confirm", title: "Allow this?", value: "Go on?" });
+      await expectToWaitAgain(press);
+      await expect(dialog()).toBeVisible();
+      await ready(true);
+      await press();
+      await expect(dialog()).toHaveCount(0);
+      await expect(window.getByTestId("extension-notices")).toContainText("Answer: true");
+    });
+
+  await test.step("and in real time that is as long as it should be", async () => {
+    await window.evaluate(() => {
+      const { timers } = globalThis as WithTimers;
+      timers.holdsWaits = false;
+      const seen: Record<string, number> = {};
+      new MutationObserver((_, observer) => {
+        const state = document.querySelector("[data-ready]")?.getAttribute("data-ready");
+        if (state) seen[state] ??= performance.now();
+        if (state === "true") observer.disconnect();
+      }).observe(document.body, { attributes: true, childList: true, subtree: true });
+      Object.assign(globalThis, { seen });
+    });
+    await ask({ kind: "confirm", title: "Allow this?", value: "Go on?" });
+    // As somebody would: it waits for the button by itself.
+    await yes().click();
+    await expect(dialog()).toHaveCount(0);
+    const took = await window.evaluate(() => {
+      (globalThis as WithTimers).timers.holdsWaits = true;
+      const { seen } = globalThis as unknown as { seen: Record<string, number> };
+      return seen.true! - seen.false!;
+    });
+    expect(took).toBeGreaterThanOrEqual(SETTLE_MS);
+  });
+});
+
+test("a choice that cannot be seen is never picked", async () => {
+  test.setTimeout(120_000);
+  await resize(1000, 800, 1);
+  const options = Array.from({ length: 60 }, (_, n) => `Option ${n + 1}`);
+  const option = (n: number) => dialog().getByRole("button", { name: `Option ${n}`, exact: true });
+  const content = dialog().locator(".extension-dialog__content");
+  const at = () => content.evaluate((e) => e.scrollTop);
+  const wheel = async (by: number) => {
+    await content.hover();
+    await window.mouse.wheel(0, by);
+  };
+  const drag = (to: number) => content.evaluate((e, top) => e.scrollTo(0, top), to);
+  for (const [way, from, scroll] of [
+    ["End", 1, () => window.keyboard.press("End")],
+    ["Page Down", 1, () => window.keyboard.press("PageDown")],
+    ["Home", 60, () => window.keyboard.press("Home")],
+    ["Page Up", 60, () => window.keyboard.press("PageUp")],
+    ["the wheel or a touch pad, down", 1, () => wheel(900)],
+    ["the wheel or a touch pad, up", 60, () => wheel(-900)],
+    ["the scroll bar, down", 1, () => drag(100_000)],
+    ["the scroll bar, up", 60, () => drag(0)],
+  ] as const)
+    await test.step(way, async () => {
+      await ask({ kind: "select", title: "Which?", value: options });
+      await option(from).focus();
+      await expectReachable(option(from));
+      const before = await at();
+      await scroll();
+      await expect.poll(at).not.toBe(before);
+      await expect(dialog()).toBeFocused();
+      await expect(option(from)).not.toBeInViewport();
+      await ready(true);
+      for (const key of ["Enter", "Space"]) await window.keyboard.press(key);
+      await expectNoAnswer("Which?");
+
+      // The next arrow goes to a choice that is there to see.
+      const scrolled = await at();
+      await window.keyboard.press("ArrowDown");
+      const picked = dialog().locator(".extension-dialog__option:focus");
+      await expectReachable(picked);
+      expect(await at()).toBe(scrolled);
+      const name = await picked.innerText();
+      await window.keyboard.press("Enter");
+      await expect(dialog()).toHaveCount(0);
+      await expect(window.getByTestId("extension-notices")).toContainText(`"${name}"`);
+    });
+
+  await test.step("a press in the same moment only shows it", async () => {
+    await ask({ kind: "select", title: "Which?", value: options });
+    await option(1).focus();
+    await ready(true);
+    for (const key of ["Enter", " "]) {
+      const passed = await option(1).evaluate((button, pressed) => {
+        button.closest(".extension-dialog__content")!.scrollTo(0, 100_000);
+        const init = { key: pressed, bubbles: true, cancelable: true };
+        return button.dispatchEvent(new KeyboardEvent("keydown", init));
+      }, key);
+      expect(passed).toBe(false);
+      await ready(false);
+      await expectReachable(option(1));
+      await expectNoAnswer("Which?");
+    }
+    await window.keyboard.press("Escape");
+  });
+
+  await test.step("a choice with more text than fits can still be picked", async () => {
+    const long = dialog().getByRole("button", { name: "line 0 of" });
+    // From the choice above it, and from the one below.
+    for (const keys of [
+      ["ArrowDown", "ArrowDown"],
+      ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp"],
+    ]) {
+      await ask({ kind: "select", title: "Which?", value: ["Short", LONG, "Last"] });
+      for (const key of keys) await window.keyboard.press(key);
+      // Its own scroll is no reason to let it go.
+      await window.waitForTimeout(150);
+      await expect(long).toBeFocused();
+      await ready(true);
+      await window.keyboard.press("Enter");
+      await expect(dialog()).toHaveCount(0);
+      await expect(window.getByTestId("extension-notices")).toContainText("line 0 of the script");
+    }
+  });
+
+  await test.step("a scroll that leaves it in view changes nothing", async () => {
+    await ask({ kind: "select", title: "Which?", value: options });
+    await option(5).focus();
+    await wheel(60);
+    await expect.poll(at).toBe(60);
+    await expect(option(5)).toBeFocused();
+    await ready(true);
+    await window.keyboard.press("Enter");
+    await expect(window.getByTestId("extension-notices")).toContainText('"Option 5"');
+  });
+
+  await test.step("a button that is scrolled away at four times the size", async () => {
+    await resize(560, 600, 4);
+    await ask({ kind: "confirm", title: "Allow this shell step?", value: LONG });
+    await yes().focus();
+    await expectReachable(yes());
+    await dialog().evaluate((e) => e.scrollTo(0, 0));
+    await expect(dialog()).toBeFocused();
+    await ready(true);
+    await window.keyboard.press("Enter");
+    await expectNoAnswer("Allow this shell step?");
+    await window.keyboard.press("Escape");
+    await expect(dialog()).toHaveCount(0);
+  });
+});
+
+test("thousands of choices are measured together, and wait like any other", async () => {
+  await resize(1000, 800, 1);
+  const value = Array.from({ length: 2_000 }, (_, n) => `Choice ${n + 1}`);
+  // After another question, when the parts of the window are there to be measured.
+  const before: Question = { kind: "confirm", title: "Before", value: "Go on?" };
+  await ask(before, { kind: "select", title: "Which?", value });
+  await window.evaluate(() => {
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!;
+    const counted = { measured: 0 };
+    Object.defineProperty(Element.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: Element) {
+        if (this.classList.contains("extension-dialog__content")) counted.measured += 1;
+        return height.get!.call(this) as number;
+      },
+    });
+    const stop = () => Object.defineProperty(Element.prototype, "scrollHeight", height);
+    Object.assign(globalThis, { counted, stop });
+  });
+  await window.keyboard.press("Escape");
+  const first = dialog().getByRole("button", { name: "Choice 1", exact: true });
+  await expect(first).toHaveAttribute("aria-disabled", "true");
+  await ready(true);
+  await expect(first).toHaveAttribute("aria-disabled", "false");
+  const measured = await window.evaluate(() => {
+    const page = globalThis as unknown as { counted: { measured: number }; stop: () => void };
+    page.stop();
+    return page.counted.measured;
+  });
+  expect(measured).toBeLessThan(20);
+  await window.keyboard.press("ArrowDown");
+  await window.keyboard.press("Enter");
+  await expect(window.getByTestId("extension-notices")).toContainText('"Choice 1"');
+});
+
+/** What Enter and Space do in every kind of question and in every state it can be in. */
+test("Enter says only what can be seen to be meant", async () => {
+  test.setTimeout(180_000);
+  await resize(1000, 800, 1);
+  const submit = window.getByTestId("extension-dialog-submit");
+  const field = dialog().locator("input, textarea");
+  const choice = dialog().locator(".extension-dialog__option").first();
+  const palette = window.getByTestId("command-palette-input");
+  const long = `Held ${"and more ".repeat(5_000)}`;
+  const many = Array.from({ length: 60 }, (_, n) => `Option ${n + 1}`);
+  const kinds = [
+    { kind: "confirm", value: LONG, start: dialog(), button: yes() },
+    { kind: "select", value: many, start: dialog(), button: choice },
+    { kind: "input", value: "Name", start: field, button: submit },
+    { kind: "editor", value: LONG, start: field, button: submit },
+  ] as const;
+  for (const { kind, value, start, button } of kinds)
+    for (const state of ["drawn", "settling", "ready", "covered", "scrolled"] as const)
+      await test.step(`${kind}, ${state}`, async () => {
+        const title = state === "drawn" ? long : "Held";
+        if (state === "drawn") await holdPieces();
+        await ask({ kind, title, value }, { kind: "confirm", title: "Next", value: "Go on?" });
+        await expect(start).toBeFocused();
+        if (state === "drawn") await expectNotCounting();
+        if (state === "ready" || state === "scrolled") await ready(true);
+
+        // Where the keyboard starts there is nothing to press.
+        for (const key of ["Enter", "Space"]) await window.keyboard.press(key);
+        await window.waitForTimeout(100);
+        await expect(dialog()).toContainText("Held");
+        await expect(start).toBeFocused();
+
+        if (state === "covered") {
+          await button.focus();
+          await window.keyboard.press("ControlOrMeta+K");
+          await expect(palette).toBeFocused();
+          await window.keyboard.type("no such command");
+          for (const key of ["Enter", "Space"]) await window.keyboard.press(key);
+          await expectNotCounting();
+          await window.keyboard.press("Escape");
+          await expect(start).toBeFocused();
+        }
+        if (state === "scrolled") {
+          await button.focus();
+          await window.keyboard.press("End");
+          // The buttons below stay in view, and a choice does not.
+          await expect(kind === "select" ? dialog() : button).toBeFocused();
+        }
+        if (state !== "scrolled") await button.focus();
+        await window.keyboard.press("Enter");
+        const says = state === "ready" || (state === "scrolled" && kind !== "select");
+        await window.waitForTimeout(100);
+        await expect(dialog()).toContainText(says ? "Next" : "Held");
+        await drawAllPieces();
+        // A no needs no wait in any of them.
+        if (!says) {
+          await no().press("Enter");
+          await expect(dialog()).toContainText("Next");
+        }
+        await window.keyboard.press("Escape");
+        await expect(dialog()).toHaveCount(0);
+      });
 });

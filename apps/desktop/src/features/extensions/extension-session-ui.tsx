@@ -308,8 +308,8 @@ type TextName = "title" | number;
 
 /** The texts of one question that are on the page to their end. */
 interface DrawnTexts {
-  readonly requestId?: string;
-  readonly names: ReadonlySet<TextName>;
+  readonly requestId: string;
+  readonly names: Set<TextName>;
 }
 
 /**
@@ -365,6 +365,23 @@ function MoreSign({ scrolls, words }: { readonly scrolls: Scrolls; readonly word
       {words}
     </span>
   );
+}
+
+/** Whether all of a button can be seen, or as much of it as there is room for. */
+function isInView(button: HTMLElement, question: HTMLElement): boolean {
+  const { top, bottom, height } = button.getBoundingClientRect();
+  let [from, to] = [0, window.innerHeight];
+  for (
+    let part = button.parentElement;
+    part && question.contains(part);
+    part = part.parentElement
+  ) {
+    const around = part.getBoundingClientRect();
+    from = Math.max(from, around.top);
+    to = Math.min(to, around.bottom);
+  }
+  // A part of a pixel can be missing when the window is zoomed.
+  return Math.min(bottom, to) - Math.max(top, from) >= Math.min(height, to - from) - 1;
 }
 
 /** Where a key scrolls to; undefined for every other key. */
@@ -526,6 +543,7 @@ function useOwnPresses(
 
   return {
     ready,
+    waitAgain,
     /** Whether a press that began then may say yes. The app can hear of it much later. */
     beganInTime: (at: number) => at >= since,
     /** Whether the press that ends in this click may say yes. */
@@ -568,8 +586,16 @@ export function ExtensionDialog({
   const isText = dialog.kind === "confirm";
   /** How many texts it has beside its title. */
   const textCount = isText ? 1 : dialog.kind === "select" ? dialog.options.length : 0;
-  const drawn = useRef<DrawnTexts>({ names: new Set() });
-  const [there, setThere] = useState(drawn.current);
+  const drawn = useRef<DrawnTexts>({ requestId, names: new Set() });
+  const [there, setThere] = useState({ requestId, count: 0 });
+  const noteDrawn = useCallback(
+    (name: TextName) => {
+      if (drawn.current.requestId !== requestId) drawn.current = { requestId, names: new Set() };
+      drawn.current.names.add(name);
+      setThere({ requestId, count: drawn.current.names.size });
+    },
+    [requestId],
+  );
   const measure = useCallback(() => {
     const [title, content] = [titleRef.current, contentRef.current];
     if (!title || !content) return;
@@ -578,15 +604,14 @@ export function ExtensionDialog({
     setTitleScrolls(scrollsOf(title, hasTitle));
     setScrolls(scrollsOf(content, names.size - Number(hasTitle) >= textCount));
   }, [requestId, textCount]);
-  const noteDrawn = useCallback(
-    (name: TextName) => {
-      const names = drawn.current.requestId === requestId ? drawn.current.names : [];
-      drawn.current = { requestId, names: new Set([...names, name]) };
-      setThere(drawn.current);
-      measure();
-    },
-    [requestId, measure],
-  );
+  /** After a scroll, or when something in the question has another size. */
+  const lookAgain = useCallback(() => {
+    measure();
+    // Enter must never press a button that nobody can see.
+    const [question, active] = [dialogRef.current, document.activeElement];
+    if (question && active instanceof HTMLButtonElement && question.contains(active))
+      if (!isInView(active, question)) question.focus({ preventScroll: true });
+  }, [measure]);
 
   const endFrame = useRef(0);
   /** A piece of a long text gets its real height only once it is in view, which moves the end. */
@@ -600,17 +625,19 @@ export function ExtensionDialog({
     // The next question takes this one's place, and has to be read from its own beginning.
     cancelAnimationFrame(endFrame.current);
     for (const { current } of [titleRef, contentRef]) current?.scrollTo(0, 0);
-    measure();
-  }, [dialog.requestId, measure]);
+  }, [requestId]);
+
+  // Once for all the texts that got there together. A list can have thousands of choices.
+  useLayoutEffect(measure, [measure, there]);
 
   useEffect(() => {
     const [title, content] = [titleRef.current, contentRef.current];
     if (!title || !content) return undefined;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(lookAgain);
     // The text to edit can be made taller by hand, which leaves the box around it as it is.
     for (const element of [title, content, ...content.children]) observer.observe(element);
     return () => observer.disconnect();
-  }, [dialog.requestId, measure]);
+  }, [requestId, lookAgain]);
 
   // What was typed belongs to one question. The app sends the same one again with all its other
   // news, which must not take it away or move the keyboard.
@@ -649,7 +676,7 @@ export function ExtensionDialog({
   const saysMore = scrolls !== "no";
 
   // A yes, or a choice, is one to all that was asked. So all of it has to be on the page.
-  const isThere = there.requestId === requestId && there.names.size > textCount;
+  const isThere = there.requestId === requestId && there.count > textCount;
   const own = useOwnPresses(requestId, isThere, isInFront);
   const respondWithCancel = () => onRespond({ requestId: dialog.requestId, cancelled: true });
   const respondWithSubmit = () => {
@@ -664,7 +691,10 @@ export function ExtensionDialog({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Escape and Enter belong to the word that is being put together, as in Chinese or Japanese.
     if (event.nativeEvent.isComposing) return;
+    cancelAnimationFrame(endFrame.current);
     const submits = (event.metaKey || event.ctrlKey) && event.key === "Enter";
+    /** In a list there is nothing yet that it could say yes to. */
+    const isYes = dialog.kind !== "select";
     const answers =
       submits ||
       event.key === "Escape" ||
@@ -672,6 +702,15 @@ export function ExtensionDialog({
     if (event.repeat && answers) {
       // A key that is still held down answers only the question it was pressed for.
       event.preventDefault();
+      return;
+    }
+    const button = event.target instanceof HTMLButtonElement ? event.target : undefined;
+    const presses = event.key === " " || (event.key === "Enter" && !(submits && isYes));
+    if (button && presses && !isInView(button, event.currentTarget)) {
+      // It has only just been scrolled away, or pushed away by a text above it.
+      event.preventDefault();
+      button.scrollIntoView({ block: "nearest" });
+      own.waitAgain();
       return;
     }
     if (event.key === "Tab") {
@@ -703,7 +742,6 @@ export function ExtensionDialog({
     const top = scroller && !modified ? scrollTarget(event.key, scroller) : undefined;
     if (scroller && top !== undefined) {
       event.preventDefault();
-      cancelAnimationFrame(endFrame.current);
       if (event.key === "End") scrollToEnd(scroller);
       else scroller.scrollTo(0, top);
       return;
@@ -711,16 +749,21 @@ export function ExtensionDialog({
     if (isArrow && !modified && !fieldRef.current) {
       event.preventDefault();
       const choices = Array.from(
-        dialogRef.current?.querySelectorAll<HTMLElement>(".extension-dialog__option") ?? [],
+        event.currentTarget.querySelectorAll<HTMLElement>(".extension-dialog__option"),
       );
+      const question = event.currentTarget;
       const at = choices.findIndex((choice) => choice === document.activeElement);
       const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
       if (at >= 0) choices[at + step]?.focus();
       else if (!(document.activeElement instanceof HTMLButtonElement))
-        (choices[0] ?? cancelButtonRef.current)?.focus();
+        (
+          choices.find((choice) => isInView(choice, question)) ??
+          choices[0] ??
+          cancelButtonRef.current
+        )?.focus();
       return;
     }
-    if (submits && dialog.kind !== "select") {
+    if (submits && isYes) {
       event.preventDefault();
       if (own.beganInTime(event.timeStamp)) respondWithSubmit();
     }
@@ -740,6 +783,7 @@ export function ExtensionDialog({
         tabIndex={-1}
         onBlur={handleBlur}
         onKeyDown={handleKeyDown}
+        onScroll={lookAgain}
       >
         <div
           className="extension-dialog__title extension-dialog__asked"
@@ -757,7 +801,7 @@ export function ExtensionDialog({
           data-scrolls={scrolls}
           ref={contentRef}
           tabIndex={dialog.kind === "confirm" ? -1 : undefined}
-          onScroll={measure}
+          onScroll={lookAgain}
         >
           {dialog.kind === "confirm" ? (
             <p className="extension-dialog__body extension-dialog__asked" id={bodyId}>
@@ -777,6 +821,7 @@ export function ExtensionDialog({
                   className="extension-dialog__option extension-dialog__asked"
                   key={option}
                   type="button"
+                  aria-disabled={!own.ready}
                   onClick={(event) => {
                     if (own.answers(event))
                       onRespond({ requestId: dialog.requestId, value: option });
