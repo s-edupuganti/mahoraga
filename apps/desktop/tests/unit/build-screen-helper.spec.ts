@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 let folder: string;
@@ -22,15 +22,20 @@ test("a kept driver archive counts only with the right checksum", async () => {
   expect(await isDriverArchive(archive, checksum)).toBe(false);
 });
 
-test("a helper app without either of its programs stops the build and names the missing one", async () => {
+test("a helper app without one of its parts stops the build and names the missing one", async () => {
   const { requireScreenHelper } = await import("../../scripts/build-screen-helper.mjs");
-  const programs = join(folder, "Contents", "MacOS");
-  mkdirSync(programs, { recursive: true });
-  const missing = (name: string) => `The screen helper is missing ${join(programs, name)}.`;
-  expect(() => requireScreenHelper(folder)).toThrow(missing("mahoraga-screen"));
-  writeFileSync(join(programs, "mahoraga-screen"), "");
-  expect(() => requireScreenHelper(folder)).toThrow(missing("cua-driver"));
-  writeFileSync(join(programs, "cua-driver"), "");
+  for (const part of [
+    "MacOS/mahoraga-screen",
+    "MacOS/cua-driver",
+    "Helpers/cua-launch-helper",
+    "Resources/cua-driver-LICENSE",
+    "Resources/cua-driver-THIRD_PARTY_NOTICES",
+  ]) {
+    const file = join(folder, "Contents", part);
+    expect(() => requireScreenHelper(folder)).toThrow(`The screen helper is missing ${file}.`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "");
+  }
   expect(() => requireScreenHelper(folder)).not.toThrow();
 });
 
