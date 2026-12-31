@@ -78,7 +78,7 @@ test.afterEach(async () => {
   }
 });
 
-async function start(mcp = "") {
+async function start(mcp = "", halfWay = () => {}) {
   const { PiSdkDriver } = await import("@pi-gui/pi-sdk-driver");
   const { createAgentSessionRuntimeWithNpmFallback: createRuntime } = (await import(
     join(PACKAGES, "dist/npm-package-fallback.js")
@@ -98,6 +98,7 @@ async function start(mcp = "") {
   );
   await chmod(join(bin, "python3"), 0o755);
   process.env[AGENT_DIR] = agentDir;
+  halfWay();
   await writeFile(join(agentDir, "auth.json"), "{}");
   await writeFile(
     join(agentDir, "settings.json"),
@@ -304,6 +305,20 @@ async function start(mcp = "") {
   };
 }
 
+test.describe.serial("Pi's folder", () => {
+  test("is this test's own while it runs, also when its setup fails", async () => {
+    const fail = () => {
+      throw new Error("half way");
+    };
+    await expect(start("", fail)).rejects.toThrow("half way");
+    expect(process.env[AGENT_DIR]).not.toBe(agentDirBefore);
+  });
+
+  test("is back as it was for the next one", () => {
+    expect(process.env[AGENT_DIR]).toBe(agentDirBefore);
+  });
+});
+
 const LET_PASS = { status: "starting", missedOn: 8765 };
 
 for (const line of ["silent", "closes", "half", "unreadable"] as const) {
@@ -449,9 +464,11 @@ for (const [name, steps] of [
 
 // Pi checks every call of a reply before it runs the first, so one can wait here for the person's
 // answer to another, long after it was let through.
-for (const [name, input] of [
-  ["a raw call", OTHER],
-  ["a call through screen_do", DO_OTHER],
+for (const [name, waits] of [
+  ["raw input", OTHER],
+  ["input through screen_do", DO_OTHER],
+  ["a raw look", LOOK],
+  ["a look through screen_do", DO_LOOK],
 ] as const) {
   test(`${name} that waited for the question about another does not go out while an answer is missing`, async () => {
     const all = await remembering();
@@ -460,12 +477,31 @@ for (const [name, input] of [
       return false;
     };
     const remove = { name: "bash", arguments: { command: "rm no-such-file.txt" } };
-    await all.say({ ...input, beside: remove });
+    await all.say({ ...waits, beside: remove });
     expect(all.person.asked).toHaveLength(1);
     expect(all.companion.state()).toEqual(LET_PASS);
-    expect(all.acts()).toBe(0);
+    expect(all.reached()).toEqual([]);
+    // Afterwards the chat has its tools again.
+    await all.comesBack();
+    await until(all.hasScreen, "the screen tools");
+    await all.say(LOOK);
+    expect(all.reached()).toEqual(["observe"]);
   });
 }
+
+test("a look beside other calls that is done does not end the step that still runs", async () => {
+  const all = await start("task=1000:completed");
+  const run = all.say({ ...LOOK, beside: JOB });
+  await until(() => all.reached().includes("task_status"), "the task to be followed");
+  await until(() => all.results.length > 1, "the look to end");
+  await all.check("closes");
+  const checks = all.reached().length;
+  await until(() => all.reached().length > checks, "another look at the task");
+  expect(all.processes()).toHaveLength(1);
+  await all.driver.cancelCurrentRun(all.ref);
+  await run;
+  expect(all.stops()).toBe(1);
+});
 
 test("a Return that really is in doubt stays so when an answer is missed and comes back", async () => {
   const all = await remembering("mismatched-return");

@@ -85,13 +85,23 @@ async function load(initial: FreefallState) {
     },
     startSession: () => handlers.get("session_start")?.(),
     endSession: () => handlers.get("session_shutdown")?.(),
-    call: (toolName: string) =>
-      handlers.get("tool_call")?.({ toolName, input: {} }) as unknown as
-        { block: boolean; reason: string } | undefined,
+    call: (toolName: string, parentToolCallId?: string) =>
+      handlers.get("tool_call")?.({
+        toolCallId: toolName,
+        toolName,
+        input: {},
+        ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
+      }) as unknown as { block: boolean; reason: string } | undefined,
+    /** The model's reply, before any of its calls. */
+    replies: (calls: number) =>
+      handlers.get("message_end")?.({
+        message: { role: "assistant", content: Array(calls).fill({ type: "toolCall" }) },
+      }),
     notices,
     finish: (tool: string, text: string, isError = false) =>
       handlers.get("tool_result")?.(
         {
+          toolCallId: tool === "bash" ? tool : `mcp__freefall__freefall_${tool}`,
           toolName: tool === "bash" ? tool : `mcp__freefall__freefall_${tool}`,
           content: [{ type: "text", text }],
           isError,
@@ -156,6 +166,39 @@ test("one missed answer leaves an open session its server, and gives a new one n
   expect(fresh.servers.size).toBe(0);
   fresh.set(READY);
   expect(fresh.servers.has("freefall")).toBe(true);
+});
+
+test("a look that may still wait beside another call takes the connection with it", async () => {
+  // Whether the connection stays when an answer goes missing now.
+  const stays = async (
+    calls: number,
+    then: (session: Awaited<ReturnType<typeof load>>) => void,
+  ) => {
+    const session = await connected();
+    session.startSession();
+    session.replies(calls);
+    then(session);
+    session.set(MISSED);
+    return session.servers.size === 1;
+  };
+  const look = screen("observe");
+  expect(await stays(2, ({ call }) => void call(look))).toBe(false);
+  expect(await stays(2, ({ call }) => void call(screen("decide")))).toBe(false);
+  // Alone in its reply, or inside another step, it runs as soon as it is let through.
+  expect(await stays(1, ({ call }) => void call(look))).toBe(true);
+  expect(await stays(2, ({ call }) => void call(look, "screen_do"))).toBe(true);
+  expect(await stays(2, ({ call }) => void call(screen("task_status")))).toBe(true);
+  const done = await stays(2, ({ call, finish }) => {
+    call(look);
+    finish("observe", "{}");
+  });
+  expect(done).toBe(true);
+  // One that never came back belongs to the reply before.
+  const earlier = await stays(2, ({ call, replies }) => {
+    call(look);
+    replies(2);
+  });
+  expect(earlier).toBe(true);
 });
 
 test("a server for another port does not stay when an answer is missed", async () => {

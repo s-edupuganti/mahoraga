@@ -26,6 +26,7 @@ const NO_PICTURE = notRunReason(
   "screen",
   "Freefall did not answer its last check. No picture was taken. Look again in a moment.",
 );
+const TAKES_PICTURE: ReadonlySet<string> = new Set(["observe", "decide"]);
 /** These neither send input nor take a picture. */
 const NEEDS_NO_ANSWER: ReadonlySet<string> = new Set(["task_status", "tasks", "stop"]);
 const WHOLE_TASKS: ReadonlySet<string> = new Set([freefallToolName("run_task"), SCREEN_TASK]);
@@ -48,7 +49,7 @@ export function missedAnswerRefusal(
   const tool = screenToolName(toolName);
   if (tool === undefined || NEEDS_NO_ANSWER.has(tool)) return undefined;
   if (missedOn(companion.state()) === undefined) return undefined;
-  return SCREEN_LOOK_TOOLS.has(tool) ? NO_PICTURE : NO_INPUT;
+  return TAKES_PICTURE.has(tool) ? NO_PICTURE : NO_INPUT;
 }
 
 /**
@@ -63,10 +64,19 @@ export function createFreefallExtension(
   return (pi) => {
     let registeredPort: number | undefined;
     let waiting = false;
+    // Pi lets every call of a reply through before it runs the first. So a look can wait for the
+    // person's answer to another call, where nothing but the end of the connection stops it.
+    let severalCalls = false;
+    const looking = new Set<string>();
     const apply = (state: FreefallState) => {
       // A step may be running there, and Stop has to reach it, so connected tools stay until the next
       // answer. New input finds no tool meanwhile, just as when Freefall is gone.
-      if (missedOn(state) !== undefined && missedOn(state) === registeredPort && isConnected()) {
+      if (
+        missedOn(state) !== undefined &&
+        missedOn(state) === registeredPort &&
+        isConnected() &&
+        looking.size === 0
+      ) {
         waiting = true;
         return arrange(false);
       }
@@ -159,16 +169,25 @@ export function createFreefallExtension(
     // Looks stay offered, so that the model is told why there is no picture. Of input only a call that
     // was already on its way gets here, after the level check has noted it. It would go out without
     // this. When Freefall is gone it is noted and fails too.
-    pi.on("tool_call", ({ toolName }) => {
+    pi.on("tool_call", ({ toolCallId, toolName, parentToolCallId }) => {
       const reason = missedAnswerRefusal(companion, toolName);
-      return reason === undefined ? undefined : { block: true, reason };
+      if (reason !== undefined) return { block: true, reason };
+      const takesPicture = TAKES_PICTURE.has(screenToolName(toolName) ?? "");
+      if (takesPicture && severalCalls && parentToolCallId === undefined) looking.add(toolCallId);
+      return undefined;
+    });
+    pi.on("message_end", ({ message }) => {
+      if (message.role !== "assistant") return;
+      looking.clear();
+      severalCalls = message.content.filter(({ type }) => type === "toolCall").length > 1;
     });
     pi.on("session_tree", () => {
       taken = undefined;
     });
     let mode: ScreenMode | undefined;
     let told = false;
-    pi.on("tool_result", ({ toolName, content, isError }, ctx) => {
+    pi.on("tool_result", ({ toolCallId, toolName, content, isError }, ctx) => {
+      looking.delete(toolCallId);
       const tool = screenToolName(toolName);
       if (tool === undefined) return;
       const refused =
