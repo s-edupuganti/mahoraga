@@ -90,6 +90,28 @@ export function paced(lines, paceMs) {
 
 const ms = (value) => Math.round(value);
 
+// waitFor includes the latest sample. An unchanged field may still be waiting
+// for input. A different value needs both a newer report and a new edit.
+function fieldContinues(before, after, mode) {
+  return (
+    typeof before.page === "string" &&
+    before.page.length > 0 &&
+    after?.page === before.page &&
+    after.visible === true &&
+    after.inputFocused === true &&
+    (mode !== "drive" || after.focused === true) &&
+    typeof after.inputValue === "string" &&
+    Number.isSafeInteger(after.n) &&
+    after.n > 0 &&
+    after.n >= before.n &&
+    Number.isSafeInteger(after.edits) &&
+    after.edits >= 0 &&
+    after.edits >= before.edits &&
+    ((after.edits === before.edits && after.inputValue === before.inputValue) ||
+      (after.n > before.n && after.edits > before.edits))
+  );
+}
+
 /**
  * Runs every check and returns the scorecard and its rows. Throws a `LabError` when there is no
  * Freefall or no page to check. `home` and `openPage` keep tests away from the real ones.
@@ -275,18 +297,42 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
         }
         card.batchPassedCount = 0;
         card.batchTotalCount = batchRepeats;
+        let previous = first.report;
         let held = "";
         const wrong = [];
         for (let number = 1; number <= batchRepeats; number += 1) {
           const { x, y, report } = await aim("input");
-          if (!report.inputFocused || report.inputValue !== held) {
+          if (
+            !fieldContinues(previous, report, card.mode) ||
+            report.n <= previous.n ||
+            report.edits !== previous.edits ||
+            report.inputValue !== held
+          ) {
             throw new LabError("The page's field was left or changed by something else.");
           }
           // Another word each time, so one left from the last batch does not pass for this one.
           const word = number === 1 ? "verified" : `verified-${number}`;
           const lines = ['type "mahoraga-ok"', "press cmd+a", `type "${word}"`];
           await act(paced([`click ${x} ${y}`, ...lines], paceMs));
-          if (await page.waitFor(({ inputValue }) => inputValue === word, PAGE_MS)) {
+          // Inspect intermediate edits as well. A later good report must not
+          // hide a focus change or contradictory evidence during this wait.
+          let latest = report;
+          const match = await page.waitFor((sample) => {
+            if (!fieldContinues(latest, sample, card.mode) || sample.inputValue === word)
+              return true;
+            latest = sample;
+            return false;
+          }, PAGE_MS);
+          const after = match ?? (await page.next(PAGE_MS));
+          if (
+            !fieldContinues(latest, after, card.mode) ||
+            after.n <= report.n ||
+            after.edits <= report.edits
+          ) {
+            throw new LabError(`Batch ${number} lost focus or lacked fresh field evidence.`);
+          }
+          previous = after;
+          if (match?.inputValue === word) {
             card.batchPassedCount += 1;
             held = word;
             continue;
@@ -294,8 +340,7 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
           // Only a missed Select All leaves this exact, fixture-generated value. Nothing
           // else is safe to overwrite on the next trial or to print in the report.
           const missed = held + "mahoraga-ok" + word;
-          const after = await page.next(PAGE_MS);
-          if (!after?.inputFocused || after.inputValue !== missed) {
+          if (after.inputValue !== missed) {
             throw new LabError(`Batch ${number} lost focus or left unexpected field contents.`);
           }
           held = missed;
