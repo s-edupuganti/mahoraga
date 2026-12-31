@@ -150,6 +150,7 @@ test("a step stopped at its question is shown as not run, and one stopped while 
       await expect(row.locator(".timeline-tool__detail")).toHaveText(
         "Stopped, and it is not known whether it ran",
       );
+      await expect(row.locator(".timeline-tool__meta-inline")).toHaveText(/bash · unclear$/);
       await expect(row.locator('[data-undo-mark="Deletes files"]')).toBeVisible();
       await app.window.screenshot({ path: join(ARTIFACTS, "old-thread.png") });
     });

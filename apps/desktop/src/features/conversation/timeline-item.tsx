@@ -303,7 +303,11 @@ function TimelineToolCallItem({
   const stopped = item.status === "error" ? stoppedStep(item) : undefined;
   const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
   const screenStatus =
-    screenOutcome === "unclear" ? "unclear" : stoppedShort || stopped ? "stopped" : undefined;
+    screenOutcome === "unclear" || stopped === "unknown"
+      ? "unclear"
+      : stoppedShort || stopped
+        ? "stopped"
+        : undefined;
   const compactLabel =
     screenWords ??
     (extensionLabel === undefined
