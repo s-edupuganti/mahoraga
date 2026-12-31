@@ -65,10 +65,9 @@ async function build() {
     path.join(desktopDir, "resources", "icon.icns"),
     path.join(resources, "icon.icns"),
   );
-  await copyFile(
-    path.join(desktopDir, "resources", "cua-driver-LICENSE"),
-    path.join(resources, "cua-driver-LICENSE"),
-  );
+  for (const notice of ["cua-driver-LICENSE", "cua-driver-THIRD_PARTY_NOTICES"]) {
+    await copyFile(path.join(desktopDir, "resources", notice), path.join(resources, notice));
+  }
   await execFileAsync(
     "xcrun",
     [
