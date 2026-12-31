@@ -88,10 +88,12 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
       if (aborted()) done();
       else options?.signal?.addEventListener("abort", () => done(), { once: true });
     });
-    void Promise.race([reply, abort]).then(() => {
-      if (aborted()) stream.push({ type: "error", reason: "aborted", error: message() });
-      else stream.push({ type: "done", reason: "stop", message: message() });
-    });
+    Promise.race([reply, abort])
+      .then(() => {
+        if (aborted()) stream.push({ type: "error", reason: "aborted", error: message() });
+        else stream.push({ type: "done", reason: "stop", message: message() });
+      })
+      .catch(assert.ifError);
     return stream;
   };
 
@@ -184,8 +186,12 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
     },
     isHeld: () => held !== undefined,
     /** Every reply takes until the promise settles. */
-    replyAfter: (promise: Promise<void>) => (reply = promise),
-    compactAfter: (promise: Promise<void>) => (compaction = promise),
+    replyAfter: (promise: Promise<void>) => {
+      reply = promise;
+    },
+    compactAfter: (promise: Promise<void>) => {
+      compaction = promise;
+    },
     isCompacting: () => compacting,
     status: () =>
       events.flatMap((event) => (event.type === "sessionUpdated" ? [event.snapshot.status] : [])),
