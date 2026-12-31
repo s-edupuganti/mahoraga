@@ -1437,6 +1437,8 @@ test("a choice that cannot be seen is never picked", async () => {
       // Its own scroll is no reason to let it go.
       await window.waitForTimeout(150);
       await expect(long).toBeFocused();
+      // It is there to see as far as there is room, and the window says that it goes on.
+      await expect(more()).toBeVisible();
       await ready(true);
       await window.keyboard.press("Enter");
       await expect(dialog()).toHaveCount(0);
