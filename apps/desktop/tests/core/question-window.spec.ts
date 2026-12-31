@@ -12,17 +12,27 @@ import {
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
-/** `/ask` opens the questions in ask.json one after another, as any extension of a person can. */
+/** `/ask` and its tool open all questions in ask.json at once, as any extension can. */
 const askingExtension = String.raw`
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+async function ask(_args, { cwd, ui }) {
+  const questions = JSON.parse(readFileSync(join(cwd, "ask.json"), "utf8"));
+  const answers = questions.map(({ kind, title, value }) => ui[kind](title, value));
+  for (const answer of answers) ui.notify("Answer: " + JSON.stringify(await answer), "info");
+}
+
 export default function asking(pi) {
-  pi.registerCommand("ask", {
-    description: "Open the questions of the test",
-    handler: async (_args, { cwd, ui }) => {
-      for (const { kind, title, value } of JSON.parse(readFileSync(join(cwd, "ask.json"), "utf8")))
-        ui.notify("Answer: " + JSON.stringify(await ui[kind](title, value)), "info");
+  pi.registerCommand("ask", { description: "Open the questions of the test", handler: ask });
+  pi.registerTool({
+    name: "ask_person",
+    label: "Ask the person",
+    description: "Opens the questions of the test",
+    parameters: { type: "object", properties: {} },
+    execute: async (_id, _input, _signal, _onUpdate, ctx) => {
+      await ask(undefined, ctx);
+      return { content: [{ type: "text", text: "asked" }], details: {} };
     },
   });
 }
@@ -51,7 +61,9 @@ test.beforeAll(async () => {
   const server = await startScriptedOpenAiServer(({ messages, toolNames }) => {
     if (!toolNames.includes("bash")) return { text: "Thread title" };
     if (messages.at(-1)?.role === "tool") return { text: "Finished." };
-    return { tool: "bash", args: { command: COMMAND } };
+    return messages.at(-1)?.content.includes("Ask me.")
+      ? { tool: "ask_person", args: {} }
+      : { tool: "bash", args: { command: COMMAND } };
   });
   closeServer = server.close;
   const model = { defaultProvider: "scripted-test", defaultModel: "scripted" };
@@ -199,6 +211,16 @@ test("a question shows the step exactly as it will run", async () => {
     expect(g!.left).toBeGreaterThan(e!.left);
   });
 
+  await test.step("news from elsewhere in the app leaves the reader where they are", async () => {
+    await resize(560, 600, 2);
+    await expect(more()).toBeVisible();
+    await window.keyboard.press("End");
+    await expect(more()).toBeHidden();
+    await window.evaluate(() => globalThis.window.piApp?.setThemeMode("dark"));
+    await expect(window.locator("html")).toHaveCSS("color-scheme", "dark");
+    await expect(more()).toBeHidden();
+  });
+
   await test.step("copied and run as it is, without the marks", async () => {
     const copied = await body().evaluate((element) => {
       const selection = getSelection();
@@ -217,7 +239,7 @@ test("a question is announced once, with its title, and without the drawn line e
   const accessibility = await window.context().newCDPSession(window);
   const { nodes } = await accessibility.send("Accessibility.getFullAXTree");
   const found = nodes.filter(({ role }) => role?.value === "dialog");
-  expect(found.map(({ name, description }) => [name?.value, description?.value])).toEqual([
+  expect(found.map((one) => [one.name?.value, one.description?.value] as unknown[])).toEqual([
     ["Allow this?", `one two U+200B ${ZERO_WIDTH}three`],
   ]);
   const read = nodes.filter(({ ignored, role }) => !ignored && role?.value === "StaticText");
@@ -318,5 +340,18 @@ test("the other questions of an extension stay whole in a small window", async (
     await editor.pressSequentially("a");
     await editor.press("ControlOrMeta+Enter");
     await expect(window.getByTestId("extension-notices")).toContainText('Answer: "ab"');
+  });
+  await test.step("a text being typed while the app has other news", async () => {
+    const question: Question = { kind: "input", title: "Your name", value: "Name" };
+    await writeFile(join(workspace, "ask.json"), JSON.stringify([question]));
+    await send("Ask me.");
+    await yes().click();
+    const name = dialog().getByPlaceholder("Name");
+    await name.pressSequentially("Zoë");
+    await window.evaluate(() => globalThis.window.piApp?.setThemeMode("light"));
+    await expect(window.locator("html")).toHaveCSS("color-scheme", "light");
+    await expect(name).toHaveValue("Zoë");
+    await name.press("ControlOrMeta+Enter");
+    await expect(window.getByTestId("extension-notices")).toContainText('Answer: "Zoë"');
   });
 });

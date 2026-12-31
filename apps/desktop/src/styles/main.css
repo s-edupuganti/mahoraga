@@ -3089,6 +3089,13 @@
   }
 }
 
+/* Text four times as large: the buttons no longer fit side by side. */
+@media (max-width: 160px) {
+  .extension-dialog--bounded > .extension-dialog__actions {
+    flex-wrap: wrap;
+  }
+}
+
 .custom-endpoint-dialog {
   max-height: calc(100vh - var(--window-titlebar-height) - 48px);
   display: flex;

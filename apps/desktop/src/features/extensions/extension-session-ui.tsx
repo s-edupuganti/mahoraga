@@ -279,7 +279,7 @@ export function ExtensionDialog({
     // The next question takes this one's place, and has to be read from its own beginning.
     contentRef.current?.scrollTo(0, 0);
     measure();
-  }, [dialog, measure]);
+  }, [dialog.requestId, measure]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -288,19 +288,15 @@ export function ExtensionDialog({
     // The text to edit can be made taller by hand, which leaves the box around it as it is.
     for (const element of [content, ...content.children]) observer.observe(element);
     return () => observer.disconnect();
-  }, [dialog, measure]);
+  }, [dialog.requestId, measure]);
 
+  // Once for each question. The app sends the same one again with all its other news, which must
+  // not take away what was typed or move the keyboard.
+  const initialDraft =
+    dialog.kind === "input" || dialog.kind === "editor" ? (dialog.initialValue ?? "") : "";
   useEffect(() => {
-    if (dialog.kind === "input") {
-      setDraft(dialog.initialValue ?? "");
-      return;
-    }
-    if (dialog.kind === "editor") {
-      setDraft(dialog.initialValue ?? "");
-      return;
-    }
-    setDraft("");
-  }, [dialog]);
+    setDraft(initialDraft);
+  }, [dialog.requestId, initialDraft]);
 
   useEffect(() => {
     if (dialog.kind === "confirm") {
@@ -310,7 +306,7 @@ export function ExtensionDialog({
     if (dialog.kind === "select") {
       firstOptionButtonRef.current?.focus();
     }
-  }, [dialog]);
+  }, [dialog.requestId, dialog.kind]);
 
   const respondWithCancel = () => onRespond({ requestId: dialog.requestId, cancelled: true });
   const respondWithSubmit = () => {
