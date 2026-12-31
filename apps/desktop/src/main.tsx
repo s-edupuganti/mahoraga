@@ -42,32 +42,36 @@ applyLastTheme();
 const crashed = new URLSearchParams(window.location.search).get("crashed");
 if (crashed) window.history.replaceState(null, "", window.location.pathname);
 
+const page = (
+  <WindowFrame api={window.piApp}>
+    <RendererErrorBoundary
+      onRelaunch={() => {
+        window.piApp?.relaunchApplication()?.catch((error: unknown) => {
+          console.error("[renderer] relaunchApplication failed", error);
+        });
+      }}
+    >
+      {crashed === "again" ? (
+        <DesktopStartupSurface
+          state={{ kind: "keeps-crashing" }}
+          onRetry={() => window.location.reload()}
+        />
+      ) : (
+        <>
+          <App isBackFromCrash={crashed === "once"} />
+          <SetupGate api={window.piApp} />
+        </>
+      )}
+    </RendererErrorBoundary>
+  </WindowFrame>
+);
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <I18nProvider>
-      <ScreenBarFrame api={window.piApp}>
-        <WindowFrame api={window.piApp}>
-          <RendererErrorBoundary
-            onRelaunch={() => {
-              window.piApp?.relaunchApplication()?.catch((error: unknown) => {
-                console.error("[renderer] relaunchApplication failed", error);
-              });
-            }}
-          >
-            {crashed === "again" ? (
-              <DesktopStartupSurface
-                state={{ kind: "keeps-crashing" }}
-                onRetry={() => window.location.reload()}
-              />
-            ) : (
-              <>
-                <App isBackFromCrash={crashed === "once"} />
-                <SetupGate api={window.piApp} />
-              </>
-            )}
-          </RendererErrorBoundary>
-        </WindowFrame>
-      </ScreenBarFrame>
+      {/* Main takes a page that asks for the bar for one with the thread's Stop. The page with the
+          button has none at full size, so it does not ask, and the thread gets a bar of its own. */}
+      {crashed === "again" ? page : <ScreenBarFrame api={window.piApp}>{page}</ScreenBarFrame>}
     </I18nProvider>
   </React.StrictMode>,
 );
