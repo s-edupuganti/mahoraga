@@ -62,8 +62,8 @@ function setUp() {
         ? {
             kind: "value",
             port,
-            // A look that works brings a picture.
-            ...(request === "observe" ? { mode: mac.mode, picture: true } : {}),
+            // A look that works brings a new picture.
+            ...(request === "observe" ? { mode: mac.mode, picture: mac.looks } : {}),
           }
         : mac.answer === "offline"
           ? { kind: "offline" }
@@ -329,6 +329,45 @@ test.describe("the Freefall that has the work", () => {
     expect(await companion.isStillThere(identity, ENOUGH, over.signal)).toBe(false);
     await check({ answer: "good" });
     expect(await companion.isStillThere(identity, 0)).toBe(true);
+  });
+
+  /** Whether an answer about this Freefall is there without a wait, while one is missing. */
+  const isKnownAtOnce = async (companion: FreefallCompanion, identity: object, waitMs = ENOUGH) => {
+    let there: boolean | undefined;
+    const over = new AbortController();
+    const asked = companion.isStillThere(identity, waitMs, over.signal);
+    asked.then(
+      (answer) => (there = answer),
+      () => undefined,
+    );
+    await settle();
+    const known = there !== undefined;
+    over.abort();
+    expect(await asked).toBe(false);
+    return known;
+  };
+
+  test("is not waited for while another one misses an answer", async () => {
+    const { companion, check } = setUp();
+    await check();
+    const before = identityOf(companion);
+    await check({ port: 8766 });
+    const now = identityOf(companion);
+    expect(now).not.toBe(before);
+    await check({ answer: "late" });
+    expect(companion.state()).toMatchObject({ missedOn: 8766 });
+    expect(await isKnownAtOnce(companion, before)).toBe(true);
+    // The one that missed it can still come back.
+    expect(await isKnownAtOnce(companion, now)).toBe(false);
+  });
+
+  test("is not waited for once its socket or secret changed, or when there is no time for it", async () => {
+    const { mac, companion } = await waiting();
+    const identity = identityOf(companion);
+    expect(await isKnownAtOnce(companion, identity)).toBe(false);
+    expect(await isKnownAtOnce(companion, identity, 0)).toBe(true);
+    mac.generation = 1;
+    expect(await isKnownAtOnce(companion, identity)).toBe(true);
   });
 });
 

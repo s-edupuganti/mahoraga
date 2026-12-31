@@ -4,7 +4,7 @@ import { wasHeldBack } from "../../contracts/held-step";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import type { FreefallState } from "../../electron/freefall/companion";
-import { createFreefallExtension } from "../../electron/freefall/extension";
+import { createFreefallExtension, missedAnswerRefusal } from "../../electron/freefall/extension";
 
 const READY: FreefallState = {
   status: "ready",
@@ -14,12 +14,14 @@ const READY: FreefallState = {
 /** It was ready until its last answer did not come. */
 const MISSED: FreefallState = { status: "starting", missedOn: 8765 };
 
+type Called = NonNullable<Parameters<typeof missedAnswerRefusal>[1]>;
+
 async function load(initial: FreefallState) {
   let state = initial;
   const listeners = new Set<(state: FreefallState) => void>();
   const handlers = new Map<string, (event?: unknown, ctx?: unknown) => unknown>();
   const notices: string[] = [];
-  const servers = new Map<string, unknown>();
+  const servers = new Map<string, { readonly description?: string }>();
   const now = {
     level: "drive" as PermissionLevel,
     runsTasks: true as boolean | Promise<boolean>,
@@ -32,11 +34,21 @@ async function load(initial: FreefallState) {
     checkFails: false,
     waits: [] as { identity: object; ms: number; end: AbortSignal | undefined }[],
   };
-  // Pi's registry: what each tool's exposure is, and which tools the model is told about.
-  const tools = new Map<string, string>([["bash", "direct"]]);
+  // Pi's registry: what each tool's exposure is, what its server says about itself, and which tools
+  // the model is told about.
+  const tools = new Map<string, { exposure: string; description?: string | undefined }>([
+    ["bash", { exposure: "direct" }],
+  ]);
   let active = ["bash"];
   const pi = {
-    getAllTools: () => [...tools].map(([name, exposure]) => ({ name, exposure })),
+    getAllTools: (): Called[] =>
+      [...tools].map(([name, { exposure, description }]) => ({
+        name,
+        exposure,
+        ...(name.startsWith("mcp__freefall__")
+          ? { namespace: { name: "mcp__freefall", ...(description ? { description } : {}) } }
+          : {}),
+      })),
     getActiveTools: () => [...active],
     setActiveTools: (names: string[]) => {
       active = names;
@@ -45,7 +57,8 @@ async function load(initial: FreefallState) {
       handlers.set(event, handler);
       return () => undefined;
     },
-    registerMcpServer: (name: string, config: unknown) => servers.set(name, config),
+    registerMcpServer: (name: string, config: { description?: string }) =>
+      servers.set(name, config),
     unregisterMcpServer: (name: string) => servers.delete(name),
   } as unknown as ExtensionAPI;
   await createFreefallExtension(
@@ -85,14 +98,19 @@ async function load(initial: FreefallState) {
     now,
     /** Registers tools as Pi does, which tells the model about them. */
     connect: (names: readonly string[], exposure = "direct") => {
-      for (const name of names) tools.set(name, exposure);
+      const { description } = servers.get("freefall") ?? {};
+      for (const name of names) tools.set(name, { exposure, description });
+      active = [...new Set([...active, ...names])];
+    },
+    /** The same for a server of that name in the person's own mcp.json, which wins. */
+    connectOwn: (names: readonly string[], description?: string) => {
+      for (const name of names) tools.set(name, { exposure: "direct", description });
       active = [...new Set([...active, ...names])];
     },
     /** As Mahoraga offers the hand-over: Freefall's own tools stay declared to Pi. */
     delegate: (on: boolean) => {
-      tools.set("screen_work", on ? "model-only" : "hidden");
-      if (on) tools.set("screen_task", "hidden");
-      else tools.set("screen_task", "direct");
+      tools.set("screen_work", { exposure: on ? "model-only" : "hidden" });
+      tools.set("screen_task", { exposure: on ? "hidden" : "direct" });
       const names = on ? ["screen_work"] : ["screen_task"];
       active = [...new Set([...active, ...names])];
     },
@@ -100,6 +118,12 @@ async function load(initial: FreefallState) {
       active = active.filter((name) => !names.includes(name));
     },
     offered: () => active,
+    /** What the last check before a step says, from what Pi knows of the tool. */
+    refusal: (toolName: string) =>
+      missedAnswerRefusal(
+        { state: () => state },
+        pi.getAllTools().find(({ name }) => name === toolName),
+      ),
     message: () => handlers.get("before_agent_start")?.(),
     step: () => handlers.get("turn_end")?.(),
     moveInTree: () => handlers.get("session_tree")?.(),
@@ -199,6 +223,7 @@ test("a look or a Stop that may still wait beside another call takes the connect
   ) => {
     const session = await connected();
     session.startSession();
+    session.connect(["decide", "task_status", "tasks", "stop"].map(screen));
     session.replies(calls);
     await then(session);
     session.set(MISSED);
@@ -278,12 +303,14 @@ test("while an answer is missing no input goes out and no picture is taken, whoe
   const held = (tool: string) => session.call(`mcp__freefall__freefall_${tool}`);
   const input = ["act", "point", "run_task", "set_mode", "something_new"];
   const looks = ["observe", "decide"];
+  session.connect([...input, ...looks].map(screen));
   for (const tool of [...input, ...looks]) expect(await held(tool)).toBeUndefined();
   session.set(MISSED);
   for (const tool of [...input, ...looks]) {
     const none = looks.includes(tool) ? "No picture was taken." : "No input was sent.";
     const answer = await held(tool);
     expect(answer).toEqual({ block: true, reason: expect.stringContaining(none) });
+    expect(session.refusal(screen(tool))).toBe(answer?.reason);
     // So the thread and the log say that it did not run, and nothing is marked as done.
     const step = {
       toolName: `mcp__freefall__freefall_${tool}`,
@@ -299,14 +326,17 @@ test("while an answer is missing no input goes out and no picture is taken, whoe
   for (const tool of [...input, ...looks]) expect(await held(tool)).toBeUndefined();
 });
 
+/** The tools that are about what runs already. */
+const ABOUT_RUNNING = ["task_status", "tasks", "stop"];
 const MAY_RUN = expect.stringContaining("A task it was doing may still be running.");
 
 test("what is asked about running work waits for the Freefall that has it, a Stop not too long", async () => {
   const session = await load(READY);
   session.startSession();
+  session.connect(ABOUT_RUNNING.map(screen));
   session.set(MISSED);
   const { signal } = new AbortController();
-  for (const tool of ["task_status", "tasks", "stop"]) {
+  for (const tool of ABOUT_RUNNING) {
     for (const there of [true, false]) {
       let answered = false;
       let answer = (_: boolean) => {};
@@ -329,6 +359,7 @@ test("what is asked about running work waits for the Freefall that has it, a Sto
 test("a task belongs to the Freefall it was started on, also when another one is ready", async () => {
   const session = await load(READY);
   session.startSession();
+  session.connect(["run_task", ...ABOUT_RUNNING].map(screen));
   const about = (tool: string, parent?: string) => session.call(screen(tool), parent);
   await about("run_task", "job");
   expect(await about("task_status", "job")).toBeUndefined();
@@ -345,6 +376,7 @@ test("a task belongs to the Freefall it was started on, also when another one is
 test("a Stop is only said to have arrived when Freefall still answers after it", async () => {
   const session = await load(READY);
   session.startSession();
+  session.connect([screen("stop")]);
   const stop = async (after: Partial<typeof session.now> = {}) => {
     Object.assign(session.now, { there: true, checkFails: false });
     expect(await session.call(screen("stop"))).toBeUndefined();
@@ -364,17 +396,56 @@ test("a Stop is only said to have arrived when Freefall still answers after it",
   expect(await session.result("stop", "MCP connection closed", true)).toBeUndefined();
 });
 
-test("a Freefall that Mahoraga did not connect is asked as before", async () => {
-  // A server of that name in the person's own mcp.json wins.
-  const session = await load({ status: "stopped" });
-  session.startSession();
-  session.now.identity = undefined;
-  await session.call(screen("run_task"), "job");
-  for (const tool of ["task_status", "tasks", "stop"])
-    expect(await session.call(screen(tool), "job")).toBeUndefined();
-  expect(await session.result("stop", '{"stopped":true}')).toBeUndefined();
-  expect(session.now).toMatchObject({ waits: [], checks: 0 });
+test("what is asked about running work goes to nobody once its Freefall is gone", async () => {
+  for (const tool of ABOUT_RUNNING) {
+    const session = await connected();
+    session.startSession();
+    session.connect(ABOUT_RUNNING.map(screen));
+    // It left while the call waited for another one, and its tools are still there.
+    session.now.identity = undefined;
+    expect(await session.call(screen(tool))).toEqual({ block: true, reason: MAY_RUN });
+    expect(await session.call(screen(tool), "job")).toEqual({ block: true, reason: MAY_RUN });
+    expect(session.now).toMatchObject({ waits: [], checks: 0 });
+    expect(await session.call("bash")).toBeUndefined();
+  }
 });
+
+for (const [name, description] of [
+  ["without a description", undefined],
+  ["with its own description", "My Freefall"],
+] as const) {
+  test(`a person's own server of that name, ${name}, does not depend on Mahoraga's Freefall`, async () => {
+    const session = await load({ status: "stopped" });
+    session.startSession();
+    session.now.identity = undefined;
+    const own = [...SCREEN, ...["decide", "point", "set_mode", ...ABOUT_RUNNING].map(screen)];
+    session.connectOwn(own, description);
+    await session.message();
+    const asNow = async () => {
+      expect(session.offered()).toEqual(["bash", ...own]);
+      for (const tool of own) expect(session.refusal(tool)).toBeUndefined();
+      for (const tool of own) expect(await session.call(tool, "job")).toBeUndefined();
+      session.replies(2);
+      for (const tool of own) expect(await session.call(tool)).toBeUndefined();
+      expect(await session.result("stop", '{"stopped":true}')).toBeUndefined();
+      expect(session.now).toMatchObject({ waits: [], checks: 0 });
+      await session.step();
+      expect(session.offered()).toEqual(["bash", ...own]);
+    };
+    await asNow();
+    // Mahoraga's own Freefall comes, misses answers, comes back and goes.
+    for (const state of [READY, MISSED, READY, MISSED, { status: "starting" }, READY] as const) {
+      session.now.identity = state.status === "ready" ? {} : session.now.identity;
+      session.now.runsTasks = state !== MISSED;
+      session.now.there = false;
+      session.set(state);
+      await asNow();
+    }
+    session.now.identity = undefined;
+    session.set({ status: "stopped" });
+    await asNow();
+  });
+}
 
 test("Freefall becoming ready between load and session start is not missed", async () => {
   const session = await load({ status: "starting" });
@@ -544,6 +615,15 @@ test("what changes while Freefall is asked counts, not what was true before", as
     if (change === "talk") expect(offered).toEqual(["bash"]);
     else expect(offered).not.toContain(screen("run_task"));
   }
+});
+
+test("a thread without Freefall's tools is not offered whole tasks while an answer is missing", async () => {
+  const session = await load(MISSED);
+  session.startSession();
+  session.connect(["screen_task"]);
+  session.now.runsTasks = false;
+  await session.message();
+  expect(session.offered()).toEqual(["bash"]);
 });
 
 test("a tool that comes while Freefall is asked is not lost", async () => {

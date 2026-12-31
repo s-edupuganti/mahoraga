@@ -1,4 +1,4 @@
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { ExtensionFactory, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { notRunReason } from "../../contracts/held-step";
 import { type PermissionLevel, SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import {
@@ -41,6 +41,19 @@ const NEXT_ANSWER_MS = 6_000;
 const STOP_WAITS_MS = 4_500;
 const WHOLE_TASKS: ReadonlySet<string> = new Set([freefallToolName("run_task"), SCREEN_TASK]);
 
+/** Pi gives this with each tool of the server, and so tells it from another one of the same name. */
+const DESCRIPTION = "See and act on this Mac's screen through Freefall";
+
+/**
+ * Whether a tool is one of the Freefall that Mahoraga connected. A server of the same name in the
+ * person's own mcp.json wins, and what Mahoraga knows of its Freefall says nothing about that one.
+ */
+function isManaged(tool: Pick<ToolInfo, "name" | "namespace"> | undefined): boolean {
+  return (
+    screenToolName(tool?.name ?? "") !== undefined && tool?.namespace?.description === DESCRIPTION
+  );
+}
+
 /** Whether a tool of Freefall's own does more than look, tell a status or stop. */
 function isInput(toolName: string): boolean {
   const tool = screenToolName(toolName);
@@ -50,15 +63,16 @@ function isInput(toolName: string): boolean {
 /**
  * Why a step may not go to Freefall now, for the last moment before it runs. While an answer is
  * missing the connection is still there, but nobody knows whose input or picture it would be:
- * without the app, `freefall mcp` captures the screen itself.
+ * without the app, `freefall mcp` captures the screen itself. `called` is what Pi's `getAllTools`
+ * says about the tool.
  */
 export function missedAnswerRefusal(
   companion: Pick<FreefallCompanion, "state">,
-  toolName: string,
+  called: Pick<ToolInfo, "name" | "namespace"> | undefined,
 ): string | undefined {
-  const tool = screenToolName(toolName);
+  if (missedOn(companion.state()) === undefined || !isManaged(called)) return undefined;
+  const tool = screenToolName(called?.name ?? "");
   if (tool === undefined || ABOUT_RUNNING.has(tool)) return undefined;
-  if (missedOn(companion.state()) === undefined) return undefined;
   return TAKES_PICTURE.has(tool) ? NO_PICTURE : NO_INPUT;
 }
 
@@ -103,7 +117,7 @@ export function createFreefallExtension(
           args: [...state.mcp.args],
           // On the wrong port it would not reach Freefall, and capture the screen itself.
           env: { FREEFALL_PORT: String(state.port) },
-          description: "See and act on this Mac's screen through Freefall",
+          description: DESCRIPTION,
           // Declared like built-in tools: the default would hide them behind code mode.
           exposure: "direct",
           // It needs a separate pointing model, and it can click.
@@ -127,15 +141,18 @@ export function createFreefallExtension(
     // The tools this took from the model. Unknown when Pi has just restored a thread's own list,
     // which lacks what an earlier run took.
     let taken: Set<string> | undefined;
-    const screenTools = () =>
+    const declared = () =>
       pi
         .getAllTools()
         .filter(
           ({ name, exposure }) =>
             surfaceOf(name) === "screen" && (exposure === "direct" || exposure === "model-only"),
-        )
-        .map(({ name }) => name);
-    const isConnected = () => screenTools().some((name) => screenToolName(name) !== undefined);
+        );
+    const screenTools = () => declared().map(({ name }) => name);
+    const isConnected = () => declared().some(isManaged);
+    /** The person's own server of that name, which won over Mahoraga's. */
+    const hasOwnServer = () =>
+      declared().some((tool) => screenToolName(tool.name) !== undefined && !isManaged(tool));
     // The hand-over is offered only while another model works the screen, and that one never does
     // whole tasks. Mahoraga's own handlers run before these, so this is about the next request.
     const mayRunTasks = (tools: readonly string[]) =>
@@ -151,7 +168,7 @@ export function createFreefallExtension(
       const tools = screenTools();
       const withheld = takenOf(tools);
       const talk = level() === "talk";
-      const waits = missedOn(companion.state()) !== undefined;
+      const waits = missedOn(companion.state()) !== undefined && isConnected();
       const active = new Set(pi.getActiveTools());
       let changed = false;
       for (const name of tools) {
@@ -175,7 +192,9 @@ export function createFreefallExtension(
       // Asking can take a second or more, so only when the answer matters.
       if (mayRunTasks(tools)) {
         const answer = await companion.runsTasks();
-        runsTasks = answer && mayRunTasks(screenTools());
+        // An answer that is missing says nothing about a server that is not Mahoraga's.
+        const isOwn = missedOn(companion.state()) !== undefined && hasOwnServer();
+        runsTasks = (answer || isOwn) && mayRunTasks(screenTools());
       }
       // Reads everything after the wait, so nothing that changed meanwhile is undone.
       arrange(runsTasks);
@@ -186,10 +205,11 @@ export function createFreefallExtension(
     // was already on its way gets here, after the level check has noted it. It would go out without
     // this. When Freefall is gone it is noted and fails too.
     pi.on("tool_call", async ({ toolCallId, toolName, parentToolCallId }, { signal }) => {
-      const reason = missedAnswerRefusal(companion, toolName);
-      if (reason !== undefined) return { block: true, reason };
       const tool = screenToolName(toolName);
-      if (tool === undefined) return undefined;
+      const called = pi.getAllTools().find(({ name }) => name === toolName);
+      if (tool === undefined || !isManaged(called)) return undefined;
+      const reason = missedAnswerRefusal(companion, called);
+      if (reason !== undefined) return { block: true, reason };
       const now = companion.readyIdentity();
       if (tool === "run_task" && now !== undefined && parentToolCallId !== undefined)
         tasksOn.set(parentToolCallId, now);
@@ -197,11 +217,13 @@ export function createFreefallExtension(
       const identity = tasksOn.get(parentToolCallId ?? "") ?? now;
       // Freefall's own MCP server asks whoever has the socket at each call, and when nobody has, it
       // answers by itself. A Stop names no task, so elsewhere it would end somebody else's work.
-      if (isAboutRunning && identity !== undefined) {
-        const there = await (tool === "stop"
-          ? companion.isStillThere(identity, STOP_WAITS_MS)
-          : companion.isStillThere(identity, NEXT_ANSWER_MS, signal));
-        if (!there) return { block: true, reason: OTHER_FREEFALL };
+      if (isAboutRunning) {
+        const isThere = (freefall: object) =>
+          tool === "stop"
+            ? companion.isStillThere(freefall, STOP_WAITS_MS)
+            : companion.isStillThere(freefall, NEXT_ANSWER_MS, signal);
+        if (identity === undefined || !(await isThere(identity)))
+          return { block: true, reason: OTHER_FREEFALL };
         if (tool === "stop") stopsFor.set(toolCallId, identity);
       }
       const isAlone = parentToolCallId !== undefined || !severalCalls;

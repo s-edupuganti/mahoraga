@@ -111,7 +111,8 @@ async function launch(name: string, folder: string, line: () => Line, got: strin
   return server;
 }
 
-async function start(mcp = "", halfWay = () => {}) {
+/** With `own` the person has a server of the same name in mcp.json, which wins over Mahoraga's. */
+async function start(mcp = "", halfWay = () => {}, own = false) {
   const { PiSdkDriver } = await import("@pi-gui/pi-sdk-driver");
   const { createAgentSessionRuntimeWithNpmFallback: createRuntime } = (await import(
     join(PACKAGES, "dist/npm-package-fallback.js")
@@ -134,6 +135,10 @@ async function start(mcp = "", halfWay = () => {}) {
   await chmod(join(bin, "python3"), 0o755);
   process.env[AGENT_DIR] = agentDir;
   halfWay();
+  if (own) {
+    const freefall = { command: join(bin, "python3"), args: ["own"], exposure: "direct" };
+    await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { freefall } }));
+  }
   await writeFile(join(agentDir, "auth.json"), "{}");
   await writeFile(
     join(agentDir, "settings.json"),
@@ -800,4 +805,45 @@ test("a Stop that waited for the question about another call does not reach anot
   await all.say({ ...STOP, beside: remove });
   expect(all.person.asked).toHaveLength(1);
   expect(all.got).toEqual([]);
+});
+
+test("a person's own server of that name keeps its tools, steps and Stop through a missed answer", async () => {
+  const all = await start("task=1000:completed", undefined, true);
+  const works = async () => {
+    const before = all.results.length;
+    const state = all.companion.state();
+    await all.say(LOOK, CLICK, DO_LOOK, STOP);
+    expect(all.results.slice(before).filter(({ isError }) => isError)).toEqual([]);
+    expect(all.results.at(-1)?.text).toContain('"stopped":true');
+    for (const name of [LOOK.name, CLICK.name, freefall("run_task"), "screen_task"])
+      expect(all.offered.at(-1)).toContain(name);
+    // Mahoraga's Freefall was not asked whether it got that Stop.
+    expect(all.companion.state()).toBe(state);
+  };
+  await works();
+  await all.holdSteps(true);
+  const step = all.say(CLICK);
+  const acts = () => all.reached().filter((name) => name === "act").length;
+  await until(() => acts() === 2, "the step to run");
+  expect(await all.check("closes")).toEqual(LET_PASS);
+  await all.holdSteps(false);
+  await step;
+  expect(all.results.at(-1)).toEqual({ text: expect.stringContaining("(ok)"), isError: false });
+  await works();
+
+  // A whole task there is followed without a wait, and gets the person's Stop.
+  const job = all.say(JOB);
+  const looks = () => all.reached().filter((name) => name === "task_status").length;
+  await until(() => looks() > 1, "the task to be followed");
+  await all.driver.cancelCurrentRun(all.ref);
+  await job;
+  expect(all.results.at(-1)?.text).toContain("Freefall was told to stop it.");
+  expect(all.companion.state()).toEqual(LET_PASS);
+
+  expect(await all.check("closes")).toEqual({ status: "starting" });
+  await works();
+  expect(await all.check("good")).toMatchObject({ status: "ready" });
+  await works();
+  expect(all.stops()).toBe(5);
+  expect(all.processes()).toHaveLength(1);
 });

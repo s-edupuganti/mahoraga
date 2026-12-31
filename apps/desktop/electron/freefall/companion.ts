@@ -93,11 +93,13 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   /**
-   * Whether that very Freefall is ready, once an answer that is missing has come. Its socket and
-   * secret are looked at last, so one in its place is not taken for it before a check notices.
+   * Whether that very Freefall is ready, once an answer that is missing has come. One that is gone
+   * never comes back, so only the same one is waited for. Its socket and secret are looked at last,
+   * so one in its place is not taken for it before a check notices.
    */
   async isStillThere(identity: object, waitMs: number, end?: AbortSignal): Promise<boolean> {
-    if (missedOn(this.current) !== undefined && !end?.aborted) {
+    const isSame = () => this.identity === identity && !this.readyReplaced?.();
+    if (missedOn(this.current) !== undefined && isSame() && waitMs > 0 && !end?.aborted) {
       await new Promise<void>((done) => {
         const finish = () => {
           clearTimeout(limit);
@@ -110,7 +112,7 @@ export class FreefallCompanion implements ScreenCompanion {
         end?.addEventListener("abort", finish);
       });
     }
-    return this.current.status === "ready" && this.identity === identity && !this.readyReplaced?.();
+    return this.current.status === "ready" && isSame();
   }
 
   subscribe(listener: (state: FreefallState) => void): () => void {
