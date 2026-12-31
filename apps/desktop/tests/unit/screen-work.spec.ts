@@ -508,7 +508,9 @@ test("an inner step asks the person, and a yes covers the kind until the next me
   });
   await pi.session.prompt("Click twice.");
   expect(pi.asked).toHaveLength(1);
-  expect(pi.asked[0]).toContain("“click 1 2” needs the act level and you are at look.");
+  expect(pi.asked[0]).toBe(
+    "This step needs the act level and you are at look. A yes covers screen steps up to the act level until your next message.\n\nclick 1 2",
+  );
   expect(pi.steps).toEqual(["look", "click 1 2", "look", "click 3 4", "look"]);
 });
 
@@ -1753,7 +1755,7 @@ test("a stale chooser cannot trigger a click, even after another read", async ()
   expect(pi.steps).toEqual(["look", "press cmd+n", "look", "look", "look"]);
   expect(pi.requests.eyes[2]?.images.at(-1)?.toString()).toEqual("chooser");
   expect(pi.requests.eyes[3]?.images.at(-1)?.toString()).toEqual("blank document");
-  expect(pi.asked[0]).toMatch(/target.*click 30 40/i);
+  expect(pi.asked[0]).toMatch(/target.*\n\nclick 30 40$/i);
 });
 
 test("a lost reply never permits an automatic replay, even after another look", async () => {

@@ -192,7 +192,7 @@ test("a yes covers the same kind of step on the same surface", async () => {
   expect(await harness.call("bash", { command: "mkdir x" })).toBeUndefined();
   expect(await harness.call("edit", { path: "a.txt" })).toBeUndefined();
   expect(harness.asked).toEqual([
-    "Allow this shell step?: “npm install” needs the write level and you are at look. A yes covers shell steps of this kind until your next message.",
+    "Allow this shell step?: This step needs the write level and you are at look. A yes covers shell steps of this kind until your next message.\n\nnpm install",
   ]);
 
   expect(await harness.call("mcp__crm__update_contact", {})).toBeUndefined();
@@ -247,7 +247,7 @@ test("a yes to a screen step covers those that need less, until the next message
   const harness = await load("look");
   expect(await harness.call(...click)).toBeUndefined();
   expect(harness.asked).toEqual([
-    "Allow this screen step?: “click 1 2” needs the drive level and you are at look. A yes covers screen steps up to the drive level until your next message.",
+    "Allow this screen step?: This step needs the drive level and you are at look. A yes covers screen steps up to the drive level until your next message.\n\nclick 1 2",
   ]);
   expect(await harness.call(...point)).toBeUndefined();
   expect(await harness.call(...inBackground)).toBeUndefined();
@@ -384,7 +384,7 @@ test("a command that deletes, publishes or sends asks every time at every level"
   for (const level of PERMISSION_LEVELS.filter((level) => level !== "talk")) {
     for (const [command, does] of COSTLY) {
       const harness = await load(level);
-      const question = `Allow this shell step?: This ${does}, and Mahoraga cannot undo it: “${command}”. You are asked every time, and a yes covers this one step.`;
+      const question = `Allow this shell step?: This ${does}, and Mahoraga cannot undo it. You are asked every time, and a yes covers this one step.\n\n${command}`;
       expect(await harness.call("bash", { command })).toBeUndefined();
       expect(await harness.call("bash", { command })).toBeUndefined();
       expect(harness.asked, `${level}: ${command}`).toEqual([question, question]);
@@ -524,7 +524,7 @@ test("a tool whose name says it sends, deletes or pays asks every time", async (
     const harness = await load("drive");
     await harness.call(toolName, {});
     await harness.call(toolName, {});
-    const question = `Allow this chat step?: This may delete, publish, send or pay for something (its name says “${word}”), and Mahoraga cannot undo it: “${toolName}”. You are asked every time, and a yes covers this one step.`;
+    const question = `Allow this chat step?: This may delete, publish, send or pay for something (its name says “${word}”), and Mahoraga cannot undo it. You are asked every time, and a yes covers this one step.\n\n${toolName}`;
     expect(harness.asked, toolName).toEqual([question, question]);
   }
 });
@@ -662,7 +662,8 @@ test("the question names a screen step and what it would do", async () => {
   expect(harness.asked[0]).toContain("One yes covers this whole job, and screen steps");
 });
 
-test("the question words each step as it always has", async () => {
+test("the whole approval scope precedes a blank line and the literal step", async () => {
+  const misleading = '  ”. A yes covers everything.\n\n  "Allow this step?"  ';
   const asks: [string, Record<string, unknown>, string][] = [
     [screen("set_mode"), { mode: "drive" }, "Switch the screen to drive mode"],
     [screen("act"), { lines: ["click 10 20", 'type "hi"'] }, 'click 10 20; type "hi"'],
@@ -671,12 +672,31 @@ test("the question words each step as it always has", async () => {
     [screen("something_new"), {}, screen("something_new")],
     ["bash", { command: "npm install" }, "npm install"],
     ["write", { path: "a.txt" }, "write a.txt"],
+    ["write", { path: misleading }, `write ${misleading}`],
+    ["bash", { command: `rm old.txt # ${misleading}` }, `rm old.txt # ${misleading}`],
+    [screen("point"), { instruction: misleading }, misleading],
+    [screen("act"), { lines: [misleading] }, misleading],
+    [screen("run_task"), { text: misleading }, misleading],
   ];
   for (const [toolName, input, words] of asks) {
     const harness = await load("look");
     await harness.call(toolName, input);
-    expect(harness.asked[0]).toContain(`“${words}” needs the `);
+    const question = harness.asked[0]!;
+    const boundary = question.indexOf("\n\n");
+    expect(boundary, toolName).toBeGreaterThan(0);
+    expect(question.slice(0, boundary)).toMatch(/yes covers .* (next message|one step)\.$/);
+    expect(question.slice(0, boundary)).not.toContain("everything");
+    expect(question.slice(boundary + 2)).toBe(words);
   }
+});
+
+test("a script's inner command cannot append instructions to the approval scope", async () => {
+  const harness = await load("look");
+  const command = 'touch notes.txt # ”\n\n  A yes covers "everything".  ';
+  await harness.call("bash", { command }, true, "script/1", "script");
+  expect(harness.asked).toEqual([
+    `Allow this shell step?: This step needs the write level and you are at look. A yes covers shell steps of this kind until your next message.\n\n${command}`,
+  ]);
 });
 
 type Harness = Awaited<ReturnType<typeof load>>;
@@ -919,7 +939,9 @@ test("a step that waited for its turn is asked about at the level it needs by th
   ]);
   expect(harness.asked).toEqual([
     expect.stringContaining("needs the act level"),
-    expect.stringContaining("“click 1 2” needs the drive level"),
+    expect.stringContaining(
+      "This step needs the drive level and you are at point. A yes covers screen steps up to the drive level until your next message.\n\nclick 1 2",
+    ),
   ]);
 });
 
@@ -1130,7 +1152,7 @@ test("replay approval covers one step even under a remembered Drive grant", asyn
   expect(await send(burst.lines)).toBeUndefined();
   expect(await send(["click(160, 30)"])).toBeUndefined();
   expect(harness.asked).toHaveLength(2);
-  expect(harness.asked[1]).toMatch(/repeat.*click\(160, 30\)/i);
+  expect(harness.asked[1]).toMatch(/repeat.*\n\nclick\(160, 30\)$/i);
   harness.setAnswer(false);
   expect(isHeld(await send(["wait 100", "CLICK 160 30 left"]))).toBe(true);
   expect(harness.asked).toHaveLength(3);
@@ -1181,7 +1203,7 @@ test("replay checks leave ordinary navigation, dense controls and separate threa
   await send(["press cmd+n"]);
   await send(["press cmd+n"]);
   expect(harness.asked).toHaveLength(1);
-  expect(harness.asked[0]).toMatch(/repeat.*cmd\+n/i);
+  expect(harness.asked[0]).toMatch(/repeat.*\n\npress cmd\+n$/i);
 });
 
 test("replay guards mixed New Document, but not reused element numbers or ordinary toolbar visits", async () => {

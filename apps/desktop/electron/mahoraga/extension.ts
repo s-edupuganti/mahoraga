@@ -94,12 +94,16 @@ function describeCall(toolName: string, input: Readonly<Record<string, unknown>>
 
 function ownSettingsQuestion(
   { owner, path }: OwnSettingsHit,
-  { command }: Readonly<Record<string, unknown>>,
+  toolName: string,
+  input: Readonly<Record<string, unknown>>,
 ): readonly [title: string, message: string] {
   const keeper = owner === "Pi" ? "Pi, the agent inside Mahoraga," : "Mahoraga";
+  const step = typeof input.command === "string" ? input.command : describeCall(toolName, input);
+  const details =
+    typeof input.command !== "string" && input.path === path ? step : `${path}\n${step}`;
   return [
     `Allow a change to ${owner}'s own settings?`,
-    `This step may change ${path}. It is in the folder where ${keeper} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.${typeof command === "string" ? ` The command is “${command}”.` : ""}`,
+    `This step may change a file in the folder where ${keeper} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.\n\n${details}`,
   ];
 }
 
@@ -110,19 +114,16 @@ function stepQuestion(
   level: PermissionLevel,
   everyTime: string | undefined,
 ): readonly [title: string, message: string] {
-  const words = `“${describeCall(toolName, input)}”`;
   const covers =
     screenToolName(toolName) === "run_task" ? "One yes covers this whole job, and" : "A yes covers";
   const steps =
     surface === "screen"
       ? `screen steps up to the ${needed} level`
       : `${surface} steps of this kind`;
-  return [
-    `Allow this ${surface} step?`,
-    everyTime
-      ? `This ${everyTime}, and Mahoraga cannot undo it: ${words}. You are asked every time, and a yes covers this one step.`
-      : `${words} needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`,
-  ];
+  const explanation = everyTime
+    ? `This ${everyTime}, and Mahoraga cannot undo it. You are asked every time, and a yes covers this one step.`
+    : `This step needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`;
+  return [`Allow this ${surface} step?`, `${explanation}\n\n${describeCall(toolName, input)}`];
 }
 
 export function createMahoragaExtension(options: {
@@ -460,7 +461,7 @@ export function createMahoragaExtension(options: {
         }
         if (unanswered) return nobodyAnsweredReason(surface);
         const [title, message] = ownSettings
-          ? ownSettingsQuestion(ownSettings, event.input)
+          ? ownSettingsQuestion(ownSettings, event.toolName, event.input)
           : stepQuestion(event, surface, needed, level, everyTime);
         let approved: boolean;
         try {

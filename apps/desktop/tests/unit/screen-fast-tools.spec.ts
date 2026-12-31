@@ -949,7 +949,7 @@ test("at the look level the inner step asks once, exactly as a direct call would
   const harness = await load("look", "background", acting("background", CLICKED));
   expect((await harness.run("screen_do", CLICKS)).outcome).toBe("ran");
   expect(harness.asked).toEqual([
-    '“open "Calculator"; click 10 20” needs the act level and you are at look. A yes covers screen steps up to the act level until your next message.',
+    'This step needs the act level and you are at look. A yes covers screen steps up to the act level until your next message.\n\nopen "Calculator"; click 10 20',
   ]);
 });
 
@@ -957,7 +957,7 @@ test("the question for a handed-over task says one yes covers the whole job", as
   const harness = await load("look", "background", tasks(1, "completed", "background").freefall);
   await harness.run("screen_task", { text: "Export the chart" });
   expect(harness.asked).toEqual([
-    "“Export the chart” needs the act level and you are at look. One yes covers this whole job, and screen steps up to the act level until your next message.",
+    "This step needs the act level and you are at look. One yes covers this whole job, and screen steps up to the act level until your next message.\n\nExport the chart",
   ]);
 });
 

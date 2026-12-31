@@ -78,7 +78,7 @@ async function startPi(replies: Reply[], onAsk: (session: AgentSession) => unkno
     mode: "rpc",
     uiContext: {
       confirm: async (_title: string, message: string) => {
-        asked.push(/touch (\S+?)”/.exec(message)?.[1] ?? message);
+        asked.push(/\n\ntouch (\S+)$/.exec(message)?.[1] ?? message);
         await onAsk(session);
         return true;
       },

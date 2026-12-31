@@ -194,7 +194,8 @@ test("a yes in time lets a scheduled step run, and the notification names the ta
     await runTask(sessionRef.sessionId);
     await expect.poll(waiting, { timeout: 20_000 }).toEqual([WAITING]);
     await selectSessionByTitle(window, "Project notes");
-    await expect(dialog).toContainText("“write tonight.txt” needs the write level");
+    await expect(dialog).toContainText("This step needs the write level and you are at look.");
+    await expect(dialog).toContainText("write tonight.txt");
     expect(existsSync(join(workspace, "tonight.txt"))).toBe(false);
     await dialog.getByTestId("extension-dialog-confirm").click();
 

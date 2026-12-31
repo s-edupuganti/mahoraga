@@ -103,9 +103,8 @@ test("the Permission levels extension stays on through legacy preferences, direc
     await expect(window.getByTestId("level-button")).toHaveText("Point: asks before any change");
     await ask(window, file);
     const dialog = window.getByTestId("extension-dialog");
-    await expect(dialog).toContainText(
-      `“touch ${file}” needs the write level and you are at point.`,
-    );
+    await expect(dialog).toContainText("This step needs the write level and you are at point.");
+    await expect(dialog).toContainText(`touch ${file}`);
     await dialog.getByTestId("extension-dialog-cancel").click();
     await expect(window.getByTestId("transcript")).toContainText(`Left ${file} alone.`);
     expect(existsSync(join(workspace, file))).toBe(false);
@@ -199,9 +198,8 @@ test("the level chosen in Settings applies to the next step of an open chat and 
     await test.step("at look a writing command asks", async () => {
       await ask(window, "first.txt");
       const dialog = window.getByTestId("extension-dialog");
-      await expect(dialog).toContainText(
-        "“touch first.txt” needs the write level and you are at look.",
-      );
+      await expect(dialog).toContainText("This step needs the write level and you are at look.");
+      await expect(dialog).toContainText("touch first.txt");
       await dialog.getByTestId("extension-dialog-cancel").click();
       await expect(window.getByTestId("transcript")).toContainText("Left first.txt alone.");
       expect(existsSync(join(workspace, "first.txt"))).toBe(false);

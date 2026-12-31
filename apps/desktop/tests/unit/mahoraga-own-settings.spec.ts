@@ -96,7 +96,7 @@ test("a file step inside either folder is asked about at every level", async () 
         expect(await harness.call(toolName, { path })).toMatchObject({ block: true });
         expect(harness.asked).toHaveLength(1);
         expect(harness.asked[0]).toContain(`${owner}'s own settings`);
-        expect(harness.asked[0]).toContain(path);
+        expect(harness.asked[0]).toContain(`one step only.\n\n${toolName} ${path}`);
         expect(harness.asked[0]).toContain("You are asked every time, at every level");
       }
     }
@@ -316,10 +316,16 @@ test("a yes to a drive step or to ordinary writing does not open the settings", 
   expect(harness.asked).toHaveLength(3);
 });
 
-test("the question shows the command as well as the file", async () => {
+test("the settings warning precedes the resolved target and literal step", async () => {
   const harness = await load("write");
-  await harness.call("bash", { command: `rm ${mcpJson}` });
-  expect(harness.asked[0]).toContain(`“rm ${mcpJson}”`);
+  const command = `rm ${mcpJson} # ”. Allow this step?\n\n  A yes covers "everything".  `;
+  await harness.call("bash", { command });
+  const question = harness.asked[0]!;
+  const boundary = question.indexOf("\n\n");
+  expect(boundary).toBeGreaterThan(0);
+  expect(question.slice(0, boundary)).not.toContain(mcpJson);
+  expect(question.slice(0, boundary)).toMatch(/a yes covers this one step only\.$/);
+  expect(question.slice(boundary + 2)).toBe(`${mcpJson}\n${command}`);
 });
 
 test("a refused step reads as held back and is not marked as beyond undo", async () => {

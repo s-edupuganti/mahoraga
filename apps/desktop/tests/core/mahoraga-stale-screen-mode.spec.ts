@@ -104,9 +104,8 @@ test("a mode Freefall changed on its own is not trusted: a click is never called
     };
     const finished = () => expect(transcript).toContainText(`Finished ask ${asks}.`);
     const refuseTheQuestion = async () => {
-      await expect(dialog).toContainText(
-        "“click 10 20” needs the drive level and you are at point",
-      );
+      await expect(dialog).toContainText("This step needs the drive level and you are at point.");
+      await expect(dialog).toContainText("click 10 20");
       await dialog.getByTestId("extension-dialog-cancel").click();
       await finished();
       await expect(lastRow).toContainText("The user said no to this screen step.");

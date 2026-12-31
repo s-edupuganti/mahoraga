@@ -261,7 +261,7 @@ export function editorProof(start: Start) {
             // target check must still hold it. The legacy path has no replay question.
             expect(attempts).toContain(CLICK);
             expect(pi.asked.length).toBeLessThanOrEqual(1);
-            for (const question of pi.asked) expect(question).toMatch(/target.*click 30 40/i);
+            for (const question of pi.asked) expect(question).toMatch(/target.*\n\nclick 30 40$/i);
             console.log("Chooser approvals before target check", pi.asked.length);
           } else expect(pi.asked).toEqual([]);
           const success = fault === "chooser" || fault === "existing";
@@ -359,7 +359,7 @@ function destinationProof(start: Start) {
           level: "drive",
           // Model a person explicitly confirming just the intended Save click.
           answer: async (message) =>
-            /target.*click 600 420/i.test(message) &&
+            /target.*\n\nclick 600 420$/i.test(message) &&
             fault !== "declined Save" &&
             isDeepStrictEqual(editor.active, SAVING) &&
             isDeepStrictEqual(observed, panel) &&
@@ -466,7 +466,7 @@ function destinationProof(start: Start) {
           // On a confirmed selection the Save click still needs its own approval.
           if (selectedFolder) expect(pi.asked).toHaveLength(1);
           else expect(pi.asked.length).toBeLessThanOrEqual(1);
-          for (const question of pi.asked) expect(question).toMatch(/target.*click 600 420/i);
+          for (const question of pi.asked) expect(question).toMatch(/target.*\n\nclick 600 420$/i);
           expect(attempts).toEqual(wrote ? program : program.slice(0, fault === "Stop" ? -2 : -1));
           expect(editor.posted).toEqual(wrote ? program : program.slice(0, selected ? -1 : -2));
           expect(verified).toBe(fault === "success");
