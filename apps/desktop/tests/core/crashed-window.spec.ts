@@ -3,12 +3,14 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  crashWindow,
   createNamedThread,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
   pasteTinyPng,
+  runInWindow,
   seedAgentDir,
   selectSidePanel,
   type DesktopHarness,
@@ -83,38 +85,28 @@ async function openApp(name: string) {
   };
 }
 
-/** Playwright gives up on a page that crashed, so what comes after it is reached through main. */
-function windowOf(harness: DesktopHarness, id: number) {
-  const run = <T>(code: string): Promise<T | undefined> =>
-    harness.electronApp.evaluate(
-      async ({ BrowserWindow }, [windowId, script]) => {
-        const { webContents } = BrowserWindow.fromId(windowId)!;
-        if (webContents.isCrashed() || webContents.isLoadingMainFrame()) return undefined;
-        return webContents.executeJavaScript(script, true) as Promise<unknown>;
-      },
-      [id, code] as const,
-    ) as Promise<T | undefined>;
+/** The first window, also after its page crashed. */
+function windowOf(harness: DesktopHarness) {
   /** By its class, or else by its test id. */
   const one = (name: string) =>
     `document.querySelector('${name.startsWith(".") ? name : `[data-testid="${name}"]`}')`;
   return {
-    run,
-    text: (name: string) => run<string>(`${one(name)}?.innerText ?? ""`),
-    value: (name: string) => run<string>(`${one(name)}?.value ?? ""`),
+    run: (script: string) => runInWindow(harness, script),
+    text: (name: string) => runInWindow<string>(harness, `${one(name)}?.innerText ?? ""`),
+    value: (name: string) => runInWindow<string>(harness, `${one(name)}?.value ?? ""`),
     /** Waits for the page and for the button. */
     click: (name: string) =>
       expect
         .poll(
-          () => run(`(() => { const it = ${one(name)}; it?.click(); return it !== null; })()`),
+          () =>
+            runInWindow(
+              harness,
+              `(() => { const it = ${one(name)}; it?.click(); return it !== null; })()`,
+            ),
           { timeout: 20_000 },
         )
         .toBe(true),
-    crash: () =>
-      harness.electronApp.evaluate(
-        ({ BrowserWindow }, windowId) =>
-          BrowserWindow.fromId(windowId)!.webContents.forcefullyCrashRenderer(),
-        id,
-      ),
+    crash: () => crashWindow(harness),
   };
 }
 
@@ -123,7 +115,7 @@ test("a crashed window comes back by itself with everything, and nothing happens
   const { harness, asked, count, log, close } = await openApp("crashed-window");
   try {
     const page = await harness.firstWindow();
-    const window = windowOf(harness, 1);
+    const window = windowOf(harness);
     await createNamedThread(page, "Counting");
     await selectSidePanel(page, "Terminal");
     const terminal = page.getByTestId("integrated-terminal").locator(".xterm");
@@ -217,7 +209,7 @@ test("a crash neither closes a question nor loses an answer, and does not hold u
   let closed = false;
   try {
     const page = await harness.firstWindow();
-    const window = windowOf(harness, 1);
+    const window = windowOf(harness);
     await createNamedThread(page, "Counting");
     await page.getByTestId("composer").fill(ASK);
     await page.getByTestId("composer").press("Enter");

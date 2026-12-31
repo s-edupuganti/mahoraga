@@ -2236,6 +2236,39 @@ export async function readIpcInvokeControl(
   }, channel);
 }
 
+/** Ends the page of a window as a crash does. Done once Electron has told of it. */
+export async function crashWindow(harness: DesktopHarness, windowId = 1): Promise<void> {
+  await harness.electronApp.evaluate(async ({ BrowserWindow }, id) => {
+    const { webContents } = BrowserWindow.fromId(id)!;
+    await new Promise<void>((resolve) => {
+      webContents.once("render-process-gone", () => resolve());
+      webContents.forcefullyCrashRenderer();
+    });
+  }, windowId);
+}
+
+/**
+ * Runs a script in a window through main, because Playwright gives up on a page that crashed.
+ * Undefined while there is no page, and when the page went before it could answer.
+ */
+export function runInWindow<T>(
+  harness: DesktopHarness,
+  script: string,
+  windowId = 1,
+): Promise<T | undefined> {
+  return harness.electronApp.evaluate(
+    async ({ BrowserWindow }, [id, code]) => {
+      const { webContents } = BrowserWindow.fromId(id)!;
+      if (webContents.isCrashed() || webContents.isLoadingMainFrame()) return undefined;
+      return Promise.race([
+        webContents.executeJavaScript(code, true) as Promise<unknown>,
+        new Promise((resolve) => setTimeout(resolve, 2_000)),
+      ]);
+    },
+    [windowId, script] as const,
+  ) as Promise<T | undefined>;
+}
+
 export async function reloadDesktopRenderer(window: Page): Promise<void> {
   await window.reload();
   await window.waitForLoadState("domcontentloaded");
