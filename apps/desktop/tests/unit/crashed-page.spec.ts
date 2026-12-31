@@ -1,61 +1,38 @@
-import { EventEmitter } from "node:events";
 import { expect, test } from "@playwright/test";
-import { reopenCrashedPage } from "../../electron/windows/crashed-page";
+import { reopenCrashedPage, type AppPage } from "../../electron/windows/crashed-page";
+import {
+  everyOrder,
+  nextTick,
+  openStandInWindow,
+  randomChoices,
+  settleWindow,
+  stepsOf,
+} from "../helpers/stand-in-window";
 
 const APP = "file:///app/index.html";
-
-/** A window's page as Electron tells of it, on a clock the test moves. */
-function open() {
-  const contents = new EventEmitter();
-  const state = { destroyed: false, leaving: false, clock: 1_000 };
-  const opened: string[] = [];
-  /** Fails each load that this opened, in their order. */
-  const rejections: (() => Promise<void>)[] = [];
-  const navigate = (url: string, how: object = {}) =>
-    contents.emit("did-start-navigation", {
-      url,
-      isMainFrame: true,
-      isSameDocument: false,
-      ...how,
-    });
-  const page = reopenCrashedPage(
-    Object.assign(contents, {
-      isDestroyed: () => state.destroyed,
-      loadURL: (url: string) => {
-        opened.push(url);
-        navigate(url);
-        return new Promise((_resolve, reject) => {
-          rejections.push(async () => {
-            reject(new Error("the page went before it had loaded"));
-            await Promise.resolve();
-            await new Promise((resolve) => setImmediate(resolve));
-          });
-        });
-      },
-    }) as never,
-    { url: APP, isLeaving: () => state.leaving, now: () => state.clock },
-  );
-  return {
-    contents,
-    state,
-    opened,
-    navigate,
-    rejections,
-    page: page.state,
-    changes: (() => {
-      const states: string[] = [];
-      page.onChange((next) => states.push(next));
-      return states;
-    })(),
-    crash: async (reason = "crashed") => {
-      contents.emit("render-process-gone", {}, { reason, exitCode: 5 });
-      await new Promise((resolve) => setImmediate(resolve));
-    },
-  };
-}
-
 const ONCE = `${APP}?crashed=once`;
 const AGAIN = `${APP}?crashed=again`;
+
+/** A window with the app on its way, on a clock the test moves. */
+function open() {
+  const page = openStandInWindow(APP);
+  const state = { leaving: false, clock: 1_000 };
+  const { now, app, onChange } = (() => {
+    const crashed = reopenCrashedPage(page.window, {
+      url: APP,
+      isLeaving: () => state.leaving,
+      now: () => state.clock,
+    });
+    return { now: crashed.state, app: crashed.app, onChange: crashed.onChange };
+  })();
+  const changes: string[] = [];
+  onChange((next) => changes.push(next));
+  const opened: string[] = [];
+  page.events.on("did-start-navigation", ({ url }: { url: string }) => {
+    if (url !== APP) opened.push(url);
+  });
+  return { ...page, state, now, app, changes, opened };
+}
 
 let errors: unknown[][] = [];
 const { error } = console;
@@ -67,6 +44,24 @@ test.afterEach(() => {
   console.error = error;
 });
 
+type Page = ReturnType<typeof open>;
+const loads = (page: Page) => {
+  page.commit();
+  page.ready();
+  page.finish();
+};
+const crashes = async (page: Page) => {
+  page.crash();
+  await nextTick();
+};
+const reloads = (page: Page) => page.start(APP);
+const fails = async (page: Page) => {
+  page.fail();
+  page.ready();
+  page.finish();
+  await nextTick();
+};
+
 for (const reason of [
   "crashed",
   "oom",
@@ -77,173 +72,349 @@ for (const reason of [
   "integrity-failure",
 ])
   test(`a page that is gone (${reason}) is opened again, once`, async () => {
-    const { opened, crash } = open();
-    await crash(reason);
-    expect(opened).toEqual([ONCE]);
+    const page = open();
+    page.events.emit("render-process-gone", {}, { reason, exitCode: 5 });
+    await nextTick();
+    expect(page.opened).toEqual([ONCE]);
   });
 
 test("a second crash within a minute opens the sentence, and nothing after that", async () => {
-  const { opened, crash, state } = open();
-  await crash();
-  state.clock += 59_999;
-  await crash();
-  await crash();
-  state.clock += 600_000;
-  await crash();
-  expect(opened).toEqual([ONCE, AGAIN]);
+  const page = open();
+  await crashes(page);
+  page.state.clock += 59_999;
+  await crashes(page);
+  await crashes(page);
+  page.state.clock += 600_000;
+  await crashes(page);
+  expect(page.opened).toEqual([ONCE, AGAIN]);
 });
 
 test("a crash long after the last one is a first one", async () => {
-  const { opened, crash, state } = open();
-  await crash();
-  state.clock += 60_000;
-  await crash();
-  expect(opened).toEqual([ONCE, ONCE]);
+  const page = open();
+  await crashes(page);
+  page.state.clock += 60_000;
+  await crashes(page);
+  expect(page.opened).toEqual([ONCE, ONCE]);
 });
 
 test("from the sentence a person opens the page, which then counts as the page again", async () => {
-  const { opened, crash, navigate, state } = open();
-  await crash();
-  await crash();
+  const page = open();
+  await crashes(page);
+  await crashes(page);
+  loads(page);
   // The sentence's page tidies its address, and frames open their own. Neither opens the app.
-  navigate(APP, { isSameDocument: true });
-  navigate("pi-gui-extension://view/", { isMainFrame: false });
-  await crash();
-  expect(opened).toEqual([ONCE, AGAIN]);
-  navigate(APP);
-  await crash();
-  expect(opened).toEqual([ONCE, AGAIN, AGAIN]);
-  navigate(APP);
-  state.clock += 60_000;
-  await crash();
-  expect(opened).toEqual([ONCE, AGAIN, AGAIN, ONCE]);
+  for (const how of [
+    { isMainFrame: true, isSameDocument: true },
+    { isMainFrame: false, isSameDocument: false },
+  ])
+    page.events.emit("did-start-navigation", { url: APP, ...how });
+  await crashes(page);
+  expect(page.opened).toEqual([ONCE, AGAIN]);
+  reloads(page);
+  await crashes(page);
+  expect(page.opened).toEqual([ONCE, AGAIN, AGAIN]);
+  reloads(page);
+  page.state.clock += 60_000;
+  await crashes(page);
+  expect(page.opened).toEqual([ONCE, AGAIN, AGAIN, ONCE]);
 });
 
-type Page = ReturnType<typeof open>;
-const loaded = ({ contents }: Page) => contents.emit("did-finish-load");
-const crashes = ({ crash }: Page) => crash();
-const reloaded = ({ navigate }: Page) => navigate(APP);
-const fails = ({ contents }: Page) =>
-  contents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", APP, true);
-const rejected = (load: number) => (page: Page) => page.rejections[load]!();
-/** Electron rejects the load right before it tells of the crash that ended it. */
-const crashesLoading = (load: number) => async (page: Page) => {
-  const told = page.rejections[load]!();
-  await Promise.resolve();
-  await page.crash();
-  await told;
-};
-
-// The table above PageState, row by row, and orders in which Electron can tell of the same thing.
+// The table above PageState, row by row, and orders in which Electron tells of the same thing.
 for (const [what, steps, states] of [
-  ["it loads, and is reloaded", [loaded, reloaded, loaded], []],
-  ["it crashes and comes back", [loaded, crashes, loaded], ["returning", "app"]],
-  ["it crashes while it loads for the first time", [crashes, loaded], ["returning", "app"]],
-  ["it crashes again while it comes back", [crashes, crashes, loaded], ["returning", "sentence"]],
+  ["it loads, and is reloaded", [loads, reloads, loads], []],
+  ["it crashes and comes back", [loads, crashes, loads], ["returning", "app"]],
+  ["it crashes while it loads for the first time", [crashes, loads], ["returning", "app"]],
+  [
+    "it crashes again while it comes back",
+    [crashes, ({ commit }) => commit(), crashes, loads],
+    ["returning", "sentence"],
+  ],
   [
     "its button is clicked",
-    [crashes, crashes, loaded, reloaded, loaded],
+    [crashes, crashes, loads, reloads, loads],
     ["returning", "sentence", "returning", "app"],
   ],
   [
+    "its button is clicked, and the load is given up",
+    [crashes, crashes, loads, reloads, ({ giveUp }) => giveUp()],
+    ["returning", "sentence", "returning", "sentence"],
+  ],
+  [
     "the page with the button crashes",
-    [crashes, crashes, loaded, crashes],
+    [crashes, crashes, loads, crashes],
     ["returning", "sentence", "nothing"],
   ],
   [
     "the page with the button crashes while it loads",
-    [crashes, crashes, crashes],
+    [crashes, crashes, ({ commit }) => commit(), crashes],
     ["returning", "sentence", "nothing"],
   ],
   [
     "it is reloaded when nothing was left",
-    [crashes, crashes, crashes, reloaded, loaded],
+    [crashes, crashes, loads, crashes, reloads, loads],
     ["returning", "sentence", "nothing", "returning", "app"],
   ],
-  ["the load that brings it back is rejected", [crashes, rejected(0)], ["returning", "nothing"]],
-  ["the load that brings it back fails", [crashes, fails, loaded], ["returning", "nothing"]],
+  ["the load that brings it back fails", [crashes, fails], ["returning", "nothing"]],
   [
-    "the page with the button is rejected",
-    [crashes, crashes, rejected(1)],
-    ["returning", "sentence", "nothing"],
+    "the load that brings it back ends without a page",
+    [crashes, ({ giveUp }) => giveUp()],
+    ["returning", "nothing"],
   ],
   [
-    "the page with the button is rejected, and is reloaded",
-    [crashes, crashes, rejected(1), ({ navigate }) => navigate(AGAIN), loaded, reloaded, loaded],
+    "the page with the button does not load, and is reloaded",
+    [crashes, crashes, fails, ({ start }) => start(AGAIN), loads, reloads, loads],
     ["returning", "sentence", "nothing", "sentence", "returning", "app"],
   ],
-  ["a reload fails", [loaded, reloaded, fails, loaded], ["nothing"]],
+  ["the first load fails", [fails], ["nothing"]],
+  ["a reload fails", [loads, reloads, fails], ["nothing"]],
   [
     "it is reloaded after a load failed",
-    [crashes, rejected(0), reloaded, loaded],
+    [crashes, fails, reloads, loads],
     ["returning", "nothing", "returning", "app"],
   ],
   [
-    "a load is rejected after a newer one has loaded",
-    [crashes, reloaded, loaded, rejected(0)],
+    "a load fails while a newer one goes on",
+    [
+      crashes,
+      reloads,
+      async (page) => {
+        page.failOlder();
+        page.ready();
+        page.finish();
+        await nextTick();
+      },
+      loads,
+    ],
     ["returning", "app"],
   ],
   [
-    "a load is rejected while a newer one goes on",
-    [crashes, reloaded, rejected(0), loaded],
+    "a load of the same address fails while a newer one goes on",
+    [
+      loads,
+      reloads,
+      reloads,
+      ({ failOlder }) => failOlder(),
+      nextTick,
+      ({ ready, finish }) => (ready(), finish()),
+      loads,
+    ],
+    [],
+  ],
+  [
+    "the failure of an older load is told after a newer one has loaded",
+    [
+      crashes,
+      reloads,
+      loads,
+      nextTick,
+      ({ events }) => events.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", ONCE, true),
+    ],
     ["returning", "app"],
   ],
   [
-    "it crashes while it comes back",
-    [crashes, crashesLoading(0), loaded],
-    ["returning", "sentence"],
-  ],
-  [
-    "the page with the button crashes while it loads, and is reloaded",
-    [crashes, crashesLoading(0), crashesLoading(1), reloaded, loaded],
-    ["returning", "sentence", "nothing", "returning", "app"],
+    "the failure of an older load is told while a newer one still finishes",
+    [
+      crashes,
+      reloads,
+      ({ commit, ready }) => (commit(), ready()),
+      ({ events }) => events.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", ONCE, true),
+      ({ finish }) => finish(),
+    ],
+    ["returning", "app"],
   ],
 ] as const satisfies readonly (readonly [string, readonly ((page: Page) => unknown)[], unknown])[])
   test(`what the window has when ${what}`, async () => {
     const page = open();
     for (const step of steps) await step(page);
+    await nextTick();
     expect(page.changes).toEqual(states);
-    expect(page.page()).toBe(states.at(-1) ?? "app");
+    expect(page.now()).toBe(states.at(-1) ?? "app");
+    expect(page.app() !== undefined).toBe(page.now() === "app");
   });
 
-test("a load that was given up, and what a frame does, change nothing", () => {
-  const { contents, navigate, changes } = open();
-  contents.emit("did-fail-load", {}, -3, "ERR_ABORTED", APP, true);
-  contents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", APP, false);
-  navigate(AGAIN, { isMainFrame: false });
-  navigate(AGAIN, { isSameDocument: true });
-  expect(changes).toEqual([]);
+test("the app is there before its pictures are", async () => {
+  const page = open();
+  await crashes(page);
+  page.commit();
+  page.ready();
+  expect(page.changes).toEqual(["returning", "app"]);
+});
+
+test("the page with the button does not count as the app when it finishes after the click", async () => {
+  const page = open();
+  await crashes(page);
+  await crashes(page);
+  page.commit();
+  reloads(page);
+  page.ready();
+  page.finish();
+  await nextTick();
+  expect(page.now()).toBe("returning");
+  expect(page.app()).toBeUndefined();
+  loads(page);
+  expect(page.now()).toBe("app");
+});
+
+test("a load that was given up, and what a frame does, change nothing", async () => {
+  const page = open();
+  loads(page);
+  const app = page.app();
+  page.events.emit("did-fail-load", {}, -3, "ERR_ABORTED", APP, true);
+  page.events.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", APP, false);
+  for (const how of [
+    { isMainFrame: false, isSameDocument: false },
+    { isMainFrame: true, isSameDocument: true },
+  ])
+    page.events.emit("did-start-navigation", { url: AGAIN, ...how });
+  await nextTick();
+  expect(page.changes).toEqual([]);
+  expect(page.app()).toBe(app);
 });
 
 test("a page that somebody reloads right after its crash is not opened twice", async () => {
-  const { opened, crash, navigate, changes } = open();
-  const crashed = crash();
-  navigate(APP);
-  await crashed;
-  expect(opened).toEqual([]);
-  expect(changes).toEqual(["returning"]);
+  const page = open();
+  page.crash();
+  reloads(page);
+  await nextTick();
+  expect(page.opened).toEqual([]);
+  expect(page.changes).toEqual(["returning"]);
 });
 
-for (const how of ["leaving", "destroyed"] as const)
-  test(`nothing is opened in a window that is ${how}`, async () => {
-    const { opened, crash, state } = open();
-    // It can also start to close right after the crash.
-    const crashed = crash();
-    state[how] = true;
-    await crashed;
-    await crash();
-    expect(opened).toEqual([]);
-  });
+test("nothing is opened while the app quits", async () => {
+  const page = open();
+  // It can also start to quit right after the crash.
+  page.crash();
+  page.state.leaving = true;
+  await nextTick();
+  await crashes(page);
+  expect(page.opened).toEqual([]);
+  expect(page.changes).toEqual(["returning"]);
+});
+
+test("a window that closes is not opened again and has nothing more to tell", async () => {
+  // Its contents live on for a moment, so each step can still be told of.
+  for (const last of ["the crash", "the rejection", "the moment after it"] as const) {
+    const page = open();
+    if (last === "the crash") {
+      page.crash();
+      page.close();
+    } else {
+      await crashes(page);
+      page.fail();
+      page.ready();
+      if (last === "the rejection") page.close();
+      page.finish();
+      if (last === "the moment after it") {
+        await Promise.resolve();
+        page.close();
+      }
+    }
+    const before = [...page.changes];
+    await nextTick();
+    page.destroyContents();
+    await nextTick();
+    expect([last, page.changes, page.opened.length]).toEqual([
+      last,
+      before,
+      last === "the crash" ? 0 : 1,
+    ]);
+    expect(before).toEqual(["returning"]);
+  }
+});
 
 test("a page that hangs is not a page that is gone", async () => {
-  const { opened, contents } = open();
-  contents.emit("unresponsive");
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(opened).toEqual([]);
+  const page = open();
+  page.events.emit("unresponsive");
+  await nextTick();
+  expect(page.opened).toEqual([]);
 });
 
 test("the page is opened after Electron has told everybody", () => {
-  const { opened, contents } = open();
-  contents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 5 });
-  expect(opened).toEqual([]);
+  const page = open();
+  page.crash();
+  expect(page.opened).toEqual([]);
+});
+
+test("each page is another one, and what comes late for one before it stays unsent", async () => {
+  const page = open();
+  expect(page.app()).toBeUndefined();
+  loads(page);
+  const first = page.app()!;
+  first.send("a", 1);
+  reloads(page);
+  // The page before is there until the next one takes its place.
+  first.send("a", 2);
+  page.commit();
+  const second = page.app()!;
+  first.send("a", 3);
+  second.send("a", 4);
+  page.crash();
+  second.send("a", 5);
+  await nextTick();
+  loads(page);
+  second.send("a", 6);
+  page.app()!.send("a", 7);
+  page.close();
+  expect([first, second].map((each) => each.isThere())).toEqual([false, false]);
+  expect(page.app()).toBeUndefined();
+  expect(page.sent.map(({ value }) => value)).toEqual([1, 2, 4, 7]);
+});
+
+/**
+ * Takes a window through some steps, and holds what the class says against what is in the window:
+ * at each change, and once everything has arrived.
+ */
+async function follow(choose: (count: number) => number, length: number): Promise<void> {
+  const page = open();
+  const told: string[] = [];
+  const pages: AppPage[] = [];
+  let wrong = "";
+  page.events.prependListener("render-process-gone", () => told.push("(gone)"));
+  const check = (what: string, ok: boolean) => {
+    if (!ok) wrong ||= what;
+  };
+  const onlyTheNewestIsThere = () => {
+    const app = page.app();
+    if (app && !pages.includes(app)) pages.push(app);
+    check("an app that is not there", (app !== undefined) <= (page.shows() === "app"));
+    check(
+      "two pages at once",
+      pages.every((each) => each === app || !each.isThere()),
+    );
+  };
+  let closedAt: number | undefined;
+  for (let step = 0; step < length; step += 1) {
+    const steps = [...stepsOf(page, APP), ["tick", nextTick] as [string, () => unknown]];
+    const [name, take] = steps[choose(steps.length)]!;
+    told.push(name);
+    const before = page.changes.length;
+    await take();
+    for (const change of page.changes.slice(before)) {
+      told.push(`=${change}`);
+      if (change === "nothing")
+        check("nothing too early", page.shows() === "nothing" && !page.isLoading());
+      if (change === "app") check("app too early", page.shows() === "app");
+    }
+    if (page.is.closed) closedAt ??= page.changes.length;
+    onlyTheNewestIsThere();
+  }
+  await settleWindow(page);
+  onlyTheNewestIsThere();
+  if (page.is.closed) check("a change after the window closed", page.changes.length === closedAt);
+  else {
+    check(`${page.now()} at the end`, page.now() === page.shows());
+    check("no app at the end", (page.app() !== undefined) === (page.shows() === "app"));
+  }
+  if (wrong) throw new Error(`${wrong}: ${told.join(", ")}`);
+}
+
+test("what it says is true in every order of five steps", async () => {
+  test.setTimeout(120_000);
+  const runs = await everyOrder((choose) => follow(choose, 5));
+  expect(runs).toBeGreaterThan(5_000);
+});
+
+test("what it says is true in long random orders", async () => {
+  test.setTimeout(120_000);
+  for (let seed = 1; seed <= 3_000; seed += 1) await follow(randomChoices(seed), 16);
 });

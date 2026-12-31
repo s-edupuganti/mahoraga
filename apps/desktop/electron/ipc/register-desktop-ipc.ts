@@ -27,6 +27,7 @@ import type { ThemeManager } from "../platform/theme-manager";
 import type { createLostScreen } from "../application/lost-screen";
 import type { StoppedScreen } from "../mahoraga/stopped-screen";
 import type { ScreenBar } from "../windows/screen-bar";
+import type { AppPage } from "../windows/crashed-page";
 import type { WindowOwner } from "../windows/window-owner";
 import type { PendingComposerDraftFlusher } from "../windows/pending-draft-flush";
 import { WorkbenchRequests, type WorkbenchOwner } from "./workbench-requests";
@@ -215,8 +216,8 @@ export interface DesktopIpcCapabilities {
   readonly notificationPermission: () => NotificationPermissionService | undefined;
   readonly terminal: () => TerminalService;
   readonly optionalTerminal: () => TerminalService | undefined;
-  readonly setTerminalFocused: (webContentsId: number, focused: boolean) => void;
-  readonly setSidePanelFocused: (webContentsId: number, focused: boolean) => void;
+  readonly setTerminalFocused: (page: AppPage, focused: boolean) => void;
+  readonly setSidePanelFocused: (page: AppPage, focused: boolean) => void;
   readonly setTransparency: (enabled: boolean) => void;
   readonly pickComposerAttachments: (
     window: BrowserWindow,
@@ -268,6 +269,9 @@ export function registerDesktopIpc({
       sender.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
         if (isMainFrame && !isInPlace) workbench.resetRenderer(sender);
       });
+      // The page before can still save until the next one takes its place, and then that one starts
+      // to count from one again.
+      sender.on("did-navigate", () => workbench.resetRenderer(sender));
       sender.once("destroyed", () => workbench.resetRenderer(sender));
     }
     return sender;
@@ -1209,12 +1213,12 @@ function registerTerminalIpc(windows: WindowOwner, capabilities: DesktopIpcCapab
     },
   );
   ipcMain.on(desktopIpc.terminalSetFocused, (event, rawFocused: unknown) => {
-    const window = windows.windowForSender(event.sender);
-    capabilities.setTerminalFocused(window.webContents.id, expectBoolean(rawFocused, "focused"));
+    const page = windows.pageOf(event.sender);
+    if (page) capabilities.setTerminalFocused(page, expectBoolean(rawFocused, "focused"));
   });
   ipcMain.on(desktopIpc.sidePanelSetFocused, (event, rawFocused: unknown) => {
-    const window = windows.windowForSender(event.sender);
-    capabilities.setSidePanelFocused(window.webContents.id, expectBoolean(rawFocused, "focused"));
+    const page = windows.pageOf(event.sender);
+    if (page) capabilities.setSidePanelFocused(page, expectBoolean(rawFocused, "focused"));
   });
 }
 

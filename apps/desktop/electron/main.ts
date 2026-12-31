@@ -29,7 +29,7 @@ import { DesktopAppStore, PERMISSION_LEVELS_EXTENSION } from "./application/app-
 import { createLostScreen } from "./application/lost-screen";
 import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
-import { reopenCrashedPage } from "./windows/crashed-page";
+import { reopenCrashedPage, type AppPage } from "./windows/crashed-page";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
 import { createScreenBar } from "./windows/screen-bar";
@@ -199,8 +199,9 @@ let stopNotifications: (() => void) | undefined;
 let stopUpdateChecker: (() => void) | undefined;
 let stopPruningTerminals: (() => void) | undefined;
 let retainedTerminalWorkspacePathSignature = "";
-const terminalFocusedWebContentsIds = new Set<number>();
-const sidePanelFocusedWebContentsIds = new Set<number>();
+// The next page starts without the focus and only tells of a change, so each page has its own.
+const terminalFocusedPages = new WeakSet<AppPage>();
+const sidePanelFocusedPages = new WeakSet<AppPage>();
 const surfaceCloseShortcutIds = new Set<number>();
 // "flushing" while quit saves drafts and the store; "done" once quit may proceed.
 let quitFlush: "idle" | "flushing" | "done" = "idle";
@@ -309,7 +310,9 @@ const QUIT_FLUSH_TIMEOUT_MS = 5_000;
 const QUIT_LEASE_TIMEOUT_MS = 2_000;
 // Part of the quit budget above: renderers get this long to send their debounced drafts.
 const DRAFT_FLUSH_TIMEOUT_MS = 2_000;
-const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS);
+const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS, (contents) =>
+  windowOwner.pageOf(contents),
+);
 // Windows whose draft was flushed and whose close is now allowed through.
 const windowsClosingAfterDraftFlush = new WeakSet<BrowserWindow>();
 
@@ -319,6 +322,7 @@ function getTerminalService(): TerminalService {
       getWorkspacePath: (workspaceId) => store.getWorkspacePath(workspaceId),
       getIntegratedTerminalShell: () => integratedTerminalShell,
       isPackaged: app.isPackaged,
+      send: (contents, channel, payload) => windowOwner.pageOf(contents)?.send(channel, payload),
     });
   }
   return terminalService;
@@ -395,7 +399,7 @@ function openMcpSignInUrl(url: string): void {
 
 /** When the browser cannot be opened, the link is shown so the person can copy it. */
 function showMcpSignInUrl(url: string, reason: string): void {
-  const window = mainWindow && canPublishToWindow(mainWindow) ? mainWindow : undefined;
+  const window = resolveDialogWindow();
   const options: MessageBoxOptions = {
     type: "warning",
     title: "Mahoraga",
@@ -608,8 +612,8 @@ function createWindow(): BrowserWindow {
       key: input.key,
       code: input.code,
     });
-    const webContentsId = window.webContents.id;
-    const terminalFocused = terminalFocusedWebContentsIds.has(webContentsId);
+    const page = windowOwner.pageOf(window.webContents);
+    const terminalFocused = page !== undefined && terminalFocusedPages.has(page);
     const closeFocusedSurface =
       isCloseFocusedSurfaceShortcut({
         meta: input.meta,
@@ -620,7 +624,7 @@ function createWindow(): BrowserWindow {
         code: input.code,
         platform: process.platform,
       }) &&
-      (terminalFocused || sidePanelFocusedWebContentsIds.has(webContentsId));
+      (terminalFocused || (page !== undefined && sidePanelFocusedPages.has(page)));
     if (terminalFocused) {
       // Control chords belong to the shell, so only macOS Command chords open
       // a palette or act on the thread from the terminal. New Tab stays with the
@@ -701,7 +705,7 @@ function createWindow(): BrowserWindow {
 function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
   const window = createWindow();
   const webContentsId = window.webContents.id;
-  const page = reopenCrashedPage(window.webContents, {
+  const page = reopenCrashedPage(window, {
     url: appRendererUrl(),
     isLeaving: () => quitFlush !== "idle",
   });
@@ -718,20 +722,9 @@ function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
   });
   themeManager.trackWindow(window);
 
-  const forgetFocus = () => {
-    terminalFocusedWebContentsIds.delete(webContentsId);
-    sidePanelFocusedWebContentsIds.delete(webContentsId);
-    surfaceCloseShortcutIds.delete(webContentsId);
-  };
-  // A new page starts without the focus, and only tells of a change. Without this, Close would go
-  // to a side panel that no longer has it.
-  window.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) forgetFocus();
-  });
-
   window.once("closed", () => {
     windowOwner.remove(window);
-    forgetFocus();
+    surfaceCloseShortcutIds.delete(webContentsId);
     terminalService?.disposeWebContents(webContentsId);
     closeQuestionsUnless((sessionRef) => windowOwner.isSessionVisibleInAnotherWindow(sessionRef));
     if (windowOwner.size() === 0) {
@@ -750,10 +743,10 @@ function closeQuestionsUnless(isShown: (sessionRef: SessionRef) => boolean): voi
   });
 }
 
-function canPublishToWindow(window: BrowserWindow): boolean {
-  return (
-    !window.isDestroyed() && !window.webContents.isDestroyed() && !window.webContents.isCrashed()
-  );
+function bringForward(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 function resolveAppTestMode(value: string | undefined): "foreground" | "background" | undefined {
@@ -805,8 +798,11 @@ async function addPickedWorkspace(
   }
   const newThreadState =
     nextState.activeView === "new-thread" ? nextState : await store.setActiveView("new-thread");
-  if (window) {
-    window.webContents.send(desktopIpc.workspacePicked, nextState.selectedWorkspaceId);
+  // For the page that is there now, since the person chose the folder for this window.
+  if (window && !window.isDestroyed()) {
+    windowOwner
+      .pageOf(window.webContents)
+      ?.send(desktopIpc.workspacePicked, nextState.selectedWorkspaceId);
   }
   return newThreadState;
 }
@@ -823,7 +819,7 @@ async function pickWorkspaceViaDialog(
 }
 
 async function runManualUpdateCheck(): Promise<void> {
-  const window = mainWindow && canPublishToWindow(mainWindow) ? mainWindow : undefined;
+  const window = resolveDialogWindow();
   const showDialog = (options: MessageBoxOptions) =>
     window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
 
@@ -1025,14 +1021,7 @@ app.on("web-contents-created", (_event, contents) => {
 
 app.on("second-instance", () => {
   const window = windowOwner.foreground();
-  if (!window) {
-    return;
-  }
-  if (window.isMinimized()) {
-    window.restore();
-  }
-  window.show();
-  window.focus();
+  if (window) bringForward(window);
 });
 
 app
@@ -1101,7 +1090,8 @@ app
     const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
     screenCompanion.subscribe(activity.screen);
     const pushToWindows = (channel: string, value: unknown) => {
-      for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, value);
+      for (const window of BrowserWindow.getAllWindows())
+        windowOwner?.pageOf(window.webContents)?.send(channel, value);
     };
     const stoppedScreen = new StoppedScreen(screenCompanion, (callId) =>
       pushToWindows(desktopIpc.stoppedScreenStepChanged, callId),
@@ -1178,7 +1168,7 @@ app
       userDataDir: configuredUserDataDir,
       initialWorkspacePaths: resolveInitialWorkspacePaths(),
       permissionLevelOverride: permissionLevelFromEnv(process.env),
-      getWindow: () => mainWindow,
+      getWindow: () => windowOwner?.viewed() ?? null,
       shouldKeepSessionDialogs: (sessionRef) =>
         windowOwner?.isSessionVisibleInAnotherWindow(sessionRef) ?? false,
       activity: {
@@ -1285,15 +1275,14 @@ app
     }
     notificationPermissionService = new NotificationPermissionService(() => mainWindow);
     notificationPermissionService.subscribe((status) => {
-      for (const window of windowOwner.allWindows()) {
-        if (canPublishToWindow(window)) {
-          window.webContents.send(desktopIpc.notificationPermissionStatusChanged, status);
-        }
-      }
+      for (const window of BrowserWindow.getAllWindows())
+        windowOwner
+          .pageOf(window.webContents)
+          ?.send(desktopIpc.notificationPermissionStatusChanged, status);
     });
     notificationManager = new NotificationManager(
       store,
-      () => mainWindow,
+      () => windowOwner.viewed(),
       notificationPermissionService,
       async (sessionRef) => {
         // On a Mac a scheduled run can ask while every window is closed.
@@ -1301,6 +1290,8 @@ app
         await runWindowScopedForWindow(window, () => store.selectSession(sessionRef), {
           forceActiveWindow: true,
         });
+        // Also a window whose page is away, which the manager does not see.
+        if (!window.isDestroyed()) bringForward(window);
       },
     );
     stopNotifications = notificationManager.start();
@@ -1367,20 +1358,10 @@ app
         notificationPermission: () => notificationPermissionService,
         terminal: getTerminalService,
         optionalTerminal: () => terminalService,
-        setTerminalFocused: (webContentsId, focused) => {
-          if (focused) {
-            terminalFocusedWebContentsIds.add(webContentsId);
-          } else {
-            terminalFocusedWebContentsIds.delete(webContentsId);
-          }
-        },
-        setSidePanelFocused: (webContentsId, focused) => {
-          if (focused) {
-            sidePanelFocusedWebContentsIds.add(webContentsId);
-          } else {
-            sidePanelFocusedWebContentsIds.delete(webContentsId);
-          }
-        },
+        setTerminalFocused: (page, focused) =>
+          terminalFocusedPages[focused ? "add" : "delete"](page),
+        setSidePanelFocused: (page, focused) =>
+          sidePanelFocusedPages[focused ? "add" : "delete"](page),
         setTransparency: (enabled) => {
           if (process.platform !== "darwin") {
             return;

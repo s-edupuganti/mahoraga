@@ -1,4 +1,4 @@
-import { BrowserWindow, type WebContents } from "electron";
+import type { BrowserWindow, WebContents } from "electron";
 import type { SessionRef } from "@pi-gui/session-driver";
 import type {
   AppView,
@@ -10,7 +10,7 @@ import type {
 import { selectedTranscriptPatch } from "../../contracts/desktop-state";
 import { desktopIpc } from "../../contracts/ipc";
 import { SerializedActionQueue } from "./action-queue";
-import type { CrashedPage } from "./crashed-page";
+import type { AppPage, CrashedPage } from "./crashed-page";
 
 interface WindowViewState {
   readonly selectedWorkspaceId: string;
@@ -40,7 +40,7 @@ export interface WindowStateOwner {
 export interface WindowOwnerOptions {
   readonly onActiveWindowChanged?: (window: BrowserWindow | null) => void;
   readonly onWindowClosed?: (window: BrowserWindow) => void;
-  /** A window went to another thread or view. */
+  /** A window went to another thread or view, or its page came or went. */
   readonly onViewChanged?: () => void;
 }
 
@@ -68,24 +68,23 @@ function stateForPush(state: DesktopAppState): DesktopAppState {
     : { ...state, orchestrationChildren: NO_ORCHESTRATION_CHILDREN };
 }
 
-function canPublishToWindow(window: BrowserWindow): boolean {
-  return (
-    !window.isDestroyed() && !window.webContents.isDestroyed() && !window.webContents.isCrashed()
-  );
+/** What a page was sent. The next page was sent nothing yet, so it starts with the whole. */
+interface SentToPage {
+  transcript?: SelectedTranscriptRecord | null;
+  /** The model catalog is large and rarely changes, so pushes leave it out while it is the same object. */
+  catalog?: DesktopAppState["runtimeByWorkspace"];
+  /** Counts the reads of the transcript, so that one which ends late cannot follow a newer one. */
+  startedReads: number;
+  newestRead: number;
 }
 
 export class WindowOwner {
-  private readonly lastPublishedTranscript = new Map<number, SelectedTranscriptRecord | null>();
-  // The model catalog each window last received. It is large and rarely changes, so pushes
-  // leave it out while it is the same object.
-  private readonly lastPublishedCatalog = new Map<number, DesktopAppState["runtimeByWorkspace"]>();
   private readonly windows = new Set<BrowserWindow>();
   private readonly windowIds = new WeakMap<BrowserWindow, number>();
-  private readonly pages = new WeakMap<BrowserWindow, CrashedPage>();
+  private readonly pages = new WeakMap<WebContents, CrashedPage>();
+  private readonly sentToPages = new WeakMap<AppPage, SentToPage>();
   private readonly views = new Map<number, WindowViewState>();
-  private readonly stopPublishingState = new Map<number, () => void>();
-  private readonly stopPublishingTranscript = new Map<number, () => void>();
-  private readonly stopPublishingExtensionUi = new Map<number, () => void>();
+  private readonly stopPublishing = new Map<number, () => void>();
   private readonly stopTrackingActivation = new Map<number, () => void>();
   private readonly actionQueue = new SerializedActionQueue();
   private activeWindow: BrowserWindow | null = null;
@@ -100,7 +99,7 @@ export class WindowOwner {
 
   add(window: BrowserWindow, page: CrashedPage, sourceView?: DesktopAppViewState): void {
     const webContentsId = window.webContents.id;
-    this.pages.set(window, page);
+    this.pages.set(window.webContents, page);
     this.windows.add(window);
     this.windowIds.set(window, webContentsId);
     this.setView(webContentsId, this.resolveView(sourceView));
@@ -114,19 +113,13 @@ export class WindowOwner {
     if (webContentsId === undefined) {
       return;
     }
-    this.stopPublishingState.get(webContentsId)?.();
-    this.stopPublishingState.delete(webContentsId);
-    this.stopPublishingTranscript.get(webContentsId)?.();
-    this.stopPublishingTranscript.delete(webContentsId);
-    this.stopPublishingExtensionUi.get(webContentsId)?.();
-    this.stopPublishingExtensionUi.delete(webContentsId);
+    this.stopPublishing.get(webContentsId)?.();
+    this.stopPublishing.delete(webContentsId);
     this.stopTrackingActivation.get(webContentsId)?.();
     this.stopTrackingActivation.delete(webContentsId);
     this.windows.delete(window);
     this.windowIds.delete(window);
     this.views.delete(webContentsId);
-    this.lastPublishedTranscript.delete(webContentsId);
-    this.lastPublishedCatalog.delete(webContentsId);
 
     if (this.activeWindow === window) {
       this.activeWindow = [...this.windows].find((candidate) => !candidate.isDestroyed()) ?? null;
@@ -148,23 +141,32 @@ export class WindowOwner {
     return this.windows.size;
   }
 
+  /**
+   * The app's page in a window, if there is one. Whatever sends to a window sends to this page, and
+   * takes it before it waits for something, unless what it sends is for any page of the window.
+   */
+  pageOf(contents: WebContents): AppPage | undefined {
+    return this.pages.get(contents)?.app();
+  }
+
+  /** The active window while the app is in it, so that a person there can see its thread. */
+  viewed(): BrowserWindow | null {
+    const window = this.activeWindow;
+    return window && !window.isDestroyed() && this.pageOf(window.webContents) ? window : null;
+  }
+
+  /** Whether a window has a page, or gets one back, or is one of the small ones without a thread. */
+  private isUsable(window: BrowserWindow): boolean {
+    return !window.isDestroyed() && this.pages.get(window.webContents)?.state() !== "nothing";
+  }
+
   active(): BrowserWindow | null {
-    return this.activeWindow && canPublishToWindow(this.activeWindow) ? this.activeWindow : null;
+    return this.activeWindow && this.isUsable(this.activeWindow) ? this.activeWindow : null;
   }
 
   foreground(): BrowserWindow | null {
-    const focusedWindow = BrowserWindow.getFocusedWindow();
-    if (
-      focusedWindow &&
-      this.views.has(focusedWindow.webContents.id) &&
-      canPublishToWindow(focusedWindow)
-    ) {
-      return focusedWindow;
-    }
-    if (this.activeWindow && canPublishToWindow(this.activeWindow)) {
-      return this.activeWindow;
-    }
-    return [...this.windows].find(canPublishToWindow) ?? null;
+    const usable = [...this.windows].filter((window) => this.isUsable(window));
+    return usable.find((window) => window.isFocused()) ?? this.active() ?? usable[0] ?? null;
   }
 
   foregroundView(): DesktopAppViewState | undefined {
@@ -173,18 +175,24 @@ export class WindowOwner {
   }
 
   resolveDialogWindow(parentWindow?: BrowserWindow | null): BrowserWindow | undefined {
-    if (parentWindow && canPublishToWindow(parentWindow)) {
+    if (parentWindow && this.isUsable(parentWindow)) {
       return parentWindow;
     }
     return this.active() ?? undefined;
   }
 
   windowForSender(sender: WebContents): BrowserWindow {
-    const window = BrowserWindow.fromWebContents(sender);
-    if (!window || !this.windows.has(window) || !canPublishToWindow(window)) {
+    const window = this.windowOf(sender);
+    if (!window || sender.isCrashed()) {
       throw new Error("IPC sender is not an active pi-gui window");
     }
     return window;
+  }
+
+  private windowOf(contents: WebContents): BrowserWindow | undefined {
+    return [...this.windows].find(
+      (window) => !window.isDestroyed() && window.webContents === contents,
+    );
   }
 
   viewForSender(sender: WebContents): DesktopAppViewState {
@@ -204,7 +212,7 @@ export class WindowOwner {
   }
 
   async stateForWindow(window?: BrowserWindow | null): Promise<DesktopAppState> {
-    if (window && canPublishToWindow(window)) {
+    if (window && !window.isDestroyed()) {
       return this.stateOwner.getStateForView(this.viewForWindow(window));
     }
     return this.stateOwner.getState();
@@ -228,8 +236,12 @@ export class WindowOwner {
       .sort((a, b) => isActive(b) - isActive(a));
   }
 
+  /**
+   * Whether a window has this thread open and a page to show it, or gets one back. A question needs
+   * such a window, or nobody could answer it.
+   */
   private showsSession(window: BrowserWindow, sessionRef: SessionRef): boolean {
-    if (window.isDestroyed() || this.pages.get(window)?.state() === "nothing") return false;
+    if (!this.isUsable(window)) return false;
     const view = this.views.get(window.webContents.id);
     return (
       view?.activeView === "threads" &&
@@ -258,7 +270,7 @@ export class WindowOwner {
       const context = this.beginAction(window, options);
       try {
         const state = await action();
-        if (!context.window || context.webContentsId === undefined) {
+        if (!context.window || context.window.isDestroyed()) {
           return state;
         }
         return this.finishStateAction(context.window, state);
@@ -277,7 +289,7 @@ export class WindowOwner {
       const context = this.beginAction(window, options);
       try {
         const result = await action();
-        if (!context.window || context.webContentsId === undefined) {
+        if (!context.window || context.window.isDestroyed()) {
           return result;
         }
         const state = this.finishStateAction(context.window, result.state);
@@ -293,7 +305,7 @@ export class WindowOwner {
     action: () => Promise<DesktopAppState>,
   ): Promise<DesktopAppState> {
     const state = await action();
-    if (!window || !canPublishToWindow(window)) {
+    if (!window || window.isDestroyed()) {
       return state;
     }
     return this.projectAndRemember(window.webContents.id, state);
@@ -304,13 +316,16 @@ export class WindowOwner {
     action: () => Promise<DesktopAppState>,
   ): Promise<DesktopAppState> {
     const state = await action();
-    if (!window || !canPublishToWindow(window)) {
+    if (!window || window.isDestroyed()) {
       return state;
     }
     const projected = this.projectAndRemember(window.webContents.id, state);
-    this.lastPublishedCatalog.set(window.webContents.id, projected.runtimeByWorkspace);
-    window.webContents.send(desktopIpc.stateChanged, stateForPush(projected));
-    this.publishTranscriptSoon(window);
+    const page = this.publishedPage(window);
+    if (page) {
+      this.sentTo(page).catalog = projected.runtimeByWorkspace;
+      page.send(desktopIpc.stateChanged, stateForPush(projected));
+      this.publishTranscriptSoon(window);
+    }
     return projected;
   }
 
@@ -319,7 +334,8 @@ export class WindowOwner {
     action: () => Promise<T>,
   ): Promise<T> {
     const previousOrigin = this.composerDraftPersistOriginWebContentsId;
-    this.composerDraftPersistOriginWebContentsId = this.windowForSender(sender).webContents.id;
+    // Its page can have crashed while this waited its turn. What was typed there is saved all the same.
+    this.composerDraftPersistOriginWebContentsId = sender.isDestroyed() ? undefined : sender.id;
     try {
       return await action();
     } finally {
@@ -369,11 +385,25 @@ export class WindowOwner {
     return projected;
   }
 
+  /** The page that is sent the thread. One that is coming back gets the whole once it is there. */
+  private publishedPage(window: BrowserWindow): AppPage | undefined {
+    if (window.isDestroyed()) return undefined;
+    const page = this.pages.get(window.webContents);
+    return page?.state() === "app" ? page.app() : undefined;
+  }
+
+  private sentTo(page: AppPage): SentToPage {
+    const sent = this.sentToPages.get(page) ?? { startedReads: 0, newestRead: 0 };
+    this.sentToPages.set(page, sent);
+    return sent;
+  }
+
   private publishState(
     window: BrowserWindow,
     state: DesktopAppState = this.stateOwner.snapshot(),
   ): void {
-    if (!canPublishToWindow(window)) {
+    const page = this.publishedPage(window);
+    if (!page) {
       return;
     }
     const webContentsId = window.webContents.id;
@@ -384,28 +414,33 @@ export class WindowOwner {
     const projected = this.projectState(webContentsId, state, view);
     this.setView(webContentsId, viewFromState(projected));
     const pushed = stateForPush(projected);
-    if (this.lastPublishedCatalog.get(webContentsId) === projected.runtimeByWorkspace) {
+    const sent = this.sentTo(page);
+    if (sent.catalog === projected.runtimeByWorkspace) {
       const { runtimeByWorkspace: _unchanged, ...withoutCatalog } = pushed;
-      window.webContents.send(desktopIpc.stateChanged, withoutCatalog);
+      page.send(desktopIpc.stateChanged, withoutCatalog);
       return;
     }
-    this.lastPublishedCatalog.set(webContentsId, projected.runtimeByWorkspace);
-    window.webContents.send(desktopIpc.stateChanged, pushed);
+    sent.catalog = projected.runtimeByWorkspace;
+    page.send(desktopIpc.stateChanged, pushed);
   }
 
   private async publishTranscript(window: BrowserWindow): Promise<void> {
-    if (!canPublishToWindow(window)) {
+    const page = this.publishedPage(window);
+    if (!page) {
       return;
     }
     const webContentsId = window.webContents.id;
+    const sent = this.sentTo(page);
+    const read = ++sent.startedReads;
     const payload = await this.stateOwner.getSelectedTranscriptForView(this.viewForWindow(window));
-    if (!canPublishToWindow(window)) {
+    if (!page.isThere() || read < sent.newestRead) {
       return;
     }
+    sent.newestRead = read;
     // Transcript arrays are replaced on writes, so identity detects changes
     // without serializing unchanged transcripts for unrelated session events.
     // Check it before projecting state, which clones the whole app state.
-    const previous = this.lastPublishedTranscript.get(webContentsId);
+    const previous = sent.transcript;
     if (payload) {
       if (
         previous &&
@@ -430,21 +465,22 @@ export class WindowOwner {
     } else if (projected.selectedSessionId) {
       return;
     }
-    this.lastPublishedTranscript.set(webContentsId, payload);
+    sent.transcript = payload;
     const patch = previous && payload ? selectedTranscriptPatch(previous, payload) : undefined;
     if (patch && patch.deleteCount === 0 && patch.rows.length === 0) {
       return;
     }
-    window.webContents.send(desktopIpc.selectedTranscriptChanged, patch ?? payload);
+    page.send(desktopIpc.selectedTranscriptChanged, patch ?? payload);
   }
 
   // The window could not apply a patch (it reloaded or missed one), so send it the whole transcript.
   resendSelectedTranscript(sender: WebContents): void {
-    const window = BrowserWindow.fromWebContents(sender);
-    if (!window || !this.windows.has(window)) {
+    const window = this.windowOf(sender);
+    const page = window && this.publishedPage(window);
+    if (!page) {
       return;
     }
-    this.lastPublishedTranscript.delete(window.webContents.id);
+    this.sentTo(page).transcript = undefined;
     this.publishTranscriptSoon(window);
   }
 
@@ -483,7 +519,7 @@ export class WindowOwner {
     const window = [...this.windows].find(
       (candidate) => !candidate.isDestroyed() && candidate.webContents.id === webContentsId,
     );
-    if (!window || !canPublishToWindow(window)) {
+    if (!window || !this.isUsable(window)) {
       return false;
     }
     this.applyActivation(window);
@@ -544,47 +580,27 @@ export class WindowOwner {
   }
 
   private attachStatePublisher(window: BrowserWindow, page: CrashedPage): void {
-    const webContentsId = window.webContents.id;
-    const startPublishing = () => {
-      this.lastPublishedTranscript.delete(webContentsId);
-      this.stopPublishingState.get(webContentsId)?.();
-      this.stopPublishingTranscript.get(webContentsId)?.();
-      this.stopPublishingExtensionUi.get(webContentsId)?.();
-      this.stopPublishingExtensionUi.set(
-        webContentsId,
-        this.stateOwner.subscribeToExtensionUi((update) => {
-          if (canPublishToWindow(window)) {
-            window.webContents.send(desktopIpc.extensionUiChanged, update);
-          }
-        }),
-      );
-      this.stopPublishingState.set(
-        webContentsId,
-        this.stateOwner.subscribe((state) => {
-          this.publishState(window, state);
-          this.publishTranscriptSoon(window);
-        }),
-      );
-      this.stopPublishingTranscript.set(
-        webContentsId,
-        this.stateOwner.subscribeToSelectedTranscript(() => this.publishTranscriptSoon(window)),
-      );
-    };
-    const stopPublishing = () => {
-      this.stopPublishingState.get(webContentsId)?.();
-      this.stopPublishingState.delete(webContentsId);
-      this.stopPublishingTranscript.get(webContentsId)?.();
-      this.stopPublishingTranscript.delete(webContentsId);
-      this.stopPublishingExtensionUi.get(webContentsId)?.();
-      this.stopPublishingExtensionUi.delete(webContentsId);
-    };
-
-    startPublishing();
+    const stops = [
+      this.stateOwner.subscribeToExtensionUi((update) => {
+        this.publishedPage(window)?.send(desktopIpc.extensionUiChanged, update);
+      }),
+      this.stateOwner.subscribe((state) => {
+        this.publishState(window, state);
+        this.publishTranscriptSoon(window);
+      }),
+      this.stateOwner.subscribeToSelectedTranscript(() => this.publishTranscriptSoon(window)),
+    ];
+    this.stopPublishing.set(window.webContents.id, () => {
+      for (const stop of stops) stop();
+    });
     page.onChange((state) => {
-      if (state !== "app") return stopPublishing();
-      startPublishing();
-      this.publishState(window);
-      this.publishTranscriptSoon(window);
+      if (state === "app") {
+        this.publishState(window);
+        this.publishTranscriptSoon(window);
+        // What came while the page was away was not seen. In a window with the focus it is now.
+        if (window.isFocused()) this.activate(window);
+      }
+      this.options.onViewChanged?.();
     });
   }
 
@@ -592,9 +608,7 @@ export class WindowOwner {
     const webContentsId = window.webContents.id;
     this.stopTrackingActivation.get(webContentsId)?.();
     const handleActivation = () => this.activate(window);
-    const notifyFocused = () => {
-      if (!window.isDestroyed()) window.webContents.send(desktopIpc.windowFocused);
-    };
+    const notifyFocused = () => this.pageOf(window.webContents)?.send(desktopIpc.windowFocused);
     const stop = () => {
       window.off("focus", notifyFocused);
       window.off("focus", handleActivation);
