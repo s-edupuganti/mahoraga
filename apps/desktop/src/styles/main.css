@@ -3091,6 +3091,23 @@
   margin-left: auto;
 }
 
+/* A question that has only just come cannot get a yes yet. It looks like any button that is off. */
+.extension-dialog__buttons > .button--primary[aria-disabled="true"]:is(*, :hover:not(:disabled)) {
+  border-color: var(--button-primary-disabled-border);
+  background: var(--button-primary-disabled-bg);
+  color: var(--button-primary-disabled-ink);
+  cursor: default;
+}
+
+.extension-dialog--bounded .extension-dialog__option {
+  transition: color var(--motion-base) var(--ease-out);
+}
+
+.extension-dialog[data-ready="false"] .extension-dialog__option {
+  color: var(--muted-soft);
+  cursor: default;
+}
+
 .extension-dialog__more {
   display: inline-flex;
   flex: 1 1 0;

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -60,6 +61,12 @@ test.beforeAll(async () => {
   await writeProjectExtension(workspace, "asking.ts", askingExtension);
   const server = await startScriptedOpenAiServer(({ messages, toolNames }) => {
     if (!toolNames.includes("bash")) return { text: "Thread title" };
+    const task = messages.map(({ role }) => role).lastIndexOf("user");
+    if (messages[task]?.content.includes("Delete both.")) {
+      const done = messages.slice(task).filter(({ role }) => role === "tool").length;
+      const file = ["one.txt", "two.txt"][done];
+      if (file) return { tool: "bash", args: { command: `rm ${file}` } };
+    }
     if (messages.at(-1)?.role === "tool") return { text: "Finished." };
     return messages.at(-1)?.content.includes("Ask me.")
       ? { tool: "ask_person", args: {} }
@@ -108,6 +115,9 @@ const body = () => dialog().locator(".extension-dialog__body");
 const no = () => window.getByTestId("extension-dialog-cancel");
 const yes = () => window.getByTestId("extension-dialog-confirm");
 const more = () => dialog().getByText("More below");
+
+/** Whether a press can say yes by now. */
+const ready = (is: boolean) => expect(dialog()).toHaveAttribute("data-ready", String(is));
 
 /** In view as a whole, and not under anything, such as the window's own buttons. */
 async function expectReachable(...parts: readonly Locator[]) {
@@ -290,6 +300,7 @@ test("a title and choices are shown as carefully as the text", async () => {
 
   expect(await options.evaluateAll((all) => all.map((one) => one.textContent))).toEqual(choices);
   expect(await marksIn(options)).toEqual(["U+200B", "U+202E"]);
+  await ready(true);
   await options.nth(1).click();
   await expect(window.getByTestId("extension-notices")).toContainText(
     `Answer: ${JSON.stringify(choices[1])}`,
@@ -333,20 +344,23 @@ test("a very long step appears at once, and is drawn to its end without a pause"
   const drawing = window.evaluate(async (whole) => {
     const find = (part: string) => document.querySelector(`.extension-dialog__${part}`);
     let signGone = false;
+    let readyEarly = false;
     let before = performance.now();
     let longest = 0;
     const start = before;
     while ((find("body")?.textContent?.length ?? 0) < whole) {
       signGone ||= find("more")?.getAttribute("data-shown") !== "true";
+      readyEarly ||= document.querySelector("[data-ready=true]") !== null;
       await new Promise((done) => setTimeout(done));
       longest = Math.max(longest, performance.now() - before);
       before = performance.now();
     }
-    return { all: before - start, longest, signGone };
+    return { all: before - start, longest, signGone, readyEarly };
   }, step.length);
   await window.keyboard.press("End");
-  const { all, longest, signGone } = await drawing;
-  expect(signGone).toBe(false);
+  const { all, longest, signGone, readyEarly } = await drawing;
+  // It cannot get a yes either before all of it can be read.
+  expect({ signGone, readyEarly }).toEqual({ signGone: false, readyEarly: false });
   expect(await length()).toBe(step.length);
   // Below two seconds on a Mac, and above a minute when each piece draws those before it again.
   expect(all).toBeLessThan(20_000);
@@ -472,6 +486,7 @@ test("the next question is read from its own beginning, and the keys answer as b
   await ask({ ...long, title: "The first" }, { ...long, title: "The second" }, long);
   await window.keyboard.press("End");
   await expect(more()).toBeHidden();
+  await ready(true);
   await window.keyboard.press("ControlOrMeta+Enter");
   await expect(window.getByRole("dialog", { name: "The second" })).toBeVisible();
   await expect(window.getByTestId("extension-notices")).toContainText("Answer: true");
@@ -663,6 +678,7 @@ test("the other questions of an extension stay whole in a small window", async (
     const last = dialog().getByRole("button", { name: "Option 40" });
     await expect(last).toBeFocused();
     await expectReachable(last);
+    await ready(true);
     await last.press("Enter");
     await expect(window.getByTestId("extension-notices")).toContainText('Answer: "Option 40"');
   });
@@ -672,6 +688,7 @@ test("the other questions of an extension stay whole in a small window", async (
     const editor = dialog().locator("textarea");
     await editor.press("Home");
     await editor.pressSequentially("a");
+    await ready(true);
     await editor.press("ControlOrMeta+Enter");
     await expect(window.getByTestId("extension-notices")).toContainText('Answer: "ab"');
   });
@@ -688,7 +705,224 @@ test("the other questions of an extension stay whole in a small window", async (
     await expect(window.locator("html")).toHaveCSS("color-scheme", "light");
     await expect(window.getByTestId("extension-dialog-submit")).toBeFocused();
     await expect(name).toHaveValue("Zoë");
+    await ready(true);
     await name.press("ControlOrMeta+Enter");
     await expect(window.getByTestId("extension-notices")).toContainText('Answer: "Zoë"');
   });
+});
+
+/** A real click there, also when the button is not ready. */
+async function clickAt([x, y]: readonly [number, number], clicks = 1) {
+  await window.mouse.move(x, y);
+  await window.mouse.down({ clickCount: clicks });
+  await window.mouse.up({ clickCount: clicks });
+}
+
+async function middleOf(button: Locator): Promise<[number, number]> {
+  const { x, y, width, height } = (await button.boundingBox())!;
+  return [x + width / 2, y + height / 2];
+}
+
+/** The press before this said nothing: the same question is still there, and gets ready. */
+async function expectNoAnswer(title: string) {
+  // Long enough for an answer to have closed it.
+  await window.waitForTimeout(300);
+  await expect(window.getByRole("dialog", { name: title })).toBeVisible();
+  await ready(true);
+}
+
+/** As soon as it is there, and not a poll later: what comes next has to be quick. */
+const shown = (text: string) =>
+  window.waitForFunction(
+    (wanted) => document.querySelector("[role=dialog]")?.textContent?.includes(wanted),
+    text,
+  );
+
+/** Hidden test windows always count as visible, so the change is made by hand. */
+const setVisibility = (state: "hidden" | "visible") =>
+  window.evaluate((next) => {
+    Object.defineProperty(document, "visibilityState", { value: next, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+
+test("the second click of a double-click says nothing to the next step", async () => {
+  await resize(1000, 800, 1);
+  const left = () => ["one.txt", "two.txt"].filter((file) => existsSync(join(workspace, file)));
+  for (const file of ["one.txt", "two.txt"]) await writeFile(join(workspace, file), "");
+  await send("Delete both.");
+  await expect(body()).toContainText("rm one.txt");
+  await expect(yes()).toBeEnabled();
+  const place = await middleOf(yes());
+  await clickAt(place);
+  await shown("rm two.txt");
+  await clickAt(place, 2);
+  await expectNoAnswer("Allow this shell step?");
+  expect(left()).toEqual(["two.txt"]);
+
+  await clickAt(place);
+  await expect(dialog()).toHaveCount(0);
+  await expect.poll(left).toEqual([]);
+});
+
+test("only a press that began while a question could be read says yes to it", async () => {
+  await resize(1000, 800, 1);
+  const titles = ["First", "Second", "Third", "Fourth", "Fifth"];
+  await ask(...titles.map((title) => ({ kind: "confirm", title, value: "Go on?" }) as const));
+  await ready(true);
+  const place = await middleOf(yes());
+
+  await test.step("not one with the mouse held down since the question before", async () => {
+    await window.mouse.move(...place);
+    await window.mouse.down();
+    await window.keyboard.press("ControlOrMeta+Enter");
+    await shown("Second");
+    await ready(true);
+    await window.mouse.up();
+    await expectNoAnswer("Second");
+  });
+
+  await test.step("not a key pressed twice, or held down", async () => {
+    await window.keyboard.press("ControlOrMeta+Enter");
+    await shown("Third");
+    await window.keyboard.press("ControlOrMeta+Enter");
+    await expectNoAnswer("Third");
+    await window.keyboard.down("ControlOrMeta");
+    await window.keyboard.down("Enter");
+    await shown("Fourth");
+    await ready(true);
+    await window.keyboard.down("Enter");
+    await window.keyboard.up("Enter");
+    await window.keyboard.up("ControlOrMeta");
+    await expectNoAnswer("Fourth");
+  });
+
+  await test.step("not one made while the app was too busy to show it", async () => {
+    const shownAt = Date.now();
+    await window.keyboard.press("ControlOrMeta+Enter");
+    await shown("Fifth");
+    await ready(true);
+    // As the app gets it then: a click of the past, delivered once the question looks ready.
+    const input = await window.context().newCDPSession(window);
+    const [x, y] = place;
+    for (const type of ["mousePressed", "mouseReleased"] as const)
+      await input.send("Input.dispatchMouseEvent", {
+        ...{ type, x, y, button: "left", clickCount: 1 },
+        timestamp: shownAt / 1_000 + 0.2,
+      });
+    await input.detach();
+    await expectNoAnswer("Fifth");
+  });
+
+  await clickAt(place);
+  await expect(dialog()).toHaveCount(0);
+});
+
+test("a slow double-click, and a window that comes back, start the wait again", async () => {
+  await resize(1000, 800, 1);
+  const question = { kind: "confirm", value: "Go on?" } as const;
+  await ask({ ...question, title: "First" }, { ...question, title: "Second" });
+  await ready(true);
+  const place = await middleOf(yes());
+  await clickAt(place);
+  await shown("Second");
+  await ready(true);
+  await clickAt(place, 2);
+  await ready(false);
+  await expectNoAnswer("Second");
+
+  await setVisibility("hidden");
+  await ready(false);
+  await window.waitForTimeout(900);
+  await ready(false);
+  // The picture can be late as well, and then so is the reader.
+  const drawFrame = await window.evaluateHandle(() => globalThis.requestAnimationFrame);
+  await window.evaluate((draw) => {
+    globalThis.requestAnimationFrame = (then) => Number(setTimeout(() => draw(then), 500));
+  }, drawFrame);
+  await setVisibility("visible");
+  await window.waitForTimeout(900);
+  await ready(false);
+  await clickAt(place, 3);
+  await expectNoAnswer("Second");
+  await window.evaluate((draw) => void (globalThis.requestAnimationFrame = draw), drawFrame);
+  // Somebody who has set a slow double-click is not kept waiting for ever.
+  await clickAt(place, 4);
+  await expect(dialog()).toHaveCount(0);
+});
+
+test("a question that is not ready yet looks and reads that way, and can get a no at once", async () => {
+  await resize(1000, 800, 1);
+  const question = { kind: "confirm", value: "Go on?" } as const;
+  await window.mouse.move(1, 1);
+  await ask({ ...question, title: "First" }, { ...question, title: "Second" });
+  const state = () =>
+    yes().evaluate((button) => ({
+      off: button.ariaDisabled,
+      colour: getComputedStyle(button).backgroundColor,
+      place: JSON.stringify(button.getBoundingClientRect()),
+      keyboard: document.activeElement?.textContent,
+    }));
+  await ready(true);
+  const settled = () => yes().evaluate((button) => button.getAnimations().length);
+  await expect.poll(settled).toBe(0);
+  const on = await state();
+
+  await setVisibility("hidden");
+  await ready(false);
+  await expect.poll(settled).toBe(0);
+  const off = await state();
+  expect(off.colour).not.toBe(on.colour);
+  expect(off).toEqual({ ...on, off: "true", colour: off.colour });
+  await no().press("Enter");
+  await shown("Second");
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toHaveCount(0);
+  await setVisibility("visible");
+  await expect(window.getByTestId("extension-notices")).toContainText("Answer: false");
+});
+
+test("a press of VoiceOver waits as long as any other, and no longer", async () => {
+  // It clicks the button without a key or a mouse, which a script can do as well.
+  const press = () => yes().evaluate((button: HTMLElement) => button.click());
+  const question = { kind: "confirm", value: "Go on?" } as const;
+  await setVisibility("hidden");
+  await ask({ ...question, title: "First" }, { ...question, title: "Second" });
+  await press();
+  await setVisibility("visible");
+  await expectNoAnswer("First");
+  await no().press("Enter");
+  await shown("Second");
+  await ready(true);
+  await press();
+  await expect(dialog()).toHaveCount(0);
+  await expect(window.getByTestId("extension-notices")).toContainText("Answer: true");
+});
+
+test("the other questions of an extension wait in the same way", async () => {
+  await resize(1000, 800, 1);
+  const choice = { kind: "select", value: ["Alpha", "Beta"] } as const;
+  await ask({ ...choice, title: "One" }, { ...choice, title: "Two" });
+  await ready(true);
+  const beta = () => dialog().getByRole("button", { name: "Beta" });
+  const place = await middleOf(beta());
+  await clickAt(place);
+  await shown("Two");
+  await clickAt(place, 2);
+  await window.keyboard.press("Enter");
+  await expectNoAnswer("Two");
+  await beta().press("Enter");
+  await expect(dialog()).toHaveCount(0);
+
+  for (const kind of ["input", "editor"] as const) {
+    await ask({ kind, title: "One", value: "a" }, { kind, title: "Two", value: "b" });
+    await ready(true);
+    const submit = await middleOf(window.getByTestId("extension-dialog-submit"));
+    await clickAt(submit);
+    await shown("Two");
+    await clickAt(submit, 2);
+    await window.keyboard.press("ControlOrMeta+Enter");
+    await expectNoAnswer("Two");
+    await no().click();
+    await expect(dialog()).toHaveCount(0);
+  }
 });

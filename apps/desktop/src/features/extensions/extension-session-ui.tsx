@@ -9,6 +9,8 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent,
+  type RefObject,
 } from "react";
 import type { HostUiResponse } from "@pi-gui/session-driver";
 import { trapDialogFocus } from "../../ui/dialog-focus";
@@ -346,6 +348,106 @@ function scrollTarget(key: string, { scrollTop, clientHeight, scrollHeight }: HT
   }
 }
 
+/**
+ * How long a question has been on the screen before it can get a yes. A Mac takes two clicks up to
+ * half a second apart as a double-click. The rest is for the picture to reach the person's eye.
+ */
+const SETTLE_MS = 600;
+
+/**
+ * Tells a yes to this question from a press that was already under way when it came: the second
+ * click of a double-click, a key held down, or a click made while the app was too busy to show it.
+ */
+function useOwnPresses(
+  requestId: string,
+  /** Whether all of the question is on the page. A very long one takes a while. */
+  isThere: boolean,
+  dialogRef: RefObject<HTMLElement | null>,
+) {
+  /** The question that can get a yes, and since when. */
+  const [settled, setSettled] = useState<{ readonly id: string; readonly since: number }>();
+  const [round, setRound] = useState(0);
+  const mousePress = useRef<{ readonly at: number; readonly carriedOver: boolean }>(undefined);
+  const keyPressAt = useRef<number>(undefined);
+  /** The question that got the first click of the run of clicks that is going on, if one did. */
+  const runBeganAt = useRef<string>(undefined);
+  const ready = settled?.id === requestId;
+
+  useEffect(() => {
+    let frame = 0;
+    let timer = 0;
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+    const start = () => {
+      stop();
+      setSettled(undefined);
+      // Nobody reads a hidden window, so it starts again when the window is back.
+      if (!isThere || document.visibilityState !== "visible") return;
+      // By the second frame the first one, with the question in it, has been drawn.
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          timer = window.setTimeout(
+            () => setSettled({ id: requestId, since: performance.now() }),
+            SETTLE_MS,
+          );
+        });
+      });
+    };
+    start();
+    document.addEventListener("visibilitychange", start);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", start);
+    };
+  }, [requestId, isThere, round]);
+
+  useEffect(() => {
+    // The key that answered the question before has nothing to do with this one.
+    keyPressAt.current = undefined;
+    const noteMouseDown = ({ detail, target, timeStamp }: globalThis.MouseEvent) => {
+      // The Mac counts the clicks of a run, by the double-click speed the person has set.
+      if (detail <= 1) {
+        const here = target instanceof Node && dialogRef.current?.contains(target);
+        runBeganAt.current = here ? requestId : undefined;
+      }
+      mousePress.current = { at: timeStamp, carriedOver: runBeganAt.current !== requestId };
+    };
+    window.addEventListener("mousedown", noteMouseDown, true);
+    return () => window.removeEventListener("mousedown", noteMouseDown, true);
+  }, [requestId, dialogRef]);
+
+  /** Whether a press that began then may say yes. The app can hear of it much later. */
+  const beganInTime = (at: number) => ready && at >= settled.since;
+
+  return {
+    ready,
+    beganInTime,
+    noteKeyDown: ({ key, repeat, metaKey, ctrlKey, target, timeStamp }: KeyboardEvent) => {
+      const clicks = key === "Enter" || key === " ";
+      if (clicks && !repeat && !metaKey && !ctrlKey && target instanceof HTMLButtonElement)
+        keyPressAt.current = timeStamp;
+    },
+    /** Whether the press that ends in this click may say yes. */
+    answers: ({ detail, timeStamp }: MouseEvent): boolean => {
+      if (detail === 0) {
+        // From the keyboard, or from VoiceOver, which clicks without any press before it.
+        const at = keyPressAt.current ?? timeStamp;
+        keyPressAt.current = undefined;
+        return beganInTime(at);
+      }
+      const press = mousePress.current;
+      if (!press || !beganInTime(press.at)) return false;
+      if (!press.carriedOver) return true;
+      // With a slow double-click this can be a real answer too. So the wait starts again, once.
+      runBeganAt.current = requestId;
+      setRound((current) => current + 1);
+      return false;
+    },
+  };
+}
+
 export function ExtensionDialog({
   dialog,
   onRespond,
@@ -367,6 +469,7 @@ export function ExtensionDialog({
   const [scrolls, setScrolls] = useState<Scrolls>("no");
   /** The questions whose title and whose text are on the page to their end. */
   const drawn = useRef<{ title?: string; text?: string }>({});
+  const [there, setThere] = useState(drawn.current);
   const { requestId } = dialog;
   const isText = dialog.kind === "confirm";
   const measure = useCallback(() => {
@@ -376,11 +479,13 @@ export function ExtensionDialog({
     setScrolls(scrollsOf(content, !isText || drawn.current.text === requestId));
   }, [requestId, isText]);
   const noteTitleDrawn = useCallback(() => {
-    drawn.current.title = requestId;
+    drawn.current = { ...drawn.current, title: requestId };
+    setThere(drawn.current);
     measure();
   }, [requestId, measure]);
   const noteTextDrawn = useCallback(() => {
-    drawn.current.text = requestId;
+    drawn.current = { ...drawn.current, text: requestId };
+    setThere(drawn.current);
     measure();
   }, [requestId, measure]);
 
@@ -438,6 +543,8 @@ export function ExtensionDialog({
       active?.scrollIntoView({ block: "nearest" });
   }, [dialog.requestId, saysMore]);
 
+  const isThere = there.title === requestId && (!isText || there.text === requestId);
+  const own = useOwnPresses(requestId, isThere, dialogRef);
   const respondWithCancel = () => onRespond({ requestId: dialog.requestId, cancelled: true });
   const respondWithSubmit = () => {
     if (dialog.kind === "confirm") {
@@ -449,6 +556,17 @@ export function ExtensionDialog({
     }
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    own.noteKeyDown(event);
+    const submits = (event.metaKey || event.ctrlKey) && event.key === "Enter";
+    const answers =
+      submits ||
+      event.key === "Escape" ||
+      (event.key === "Enter" && event.target instanceof HTMLButtonElement);
+    if (event.repeat && answers) {
+      // A key that is still held down answers only the question it was pressed for.
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Tab") {
       // A click in the text leaves the keyboard there, ahead of the first button.
       const active = document.activeElement;
@@ -480,11 +598,9 @@ export function ExtensionDialog({
       else scroller.scrollTo(0, top);
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-      if (dialog.kind === "confirm" || dialog.kind === "input" || dialog.kind === "editor") {
-        event.preventDefault();
-        respondWithSubmit();
-      }
+    if (submits && dialog.kind !== "select") {
+      event.preventDefault();
+      if (own.beganInTime(event.timeStamp)) respondWithSubmit();
     }
   };
 
@@ -495,6 +611,7 @@ export function ExtensionDialog({
         aria-labelledby={titleId}
         aria-modal="true"
         className="extension-dialog extension-dialog--bounded"
+        data-ready={own.ready}
         data-testid="extension-dialog"
         ref={dialogRef}
         role="dialog"
@@ -532,7 +649,10 @@ export function ExtensionDialog({
                   key={option}
                   ref={index === 0 ? firstOptionButtonRef : undefined}
                   type="button"
-                  onClick={() => onRespond({ requestId: dialog.requestId, value: option })}
+                  onClick={(event) => {
+                    if (own.answers(event))
+                      onRespond({ requestId: dialog.requestId, value: option });
+                  }}
                 >
                   <AskedText text={option} onDrawn={measure} />
                 </button>
@@ -578,7 +698,10 @@ export function ExtensionDialog({
                 className="button button--primary"
                 data-testid="extension-dialog-confirm"
                 type="button"
-                onClick={respondWithSubmit}
+                aria-disabled={!own.ready}
+                onClick={(event) => {
+                  if (own.answers(event)) respondWithSubmit();
+                }}
               >
                 Confirm
               </button>
@@ -588,7 +711,10 @@ export function ExtensionDialog({
                 className="button button--primary"
                 data-testid="extension-dialog-submit"
                 type="button"
-                onClick={respondWithSubmit}
+                aria-disabled={!own.ready}
+                onClick={(event) => {
+                  if (own.answers(event)) respondWithSubmit();
+                }}
               >
                 Submit
               </button>

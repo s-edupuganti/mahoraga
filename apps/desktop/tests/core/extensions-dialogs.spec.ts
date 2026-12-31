@@ -190,6 +190,7 @@ test("renders extension dialogs in the Electron surface and routes responses bac
     await expect(dialog.getByRole("button", { name: "Alpha", exact: true })).toBeFocused();
     await dialog.getByRole("button", { name: "Alpha", exact: true }).press("Tab");
     await expect(dialog.getByRole("button", { name: "Beta", exact: true })).toBeFocused();
+    await expect(dialog).toHaveAttribute("data-ready", "true");
     await dialog.getByRole("button", { name: "Beta", exact: true }).press("Enter");
     await expect(dialog).toHaveCount(0);
     await expect(window.getByTestId("extension-notices")).toContainText("Selected Beta");
