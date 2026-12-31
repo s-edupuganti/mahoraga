@@ -263,6 +263,21 @@ await test(`${RUNS} damaged threads open, go on in every way, and open again`, a
         assert.deepEqual(saved(again), saved(manager), `the same when opened ${time}`);
         assert.equal(again.getLeafId(), manager.getLeafId());
       }
+      // The app ends in the middle of saving: the file stops anywhere in what was added.
+      const above = (thread: SessionManager, id: string) =>
+        JSON.parse(JSON.stringify(thread.getBranch(id))) as unknown;
+      writeFileSync(file, after.subarray(0, damaged.length + below(after.length - damaged.length)));
+      const stopped = await openSession(file);
+      assert.deepEqual((await viewSession(file)).getEntries(), stopped.getEntries());
+      checkOrder(stopped.getEntries());
+      checkForModel(stopped);
+      for (const id of whole) assert.deepEqual(above(stopped, id), above(manager, id));
+      keepUnsavedEntries(stopped);
+      oneOf(waysOn)(stopped);
+      turn(stopped);
+      assert.deepEqual(saved(await openSession(file)), saved(stopped), "the same after a cut");
+      writeFileSync(file, after);
+
       const copied = await openSession(file);
       copied.createBranchedSession(oneOf(ends(copied)).id);
       const copy = SessionManager.open(copied.getSessionFile()!);

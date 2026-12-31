@@ -134,12 +134,13 @@ export function takeUnreadable(manager: SessionManager, entry: SessionEntry): Se
   return taken;
 }
 
-/** Whether Pi read every line, and every entry comes once and after its parent. */
+/** Whether Pi read every line, and every entry comes once and after its parent, none for a lost one. */
 function isWhole(manager: SessionManager, file: string): boolean {
   const entries = manager.getEntries();
   const seen = new Set<string>();
-  for (const { id, parentId } of entries) {
-    if (seen.has(id) || (parentId && !seen.has(parentId))) return false;
+  for (const entry of entries) {
+    const { id, parentId } = entry;
+    if (isNote(entry) || seen.has(id) || (parentId && !seen.has(parentId))) return false;
     seen.add(id);
   }
   return countLines(file) === entries.length + 1;
@@ -174,11 +175,14 @@ interface History {
 function readHistory(file: string): History {
   const pieces = piecesOf(readFileSync(file));
   const savedAt = new Map<string, number>();
-  const lostAt = new Map<string, number>();
+  const lostAt = new Map<string, { readonly at: number; readonly parentId: string | null }>();
   const unreadable = new Map<string, SessionEntry>();
   for (const [index, piece] of pieces.entries()) {
-    if ("lost" in piece) lostAt.set(piece.lost.id, index);
-    else if (piece.entry.type !== "session" && !savedAt.has(piece.entry.id)) {
+    if ("lost" in piece) {
+      const { id, parentId } = piece.lost;
+      // Half of its note can be there too, and that knows less than the entry's own line.
+      if (!lostAt.has(id)) lostAt.set(id, { at: index, parentId });
+    } else if (piece.entry.type !== "session" && !savedAt.has(piece.entry.id)) {
       savedAt.set(piece.entry.id, index);
       if (piece.hidden) unreadable.set(piece.entry.id, piece.entry);
     }
@@ -204,24 +208,30 @@ function readHistory(file: string): History {
     for (let at = index - 1; at >= 0; at -= 1) {
       const piece = pieces[at];
       if (!piece) continue;
-      if ("lost" in piece) return placeOf(piece.lost.id, index).parentId;
+      if ("lost" in piece) return piece.lost.id;
       const { entry } = piece;
       if (entry.type === "session") return null;
       if (savedAt.get(entry.id) === at && !isNote(entry)) return entry.id;
     }
     return null;
   };
-  /** What a lost entry followed. Only its own line knows; else it is what was saved before it. */
-  const placeOf = (id: string, before: number): { parentId: string | null; sure: boolean } => {
-    const at = lostAt.get(id);
-    const piece = at === undefined ? undefined : pieces[at];
-    if (at === undefined || at >= before || !piece || !("lost" in piece)) {
-      return { parentId: lastBefore(before), sure: false };
+  /** What a lost entry followed. Only its own line knows; else it is what was saved before it. That
+   * can be lost too, so this goes on, always further up in the file. */
+  const placeOf = (lost: string | null, before: number) => {
+    let id = lost;
+    let index = before;
+    let sure = true;
+    while (id !== null && !placed.has(id)) {
+      const line = lostAt.get(id);
+      if (line && line.at < index) {
+        index = line.at;
+        id = line.parentId;
+      } else {
+        sure = false;
+        id = lastBefore(index);
+      }
     }
-    const { parentId } = piece.lost;
-    return parentId === null || placed.has(parentId)
-      ? { parentId, sure: true }
-      : placeOf(parentId, at);
+    return { parentId: id, sure };
   };
 
   for (const [index, piece] of pieces.entries()) {
@@ -247,7 +257,7 @@ function readHistory(file: string): History {
         const first = circle.reduce((one, other) =>
           placeInFile(one) < placeInFile(other) ? one : other,
         );
-        add({ ...first, parentId: lastBefore(index) });
+        add({ ...first, parentId: placeOf(lastBefore(index), index).parentId });
       } else {
         if (parentId && !placed.has(parentId)) {
           const place = placeOf(parentId, index);
@@ -407,7 +417,10 @@ function entryIn(text: string): FileEntry | undefined {
 async function upgradeOlderFile(file: string): Promise<void> {
   const version = await readSessionFileSchemaVersion(file);
   if (version === undefined || version >= RUNTIME_SCHEMA_VERSION) return;
-  const upgraded = sessionInMemory(file);
+  const { entries } = readHistory(file);
+  // Another opening can have done it during the wait. From here on, nothing waits.
+  if (entries[0]?.type !== "session" || (entries[0].version ?? 1) !== version) return;
+  const upgraded = SessionManager.inMemory(undefined, undefined, entries);
   const next = `${file}.new`;
   const { mode, mtimeMs } = statSync(file);
   try {

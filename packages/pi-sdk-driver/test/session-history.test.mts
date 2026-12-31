@@ -188,6 +188,28 @@ await test("without a trace of the branch point more is shown, and it says so", 
   await shows(chat.file, ["one", "one!", "two", "two!", UNSURE, "other!"]);
 });
 
+await test("a half line before a gap still tells which branch it was", async () => {
+  const chat = saved("one", "two");
+  chat.manager.branch(entryOf(chat.lines()[2]!).id);
+  chat.say("other");
+  chat.say("three");
+  chat.damage("other", (line) => `${half(line)}\n`);
+  chat.damage("other!", gone);
+  await shows(chat.file, ["one", "one!", UNSURE, "three", "three!"]);
+});
+
+await test("a gap after a saved note hides nothing that was said before the note was saved", async () => {
+  const chat = saved("one", "two");
+  chat.damage("one!", gone);
+  const manager = await opened(chat.file);
+  keepUnsavedEntries(manager);
+  const note = manager.getEntries().find(({ type }) => type === "custom_message")!;
+  manager.appendLabelChange(note.id, "marked");
+  manager.appendMessage(user("three"));
+  chat.damage("marked", gone);
+  await shows(chat.file, ["one", UNSURE, "two", "two!", UNSURE, "three"]);
+});
+
 await test("branches from a lost message stay branches", async () => {
   const chat = saved("one", "two");
   const lost = entryOf(chat.lines()[2]!).id;
@@ -387,6 +409,20 @@ for (const version of [1, 2] as const) {
   });
 }
 
+await test("an older file that is opened three times at once keeps one original", async () => {
+  for (const version of [1, 2] as const) {
+    const chat = older(version);
+    const original = readFileSync(chat.file);
+    const all = await Promise.all(
+      [viewSession, openSession, viewSession].map((open) => open(chat.file)),
+    );
+    for (const each of all) assert.deepEqual(each.getEntries(), all[0]!.getEntries());
+    const kept = readdirSync(chat.folder).filter((name) => !name.endsWith(".jsonl"));
+    assert.equal(kept.length, 1);
+    assert.deepEqual(readFileSync(join(chat.folder, kept[0]!)), original);
+  }
+});
+
 type Step = "writeFileSync" | "linkSync" | "copyFileSync" | "renameSync";
 
 /** Makes these file operations fail, as a full disk or a kill at that moment does. */
@@ -495,6 +531,74 @@ await test("going on from a note saves the note first, once, and the thread stay
     assert.equal(again.getChildren(note.id).length, 3);
     assert.deepEqual(again.getEntries(), manager.getEntries());
   }
+});
+
+for (const [what, note, damage] of [
+  ["certain", LOST, half],
+  ["not certain", UNSURE, nothingLeft],
+] as const) {
+  await test(`half of a saved note, ${what}: the thread opens, with everything in its place`, async () => {
+    const chat = saved("one", "two", "three");
+    // The answer was cut, and the message after it is on the same line.
+    chat.damage("two!", half);
+    chat.damage("two", (line) => (damage === half ? line : damage(line)));
+    const start = damage === half ? ["one", "one!", "two"] : ["one", "one!"];
+    const expected = [...start, note, "three", "three!"];
+    const manager = await shows(chat.file, expected);
+    // The person writes "three" anew, and there is room for a part of the note only.
+    const lost = manager.getEntries().find(({ type }) => type === "custom_message")!;
+    const added = JSON.stringify(lost);
+    const before = readFileSync(chat.file);
+    for (let room = 0; room < added.length; room += 10) {
+      writeFileSync(chat.file, Buffer.concat([before, Buffer.from(added.slice(0, room))]));
+      const again = await shows(chat.file, expected);
+      assert.deepEqual(again.getEntries(), manager.getEntries());
+      again.branch(lost.id);
+      again.appendMessage(user("three, but better"));
+      await shows(chat.file, [...start, note, "three, but better"]);
+    }
+  });
+}
+
+await test("thousands of half lines in a row open", async () => {
+  const chat = saved("one", "two");
+  const [header, one, answered, two] = chat.lines() as [string, string, string, string];
+  const lines = Array.from({ length: 20_000 }, (_, index) => {
+    const parentId = index === 0 ? entryOf(answered).id : `lost-${index - 1}`;
+    return JSON.stringify({ ...entryOf(two), id: `lost-${index}`, parentId }).slice(0, -30);
+  });
+  const last = JSON.stringify({ ...entryOf(two), parentId: "lost-19999" });
+  writeFileSync(chat.file, `${[header, one, answered, ...lines, last].join("\n")}\n`);
+  await shows(chat.file, ["one", "one!", LOST, "two"]);
+});
+
+await test("a note still counts as damage when the half line itself is gone", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "history-"));
+  const pi = SessionManager.create(folder, folder);
+  pi.appendMessage(user("do it"));
+  pi.appendMessage(answer("doing", ["a"]));
+  pi.appendMessage(result("a", "result a"));
+  const file = pi.getSessionFile()!;
+  const lines = () => readFileSync(file, "utf8").split(/(?<=\n)/);
+  writeFileSync(
+    file,
+    lines()
+      .map((line) => (line.includes('"toolCall"') ? half(line) : line))
+      .join(""),
+  );
+  const manager = await opened(file);
+  keepUnsavedEntries(manager);
+  manager.appendMessage(user("go on"));
+  // Another program wrote the file anew, with the lines that it could read.
+  writeFileSync(
+    file,
+    lines()
+      .filter((line) => !line.includes('"toolCall"') && !line.includes('"message":{"role":"assi'))
+      .join(""),
+  );
+  const again = await opened(file);
+  assert.deepEqual(forModel(again), forModel(manager));
+  assert.ok(again.buildSessionContext().messages.every(({ role }) => role !== "toolResult"));
 });
 
 await test("going on from a message that only we can read saves a copy of it first", async () => {
