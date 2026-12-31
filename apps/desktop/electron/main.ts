@@ -1094,16 +1094,16 @@ app
       pushToWindows(desktopIpc.lostScreenChanged, lost),
     );
     screenCompanion.start();
-    const builtInPermissions = builtInPermissionsFor({
-      env: process.env,
-      debugged: app.commandLine.hasSwitch("remote-debugging-port"),
-      helper: notConnected,
-    });
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
       workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
     });
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
+    const builtInPermissions = builtInPermissionsFor({
+      env: process.env,
+      debugged: app.commandLine.hasSwitch("remote-debugging-port"),
+      helper: notConnected,
+    });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]

@@ -3,9 +3,6 @@
  * Mahoraga itself holds none, so only the helper can say what macOS allows, and make macOS ask.
  */
 
-/** How macOS lists the helper. */
-export const SCREEN_HELPER_NAME = "Mahoraga Screen";
-
 export interface BuiltInPermissions {
   /**
    * The driver's `accessibility_scope`. `per_app` (macOS 27) is not enough for everything: apps that
@@ -15,6 +12,15 @@ export interface BuiltInPermissions {
   readonly screenRecording: "on" | "off" | "unknown";
 }
 export type BuiltInPermission = keyof BuiltInPermissions;
+
+/**
+ * The name under which macOS lists each of them. For a helper inside `Mahoraga.app`, macOS 27 files
+ * screen recording under the app around it.
+ */
+export const LISTED_AS: Readonly<Record<BuiltInPermission, string>> = {
+  screenRecording: "Mahoraga",
+  appControl: "Mahoraga Screen",
+};
 
 export const NOTHING_KNOWN: BuiltInPermissions = {
   appControl: "unknown",
@@ -29,8 +35,9 @@ export interface BuiltInPermissionsSource {
    */
   readScreenPermissions(): Promise<BuiltInPermissions>;
   /**
-   * Makes macOS ask, from the helper's own process. Only for the person's press. If macOS will not
-   * ask again, open its page in System Settings instead.
+   * Makes the request to macOS, from the helper's own process. Only for the person's press. Where
+   * macOS shows no question, as for app control on macOS 27 or the second time, open its page in
+   * System Settings too.
    */
   askFor(which: BuiltInPermission): Promise<void>;
   openSettingsFor(which: BuiltInPermission): Promise<void>;

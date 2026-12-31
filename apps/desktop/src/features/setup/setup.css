@@ -241,6 +241,20 @@
   grid-column: 1 / -1;
 }
 
+.setup__how {
+  grid-column: 2 / -1;
+}
+
+.setup__how ol {
+  margin: 0;
+  padding-left: var(--space-5);
+  list-style: decimal;
+}
+
+.setup__how li {
+  display: list-item;
+}
+
 .setup__permissions ~ .setup__drive {
   margin-top: var(--space-1);
   padding-top: var(--space-3);

@@ -120,15 +120,27 @@ test("setup shows what the helper says, asks only when pressed, and looks again 
       await expect(screen.getByRole("status")).toHaveText(`Screen Recording ${recording}`);
       await expect(control.getByRole("status")).toHaveText(`App control ${apps}`);
     };
+    /** Said before the person allows it, and still there when it is on. */
+    const saysCommandsCanLook = async () => {
+      const said = screen.getByText(
+        "With this on, commands that run in Mahoraga can take pictures of your screen too, without asking.",
+        { exact: true },
+      );
+      await said.scrollIntoViewIfNeeded();
+      await expect(said).toBeInViewport({ ratio: 1 });
+    };
     /** One line of text. Beside a long button the reason would get a word or two per line. */
     const reasonHeight = async () =>
       (await control.getByText("Click and type for you").boundingBox())!.height;
 
     await test.step("before the helper says anything, nothing is known and nothing was asked", async () => {
       await shows("Not known", "Not known");
+      await saysCommandsCanLook();
       await expect(screen).toContainText("See what is on your screen");
       await expect(control).toContainText("Click and type for you");
-      await expect(step).toContainText("lists it under “Mahoraga Screen”");
+      await expect(screen).toContainText("Listed as “Mahoraga”");
+      await expect(control).toContainText("Listed as “Mahoraga Screen”");
+      await expect(step).not.toContainText("macOS asks");
       await expect(setup).not.toContainText("Freefall");
       expect(await helper.did()).toEqual([]);
     });
@@ -137,10 +149,35 @@ test("setup shows what the helper says, asks only when pressed, and looks again 
       await helper.set(NEITHER);
       await helper.comeBack();
       await shows("Off", "Off");
+      await saysCommandsCanLook();
       await expect(screen.getByRole("button")).toHaveAccessibleName("Allow Screen Recording");
-      await expect(control.getByRole("button")).toHaveAccessibleName("Allow App control");
+      await expect(screen.getByRole("button")).toHaveAccessibleDescription(/take pictures of your/);
+      // macOS shows no question for this one: the first press makes the request and opens the page.
+      await expect(control.getByRole("button")).toHaveAccessibleName("Open App control settings");
       expect(await helper.did()).toEqual([]);
+    });
+
+    await test.step("app control says in three steps what to do there, screen recording does not", async () => {
+      const steps = control.getByRole("list").getByRole("listitem");
+      await expect(steps).toHaveText([
+        "In “System & App Protection Override”, press + and look under “Recently Requested”.",
+        "Pick “Mahoraga Screen”.",
+        /^Choose “Bypass System Protections”, not “Choose Apps”: .*files stay out of reach\.$/,
+      ]);
+      await expect(control).toContainText("On macOS 27, press the button, and then:");
+      await expect(steps.first()).toHaveCSS("display", "list-item");
+      await expect(screen.getByRole("listitem")).toHaveCount(0);
       await capture(page, "off");
+      await setLanguage(page, "zh-CN");
+      await expect(steps).toHaveText([
+        /“System & App Protection Override”.*“Recently Requested”/,
+        "选择“Mahoraga Screen”。",
+        /“Bypass System Protections”.*不要选“Choose Apps”/,
+      ]);
+      await expect(screen).toContainText("名称：“Mahoraga”");
+      await expect(screen).toContainText("在 Mahoraga 中运行的命令也可以截取你的屏幕");
+      await capture(page, "off-chinese");
+      await setLanguage(page, "en");
     });
 
     await test.step("the first press asks, the next opens System Settings, by keyboard too", async () => {
@@ -149,20 +186,29 @@ test("setup shows what the helper says, asks only when pressed, and looks again 
       const button = control.getByRole("button");
       await expect(button).toBeFocused();
       await page.keyboard.press("Enter");
-      await expect(button).toHaveAccessibleName("Open App control settings");
       await expect.poll(helper.did).toEqual(["ask appControl"]);
       await page.keyboard.press("Enter");
       await expect.poll(helper.did).toEqual(["ask appControl", "open appControl"]);
+      await screen.getByRole("button").click();
+      await expect(screen.getByRole("button")).toHaveAccessibleName(
+        "Open Screen Recording settings",
+      );
+      expect((await helper.did()).at(-1)).toBe("ask screenRecording");
     });
 
     await test.step("a list of apps never looks done, and says that file windows will not work", async () => {
       await helper.set({ appControl: "per_app", screenRecording: "on" });
       await helper.comeBack();
       await shows("Allowed", "Only some apps");
+      await saysCommandsCanLook();
       await expect(screen).toHaveAttribute("data-allowed", "true");
       await expect(control).toHaveAttribute("data-allowed", "false");
       await expect(control.getByText("✓")).toHaveCount(0);
       await expect(control).toContainText("saving or opening files through a window will not work");
+      await expect(control).toContainText(
+        "To change that, choose “Bypass System Protections” for “Mahoraga Screen”",
+      );
+      await expect(control.getByRole("list")).toHaveCount(0);
       await expect(control.getByRole("button")).toHaveAccessibleName("Open App control settings");
       await expect(step).toHaveAttribute("data-done", "false");
       await expect(step.getByRole("img", { name: "Step 3", exact: true })).toBeVisible();
@@ -179,6 +225,7 @@ test("setup shows what the helper says, asks only when pressed, and looks again 
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(560);
       expect(await reasonHeight()).toBeLessThan(30);
       expect(await setup.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await capture(page, "per-app-narrow");
       await setLanguage(page, "zh-CN");
       await expect(control).toContainText("控制应用 仅部分应用");
       await expect(control).toContainText("也无法通过窗口存储或打开文件");
@@ -194,6 +241,7 @@ test("setup shows what the helper says, asks only when pressed, and looks again 
       await helper.comeBack();
       await expect(step.getByRole("img", { name: "Step 3, done" })).toBeVisible();
       await shows("Allowed", "Allowed");
+      await saysCommandsCanLook();
       await expect(step.getByRole("button")).toHaveCount(0);
       // The button that had the focus is gone. Tab must not end in the app underneath.
       await page.keyboard.press("Tab");
@@ -205,6 +253,8 @@ test("setup shows what the helper says, asks only when pressed, and looks again 
       await helper.set(NEITHER);
       await helper.comeBack();
       await shows("Off", "Off");
+      expect(await setup.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await capture(page, "off-narrow");
       await setup.getByRole("radio", { name: "Talk" }).click();
       await setup.getByRole("button", { name: "Skip for now" }).click();
       await expect(setup).toHaveCount(0);

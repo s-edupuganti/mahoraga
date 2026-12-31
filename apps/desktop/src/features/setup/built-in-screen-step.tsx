@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  LISTED_AS,
   NOTHING_KNOWN,
-  SCREEN_HELPER_NAME,
   type BuiltInPermission,
   type BuiltInPermissions,
 } from "../../../contracts/built-in-permissions";
@@ -11,6 +11,7 @@ import { ipcErrorText, Step, Tick } from "./setup-view";
 
 const ROWS: readonly BuiltInPermission[] = ["screenRecording", "appControl"];
 const READ_TIMEOUT_MS = 5_000;
+const COMMANDS_ID = "setup-built-in-commands";
 
 /** Read when setup opens, when the person comes back to the window, and when `read` is called. */
 function useBuiltInPermissions(api: PiDesktopApi) {
@@ -58,12 +59,13 @@ export function BuiltInScreenStep({ api }: { readonly api: PiDesktopApi }) {
     <Step
       number={3}
       title={t("setup.screen.title")}
-      body={done ? undefined : t("setup.builtIn.body", { helper: SCREEN_HELPER_NAME })}
+      body={done ? undefined : t("setup.builtIn.body")}
       done={done}
     >
       <ul className="setup__permissions" data-compact={done}>
         {ROWS.map((which) => {
           const name = t(`setup.builtIn.${which}`);
+          const listedAs = LISTED_AS[which];
           const allowed = isAllowed(which);
           const perApp = permissions[which] === "per_app";
           // After the first press, and where a list is already there, System Settings is the way on.
@@ -86,6 +88,9 @@ export function BuiltInScreenStep({ api }: { readonly api: PiDesktopApi }) {
                 {done ? null : (
                   <span className="setup__muted">{t(`setup.builtIn.${which}.why`)}</span>
                 )}
+                {allowed ? null : (
+                  <span className="setup__muted">{t("setup.builtIn.listedAs", { listedAs })}</span>
+                )}
               </span>
               <span className="setup__permission-state">
                 <span className={done ? "sr-only" : "setup__muted"} role="status">
@@ -93,12 +98,40 @@ export function BuiltInScreenStep({ api }: { readonly api: PiDesktopApi }) {
                   {t(`setup.builtIn.state.${permissions[which]}`)}
                 </span>
                 {allowed ? null : (
-                  <button className="button button--ghost" type="button" onClick={press}>
-                    {t(toSettings ? "setup.builtIn.settings" : "setup.builtIn.ask", { name })}
+                  <button
+                    aria-describedby={which === "screenRecording" ? COMMANDS_ID : undefined}
+                    className="button button--ghost"
+                    type="button"
+                    onClick={press}
+                  >
+                    {/* For app control macOS shows no question, so its first press leads there too. */}
+                    {t(
+                      toSettings || which === "appControl"
+                        ? "setup.builtIn.settings"
+                        : "setup.builtIn.ask",
+                      { name },
+                    )}
                   </button>
                 )}
               </span>
-              {perApp ? <p className="setup__callout">{t("setup.builtIn.perApp")}</p> : null}
+              {which === "screenRecording" ? (
+                // Said before the person allows it, and as long as it is on. #520 takes it away.
+                <p className={allowed ? "setup__how setup__muted" : "setup__how"} id={COMMANDS_ID}>
+                  {t("setup.builtIn.commands")}
+                </p>
+              ) : null}
+              {perApp ? (
+                <p className="setup__callout">{t("setup.builtIn.perApp", { listedAs })}</p>
+              ) : which === "appControl" && !allowed ? (
+                <div className="setup__how">
+                  <p>{t("setup.builtIn.how")}</p>
+                  <ol>
+                    <li>{t("setup.builtIn.how.find")}</li>
+                    <li>{t("setup.builtIn.how.pick", { listedAs })}</li>
+                    <li>{t("setup.builtIn.how.choose")}</li>
+                  </ol>
+                </div>
+              ) : null}
             </li>
           );
         })}
