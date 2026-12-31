@@ -234,12 +234,13 @@ test("the first message of a thread is sent once, and is there later, when its a
   }
 });
 
-for (const [what, left, message] of [
-  ["nothing can be saved", 0, "Second"],
+for (const [what, left, message, restarts] of [
+  ["nothing can be saved", 0, "Second", true],
   // The box can be emptied on the disk, and then Pi cannot save the message.
-  ["only the message has no room", 100_000, `Second${unseen(200_000)}`],
+  ["only the message has no room", 100_000, `Second${unseen(200_000)}`, true],
+  ["only the message has no room", 100_000, `Second${unseen(200_000)}`, false],
 ] as const)
-  test(`a message stays in the box, and is sent once later, when ${what}`, async () => {
+  test(`a message stays in the box when ${what}, and is sent once ${restarts ? "after a restart" : "later"}`, async () => {
     test.skip(process.platform !== "darwin", "Uses a small disk image");
     const thread = await openThread();
     try {
@@ -255,8 +256,10 @@ for (const [what, left, message] of [
       await thread.expectInBox(message, ["First"]);
 
       thread.disk.free();
-      await thread.restart();
-      await thread.expectInBox(message, ["First"]);
+      if (restarts) {
+        await thread.restart();
+        await thread.expectInBox(message, ["First"]);
+      }
       expect(thread.asked()).toBe(1);
       await thread.box().press("Enter");
       await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
