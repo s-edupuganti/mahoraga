@@ -44,6 +44,7 @@ let made = 0;
 class Launch {
   private readonly name = `${file("sock")}.${++made}`;
   secret = String(made).padStart(8, "0").repeat(8);
+  refusal = '{"error": "unauthorized"}\n';
   /** All it was sent, and what it went on to do. */
   readonly heard: Request[] = [];
   readonly did: Request[] = [];
@@ -66,7 +67,7 @@ class Launch {
     const request = JSON.parse(line.toString()) as Request;
     this.heard.push(request);
     if (this.checks && request.token !== this.secret) {
-      socket.end('{"error": "unauthorized"}\n');
+      socket.end(this.refusal);
       return;
     }
     this.did.push(request);
@@ -239,6 +240,14 @@ for (const [name, answer] of [
     expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
   });
 }
+
+test("a launch that does not clearly refuse a wrong secret is not bound, though ours works", async () => {
+  const launch = await new Launch().start();
+  for (const refusal of ['{"error": "control request failed"}\n', "not json\n", ""]) {
+    launch.refusal = refusal;
+    expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
+  }
+});
 
 test("nobody at the port, or only the file of one that crashed, is not bound", async () => {
   expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });

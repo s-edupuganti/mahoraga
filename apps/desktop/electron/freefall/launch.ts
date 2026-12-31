@@ -50,13 +50,14 @@ export type LaunchPin =
     };
 
 /**
- * Two things keep a request from the next launch, and either is enough.
+ * Pins the launch of Freefall that answers now, for one piece of work. Two things then keep a
+ * request from the next launch.
  *
  * - Freefall makes a secret at each launch and refuses any other before it looks at the request.
  *   Ours is read once, here, and lives only in this call: it is in no result, error or log.
- * - The socket file belongs to one launch, since each makes a new one. Nothing is written unless
- *   the file is the same before and after connecting. This also covers a next launch of an older
- *   version, which would take any secret.
+ * - Each launch makes a new socket file, and an old one never comes back. So if it is still the
+ *   same once connected, the connection is to this launch, and only then is anything written. This
+ *   covers a next launch that checks no secret, such as an older version.
  *
  * A reconnect of Freefall's app within one launch does not show from here.
  */
@@ -71,8 +72,9 @@ export async function pinLaunch(
     exchange(socketPath, socketFile, token, request, signal);
 
   return withLimit(async (signal): Promise<LaunchPin> => {
-    // Versions tell nothing, so this asks with a secret nobody has. It is a read that a version
-    // without the check gets from us every few seconds anyway, and one with it turns down unread.
+    // Whether it checks is found out by asking, with a secret that nobody has. That is safe: one
+    // that checks turns it down unread, and for one that does not, it is the same read that it gets
+    // from us every few seconds.
     const stranger = await ask(randomBytes(32).toString("hex"), { op: "tasks" }, signal);
     if (stranger.kind === "answered" && ("value" in stranger.reply || stranger.reply.offline))
       return { bound: false, why: "checks-no-secret" };
@@ -127,7 +129,7 @@ function exchange(
   signal: AbortSignal,
 ): Promise<LaunchAnswer> {
   return new Promise((resolve) => {
-    if (signal.aborted || stamp(socketPath) !== socketFile) return resolve({ kind: "not-sent" });
+    if (signal.aborted) return resolve({ kind: "not-sent" });
     let written = false;
     const socket = createConnection(socketPath);
     const finish = (answer: LaunchAnswer) => {
