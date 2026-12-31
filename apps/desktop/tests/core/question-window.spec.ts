@@ -161,8 +161,8 @@ async function resize(width: number, height: number, zoom: number) {
 }
 
 /** Where each of these words is drawn, in the order given. */
-const drawn = (words: readonly string[]) =>
-  body().evaluate((element, wanted) => {
+const drawn = (words: readonly string[], where = body()) =>
+  where.evaluate((element, wanted) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     const places: { node: Text; from: number }[] = [];
     let length = 0;
@@ -268,6 +268,117 @@ const inDrawnOrder = () =>
 
 const inWrittenOrder = (text: string) =>
   [...text.matchAll(/[A-Za-z0-9]+|\p{Nd}+|[\p{L}\p{M}]+|[^\s]/gu)].map(([word]) => word).join(" ");
+
+test("a title and choices are shown as carefully as the text", async () => {
+  await resize(1000, 800, 1);
+  // Pi's own example of a question before a dangerous command has it in the title.
+  const title = `Dangerous command:\n\n  echo hi  # only says hi\n  rm ${RIGHT_TO_LEFT}א ב/\n\nAllow?`;
+  const choices = [`Yes${ZERO_WIDTH}, a  b`, `No${RIGHT_TO_LEFT} way`];
+  await ask({ kind: "select", title, value: choices });
+  const heading = dialog().locator(".extension-dialog__title");
+  const options = dialog().locator(".extension-dialog__option");
+  const marksIn = (where: Locator) =>
+    where
+      .locator("[data-mark]")
+      .evaluateAll((found) => found.map((mark) => mark.getAttribute("data-mark")));
+
+  expect(await heading.evaluate((element) => element.textContent)).toBe(title);
+  expect(await marksIn(heading)).toEqual(["↵", "↵", "↵", "U+202E", "↵", "↵"]);
+  const [comment, command, from, to] = await drawn(["# only", "rm", "א", "ב/"], heading);
+  expect(command!.top).toBeGreaterThan(comment!.top);
+  expect(from!.left).toBeLessThan(to!.left);
+
+  expect(await options.evaluateAll((all) => all.map((one) => one.textContent))).toEqual(choices);
+  expect(await marksIn(options)).toEqual(["U+200B", "U+202E"]);
+  await options.nth(1).click();
+  await expect(window.getByTestId("extension-notices")).toContainText(
+    `Answer: ${JSON.stringify(choices[1])}`,
+  );
+});
+
+test("a long gap is a number, not an empty page", async () => {
+  await resize(560, 600, 1);
+  const step = `ls\n${" ".repeat(12_000)}touch x;${"\u3000".repeat(3_000)}touch y\n${" ".repeat(40)}z`;
+  await ask({ kind: "confirm", title: "Allow this?", value: step });
+  const marks = body().locator(".extension-dialog__code-mark");
+  await expect(marks.first()).toHaveAttribute("data-mark", "12000 spaces");
+  await expect(marks).toHaveCount(2);
+  await expect(more()).toHaveCount(0);
+  for (const { top } of await drawn(["touch x", "touch y", "z"]))
+    expect(top).toBeLessThan((await no().boundingBox())!.y);
+  const copied = await body().evaluate((element) => {
+    getSelection()?.selectAllChildren(element);
+    return [element.textContent, getSelection()?.toString()];
+  });
+  expect(copied).toEqual([step, step]);
+  await no().click();
+});
+
+test("a very long step appears at once, and is drawn to its end without a pause", async () => {
+  test.setTimeout(120_000);
+  await resize(1000, 800, 1);
+  const lines = Array.from({ length: 30_000 }, (_, n) => `echo ${n}\t# ${n}`);
+  const step = [`a${ZERO_WIDTH}`.repeat(5_000), ...lines, "the end"].join("\n");
+  await writeFile(
+    join(workspace, "ask.json"),
+    JSON.stringify([{ kind: "confirm", title: "A very long one", value: step }]),
+  );
+  // Asked by the agent, because news waits while a command of an extension asks.
+  await send("Ask me.");
+  await yes().click();
+  await expect(dialog()).toContainText("A very long one");
+  const length = () => body().evaluate((element) => element.textContent?.length ?? 0);
+  expect(await length()).toBeLessThan(step.length);
+  // There is more, also at the end of what is there already.
+  const drawing = window.evaluate(async (whole) => {
+    const find = (part: string) => document.querySelector(`.extension-dialog__${part}`);
+    let signGone = false;
+    let before = performance.now();
+    let longest = 0;
+    const start = before;
+    while ((find("body")?.textContent?.length ?? 0) < whole) {
+      signGone ||= find("more")?.getAttribute("data-shown") !== "true";
+      await new Promise((done) => setTimeout(done));
+      longest = Math.max(longest, performance.now() - before);
+      before = performance.now();
+    }
+    return { all: before - start, longest, signGone };
+  }, step.length);
+  await window.keyboard.press("End");
+  const { all, longest, signGone } = await drawing;
+  expect(signGone).toBe(false);
+  expect(await length()).toBe(step.length);
+  // Below two seconds on a Mac, and above a minute when each piece draws those before it again.
+  expect(all).toBeLessThan(20_000);
+  expect(longest).toBeLessThan(all / 3);
+
+  await window.keyboard.press("End");
+  await expect(more()).toBeHidden();
+  const [last] = await drawn(["the end"]);
+  expect(last!.top).toBeLessThan((await no().boundingBox())!.y);
+  const copied = await body().evaluate((element) => {
+    getSelection()?.selectAllChildren(element);
+    return [element.textContent, getSelection()?.toString()];
+  });
+  expect(copied.map((text) => text === step)).toEqual([true, true]);
+  await no().click();
+  await expect(dialog()).toHaveCount(0);
+
+  await test.step("a title just as long says all the while that it goes on", async () => {
+    await ask({ kind: "select", title: step, value: ["Yes", "No"] });
+    const title = dialog().locator(".extension-dialog__title");
+    const goesOn = dialog().getByText("The title goes on");
+    await expect(goesOn).toBeVisible();
+    await window.keyboard.press("Shift+Tab");
+    await window.keyboard.press("End");
+    await expect(goesOn).toBeVisible();
+    await expect.poll(() => title.evaluate((e) => e.textContent?.length)).toBe(step.length);
+    await window.keyboard.press("End");
+    await expect(goesOn).toBeHidden();
+    await window.keyboard.press("Escape");
+    await expect(dialog()).toHaveCount(0);
+  });
+});
 
 test("words written from right to left stay in the order they have in the step", async () => {
   await resize(1480, 980, 1);
@@ -395,6 +506,8 @@ test("a title that is too long can be read to its end from the keyboard", async 
     await ask(question, question);
     await expect(first).toBeFocused();
     expect(await left()).toBeGreaterThan(100);
+    const goesOn = dialog().getByText("The title goes on");
+    await expect(goesOn).toBeVisible();
     const content = dialog().locator(".extension-dialog__content");
     const before = await content.evaluate((element) => element.scrollTop);
     await window.keyboard.press("Shift+Tab");
@@ -402,6 +515,7 @@ test("a title that is too long can be read to its end from the keyboard", async 
     await window.keyboard.press("PageDown");
     await window.keyboard.press("End");
     await expect.poll(left).toBeLessThanOrEqual(1);
+    await expect(goesOn).toBeHidden();
     expect(await content.evaluate((element) => element.scrollTop)).toBe(before);
     await window.keyboard.press("Tab");
     await expect(first).toBeFocused();
@@ -435,6 +549,10 @@ test("the next question gets the keyboard, wherever it was in the one before", a
     for (const [n, place] of places.entries()) {
       await expect(dialog().getByText(`${n} The first line.`)).toBeVisible();
       await expect(first).toBeFocused();
+      if (kind === "input" || kind === "editor") {
+        await expect(field).toHaveValue(kind === "editor" ? "Text" : "");
+        await field.pressSequentially("mine");
+      }
       if (place === title) await window.keyboard.press("Shift+Tab");
       else if (place === text) await text.click({ position: { x: 20, y: 20 } });
       else if (place) await place.focus();

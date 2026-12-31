@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -6,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
 } from "react";
 import type { HostUiResponse } from "@pi-gui/session-driver";
@@ -50,6 +52,12 @@ const ASKED_PART = new RegExp(
   ].join("|"),
   "gv",
 );
+
+/** More spaces in a row than this are drawn as their number. They could fill a page otherwise. */
+const LONG_GAP = 40;
+/** So many parts are drawn at a time, which is more than fits in a window. */
+const PIECE_PARTS = 1_000;
+const PIECE_CHARACTERS = 20_000;
 
 /** `text` is always as it was asked. A mark is only drawn beside it, so it is never copied. */
 interface AskedPart {
@@ -214,7 +222,8 @@ export function askedParts(text: string): readonly AskedPart[] {
       // An indent shows by itself, and so does one space between two words.
       const indents = index === 0 || text[index - 1] === "\n";
       const trails = end === text.length || text[end] === "\n" || text[end] === "\r";
-      if (trails || (found.length > 1 && !indents)) part = { kind: "spaces" };
+      if (found.length > LONG_GAP) part = { kind: "code-mark", mark: `${found.length} spaces` };
+      else if (trails || (found.length > 1 && !indents)) part = { kind: "spaces" };
     }
     if (!part) continue;
     if (index > shown) parts.push({ text: text.slice(shown, index) });
@@ -225,8 +234,32 @@ export function askedParts(text: string): readonly AskedPart[] {
   return parts;
 }
 
-function AskedText({ text }: { readonly text: string }) {
-  const parts = useMemo(() => askedParts(text), [text]);
+/** The parts in pieces, each of them ending with a line where that is possible. */
+function inPieces(parts: readonly AskedPart[]): readonly (readonly AskedPart[])[] {
+  const pieces: AskedPart[][] = [];
+  let piece: AskedPart[] = [];
+  let characters = 0;
+  for (const part of parts) {
+    piece.push(part);
+    characters += part.text.length;
+    const full = Math.max(piece.length / PIECE_PARTS, characters / PIECE_CHARACTERS);
+    if (full >= 1 || (full >= 0.5 && part.text === "\n")) {
+      pieces.push(piece);
+      piece = [];
+      characters = 0;
+    }
+  }
+  if (piece.length > 0 || pieces.length === 0) pieces.push(piece);
+  return pieces;
+}
+
+/** About how high a piece is, for the scrollbar, until it comes into view. */
+function linesOf(parts: readonly AskedPart[]): CSSProperties {
+  const lines = parts.filter(({ text }) => text === "\n").length;
+  return { "--lines": Math.max(1, lines) } as CSSProperties;
+}
+
+const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonly AskedPart[] }) {
   return parts.map(({ text: exact, kind, mark }, index) => {
     if (kind === undefined) return exact;
     if (kind === "turned") return <bdi key={index}>{exact}</bdi>;
@@ -236,6 +269,59 @@ function AskedText({ text }: { readonly text: string }) {
       </span>
     );
   });
+});
+
+/**
+ * A text exactly as it was asked. A very long one is drawn piece by piece, so that the app goes on
+ * meanwhile, and only once: news from elsewhere does not draw it again. Give each text its own key.
+ */
+const AskedText = memo(function AskedText({
+  text,
+  onDrawn,
+}: {
+  readonly text: string;
+  /** Called once all of it is there. */
+  readonly onDrawn: () => void;
+}) {
+  const pieces = useMemo(() => inPieces(askedParts(text)), [text]);
+  const [count, setCount] = useState(1);
+  const isDrawn = count >= pieces.length;
+  useLayoutEffect(() => {
+    if (isDrawn) onDrawn();
+  }, [isDrawn, onDrawn]);
+  useEffect(() => {
+    if (isDrawn) return undefined;
+    const timer = window.setTimeout(() => setCount(count + 1));
+    return () => window.clearTimeout(timer);
+  }, [count, isDrawn]);
+  if (pieces.length === 1) return <AskedPiece parts={pieces[0] ?? []} />;
+  return pieces.slice(0, count).map((parts, index) => (
+    <span className="extension-dialog__piece" key={index} style={linesOf(parts)}>
+      <AskedPiece parts={parts} />
+    </span>
+  ));
+});
+
+type Scrolls = "no" | "at-start" | "between" | "at-end";
+
+function scrollsOf(
+  { scrollTop, clientHeight, scrollHeight }: HTMLElement,
+  isDrawn: boolean,
+): Scrolls {
+  // Both can be a fraction off when the text is zoomed.
+  const above = scrollTop > 1;
+  const below = !isDrawn || scrollHeight - clientHeight - scrollTop > 1;
+  return below ? (above ? "between" : "at-start") : above ? "at-end" : "no";
+}
+
+function MoreSign({ scrolls, words }: { readonly scrolls: Scrolls; readonly words: string }) {
+  if (scrolls === "no") return null;
+  return (
+    <span aria-hidden="true" className="extension-dialog__more" data-shown={scrolls !== "at-end"}>
+      <ChevronDownIcon />
+      {words}
+    </span>
+  );
 }
 
 /** Where a key scrolls to; undefined for every other key. */
@@ -277,20 +363,38 @@ export function ExtensionDialog({
   const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const titleRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const [titleScrolls, setTitleScrolls] = useState(false);
-  const [scrolls, setScrolls] = useState<"no" | "at-start" | "between" | "at-end">("no");
+  const [titleScrolls, setTitleScrolls] = useState<Scrolls>("no");
+  const [scrolls, setScrolls] = useState<Scrolls>("no");
+  /** The questions whose title and whose text are on the page to their end. */
+  const drawn = useRef<{ title?: string; text?: string }>({});
+  const { requestId } = dialog;
+  const isText = dialog.kind === "confirm";
   const measure = useCallback(() => {
     const [title, content] = [titleRef.current, contentRef.current];
     if (!title || !content) return;
-    setTitleScrolls(title.scrollHeight - title.clientHeight > 1);
-    const left = content.scrollHeight - content.clientHeight - content.scrollTop;
-    // Both can be a fraction off when the text is zoomed.
-    const [above, below] = [content.scrollTop > 1, left > 1];
-    setScrolls(below ? (above ? "between" : "at-start") : above ? "at-end" : "no");
-  }, []);
+    setTitleScrolls(scrollsOf(title, drawn.current.title === requestId));
+    setScrolls(scrollsOf(content, !isText || drawn.current.text === requestId));
+  }, [requestId, isText]);
+  const noteTitleDrawn = useCallback(() => {
+    drawn.current.title = requestId;
+    measure();
+  }, [requestId, measure]);
+  const noteTextDrawn = useCallback(() => {
+    drawn.current.text = requestId;
+    measure();
+  }, [requestId, measure]);
+
+  const endFrame = useRef(0);
+  /** A piece of a long text gets its real height only once it is in view, which moves the end. */
+  const scrollToEnd = (scroller: HTMLElement, frames = 8) => {
+    scroller.scrollTo(0, scroller.scrollHeight);
+    if (frames === 0) return;
+    endFrame.current = requestAnimationFrame(() => scrollToEnd(scroller, frames - 1));
+  };
 
   useLayoutEffect(() => {
     // The next question takes this one's place, and has to be read from its own beginning.
+    cancelAnimationFrame(endFrame.current);
     for (const { current } of [titleRef, contentRef]) current?.scrollTo(0, 0);
     measure();
   }, [dialog.requestId, measure]);
@@ -348,7 +452,7 @@ export function ExtensionDialog({
     if (event.key === "Tab") {
       // A click in the text leaves the keyboard there, ahead of the first button.
       const active = document.activeElement;
-      if (event.shiftKey && active === contentRef.current && !titleScrolls) {
+      if (event.shiftKey && active === contentRef.current && titleScrolls === "no") {
         event.preventDefault();
         confirmButtonRef.current?.focus();
         return;
@@ -365,13 +469,15 @@ export function ExtensionDialog({
     const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
     // The keyboard stays on Cancel, so the text is moved from here. A title that is too long is
     // moved once the keyboard is on it.
-    const onTitle = titleScrolls && title !== null && document.activeElement === title;
-    const inText = dialog.kind === "confirm" && saysMore;
+    const onTitle = titleScrolls !== "no" && title !== null && document.activeElement === title;
+    const inText = isText && saysMore;
     const scroller = onTitle ? title : inText ? contentRef.current : null;
     const top = scroller && !modified ? scrollTarget(event.key, scroller) : undefined;
     if (scroller && top !== undefined) {
       event.preventDefault();
-      scroller.scrollTo(0, top);
+      cancelAnimationFrame(endFrame.current);
+      if (event.key === "End") scrollToEnd(scroller);
+      else scroller.scrollTo(0, top);
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -395,14 +501,16 @@ export function ExtensionDialog({
         onKeyDown={handleKeyDown}
       >
         <div
-          className="extension-dialog__title"
+          className="extension-dialog__title extension-dialog__asked"
           data-scrolls={titleScrolls}
           id={titleId}
           ref={titleRef}
-          tabIndex={titleScrolls ? 0 : undefined}
+          tabIndex={titleScrolls === "no" ? undefined : 0}
+          onScroll={measure}
         >
-          {dialog.title}
+          <AskedText key={dialog.requestId} text={dialog.title} onDrawn={noteTitleDrawn} />
         </div>
+        <MoreSign scrolls={titleScrolls} words="The title goes on" />
         <div
           className="extension-dialog__content"
           data-scrolls={scrolls}
@@ -412,7 +520,7 @@ export function ExtensionDialog({
         >
           {dialog.kind === "confirm" ? (
             <p className="extension-dialog__body extension-dialog__asked" id={bodyId}>
-              <AskedText text={dialog.message} />
+              <AskedText key={dialog.requestId} text={dialog.message} onDrawn={noteTextDrawn} />
             </p>
           ) : null}
 
@@ -420,13 +528,13 @@ export function ExtensionDialog({
             <div className="extension-dialog__options">
               {dialog.options.map((option, index) => (
                 <button
-                  className="extension-dialog__option"
+                  className="extension-dialog__option extension-dialog__asked"
                   key={option}
                   ref={index === 0 ? firstOptionButtonRef : undefined}
                   type="button"
                   onClick={() => onRespond({ requestId: dialog.requestId, value: option })}
                 >
-                  {option}
+                  <AskedText text={option} onDrawn={measure} />
                 </button>
               ))}
             </div>
@@ -453,16 +561,7 @@ export function ExtensionDialog({
         </div>
 
         <div className="extension-dialog__actions">
-          {saysMore ? (
-            <span
-              aria-hidden="true"
-              className="extension-dialog__more"
-              data-shown={scrolls !== "at-end"}
-            >
-              <ChevronDownIcon />
-              More below
-            </span>
-          ) : null}
+          <MoreSign scrolls={scrolls} words="More below" />
           <div className="extension-dialog__buttons">
             <button
               ref={cancelButtonRef}

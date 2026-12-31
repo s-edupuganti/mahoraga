@@ -49,6 +49,11 @@ test("what cannot be seen gets a mark", () => {
     ["\u{e0041}", "U+E0041"],
   ] as const)
     expect(shown(`a${character}b`)).toEqual([[character, code]]);
+  expect(shown(`ls\n${" ".repeat(41)}x${" ".repeat(40)}y`)).toEqual([
+    ["\n", "↵"],
+    [" ".repeat(41), "41 spaces"],
+    [" ".repeat(40), "spaces"],
+  ]);
   expect(shown(`rm${"\u200b".repeat(500)} x`)).toEqual([["\u200b".repeat(500), "U+200B ×500"]]);
 });
 

@@ -3003,7 +3003,7 @@
   overflow-wrap: anywhere;
 }
 
-.extension-dialog--bounded > .extension-dialog__title[data-scrolls="true"] {
+.extension-dialog--bounded > .extension-dialog__title:not([data-scrolls="no"]) {
   border-bottom: 1px solid var(--line);
 }
 
@@ -3037,6 +3037,16 @@
   white-space: break-spaces;
 }
 
+/* A box of its own for each piece of a very long text. As part of a line it adds no line end to
+ * what is copied. Out of view it costs next to nothing. */
+.extension-dialog__piece {
+  display: inline-block;
+  width: 100%;
+  contain-intrinsic-block-size: auto calc(var(--lines) * 1lh);
+  content-visibility: auto;
+  vertical-align: top;
+}
+
 .extension-dialog__spaces {
   border-radius: var(--radius-2xs);
   background: var(--overlay-active);
@@ -3048,7 +3058,9 @@
   color: var(--muted-soft);
 }
 
+/* Its own characters take no room: a thousand wide spaces would be an empty page. */
 .extension-dialog__code-mark {
+  font-size: 0;
   unicode-bidi: isolate;
 }
 
@@ -3087,6 +3099,10 @@
   min-width: min-content;
   color: var(--muted-strong);
   font-size: var(--text-sm);
+}
+
+.extension-dialog--bounded > .extension-dialog__more {
+  flex: none;
 }
 
 .extension-dialog__more[data-shown="false"] {
