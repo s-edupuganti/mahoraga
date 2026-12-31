@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {
+import fs, {
   chmodSync,
   copyFileSync,
   existsSync,
@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -204,6 +205,27 @@ await test("a deleted thread that cannot be saved anew says so, and is saved who
       assert.deepEqual(without("three", inFile(thread.file)), [...BEFORE, "four", "Going on."]);
     },
   );
+});
+
+await test("a deleted thread stays open while there is no room for its lock either", async (t) => {
+  const thread = await openThread(t);
+  DELETIONS["its whole folder"]!(thread);
+  const full = t.mock.method(fs, "writeFileSync", () => {
+    throw Object.assign(new Error("ENOSPC: injected, write"), { code: "ENOSPC" });
+  });
+  syncBuiltinESMExports();
+  await assert.rejects(thread.say("three"), toldOf(/no room left on the disk/));
+  full.mock.restore();
+  syncBuiltinESMExports();
+  const lock = sessionLeasePath(thread.file);
+  assert.ok(!existsSync(lock), "half a lock would look like another app's");
+  await thread.heartbeat();
+  assert.equal(await thread.toFront(), true);
+  await thread.say("four");
+  assert.equal(thread.runtimes(), 1, "it was never closed");
+  assert.ok(existsSync(lock));
+  assert.deepEqual(inFile(thread.file).slice(0, 4), BEFORE);
+  assert.deepEqual(inFile(thread.file).slice(-2), ["four", "Going on."]);
 });
 
 await test("another thread's file in its place is refused, and the model is not asked again", async (t) => {
