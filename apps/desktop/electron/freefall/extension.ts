@@ -27,8 +27,6 @@ const STILL_STARTING =
 const NOT_STARTED =
   "Freefall's screen tools did not start, so the agent cannot use your screen. Start a new thread to try again, or reopen Mahoraga.";
 
-type Ready = Extract<FreefallState, { readonly status: "ready" }>;
-
 /**
  * Gives every session Freefall's screen tools while Freefall is ready, and tells the model only
  * about those that can work. Pi keeps the registration in memory, so the user's mcp.json is never
@@ -39,53 +37,56 @@ export function createFreefallExtension(
   level: () => PermissionLevel,
 ): ExtensionFactory {
   return (pi) => {
+    let registeredPort: number | undefined;
+    const apply = (state: FreefallState) => {
+      if (state.status === "ready" && state.port !== registeredPort) {
+        // Replaces the one for an earlier port.
+        pi.registerMcpServer(SCREEN_MCP_SERVER_NAME, {
+          command: state.mcp.command,
+          args: [...state.mcp.args],
+          // On the wrong port it would not reach Freefall, and capture the screen itself.
+          env: { FREEFALL_PORT: String(state.port) },
+          description: "See and act on this Mac's screen through Freefall",
+          // Declared like built-in tools: the default would hide them behind code mode.
+          exposure: "direct",
+          // It needs a separate pointing model, and it can click.
+          toolExposure: { freefall_point: "hidden" },
+        });
+        registeredPort = state.port;
+      } else if (state.status !== "ready" && registeredPort !== undefined) {
+        pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
+        registeredPort = undefined;
+      }
+    };
     // Pi's event does not say which start has ended: earlier starts and other servers have events too.
     const starts = new AsyncLocalStorage<object>();
-    let starting: { readonly on: Ready; begun: boolean } | undefined;
+    let starting: { begun: boolean } | undefined;
     let failures = 0;
     let again: NodeJS.Timeout | undefined;
     /** Zero when no tools are on their way. */
     let waitUntil = 0;
     /** Ends the wait of the one message that waits, and says whether the agent still gets it. */
     let endWait: ((send: boolean) => void) | undefined;
-    const register = (on: Ready) => {
-      const start = { on, begun: false };
-      starting = start;
-      setImmediate(() => (start.begun = true));
-      starts.run(start, () =>
-        // Replaces the one for an earlier port.
-        pi.registerMcpServer(SCREEN_MCP_SERVER_NAME, {
-          command: on.mcp.command,
-          args: [...on.mcp.args],
-          // On the wrong port it would not reach Freefall, and capture the screen itself.
-          env: { FREEFALL_PORT: String(on.port) },
-          description: "See and act on this Mac's screen through Freefall",
-          // Declared like built-in tools: the default would hide them behind code mode.
-          exposure: "direct",
-          // It needs a separate pointing model, and it can click.
-          toolExposure: { freefall_point: "hidden" },
-        }),
-      );
-    };
     const stopStarting = () => {
       clearTimeout(again);
       starting = undefined;
       waitUntil = 0;
       endWait?.(true);
     };
-    let registeredPort: number | undefined;
-    const apply = (state: FreefallState) => {
-      if (state.status === "ready" && state.port !== registeredPort) {
-        clearTimeout(again);
+    /** Applies the state, and keeps track of the start this makes. */
+    const follow = (state: FreefallState, newTry = false) => {
+      const before = registeredPort;
+      const start = { begun: false };
+      starts.run(start, () => apply(state));
+      if (state.status !== "ready") return stopStarting();
+      if (registeredPort === before) return;
+      clearTimeout(again);
+      if (!newTry) {
         failures = 0;
-        register(state);
         waitUntil = Date.now() + START_WAIT_MS;
-        registeredPort = state.port;
-      } else if (state.status !== "ready" && registeredPort !== undefined) {
-        stopStarting();
-        pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
-        registeredPort = undefined;
       }
+      starting = start;
+      setImmediate(() => (start.begun = true));
     };
     // Pi's own handler runs first and returns once the start has ended, well or not.
     pi.on("mcp_servers_change", (_event, ctx) => {
@@ -96,15 +97,17 @@ export function createFreefallExtension(
         .some(({ name, exposure }) => screenToolName(name) !== undefined && exposure !== "hidden");
       // Pi answers at once when mcp.json has a server of this name, so it starts nothing.
       if (there || !start.begun) return stopStarting();
-      const pause = START_AGAIN_MS[failures++];
+      const pause = START_AGAIN_MS[failures];
       if (pause === undefined) {
         stopStarting();
         if (ctx.hasUI) ctx.ui.notify(NOT_STARTED, "warning");
         return;
       }
+      failures += 1;
       starting = undefined;
       pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
-      again = setTimeout(register, pause, start.on);
+      registeredPort = undefined;
+      again = setTimeout(() => follow(companion.state(), true), pause);
     });
     // Mahoraga writes the guide for the model after this, from the tools that are there. Later on, Pi
     // would also hold up a Stop until the wait ends.
@@ -131,8 +134,8 @@ export function createFreefallExtension(
     // Not while loading: Pi would start the server with the session and not say how that ended.
     pi.on("session_start", () => {
       unsubscribe?.();
-      unsubscribe = companion.subscribe(apply);
-      apply(companion.state());
+      unsubscribe = companion.subscribe(follow);
+      follow(companion.state());
     });
     // The tools this took from the model. Unknown when Pi has just restored a thread's own list,
     // which lacks what an earlier run took.

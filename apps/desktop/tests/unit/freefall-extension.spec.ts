@@ -453,12 +453,18 @@ test("screen tools that do not start get two more tries, each after a longer pau
     expect(session.starts).toHaveLength(5);
   }));
 
-test("Freefall on another port is not started again on the old one", () =>
+test("Freefall on another port ends the tries on the old one", () =>
   starting(async (session, pass) => {
     await session.startEnds();
+    await pass(500);
     session.set({ ...READY, port: 8766 });
-    await pass(60_000);
     expect(session.starts).toHaveLength(2);
+    expect(session.servers.get("freefall")).toMatchObject({ env: { FREEFALL_PORT: "8766" } });
+    await session.startEnds();
+    await pass(999);
+    expect(session.starts).toHaveLength(2);
+    await pass(1);
+    expect(session.starts).toHaveLength(3);
     expect(session.servers.get("freefall")).toMatchObject({ env: { FREEFALL_PORT: "8766" } });
   }));
 
