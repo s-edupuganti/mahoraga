@@ -28,14 +28,14 @@ import {
   type PiDesktopStateListener,
   type PiDesktopStatePush,
   type PiDesktopSelectedTranscriptListener,
+  type OwnPermission,
+  type OwnPermissions,
   type TerminalDataEvent,
   type TerminalErrorEvent,
   type TerminalExitEvent,
   type TerminalPanelSnapshot,
   type TerminalSize,
   type LostScreen,
-  type OwnPermission,
-  type OwnPermissions,
   type ScreenBarState,
 } from "../contracts/ipc";
 import type { ExtensionActionEffect, ExtensionActionRequest } from "../contracts/extension-actions";
