@@ -15,8 +15,8 @@ test.setTimeout(90_000);
 const NOT_SENT = "Not sent, because Mahoraga closed before.";
 
 /** A thread whose model works on "Second" until `answer` is called. */
-async function working() {
-  const thread = await openThread();
+async function working(extension?: string) {
+  const thread = await openThread(extension === undefined ? {} : { extension });
   await thread.askFirst();
   let answer = () => {};
   const answered = new Promise<void>((resolve) => {
@@ -261,6 +261,45 @@ test("a message from an agent waits like any other, and a new one is not told as
     await thread.settle(3);
     expect(thread.told()).toEqual(["First", "Second", "Fourth"]);
     await expect(thread.waiting()).toHaveText([/^Third/]);
+  } finally {
+    thread.answer();
+    await thread.close();
+  }
+});
+
+/** An extension with a command that goes on in a new thread. */
+const BEGINS_A_THREAD = `
+  module.exports = (pi) => {
+    pi.registerCommand("fresh", {
+      handler: async (_args, ctx) => {
+        await ctx.newSession({ setup: async (thread) => void thread.appendSessionInfo("Fresh") });
+      },
+    });
+  };
+`;
+
+test("what goes along to an extension's new thread is there after a quit, though nothing was said in it", async () => {
+  const thread = await working(BEGINS_A_THREAD);
+  try {
+    await thread.add("Third");
+    await expect(thread.waiting()).toHaveCount(1);
+    await thread.forceQuit();
+    thread.whenAsked(async () => LONG);
+    await thread.start();
+    await expect(thread.waiting()).toHaveText([/^Third/]);
+    // The first Enter picks it from the list of commands.
+    await thread.box().fill("/fresh");
+    await thread.box().press("Enter");
+    await thread.box().press("Enter");
+    await selectSession(thread.window(), "Fresh");
+    await expect(thread.waiting()).toHaveText([/^Third/]);
+    await thread.quit();
+    await thread.start();
+    await expect(thread.waiting()).toHaveCount(0);
+    await selectSession(thread.window(), "Fresh");
+    await expect(thread.waiting()).toHaveText([/^Third/]);
+    await expect(thread.waiting().getByText(NOT_SENT)).toBeVisible();
+    expect(thread.asked()).toBe(2);
   } finally {
     thread.answer();
     await thread.close();
