@@ -1,0 +1,76 @@
+/**
+ * How much text a function goes over, counted and not timed, so it is the same on every computer:
+ * the characters that patterns and searches pass or give back, plus one for each time they start.
+ * What a pattern tries in vain at one place is not seen, except for a run of digits.
+ */
+export function readingWork(run: () => unknown): number {
+  let work = 0;
+  const patterns = RegExp.prototype;
+  const texts = String.prototype;
+  const { exec } = patterns;
+  const { includes, indexOf, slice } = texts;
+  patterns.exec = function (this: RegExp, text: string) {
+    const from = this.sticky || this.global ? this.lastIndex : 0;
+    const found = exec.call(this, text);
+    const end = found ? found.index + found[0].length : this.sticky ? from : text.length;
+    work += 1 + Math.max(0, end - from);
+    if (!found && this.sticky && includes.call(this.source, "\\d*")) {
+      for (let at = from; text.charCodeAt(at) >= 48 && text.charCodeAt(at) <= 57; at += 1)
+        work += 1;
+    }
+    return found;
+  };
+  texts.indexOf = function (this: string, wanted: string, from = 0) {
+    const at = indexOf.call(this, wanted, from);
+    work += 1 + (at === -1 ? this.length : at) - from;
+    return at;
+  };
+  texts.includes = function (this: string, wanted: string, from = 0) {
+    work += this.length - from;
+    return includes.call(this, wanted, from);
+  };
+  texts.slice = function (this: string, from?: number, to?: number) {
+    const part = slice.call(this, from, to);
+    work += 1;
+    return part;
+  };
+  try {
+    run();
+  } finally {
+    Object.assign(patterns, { exec });
+    Object.assign(texts, { includes, indexOf, slice });
+  }
+  return work;
+}
+
+const repeated = (piece: string) => (length: number) =>
+  piece.repeat(Math.ceil(length / piece.length));
+/** Pieces that all differ: each `#` is their number. */
+const numbered = (piece: string) => (length: number) =>
+  Array.from({ length: Math.ceil(length / (piece.length + 4)) }, (_, n) =>
+    piece.replaceAll("#", `${n}`),
+  ).join("");
+const around = (before: string, text: (length: number) => string, after: string) => (n: number) =>
+  before + text(n) + after;
+
+/** Shell texts of any length that could make a reader look through the same text again and again. */
+export const LONG_SHELL_TEXTS: Readonly<Record<string, (length: number) => string>> = {
+  words: repeated("echo some words\n"),
+  digits: repeated("7"),
+  "a word of stars": around("a", repeated("*"), ""),
+  "pairs of braces": repeated("{}"),
+  "a quoted heredoc": around("cat <<'E'\n", repeated("it's text; rm x\n"), "E\n"),
+  "an unquoted heredoc": around("cat <<E\n", repeated("it's \\$text \\\n"), "E\n"),
+  "heredocs without an end": numbered("cat <<E#x\n"),
+  "heredocs with an indented end": repeated("cat <<E\n E\n"),
+  "heredocs on one line": repeated("<<E "),
+  "heredocs in open $(…)": numbered("$(cat <<E#\n"),
+  sums: repeated("$((1<<2))\n"),
+  "open ((": repeated("((a "),
+  "open ${": repeated("${x "),
+  'open "$(': repeated('"$('),
+  "open $(": repeated("$("),
+  "lines in backticks": around("`", repeated("a\n"), "`"),
+  "an open quote": around("'", repeated("a; b\n"), ""),
+  "a heredoc of backslashes": around("cat <<E\n", repeated("\\"), ""),
+};

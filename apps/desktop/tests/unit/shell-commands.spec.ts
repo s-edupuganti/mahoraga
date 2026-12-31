@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { plainShellCommands, shellCommands } from "../../contracts/shell-commands";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import { LONG_SHELL_TEXTS, readingWork } from "../helpers/reading-work";
 
 // Nothing here is ever run: these are texts for the reader.
 const RISKY: Readonly<Record<string, string>> = {
@@ -301,34 +302,27 @@ test("a command with a heredoc is never certain to be all that runs", () => {
   expect(plainShellCommands("grep '<<E' a.sh\nls")).toEqual([["grep", "<<E", "a.sh"], ["ls"]]);
 });
 
-test("a very long or hostile text is read quickly", () => {
-  const long = (piece: string) => piece.repeat(Math.ceil(1_000_000 / piece.length));
-  const numbered = (piece: string, count: number) =>
-    Array.from({ length: count }, (_, i) => piece.replace("#", `${i}`)).join("");
-  for (const text of [
-    long("echo some words\n"),
-    long("7"),
-    `a${long("*")}`,
-    long("{}"),
-    `cat <<'E'\n${long("it's text; rm x\n")}E\n`,
-    `cat <<E\n${long("it's \\$text \\\n")}E\n`,
-    numbered("cat <<E#x\n", 80_000),
-    long("cat <<E\n E\n"),
-    long("<<E "),
-    numbered("$(cat <<E#\n", 80_000),
-    long("$((1<<2))\n"),
-    long("((a "),
-    long("${x "),
-    long('"$('),
-    long("$("),
-    `\`${long("a\n")}\``,
-    `'${long("a; b\n")}`,
-    `cat <<E\n${long("\\")}`,
-  ]) {
-    const started = performance.now();
-    const found = shellCommands(`${text}\nrm x`).some(([name]) => name === "rm");
-    const message = `${JSON.stringify(text.slice(0, 24))}: ${Math.round(performance.now() - started)} ms`;
-    expect.soft(found, message).toBe(true);
-    expect.soft(performance.now() - started, message).toBeLessThan(15_000);
+// Each has the time limit of a test for itself. How long they take is measured by hand, with
+// tests/perf/shell-reading-profile.spec.ts, as it also depends on what else the computer does.
+for (const [name, textOf] of Object.entries(LONG_SHELL_TEXTS)) {
+  test(`a command below a megabyte is found: ${name}`, () => {
+    const found = shellCommands(`${textOf(1_000_000)}\nrm x`).some(([command]) => command === "rm");
+    expect(found).toBe(true);
+  });
+}
+
+test("the work of reading a text grows with its length, and not faster", () => {
+  for (const [name, textOf] of Object.entries(LONG_SHELL_TEXTS)) {
+    const workPerCharacter = (length: number) => {
+      const text = textOf(length);
+      return readingWork(() => shellCommands(text)) / text.length;
+    };
+    // Twice the work per character for four times the length would be a second look at it all.
+    expect.soft(workPerCharacter(20_000) / workPerCharacter(5_000), name).toBeLessThan(1.2);
   }
+});
+
+test("a long chain of braces is given up as uncertain and not followed to its end", () => {
+  expect(plainShellCommands(`echo ${"{}".repeat(100)}`)).toHaveLength(1);
+  expect(plainShellCommands(`echo ${"{}".repeat(1_000)}`)).toBeUndefined();
 });
