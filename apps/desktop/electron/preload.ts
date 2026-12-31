@@ -34,6 +34,8 @@ import {
   type TerminalPanelSnapshot,
   type TerminalSize,
   type LostScreen,
+  type OwnPermission,
+  type OwnPermissions,
   type ScreenBarState,
 } from "../contracts/ipc";
 import type { ExtensionActionEffect, ExtensionActionRequest } from "../contracts/extension-actions";
@@ -401,6 +403,12 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.useScreenMode, mode) as Promise<void>,
   openScreenPermission: (permission: ScreenPermission) =>
     ipcRenderer.invoke(desktopIpc.openScreenPermission, permission) as Promise<void>,
+  getOwnPermissions: () =>
+    ipcRenderer.invoke(desktopIpc.getOwnPermissions) as Promise<OwnPermissions | null>,
+  allowOwnPermission: (permission: OwnPermission) =>
+    ipcRenderer.invoke(desktopIpc.allowOwnPermission, permission) as Promise<void>,
+  onOwnPermissionsChanged: (listener: (own: OwnPermissions) => void) =>
+    subscribeIpc(desktopIpc.ownPermissionsChanged, listener),
   listCustomProviders: () =>
     ipcRenderer.invoke(desktopIpc.listCustomProviders) as Promise<readonly CustomProviderConfig[]>,
   setCustomProvider: (workspaceId: string, config: CustomProviderConfig) =>

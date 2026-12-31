@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  desktopCapturer,
   dialog,
   Menu,
   nativeImage,
@@ -10,6 +11,7 @@ import {
   protocol,
   screen,
   shell,
+  systemPreferences,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
 } from "electron";
@@ -53,6 +55,7 @@ import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
+import { screenDriverFromEnv } from "./application/screen-driver-choice";
 import {
   createOrchestrationRuntimeExtension,
   createOrchestrationRuntimeTools,
@@ -69,6 +72,7 @@ import { resolveExistingWorkspacePath } from "./platform/files/workspace-paths";
 import { MAIN_DEV_RELOAD_MARKER } from "./dev-reload-main-probe";
 import { NotificationManager } from "./platform/notification-manager";
 import { NotificationPermissionService } from "./platform/notification-permission";
+import { createOwnPermissions, macOsFor } from "./platform/own-permissions";
 import {
   checkForUpdate,
   initUpdateChecker,
@@ -1085,6 +1089,20 @@ app
       pushToWindows(desktopIpc.lostScreenChanged, lost),
     );
     screenCompanion.start();
+    const macOs = macOsFor({
+      env: process.env,
+      debugged: app.commandLine.hasSwitch("remote-debugging-port"),
+      electron: { systemPreferences, desktopCapturer, shell },
+    });
+    const ownPermissions =
+      screenDriverFromEnv(process.env) === "built-in"
+        ? createOwnPermissions({
+            macOs,
+            askedFile: path.join(configuredUserDataDir, "own-permissions.json"),
+            onChange: (next) => pushToWindows(desktopIpc.ownPermissionsChanged, next),
+          })
+        : undefined;
+    app.on("did-become-active", () => ownPermissions?.becameActive());
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
       workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
@@ -1218,6 +1236,7 @@ app
     if (process.env.PI_APP_TEST_MODE) {
       Object.assign(globalThis, {
         __PI_APP_TEST_HOOKS: {
+          macOs,
           emitSessionEvent: (event: SessionDriverEvent) => store.emitTestSessionEvent(event),
           handleWindowActivation: () => {
             if (mainWindow) {
@@ -1331,6 +1350,7 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
+        ownPermissions,
         screenBar,
         stoppedScreen,
         lostScreen,

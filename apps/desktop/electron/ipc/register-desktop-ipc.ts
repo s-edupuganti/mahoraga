@@ -12,6 +12,7 @@ import {
 } from "../../contracts/composer-attachments";
 import {
   desktopIpc,
+  OWN_PERMISSIONS,
   type ChangedFilesResult,
   type CustomProviderProbeInput,
   type CustomProviderProbeResult,
@@ -21,6 +22,7 @@ import type { ActivityLog } from "../application/activity-log";
 import type { ScreenSetupCapability } from "../freefall/setup";
 import { SCREEN_PERMISSIONS, SCREEN_SETUP_MODES } from "../../contracts/setup";
 import type { NotificationPermissionService } from "../platform/notification-permission";
+import type { OwnPermissionsOwner } from "../platform/own-permissions";
 import type { EditorService } from "../platform/editors/editor-service";
 import type { TerminalService } from "../platform/terminal-service";
 import type { ThemeManager } from "../platform/theme-manager";
@@ -207,6 +209,8 @@ export interface DesktopIpcCapabilities {
     input: CustomProviderProbeInput,
   ) => Promise<CustomProviderProbeResult>;
   readonly screenSetup: ScreenSetupCapability;
+  /** Undefined while Freefall is the screen driver. */
+  readonly ownPermissions: OwnPermissionsOwner | undefined;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
   readonly screenBar: Pick<ScreenBar, "leave" | "stateFor">;
@@ -627,6 +631,16 @@ export function registerDesktopIpc({
     const permission = SCREEN_PERMISSIONS.find((known) => known === rawPermission);
     if (!permission) throw new Error("Unknown screen permission");
     return capabilities.screenSetup.openPermission(permission);
+  });
+  ipcMain.handle(desktopIpc.getOwnPermissions, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.ownPermissions?.read() ?? null;
+  });
+  ipcMain.handle(desktopIpc.allowOwnPermission, (event, rawPermission: unknown) => {
+    windows.windowForSender(event.sender);
+    const permission = OWN_PERMISSIONS.find((known) => known === rawPermission);
+    if (!permission) throw new Error("Unknown permission");
+    return capabilities.ownPermissions?.allow(permission);
   });
   ipcMain.handle(
     desktopIpc.setProviderApiKey,

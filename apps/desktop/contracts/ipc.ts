@@ -184,6 +184,9 @@ export const desktopIpc = {
   useScreenMode: "pi-gui:use-screen-mode",
   openLogFolder: "pi-gui:open-log-folder",
   openScreenPermission: "pi-gui:open-screen-permission",
+  getOwnPermissions: "pi-gui:get-own-permissions",
+  allowOwnPermission: "pi-gui:allow-own-permission",
+  ownPermissionsChanged: "pi-gui:own-permissions-changed",
   listCustomProviders: "pi-gui:list-custom-providers",
   setCustomProvider: "pi-gui:set-custom-provider",
   deleteCustomProvider: "pi-gui:delete-custom-provider",
@@ -755,6 +758,19 @@ export interface LostScreen {
   readonly since: string;
 }
 
+/** Mahoraga's own macOS permissions, which the screen driver inside Mahoraga needs. */
+export const OWN_PERMISSIONS = ["screen-recording", "accessibility"] as const;
+export type OwnPermission = (typeof OWN_PERMISSIONS)[number];
+/** What macOS says now. `unknown`: it does not say, or it may not have told this run of the app yet. */
+export type OwnPermissionStatus = "on" | "off" | "unknown";
+export interface OwnPermissions {
+  readonly status: Readonly<Record<OwnPermission, OwnPermissionStatus>>;
+  /** macOS was asked for these before, so the button opens System Settings. */
+  readonly asked: readonly OwnPermission[];
+  /** Screen Recording may only work once Mahoraga is opened again. */
+  readonly reopen: boolean;
+}
+
 export interface PiDesktopApi {
   platform: NodeJS.Platform;
   /** True when the window has no native title bar and the app draws its own. */
@@ -857,6 +873,11 @@ export interface PiDesktopApi {
   useScreenMode(mode: ScreenSetupMode): Promise<void>;
   openLogFolder(): Promise<void>;
   openScreenPermission(permission: ScreenPermission): Promise<void>;
+  /** Null while Freefall is the screen driver: then Mahoraga itself needs no permission. */
+  getOwnPermissions(): Promise<OwnPermissions | null>;
+  /** macOS asks the first time, and afterwards System Settings opens. Only for the person's press. */
+  allowOwnPermission(permission: OwnPermission): Promise<void>;
+  onOwnPermissionsChanged(listener: (own: OwnPermissions) => void): () => void;
   listCustomProviders(): Promise<readonly CustomProviderConfig[]>;
   setCustomProvider(workspaceId: string, config: CustomProviderConfig): Promise<DesktopAppState>;
   deleteCustomProvider(workspaceId: string, providerId: string): Promise<DesktopAppState>;
