@@ -100,7 +100,12 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
           : next?.status === "starting"
             ? START_DELAYS[starts++]
             : undefined;
-        setScreen(waiting && early ? { ...next, status: "starting" } : (next ?? null));
+        // A Freefall that setup already showed as connected did not start again: it lost its mode.
+        setScreen((shown) =>
+          waiting && early && shown?.status !== "ready"
+            ? { ...next, status: "starting" }
+            : (next ?? null),
+        );
         timer = window.setTimeout(read, early ?? SCREEN_REFRESH_MS);
       };
       api.getScreenSetup().then(finish, (error: unknown) => {
