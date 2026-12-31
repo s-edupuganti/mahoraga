@@ -131,7 +131,7 @@ test("the run log does not say allowed of a step that was stopped before it bega
   }
 });
 
-test("a step that was not started counts neither as a step nor as time on the screen", () => {
+test("a stopped screen step counts, with its time, only if it had begun", () => {
   const lines: string[] = [];
   const log = createActivityLog((event, fields = {}) =>
     lines.push(`${event} screenSteps=${String(fields.screenSteps)}`),
@@ -170,12 +170,12 @@ test("a step that was not started counts neither as a step nor as time on the sc
     kind: "tool",
     id: "row",
     callId: "c",
-    toolName: "bash",
+    toolName: screen("act"),
     status: "error",
-    label: "bash",
+    label: "act",
     createdAt: at(1),
     output: failed(STOPPED, started),
   });
-  expect(countSurfaces([row(false)]).shell).toBe(0);
-  expect(countSurfaces([row(true)]).shell).toBe(1);
+  expect(countSurfaces([row(false)]).screen).toBe(0);
+  expect(countSurfaces([row(true)]).screen).toBe(1);
 });

@@ -85,7 +85,6 @@ test("a step stopped at its question is shown as not run, and one stopped while 
     );
     await expect(rows.nth(1)).not.toContainText("Stopped before it ran");
     await expect(rows.nth(1).locator('[data-undo-mark="Deletes files"]')).toBeVisible();
-    await expect(window.getByTestId("thread-surface-counts")).toHaveText("shell 1");
   };
 
   let app = await launch();
@@ -100,7 +99,7 @@ test("a step stopped at its question is shown as not run, and one stopped while 
     await composer.press("Enter");
     await expect(dialog).toContainText("rm old-notes.txt");
     // The question covers this window's Stop button. The bar over other apps makes the same call.
-    await window.evaluate(async () => void (await window.piApp!.cancelCurrentRun()));
+    await window.evaluate(() => globalThis.window.piApp?.cancelCurrentRun());
     await expect(dialog).toHaveCount(0);
     await expect(stop).toHaveCount(0);
     expect(existsSync(notes)).toBe(true);

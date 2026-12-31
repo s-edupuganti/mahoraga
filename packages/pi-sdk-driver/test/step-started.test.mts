@@ -45,7 +45,7 @@ function reply(model: Parameters<StreamFunction>[0], calls: readonly Call[], abo
 function failed(items: readonly SessionTranscriptItem[]) {
   return items.flatMap((item) => {
     if (item.kind !== "tool" || item.status !== "error") return [];
-    const { content, started } = item.output as {
+    const { content, started } = (item.output ?? {}) as {
       readonly content?: readonly { readonly text: string }[];
       readonly started?: boolean;
     };
