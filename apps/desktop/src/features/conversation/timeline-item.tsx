@@ -300,8 +300,9 @@ function TimelineToolCallItem({
   const screenOutcome = screenOutcomeOf(item);
   const status = screenOutcome === "failed" ? "error" : item.status;
   const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
-  const screenStatus =
-    screenOutcome === "unclear" ? "unclear" : stoppedShort ? "stopped" : undefined;
+  const unreported = isUnreported(item.output);
+  const otherStatus =
+    unreported || screenOutcome === "unclear" ? "unclear" : stoppedShort ? "stopped" : undefined;
   const compactLabel =
     screenWords ??
     (extensionLabel === undefined
@@ -326,7 +327,10 @@ function TimelineToolCallItem({
   };
 
   return (
-    <article className={`timeline-tool timeline-tool--${status}`} data-surface={surface}>
+    <article
+      className={`timeline-tool timeline-tool--${unreported ? "unclear" : status}`}
+      data-surface={surface}
+    >
       <div className="timeline-tool__header-row">
         <span className="timeline-tool__glyph" aria-hidden="true">
           {extensionLabel === undefined || diffText ? toolGlyph(item.toolName) : <SparkIcon />}
@@ -360,12 +364,12 @@ function TimelineToolCallItem({
                 cannot be undone<span className="sr-only">({undoMark})</span>
               </span>
             ) : null}
-            {screenStatus !== undefined || practised ? null : (
+            {otherStatus !== undefined || practised ? null : (
               <span className="timeline-tool__status-pip" aria-hidden="true" />
             )}
             {practised
               ? null
-              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${screenStatus ?? statusLabel(status)}`}
+              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${otherStatus ?? statusLabel(status)}`}
           </span>
         </button>
         {filePath && onViewFileInDiff ? (
@@ -479,6 +483,13 @@ function formatToolContent(input: unknown, output: unknown): string {
     parts.push(typeof output === "string" ? output : stringifyToolValue(output));
   }
   return parts.join("\n\n");
+}
+
+/** The driver marks a step whose end nobody knows, because the app closed before it was saved. */
+function isUnreported(output: unknown): boolean {
+  const details = (output as { readonly details?: { readonly unreported?: unknown } } | undefined)
+    ?.details;
+  return details?.unreported === true;
 }
 
 function statusLabel(status: "running" | "success" | "error") {

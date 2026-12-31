@@ -419,6 +419,11 @@
   overflow-wrap: anywhere;
 }
 
+/* Nobody knows how such a step ended, so it does not look like a failed one. */
+.timeline-tool--unclear .timeline-tool__detail {
+  color: var(--muted);
+}
+
 .timeline-tool__diff-stats {
   font-family: var(--font-mono);
   font-size: 12px;
