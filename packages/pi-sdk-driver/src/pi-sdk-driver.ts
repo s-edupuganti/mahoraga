@@ -109,8 +109,8 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.changeQueuedMessages(sessionRef, change);
   }
 
-  cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
-    return this.supervisor.cancelCurrentRun(sessionRef);
+  cancelCurrentRun(sessionRef: SessionRef, runId?: string): Promise<boolean> {
+    return this.supervisor.cancelCurrentRun(sessionRef, runId);
   }
 
   setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
@@ -154,7 +154,7 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.getSessionCommands(sessionRef);
   }
 
-  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void> {
+  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<boolean> {
     return this.supervisor.respondToHostUiRequest(sessionRef, response);
   }
 

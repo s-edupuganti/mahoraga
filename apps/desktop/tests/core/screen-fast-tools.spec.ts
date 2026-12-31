@@ -360,7 +360,11 @@ test("stopping the run stops the screen task it was waiting for", async () => {
     await createNamedThread(window, "Stopped thread");
     await send(window, "Wait");
     await expect.poll(app.log).toMatch(/ step\.finished .*freefall_task_status/);
-    await window.getByTestId("screen-bar").getByRole("button", { name: "Stop" }).click();
+    // Exact, as the bar also names the thread.
+    await window
+      .getByTestId("screen-bar")
+      .getByRole("button", { name: "Stop", exact: true })
+      .click();
     await expect.poll(() => existsSync(join(app.markers, "stopped.txt"))).toBe(true);
     await expect(window.getByTestId("screen-bar")).toHaveCount(0);
     await expect(labels(window).first().locator(".timeline-tool__meta-inline")).toHaveText(

@@ -1,4 +1,5 @@
 import type { Surface } from "../../contracts/mahoraga";
+import { builtInScreenStepKind, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   asScreenMode,
   isOwnScreenTool,
@@ -155,6 +156,10 @@ export function classifyToolCall(
   const surface = surfaceOf(toolName);
   if (isOwnScreenTool(toolName)) {
     return { surface, kind: "observe" };
+  }
+  const builtInTool = builtInScreenTool(toolName);
+  if (builtInTool !== undefined) {
+    return { surface, kind: builtInScreenStepKind(builtInTool, input) };
   }
   if (surface === "screen") {
     return { surface, kind: classifyScreenTool(screenToolName(toolName), input, screenMode) };

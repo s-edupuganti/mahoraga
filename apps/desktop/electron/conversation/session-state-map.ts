@@ -25,6 +25,7 @@ import type { RunMetrics } from "./app-store-timeline";
 export interface MutableSessionExtensionUiState extends ExtensionUiState {
   readonly instanceId: string;
   pendingDialogs: SessionExtensionDialogRecord[];
+  endedDialogs: NonNullable<SessionExtensionUiStateRecord["endedDialogs"]>;
   notices: SessionExtensionNoticeRecord[];
 }
 
@@ -202,6 +203,7 @@ export function createEmptyExtensionUiState(): MutableSessionExtensionUiState {
     ...createBaseExtensionUiState(),
     instanceId: randomUUID(),
     pendingDialogs: [],
+    endedDialogs: [],
     notices: [],
   };
 }
@@ -214,6 +216,7 @@ export function serializeExtensionUiState(
     statuses: [...state.statuses.entries()].map(([key, text]) => ({ key, text })),
     widgets: [...state.widgets.values()],
     pendingDialogs: [...state.pendingDialogs],
+    ...(state.endedDialogs.length > 0 ? { endedDialogs: state.endedDialogs } : {}),
     notices: [...state.notices],
     ...(state.title ? { title: state.title } : {}),
     ...(state.editorText ? { editorText: state.editorText } : {}),

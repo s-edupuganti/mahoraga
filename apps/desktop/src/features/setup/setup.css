@@ -218,6 +218,43 @@
   flex: 1 0 100%;
 }
 
+.setup__permission-state {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+/* Beside a long button the words would get only a word or two per line. */
+@media (max-width: 640px) {
+  .setup__permission-state {
+    flex-direction: column;
+    gap: var(--space-1);
+    align-items: flex-end;
+  }
+}
+
+.setup__permissions[data-compact="true"] .setup__permission-state {
+  display: contents;
+}
+
+.setup__permissions .setup__callout {
+  grid-column: 1 / -1;
+}
+
+.setup__how {
+  grid-column: 2 / -1;
+}
+
+.setup__how ol {
+  margin: 0;
+  padding-left: var(--space-5);
+  list-style: decimal;
+}
+
+.setup__how li {
+  display: list-item;
+}
+
 .setup__permissions ~ .setup__drive {
   margin-top: var(--space-1);
   padding-top: var(--space-3);

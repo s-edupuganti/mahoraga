@@ -1,4 +1,5 @@
 import type { PermissionLevel, ScreenPermission } from "./mahoraga";
+import type { BuiltInPermission, BuiltInPermissions } from "./built-in-permissions";
 import type { ScreenSetup, ScreenSetupMode } from "./setup";
 import type {
   ExtensionViewOpenFile,
@@ -56,8 +57,9 @@ import type {
   UpdateScheduledTaskInput,
 } from "./desktop-state";
 
+/** "asked" is "default" once asking again would show nothing until the app is reopened. */
 export type DesktopNotificationPermissionStatus =
-  "granted" | "denied" | "default" | "unsupported" | "unknown";
+  "granted" | "denied" | "default" | "asked" | "unsupported" | "unknown";
 
 export interface CustomProviderModelConfig {
   readonly id: string;
@@ -186,6 +188,9 @@ export const desktopIpc = {
   useScreenMode: "pi-gui:use-screen-mode",
   openLogFolder: "pi-gui:open-log-folder",
   openScreenPermission: "pi-gui:open-screen-permission",
+  readBuiltInPermissions: "pi-gui:read-built-in-permissions",
+  askForBuiltInPermission: "pi-gui:ask-for-built-in-permission",
+  openBuiltInPermissionSettings: "pi-gui:open-built-in-permission-settings",
   listCustomProviders: "pi-gui:list-custom-providers",
   setCustomProvider: "pi-gui:set-custom-provider",
   deleteCustomProvider: "pi-gui:delete-custom-provider",
@@ -231,6 +236,8 @@ export const desktopIpc = {
   removeQueuedComposerMessage: "pi-gui:remove-queued-composer-message",
   steerQueuedComposerMessage: "pi-gui:steer-queued-composer-message",
   persistComposerDraft: "pi-gui:persist-composer-draft",
+  saveNewThreadDraft: "pi-gui:save-new-thread-draft",
+  takeNewThreadDraft: "pi-gui:take-new-thread-draft",
   updateComposerDraft: "pi-gui:update-composer-draft",
   flushPendingComposerDraft: "pi-gui:flush-pending-composer-draft",
   pendingComposerDraftFlushed: "pi-gui:pending-composer-draft-flushed",
@@ -260,6 +267,8 @@ export const desktopIpc = {
   getScreenBar: "pi-gui:get-screen-bar",
   screenBarChanged: "pi-gui:screen-bar-changed",
   leaveScreenBar: "pi-gui:leave-screen-bar",
+  stopScreenBar: "pi-gui:stop-screen-bar",
+  setShownStop: "pi-gui:set-shown-stop",
   getStoppedScreenStep: "pi-gui:get-stopped-screen-step",
   stoppedScreenStepChanged: "pi-gui:stopped-screen-step-changed",
   reopenStoppedScreen: "pi-gui:reopen-stopped-screen",
@@ -743,16 +752,33 @@ export function isCloseFocusedSurfaceShortcut(input: {
  * must draw its own title bar with minimize, maximize and close (Linux).
  */
 export const drawWindowControlsArgument = "--pi-draw-window-controls";
+/** Main passes this to the renderer when the driver inside Mahoraga uses the screen, not Freefall. */
+export const builtInScreenArgument = "--mahoraga-built-in-screen";
+
+/** What a Stop is for: this run, or while its id is not known, whatever runs in the thread. */
+export interface RunTarget extends WorkspaceSessionTarget {
+  readonly runId?: string;
+}
 
 export interface ScreenBarState {
+  /**
+   * New each time a window becomes a bar. The page sends it back with Stop and with a click on the
+   * name, so that one meant for an earlier bar in the same window never reaches another thread.
+   */
+  readonly id: number;
   readonly words: string | undefined;
+  /** The title of the thread that uses the screen. */
+  readonly thread: string | undefined;
+  /** A Stop did not end the run: it came from an outdated bar, or it did not work. */
+  readonly missedStop: boolean;
   readonly width: number;
   readonly height: number;
 }
 
 /** Freefall is set up, but the agent cannot use the screen. */
 export interface LostScreen {
-  readonly status: "stopped" | "starting" | "needs-permission" | "failed";
+  /** `unproven`: it is connected, but nothing shows whether it has its macOS permissions. */
+  readonly status: "stopped" | "starting" | "needs-permission" | "unproven" | "failed";
   /** When that began. It stays the same until the screen is back. */
   readonly since: string;
 }
@@ -764,6 +790,8 @@ export interface PiDesktopApi {
   platform: NodeJS.Platform;
   /** True when the window has no native title bar and the app draws its own. */
   drawsWindowControls: boolean;
+  /** True when the driver inside Mahoraga uses the screen. False with Freefall. */
+  usesBuiltInScreen: boolean;
   versions: NodeJS.ProcessVersions;
   ping(): Promise<string>;
   getState(): Promise<DesktopAppState>;
@@ -809,7 +837,7 @@ export interface PiDesktopApi {
   updateScheduledTask(id: string, patch: UpdateScheduledTaskInput): Promise<DesktopAppState>;
   deleteScheduledTask(id: string): Promise<DesktopAppState>;
   beginScheduledTaskInterview(): Promise<DesktopAppState>;
-  cancelCurrentRun(): Promise<DesktopAppState>;
+  cancelCurrentRun(target: RunTarget): Promise<DesktopAppState>;
   setActiveView(view: AppView): Promise<DesktopAppState>;
   setSidebarCollapsed(collapsed: boolean): Promise<DesktopAppState>;
   setThreadGrouping(grouping: ThreadGrouping): Promise<DesktopAppState>;
@@ -862,6 +890,10 @@ export interface PiDesktopApi {
   useScreenMode(mode: ScreenSetupMode): Promise<void>;
   openLogFolder(): Promise<void>;
   openScreenPermission(permission: ScreenPermission): Promise<void>;
+  readBuiltInPermissions(): Promise<BuiltInPermissions>;
+  /** macOS asks. Only for the person's press, like the next one. */
+  askForBuiltInPermission(which: BuiltInPermission): Promise<void>;
+  openBuiltInPermissionSettings(which: BuiltInPermission): Promise<void>;
   listCustomProviders(): Promise<readonly CustomProviderConfig[]>;
   setCustomProvider(workspaceId: string, config: CustomProviderConfig): Promise<DesktopAppState>;
   deleteCustomProvider(workspaceId: string, providerId: string): Promise<DesktopAppState>;
@@ -954,6 +986,19 @@ export interface PiDesktopApi {
     readonly target: DraftTarget;
     readonly draft: string;
   }): Promise<void>;
+  /**
+   * Keeps a start that is only written so far, or forgets it when it is empty. Attachments that
+   * are the same as in its last save can be left out. Resolves with what the person has to know.
+   */
+  saveNewThreadDraft(draft: StartThreadInput): Promise<string | undefined>;
+  /**
+   * The newest kept one that no window shows, best of this folder. This window shows it then.
+   * `problem` is what the person has to know, such as what did not come back.
+   */
+  takeNewThreadDraft(from: {
+    readonly rootWorkspaceId?: string;
+    readonly onlyThere: boolean;
+  }): Promise<(StartThreadInput & { readonly problem?: string }) | undefined>;
   /** Saves the draft typed in `target`, even if another task is selected by the time it lands. */
   updateComposerDraft(composerDraft: string, target: DraftTarget): Promise<DesktopAppState>;
   /**
@@ -1003,7 +1048,12 @@ export interface PiDesktopApi {
   onWindowFocused(listener: () => void): () => void;
   getScreenBar(): Promise<ScreenBarState | null>;
   onScreenBarChanged(listener: (state: ScreenBarState | null) => void): () => void;
-  leaveScreenBar(): void;
+  /** Shows the thread of the bar with this id, while that is what this window is. */
+  leaveScreenBar(id: number): void;
+  /** Stops the thread of the bar with this id, and no other. */
+  stopScreenBar(id: number): Promise<void>;
+  /** The run for which this page shows a Stop outside the bar, once it is drawn, or none. */
+  setShownStop(run: RunTarget | null): void;
   /** The call id of the step that last found Freefall stopped; null while it is not known to be. */
   getStoppedScreenStep(): Promise<string | null>;
   onStoppedScreenStepChanged(listener: (callId: string | null) => void): () => void;

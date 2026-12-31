@@ -35,7 +35,16 @@
   grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
 
-.main--with-side-panel > .startup-diagnostics {
+.main:has(> .crash-notice) {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.main--with-startup-diagnostics:has(> .crash-notice) {
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+}
+
+.main--with-side-panel > .startup-diagnostics,
+.main--with-side-panel > .crash-notice {
   grid-column: 1;
 }
 
@@ -1028,6 +1037,10 @@
   border-left: 3px solid var(--warning);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+}
+
+.crash-notice {
+  margin: 0 14px 8px;
 }
 
 .schema-skew-notice__text {
@@ -3010,6 +3023,209 @@
   background: var(--surface);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-xl);
+}
+
+/* What is asked scrolls between the title and the buttons, which stay in view. The space above
+ * and below keeps the title clear of the window's own buttons, which are drawn over everything. */
+.extension-dialog--bounded {
+  max-height: calc(100vh - var(--window-titlebar-height) - 88px);
+  display: flex;
+  flex-direction: column;
+  /* Only once even two lines of the question no longer fit. */
+  overflow: auto;
+}
+
+/* The keyboard starts on the question itself, which is all there is to see and needs no ring. */
+.extension-dialog--bounded:focus-visible {
+  box-shadow: var(--shadow-xl);
+}
+
+.extension-dialog--bounded > .extension-dialog__title {
+  flex: none;
+  max-height: 30vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.extension-dialog--bounded > .extension-dialog__title:not([data-scrolls="no"]) {
+  border-bottom: 1px solid var(--line);
+}
+
+/* Reaches the edges of the dialog, for its scrollbar and for focus rings, but takes no room. */
+.extension-dialog__content {
+  min-height: calc-size(max-content, min(size, 48px));
+  flex: 0 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: -4px -22px;
+  padding: 3px 22px;
+  border-block: 1px solid transparent;
+  outline: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.extension-dialog__content:is([data-scrolls="between"], [data-scrolls="at-end"]) {
+  border-top-color: var(--line);
+}
+
+.extension-dialog__content:is([data-scrolls="between"], [data-scrolls="at-start"]) {
+  border-bottom-color: var(--line);
+}
+
+/* Shown as it will run. A space at the end of a line keeps its width. */
+.extension-dialog__asked {
+  direction: ltr;
+  tab-size: 4;
+  white-space: break-spaces;
+}
+
+/* A box of its own for each piece of a very long text. As part of a line it adds no line end to
+ * what is copied. Out of view it costs next to nothing. */
+.extension-dialog__piece {
+  display: inline-block;
+  width: 100%;
+  contain-intrinsic-block-size: auto calc(var(--lines) * 1lh);
+  content-visibility: auto;
+  vertical-align: top;
+}
+
+.extension-dialog__spaces {
+  border-radius: var(--radius-2xs);
+  background: var(--overlay-active);
+}
+
+/* A mark is drawn, never written, so it is not copied. Ends of lines and tabs are not read out. */
+.extension-dialog__plain-mark::before {
+  content: attr(data-mark) / "";
+  color: var(--muted-soft);
+}
+
+/* Its own characters take no room: a thousand wide spaces would be an empty page. */
+.extension-dialog__code-mark {
+  font-size: 0;
+  unicode-bidi: isolate;
+}
+
+.extension-dialog__code-mark::before {
+  content: attr(data-mark) / " " attr(data-mark) " ";
+  margin-inline: 1px;
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning-ink-strong);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+/* Each breaks by the room there is, whether the window, the zoom or the text made it small. First
+ * the sign for more goes to a line of its own, and only then the buttons go below each other. */
+.extension-dialog--bounded > .extension-dialog__actions,
+.extension-dialog__buttons {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.extension-dialog__buttons {
+  max-width: 100%;
+  margin-left: auto;
+}
+
+/* A line of its own above the buttons, where somebody who wants to answer looks. */
+.extension-dialog__ended {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--text-sm);
+}
+
+/* A question that has only just come cannot get a yes yet. It looks like any button that is off. */
+.extension-dialog__buttons > .button--primary[aria-disabled="true"]:is(*, :hover:not(:disabled)) {
+  border-color: var(--button-primary-disabled-border);
+  background: var(--button-primary-disabled-bg);
+  color: var(--button-primary-disabled-ink);
+  cursor: default;
+}
+
+.extension-dialog--bounded .extension-dialog__option {
+  transition: color var(--motion-base) var(--ease-out);
+}
+
+.extension-dialog[data-ready="false"] .extension-dialog__option {
+  color: var(--muted-soft);
+  cursor: default;
+}
+
+.extension-dialog__more {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: min-content;
+  color: var(--muted-strong);
+  font-size: var(--text-sm);
+}
+
+.extension-dialog--bounded > .extension-dialog__more {
+  flex: none;
+}
+
+.extension-dialog__more[data-shown="false"] {
+  visibility: hidden;
+}
+
+/* A small window, or larger text: room for the question before room around it. */
+@media (max-height: 420px), (max-width: 420px) {
+  .extension-dialog-backdrop:has(> .extension-dialog--bounded) {
+    padding: 44px 8px 8px;
+  }
+
+  .extension-dialog--bounded {
+    max-height: calc(100vh - var(--window-titlebar-height) - 52px);
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .extension-dialog__content {
+    margin-inline: -14px;
+    padding-inline: 14px;
+  }
+}
+
+/* The smallest window with the text two and a half times, and then up to three times, as large. */
+@media (max-width: 240px) {
+  .extension-dialog--bounded > .extension-dialog__title {
+    font-size: var(--text-lg);
+  }
+}
+
+@media (max-width: 210px) {
+  .extension-dialog--bounded {
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .extension-dialog--bounded > .extension-dialog__title {
+    font-size: var(--text-base);
+  }
+
+  .extension-dialog__content {
+    margin-inline: -8px;
+    padding-inline: 8px;
+  }
+
+  .extension-dialog--bounded > .extension-dialog__actions,
+  .extension-dialog__buttons {
+    gap: 4px 6px;
+  }
+
+  .extension-dialog__buttons > .button {
+    padding-inline: 8px;
+  }
 }
 
 .custom-endpoint-dialog {

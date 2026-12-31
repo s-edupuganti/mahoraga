@@ -1,5 +1,5 @@
-import { access, realpath, stat, unlink } from "node:fs/promises";
-import { resolve } from "node:path";
+import { access, realpath, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import {
   ModelRegistry,
   ModelRuntime,
@@ -55,6 +55,14 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
+import { copySession, viewSession } from "./session-history.js";
+import { openHeldSession, prepareHeldFile } from "./session-opening.js";
+import {
+  closeSaving,
+  hasUnsavedEntries,
+  saveUnsavedEntries,
+  type SessionHolder,
+} from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
   gatedBuiltinExtensions,
@@ -68,6 +76,7 @@ import {
   defaultIsPidAlive,
   DEFAULT_LEASE_HEARTBEAT_MS,
   DEFAULT_LEASE_TTL_MS,
+  leaseHeldBy,
   type LeaseIdentity,
   type LeaseStalenessOptions,
   refreshLeaseFile,
@@ -123,6 +132,8 @@ import { isLeavingPi, queueInPi, waitedAs } from "./compat/pi-queue.js";
 import { forcePersistPiSession } from "./compat/pi-session-persistence.js";
 import { createTurnCaptureExtension } from "./turn-capture.js";
 import { createTranscriptIdentityExtension } from "./transcript-identity.js";
+import { ownStepIdsExtension } from "./step-ids.js";
+import { followSteps, unreportedStepsExtension } from "./unreported-steps.js";
 import { createPlanLimitsExtension, readSessionUsage } from "./session-usage.js";
 import {
   createDesktopExtensionBridge,
@@ -351,6 +362,7 @@ export class SessionSupervisor {
   private sendsNoMore = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
   private readonly isPidAlive = defaultIsPidAlive;
+  private self: LeaseIdentity | undefined;
   private leaseHeartbeat: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: PiSdkDriverOptions = {}) {
@@ -390,11 +402,15 @@ export class SessionSupervisor {
     const createOptions: PiCreateAgentSessionOptions = {
       cwd: workspace.path,
       sessionManager,
+      sessionHolder: (file) => this.sessionHolder(file),
       ...(extensionFlagValues && Object.keys(extensionFlagValues).length > 0
         ? { extensionFlagValues: new Map(Object.entries(extensionFlagValues)) }
         : {}),
       resourceLoaderOptions: {
         extensionFactories: [
+          // Before the app's own, so that they know a step by its final ID. Those of the person come first.
+          { name: "pi-gui-step-ids", hidden: true, factory: ownStepIdsExtension },
+          { name: "pi-gui-unreported-steps", hidden: true, factory: unreportedStepsExtension },
           ...this.piAddons,
           ...this.builtinExtensions,
           {
@@ -670,7 +686,8 @@ export class SessionSupervisor {
         diskMtimeMs,
         baselineMtimeMs: record.transcriptDiskMtimeMs,
       });
-      if (tail) {
+      // Its file tells less while something waits to be saved.
+      if (tail && !hasUnsavedEntries(record.session.sessionManager)) {
         record.transcriptDiskMtimeMs = diskMtimeMs;
         return this.readTranscriptFromDisk(sessionRef);
       }
@@ -691,7 +708,7 @@ export class SessionSupervisor {
       throw new Error(`Session ${sessionKey(sessionRef)} has no tracked session file.`);
     }
 
-    const sessionManager = SessionManager.open(sessionFile);
+    const sessionManager = viewSession(sessionFile);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
@@ -742,15 +759,16 @@ export class SessionSupervisor {
     return record.sessionCommands;
   }
 
-  async respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void> {
+  async respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<boolean> {
     const record = await this.ensureRecord(sessionRef);
     const pending = record.pendingHostUiRequests.get(response.requestId);
     if (!pending) {
-      return;
+      return false;
     }
 
     record.pendingHostUiRequests.delete(response.requestId);
     pending.resolve(response);
+    return true;
   }
 
   async createSession(
@@ -867,34 +885,19 @@ export class SessionSupervisor {
     await this.registerWorkspaceRef(targetWorkspace);
     const sameWorkspace = resolve(targetWorkspace.path) === resolve(sourceRecord.workspace.path);
 
+    // The copy is made from the file.
+    if (sourceRecord.session) saveUnsavedEntries(sourceRecord.session.sessionManager);
     // Build a branched SessionManager containing only the history up to the fork point.
     let branchedManager: SessionManager;
     if (!targetLeafId) {
       // Forking before the first user message: start a fresh empty session in the target.
       branchedManager = SessionManager.create(targetWorkspace.path);
       branchedManager.newSession({ parentSession: sourceFile });
-    } else if (sameWorkspace) {
-      const opened = SessionManager.open(sourceFile);
-      const forkedPath = opened.createBranchedSession(targetLeafId);
-      if (!forkedPath) {
-        throw new Error(`Failed to create forked session from ${sessionKey(sourceRef)}.`);
-      }
-      branchedManager = opened;
     } else {
-      const forked = SessionManager.forkFrom(sourceFile, targetWorkspace.path);
-      const fullForkPath = forked.getSessionFile();
-      let forkedPath: string | undefined;
-      try {
-        forkedPath = forked.createBranchedSession(targetLeafId);
-        if (!forkedPath) {
-          throw new Error(`Failed to create forked session from ${sessionKey(sourceRef)}.`);
-        }
-      } catch (error) {
-        await removeIntermediateForkSession(fullForkPath, undefined);
-        throw error;
-      }
-      await removeIntermediateForkSession(fullForkPath, forkedPath);
-      branchedManager = forked;
+      const folder = sameWorkspace
+        ? dirname(sourceFile)
+        : SessionManager.create(targetWorkspace.path).getSessionDir();
+      branchedManager = copySession(sourceFile, targetLeafId, targetWorkspace.path, folder);
     }
 
     const forkConfig = deriveSessionConfig(branchedManager);
@@ -1152,14 +1155,29 @@ export class SessionSupervisor {
     // archived the thread while it ran.
     if (input.revivesArchived && !isExtensionCommand) record.archivedAt = undefined;
     record.config = deriveSessionConfig(session.sessionManager);
+    const { preview } = record;
     // A card button's command is not something the user said, so it leaves the preview.
-    if (!input.extensionCommandOnly) record.preview = truncate(input.text);
+    const nextPreview = input.extensionCommandOnly ? preview : truncate(input.text);
+    record.preview = nextPreview;
     try {
+      saveUnsavedEntries(session.sessionManager);
       await this.persistSnapshot(record);
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
       if (runId) return this.startFailed(record, runId, error);
       record.promptStarting = false;
+      // Nothing was sent, so its row shows what was said last, also when that came meanwhile.
+      if (record.preview === nextPreview) record.preview = preview;
+      if (runId) {
+        // And it must not look busy. Nothing is left to stop, and what waits for its end can go on.
+        record.runningRunId = undefined;
+        record.status = "failed";
+        record.abortOnRunStart = false;
+        record.cancellationRequested = false;
+        await this.tryPersistSnapshot(record);
+        await this.emit(record, sessionUpdatedEvent(record));
+        this.whenIdle(record);
+      }
       throw error;
     }
 
@@ -1570,10 +1588,13 @@ export class SessionSupervisor {
       });
   }
 
-  async cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
+  async cancelCurrentRun(sessionRef: SessionRef, runId?: string): Promise<boolean> {
     const record = this.records.get(sessionKey(sessionRef));
+    // Asked here, as nothing can come between this and the abort below.
+    const running = record?.runningRunId;
+    if (runId !== undefined && runId !== running) return false;
     if (!record?.session) {
-      return;
+      return true;
     }
 
     record.cancellationRequested = true;
@@ -1601,6 +1622,8 @@ export class SessionSupervisor {
       // reset local run state below so the UI does not stay stuck on "running".
       console.warn(`[pi-sdk-driver] abort failed for ${sessionKey(record.ref)}:`, error);
     }
+    // The next run can begin as this one ends. Its state and its queue are its own.
+    if (record.runningRunId !== undefined && record.runningRunId !== running) return true;
 
     record.runningRunId = undefined;
     record.status = "idle";
@@ -1608,6 +1631,7 @@ export class SessionSupervisor {
     await this.tryPersistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
     this.whenIdle(record);
+    return true;
   }
 
   async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
@@ -1894,12 +1918,10 @@ export class SessionSupervisor {
 
     let runtime: AgentSessionRuntime;
     try {
+      const self = await this.getLeaseIdentity();
+      const opened = await openHeldSession(sessionFile, sessionRef.sessionId, self);
       runtime = await this.createAgentSessionRuntimeImpl(
-        this.baseCreateOptions(
-          workspace,
-          SessionManager.open(sessionFile),
-          this.extensionFlagValuesForSession?.(sessionRef),
-        ),
+        this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
     } catch (error) {
       await this.releaseLeasePath(leasePath);
@@ -2014,6 +2036,7 @@ export class SessionSupervisor {
   private async disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
     const runtime = record.runtime;
     const session = record.session;
+    if (session) closeSaving(session.sessionManager);
     record.runtime = undefined;
     record.session = undefined;
     record.sessionCommands = [];
@@ -2044,7 +2067,16 @@ export class SessionSupervisor {
   }
 
   private getLeaseIdentity(): Promise<LeaseIdentity> {
-    return (this.leaseIdentity ??= this.readMachineId().then(currentLeaseIdentity));
+    return (this.leaseIdentity ??= this.readMachineId().then((machineId) => {
+      this.self = currentLeaseIdentity(machineId);
+      return this.self;
+    }));
+  }
+
+  private sessionHolder(sessionFile: string): ReturnType<SessionHolder> {
+    const holder = leaseHeldBy(sessionFile, this.self);
+    if (holder === "nobody") return this.leasesClosed ? "released" : "nobody";
+    return holder === "us" ? "us" : "other";
   }
 
   private async leaseStaleness(): Promise<LeaseStalenessOptions> {
@@ -2224,6 +2256,7 @@ export class SessionSupervisor {
       this.records.set(nextKey, record);
     }
 
+    if (record.session && record.session !== session) closeSaving(record.session.sessionManager);
     record.session = session;
     // The old session's agent_settled will not reach this record any more.
     record.runAwaitingSettle = session.isStreaming;
@@ -2324,6 +2357,8 @@ export class SessionSupervisor {
         return { cancelled };
       },
       fork: async (entryId, options) => {
+        // The copy is made from the file.
+        saveUnsavedEntries(this.requireSession(record).sessionManager);
         const result = await this.requireRuntime(record).fork(entryId, options);
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled: result.cancelled };
@@ -2345,6 +2380,7 @@ export class SessionSupervisor {
         };
         let cancelled: boolean;
         try {
+          await prepareHeldFile(sessionPath, await this.getLeaseIdentity());
           ({ cancelled } = await this.requireRuntime(record).switchSession(sessionPath, options));
         } catch (error) {
           await releaseUnusedClaim();
@@ -2403,6 +2439,7 @@ export class SessionSupervisor {
           timeoutId = setTimeout(() => {
             cleanup();
             resolve(defaultValue);
+            this.emitHostUiRequest(record, { kind: "dismiss", requestId, timedOut: true });
           }, timeoutMs);
         }
 
@@ -2882,6 +2919,7 @@ export class SessionSupervisor {
   }
 
   private handleAgentEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
+    if (record.session) followSteps(record.session, event);
     const mapped = this.mapAgentEvent(record, event);
     if (mapped.length === 0) {
       if (event.type === "agent_settled" || event.type === "compaction_end") {
@@ -3528,22 +3566,6 @@ function findBranchEntryForRenderedMessageIndex(
     branchStartIndex = branchIndex + 1;
   }
   return undefined;
-}
-
-async function removeIntermediateForkSession(
-  sessionFile: string | undefined,
-  keepSessionFile: string | undefined,
-): Promise<void> {
-  if (!sessionFile || (keepSessionFile && resolve(sessionFile) === resolve(keepSessionFile))) {
-    return;
-  }
-  try {
-    await unlink(sessionFile);
-  } catch (error) {
-    if (!isMissingFileError(error)) {
-      throw error;
-    }
-  }
 }
 
 function clampThinkingLevel(level: string, availableLevels: readonly string[]): string {

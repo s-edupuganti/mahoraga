@@ -1,6 +1,6 @@
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { notRunReason } from "../../contracts/held-step";
-import { parseScreenCommandLine } from "../../contracts/screen-command";
+import { expectedScreenCommandEcho, parseScreenCommandLine } from "../../contracts/screen-command";
 import { screenOutcomeOf } from "../../contracts/screen-outcome";
 import {
   isOwnScreenTool,
@@ -24,56 +24,52 @@ const UNVERIFIED_MODIFIER = notRunReason(
 );
 const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 
-// Freefall 0.4 commands.py _clean changes the issued line before echoing it.
-// Leave the receipt untouched, including all its punctuation and status text.
-function commandEcho(line: string) {
-  return line
-    .replace(/[“”„]/g, '"')
-    .replace(/[‘’]/g, "'")
-    .trim()
-    .replace(/^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)/u, "")
-    .replace(/(?<!`)`+$/, "")
-    .trim()
-    .replace(/^([A-Za-z_]+)\((.*)\)\s*;?$/, "$1 $2");
+// commands.py recognises history before removing an optional colon. Only a
+// complete quoted payload and a recognised element description can drop the
+// suffix. Otherwise "on ..." may itself be part of the text being typed.
+const TYPE_HISTORY =
+  /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')[\p{White_Space}\u001c-\u001f]+(on .*)$/su;
+const HISTORY_DESCRIPTION =
+  /^on [a-z][a-z ]{0,40}(?: (?:in )?"(?:[^"\\]|\\[^\n])*")?(?:[\p{White_Space}\u001c-\u001f]*\([^()\r\n]{1,300}\))?$/u;
+const LINE_BREAKS = /[\n\r\u0003\v\f\u001c-\u001e\u0085\u2028\u2029]/u;
+
+function escapedReturn(text: string) {
+  // In quotes each pair of backslashes is literal. Outside them, even one is.
+  return /^["']/.test(text) && text.at(-1) === text[0] && text.replace(/\\\\/g, "").includes("\\n");
 }
 
-// gate.py LINE_BREAKS and commands.py _unquote. In quotes, each pair of
-// backslashes is literal. Outside them, even a single backslash is literal.
-function typesReturn(args: string) {
-  const tail = args.trim();
-  const payload = tail
-    .replace(/^#\p{Nd}{1,6}/u, "")
-    .trimStart()
-    .replace(/^:/, "")
-    .trimStart();
-  // For type #N the controller may drop a repeated "on textfield ..." from
-  // its history. Only the quoted payload is typed. Keep the full expected echo.
-  const quoted =
-    tail.startsWith("#") && /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')(?=\s+on )/s.exec(payload);
-  const text = quoted ? quoted[0] : payload;
-  if (/[\n\r\u0003\v\f\u001c-\u001e\u0085\u2028\u2029]/u.test(text)) return true;
-  return /^["']/.test(text) && text.at(-1) === text[0] && text.replace(/\\\\/g, "").includes("\\n");
+function typesReturn(args: string, echo: string) {
+  const tail = args.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
+  const payload = tail.replace(/^#\p{Nd}{1,6}[\p{White_Space}\u001c-\u001f]*/u, "");
+  const element = payload !== tail;
+  const history = element ? TYPE_HISTORY.exec(payload) : undefined;
+  if (history) {
+    // Even an unusual description can exactly match the live element. Check
+    // that shorter payload first. For an uncertain suffix check both readings.
+    const quoted = history[1]!;
+    if (LINE_BREAKS.test(quoted) || escapedReturn(quoted)) return true;
+    if (HISTORY_DESCRIPTION.test(history[2]!)) return false;
+  }
+  const text = payload.replace(/^:[\p{White_Space}\u001c-\u001f]*/u, "");
+  // Python re-quotes element text, but the Swift client reparses the whole
+  // ordinary line and its whitespace trim can leave a literal line break.
+  return LINE_BREAKS.test(element ? text : echo) || escapedReturn(text);
 }
 
 // Match command verbs only. Text, comments and field labels aren't key presses.
 function stepOf(line: string) {
-  const match = /^(press|key|hotkey|keypress|hold|type|write|wait|sleep)\b(.*)/isu.exec(
-    commandEcho(line),
-  );
-  if (!match) return;
-  const verb = match[1]?.toLowerCase();
-  if (verb === "type" || verb === "write") return typesReturn(match[2] ?? "") ? "return" : "type";
-  if (verb === "wait" || verb === "sleep") return "wait";
-  const args = (match[2] ?? "")
-    .toLowerCase()
-    // The key split drops any earlier spaces. Matching the whole run backtracks on long chords.
-    .replace(/\s(?:#|\/\/).*$/, "")
-    .replace(/[();`]/g, "");
+  // Parse the original with Freefall's whitespace and aliases. Never replace
+  // separators in a quoted payload, where some of them actually type Return.
+  const { verb, args, echo } = parseScreenCommandLine(line);
+  if (verb === "type") return typesReturn(args, echo) ? "return" : "type";
+  if (verb === "wait") return "wait";
+  if (verb !== "press" && verb !== "hold") return;
+  const chord = args.toLowerCase().replace(/[();`]/g, "");
   // Freefall 0.4 commands.py uses only the first token unless pressing a chord.
   const keys =
-    verb !== "hold" && args.includes("+")
-      ? args.replace(/\s/g, "").split("+")
-      : [args.split(/[\s,]+/).find(Boolean) ?? ""];
+    verb !== "hold" && chord.includes("+")
+      ? chord.replace(/[\p{White_Space}\u001c-\u001f]/gu, "").split("+")
+      : [/[^\p{White_Space}\u001c-\u001f,]+/u.exec(chord)?.[0] ?? ""];
   if (keys.some((key) => /^(?:return|enter|ret|↩)$/.test(key))) return "return";
   if (
     keys.some((key) => /^(?:control|ctrl|ctl|⌃|rightcontrol|rightctrl)$/.test(key)) &&
@@ -81,7 +77,6 @@ function stepOf(line: string) {
   )
     return "return";
   if (
-    keys.length === 3 &&
     keys.includes("g") &&
     keys.some((key) => /^(?:cmd|command|meta|super|win|⌘|rightcmd|rightwin)$/.test(key)) &&
     keys.some((key) => /^(?:shift|⇧|rightshift)$/.test(key))
@@ -276,6 +271,12 @@ function confirmed(
   content: ToolResultEvent["content"],
   nonActing?: "guide" | "dry-run",
 ): boolean {
+  // Python accepts these separators before a key, but the native Mac parser
+  // rejects them. Only a complete, non-acting echo can settle this Return.
+  const inertReturn = (line: string) =>
+    nonActing &&
+    /^(?:press|key|hotkey|keypress|hold)[ \t\u2028\u2029]+(?:return|ret|enter|↩)$/i.test(line);
+
   // dispatch.py ends the batch at the first hard Guide refusal. This
   // exception never credits a missing action after a live or mixed reply.
   if (nonActing === "guide" && content.length && content.length < lines.length) {
@@ -296,8 +297,8 @@ function confirmed(
       if (part?.type !== "text" || !part.text.startsWith(line)) return false;
       const status = part.text.slice(line.length);
       const typing = /^(?:type|write)\b/i.test(line);
-      // Only the exact text we asked to type may span lines. A status never can.
-      if (/[\r\n\u2028\u2029]/.test(typing ? status : part.text)) return false;
+      // Allow a break only inside the matching issued text. A status never spans lines.
+      if (/[\r\n\u2028\u2029]/.test(typing || inertReturn(line) ? status : part.text)) return false;
       // A whole non-acting batch must account for each line. A plain "ok" on
       // another key or edit could have been a live action after a menu switch.
       if (nonActing) {
@@ -374,7 +375,7 @@ export function returnGuard() {
       const folder = mode === "drive" && !notified && steps.includes("folder");
       if (!select && !folder) return;
       if (select) heldBy = toolCallId;
-      pending = { id: toolCallId, lines: lines.map(commandEcho), select, folder };
+      pending = { id: toolCallId, lines: lines.map(expectedScreenCommandEcho), select, folder };
     },
     received(event: ToolResultEvent, mode: ScreenMode | undefined) {
       if (!pending || pending.id !== event.toolCallId || screenToolName(event.toolName) !== "act")

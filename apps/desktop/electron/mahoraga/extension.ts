@@ -18,6 +18,7 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
+import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   FREEFALL_STOPPED_NOTE,
   foundFreefallStopped,
@@ -381,7 +382,7 @@ export function createMahoragaExtension(options: {
             block: true,
             reason: notRunReason(
               "screen",
-              "this Freefall action needs its own reply. Other steps may have run. Do not replay them. Take a fresh look and follow the latest request with one tool call at a time.",
+              `this ${builtInScreenTool(event.toolName) === undefined ? "Freefall" : "screen"} action needs its own reply. Other steps may have run. Do not replay them. Take a fresh look and follow the latest request with one tool call at a time.`,
             ),
           };
         }

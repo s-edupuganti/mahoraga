@@ -107,6 +107,7 @@ for (const { finish, prompt } of pendingPrompts) {
             }
             await emit(ref, "idle");
             release?.();
+            return true;
           };
         },
         {

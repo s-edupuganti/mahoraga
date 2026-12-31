@@ -6,7 +6,13 @@ import {
   makeUserDataDir,
   makeWorkspace,
 } from "../helpers/electron-app";
-import { emitRunningEvent, readOptionalLog } from "../helpers/notification-events";
+import {
+  countNotificationAsks,
+  emitCompletedEvent,
+  emitRunningEvent,
+  notificationAsks,
+  readOptionalLog,
+} from "../helpers/notification-events";
 import {
   createThread,
   selectSessionByTitle,
@@ -57,6 +63,79 @@ test("requests notification permission when the user switches away from a runnin
 
     await openNotificationSettings(window);
     await expect(window.locator(".settings-view")).toContainText("Enabled");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("asks once while the person has not decided, however often work moves to the background", async () => {
+  const userDataDir = await makeUserDataDir();
+  const requestLogPath = join(userDataDir, "notification-onboarding-undecided.log");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("notification-onboarding-undecided")],
+    testMode: "background",
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "default",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
+  });
+  const asks = async () => (await readOptionalLog(requestLogPath)).split("\n").filter(Boolean);
+  try {
+    const window = await harness.firstWindow();
+    const sessionA = await createThread(window, "Undecided Session A");
+    const sessionB = await createThread(window, "Undecided Session B");
+    await setSessionVisibilityOverride(harness, "active");
+    await selectSessionByTitle(window, "Undecided Session A");
+    await emitRunningEvent(harness, sessionA, "UndecidedA");
+    await selectSessionByTitle(window, "Undecided Session B");
+    await expect.poll(async () => (await asks()).length).toBe(1);
+    // The other thread works now, and goes to the background too.
+    await emitRunningEvent(harness, sessionB, "UndecidedB");
+    await selectSessionByTitle(window, "Undecided Session A");
+    await selectSessionByTitle(window, "Undecided Session B");
+    await openNotificationSettings(window);
+    const ask = window.getByRole("button", { name: "Ask macOS" });
+    await expect(ask).toBeEnabled();
+    expect(await asks()).toHaveLength(1);
+    // Asking again is up to the person.
+    await ask.click();
+    await expect.poll(async () => (await asks()).length).toBe(2);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("asks before the first notification, which would make macOS ask by itself", async () => {
+  test.skip(process.platform !== "darwin", "Only macOS asks when an app shows its first one");
+  const userDataDir = await makeUserDataDir();
+  const requestLogPath = join(userDataDir, "notification-onboarding-first.log");
+  const notificationLogPath = join(userDataDir, "notifications.jsonl");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("notification-onboarding-first")],
+    testMode: "background",
+    notificationLogPath,
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "granted",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
+  });
+  try {
+    const window = await harness.firstWindow();
+    // Nobody ever looked at it while it worked, like a scheduled task.
+    const session = await createThread(window, "First Notification Session");
+    await createThread(window, "First Notification Other Session");
+    await emitCompletedEvent(harness, session, "First");
+    await expect
+      .poll(() => readOptionalLog(notificationLogPath))
+      .toContain("First Notification Session");
+    const asks = (await readOptionalLog(requestLogPath)).split("\n").filter(Boolean);
+    expect(asks).toHaveLength(1);
+    const { timestamp } = JSON.parse(await readOptionalLog(notificationLogPath)) as {
+      readonly timestamp: string;
+    };
+    expect(asks[0]! <= timestamp, "it asked first").toBe(true);
   } finally {
     await harness.close();
   }
@@ -230,6 +309,41 @@ test("does not request notification permission again after macOS already decided
     } finally {
       await harness.close();
     }
+  }
+});
+
+test("leaves macOS's notification system alone until there is something to say", async () => {
+  test.skip(process.platform !== "darwin", "Only macOS asks for permission when an app connects");
+  const userDataDir = await makeUserDataDir();
+  const requestLogPath = join(userDataDir, "notification-connection.log");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("notification-connection")],
+    testMode: "background",
+    preload: await countNotificationAsks(userDataDir),
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "granted",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
+  });
+  try {
+    const window = await harness.firstWindow();
+    // Zero, not missing: the counter was there before the app's own code.
+    expect(await notificationAsks(harness)).toBe(0);
+    await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      const [first] = BrowserWindow.getAllWindows();
+      first?.emit("blur");
+      first?.emit("focus");
+    });
+    await openNotificationSettings(window);
+    // Only shown once the status that was looked up has arrived.
+    await expect(window.getByRole("button", { name: "Ask macOS" })).toBeEnabled();
+    await returnToThreads(window);
+    await expect(window.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+    expect(await notificationAsks(harness)).toBe(0);
+    expect(await readOptionalLog(requestLogPath), "nothing was asked for").toBe("");
+  } finally {
+    await harness.close();
   }
 });
 

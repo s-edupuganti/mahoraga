@@ -12,13 +12,17 @@ export function createLostScreen(
   let current: LostScreen | null = null;
   let since: string | undefined;
   let wasReady = false;
-  const read = ({ status }: ScreenCompanionState): LostScreen | null => {
+  const read = (state: ScreenCompanionState): LostScreen | null => {
+    const { status } = state;
     if (status === "ready" || status === "not-installed") {
       wasReady ||= status === "ready";
       since = undefined;
       return null;
     }
     since ??= new Date().toISOString();
+    if (status === "needs-permission" && state.missing.length === 0) {
+      return { status: "unproven", since };
+    }
     return status === "stopped" && !wasReady ? null : { status, since };
   };
   current = read(companion.state());

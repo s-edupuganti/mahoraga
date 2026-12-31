@@ -368,6 +368,8 @@ export type HostUiRequest =
       /** pi closed the dialog with this `requestId` itself, such as a sign-in that finished. */
       readonly kind: "dismiss";
       readonly requestId: string;
+      /** Its time was up, so pi went on without an answer. */
+      readonly timedOut?: true;
     };
 
 export interface HostUiRequestEvent extends SessionEventBase {
@@ -431,7 +433,11 @@ export interface SessionDriver {
     sessionRef: SessionRef,
     change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void>;
-  cancelCurrentRun(sessionRef: SessionRef): Promise<void>;
+  /**
+   * Stops what runs in the session, or with `runId` only that run: a Stop can be late, and the next
+   * run is not the one it was for. Resolves to false when that run no longer goes on.
+   */
+  cancelCurrentRun(sessionRef: SessionRef, runId?: RunId): Promise<boolean>;
   setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void>;
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<void>;
   renameSession(sessionRef: SessionRef, title: string): Promise<void>;
@@ -446,7 +452,8 @@ export interface SessionDriver {
   getSessionCommands(
     sessionRef: SessionRef,
   ): Promise<readonly import("./runtime-types.js").RuntimeCommandRecord[]>;
-  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void>;
+  /** Whether the question still waited for this answer. One that has ended takes none. */
+  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<boolean>;
   subscribe(sessionRef: SessionRef, listener: SessionEventListener): Unsubscribe;
   closeSession(sessionRef: SessionRef): Promise<void>;
 }

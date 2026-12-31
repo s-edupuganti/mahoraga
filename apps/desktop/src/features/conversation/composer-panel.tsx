@@ -16,7 +16,9 @@ import type {
   SessionExtensionNoticeRecord,
   SessionRecord,
 } from "../../../contracts/desktop-state";
+import type { RunTarget } from "../../../contracts/ipc";
 import type { MentionOption } from "./hooks/use-mention-menu";
+import { useShownStop } from "./hooks/use-shown-stop";
 import { ArrowUpIcon, PlusIcon, StopSquareIcon } from "../../ui/icons";
 import type {
   ComposerSlashCommand,
@@ -89,6 +91,9 @@ interface ComposerPanelProps {
   readonly onOpenSettings: (section: ModelOnboardingSettingsSection | "general") => void;
   readonly onSubmit: () => void;
   readonly onStop: () => void;
+  /** The run that Stop is for, while there is one. */
+  readonly stopTarget: RunTarget | null;
+  readonly onStopShown: ((run: RunTarget | null) => void) | undefined;
   readonly showMentionMenu: boolean;
   readonly mentionOptions: readonly MentionOption[];
   readonly selectedMentionIndex: number;
@@ -150,6 +155,8 @@ export function ComposerPanel({
   onOpenSettings,
   onSubmit,
   onStop,
+  stopTarget,
+  onStopShown,
   showMentionMenu,
   mentionOptions,
   selectedMentionIndex,
@@ -166,6 +173,7 @@ export function ComposerPanel({
   const hasComposerInput =
     composerDraft.trim().length > 0 || attachments.length > 0 || annotations.list.length > 0;
   const primaryActionIsStop = selectedSession.status === "running" && !hasComposerInput;
+  useShownStop(onStopShown, primaryActionIsStop || preparingTaskDraft ? stopTarget : null);
 
   const refusedModel =
     selectedSession.status === "running" ? undefined : findRefusedModel(runtime, provider, modelId);

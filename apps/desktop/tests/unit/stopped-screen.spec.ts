@@ -102,7 +102,7 @@ function pretendFreefall(
   return new FreefallCompanion({
     findApp: () => "/Applications/Freefall.app",
     version: () => undefined,
-    readReadiness: () => undefined,
+    readReadiness: () => ({ screenRecording: true, accessibility: true, microphone: false }),
     isRunning: () => Promise.resolve(true),
     launch: () => Promise.resolve(),
     quit: () => Promise.resolve(),
