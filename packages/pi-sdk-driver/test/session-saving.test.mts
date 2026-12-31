@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import fs, { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
+import fs, { copyFileSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,6 +120,23 @@ await test("a thread whose very first save fails is saved whole later", (t) => {
   disk.room = Infinity;
   manager.appendMessage(user("two"));
   assert.deepEqual(inFile(file), { entries: 3, texts: ["one", "two"] });
+});
+
+await test("a new thread that never had a file is saved when it is closed", (t) => {
+  const disk = smallDisk(t);
+  const { manager, file } = thread();
+  const { openSync } = fs;
+  fs.openSync = (() => {
+    throw Object.assign(new Error("ENOSPC: no space left, open"), { code: "ENOSPC" });
+  }) as never;
+  syncBuiltinESMExports();
+  assert.throws(() => manager.appendMessage(user("one")), noRoom);
+  assert.ok(!existsSync(file));
+  fs.openSync = openSync;
+  syncBuiltinESMExports();
+  disk.room = Infinity;
+  closeSaving(manager);
+  assert.deepEqual(inFile(file).texts, ["one"]);
 });
 
 await test("a file that may not be changed is said in plain words, and saved once it may", (t) => {

@@ -33,6 +33,7 @@ import {
   parseExtensionAction,
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
+import { resultInText } from "./session-history.js";
 
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
 const FILE_ATTACHMENT_BLOCK_END = "</pi-gui-file-attachments>";
@@ -555,6 +556,8 @@ function displaySourcesFromSession(
       const item = transcriptItemFromPinEntry(entry);
       return item.kind === "custom" ? [{ kind: "card", item }] : [];
     }
+    const result = resultInText(entry);
+    if (result) return [{ kind: "message", message: { ...result, id: entry.id } }];
     // A retained range can contain older compactions. Only the latest one,
     // which Pi places first, contributes a summary (matching Pi's projection).
     if (entry.type === "compaction" && index > 0) return [];

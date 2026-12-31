@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { forkSession, openSession, viewSession } from "../dist/session-history.js";
+import { keepUnsavedEntries } from "../dist/session-saving.js";
 import { transcriptFromSession } from "../dist/session-supervisor-utils.js";
 
 const LOST = "«not saved»";
@@ -239,6 +240,33 @@ await test("new messages after a gap are saved behind the last one, and it stays
   await shows(chat.file, ["one", "one!", "two", LOST, "three", "three!", "four"]);
 });
 
+for (const [what, lostText, between] of [
+  ["call", '"toolCall"', true],
+  ["first result", '"result a"', true],
+  ["first result", '"result a"', false],
+] as const) {
+  await test(`a lost ${what}${between ? " and a title in between" : ""}: no result without its call`, async () => {
+    const folder = mkdtempSync(join(tmpdir(), "history-"));
+    const pi = SessionManager.create(folder, folder);
+    pi.appendMessage(user("do it"));
+    pi.appendMessage(answer("doing", ["a", "b"]));
+    if (between) pi.appendSessionInfo("A title that came meanwhile");
+    pi.appendMessage(result("a", "result a"));
+    if (between) pi.appendModelChange("fixture", "fixture");
+    pi.appendMessage(result("b", "result b"));
+    pi.appendMessage(answer("done"));
+    const file = pi.getSessionFile()!;
+    const lines = readFileSync(file, "utf8").split(/(?<=\n)/);
+    writeFileSync(file, lines.filter((line) => !line.includes(lostText)).join(""));
+    const manager = await opened(file);
+    const { messages } = manager.buildSessionContext();
+    assert.ok(messages.every(({ role }) => role !== "toolResult"));
+    const told = messages.map((message) => words(message as never));
+    assert.ok(told.some((text) => text.endsWith("result b")) && told.includes(UNSURE));
+    assert.ok(forPerson(manager).includes("tool b success"), "the step keeps its own row");
+  });
+}
+
 await test("a result whose call was lost still reaches the model, in a form a service accepts", async () => {
   const folder = mkdtempSync(join(tmpdir(), "history-"));
   const pi = SessionManager.create(folder, folder);
@@ -263,10 +291,10 @@ await test("a result whose call was lost still reaches the model, in a form a se
     [],
   );
   const told = messages.map((message) => words(message as never));
-  assert.equal(told[0], "do it");
-  assert.match(told[1]!, /bash.*result a$/s);
-  assert.match(told[2]!, /bash.*result b$/s);
-  assert.deepEqual(told.slice(3), [UNSURE, "done"]);
+  assert.deepEqual(told.slice(0, 2), ["do it", UNSURE]);
+  assert.match(told[2]!, /bash.*result a$/s);
+  assert.match(told[3]!, /bash.*result b$/s);
+  assert.deepEqual(told.slice(4), ["done"]);
   assert.deepEqual(forPerson(manager), [
     "do it",
     UNSURE,
@@ -403,6 +431,73 @@ await test("a damaged first line: the rest can be read, and the file is left alo
   assert.deepEqual(forPerson(await viewSession(chat.file)), ["one", "one!"]);
   await assert.rejects(openSession(chat.file), /the start of its file is damaged[^/]*$/);
   assert.equal(readFileSync(chat.file, "utf8"), before);
+});
+
+await test("entries that follow each other in a circle are all shown", async () => {
+  const chat = saved("one", "two", "three");
+  const parentOf: Record<string, string> = { two: "three", three: "two!", "two!": "two" };
+  const entries = chat.lines().map((line) => JSON.parse(line) as Record<string, unknown>);
+  const idOf = (text: string) =>
+    entries.find((entry) => JSON.stringify(entry).includes(`"${text}"`))?.id;
+  for (const [text, parent] of Object.entries(parentOf)) {
+    const entry = entries.find(({ id }) => id === idOf(text))!;
+    entry.parentId = idOf(parent);
+  }
+  writeFileSync(chat.file, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+  const manager = await opened(chat.file);
+  assert.deepEqual(forPerson(manager), ["one", "one!", "two", "two!", "three", "three!"]);
+});
+
+/** Whether every entry in the file has its parent there, as any program reads it. */
+function parentsAreThere(file: string): boolean {
+  const entries = readFileSync(file, "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line) as SessionEntry];
+      } catch {
+        return [];
+      }
+    });
+  return entries.every(({ parentId }) => !parentId || entries.some(({ id }) => id === parentId));
+}
+
+await test("going on from a note saves the note first, once, and the thread stays the same", async () => {
+  const chat = saved("one", "two");
+  chat.damage("one!", gone);
+  const manager = await opened(chat.file);
+  keepUnsavedEntries(manager);
+  const note = manager.getEntries().find(({ type }) => type === "custom_message")!;
+  manager.branch(note.id);
+  manager.appendMessage(user("other"));
+  manager.branch(note.id);
+  manager.appendMessage(user("another"));
+  assert.equal(chat.lines().filter((line) => line.includes(`"id":"${note.id}"`)).length, 1);
+  assert.ok(parentsAreThere(chat.file));
+  const expected = ["one", UNSURE, "another"];
+  assert.deepEqual(forModel(SessionManager.open(chat.file)), expected, "also for Pi alone");
+  for (let times = 0; times < 2; times += 1) {
+    const again = await shows(chat.file, expected);
+    assert.equal(again.getChildren(note.id).length, 3);
+    assert.deepEqual(again.getEntries(), manager.getEntries());
+  }
+});
+
+await test("going on from a message that only we can read saves a copy of it first", async () => {
+  const chat = saved("one", "two");
+  chat.damage("two", half);
+  const manager = await opened(chat.file);
+  keepUnsavedEntries(manager);
+  manager.appendMessage(user("three"));
+  await shows(chat.file, ["one", "one!", LOST, "two!", "three"]);
+  assert.ok(parentsAreThere(chat.file));
+  assert.deepEqual(forModel(SessionManager.open(chat.file)), [
+    "one",
+    "one!",
+    LOST,
+    "two!",
+    "three",
+  ]);
 });
 
 await test("a loop in a damaged file ends", async () => {

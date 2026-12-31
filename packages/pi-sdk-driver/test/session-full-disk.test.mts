@@ -132,6 +132,10 @@ function fullDisk(t: TestContext, room: number) {
 
 await test("a run on a full disk fails in plain words, and is all saved with the next message", async (t) => {
   const { start, driver, ref, told, file } = await fixture(t);
+  const statuses: string[] = [];
+  driver.subscribe(ref, (event) => {
+    if (event.type === "sessionUpdated") statuses.push(event.snapshot.status);
+  });
   await say(driver, ref, "one");
   // The message fits, half of the answer does.
   const free = fullDisk(t, 420);
@@ -140,6 +144,7 @@ await test("a run on a full disk fails in plain words, and is all saved with the
   const asked = told.length;
   await assert.rejects(say(driver, ref, "two"), noRoom);
   assert.equal(told.length, asked, "the model is not asked while nothing can be saved");
+  assert.equal(statuses.at(-1), "failed", "and the thread does not look busy");
   free();
   await say(driver, ref, "three");
   const all = ["one", "one!", "two", "two!", "three", "three!"];

@@ -19,7 +19,7 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { setPiSessionEntries } from "./compat/pi-session-entries.js";
-import { cannotGoOn } from "./session-saving.js";
+import { cannotGoOn } from "./disk-errors.js";
 import { readSessionFileSchemaVersion, RUNTIME_SCHEMA_VERSION } from "./session-schema.js";
 
 /**
@@ -28,11 +28,13 @@ import { readSessionFileSchemaVersion, RUNTIME_SCHEMA_VERSION } from "./session-
  * Pi keeps an entry that it could not save in memory, so the next one names a parent that is not in
  * the file. Pi reads from the last entry to its parent and so on, stops there, and everything before
  * is gone from view. It also skips a line it cannot read, though a whole entry can follow a half one
- * on the same line. Here such a thread gets an entry in place of each lost one, under the lost one's
- * own id, that says so. It exists in memory only: the file is never changed.
+ * on the same line. Here such a thread gets a note in place of each lost entry, under the lost one's
+ * own id. No other id is made up. The file is not changed: a note exists in memory only, until a new
+ * entry follows it. Then it is added to the end of the file, right before that one.
  */
 
 const NOT_SAVED = "Not saved";
+const STEP_RESULT = "Step result";
 const LOST = "Something here could not be saved, so a message or a step may be missing.";
 const DAMAGED_START =
   "This chat cannot go on, because the start of its file is damaged. The file was left as it is.";
@@ -43,7 +45,12 @@ interface Lost {
   readonly id: string;
   readonly parentId: string | null;
 }
-type Piece = { readonly entry: FileEntry } | { readonly lost: Lost };
+type Piece =
+  | {
+      readonly entry: FileEntry;
+      /** Behind a half entry, where Pi does not find it. */ readonly hidden?: true;
+    }
+  | { readonly lost: Lost };
 
 /** Pi writes the type first. Inside a string its quotes would be escaped. */
 const ENTRY_START =
@@ -77,7 +84,7 @@ export async function openSession(file: string): Promise<SessionManager> {
 }
 
 const sessionInMemory = (file: string) =>
-  SessionManager.inMemory(undefined, undefined, readHistory(file));
+  SessionManager.inMemory(undefined, undefined, readHistory(file).entries);
 
 /** A copy of the whole thread for another folder. */
 export function forkSession(file: string, targetCwd: string): SessionManager {
@@ -95,19 +102,46 @@ export function fillGaps(manager: SessionManager, source = manager.getSessionFil
   filled.set(manager, source);
   const header = manager.getHeader();
   if (!header || isWhole(manager, source)) return;
-  setPiSessionEntries(manager, [
-    header,
-    ...readHistory(source).filter((entry) => entry.type !== "session"),
-  ]);
+  const { entries, unreadable } = readHistory(source);
+  setPiSessionEntries(manager, [header, ...entries.filter((entry) => entry.type !== "session")]);
+  // A copy for another folder is written from memory, so its own file has everything.
+  if (source === manager.getSessionFile()) unreadableIn.set(manager, unreadable);
 }
 
-/** Whether Pi read every line, and every entry's parent is there. */
+/** The entries of an open thread that Pi would not find in its file. */
+const unreadableIn = new WeakMap<SessionManager, Map<string, SessionEntry>>();
+
+/** Those a new entry refers to, each once, to be saved before it. So no saved entry lacks another. */
+export function takeUnreadable(manager: SessionManager, entry: SessionEntry): SessionEntry[] {
+  const unreadable = unreadableIn.get(manager);
+  if (!unreadable?.size) return [];
+  const taken: SessionEntry[] = [];
+  for (const id of [
+    entry.parentId,
+    "targetId" in entry ? entry.targetId : null,
+    entry.type === "compaction" ? entry.firstKeptEntryId : null,
+  ]) {
+    const line: SessionEntry[] = [];
+    let next = id ? unreadable.get(id) : undefined;
+    while (next) {
+      line.unshift(next);
+      unreadable.delete(next.id);
+      next = next.parentId ? unreadable.get(next.parentId) : undefined;
+    }
+    taken.push(...line);
+  }
+  return taken;
+}
+
+/** Whether Pi read every line, and every entry comes once and after its parent. */
 function isWhole(manager: SessionManager, file: string): boolean {
   const entries = manager.getEntries();
-  return (
-    entries.every(({ parentId }) => !parentId || manager.getEntry(parentId) !== undefined) &&
-    countLines(file) === entries.length + 1
-  );
+  const seen = new Set<string>();
+  for (const { id, parentId } of entries) {
+    if (seen.has(id) || (parentId && !seen.has(parentId))) return false;
+    seen.add(id);
+  }
+  return countLines(file) === entries.length + 1;
 }
 
 function countLines(file: string): number {
@@ -130,120 +164,185 @@ function countLines(file: string): number {
   }
 }
 
-/** Every entry in the file, in its order, with one in place of each lost one that others follow. */
-function readHistory(file: string): FileEntry[] {
+interface History {
+  /** Each entry in the file once and after its parent, with a note in place of each lost one. */
+  readonly entries: FileEntry[];
+  readonly unreadable: Map<string, SessionEntry>;
+}
+
+function readHistory(file: string): History {
   const pieces = piecesOf(readFileSync(file));
-  const saved = new Set<string>();
+  const savedAt = new Map<string, number>();
   const lostAt = new Map<string, number>();
+  const unreadable = new Map<string, SessionEntry>();
   for (const [index, piece] of pieces.entries()) {
     if ("lost" in piece) lostAt.set(piece.lost.id, index);
-    else if (piece.entry.type !== "session") saved.add(piece.entry.id);
+    else if (piece.entry.type !== "session" && !savedAt.has(piece.entry.id)) {
+      savedAt.set(piece.entry.id, index);
+      if (piece.hidden) unreadable.set(piece.entry.id, piece.entry);
+    }
   }
 
-  const history: FileEntry[] = [];
-  const notes = new Map<string, CustomMessageEntry>();
-  /** The notes that a tool's result hangs on, directly or behind other results. */
-  const noteAbove = new Map<string, CustomMessageEntry>();
+  const placeInFile = ({ id }: SessionEntry) => savedAt.get(id) ?? -1;
+  const savedEntry = (id: string): SessionEntry | undefined => {
+    const piece = pieces[savedAt.get(id) ?? -1];
+    return piece && "entry" in piece && piece.entry.type !== "session" ? piece.entry : undefined;
+  };
 
+  const entries: FileEntry[] = [];
+  const placed = new Set<string>();
+  let hasNotes = false;
+  const add = (entry: SessionEntry) => {
+    entries.push(entry);
+    placed.add(entry.id);
+    hasNotes ||= isNote(entry);
+  };
+
+  /** What was saved last before this. A note was added later, so its place tells nothing. */
+  const lastBefore = (index: number): string | null => {
+    for (let at = index - 1; at >= 0; at -= 1) {
+      const piece = pieces[at];
+      if (!piece) continue;
+      if ("lost" in piece) return placeOf(piece.lost.id, index).parentId;
+      const { entry } = piece;
+      if (entry.type === "session") return null;
+      if (savedAt.get(entry.id) === at && !isNote(entry)) return entry.id;
+    }
+    return null;
+  };
   /** What a lost entry followed. Only its own line knows; else it is what was saved before it. */
   const placeOf = (id: string, before: number): { parentId: string | null; sure: boolean } => {
     const at = lostAt.get(id);
-    const lost = at !== undefined && at < before ? pieces[at] : undefined;
-    if (at !== undefined && lost && "lost" in lost) {
-      const { parentId } = lost.lost;
-      if (parentId === null || saved.has(parentId) || notes.has(parentId)) {
-        return { parentId, sure: true };
-      }
-      return placeOf(parentId, at);
+    const piece = at === undefined ? undefined : pieces[at];
+    if (at === undefined || at >= before || !piece || !("lost" in piece)) {
+      return { parentId: lastBefore(before), sure: false };
     }
-    for (let index = before - 1; index >= 0; index -= 1) {
-      const piece = pieces[index];
-      if (!piece) continue;
-      if ("lost" in piece) return { ...placeOf(piece.lost.id, before), sure: false };
-      return { parentId: piece.entry.type === "session" ? null : piece.entry.id, sure: false };
-    }
-    return { parentId: null, sure: false };
+    const { parentId } = piece.lost;
+    return parentId === null || placed.has(parentId)
+      ? { parentId, sure: true }
+      : placeOf(parentId, at);
   };
 
   for (const [index, piece] of pieces.entries()) {
     if ("lost" in piece) continue;
-    const { entry } = piece;
-    if (entry.type !== "session" && entry.parentId) {
-      const { parentId } = entry;
-      if (!saved.has(parentId) && !notes.has(parentId)) {
-        const place = placeOf(parentId, index);
-        const note: CustomMessageEntry = {
-          type: "custom_message",
-          id: parentId,
-          parentId: place.parentId,
-          timestamp: entry.timestamp,
-          customType: NOT_SAVED,
-          content: place.sure ? LOST : LOST_UNSURE,
-          display: true,
-        };
-        notes.set(parentId, note);
-        noteAbove.set(parentId, note);
-        history.push(note);
-      }
-      const note = noteAbove.get(parentId);
-      if (note && entry.type === "message" && entry.message.role === "toolResult") {
-        noteAbove.set(entry.id, note);
-        history.push(...tellResult(entry, note));
-      }
+    if (piece.entry.type === "session") {
+      entries.push(piece.entry);
+      continue;
     }
-    history.push(entry);
+    // Only a note or a second copy is saved behind the entries that follow it.
+    const waiting: SessionEntry[] = [piece.entry];
+    for (let entry = waiting.at(-1); entry; entry = waiting.at(-1)) {
+      const { id, parentId } = entry;
+      const parent = parentId && !placed.has(parentId) ? savedEntry(parentId) : undefined;
+      if (id !== undefined && placed.has(id)) {
+        waiting.pop();
+      } else if (parent && !waiting.includes(parent)) {
+        waiting.push(parent);
+      } else if (parent) {
+        // They follow each other in a circle, and Pi would never come to an end. The first of them
+        // in the file cannot really follow a later one.
+        const circle = waiting.splice(waiting.indexOf(parent));
+        const first = circle.reduce((one, other) =>
+          placeInFile(one) < placeInFile(other) ? one : other,
+        );
+        add({ ...first, parentId: lastBefore(index) });
+      } else {
+        if (parentId && !placed.has(parentId)) {
+          const place = placeOf(parentId, index);
+          const note = noteFor(parentId, place.parentId, place.sure, entry.timestamp);
+          unreadable.set(parentId, note);
+          add(note);
+        }
+        add(entry);
+        waiting.pop();
+      }
+      if (waiting.length === 0 && !placed.has(piece.entry.id)) waiting.push(piece.entry);
+    }
   }
-  return history.map((entry, index) =>
-    entry.type === "compaction" && !saved.has(entry.firstKeptEntryId)
-      ? { ...entry, firstKeptEntryId: firstKept(entry, history.slice(0, index)) }
-      : entry,
-  );
+  if (hasNotes) tellResults(entries);
+  for (const [index, entry] of entries.entries()) {
+    if (
+      entry.type === "compaction" &&
+      entry.firstKeptEntryId &&
+      !placed.has(entry.firstKeptEntryId)
+    )
+      entries[index] = { ...entry, firstKeptEntryId: startOf(entry, entries) };
+  }
+  return { entries, unreadable };
+}
 
-  /** A summary's kept part whose first entry is lost starts at its note, or else at the start. */
-  function firstKept(
-    { firstKeptEntryId, parentId }: Extract<FileEntry, { type: "compaction" }>,
-    before: readonly FileEntry[],
-  ): string {
-    if (notes.has(firstKeptEntryId)) return firstKeptEntryId;
-    const byId = new Map(before.map((entry) => [entry.id, entry]));
-    let first = firstKeptEntryId;
-    for (let id = parentId; id;) {
-      const entry = byId.get(id);
-      if (!entry || entry.type === "session") break;
-      first = id;
-      id = entry.parentId;
-    }
-    return first;
-  }
+const isNote = (entry: SessionEntry) =>
+  entry.type === "custom_message" && entry.customType === NOT_SAVED;
+
+const noteFor = (
+  id: string,
+  parentId: string | null,
+  sure: boolean,
+  timestamp: string,
+): CustomMessageEntry => ({
+  type: "custom_message",
+  id,
+  parentId,
+  timestamp,
+  customType: NOT_SAVED,
+  content: sure ? LOST : LOST_UNSURE,
+  display: true,
+});
+
+/** The first entry on the way to this one, for a summary that no longer says what it kept. */
+function startOf(entry: SessionEntry, entries: readonly FileEntry[]): string {
+  const parents = new Map(entries.map((each) => [each.id, "parentId" in each && each.parentId]));
+  let first = entry.id;
+  for (let id = entry.parentId; id; id = parents.get(id) || null) first = id;
+  return first;
 }
 
 /**
- * A service refuses a tool's result without its call. So where the call can be the lost entry, the
- * model gets the result as plain text, above the note. The person still sees the step's own row.
+ * A service refuses a tool's result unless its call is in the message right before it. Behind a note
+ * that is not so: the call is lost, or the note itself stands between them. There the model gets the
+ * result as plain text. Entries in between that the model never sees, such as a title, change nothing.
  */
-function tellResult(entry: SessionEntry, note: CustomMessageEntry): SessionEntry[] {
-  if (entry.type !== "message" || entry.message.role !== "toolResult") return [];
-  const { toolName, content } = entry.message;
-  const { timestamp } = entry;
-  const hidden: SessionEntry = {
-    type: "context_edit",
-    id: `${entry.id}-hidden`,
-    parentId: note.parentId,
-    timestamp,
-    targetId: entry.id,
-    replacement: null,
-  };
-  const told: SessionEntry = {
-    type: "custom_message",
-    id: `${entry.id}-told`,
-    parentId: hidden.id,
-    timestamp,
-    customType: NOT_SAVED,
-    content: [{ type: "text", text: `Result of a step with the tool ${toolName}:\n` }, ...content],
-    display: false,
-  };
-  note.parentId = told.id;
-  return [hidden, told];
+function tellResults(entries: FileEntry[]): void {
+  /** The calls that a result may still answer; `lost` behind a note. */
+  const calls = new Map<string | null, ReadonlySet<string> | "lost">();
+  for (const [index, entry] of entries.entries()) {
+    if (entry.type === "session") continue;
+    const open = calls.get(entry.parentId);
+    let next = open;
+    if (isNote(entry)) next = "lost";
+    else if (entry.type === "message" && entry.message.role === "assistant") {
+      const { content } = entry.message;
+      next = new Set(
+        Array.isArray(content)
+          ? content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []))
+          : [],
+      );
+    } else if (entry.type === "message" && entry.message.role === "user") next = undefined;
+    else if (entry.type === "message" && entry.message.role === "toolResult" && open === "lost") {
+      const { message } = entry;
+      entries[index] = {
+        type: "custom_message",
+        id: entry.id,
+        parentId: entry.parentId,
+        timestamp: entry.timestamp,
+        customType: STEP_RESULT,
+        content: [
+          { type: "text", text: `Result of the tool ${message.toolName}:\n` },
+          ...message.content,
+        ],
+        display: true,
+        details: { result: message },
+      };
+    }
+    if (next) calls.set(entry.id, next);
+  }
+}
+
+/** The tool's result that the model gets as plain text, for the step's own row. */
+export function resultInText(entry: SessionEntry): object | undefined {
+  if (entry.type !== "custom_message" || entry.customType !== STEP_RESULT) return undefined;
+  const { result } = (entry.details ?? {}) as { readonly result?: unknown };
+  return typeof result === "object" && result !== null ? result : undefined;
 }
 
 function piecesOf(bytes: Buffer): Piece[] {
@@ -266,11 +365,11 @@ function piecesOfDamagedLine(line: string): Piece[] {
   const pieces: Piece[] = [];
   for (const [number, start] of starts.entries()) {
     const rest = entryIn(withoutZeros(line.slice(start)));
-    if (rest) return [...pieces, { entry: rest }];
+    if (rest) return [...pieces, { entry: rest, hidden: true }];
     const part = line.slice(start, starts[number + 1]);
     const entry = entryIn(withoutZeros(part));
     const place = entry ? undefined : ENTRY_PLACE.exec(part);
-    if (entry) pieces.push({ entry });
+    if (entry) pieces.push({ entry, hidden: true });
     else if (place?.[1]) pieces.push({ lost: { id: place[1], parentId: place[2] ?? null } });
   }
   return pieces;

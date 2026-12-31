@@ -9,38 +9,14 @@ import {
 } from "node:fs";
 import type { FileEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { markPiSessionFileExists, piSessionFileExists } from "./compat/pi-session-entries.js";
+import { cannotSave } from "./disk-errors.js";
+import { takeUnreadable } from "./session-history.js";
 
 /**
  * Pi keeps an entry that it could not save and never tries again, so later ones point to a parent
  * that is not in the file. Here it is saved again, in its place, with the next entry, when the
  * thread is closed and when the app ends.
  */
-
-const NO_ROOM: ReadonlySet<unknown> = new Set(["ENOSPC", "EDQUOT"]);
-const NOT_ALLOWED: ReadonlySet<unknown> = new Set(["EACCES", "EPERM", "EROFS"]);
-
-function plainError(error: unknown, noRoom: string, notAllowed: string): unknown {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  const words = NO_ROOM.has(code) ? noRoom : NOT_ALLOWED.has(code) ? notAllowed : undefined;
-  return words === undefined ? error : new Error(words, { cause: error });
-}
-
-/** Says in plain words why a thread cannot be opened for writing. */
-export function cannotGoOn(error: unknown): unknown {
-  return plainError(
-    error,
-    "There is no room left on the disk, so this chat cannot go on. Make some room and try again. Nothing in it was lost.",
-    "This chat cannot go on, because its file may not be changed. Nothing in it was lost.",
-  );
-}
-
-function cannotSave(error: unknown): unknown {
-  return plainError(
-    error,
-    "There is no room left on the disk, so the end of this chat is not saved yet. Make some room: it is saved with your next message.",
-    "The end of this chat is not saved yet, because its file may not be changed.",
-  );
-}
 
 const unsaved = new Map<SessionManager, () => void>();
 const kept = new WeakSet<SessionManager>();
@@ -68,15 +44,20 @@ export function keepUnsavedEntries(manager: SessionManager): void {
     unsaved.delete(manager);
   };
 
+  const waitFor = (file: string, entries: FileEntry[]) => {
+    waiting = entries;
+    waitingFile = file;
+    unsaved.set(manager, () => saveWaiting(file));
+  };
+
   manager._persist = (entry) => {
     const file = manager.getSessionFile();
     if (!file) return persist(entry);
-    if (unsaved.has(manager)) {
-      if (file === waitingFile) {
-        waiting.push(entry);
-        return saveWaiting(file);
-      }
-      closeSaving(manager);
+    if (unsaved.has(manager) && file !== waitingFile) closeSaving(manager);
+    const before = takeUnreadable(manager, entry);
+    if (unsaved.has(manager) || before.length > 0) {
+      waitFor(file, [...waiting, ...before, entry]);
+      return saveWaiting(file);
     }
     const appends = piSessionFileExists(manager);
     const from = sizeOf(file);
@@ -87,13 +68,8 @@ export function keepUnsavedEntries(manager: SessionManager): void {
       if (words === error) throw error;
       const header = manager.getHeader();
       const all = appends || !header ? [entry] : [header, ...manager.getEntries()];
-      // Without a file yet, Pi writes the whole thread the next time.
-      if (existsSync(file)) {
-        markPiSessionFileExists(manager);
-        waiting = notIn(readFrom(file, from), all);
-        waitingFile = file;
-        unsaved.set(manager, () => saveWaiting(file));
-      }
+      markPiSessionFileExists(manager);
+      waitFor(file, notIn(readFrom(file, from), all));
       throw words;
     }
   };
@@ -133,6 +109,7 @@ function sizeOf(file: string): number {
 }
 
 function readFrom(file: string, from: number): string {
+  if (!existsSync(file)) return "";
   const handle = openSync(file, "r");
   try {
     const bytes = Buffer.alloc(Math.max(0, fstatSync(handle).size - from));
