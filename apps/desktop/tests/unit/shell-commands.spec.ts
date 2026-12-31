@@ -126,6 +126,9 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "<< in a split expansion": (run) => `echo $\\\n{x:-<<E}\n${run}\nE}`,
   "in a split <(…)": (run) => `cat <\\\n(cat <<E\nhi\nE\n${run})`,
   "below $'…' with a code in it": (run) => `cat <<$'\\x45'\nit's\nE\n${run}\n\\x45`,
+  // Bash 3.2 does not know this code and leaves it as it is, and newer ones make an E of it.
+  "below $'…' with a code that not every bash knows": (run) =>
+    `cat <<$'\\u0045'\nit's\n\\u0045\n${run}\nE`,
   "below $'…' with an octal code in it": (run) => `cat <<A$'\\105'\nit's\nAE\n${run}\nA\\105`,
   "below $'…' with an escaped quote in it": (run) => `cat <<$'E\\'F'\nit's\nE'F\n${run}\nE\\'F`,
   "below an end word with a blank in ${…}": (run) =>

@@ -271,6 +271,7 @@ const NOT_ASKED = [
   "test -d app || bash",
   "bash -l < /dev/null",
   "bash --version | head -1",
+  "cat steps | bash --version",
   "zsh --version 2>&1 | head",
   "bash --help | less",
   "bash -n < steps",
