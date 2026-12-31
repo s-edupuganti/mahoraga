@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import {
+  type CompactionEntry,
   type CustomMessageEntry,
   type FileEntry,
   migrateSessionEntries,
@@ -24,12 +25,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { branchPiSessionFrom, setPiSessionEntries } from "./compat/pi-session-entries.js";
 import { cannotGoOn } from "./disk-errors.js";
-import {
-  HEADER_BYTES,
-  readSessionFileSchemaVersion,
-  RUNTIME_SCHEMA_VERSION,
-  schemaVersionFromHeaderLine,
-} from "./session-schema.js";
+import { readSessionFileSchemaVersion, RUNTIME_SCHEMA_VERSION } from "./session-schema.js";
 
 /**
  * Opens threads whose file lost something, for example while the disk was full.
@@ -38,7 +34,7 @@ import {
  * the file. Pi reads from the last entry to its parent and so on, stops there, and everything before
  * is gone from view. It also skips a line it cannot read, though a whole entry can follow a half one
  * on the same line. Here such a thread gets a note in place of each lost entry, under the lost one's
- * own id. No other id is made up. The file is not changed: a note exists in memory only, until a new
+ * own id. Only an entry that has no id gets one made up. The file is not changed: a note exists in memory only, until a new
  * entry follows it. Then it is added to the end of the file, right before that one.
  */
 
@@ -51,22 +47,29 @@ const WRITTEN_MEANWHILE =
   "This chat was not opened, because another program was writing to it. Try again.";
 const LOST_UNSURE = `${LOST} It is not certain that what follows belongs right after what comes before.`;
 
+/** In place of an ID that nothing tells. */
+const NOBODY = "unknown";
+
 /** What a damaged line still says about an entry that is lost. */
 interface Lost {
-  readonly id: string;
+  readonly id?: string;
   readonly parentId: string | null;
 }
 type Piece =
   | {
       readonly entry: FileEntry;
       /** Behind a half entry, where Pi does not find it. */ readonly hidden?: true;
+      /** It can as well be the last part of that half entry. */ readonly unsure?: true;
     }
   | { readonly lost: Lost };
 
 /** Pi writes the type first. Inside a string its quotes would be escaped. */
 const ENTRY_START =
   /\{"type":"(?:session|message|model_change|thinking_level_change|session_info|usage|label|custom|custom_message|context_edit|compaction|branch_summary)",/g;
-const ENTRY_PLACE = /"id":"([^"\\]+)","parentId":(?:"([^"\\]+)"|null)/;
+/** Only right behind the type. Further on it can be the place of something that the entry holds. */
+const ENTRY_PLACE = /^\{"type":"\w+","id":"([^"\\]+)","parentId":(?:"([^"\\]+)"|null)/;
+/** Half an entry that ends where only a plain text can follow. */
+const BEFORE_TEXT = /^\{(?:"\w+":(?:"[^"\\]*"|null),)*"(?:type|id|parentId|timestamp)":$/;
 const NEWLINE = 10;
 
 /** The thread in this file for reading only. It is in memory, and the file is never written to. */
@@ -84,12 +87,13 @@ export async function openSession(file: string, check: () => void): Promise<Sess
   check();
   let manager: SessionManager;
   try {
+    // Pi would begin another thread in an empty one.
+    if (statSync(file).size === 0) throw new Error(DAMAGED_START);
     manager = SessionManager.open(file);
   } catch (error) {
-    if (!(await readSessionFileSchemaVersion(file)) && statSync(file).size > 0) {
-      throw new Error(DAMAGED_START, { cause: error });
-    }
-    throw cannotGoOn(error);
+    const isFromDisk = (error as NodeJS.ErrnoException).code !== undefined;
+    if (isFromDisk || (await readSessionFileSchemaVersion(file))) throw cannotGoOn(error);
+    throw new Error(DAMAGED_START, { cause: error });
   }
   fillGaps(manager);
   return manager;
@@ -115,7 +119,14 @@ export function copySession(
 ): SessionManager {
   const manager = sessionInMemory(file, cwd);
   branchPiSessionFrom(manager, file, folder);
-  manager.createBranchedSession(upTo);
+  try {
+    manager.createBranchedSession(upTo);
+  } catch (error) {
+    // Half a copy would be listed as a thread. Pi made up its name just now, so it is this one's own.
+    const copy = manager.getSessionFile();
+    if (copy && copy !== file) rmSync(copy, { force: true });
+    throw cannotGoOn(error);
+  }
   return manager;
 }
 
@@ -159,14 +170,19 @@ export function takeUnreadable(manager: SessionManager, entry: SessionEntry): Se
   return taken;
 }
 
-/** Whether Pi read every line, and every entry comes once and after its parent, none for a lost one. */
+/**
+ * Whether Pi read every line, and every entry has an ID and comes once and after those it names, none
+ * for a lost one.
+ */
 function isWhole(manager: SessionManager, file: string): boolean {
   const entries = manager.getEntries();
   const seen = new Set<string>();
   for (const entry of entries) {
     const { id, parentId } = entry;
-    if (isNote(entry) || seen.has(id) || (parentId && !seen.has(parentId))) return false;
+    if (typeof id !== "string" || isNote(entry) || seen.has(id)) return false;
+    if (parentId && !seen.has(parentId)) return false;
     seen.add(id);
+    if (entry.type === "compaction" && !seen.has(entry.firstKeptEntryId)) return false;
   }
   return countLines(file) === entries.length + 1;
 }
@@ -197,22 +213,63 @@ interface History {
   readonly unreadable: Map<string, SessionEntry>;
 }
 
-function historyIn(bytes: Buffer): History {
-  const pieces = piecesOf(bytes);
-  bringUpToDate(pieces.flatMap((piece) => ("entry" in piece ? [piece.entry] : [])));
+const historyIn = (bytes: Buffer): History => historyOf(piecesOf(bytes));
+
+function historyOf(found: readonly Piece[]): History {
+  const pieces = sortOut(found);
+  const start = pieces.findIndex((piece) => "entry" in piece && piece.entry.type === "session");
   const savedAt = new Map<string, number>();
   const lostAt = new Map<string, { readonly at: number; readonly parentId: string | null }>();
   const unreadable = new Map<string, SessionEntry>();
+
+  /** What was saved last before this. A note was added later, so its place tells nothing. */
+  const lastBefore = (index: number): string | null => {
+    for (let at = index - 1; at >= 0; at -= 1) {
+      const piece = pieces[at];
+      if (!piece) continue;
+      if ("lost" in piece) {
+        if (piece.lost.id) return piece.lost.id;
+        continue;
+      }
+      const { entry } = piece;
+      if (entry.type === "session") return null;
+      if (savedAt.get(entry.id) === at && !isNote(entry)) return entry.id;
+    }
+    return null;
+  };
+
   for (const [index, piece] of pieces.entries()) {
+    const own = "entry" in piece ? piece.entry : piece.lost;
+    if ("type" in own && own.type === "session") continue;
+    const isNamed = typeof own.id === "string";
+    // What is lost before the first line, or in its place, is no entry.
+    if (!isNamed && "lost" in piece && index <= Math.max(start, 0)) continue;
+    const id =
+      own.id ??
+      newId(`${index} ${JSON.stringify(own)}`, (each) => savedAt.has(each) || lostAt.has(each));
+    // Version 1 has no IDs. There each entry follows the one before it.
+    if (!isNamed) Object.assign(own, { id, parentId: lastBefore(index) });
     if ("lost" in piece) {
-      const { id, parentId } = piece.lost;
       // Half of its note can be there too, and that knows less than the entry's own line.
-      if (!lostAt.has(id)) lostAt.set(id, { at: index, parentId });
-    } else if (piece.entry.type !== "session" && !savedAt.has(piece.entry.id)) {
-      savedAt.set(piece.entry.id, index);
-      if (piece.hidden) unreadable.set(piece.entry.id, piece.entry);
+      if (!lostAt.has(id)) lostAt.set(id, { at: index, parentId: piece.lost.parentId });
+      continue;
+    }
+    const entry = piece.entry as SessionEntry;
+    const isReadable = isNamed && !piece.hidden;
+    if (!savedAt.has(id)) {
+      savedAt.set(id, index);
+      if (!isReadable) unreadable.set(id, entry);
+    } else if (isReadable) unreadable.delete(id);
+    if ("firstKeptEntryIndex" in entry && entry.type === "compaction") {
+      // It counts from the first line, also when that is gone. What is lost has its place as well.
+      const isGone = start === -1 && !(pieces[0] && "lost" in pieces[0]);
+      const at = Number(entry.firstKeptEntryIndex) + (isGone ? -1 : Math.max(start, 0));
+      const kept = at < index ? pieces[at] : undefined;
+      entry.firstKeptEntryId = (kept && ("entry" in kept ? kept.entry : kept.lost).id) ?? NOBODY;
+      delete entry.firstKeptEntryIndex;
     }
   }
+  renameRoles(pieces);
 
   const placeInFile = ({ id }: SessionEntry) => savedAt.get(id) ?? -1;
   const savedEntry = (id: string): SessionEntry | undefined => {
@@ -227,20 +284,10 @@ function historyIn(bytes: Buffer): History {
     entries.push(entry);
     placed.add(entry.id);
     damaged ||= isNote(entry);
+    // It is saved as it is shown.
+    if (unreadable.has(entry.id)) unreadable.set(entry.id, entry);
   };
 
-  /** What was saved last before this. A note was added later, so its place tells nothing. */
-  const lastBefore = (index: number): string | null => {
-    for (let at = index - 1; at >= 0; at -= 1) {
-      const piece = pieces[at];
-      if (!piece) continue;
-      if ("lost" in piece) return piece.lost.id;
-      const { entry } = piece;
-      if (entry.type === "session") return null;
-      if (savedAt.get(entry.id) === at && !isNote(entry)) return entry.id;
-    }
-    return null;
-  };
   /** What a lost entry followed. Only its own line knows; else it is what was saved before it. That
    * can be lost too, so this goes on, always further up in the file. */
   const placeOf = (lost: string | null, before: number) => {
@@ -272,7 +319,7 @@ function historyIn(bytes: Buffer): History {
       const { id, parentId } = entry;
       const parent = parentId && !placed.has(parentId) ? savedEntry(parentId) : undefined;
       damaged ||= parent !== undefined;
-      if (id !== undefined && placed.has(id)) {
+      if (placed.has(id)) {
         waiting.pop();
       } else if (parent && !waiting.includes(parent)) {
         waiting.push(parent);
@@ -285,28 +332,60 @@ function historyIn(bytes: Buffer): History {
         );
         add({ ...first, parentId: placeOf(lastBefore(index), index).parentId });
       } else {
-        if (parentId && !placed.has(parentId)) {
-          const place = placeOf(parentId, index);
+        const place = parentId && !placed.has(parentId) ? placeOf(parentId, index) : undefined;
+        if (place && parentId && !isNote(entry)) {
           const note = noteFor(parentId, place.parentId, place.sure, entry.timestamp);
           unreadable.set(parentId, note);
           add(note);
         }
-        add(entry);
+        // One note is enough for several that are lost in a row.
+        add(place && isNote(entry) ? { ...entry, parentId: place.parentId } : entry);
         waiting.pop();
       }
       if (waiting.length === 0 && !placed.has(piece.entry.id)) waiting.push(piece.entry);
     }
   }
   if (damaged) tellResults(entries);
+  let parents: ReadonlyMap<string, string | null> | undefined;
   for (const [index, entry] of entries.entries()) {
-    if (
-      entry.type === "compaction" &&
-      entry.firstKeptEntryId &&
-      !placed.has(entry.firstKeptEntryId)
-    )
-      entries[index] = { ...entry, firstKeptEntryId: startOf(entry, entries) };
+    if (entry.type !== "compaction" || !entry.firstKeptEntryId) continue;
+    if (!damaged && placed.has(entry.firstKeptEntryId)) continue;
+    parents ??= new Map(
+      entries.map((each) => [each.id, "parentId" in each ? each.parentId : null]),
+    );
+    entries[index] = { ...entry, firstKeptEntryId: keptFrom(entry, parents) };
   }
   return { entries, unreadable };
+}
+
+/**
+ * Decides what stands at the end of a half entry: its last part, or the next entry. It is an entry if
+ * another one says so: the half one that it follows, or a later one that follows it. The half one got
+ * its ID only when all it holds was there already, so no part of it can name it. If nothing tells, a
+ * note takes its place.
+ */
+function sortOut(pieces: readonly Piece[]): Piece[] {
+  const known = new Set<string>();
+  const followedAt = new Map<string, number>();
+  for (const [index, piece] of pieces.entries()) {
+    if ("lost" in piece || piece.unsure || piece.entry.type === "session") continue;
+    known.add(piece.entry.id);
+    if (piece.entry.parentId) followedAt.set(piece.entry.parentId, index);
+  }
+  return pieces.flatMap((piece, index): Piece[] => {
+    if ("lost" in piece || !piece.unsure) return [piece];
+    const { entry } = piece;
+    // An entry of version 1 has no ID, so nobody can name it.
+    if (entry.type === "session" || typeof entry.id !== "string")
+      return [{ lost: { parentId: null } }];
+    const { id, parentId, timestamp } = entry;
+    if (known.has(id) || typeof timestamp !== "string") return [];
+    if (typeof parentId !== "string" && parentId !== null) return [];
+    const half = pieces[index - 1];
+    const before = (half && "lost" in half && half.lost.id) || NOBODY;
+    const isEntry = parentId === before || (followedAt.get(id) ?? -1) > index;
+    return [{ entry: isEntry ? entry : noteFor(id, before, false, timestamp), hidden: true }];
+  });
 }
 
 const isNote = (entry: SessionEntry) =>
@@ -327,11 +406,19 @@ const noteFor = (
   display: true,
 });
 
-/** The first entry on the way to this one, for a summary that no longer says what it kept. */
-function startOf(entry: SessionEntry, entries: readonly FileEntry[]): string {
-  const parents = new Map(entries.map((each) => [each.id, "parentId" in each && each.parentId]));
-  let first = entry.id;
-  for (let id = entry.parentId; id; id = parents.get(id) || null) first = id;
+/** From where on a summary kept the thread. If that is lost, it is all that is on the way to it. */
+function keptFrom(
+  { id: own, firstKeptEntryId }: CompactionEntry,
+  parents: ReadonlyMap<string, string | null>,
+): string {
+  let first = own;
+  for (
+    let id: string | null = own;
+    id && first !== firstKeptEntryId;
+    id = parents.get(id) ?? null
+  ) {
+    first = id;
+  }
   return first;
 }
 
@@ -403,20 +490,55 @@ function piecesOf(bytes: Buffer): Piece[] {
   return pieces;
 }
 
-/** Half entries, and the whole ones that were written right behind them. */
+/**
+ * Half entries, and the whole ones that were written right behind them. What looks like one can also
+ * be a part of the half one, for a step can hold anything. It is not, where no part can begin.
+ */
 function piecesOfDamagedLine(line: string): Piece[] {
-  const starts = [...line.matchAll(ENTRY_START)].map(({ index }) => index);
   const pieces: Piece[] = [];
-  for (const [number, start] of starts.entries()) {
-    const rest = entryIn(withoutZeros(line.slice(start)));
-    if (rest) return [...pieces, { entry: rest, hidden: true }];
-    const part = line.slice(start, starts[number + 1]);
-    const entry = entryIn(withoutZeros(part));
-    const place = entry ? undefined : ENTRY_PLACE.exec(part);
-    if (entry) pieces.push({ entry, hidden: true });
-    else if (place?.[1]) pieces.push({ lost: { id: place[1], parentId: place[2] ?? null } });
+  // Zeros can stand in place of a quote, so with them nobody knows what is inside a text.
+  const garbled = /[^ -\uffff]/.test(line);
+  const starts = [...line.matchAll(ENTRY_START)].map(({ index }) => index);
+  let from = 0;
+  let parts: number[] = [];
+  let open: string[] = [];
+  let inText = false;
+  let at = 0;
+  for (const start of [...starts, line.length]) {
+    for (; at < start; at += 1) {
+      const sign = line[at] ?? "";
+      if (inText && sign === "\\") at += 1;
+      else if (sign === '"') inText = !inText;
+      else if (inText) continue;
+      else if (sign === "{" || sign === "[") open.push(sign);
+      else if (sign === "}" || sign === "]") open.pop();
+    }
+    const before = line[start - 1] ?? "";
+    const isInside = garbled || (!inText && (before !== "," || open.at(-1) === "["));
+    const canBegin = isInside && /[:,[]/.test(before) && !BEFORE_TEXT.test(line.slice(from, start));
+    if (canBegin && start < line.length) {
+      parts.push(start - from);
+      continue;
+    }
+    pieces.push(...piecesOfOne(withoutZeros(line.slice(from, start)), parts));
+    from = at = start;
+    parts = [];
+    open = [];
+    inText = false;
   }
   return pieces;
+}
+
+/** One entry, whole or half. `parts` says where in it something begins that looks like an entry. */
+function piecesOfOne(text: string, parts: readonly number[]): Piece[] {
+  if (!text) return [];
+  const whole = entryIn(text);
+  if (whole) return [{ entry: whole, hidden: true }];
+  const [, id, parentId = null] = ENTRY_PLACE.exec(text) ?? [];
+  const lost: Piece = { lost: { ...(id ? { id } : {}), parentId } };
+  // With one that is whole and ends here, the half one was cut either behind it or before it.
+  const last = parts.map((part) => entryIn(text.slice(part))).find((entry) => entry);
+  return last ? [lost, { entry: last, hidden: true, unsure: true }] : [lost];
 }
 
 /** A power cut can leave any number of zeros behind an entry. */
@@ -435,39 +557,22 @@ function entryIn(text: string): FileEntry | undefined {
   }
 }
 
-/**
- * Brings the entries of an older file up to date, in memory. Pi gives those of a version 1 file
- * random ids. Here they come from what is in the file, so they are the same every time it is read.
- */
-function bringUpToDate(entries: readonly FileEntry[]): void {
+/** Made only of what is in the file up to there, so it is the same every time that is read. */
+function newId(line: string, isTaken: (id: string) => boolean): string {
+  for (let salt = 0; ; salt += 1) {
+    const id = createHash("sha256").update(`${salt} ${line}`).digest("hex").slice(0, 8);
+    if (!isTaken(id)) return id;
+  }
+}
+
+/** What Pi changed since version 2. By now each entry has an ID, and Pi would give them new ones. */
+function renameRoles(pieces: readonly Piece[]): void {
+  const entries = pieces.flatMap((piece) => ("entry" in piece ? [piece.entry] : []));
   const header = entries.find((entry) => entry.type === "session");
-  if (!header) return;
-  const version = header.version ?? 1;
-  if (version >= RUNTIME_SCHEMA_VERSION) return;
-  const texts = entries.map((entry) => JSON.stringify(entry));
-  migrateSessionEntries([...entries]);
-  if (version > 1) return;
-  const ids = new Map<string, string>();
-  const used = new Set<string>();
-  for (const [index, entry] of entries.entries()) {
-    if (entry.type === "session") continue;
-    let id = "";
-    for (let salt = 0; id === "" || used.has(id); salt += 1) {
-      id = createHash("sha256")
-        .update(`${index} ${salt} ${texts[index]}`)
-        .digest("hex")
-        .slice(0, 8);
-    }
-    used.add(id);
-    ids.set(entry.id, id);
-  }
-  const idOf = (id: string) => ids.get(id) ?? id;
-  for (const entry of entries) {
-    if (entry.type === "session") continue;
-    entry.id = idOf(entry.id);
-    entry.parentId = entry.parentId && idOf(entry.parentId);
-    if (entry.type === "compaction") entry.firstKeptEntryId = idOf(entry.firstKeptEntryId);
-  }
+  if ((header?.version ?? 1) >= RUNTIME_SCHEMA_VERSION) return;
+  if (header) header.version = 2;
+  else entries.unshift({ type: "session", version: 2, id: "", timestamp: "", cwd: "" });
+  migrateSessionEntries(entries);
 }
 
 /**
@@ -478,56 +583,56 @@ function bringUpToDate(entries: readonly FileEntry[]): void {
  */
 async function upgradeOlderFile(file: string, check: () => void): Promise<void> {
   const version = await readSessionFileSchemaVersion(file);
-  if (version === undefined || version >= RUNTIME_SCHEMA_VERSION) return;
+  if (version !== undefined && version >= RUNTIME_SCHEMA_VERSION) return;
   check();
   // From here on, nothing waits.
-  const source = readFileSync(file);
-  // Another opening can have done it before.
-  const [first = ""] = source.toString("utf8", 0, HEADER_BYTES).split("\n");
-  if (schemaVersionFromHeaderLine(first) !== version) return;
-  const { mode, mtimeMs } = statSync(file);
-  const next = `${file}.${randomUUID()}.new`;
-  const original = `${file}.v${version}-${Math.floor(mtimeMs)}`;
-  let made = false;
+  /** What this attempt made. Another one can be under way, and has files of its own. */
+  const made: string[] = [];
   try {
-    const handle = openSync(next, "wx", mode);
+    const source = readFileSync(file);
+    const pieces = piecesOf(source);
+    // As Pi finds it: in the first line that can be read, which need not be the first one.
+    const start = pieces.find((piece) => "entry" in piece && !piece.hidden);
+    const header = start && "entry" in start ? start.entry : undefined;
+    if (header?.type !== "session") return;
+    const older = header.version ?? 1;
+    if (older >= RUNTIME_SCHEMA_VERSION) return;
+    const attempt = randomUUID();
+    const next = `${file}.${attempt}.new`;
+    const handle = openSync(next, "wx", statSync(file).mode);
+    made.push(next);
     try {
-      for (const entry of historyIn(source).entries) {
+      const { entries } = historyOf(pieces);
+      for (const entry of [header, ...entries.filter(({ type }) => type !== "session")]) {
         writeFileSync(handle, `${JSON.stringify(entry)}\n`);
       }
       fsyncSync(handle);
     } finally {
       closeSync(handle);
     }
-    made = keepOriginal(file, original);
+    const original = `${file}.v${older}-${attempt}`;
+    keepOriginal(file, original);
+    made.push(original);
     check();
     if (!readFileSync(file).equals(source)) throw new Error(WRITTEN_MEANWHILE);
     renameSync(next, file);
   } catch (error) {
-    // Its name is random, so it is this attempt's own.
-    rmSync(next, { force: true });
-    if (made) rmSync(original, { force: true });
+    for (const path of made) rmSync(path, { force: true });
     throw cannotGoOn(error);
   }
 }
 
-/**
- * A second name for the same bytes needs no room. A disk without such names gets a copy. Says whether
- * it was made now.
- */
-function keepOriginal(file: string, original: string): boolean {
-  if (existsSync(original)) return false;
+/** A second name for the same bytes needs no room. A disk without such names gets a copy. */
+function keepOriginal(file: string, original: string): void {
   try {
     linkSync(file, original);
   } catch {
-    const copy = `${original}.${randomUUID()}.new`;
     try {
-      copyFileSync(file, copy, constants.COPYFILE_EXCL);
-      renameSync(copy, original);
+      copyFileSync(file, original, constants.COPYFILE_EXCL);
     } catch (error) {
-      rmSync(copy, { force: true });
+      // One that is there already is someone else's.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") rmSync(original, { force: true });
       throw error;
     }
   }
-  return true;
 }

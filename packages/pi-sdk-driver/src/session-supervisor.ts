@@ -57,7 +57,12 @@ import { sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession } from "./session-opening.js";
-import { closeSaving, hasUnsavedEntries, saveUnsavedEntries } from "./session-saving.js";
+import {
+  closeSaving,
+  hasUnsavedEntries,
+  saveUnsavedEntries,
+  type SessionHolder,
+} from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
   gatedBuiltinExtensions,
@@ -1120,19 +1125,27 @@ export class SessionSupervisor {
     // archived the thread while it ran.
     if (input.revivesArchived && !isExtensionCommand) record.archivedAt = undefined;
     record.config = deriveSessionConfig(session.sessionManager);
+    const { preview } = record;
     // A card button's command is not something the user said, so it leaves the preview.
-    if (!input.extensionCommandOnly) record.preview = truncate(input.text);
+    const nextPreview = input.extensionCommandOnly ? preview : truncate(input.text);
+    record.preview = nextPreview;
     try {
       saveUnsavedEntries(session.sessionManager);
       await this.persistSnapshot(record);
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
       record.promptStarting = false;
+      // Nothing was sent, so its row shows what was said last, also when that came meanwhile.
+      if (record.preview === nextPreview) record.preview = preview;
       if (runId) {
-        // Nothing was sent, so the thread must not look busy.
+        // And it must not look busy. Nothing is left to stop, and what waits for its end can go on.
         record.runningRunId = undefined;
         record.status = "failed";
+        record.abortOnRunStart = false;
+        record.cancellationRequested = false;
+        await this.tryPersistSnapshot(record);
         await this.emit(record, sessionUpdatedEvent(record));
+        this.whenIdle(record);
       }
       throw error;
     }
@@ -1927,10 +1940,9 @@ export class SessionSupervisor {
     }));
   }
 
-  private sessionHolder(sessionFile: string): "us" | "nobody" | "other" {
-    const holder = this.self ? leaseHeldBy(sessionFile, this.self) : "nobody";
-    // While the app quits its leases are gone already, and what waits is saved last.
-    if (holder === "nobody") return this.leasesClosed ? "us" : "nobody";
+  private sessionHolder(sessionFile: string): ReturnType<SessionHolder> {
+    const holder = leaseHeldBy(sessionFile, this.self);
+    if (holder === "nobody") return this.leasesClosed ? "released" : "nobody";
     return holder === "us" ? "us" : "other";
   }
 

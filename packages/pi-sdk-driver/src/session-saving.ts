@@ -31,8 +31,11 @@ process.once("exit", () => {
   for (const manager of [...unsaved.keys()]) closeSaving(manager);
 });
 
-/** Whether this process holds a thread right now. */
-export type SessionHolder = (sessionFile: string) => "us" | "nobody" | "other";
+/**
+ * Who holds a thread right now. This process gives its leases back when it quits, and saves what
+ * waits after that. Then another one can have had the thread in between.
+ */
+export type SessionHolder = (sessionFile: string) => "us" | "released" | "nobody" | "other";
 
 /** Every thread passes here before anything is added to it, also one that Pi opens itself. */
 export function makeReady(manager: SessionManager, holder?: SessionHolder): void {
@@ -66,7 +69,7 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
       // that was said since. Only a line end can be there, from opening the file.
       // And as long as not even our header is there, nothing tells that the file became this thread's.
       const headerWaits = waiting[0]?.type === "session";
-      if (late || heldBy === "nobody" || headerWaits) {
+      if (late || headerWaits || heldBy === "nobody" || heldBy === "released") {
         const since = left === "none" ? 0 : left?.size;
         if (since === undefined || readFrom(handle, since).trim() !== "") {
           throw new Error(CHANGED_MEANWHILE);
@@ -120,7 +123,10 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
     if (waitsIn !== undefined && waitsIn !== file) closeSaving(manager);
     const before = takeUnreadable(manager, entry);
     if (unsaved.has(manager) || before.length > 0) {
-      waitFor(file, [...(unsaved.has(manager) ? waiting : []), ...before, entry]);
+      const waits = [...(unsaved.has(manager) ? waiting : []), ...before];
+      waitFor(file, waits);
+      JSON.stringify(entry); // Throws for a mistake in it, which must not keep the others waiting.
+      waitFor(file, [...waits, entry]);
       return saveWaiting(file);
     }
     const appends = piSessionFileExists(manager);

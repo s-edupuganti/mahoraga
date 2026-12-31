@@ -5,12 +5,15 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import type { JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionRef } from "@pi-gui/session-driver";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
 import { buildOwnLease, sessionLeasePath } from "../dist/session-lease.js";
+import type { SessionHolder } from "../dist/session-saving.js";
 
 type StreamFunction = AgentSessionRuntime["session"]["agent"]["streamFunction"];
 const NOTE = "Something here could not be saved";
@@ -158,6 +161,83 @@ await test("a run on a full disk fails in plain words, and is all saved with the
   await say(next, ref, "four");
   assert.deepEqual(told.at(-1), [...all, "four"]);
   await next.closeSession(ref);
+});
+
+await test("a message that cannot be sent leaves the row of its thread as it was", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const { driver, ref } = await fixture(t);
+  const rows: { readonly status: string; readonly preview: string | undefined }[] = [];
+  driver.subscribe(ref, (event) => {
+    if (event.type === "sessionUpdated") rows.push(event.snapshot);
+  });
+  const { supervisor } = driver as unknown as {
+    readonly supervisor: {
+      readonly catalogs: { readonly sessions: JsonCatalogStore["sessions"] };
+      readonly records: ReadonlyMap<string, object>;
+    };
+  };
+  const { sessions } = supervisor.catalogs;
+  const savedRow = async () => (await sessions.getSession(ref))?.previewSnippet;
+  await say(driver, ref, "one");
+
+  await t.test("its own list of threads cannot be saved", async (t) => {
+    const fails = Object.assign(new Error("ENOSPC: no space, write"), { code: "ENOSPC" });
+    const full = t.mock.method(sessions, "upsertSession", () => Promise.reject(fails));
+    await assert.rejects(say(driver, ref, "Never sent"), fails);
+    assert.deepEqual([rows.at(-1)?.status, rows.at(-1)?.preview], ["failed", "one!"]);
+    full.mock.restore();
+    await driver.renameSession(ref, "Another name");
+    assert.deepEqual([rows.at(-1)?.preview, await savedRow()], ["one!", "one!"]);
+  });
+
+  await t.test("the end of the thread is not saved yet", async (t) => {
+    const free = fullDisk(t, 420);
+    await assert.rejects(say(driver, ref, "two"));
+    const { preview } = rows.at(-1)!;
+    assert.match(preview!, /^There is no room left on the disk/);
+    await assert.rejects(say(driver, ref, "Never sent"));
+    assert.deepEqual([rows.at(-1)?.status, rows.at(-1)?.preview], ["failed", preview]);
+    assert.equal(await savedRow(), preview);
+    assert.ok(rows.every((row) => row.preview !== "Never sent"));
+    free();
+  });
+
+  await t.test("Stop was pressed meanwhile, and something waited for its end", async (t) => {
+    let fail: (error: Error) => void = () => undefined;
+    const saving = new Promise<void>((_done, failed) => (fail = failed));
+    const full = t.mock.method(sessions, "upsertSession", () => saving);
+    const sending = say(driver, ref, "Never sent");
+    while (full.mock.callCount() === 0) await setImmediate();
+    const stopping = driver.cancelCurrentRun(ref);
+    assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
+    fail(new Error("full"));
+    await assert.rejects(sending, /full/);
+    await assert.rejects(stopping, /full/);
+    full.mock.restore();
+    const [record] = supervisor.records.values();
+    const { abortOnRunStart, cancellationRequested } = record as Record<string, unknown>;
+    assert.deepEqual([abortOnRunStart, cancellationRequested], [false, false]);
+    while ((record as Record<string, unknown>).reloadPending) await setImmediate();
+  });
+  await driver.closeSession(ref);
+});
+
+await test("a lock is seen also before this app has a name for its own", async (t) => {
+  const { driver, file } = await fixture(t);
+  const { supervisor } = driver as unknown as {
+    readonly supervisor: { self: unknown; leasesClosed: boolean; sessionHolder: SessionHolder };
+  };
+  supervisor.self = undefined;
+  const other = { pid: process.pid, hostname: "h", token: "other-app" };
+  for (const closed of [false, true]) {
+    supervisor.leasesClosed = closed;
+    for (const lock of [JSON.stringify(buildOwnLease(other, Date.now())), "{"]) {
+      writeFileSync(sessionLeasePath(file), lock);
+      assert.equal(supervisor.sessionHolder(file), "other");
+    }
+    rmSync(sessionLeasePath(file));
+    assert.equal(supervisor.sessionHolder(file), closed ? "released" : "nobody");
+  }
 });
 
 await test("closing a thread saves what its disk had no room for", async (t) => {

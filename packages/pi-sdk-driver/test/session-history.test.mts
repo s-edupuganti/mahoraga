@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import fs, { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import fs, { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -373,6 +374,147 @@ await test("a copy of a thread with a gap is whole", async () => {
   assert.deepEqual(readFileSync(chat.file), source, "also when the copy goes on");
 });
 
+const LOOKALIKE = {
+  ...{ type: "message", id: "0ther1d5", parentId: "0ther1d4", timestamp: "2026-01-01" },
+  message: { role: "user", content: "Not said", timestamp: 1 },
+};
+type Chat = ReturnType<typeof saved>;
+/** What a step can hold: something that looks like a part of a thread, or is a copy of one. */
+const LOOKALIKES: readonly (readonly [string, (chat: Chat) => unknown])[] = [
+  ["an entry", () => LOOKALIKE],
+  ["a first entry", () => ({ ...LOOKALIKE, parentId: null })],
+  ["a message without an ID", () => ({ type: "message", role: "user", content: "Not said" })],
+  ["the start of a thread", () => ({ type: "session", version: 3, id: "other", cwd: "/" })],
+  ["the first entry of this thread", (chat) => entryOf(chat.lines()[1]!)],
+];
+
+/** One word was said, then this was saved in one of these places of a step, then something follows. */
+function holding(make: (chat: Chat) => unknown, place: "alone" | "last of a list" | "data") {
+  const chat = saved("one");
+  const value = make(chat);
+  const before = readFileSync(chat.file, "utf8");
+  if (place === "data") chat.manager.appendCustomEntry("mine", value);
+  else {
+    const calls = answer("doing, then", ["a"]);
+    const step = calls.content[1] as { arguments: unknown };
+    step.arguments = place === "alone" ? { value } : { values: [{ type: "text", n: 1 }, value] };
+    chat.manager.appendMessage(calls);
+  }
+  const whole = readFileSync(chat.file, "utf8").slice(before.length).trimEnd();
+  const added = () => readFileSync(chat.file, "utf8").slice(before.length + whole.length + 1);
+  return { ...chat, value: JSON.stringify(value), before, whole, added };
+}
+
+for (const place of ["alone", "last of a list", "data"] as const) {
+  await test(`half a step that saves what looks like an entry, ${place}: nothing is made up of it`, async () => {
+    for (const [name, make] of LOOKALIKES) {
+      const chat = holding(make, place);
+      const { before, whole, value } = chat;
+      chat.say("two");
+      const rest = chat.added();
+      // Wherever the disk was full, and whether or not the line was ended before the next entry.
+      for (let fits = 1; fits < whole.length; fits += 1) {
+        for (const end of ["", "\n"]) {
+          const where = `${name}, ${fits} bytes: …${whole.slice(Math.max(0, fits - 30), fits)}`;
+          writeFileSync(chat.file, `${before}${whole.slice(0, fits)}${end}${rest}`);
+          const shown = forPerson(viewSession(chat.file));
+          assert.equal(shown.length, 5, `${where} ${shown.join(", ")}`);
+          assert.ok(shown[2] === LOST || shown[2] === UNSURE, where);
+          assert.deepEqual(
+            [...shown.slice(0, 2), ...shown.slice(3)],
+            ["one", "one!", "two", "two!"],
+          );
+        }
+        // Nothing follows. Where it cannot be told, one line says that something may be missing.
+        writeFileSync(chat.file, `${before}${whole.slice(0, fits)}`);
+        const shown = forPerson(viewSession(chat.file));
+        assert.deepEqual(shown.slice(0, 2), ["one", "one!"], name);
+        assert.ok(shown.length === 2 || (shown.length === 3 && shown[2] === UNSURE), name);
+      }
+      // It is cut right behind what looks like an entry.
+      const end = whole.lastIndexOf(value) + value.length;
+      for (const after of ["", "\n", "\0\0\0", rest, `\n${rest}`]) {
+        writeFileSync(chat.file, `${before}${whole.slice(0, end)}${after}`);
+        const manager = await opened(chat.file);
+        keepUnsavedEntries(manager);
+        const shown = forPerson(manager);
+        assert.ok(!shown.includes("Not said"), name);
+        manager.appendMessage(user("three"));
+        await shows(chat.file, [...shown, "three"]);
+        const [parent, last] = [manager.getBranch().at(-2)!.id, chat.lines().at(-1)!];
+        assert.equal(entryOf(last).parentId, parent);
+        assert.ok(
+          chat.lines().some((line) => line.startsWith("{") && line.includes(`"id":"${parent}"`)),
+        );
+      }
+    }
+  });
+}
+
+await test("a message right behind a half one is shown, or a line says that it may be missing", async () => {
+  // Between the two there was no room for anything, so nothing says that one follows the other.
+  const chat = holding(() => ({ list: [1, { a: "b, c: [" }] }), "alone");
+  chat.manager.appendModelChange("fixture", "fixture");
+  const lostToo = chat.added().length;
+  chat.manager.appendMessage(user("two"));
+  const last = chat.added().slice(lostToo);
+  const unsure = new Set<string>();
+  for (let fits = 1; fits < chat.whole.length; fits += 1) {
+    const half = chat.whole.slice(0, fits);
+    writeFileSync(chat.file, `${chat.before}${half}${last}`);
+    const shown = forPerson(viewSession(chat.file));
+    if (shown.length === 4) assert.deepEqual(shown, ["one", "one!", UNSURE, "two"]);
+    else {
+      assert.deepEqual(shown, ["one", "one!", UNSURE]);
+      unsure.add(half.slice(-1));
+    }
+    // Once something follows it, it is certain.
+    writeFileSync(chat.file, `${chat.before}${half}${last}`);
+    const { id } = entryOf(last);
+    const next = { ...entryOf(last), id: "next", parentId: id };
+    fs.appendFileSync(chat.file, `${JSON.stringify(next)}\n`);
+    assert.deepEqual(forPerson(viewSession(chat.file)), ["one", "one!", UNSURE, "two", "two"]);
+  }
+  assert.deepEqual(
+    [...unsure].sort(),
+    [",", ":", "["],
+    "only where a part of the step could begin",
+  );
+});
+
+await test("a whole step without its line end, with an entry in it, and the next message behind it", async () => {
+  const chat = holding(() => LOOKALIKE, "alone");
+  chat.manager.appendMessage(result("a", "result a"));
+  chat.say("two");
+  writeFileSync(chat.file, `${chat.before}${chat.whole}${chat.added()}`);
+  await opened(chat.file);
+  assert.deepEqual(forPerson(viewSession(chat.file)), [
+    ...["one", "one!", "doing, then", "tool a success", "two", "two!"],
+  ]);
+});
+
+await test("what a step saved of its own thread does not take the thread back to there", async () => {
+  // Half a step, with a copy of the first message in it. The next entry is lost without a trace.
+  for (const type of ["message", "custom"] as const) {
+    const chat = saved("one", "two", "three");
+    const copy = JSON.parse(chat.lines()[2]!) as Record<string, unknown>;
+    const before = readFileSync(chat.file, "utf8");
+    if (type === "custom") chat.manager.appendCustomEntry("mine", { copy, more: "more" });
+    else {
+      const calls = answer("doing", ["a"]);
+      (calls.content[1] as { arguments: unknown }).arguments = { copy, more: "more" };
+      chat.manager.appendMessage(calls);
+    }
+    const half = readFileSync(chat.file, "utf8").slice(before.length).split('"more"')[0]!;
+    chat.manager.appendModelChange("fixture", "fixture");
+    const gone = readFileSync(chat.file).length;
+    chat.manager.appendMessage(user("four"));
+    const last = readFileSync(chat.file).subarray(gone).toString();
+    writeFileSync(chat.file, `${before}${half}\n${last}`);
+    await shows(chat.file, ["one", "one!", "two", "two!", "three", "three!", UNSURE, "four"]);
+  }
+});
+
 /** Files as Pi wrote them before entries had ids (1) and before hook messages were renamed (2). */
 function older(version: 1 | 2) {
   const chat = saved("one", "two", "three");
@@ -428,6 +570,90 @@ await test("a summary in a file of version 1 still says from where on the thread
   fs.appendFileSync(chat.file, `${JSON.stringify({ ...summary, firstKeptEntryIndex })}\n`);
   assert.deepEqual(forModel(viewSession(chat.file)), ["About one", "three", "three!"]);
   assert.deepEqual(forModel(await openSession(chat.file)), ["About one", "three", "three!"]);
+});
+
+/** A file of version 1 with a summary at its end that kept everything from this text on. */
+function summarized(from: string) {
+  const chat = older(1);
+  const firstKeptEntryIndex = chat.lines().findIndex((line) => line.includes(`"${from}"`));
+  const summary = { type: "compaction", timestamp: "", summary: "In short", tokensBefore: 1 };
+  fs.appendFileSync(chat.file, `${JSON.stringify({ ...summary, firstKeptEntryIndex })}\n`);
+  return chat;
+}
+
+await test("damage in a file of version 1 does not move the place from where a summary kept it", async (t) => {
+  const early = (line: string) => `${line.slice(0, line.indexOf('"message":') + 30)}\n`;
+  const joined = (line: string) => early(line).trimEnd();
+  const all = ["one", "one!", "two", "two!", "three", "three!"];
+  const kept = ["three", "three!"];
+  const cases: readonly (readonly [string, string, (line: string) => string, readonly string[]])[] =
+    [
+      ["half a line before it", "two!", early, kept],
+      ["almost nothing of a line before it", "one", nothingLeft, kept],
+      ["half a line, and the first kept one right behind it", "two!", joined, kept],
+      ["half of the first kept one", "three", early, [LOST, "three!"]],
+      [
+        "half of the first kept one, and the next right behind it",
+        "three",
+        joined,
+        [LOST, "three!"],
+      ],
+      ["half of one that was kept", "three!", early, ["three", LOST]],
+      // The place is where the summary itself is now, so it says nothing.
+      ["a line before it that is gone", "two!", gone, all.filter((text) => text !== "two!")],
+    ];
+  for (const [name, text, change, expected] of cases) {
+    await t.test(name, async () => {
+      const chat = summarized(change === gone ? "three!" : "three");
+      chat.damage(text, change);
+      const viewed = viewSession(chat.file);
+      assert.deepEqual(forModel(viewed), ["In short", ...expected]);
+      const manager = await openSession(chat.file);
+      assert.deepEqual(manager.getEntries(), viewed.getEntries());
+      assert.deepEqual(forModel(manager), ["In short", ...expected]);
+      // From now on it is a file of today, for us and for Pi alone.
+      assert.deepEqual(forModel(await openSession(chat.file)), ["In short", ...expected]);
+      assert.deepEqual(forModel(SessionManager.open(chat.file)), ["In short", ...expected]);
+      const kept = readdirSync(chat.folder).filter((name) => !name.endsWith(".jsonl"));
+      assert.equal(kept.length, 1);
+    });
+  }
+});
+
+await test("a file of version 1 says where something is missing too", async () => {
+  const chat = older(1);
+  chat.damage("one!", (line) => line.slice(0, 60));
+  chat.damage("three", nothingLeft);
+  const expected = ["one", LOST, "two", "two!", LOST, "three!"];
+  assert.deepEqual(forPerson(viewSession(chat.file)), expected);
+  assert.deepEqual(forPerson(await openSession(chat.file)), expected);
+  assert.deepEqual(forPerson(await openSession(chat.file)), expected);
+});
+
+await test("a file of version 1 without its first line can be read", async () => {
+  for (const start of ['{"type":"sess\n', "", "\0\0\0\n"]) {
+    const chat = summarized("three");
+    writeFileSync(chat.file, `${start}${chat.lines().slice(1).join("\n")}\n`);
+    assert.deepEqual(forModel(viewSession(chat.file)), ["In short", "three", "three!"]);
+    await assert.rejects(openSession(chat.file), /the start of its file is damaged/);
+  }
+});
+
+await test("a step in a file of version 1 that saves what looks like an entry", async () => {
+  const chat = older(1);
+  const nested = { type: "message", timestamp: "2026-01-01", message: user("Not said") };
+  const calls = answer("doing", ["a"]);
+  (calls.content[1] as { arguments: unknown }).arguments = { value: nested };
+  const whole = JSON.stringify({ type: "message", timestamp: "2026-01-01", message: calls });
+  const before = readFileSync(chat.file, "utf8");
+  const end = whole.indexOf(JSON.stringify(nested)) + JSON.stringify(nested).length;
+  const next = `${JSON.stringify({ ...nested, message: user("four") })}\n`;
+  const all = ["one", "one!", "two", "two!", "three", "three!"];
+  for (const cut of [end, end - 1, end + 1]) {
+    writeFileSync(chat.file, `${before}${whole.slice(0, cut)}\n${next}`);
+    assert.deepEqual(forPerson(viewSession(chat.file)), [...all, LOST, "four"]);
+  }
+  assert.deepEqual(forPerson(await openSession(chat.file)), [...all, LOST, "four"]);
 });
 
 await test("an older file is not replaced under another writer, and a scratch file of theirs stays", async (t) => {
@@ -487,6 +713,163 @@ await test("an older file that is opened three times at once keeps one original"
     assert.equal(kept.length, 1);
     assert.deepEqual(readFileSync(join(chat.folder, kept[0]!)), original);
   }
+});
+
+await test("what a Pi of that time adds to a newer file hides nothing", async () => {
+  // It does not know IDs. The file can have been brought up to date while it was still open there.
+  const chat = saved("one", "two");
+  const theirs = (text: string) =>
+    `${JSON.stringify({ type: "message", timestamp: "2026-01-01", message: user(text) })}\n`;
+  fs.appendFileSync(chat.file, theirs("three") + theirs("four"));
+  const expected = ["one", "one!", "two", "two!", "three", "four"];
+  const manager = await shows(chat.file, expected);
+  keepUnsavedEntries(manager);
+  manager.appendMessage(user("five"));
+  for (let times = 0; times < 2; times += 1) {
+    const again = await shows(chat.file, [...expected, "five"]);
+    assert.deepEqual(again.getEntries(), manager.getEntries());
+  }
+  assert.deepEqual(forModel(SessionManager.open(chat.file)), [...expected, "five"]);
+});
+
+await test("a thread whose summary names something that is not there opens as it is shown", async () => {
+  const chat = saved("one", "two");
+  chat.manager.appendCompaction("in short", "nowhere", 10);
+  chat.say("three");
+  await shows(chat.file, ["in short", "one", "one!", "two", "two!", "three", "three!"]);
+});
+
+await test("what a summary kept is shown when the way to it was lost at a branch", async () => {
+  const chat = saved("one", "two", "three");
+  const kept = entryOf(chat.lines()[5]!).id;
+  chat.manager.branch(entryOf(chat.lines()[2]!).id);
+  chat.say("other");
+  chat.manager.branch(kept);
+  chat.manager.appendSessionInfo("A title");
+  chat.manager.appendCompaction("in short", kept, 10);
+  chat.damage("A title", gone);
+  // Nothing tells any more that the summary belongs to the first branch.
+  await shows(chat.file, ["in short", "one", "one!", "other", "other!", UNSURE]);
+});
+
+const originalsOf = ({ folder }: Chat) =>
+  readdirSync(folder).filter((name) => /\.jsonl\.v\d/.test(name));
+
+await test("the original of an older file is never one that someone else takes away or put there", async (t) => {
+  await t.test(
+    "the next holder brings the file up to date before this one is stopped",
+    async () => {
+      const chat = older(1);
+      const original = readFileSync(chat.file);
+      const url = JSON.stringify(new URL("../dist/session-history.js", import.meta.url).href);
+      const script = `
+      import { openSession } from ${url};
+      await openSession(${JSON.stringify(chat.file)}, () => undefined);
+    `;
+      let asked = 0;
+      const takenOver = () => {
+        asked += 1;
+        if (asked === 1) return;
+        execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+          cwd: join(import.meta.dirname, ".."),
+        });
+        throw new Error("Taken over");
+      };
+      await assert.rejects(openHeld(chat.file, takenOver), /Taken over/);
+      const kept = originalsOf(chat);
+      assert.equal(kept.length, 1);
+      assert.deepEqual(readFileSync(join(chat.folder, kept[0]!)), original);
+      assert.equal((entryOf(chat.lines()[0]!) as { version?: number }).version, 3);
+    },
+  );
+  for (const step of ["linkSync", "copyFileSync"] as const) {
+    await t.test(`another file has that name at ${step}`, async (t) => {
+      const chat = older(2);
+      const before = readFileSync(chat.file);
+      let theirs = "";
+      const taken = (_from: unknown, to: unknown) => {
+        theirs = String(to);
+        writeFileSync(theirs, "theirs");
+        throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+      };
+      if (step === "copyFileSync")
+        t.mock.method(fs, "linkSync", () => {
+          throw Object.assign(new Error("ENOTSUP"), { code: "ENOTSUP" });
+        });
+      t.mock.method(fs, step, taken);
+      syncBuiltinESMExports();
+      await assert.rejects(openSession(chat.file), { code: "EEXIST" });
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      assert.equal(readFileSync(theirs, "utf8"), "theirs");
+      assert.deepEqual(readFileSync(chat.file), before);
+      assert.equal(readdirSync(chat.folder).length, 2, "nothing of this attempt is left");
+    });
+  }
+});
+
+await test("an older file is brought up to date safely wherever Pi finds its first line", async () => {
+  for (const version of [1, 2] as const) {
+    for (const start of ["\n", '{"type":"sess\n', `${"\0".repeat(40_000)}\n`]) {
+      const chat = older(version);
+      writeFileSync(chat.file, `${start}${readFileSync(chat.file, "utf8")}`);
+      chat.damage("two!", (line) => `${half(line)}\n`);
+      const original = readFileSync(chat.file);
+      let asked = 0;
+      const lost = () => {
+        asked += 1;
+        if (asked > 1) throw new Error("Taken over");
+      };
+      await assert.rejects(openHeld(chat.file, lost), /Taken over/);
+      assert.deepEqual(readFileSync(chat.file), original);
+      assert.deepEqual(originalsOf(chat), []);
+      const expected = ["one", "one!", "two", LOST, "three", "three!"];
+      assert.deepEqual(forPerson(await openSession(chat.file)), expected);
+      const kept = originalsOf(chat);
+      assert.equal(kept.length, 1);
+      assert.deepEqual(readFileSync(join(chat.folder, kept[0]!)), original);
+    }
+  }
+});
+
+await test("an empty file does not become another thread", async () => {
+  const chat = saved("one");
+  writeFileSync(chat.file, "");
+  assert.deepEqual(forPerson(viewSession(chat.file)), []);
+  await assert.rejects(openSession(chat.file), /the start of its file is damaged/);
+  assert.equal(readFileSync(chat.file, "utf8"), "");
+});
+
+await test("a file that cannot be read is not called damaged", async (t) => {
+  const chat = saved("one");
+  chmodSync(chat.file, 0o000);
+  t.after(() => chmodSync(chat.file, 0o600));
+  await assert.rejects(openSession(chat.file), (error: Error) => {
+    assert.match(error.message, /its file may not be changed/);
+    return true;
+  });
+});
+
+await test("a copy that finds no room leaves no half thread", async (t) => {
+  const chat = saved("one", "two");
+  const target = mkdtempSync(join(tmpdir(), "history-copy-"));
+  const last = viewSession(chat.file).getLeafId()!;
+  for (const folder of [target, chat.folder]) {
+    const files = readdirSync(folder);
+    const restore = failing(t, "writeFileSync");
+    assert.throws(
+      () => copySession(chat.file, last, "/a/folder", folder),
+      (error: Error) => {
+        assert.match(error.message, /no room left on the disk/);
+        assert.doesNotMatch(error.message, /\/|ENOSPC/);
+        return true;
+      },
+    );
+    restore();
+    assert.deepEqual(readdirSync(folder), files);
+  }
+  assert.throws(() => copySession(chat.file, "nothing", "/a/folder", target), /not found/);
+  assert.equal(chat.lines().length, 5, "the thread itself is never taken for the copy");
 });
 
 type Step = "writeFileSync" | "linkSync" | "copyFileSync" | "renameSync";

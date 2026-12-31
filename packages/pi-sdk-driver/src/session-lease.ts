@@ -152,10 +152,10 @@ export async function readLeaseSnapshot(leasePath: string): Promise<LeaseSnapsho
   return (await readLeaseFileState(leasePath))?.snapshot;
 }
 
-/** Who holds a session right now, for a check that must not wait. */
+/** Who holds a session right now, for a check that must not wait. Without a name nobody is "us". */
 export function leaseHeldBy(
   sessionFile: string,
-  self: LeaseIdentity,
+  self: LeaseIdentity | undefined,
 ): "us" | "nobody" | "unknown" | LeaseInfo {
   let raw: string;
   try {
@@ -165,7 +165,7 @@ export function leaseHeldBy(
   }
   const info = parseLeaseInfo(raw);
   if (!info) return "unknown";
-  return isSameHolder(info, self) ? "us" : info;
+  return self && isSameHolder(info, self) ? "us" : info;
 }
 
 function parseLeaseInfo(raw: string): LeaseInfo | undefined {

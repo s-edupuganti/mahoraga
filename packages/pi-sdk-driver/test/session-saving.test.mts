@@ -11,6 +11,7 @@ import {
   hasUnsavedEntries,
   keepUnsavedEntries,
   makeReady,
+  type SessionHolder,
 } from "../dist/session-saving.js";
 
 const user = (text: string) => ({ role: "user" as const, content: text, timestamp: 1 });
@@ -210,7 +211,7 @@ await test("a new thread that got no lease on a full disk is saved while nothing
     for (const room of [undefined, 0, 90]) {
       await t.test(`${name}, ${room ?? "no file and no"} bytes fit`, (t) => {
         const disk = smallDisk(t);
-        let holder: "us" | "nobody" | "other" = "nobody";
+        let holder: ReturnType<SessionHolder> = "nobody";
         const folder = mkdtempSync(join(tmpdir(), "saving-"));
         const manager = SessionManager.create(folder, folder);
         keepUnsavedEntries(manager, () => holder);
@@ -311,7 +312,7 @@ await test("closing a thread saves what waits; a disk that is still full only wa
 /** A thread that holds half of its last message in the file, because no more than that did fit. */
 function waitingThread(t: TestContext, fits = 40) {
   const disk = smallDisk(t);
-  let holder: "us" | "nobody" | "other" = "us";
+  let holder: ReturnType<SessionHolder> = "us";
   const folder = mkdtempSync(join(tmpdir(), "saving-"));
   const manager = SessionManager.create(folder, folder);
   keepUnsavedEntries(manager, () => holder);
@@ -330,6 +331,39 @@ function waitingThread(t: TestContext, fits = 40) {
 }
 const CHANGED =
   /^Error: The end of this chat is not saved, because another program changed its file/;
+
+await test("a mistake in an entry keeps no other one from being saved", (t) => {
+  const disk = smallDisk(t);
+  const { manager, file } = thread();
+  manager.appendMessage(user("one"));
+  disk.room = 10;
+  assert.throws(() => manager.appendMessage(user("two")), noRoom);
+  const circle: Record<string, unknown> = {};
+  circle.itself = circle;
+  assert.throws(() => manager.appendCustomEntry("circle", circle), TypeError);
+  disk.room = Infinity;
+  manager.appendMessage(user("three"));
+  assert.equal(hasUnsavedEntries(manager), false);
+  const inside = readFileSync(file, "utf8");
+  assert.ok(inside.includes('"two"') && inside.includes('"three"'));
+});
+
+await test("what is saved after the leases are gone never follows what was said since", async (t) => {
+  for (const isSame of [true, false]) {
+    await t.test(isSame ? "nothing was said" : "something was said", (t) => {
+      const { manager, file, hold } = waitingThread(t);
+      hold("released");
+      if (!isSame) {
+        // On a line of its own, as the other copy of the app does it.
+        fs.appendFileSync(file, `\n${JSON.stringify({ type: "message", id: "theirs" })}\n`);
+      }
+      const before = readFileSync(file, "utf8");
+      if (isSame) manager.appendMessage(user("three"));
+      else assert.throws(() => manager.appendMessage(user("three")), CHANGED);
+      assert.equal(readFileSync(file, "utf8") === before, !isSame);
+    });
+  }
+});
 
 await test("what another program adds behind half an entry of ours is never cut", async (t) => {
   for (const fits of [0, 40]) {
