@@ -189,7 +189,8 @@ export async function startThread(
     });
 
     if (input.draftId) {
-      await store.markNewThreadSent(input.draftId, session.ref).catch(() => {
+      const sent = store.markNewThreadSent(input.draftId, session.ref, prompt, attachments);
+      await sent.catch(() => {
         console.error(`[app-store-worktree] draft ${input.draftId} could not be marked as sent`);
       });
     }

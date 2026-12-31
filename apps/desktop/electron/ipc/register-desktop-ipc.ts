@@ -34,10 +34,7 @@ import type { DesktopExtensionViewOwner } from "../extensions/extension-view-own
 import { registerExtensionViewRequests } from "./extension-view-requests";
 import { registerReviewRequests, type ReviewRequestsOwner } from "./review-requests";
 import { mainFrameHandler } from "./main-frame-ipc";
-import {
-  assertComposerAttachmentPixels,
-  quarantinePersistedComposerAttachments,
-} from "./composer-attachment-pixels";
+import { assertComposerAttachmentPixels } from "./composer-attachment-pixels";
 import {
   expectAppView,
   expectBoolean,
@@ -1004,14 +1001,10 @@ export function registerDesktopIpc({
         onlyThere: expectBoolean(from.onlyThere, "from.onlyThere"),
       };
     },
-    async (from, { contents }) => {
-      const draft = await owners.conversation.newThreadDrafts.take(from, contents.id, (id) =>
+    (from, { contents }) =>
+      owners.conversation.newThreadDrafts.take(from, contents.id, (id) =>
         windows.allWindows().some((open) => !open.isDestroyed() && open.webContents.id === id),
-      );
-      if (!draft) return undefined;
-      const { kept } = quarantinePersistedComposerAttachments(draft.attachments ?? []);
-      return { ...draft, attachments: kept };
-    },
+      ),
   );
   handleMainFrame(
     desktopIpc.pendingComposerDraftFlushed,

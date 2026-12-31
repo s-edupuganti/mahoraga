@@ -320,6 +320,18 @@ export class DesktopAppStore {
     const driverOptions: PiSdkDriverConfig = {
       catalogStorage: this.catalogStore,
       ...(options.driverOptions ?? {}),
+      builtinExtensions: options.driverOptions?.builtinExtensions?.map((extension) =>
+        // In the one that is never switched off, so every thread has it.
+        extension.name === PERMISSION_LEVELS_EXTENSION
+          ? {
+              ...extension,
+              factory: (pi) => {
+                this.newThreadDrafts.watch(pi);
+                return extension.factory(pi);
+              },
+            }
+          : extension,
+      ),
       accountModelsPath: join(options.userDataDir, "account-models.json"),
       isBuiltinExtensionEnabled: (name) =>
         name === PERMISSION_LEVELS_EXTENSION || !this.disabledBuiltinExtensions.has(name),
@@ -341,7 +353,7 @@ export class DesktopAppStore {
     this.scheduledTasksFilePath = join(options.userDataDir, "scheduled-tasks.json");
     this.attachmentStore = new AttachmentStore(options.userDataDir);
     this.newThreadDrafts = new NewThreadDrafts(options.userDataDir, (thread) =>
-      this.hasFirstMessage(thread),
+      this.sessionFilePath(thread).catch(() => undefined),
     );
     this.initialWorkspacePaths = options.initialWorkspacePaths;
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
@@ -449,7 +461,7 @@ export class DesktopAppStore {
 
     this.workspaceOwner = createWorkspaceOwner({
       driver: this.driver,
-      markNewThreadSent: (draftId, thread) => this.newThreadDrafts.markSent(draftId, thread),
+      markNewThreadSent: (...sent) => this.newThreadDrafts.markSent(...sent),
       catalogStore: this.catalogStore,
       worktreeManager: this.worktreeManager,
       worktreeRoot: this.worktreeRoot,
@@ -3022,12 +3034,6 @@ export class DesktopAppStore {
     return this.driver.getSessionFilePath(sessionRef);
   }
 
-  private async hasFirstMessage(sessionRef: SessionRef): Promise<boolean> {
-    const file = await this.driver.getSessionFilePath(sessionRef).catch(() => undefined);
-    const lines = file && (await readFile(file, "utf8").catch(() => ""));
-    return !!lines && lines.includes('"role":"user"');
-  }
-
   private async statSelectedTranscriptFile(
     sessionRef: SessionRef,
   ): Promise<{ readonly mtimeMs: number; readonly size: number } | undefined> {
@@ -3778,7 +3784,6 @@ export class DesktopAppStore {
       } else if (event.type !== "hostUiRequest") {
         this.schedulePersistUiState();
       }
-      await this.newThreadDrafts.removeArrived(event.sessionRef);
       if (event.type === "runFailed" && event.error.refusedModel) {
         await this.applyRefusedModel(event.sessionRef.workspaceId, event.error.refusedModel);
       }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import files, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import type { ComposerAttachment, StartThreadInput } from "../../contracts/desktop-state";
@@ -13,13 +13,13 @@ import { NewThreadDrafts } from "../../electron/persistence/new-thread-drafts";
 
 const SECRET = "words that belong to nobody else";
 const [FIRST, SECOND] = [1, 2];
-const picture: ComposerAttachment = {
-  id: "picture",
+const picture = (data = "AAAA"): ComposerAttachment => ({
+  id: `picture-${data}`,
   kind: "image",
   name: "shot.png",
   mimeType: "image/png",
-  data: "AAAA",
-};
+  data,
+});
 const file: ComposerAttachment = {
   id: "file",
   kind: "file",
@@ -29,39 +29,105 @@ const file: ComposerAttachment = {
 };
 
 let home: string;
+/** How often a thread's file was asked for. */
+let reads: number;
 test.beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "nt-"));
-  arrived = new Set();
+  reads = 0;
 });
 test.afterEach(async () => {
-  mock.restoreAll();
   mock.timers.reset();
+  mock.restoreAll();
   await rm(home, { recursive: true, force: true });
 });
 
 const root = () => join(home, "new-thread-drafts");
-const onDisk = () => readdir(root(), { recursive: true }).catch(() => []);
-/** The threads whose first message is on disk. */
-let arrived: Set<string>;
+const onDisk = async () => (await readdir(root(), { recursive: true }).catch(() => [])).sort();
+const sessionFile = (sessionId: string) => join(home, `${sessionId}.jsonl`);
 /** Also as after the app was opened again: nothing is remembered but what is on disk. */
-const opened = () => new NewThreadDrafts(home, async ({ sessionId }) => arrived.has(sessionId));
-const thread = { workspaceId: "folder", sessionId: "thread" };
+const opened = () =>
+  new NewThreadDrafts(home, async ({ sessionId }) => {
+    reads += 1;
+    return sessionFile(sessionId);
+  });
 const written = (change: Partial<StartThreadInput> = {}) => ({
   draftId: randomUUID(),
   rootWorkspaceId: "folder",
   environment: "local" as const,
   prompt: SECRET,
-  attachments: [],
+  attachments: [] as readonly ComposerAttachment[],
   ...change,
 });
-const anywhere = { onlyThere: false };
-const take = (drafts: NewThreadDrafts, input = {}, open: readonly number[] = [FIRST, SECOND]) =>
-  drafts.take({ ...anywhere, ...input }, FIRST, (id) => open.includes(id));
+const take = (drafts: NewThreadDrafts, from = {}, open: readonly number[] = [FIRST, SECOND]) =>
+  drafts.take({ onlyThere: false, ...from }, FIRST, (id) => open.includes(id));
+const thread = { workspaceId: "folder", sessionId: "thread" };
+
+interface Said {
+  readonly text: string;
+  readonly images?: readonly { readonly type: "image"; data: string; mimeType: string }[];
+}
+/** What Pi does with a message: asks the handlers, may change it, and then appends it to its file. */
+function pi(drafts: NewThreadDrafts, sessionId = thread.sessionId) {
+  const handlers: Record<string, ((event: object, ctx: object) => unknown)[]> = {};
+  drafts.watch({
+    on: (name: string, handler: never) => void (handlers[name] ??= []).push(handler),
+  } as never);
+  const ctx = { sessionManager: { getSessionId: () => sessionId } };
+  const emit = async (type: string, event: object = {}) => {
+    for (const handler of handlers[type] ?? []) await handler({ type, ...event }, ctx);
+  };
+  let clock = 1_000;
+  return {
+    emit,
+    say: async (
+      said: Said,
+      {
+        saves = "whole",
+        change = (given: Said) => given,
+      }: {
+        readonly saves?: "whole" | "half" | "nothing" | "before the app ends";
+        readonly change?: (given: Said) => Said;
+      } = {},
+    ) => {
+      await emit("input", said);
+      const { text, images = [] } = change(said);
+      const message = {
+        role: "user",
+        content: [{ type: "text", text }, ...images],
+        timestamp: (clock += 1),
+      };
+      await emit("message_end", { message });
+      const line = JSON.stringify({ type: "message", id: `${clock}`, message });
+      if (saves !== "nothing") {
+        const half = line.slice(0, line.length - 20);
+        await writeFile(sessionFile(sessionId), saves === "half" ? half : `${line}\n`, {
+          flag: "a",
+        });
+      }
+      if (saves !== "before the app ends") await emit("turn_end");
+      // The check at the end of a turn is not waited for by Pi.
+      await drafts.removeArrived(sessionId);
+    },
+  };
+}
+const imagesOf = (attachments: readonly ComposerAttachment[]) =>
+  attachments.flatMap((each) =>
+    each.kind === "file"
+      ? []
+      : [{ type: "image" as const, data: each.data, mimeType: each.mimeType }],
+  );
+/** A draft that is kept and then sent to the thread. */
+async function sent(drafts: NewThreadDrafts, change: Partial<StartThreadInput> = {}) {
+  const draft = written(change);
+  await drafts.save(draft, FIRST);
+  await drafts.markSent(draft.draftId, thread, draft.prompt, draft.attachments);
+  return draft;
+}
 
 test("everything written for a new thread comes back after the app is opened again", async () => {
   const draft = written({
     environment: "worktree",
-    attachments: [picture, file],
+    attachments: [picture(), file],
     provider: "openai",
     modelId: "gpt",
     thinkingLevel: "high",
@@ -71,11 +137,11 @@ test("everything written for a new thread comes back after the app is opened aga
   const drafts = opened();
   expect(await take(drafts)).toEqual(draft);
   // Only the window that has it gets it.
-  expect(await drafts.take(anywhere, SECOND, () => true)).toBeUndefined();
+  expect(await drafts.take({ onlyThere: false }, SECOND, () => true)).toBeUndefined();
 });
 
 test("a save without attachments leaves the ones that are there", async () => {
-  const { attachments, ...words } = written({ attachments: [picture] });
+  const { attachments, ...words } = written({ attachments: [picture()] });
   const drafts = opened();
   await drafts.save({ ...words, attachments }, FIRST);
   await drafts.save({ ...words, prompt: "" }, FIRST);
@@ -84,13 +150,13 @@ test("a save without attachments leaves the ones that are there", async () => {
 
 test("a picture that is taken off is nowhere on disk", async () => {
   const drafts = opened();
-  const draft = written({ attachments: [picture, file] });
+  const draft = written({ attachments: [picture(), file] });
   await drafts.save(draft, FIRST);
   await drafts.save({ ...draft, attachments: [file] }, FIRST);
-  for (const name of await onDisk()) {
-    if (name.endsWith(".json") || name.endsWith(".bak"))
-      expect(await readFile(join(root(), name), "utf8")).not.toContain("shot.png");
-  }
+  const kept = (await onDisk()).filter((name) => /\.(?:json|bak|tmp)$/.test(name));
+  expect(kept).toHaveLength(3);
+  for (const name of kept)
+    expect(await readFile(join(root(), name), "utf8")).not.toContain("shot.png");
   await drafts.save({ ...draft, attachments: [] }, FIRST);
   expect((await onDisk()).filter((name) => name.includes("attachments"))).toEqual([]);
   expect((await take(opened()))?.attachments).toEqual([]);
@@ -99,23 +165,200 @@ test("a picture that is taken off is nowhere on disk", async () => {
 for (const how of ["cleared", "sent"] as const) {
   test(`nothing stays of a draft that was ${how}, and a save on its way does not bring it back`, async () => {
     const drafts = opened();
-    const draft = written({ attachments: [picture] });
+    const draft = written({ attachments: [picture()] });
     await drafts.save(draft, FIRST);
-    await drafts.save({ ...draft, prompt: "More of it" }, FIRST);
     const last = drafts.save({ ...draft, prompt: "The last of it" }, FIRST);
-    const gone =
-      how === "sent"
-        ? drafts.markSent(draft.draftId, thread)
-        : drafts.save({ ...draft, prompt: " \n", attachments: [] }, FIRST);
-    const late = how === "sent" ? drafts.save(draft, FIRST) : undefined;
-    await Promise.all([last, gone, late]);
-    arrived.add(thread.sessionId);
-    await drafts.removeArrived(thread);
+    if (how === "sent") {
+      await drafts.markSent(draft.draftId, thread, "The last of it", draft.attachments);
+      await pi(drafts).say({ text: "The last of it", images: imagesOf(draft.attachments) });
+      await drafts.save(draft, FIRST);
+    } else await drafts.save({ ...draft, prompt: " \n", attachments: [] }, FIRST);
+    await last;
     expect(await onDisk()).toEqual([]);
     expect(await take(drafts)).toBeUndefined();
     expect(await take(opened())).toBeUndefined();
   });
 }
+
+test.describe("a sent message goes only when it is found in its thread", () => {
+  const same = { text: SECRET, images: imagesOf([picture()]) };
+  const stays = async (drafts: NewThreadDrafts, draft: StartThreadInput) => {
+    await drafts.settled();
+    // Sent in this run, so it is not offered again before the next.
+    expect(await take(drafts)).toBeUndefined();
+    expect(await take(opened())).toEqual(draft);
+  };
+
+  test("another message that gets through is no proof", async () => {
+    for (const other of [
+      { text: "Something else" },
+      { text: `${SECRET}!`, images: same.images },
+      { text: SECRET },
+      // The same words with another picture, as after trying again.
+      { text: SECRET, images: imagesOf([picture("BBBB")]) },
+    ]) {
+      const drafts = opened();
+      const draft = await sent(drafts, { attachments: [picture()] });
+      const thisPi = pi(drafts);
+      await thisPi.say(same, { saves: "nothing" });
+      await thisPi.say(other);
+      await stays(drafts, draft);
+      await rm(root(), { recursive: true });
+      await rm(sessionFile(thread.sessionId));
+    }
+  });
+
+  test("a message that Pi never took up is not mistaken for the next", async () => {
+    const drafts = opened();
+    const draft = await sent(drafts, { attachments: [picture()] });
+    const thisPi = pi(drafts);
+    // As when another extension answers it itself.
+    await thisPi.emit("input", same);
+    await thisPi.say({ text: "Something else" });
+    await stays(drafts, draft);
+  });
+
+  test("half a line is no proof", async () => {
+    const drafts = opened();
+    const draft = await sent(drafts, { attachments: [picture()] });
+    const thisPi = pi(drafts);
+    await thisPi.say(same, { saves: "half" });
+    await thisPi.say({ text: "Something else" });
+    await stays(drafts, draft);
+  });
+
+  test("words and pictures that Pi changed on the way are still found", async () => {
+    const drafts = opened();
+    await sent(drafts, { attachments: [picture(), file] });
+    const text = `<files>{"fsPath":${JSON.stringify("/gone/notes.txt")}}</files>\n${SECRET}`;
+    await pi(drafts).say(
+      { text, images: same.images },
+      {
+        change: (given) => ({
+          text: `${given.text}\n\n[Image: made smaller]`,
+          images: imagesOf([picture("smaller")]) as never,
+        }),
+      },
+    );
+    expect(await onDisk()).toEqual([]);
+  });
+
+  test("the next start finds what arrived just before the app was killed", async () => {
+    const drafts = opened();
+    await sent(drafts, { attachments: [picture()] });
+    // This app never gets to look.
+    drafts.removeArrived = () => Promise.resolve();
+    await pi(drafts).say(same, { saves: "before the app ends" });
+    expect(await onDisk()).not.toEqual([]);
+    expect(await take(opened())).toBeUndefined();
+    expect(await onDisk()).toEqual([]);
+  });
+
+  test("one that is sent again needs a new proof", async () => {
+    const drafts = opened();
+    const draft = await sent(drafts, { attachments: [picture()] });
+    await pi(drafts).say(same, { saves: "nothing" });
+    const again = opened();
+    expect(await take(again)).toEqual(draft);
+    const next = { ...thread, sessionId: "next" };
+    await again.markSent(draft.draftId, next, SECRET, draft.attachments);
+    const saved = await readFile(join(root(), draft.draftId, "draft.json"), "utf8");
+    expect(saved).toContain('"next"');
+    expect(saved).not.toContain("sentAs");
+    await stays(again, draft);
+  });
+
+  test("a thread's file is read once at the end of a turn, not while words arrive", async () => {
+    const drafts = opened();
+    await sent(drafts, { attachments: [picture()] });
+    const thisPi = pi(drafts);
+    await thisPi.say(same, { saves: "nothing" });
+    reads = 0;
+    for (let word = 0; word < 50; word += 1) await thisPi.emit("message_update");
+    expect(reads).toBe(0);
+    await Promise.all([
+      thisPi.emit("turn_end"),
+      thisPi.emit("turn_end"),
+      drafts.removeArrived(thread.sessionId),
+    ]);
+    expect(reads).toBe(1);
+    await drafts.removeArrived("another");
+    expect(reads).toBe(1);
+  });
+});
+
+test("words never come back with the pictures of another save, wherever the app was stopped", async () => {
+  const rename = files.rename;
+  for (const stoppedAt of ["attachments", "draft"] as const) {
+    const drafts = opened();
+    // As many pictures as before, so a count would not tell.
+    const old = written({ prompt: "Old words", attachments: [picture("OLD1"), picture("OLD2")] });
+    await drafts.save(old, FIRST);
+    const stop = mock.method(files, "rename", async (from: string, to: string) => {
+      if (basename(to).startsWith(stoppedAt)) throw new Error("The app was killed here");
+      return rename(from, to);
+    });
+    const next = { ...old, prompt: "New words", attachments: [picture("NEW1"), picture("NEW2")] };
+    await expect(drafts.save(next, FIRST)).rejects.toThrow("killed");
+    expect(await take(opened()), stoppedAt).toEqual(old);
+    stop.mock.restore();
+    // An app that lives on saves it all with the next try.
+    await drafts.save(next, FIRST);
+    expect(await take(opened()), stoppedAt).toEqual(next);
+    await rm(root(), { recursive: true });
+  }
+});
+
+test("nothing is removed that is not known to be done with", async () => {
+  const logged = mock.method(console, "error", () => {});
+  const good = written({ attachments: [picture()] });
+  await opened().save(good, FIRST);
+  const [onlyPictures, half, damaged] = [randomUUID(), randomUUID(), randomUUID()];
+  const there: Record<string, string> = {
+    "Somebody's folder/letter.txt": SECRET,
+    [`${onlyPictures}/attachments-${randomUUID()}.json`]: JSON.stringify([picture()]),
+    [`${half}/draft.json.1.tmp`]: SECRET,
+    [`${damaged}/draft.json`]: `{"prompt": "${SECRET}`,
+    [`${randomUUID()}.removed/mine.txt`]: SECRET,
+  };
+  for (const [name, words] of Object.entries(there)) {
+    await mkdir(join(root(), name, ".."), { recursive: true });
+    await writeFile(join(root(), name), words);
+  }
+  // A removal that the end of the app interrupted. It is named so before anything goes.
+  const removed = join(root(), `${randomUUID()}.${randomUUID()}.removed`);
+  await mkdir(removed);
+  await writeFile(join(removed, "draft.json"), SECRET);
+
+  const drafts = opened();
+  expect(await take(drafts)).toEqual(good);
+  await drafts.settled();
+  for (const [name, words] of Object.entries(there))
+    expect(await readFile(join(root(), name), "utf8"), name).toBe(words);
+  expect(await onDisk()).not.toContain(basename(removed));
+  const lines = logged.mock.calls.map(({ arguments: words }) => words.map(String).join(" "));
+  expect(lines).toHaveLength(3);
+  expect(lines.join("\n")).not.toContain(SECRET);
+});
+
+test("pictures that cannot be read are not passed over in silence, and stay", async () => {
+  const logged = mock.method(console, "error", () => {});
+  const draft = written({ attachments: [picture()] });
+  await opened().save(draft, FIRST);
+  const pictures = (await onDisk()).find((name) => name.includes("attachments"))!;
+  await writeFile(join(root(), pictures), `["${SECRET}`);
+  const drafts = opened();
+  const kept = await take(drafts);
+  expect(kept).toMatchObject({ prompt: SECRET });
+  expect(kept).not.toHaveProperty("attachments");
+  const { attachments: _none, ...words } = draft;
+  await drafts.save({ ...words, prompt: "Only the words were changed" }, FIRST);
+  await drafts.save({ ...draft, attachments: [picture("NEW")] }, FIRST);
+  await drafts.save({ ...draft, prompt: "", attachments: [] }, FIRST);
+  expect(await onDisk()).toContain(pictures);
+  expect((await onDisk()).filter((name) => name.includes("draft.json"))).toEqual([]);
+  expect(logged.mock.calls.flatMap(({ arguments: given }) => given).join()).not.toContain(SECRET);
+});
 
 test("the asked folder comes first, then the newest, and only there means only there", async () => {
   mock.timers.enable({ apis: ["Date"] });
@@ -129,7 +372,7 @@ test("the asked folder comes first, then the newest, and only there means only t
     mock.timers.tick(1_000);
     await drafts.save(draft, FIRST);
   }
-  const asked = async (input: object) => (await take(opened(), input))?.draftId;
+  const asked = async (from: object) => (await take(opened(), from))?.draftId;
   expect(await asked({ rootWorkspaceId: "here" })).toBe(here.draftId);
   expect(await asked({ rootWorkspaceId: "here", onlyThere: true })).toBe(here.draftId);
   expect(await asked({ rootWorkspaceId: "nowhere" })).toBe(newest.draftId);
@@ -146,7 +389,8 @@ test("a draft is with one window until that window closes or shows another", asy
   // Asking again gives up the one it had, so a page that was loaded again finds it.
   expect((await take(drafts))?.draftId).toBe(draft.draftId);
   await drafts.save(written({ prompt: "" }), FIRST);
-  expect((await drafts.take(anywhere, SECOND, () => true))?.draftId).toBe(draft.draftId);
+  const other = await drafts.take({ onlyThere: false }, SECOND, () => true);
+  expect(other?.draftId).toBe(draft.draftId);
 });
 
 test("a message whose thread is being started is not offered again unless that fails", async () => {
@@ -167,50 +411,6 @@ test("a message whose thread is being started is not offered again unless that f
   await expect(start).rejects.toThrow("No thread");
   await settling;
   expect((await take(drafts))?.draftId).toBe(draft.draftId);
-});
-
-for (const arrives of [true, false]) {
-  test(`a message sent as the app ends ${arrives ? "is only in its thread" : "that never arrived is a draft again"}`, async () => {
-    const drafts = opened();
-    const draft = written({ attachments: [picture] });
-    await drafts.save(draft, FIRST);
-    await drafts.markSent(draft.draftId, thread);
-    // Until it has arrived it is neither offered nor gone.
-    await drafts.removeArrived({ ...thread, sessionId: "another" });
-    expect(await take(drafts)).toBeUndefined();
-    if (arrives) arrived.add(thread.sessionId);
-    // The first is a normal quit, which looks once more. The second is one that was killed.
-    if (arrives) {
-      await cp(root(), join(home, "copy"), { recursive: true });
-      await drafts.settled();
-      expect(await onDisk()).toEqual([]);
-      await cp(join(home, "copy"), root(), { recursive: true });
-    } else await drafts.settled();
-    expect(await take(opened())).toEqual(arrives ? undefined : draft);
-    expect((await onDisk()).length > 0).toBe(!arrives);
-  });
-}
-
-test("damaged files cost no other draft, no text, and are not written to the log", async () => {
-  const logged = mock.method(console, "error", () => {});
-  const drafts = opened();
-  const [good, damaged] = [written({ attachments: [picture] }), written()];
-  await drafts.save(good, FIRST);
-  await drafts.save(damaged, FIRST);
-  await writeFile(join(root(), damaged.draftId, "draft.json"), `{"prompt": "${SECRET}`);
-  await writeFile(join(root(), good.draftId, "attachments.json"), `["${SECRET}`);
-  // Left by an app that was killed in its first save.
-  const half = join(root(), randomUUID());
-  await mkdir(half);
-  await writeFile(join(half, "draft.json.1.tmp"), SECRET);
-
-  const after = opened();
-  expect(await take(after)).toEqual({ ...good, attachments: [] });
-  expect(await onDisk()).toContain(join(damaged.draftId, "draft.json"));
-  expect(await onDisk()).not.toContain(join(half.slice(root().length + 1)));
-  const lines = logged.mock.calls.map(({ arguments: words }) => words.map(String).join(" "));
-  expect(lines).toHaveLength(2);
-  expect(lines.join("\n")).not.toContain(SECRET);
 });
 
 test("a very long first message is kept whole", async () => {
