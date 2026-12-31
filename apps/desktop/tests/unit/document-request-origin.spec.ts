@@ -38,8 +38,9 @@ function fixture(status: "idle" | "running") {
     SessionDriver,
     "sendUserMessage" | "changeQueuedMessages" | "holdQueuedMessage"
   > = {
-    async sendUserMessage(...args) {
-      sends.push(structuredClone(args));
+    async sendUserMessage(ref, { onKept, ...message }) {
+      sends.push(structuredClone([ref, message]));
+      await onKept?.(() => undefined);
     },
     async changeQueuedMessages(ref, change) {
       const messages = change(queue(ref));
