@@ -2324,3 +2324,47 @@ for (const route of ["direct", "delegated"]) {
     });
   }
 }
+
+for (const route of ["direct", "delegated"]) {
+  test(`${route} Pi replay preserves a leading BOM across quoted retries`, async () => {
+    const first = "type: \uFEFFdraft";
+    const other = 'type "draft"';
+    const steps = [look, act(first), look, act(other), act('write "\uFEFFdraft"')];
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: steps }
+        : { chat: steps }),
+      freefall: ([line]) => {
+        if (line === first) throw new Error("Lost acknowledgement");
+      },
+      answer: async () => false,
+    });
+    try {
+      await pi.session.prompt("Test the edit.");
+      expect(pi.steps.filter((step) => step !== "look")).toEqual([first, other]);
+      expect(pi.asked).toHaveLength(1);
+      expect(pi.asked[0]).toContain("repeat");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
+  test(`${route} Pi controller click spacing keeps the later frame and replay check`, async () => {
+    const batch = ["click 20\u001c30", "click 80 30\u0085left"];
+    const steps = [look, act(...batch), act("click 20 30", "click 80 30")];
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: steps }
+        : { chat: steps }),
+      answer: async () => false,
+    });
+    try {
+      await pi.session.prompt("Test the pair.");
+      expect.soft(pi.steps).toEqual(["look", batch.join("; "), "look", "look"]);
+      expect.soft(pi.asked).toHaveLength(1);
+      expect.soft(pi.asked[0]).toContain("repeat");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}

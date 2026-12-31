@@ -18,9 +18,10 @@ function isClick(verb: string): boolean {
 function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): string | undefined {
   // Element numbers are local to a frame. A later #3 can mean a different control.
   if (!isClick(verb)) return;
-  const click = /^\(?\s*([+-]?\d+(?:\.\d+)?)[\s,]+([+-]?\d+(?:\.\d+)?)(?=$|[\s,;)#])/u.exec(
-    args.normalize("NFKC"),
-  );
+  const click =
+    /^\(?[\p{White_Space}\u001c-\u001f]*([+-]?\d+(?:\.\d+)?)[\p{White_Space}\u001c-\u001f,]+([+-]?\d+(?:\.\d+)?)(?=$|[\p{White_Space}\u001c-\u001f,;)#])/u.exec(
+      args.normalize("NFKC"),
+    );
   if (!click) return;
   // Freefall converts a fractional JPEG coordinate to the nearest pixel, with ties to even.
   const pixel = (n: number) => (Math.abs(n % 1) === 0.5 ? 2 * Math.round(n / 2) : Math.round(n));
@@ -96,18 +97,20 @@ function actLines({ toolName, input }: ToolCallEvent | ToolResultEvent): string[
 // number is frame-local and may have changed before the next attempt.
 function payloads(args: string) {
   const element = /^#\p{Nd}{1,6}/u.exec(args);
+  // Freefall strips Python whitespace, which includes NEL and the ASCII separators but leaves a BOM.
+  const leading = /^[\p{White_Space}\u001c-\u001f]+/u;
   const tail = args
     .slice(element?.[0].length ?? 0)
-    .replace(/^[\s\u0085\u001c-\u001f]+/, "")
+    .replace(leading, "")
     .replace(/[“”„]/g, '"')
     .replace(/[‘’]/g, "'");
   const colon = tail.startsWith(":");
-  const text = colon ? tail.slice(1).replace(/^[\s\u0085\u001c-\u001f]+/, "") : tail;
+  const text = colon ? tail.slice(1).replace(leading, "") : tail;
   // Only an element edit can echo the controller's role/name after its
   // quoted value. On ordinary edits all words between the outer quotes count.
   if (element) {
     const echoed =
-      /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')[\s\u0085\u001c-\u001f]+on [a-z][a-z ]{0,40}?(?: (?:in )?"(?:[^"\\]|\\.)*")?(?:\s*\([^()\r\n]{1,300}\))?$/s.exec(
+      /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')[\p{White_Space}\u001c-\u001f]+on [a-z][a-z ]{0,40}?(?: (?:in )?"(?:[^"\\]|\\.)*")?(?:[\p{White_Space}\u001c-\u001f]*\([^()\r\n]{1,300}\))?$/su.exec(
         text,
       );
     // Some controllers test for a field echo before consuming the colon.

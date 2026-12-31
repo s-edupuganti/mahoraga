@@ -2478,3 +2478,45 @@ test("a lost release never needs approval to release again, even without a UI", 
     expect(h.asked).toEqual([]);
   }
 });
+
+test("controller text spacing preserves leading BOM and element echo boundaries", async () => {
+  for (const [first, same, different] of [
+    ["type \uFEFFdraft", 'write "\uFEFFdraft"', "write draft"],
+    ["type: \uFEFFdraft", 'write "\uFEFFdraft"', "write draft"],
+    ['type #3 "draft"\u001fon textfield "Title"\u001f(ok)', "write draft", 'write "other"'],
+    [
+      'type #3 "draft"\uFEFFon textfield "Title"',
+      "write 'draft\"\uFEFFon textfield \"Title'",
+      "write draft",
+    ],
+  ]) {
+    for (const [issued, retry] of [
+      [first, same],
+      [same, first],
+    ]) {
+      const h = await load("drive");
+      h.setAnswer(false);
+      const input = { lines: [issued] };
+      expect(await h.call(screen("act"), input)).toBeUndefined();
+      await h.result(screen("act"), input, "lost", true);
+      expect.soft(await acknowledged(h, [different]), issued).toBeUndefined();
+      expect.soft(isHeld(await h.call(screen("act"), { lines: [retry] })), issued).toBe(true);
+      expect.soft(h.asked).toHaveLength(1);
+    }
+  }
+});
+
+test("controller click spacing cannot hide a repeated batch after a full receipt", async () => {
+  for (const gap of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"]) {
+    for (const last of ["click 80" + gap + "30", "click 80 30" + gap + "left"]) {
+      const h = await load("drive");
+      h.setAnswer(false);
+      await h.result(screen("observe"), {}, '{"mode":"drive"}');
+      expect(await acknowledged(h, ["click 20 30", last])).toBeUndefined();
+      expect
+        .soft(isHeld(await h.call(screen("act"), { lines: ["click 20 30", "click 80 30"] })), last)
+        .toBe(true);
+      expect.soft(h.asked[0]).toContain("repeat");
+    }
+  }
+});

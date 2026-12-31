@@ -193,7 +193,7 @@ function needsLaterLook(lines: readonly string[]): boolean {
       ({ verb, args }) =>
         // Freefall requires coordinates for a double click. An element id presses once.
         (verb === "click" || (verb === "double" && !args.startsWith("#"))) &&
-        /^(?:#\d+|-?\p{Nd}+(?:\.\p{Nd}+)?[\s,]+-?\p{Nd}+(?:\.\p{Nd}+)?)(?:\s+(?:left|right))?$/iu.test(
+        /^(?:#\d+|-?\p{Nd}+(?:\.\p{Nd}+)?[\p{White_Space}\u001c-\u001f,]+-?\p{Nd}+(?:\.\p{Nd}+)?)(?:[\p{White_Space}\u001c-\u001f]+(?:left|right))?$/iu.test(
           args,
         ),
     )
