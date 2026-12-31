@@ -47,8 +47,11 @@ test("a folder nobody uses any more is removed with all in it, but not what its 
   mkdirSync(elsewhere);
   writeFileSync(join(elsewhere, "theirs"), "x");
   symlinkSync(elsewhere, join(folder.path, "link"));
+  const start = performance.now();
   removeQuietFolders([folder]);
   expect(existsSync(folder.path)).toBe(false);
+  // It looks twice, with time in between for anyone who still writes.
+  expect(performance.now() - start).toBeGreaterThan(95);
   expect(readdirSync(elsewhere)).toEqual(["theirs"]);
 });
 
@@ -249,6 +252,12 @@ test("a run that is killed leaves the folder it was using", async () => {
   };
   await expect.poll(alive, { timeout: 40_000 }).toBe(false);
   expect(cut()).toBeDefined();
+});
+
+test("a test whose process ends in the middle leaves its folder", async () => {
+  const body = `test("ends", () => { temporaryFolder("cut-"); process.exit(0); });`;
+  await playwright({ a: body }).ended;
+  expect(left()).toEqual(["cut"]);
 });
 
 /** Runs one file with `node --test`. */
