@@ -133,7 +133,7 @@ test("a long text is cut into pieces between whole characters, and stays the sam
   expect(cut("")).toEqual([""]);
   expect(cut("ls\nrm x")).toEqual(["ls\nrm x"]);
   // The words stay whole, and so does a mark with its number.
-  expect(cut("word ".repeat(10_000)).every((piece) => piece.endsWith("word "))).toBe(true);
+  expect(cut("a word ".repeat(7_000)).every((piece) => /^(a word )+$/.test(piece))).toBe(true);
   expect(cut(`ls${"\u200b".repeat(50_000)}`)).toEqual(["ls", "\u200b".repeat(50_000)]);
   // One letter with more accents than a piece can hold: its pairs still stay whole.
   const heap = `a${"\u{1d167}".repeat(30_000)}`;

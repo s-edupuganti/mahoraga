@@ -511,6 +511,7 @@ test("a title that is still being drawn says all the while that it goes on", asy
   await expect(title).toBeFocused();
   await window.keyboard.press("End");
   await expect.poll(left).toBeLessThanOrEqual(1);
+  await expectStillPending();
   await expect(goesOn).toBeVisible();
   await drawAllPieces();
   await ready(true);
@@ -1232,20 +1233,24 @@ test("a no pressed twice is one no, and a no of its own needs no wait", async ()
 test("clicking on and on, as at an app that seems stuck, says nothing more until a pause", async () => {
   await resize(1000, 800, 1);
   const question = { kind: "confirm", value: "Go on?" } as const;
-  for (const [every, isRun] of [
-    [120, true],
-    [400, false],
+  for (const [every, isRun, where] of [
+    [120, true, yes()],
+    [400, false, yes()],
+    // The buttons of the next question can be somewhere else.
+    [120, true, body()],
   ] as const) {
     await ask({ ...question, title: "One" }, { ...question, title: "Two" });
     await ready(true);
     const place = await middleOf(yes());
+    const goesOn = await middleOf(where);
     const until = Date.now() + 2_500;
-    let clicks = 0;
+    let clicks = 1;
+    await clickAt(place);
     while (Date.now() < until) {
+      await window.waitForTimeout(every);
       clicks += 1;
       // The Mac counts on when they come quickly.
-      await clickAt(place, isRun ? clicks : 1);
-      await window.waitForTimeout(every);
+      await clickAt(goesOn, isRun ? clicks : 1);
     }
     await ready(false);
     await expectNoAnswer("Two");
