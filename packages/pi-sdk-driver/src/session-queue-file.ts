@@ -1,6 +1,7 @@
 import {
   closeSync,
   fsyncSync,
+  mkdirSync,
   openSync,
   readFileSync,
   renameSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { uptime } from "node:os";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionAttachment, SessionQueuedMessage } from "@pi-gui/session-driver";
 import { isDamaged } from "./session-history.js";
@@ -65,6 +66,8 @@ export function saveQueue(sessionFile: string, { leaving, waiting }: KeptMessage
     return;
   }
   try {
+    // It can have been deleted together with the thread, which comes back with its next message.
+    mkdirSync(dirname(file), { recursive: true });
     // Only for this person: the messages can hold anything, and pictures too.
     const handle = openSync(next, "w", 0o600);
     try {

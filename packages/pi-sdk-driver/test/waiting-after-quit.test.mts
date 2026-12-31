@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import fs, { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import fs, {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { stat, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -363,6 +370,28 @@ await test("a message that is in the box again, or was refused, does not wait as
   await thread.restart();
   assert.deepEqual(thread.left(), []);
 });
+
+for (const gone of ["file", "folder"])
+  await test(`a thread whose ${gone} was deleted takes a message from the box, and is there again with what waits`, async (t) => {
+    const thread = await working(t);
+    thread.answer.release();
+    await thread.second;
+    await thread.idle();
+    const file = await thread.file();
+    rmSync(gone === "file" ? file : dirname(file), { recursive: true });
+    const answer = pause(t);
+    thread.whenAsked(answer.here);
+    const { sent } = fromBox(thread, "Third");
+    sent.catch(() => undefined);
+    await answer.arrived;
+    await thread.queue("A", { id: "a" });
+    await thread.restart({ killed: true });
+    assert.deepEqual(thread.left(), [["A", "notSent"]]);
+    const said = thread.said();
+    assert.deepEqual(said.slice(0, -1), ["First", "Answer 1", "Second", "Answer 2"]);
+    // Pi adds that it cannot use this picture.
+    assert.match(said.at(-1)!, /^Third/);
+  });
 
 await test("an extension's new thread gets what waits, and the one that was left has it no more", async (t) => {
   const thread = await working(t, (pi) => {
