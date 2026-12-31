@@ -9,6 +9,18 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { freePort, launchWithPreload, runBeforeApp } from "../helpers/run-before-app";
 
+/** A held program never goes on by itself, so whatever a test does, none outlives it. */
+const held = new Set<ChildProcess>();
+test.afterEach(async () => {
+  for (const child of held) {
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    const ended = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await ended;
+  }
+  held.clear();
+});
+
 /** Node holds a program at its first line in the same way as Electron holds a packaged app. */
 async function startHeld(preload: string) {
   const folder = await mkdtemp(join(tmpdir(), "run-before-app-"));
@@ -19,6 +31,7 @@ async function startHeld(preload: string) {
   const child = spawn(process.execPath, [`--inspect-brk=${port}`, program], {
     stdio: ["ignore", "pipe", "ignore"],
   });
+  held.add(child);
   let output = "";
   child.stdout.on("data", (data: Buffer) => (output += data.toString()));
   const ended = new Promise((resolve) => child.once("close", resolve));
@@ -33,10 +46,8 @@ test("the file runs before the first line of the program, which then goes on", a
 });
 
 test("a file that fails is an error", async () => {
-  const { port, file, child, ended } = await startHeld(`throw new Error("broken file");`);
+  const { port, file } = await startHeld(`throw new Error("broken file");`);
   await expect(runBeforeApp(port, file)).rejects.toThrow(/broken file/);
-  child.kill("SIGKILL");
-  await ended;
 });
 
 test("without anybody listening it gives up at the limit", async () => {
@@ -93,7 +104,7 @@ test("a program that was held is given back running, and has ended when its file
   const app = await launchWithPreload(
     () => Promise.resolve({ process: () => good.child }),
     good.file,
-    5_000,
+    undefined,
     good.port,
   );
   await good.ended;
@@ -104,7 +115,7 @@ test("a program that was held is given back running, and has ended when its file
     launchWithPreload(
       () => Promise.resolve({ process: () => bad.child }),
       bad.file,
-      5_000,
+      undefined,
       bad.port,
     ),
   ).rejects.toThrow(/broken file/);
@@ -152,8 +163,9 @@ async function debuggerThat(
   };
 }
 
-for (const [what, answer, error] of [
-  ["never opens its connection", "waits", /within 500 ms/],
+// Only the first runs into its limit. The others keep the usual one, which a busy computer can meet.
+for (const [what, answer, error, limitMs] of [
+  ["never opens its connection", "waits", /within 500 ms/, 500],
   [
     "refuses a request",
     () => ({ error: { message: "not now" } }),
@@ -174,7 +186,7 @@ for (const [what, answer, error] of [
   test(`a debugger that ${what} is an error in time`, async () => {
     const { port, close } = await debuggerThat(answer);
     try {
-      await expect(runBeforeApp(port, "/some.cjs", 500)).rejects.toThrow(error);
+      await expect(runBeforeApp(port, "/some.cjs", limitMs)).rejects.toThrow(error);
     } finally {
       close();
     }
