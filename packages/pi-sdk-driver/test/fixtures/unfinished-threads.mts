@@ -58,12 +58,15 @@ const THREADS: Readonly<Record<string, readonly Reply[]>> = {
 };
 export const threadNames = Object.keys(THREADS);
 
-/** A run to its end, with a step that a person allows late and one that is refused. */
-const WHOLE_RUN: readonly Reply[] = [
-  ["first", "allowed", "refused"].map((id) => run(id, `echo ${id} >> begun.txt`)),
-  [run("next", "echo next >> begun.txt")],
-  [{ type: "text", text: "Done." }],
-];
+/** Runs to their end. */
+const MORE: typeof THREADS = {
+  // With a step that a person allows late and one that is refused.
+  "whole run": [
+    ["first", "allowed", "refused"].map((id) => run(id, `echo ${id} >> begun.txt`)),
+    [run("next", "echo next >> begun.txt")],
+  ],
+  "two steps": [["one", "two"].map((id) => run(id, "echo x >> both.txt"))],
+};
 
 /** The app's driver on the folders of one test, with a model that follows THREADS. */
 export function openDriver(root: string) {
@@ -100,6 +103,12 @@ export function openDriver(root: string) {
   const never = () => new Promise<undefined>(() => {});
   // An edit that was made but not reported, and a question nobody has answered yet.
   const holds: ExtensionFactory = (pi) => {
+    pi.registerCommand("fresh", {
+      description: "Goes on in a new thread",
+      handler: async (_text, ctx) => {
+        await ctx.newSession();
+      },
+    });
     pi.on("tool_result", ({ toolCallId }) => {
       if (toolCallId !== "edit") return;
       reached.add("a file edit");
@@ -127,9 +136,7 @@ export function openDriver(root: string) {
       ? [run("long", "echo ours > long.txt; sleep 60")]
       : goesOn
         ? [{ type: "text", text: "Going on." }]
-        : ((name === "whole run" ? WHOLE_RUN : THREADS[name!])?.[answers] ?? [
-            { type: "text", text: "Done." },
-          ]);
+        : ((MORE[name!] ?? THREADS[name!])?.[answers] ?? [{ type: "text", text: "Done." }]);
     const stream = createAssistantMessageEventStream();
     const content = next === "cut" ? [{ type: "text" as const, text: "The first half" }] : next;
     const reason = content.some(({ type }) => type === "toolCall") ? "toolUse" : "stop";
@@ -152,12 +159,18 @@ export function openDriver(root: string) {
     return stream;
   };
   let runtimes = 0;
+  let failsNext = false;
+  let last: AgentSessionRuntime | undefined;
   const driver = new PiSdkDriver({
     agentDir,
     catalogFilePath: join(root, "catalogs.json"),
     readMachineId: async () => "this-mac",
     createAgentSessionRuntimeImpl: async (options) => {
       runtimes += 1;
+      if (failsNext) {
+        failsNext = false;
+        throw new Error("No runtime for once");
+      }
       const runtime = await createAgentSessionRuntimeWithNpmFallback({
         ...options,
         resourceLoaderOptions: {
@@ -167,6 +180,7 @@ export function openDriver(root: string) {
         },
       });
       runtime.session.agent.streamFunction = streamFunction;
+      last = runtime;
       return runtime;
     },
   });
@@ -183,6 +197,11 @@ export function openDriver(root: string) {
     histories,
     file,
     runtimes: () => runtimes,
+    failNextRuntime: () => {
+      failsNext = true;
+    },
+    /** The thread that was opened last, as it is in memory. */
+    opened: () => last!.session.sessionManager,
     create,
     start: async (name: string): Promise<SessionRef> => {
       const ref = await create(name);

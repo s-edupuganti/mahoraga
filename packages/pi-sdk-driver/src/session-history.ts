@@ -19,7 +19,7 @@ import {
   SessionManager,
   type SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
-import { setPiSessionEntries } from "./compat/pi-session-entries.js";
+import { appendPiSessionTo, setPiSessionEntries } from "./compat/pi-session-entries.js";
 import { cannotGoOn } from "./disk-errors.js";
 import { readSessionFileSchemaVersion, RUNTIME_SCHEMA_VERSION } from "./session-schema.js";
 
@@ -65,12 +65,16 @@ export async function viewSession(file: string): Promise<SessionManager> {
   await upgradeOlderFile(file).catch((error: unknown) => {
     console.warn("[pi-sdk-driver] an older session was not brought up to date:", error);
   });
-  return sessionInMemory(file);
+  return inMemory(readHistory(file));
 }
 
-/** The thread in this file for going on with it. New entries are added at the end of the file. */
-export async function openSession(file: string): Promise<SessionManager> {
-  await upgradeOlderFile(file);
+/**
+ * The thread in this file for going on with it. New entries are added at the end of the file.
+ * Opening can write to it too, so `check` is called right before that. It throws to prevent it.
+ */
+export async function openSession(file: string, check?: () => void): Promise<SessionManager> {
+  await upgradeOlderFile(file, check);
+  check?.();
   let manager: SessionManager;
   try {
     manager = SessionManager.open(file);
@@ -84,8 +88,30 @@ export async function openSession(file: string): Promise<SessionManager> {
   return manager;
 }
 
-const sessionInMemory = (file: string) =>
-  SessionManager.inMemory(undefined, undefined, readHistory(file).entries);
+/**
+ * The same, also when nothing can be added to the file right now. Pi first ends a last line that was
+ * cut off, and fails when there is no room for that one character. Only for a thread whose new
+ * entries are kept until they can be saved.
+ */
+export async function openForAdding(file: string, check: () => void): Promise<SessionManager> {
+  try {
+    return await openSession(file, check);
+  } catch (error) {
+    const { cause } = error as { readonly cause?: { readonly code?: unknown } };
+    if (cause?.code === undefined) throw error;
+    const history = readHistory(file);
+    const manager = inMemory(history);
+    appendPiSessionTo(manager, file);
+    filled.set(manager, file);
+    unreadableIn.set(manager, history.unreadable);
+    return manager;
+  }
+}
+
+function inMemory({ entries }: History): SessionManager {
+  const header = entries.find((entry) => entry.type === "session");
+  return SessionManager.inMemory(header?.cwd, undefined, entries);
+}
 
 /** A copy of the whole thread for another folder. */
 export function forkSession(file: string, targetCwd: string): SessionManager {
@@ -414,9 +440,10 @@ function entryIn(text: string): FileEntry | undefined {
  * kill at that moment would lose the thread. So the new file is written next to it and takes its
  * place only when it is whole, and the original stays under a name that Pi does not list.
  */
-async function upgradeOlderFile(file: string): Promise<void> {
+async function upgradeOlderFile(file: string, check?: () => void): Promise<void> {
   const version = await readSessionFileSchemaVersion(file);
   if (version === undefined || version >= RUNTIME_SCHEMA_VERSION) return;
+  check?.();
   const { entries } = readHistory(file);
   // Another opening can have done it during the wait. From here on, nothing waits.
   if (entries[0]?.type !== "session" || (entries[0].version ?? 1) !== version) return;

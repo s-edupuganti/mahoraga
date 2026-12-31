@@ -23,6 +23,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { OpenRuns, openRunPath, processStart } from "../dist/open-runs.js";
 import { viewSession } from "../dist/session-history.js";
+import { makeReady } from "../dist/session-saving.js";
 import { transcriptFromSession } from "../dist/session-supervisor-utils.js";
 import {
   buildOwnLease,
@@ -114,7 +115,12 @@ function thread(
   );
   hold(file);
   const saved = readFileSync(file, "utf8");
-  const settle = (by = runs) => by.settle(file, manager.getSessionId());
+  // What comes between this and the first entry in the app is a part of it.
+  const settle = async (by = runs) => {
+    const opened = await by.settle(file, manager.getSessionId());
+    makeReady(opened);
+    return opened;
+  };
   const open = async (by = runs) => {
     const opened = await settle(by);
     const now = readFileSync(file, "utf8");
@@ -411,7 +417,8 @@ await test("a cut-off thread opens on a full disk, and its words are saved once 
 async function waitingThread(t: TestContext, room = 40) {
   const limit = limitedDisk(t);
   const made = thread((manager) => {
-    manager.appendMessage(user("Do both"));
+    // Longer than what is remembered of its end.
+    manager.appendMessage(user("Do both. ".repeat(1_000)));
     manager.appendMessage(assistant(["a", "b"]));
   });
   limit(room);
@@ -454,6 +461,11 @@ await test("what waited is not saved into a file that changed or was taken over 
       (file: string) => writeFileSync(file, readFileSync(other(), "utf8").padEnd(20_000, " ")),
     ],
     [
+      "only its first line names another thread",
+      (file: string, id: string) =>
+        writeFileSync(file, readFileSync(file, "utf8").replace(id, "x".repeat(id.length))),
+    ],
+    [
       "it was put back from a copy",
       (file: string) => {
         writeFileSync(`${file}.copy`, readFileSync(file));
@@ -476,7 +488,7 @@ await test("what waited is not saved into a file that changed or was taken over 
   ] as const) {
     await t.test(name, async (t) => {
       const { file, opened } = await waitingThread(t);
-      change(file);
+      change(file, opened.getSessionId());
       const read = () => (existsSync(file) ? readFileSync(file, "utf8") : "none");
       const before = read();
       for (const text of ["Go on", "And now?"]) {
@@ -598,13 +610,30 @@ await test("nothing is believed from a mark that is wrong in any part", async (t
   }
 });
 
+await test("what is written while the file is swapped does not count as saved", async (t) => {
+  const { file, opened } = await waitingThread(t);
+  const other = thread((manager) => manager.appendMessage(user("Another thread")));
+  const { appendFileSync } = fs;
+  t.mock.method(fs, "appendFileSync", (target: number, text: string) => {
+    appendFileSync(target, text);
+    renameSync(other.file, file);
+  });
+  syncBuiltinESMExports();
+  assert.throws(() => opened.appendMessage(user("Go on")), CHANGED);
+  assert.equal(readFileSync(file, "utf8"), other.saved);
+  assert.ok(existsSync(openRunPath(file)), "its words are still not saved");
+});
+
 await test("a thread that changed hands or files while it was opened is not opened", async (t) => {
   const pending = (manager: SessionManager) => {
     manager.appendMessage(user("Send it"));
     manager.appendMessage(assistant(["a"]));
   };
   const ANOTHER = /its file belongs to another chat now/;
-  const swap = (file: string) => renameSync(thread(pending).file, file);
+  const swap = (file: string) => {
+    const other = thread(pending);
+    writeFileSync(file, `${other.saved}{"type":"message","id":"half`);
+  };
   const changes = [
     ["another copy took it over", (file: string) => hold(file, OTHER_APP), /held by pi-gui/],
     ["its lock is gone", (file: string) => rmSync(sessionLeasePath(file)), /its lock was lost/],
@@ -626,7 +655,9 @@ await test("a thread that changed hands or files while it was opened is not open
     for (const marked of [true, false]) {
       for (const when of ["before it is opened", "while it is opened"]) {
         await t.test(`${name}, ${when}${marked ? "" : ", without a mark"}`, async (t) => {
-          const { file, settle } = thread(pending);
+          const { file, saved, settle } = thread(pending);
+          // Pi ends such a line when it opens the file, and that is a write too.
+          writeFileSync(file, `${saved}{"type":"message","id":"half`);
           if (!marked) rmSync(openRunPath(file));
           const mark = () =>
             existsSync(openRunPath(file)) && readFileSync(openRunPath(file), "utf8");

@@ -11,10 +11,9 @@ import {
   type SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { isMissingFileError } from "@pi-gui/catalogs/node";
-import { openForAdding } from "./compat/pi-session-additions.js";
-import { openSession, viewSession } from "./session-history.js";
+import { openForAdding, openSession, viewSession } from "./session-history.js";
 import { leaseHeldBy, SessionLeasedError, type LeaseIdentity } from "./session-lease.js";
-import { hasUnsavedEntries, keepUnsavedEntries, type SessionHolder } from "./session-saving.js";
+import { closeOthers, hasUnsavedEntries, makeReady, type SessionHolder } from "./session-saving.js";
 import { sessionIdIn } from "./session-schema.js";
 
 /**
@@ -54,7 +53,7 @@ interface Run {
   /** Whether each step passes the driver's extension before it begins. */
   readonly seesSteps: boolean;
   /** The steps of the newest reply, once Pi got to them. */
-  readonly steps: Map<string, StepState>;
+  steps: Map<string, StepState>;
   leaf?: string | undefined;
   self?: LeaseIdentity;
 }
@@ -152,8 +151,6 @@ export function stepsUnderWay(thread: object): StepsUnderWay | undefined {
 
 export class OpenRuns {
   private readonly running = new Map<string, Run>();
-  /** Threads whose words are not saved yet, for want of room. Their old mark has to stay. */
-  private readonly unsaved = new Map<string, () => boolean>();
   private began: string | undefined;
 
   constructor(
@@ -190,7 +187,7 @@ export class OpenRuns {
       // Whatever still runs can no longer be saved, though this app goes on.
       this.running.delete(file);
       underWay.delete(sessionManager);
-      run.leaf = sessionManager.getLeafId() ?? undefined;
+      updateLeaf(run, sessionManager);
       this.save(sessionManager, run, { closed: true });
     });
   };
@@ -210,14 +207,23 @@ export class OpenRuns {
       case "agent_settled":
         this.running.delete(file);
         underWay.delete(sessionManager);
-        if (run.self && !this.isUnsaved(file) && mayTouch(file, run.self)) removeMark(file);
+        // While its end is not saved, only the mark knows that a step ran.
+        if (run.self && !hasUnsavedEntries(sessionManager) && mayTouch(file, run.self)) {
+          removeMark(file);
+        }
         return;
       case "message_end":
-      case "compaction_end":
-        if (event.type === "message_end" && event.message.role === "assistant") {
-          run.steps.clear();
-          const { content } = event.message;
-          const calls = content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
+      case "compaction_end": {
+        const { steps: before } = run;
+        const reply =
+          event.type === "message_end" && event.message.role === "assistant"
+            ? event.message
+            : undefined;
+        if (reply) {
+          run.steps = new Map();
+          const calls = reply.content.flatMap((part) =>
+            part.type === "toolCall" ? [part.id] : [],
+          );
           const steps = new Map<string, StepNow>();
           for (const id of calls) {
             steps.set(id, { calls: (steps.get(id)?.calls ?? 0) + 1, over: 0 });
@@ -230,11 +236,14 @@ export class OpenRuns {
           .then((self) => {
             if (this.running.get(file) !== run) return;
             run.self = self;
-            run.leaf = sessionManager.getLeafId() ?? undefined;
+            updateLeaf(run, sessionManager);
+            // A reply that found no room starts no steps, and the mark is still about the one before.
+            if (reply && hasUnsavedEntries(sessionManager)) run.steps = before;
             this.save(sessionManager, run);
           })
           .catch((error: unknown) => console.warn("[pi-sdk-driver] marking a run failed:", error));
         return;
+      }
       case "tool_execution_start":
         if (event.parentToolCallId === undefined) {
           this.prepares(sessionManager, run, event.toolCallId);
@@ -294,8 +303,9 @@ export class OpenRuns {
     { flush = false, closed = false } = {},
   ): boolean {
     const file = thread.getSessionFile()!;
-    if (!self?.machineId || !self.token || !leaf || this.isUnsaved(file)) return false;
-    if (!mayTouch(file, self)) return false;
+    if (!self?.machineId || !self.token || !leaf || !mayTouch(file, self)) return false;
+    // The mark of a run before this one stays until what it says of that run is saved.
+    if (hasUnsavedEntries(thread) && markOf(file, self) === "other") return false;
     const inState = (wanted: StepState) =>
       [...steps].flatMap(([id, state]) => (state === wanted ? [id] : []));
     const waiting = inState("waiting");
@@ -318,12 +328,6 @@ export class OpenRuns {
       console.warn("[pi-sdk-driver] marking a run failed:", error);
       return false;
     }
-  }
-
-  private isUnsaved(file: string): boolean {
-    if (this.unsaved.get(file)?.()) return true;
-    this.unsaved.delete(file);
-    return false;
   }
 
   /** Not waited for: a mark without it only says less, should its number be taken over. */
@@ -350,17 +354,18 @@ export class OpenRuns {
    * whoever gets it writes to it.
    */
   async settle(file: string, sessionId: string): Promise<SessionManager> {
+    // What an earlier copy could not save belongs before this one reads the file.
+    closeOthers(file);
     const self = await this.options.identity();
     const mark = await this.lostRun(file);
-    checkOwner(file, sessionId, self);
-    const opened = await (mark ? openForAdding(file) : openSession(file));
-    checkOwner(file, sessionId, self);
+    const check = () => checkOwner(file, sessionId, self);
+    const opened = await (mark ? openForAdding(file, check) : openSession(file, check));
+    check();
     if (opened.getSessionId() !== sessionId) throw new Error(ANOTHER_THREAD);
     if (mark?.session !== sessionId) return opened;
-    keepUnsavedEntries(opened, this.options.holder);
+    makeReady(opened, this.options.holder);
     addLostWords(opened, mark);
-    this.unsaved.set(file, () => hasUnsavedEntries(opened));
-    if (!this.isUnsaved(file)) removeMark(file);
+    if (!hasUnsavedEntries(opened)) removeMark(file);
     return opened;
   }
 
@@ -503,6 +508,11 @@ function mayTouch(file: string, self: LeaseIdentity): boolean {
   return holder === "us" || (holder === "nobody" && mark === "none");
 }
 
+/** The last entry that certainly is in the file. */
+function updateLeaf(run: Run, thread: Pick<SessionManager, "getSessionFile" | "getLeafId">): void {
+  if (!hasUnsavedEntries(thread)) run.leaf = thread.getLeafId() ?? undefined;
+}
+
 const ANOTHER_THREAD =
   "This chat cannot go on, because its file belongs to another chat now. The file was left as it is.";
 
@@ -529,8 +539,9 @@ function addLostWords(thread: SessionManager, mark: RunMark): void {
   const last = branch.findIndex(({ id }) => id === mark.leaf);
   if (last < 0) return;
   const since = branch.slice(last + 1).filter((entry) => roleOf(entry) !== undefined);
-  // Someone went on with the thread, so what came before is no longer open.
-  if (!since.every(isLostWords)) return;
+  // Someone went on with the thread, so what came before is no longer open. Results are the run's own:
+  // there was no room for the others.
+  if (!since.every((entry) => isLostWords(entry) || isResult(entry))) return;
 
   const spoken = branch.filter((entry) => roleOf(entry) !== undefined);
   const lost = unansweredCalls(spoken);
@@ -578,6 +589,10 @@ function replyWasDue(spoken: readonly SessionEntry[]): boolean {
 /** Who speaks in an entry; undefined for one that is not part of the conversation. */
 function roleOf(entry: SessionEntry): string | undefined {
   return sessionEntryToContextMessages(entry).find(({ role }) => role !== "system")?.role;
+}
+
+function isResult(entry: SessionEntry): boolean {
+  return entry.type === "message" && entry.message.role === "toolResult";
 }
 
 function isLostWords(entry: SessionEntry): boolean {

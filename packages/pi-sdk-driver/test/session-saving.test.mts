@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { closeSaving, keepUnsavedEntries } from "../dist/session-saving.js";
+import {
+  closeSaving,
+  hasUnsavedEntries,
+  keepUnsavedEntries,
+  makeReady,
+} from "../dist/session-saving.js";
 
 const user = (text: string) => ({ role: "user" as const, content: text, timestamp: 1 });
 
@@ -161,8 +166,16 @@ await test("a new thread that got no lease on a full disk is saved while nothing
     ["it got its lease since", "us", undefined, true],
     ["another copy has it now", "other", undefined, false],
     ["something was added", "nobody", (file: string) => fs.writeFileSync(file, "x"), false],
+    [
+      "a file came, and it has its lease",
+      "us",
+      (file: string) => fs.writeFileSync(file, "x"),
+      false,
+    ],
   ] as const) {
     for (const room of [undefined, 0, 90]) {
+      // While it holds the thread, what others add behind its own part is fine.
+      if (held === "us" && change && room !== undefined) continue;
       await t.test(`${name}, ${room ?? "no file and no"} bytes fit`, (t) => {
         const disk = smallDisk(t);
         let holder: "us" | "nobody" | "other" = "nobody";
@@ -225,6 +238,35 @@ await test("closing a thread saves what waits; a disk that is still full only wa
   assert.equal(warn.mock.callCount(), 1);
   disk.room = Infinity;
   assert.deepEqual(inFile(file).texts, ["one", "two"]);
+});
+
+await test("what is saved late never follows what was said since, and one copy at a time can wait", (t) => {
+  const disk = smallDisk(t);
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const waits = () => {
+    disk.room = Infinity;
+    const { manager, file } = thread();
+    manager.appendMessage(user("one"));
+    disk.room = 10;
+    assert.throws(() => manager.appendMessage(user("two")), noRoom);
+    disk.room = Infinity;
+    return { manager, file };
+  };
+  const old = waits();
+  // Someone else goes on with the file.
+  SessionManager.open(old.file).appendMessage(user("three"));
+  const before = readFileSync(old.file, "utf8");
+  closeSaving(old.manager);
+  assert.equal(readFileSync(old.file, "utf8"), before);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.ok(hasUnsavedEntries(old.manager), "it still knows that its file tells less");
+
+  // The next copy in this app closes the one before, which has its last try then.
+  const first = waits();
+  const second = SessionManager.open(first.file);
+  makeReady(second);
+  assert.equal(hasUnsavedEntries(first.manager), false);
+  assert.deepEqual(inFile(first.file).texts, ["one", "two"]);
 });
 
 await test("the end of the app saves what waits", () => {

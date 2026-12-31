@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs, {
   appendFileSync,
@@ -15,7 +15,7 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver";
@@ -290,6 +290,247 @@ await test("a thread that is lost while it is reopened never starts", LAUNCH, as
   }
 });
 
+/** A full disk for the threads. Everything else still finds room. */
+function noRoom(t: TestContext, wanted: (text: string) => boolean = () => true, code = "ENOSPC") {
+  const { appendFileSync } = fs;
+  const full = t.mock.method(fs, "appendFileSync", (target: string | number, text: string) => {
+    if (!wanted(text)) return appendFileSync(target, text);
+    // As a real one, it takes what fits.
+    if (code === "ENOSPC") appendFileSync(target, text.slice(0, 40));
+    throw Object.assign(new Error(code), { code });
+  });
+  syncBuiltinESMExports();
+  t.mock.method(console, "warn", () => undefined);
+  const free = () => {
+    full.mock.restore();
+    syncBuiltinESMExports();
+  };
+  t.after(free);
+  return free;
+}
+
+/** What the app leaves when it is killed now. It is put back once the app is closed. */
+function killNow(file: string) {
+  const saved = readFileSync(file);
+  const mark = readFileSync(openRunPath(file), "utf8");
+  return (end = "") => {
+    writeFileSync(file, Buffer.concat([saved, Buffer.from(end)]));
+    // No process has this number: macOS ends at 99999.
+    const gone = { ...(JSON.parse(mark) as object), pid: 999_999, began: undefined };
+    writeFileSync(openRunPath(file), JSON.stringify(gone));
+  };
+}
+
+const PLAIN = /no room left on the disk|its file may not be changed/;
+
+await test(
+  "lost steps on a disk that is still full: in the app, for the model, in the file",
+  LAUNCH,
+  async (t) => {
+    for (const [name, half, code] of [
+      ["several", '{"type":"message","id":"half', "ENOSPC"],
+      ["several", "", "ENOSPC"],
+      ["several", '{"type":"message","id":"half', "EACCES"],
+      ["command", '{"type":"message","id":"half', "ENOSPC"],
+      ["answer", '{"type":"message","id":"half', "ENOSPC"],
+    ] as const) {
+      await t.test(`${name}, ${half ? "half a line, " : ""}${code}`, async (t) => {
+        const root = mkdtempSync(join(tmpdir(), "pi-still-full-"));
+        const first = openDriver(root);
+        const ref = await first.start(name);
+        const file = (await first.driver.getSessionFilePath(ref))!;
+        const marked = () =>
+          existsSync(openRunPath(file)) ? readFileSync(openRunPath(file), "utf8") : "";
+        if (name === "several") while (!/"ended":\[[^\]]*,/.test(marked())) await delay(20);
+        else if (name === "command") while (!existsSync(first.file("command.txt"))) await delay(20);
+        else while (!first.histories.has(name) || !marked()) await delay(20);
+        await delay(50);
+        const putBack = killNow(file);
+        if (name === "answer") rmSync(`${file}.lease`);
+        else await first.driver.closeSession(ref);
+        putBack(half);
+
+        const app = openDriver(root);
+        const free = noRoom(t, undefined, code);
+        const expected = EXPECTED[name]!;
+        assert.deepEqual(await rows(app, ref), expected, "looked at");
+        await assert.rejects(app.driver.sendUserMessage(ref, { text: "Go on" }), PLAIN);
+        assert.deepEqual(await rows(app, ref), expected, "open");
+        assert.equal(app.opened().getCwd(), app.file(""), "it works in its own folder");
+        assert.ok(existsSync(openRunPath(file)), "the mark stays while they are not saved");
+
+        free();
+        await app.driver.sendUserMessage(ref, { text: "And now?" });
+        const told = app.histories.get(name)!;
+        assert.deepEqual(unanswered(told), [], "each step has one result, right behind its reply");
+        const lines = told.map((message) =>
+          typeof message.content === "string" ? message.content : textOf(message),
+        );
+        const wordsOf = (row: string) => row.slice(row.indexOf(": ") + 2);
+        for (const words of expected.map(wordsOf)) {
+          const times = expected.filter((row) => wordsOf(row) === words).length;
+          assert.equal(lines.filter((line) => line === words).length, times, words);
+        }
+        await app.driver.closeSession(ref);
+        assert.equal(existsSync(openRunPath(file)), false);
+        const later = await rows(openDriver(root), ref);
+        assert.deepEqual(later.slice(0, expected.length), expected, "and in the file");
+      });
+    }
+  },
+);
+
+await test(
+  "a step that ran is not forgotten when there was no room for its result",
+  LAUNCH,
+  async (t) => {
+    for (const [name, end, fits] of [
+      ["the app was killed", "killed", 0],
+      ["the thread was closed, and then the app", "closed", 0],
+      ["there was room for one of two results", "killed", 1],
+      ["there is room again", "goes on", 0],
+    ] as const) {
+      await t.test(name, async (t) => {
+        const root = mkdtempSync(join(tmpdir(), "pi-no-room-"));
+        const first = openDriver(root);
+        let results = 0;
+        const free = noRoom(t, (text) => {
+          if (!text.includes('"role":"toolResult"') && results === 0) return false;
+          results += 1;
+          return results > fits;
+        });
+        const ref = await first.create("two steps");
+        await first.driver.sendUserMessage(ref, { text: "two steps" }).catch(() => undefined);
+        const file = (await first.driver.getSessionFilePath(ref))!;
+        assert.equal(readFileSync(first.file("both.txt"), "utf8"), "x\nx\n", "both ran");
+        const live = await rows(first, ref);
+        assert.deepEqual(live.slice(0, 2), [
+          "one success: (no output)",
+          "two success: (no output)",
+        ]);
+
+        if (end === "goes on") {
+          free();
+          await first.driver.sendUserMessage(ref, { text: "Go on" });
+          assert.deepEqual(unanswered(first.histories.get("two steps")!), []);
+          await first.driver.closeSession(ref);
+          assert.deepEqual((await rows(openDriver(root), ref)).slice(0, 2), live.slice(0, 2));
+          return;
+        }
+        const putBack = killNow(file);
+        if (end === "killed") free();
+        await first.driver.closeSession(ref);
+        free();
+        putBack();
+
+        const app = openDriver(root);
+        const expected = [fits ? live[0] : `one unclear: ${ENDED}`, `two unclear: ${ENDED}`];
+        assert.deepEqual((await rows(app, ref)).slice(0, 2), expected);
+        await app.driver.sendUserMessage(ref, { text: "Go on" });
+        assert.deepEqual(unanswered(app.histories.get("two steps")!), []);
+        assert.deepEqual((await rows(app, ref)).slice(0, 2), expected);
+        await app.driver.closeSession(ref);
+      });
+    }
+  },
+);
+
+await test(
+  "what an earlier copy of a thread could not save never hides what was said since",
+  LAUNCH,
+  async (t) => {
+    /** The app in a process of its own, to its very end. Its disk is full until `free` is called. */
+    const runApp = (root: string, body: string) => {
+      const script = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { openDriver } from ${JSON.stringify(join(import.meta.dirname, "fixtures/unfinished-threads.mts"))};
+      const app = openDriver(${JSON.stringify(root)});
+      const { appendFileSync } = fs;
+      const fill = (wanted) => {
+        fs.appendFileSync = (target, text) => {
+          if (!wanted(text)) return appendFileSync(target, text);
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        };
+        syncBuiltinESMExports();
+      };
+      const free = () => {
+        fs.appendFileSync = appendFileSync;
+        syncBuiltinESMExports();
+      };
+      const say = (text) => app.driver.sendUserMessage(ref, { text });
+      const fails = (sending) => sending.then(() => { throw new Error("It had to fail"); }, () => undefined);
+      ${body}
+      process.exit(0);
+    `;
+      execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+        cwd: join(import.meta.dirname, ".."),
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+    };
+    const newest = ["message: The new question", "message: Going on."];
+
+    await t.test("the thread could not be started once", async () => {
+      const root = mkdtempSync(join(tmpdir(), "pi-not-started-"));
+      const first = openDriver(root);
+      const ref = await first.start("command");
+      const file = (await first.driver.getSessionFilePath(ref))!;
+      while (!existsSync(first.file("command.txt"))) await delay(20);
+      await delay(50);
+      const putBack = killNow(file);
+      await first.driver.closeSession(ref);
+      putBack();
+      runApp(
+        root,
+        `const ref = ${JSON.stringify(ref)};
+      fill(() => true);
+      app.failNextRuntime();
+      await fails(say("Go on"));
+      free();
+      await say("The new question");`,
+      );
+      const later = await rows(openDriver(root), ref);
+      assert.deepEqual(later, [...EXPECTED.command!, ...newest]);
+    });
+
+    for (const [name, goesOn, answer] of [
+      [
+        "there was room again by then",
+        `free(); await app.driver.sendUserMessage(ref, { text: "/fresh", extensionCommandOnly: true });`,
+        ["message: Going on."],
+      ],
+      // A command is not taken then, but an extension can do it by itself.
+      [
+        "there was still no room",
+        `const { supervisor } = app.driver;
+      const [record] = supervisor.records.values();
+      await supervisor.createCommandContextActions(record).newSession({});`,
+        [],
+      ],
+    ] as const) {
+      await t.test(`an extension went on in another thread, and ${name}`, async () => {
+        const root = mkdtempSync(join(tmpdir(), "pi-went-on-"));
+        const first = openDriver(root);
+        const ref = await first.create("finished");
+        await first.driver.sendUserMessage(ref, { text: "finished" });
+        await first.driver.closeSession(ref);
+        runApp(
+          root,
+          `const ref = ${JSON.stringify(ref)};
+        await app.driver.openSession(ref);
+        fill((text) => text.includes("Going on."));
+        await fails(say("Again"));
+        ${goesOn}
+        free();
+        await say("The new question");`,
+        );
+        const later = await rows(openDriver(root), ref);
+        assert.deepEqual(later, ["message: All done.", "message: Again", ...answer, ...newest]);
+      });
+    }
+  },
+);
+
 await test("the app killed after every single write of a run", LAUNCH, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-every-write-"));
   const app = openDriver(root);
@@ -354,7 +595,8 @@ await test("the app killed after every single write of a run", LAUNCH, async (t)
     await later.settle(file, ref.sessionId);
     assert.equal(readFileSync(file, "utf8"), now, "opening it again adds nothing");
 
-    // Right after an entry its mark is one behind for a moment. Then nothing may be said.
+    // Right after an entry its mark is one behind for a moment. Then nothing may be said, except of
+    // the steps beside one whose result was just saved.
     const last = saved.trim().split("\n").at(-1)!;
     const upToDate =
       mark !== "" && last.includes(`"id":"${(JSON.parse(mark) as { leaf: string }).leaf}"`);
@@ -362,9 +604,10 @@ await test("the app killed after every single write of a run", LAUNCH, async (t)
       "content" in message ? [JSON.stringify(message.content)] : [],
     );
     const complete = saved.includes("Done.");
-    if (!upToDate || complete) assert.equal(now, saved);
-    else assert.notEqual(now, saved);
-    if (upToDate) assert.deepEqual(unanswered(opened), []);
+    const besideResult = last.includes('"role":"toolResult"');
+    if (complete || (!upToDate && !besideResult)) assert.equal(now, saved);
+    else if (upToDate) assert.notEqual(now, saved);
+    if (upToDate || now !== saved) assert.deepEqual(unanswered(opened), []);
     for (const message of opened) {
       if (message.role !== "toolResult") continue;
       const said = textOf(message);

@@ -10,6 +10,7 @@ import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
+import { buildOwnLease, sessionLeasePath } from "../dist/session-lease.js";
 
 type StreamFunction = AgentSessionRuntime["session"]["agent"]["streamFunction"];
 const NOTE = "Something here could not be saved";
@@ -164,6 +165,37 @@ await test("closing a thread saves what its disk had no room for", async (t) => 
   await say(driver, ref, "one");
   const free = fullDisk(t, 420);
   await assert.rejects(say(driver, ref, "two"));
+  free();
+  await driver.closeSession(ref);
+  assert.deepEqual(await shown(driver, ref), ["one", "one!", "two", "two!"]);
+});
+
+await test("what waits is not saved once another copy of the app holds the thread", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const { driver, ref, told, file } = await fixture(t);
+  await say(driver, ref, "one");
+  const free = fullDisk(t, 420);
+  await assert.rejects(say(driver, ref, "two"));
+  free();
+  const other = { pid: process.pid, hostname: "h", token: "other-app" };
+  writeFileSync(sessionLeasePath(file), JSON.stringify(buildOwnLease(other, Date.now())));
+  const before = readFileSync(file, "utf8");
+  const asked = told.length;
+  await assert.rejects(
+    say(driver, ref, "three"),
+    /another program changed its file or has it open/,
+  );
+  assert.equal(told.length, asked, "nothing is sent that cannot be saved");
+  await driver.closeSession(ref);
+  assert.equal(readFileSync(file, "utf8"), before);
+});
+
+await test("what waits is saved while the app quits, though its leases are gone by then", async (t) => {
+  const { driver, ref } = await fixture(t);
+  await say(driver, ref, "one");
+  const free = fullDisk(t, 420);
+  await assert.rejects(say(driver, ref, "two"));
+  await driver.releaseSessionLeases();
   free();
   await driver.closeSession(ref);
   assert.deepEqual(await shown(driver, ref), ["one", "one!", "two", "two!"]);

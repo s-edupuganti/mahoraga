@@ -56,7 +56,7 @@ import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
 import { forkSession, openSession } from "./session-history.js";
-import { closeSaving, saveUnsavedEntries } from "./session-saving.js";
+import { closeSaving, hasUnsavedEntries, saveUnsavedEntries } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
   gatedBuiltinExtensions,
@@ -675,7 +675,8 @@ export class SessionSupervisor {
         diskMtimeMs,
         baselineMtimeMs: record.transcriptDiskMtimeMs,
       });
-      if (tail) {
+      // Its file tells less while something waits to be saved.
+      if (tail && !hasUnsavedEntries(record.session.sessionManager)) {
         record.transcriptDiskMtimeMs = diskMtimeMs;
         return this.readTranscriptFromDisk(sessionRef);
       }
@@ -1788,15 +1789,14 @@ export class SessionSupervisor {
     const leasePath = await this.claimSessionLease(sessionFile);
 
     let runtime: AgentSessionRuntime;
+    let opened: SessionManager | undefined;
     try {
+      opened = await this.openRuns.settle(sessionFile, sessionRef.sessionId);
       runtime = await this.createAgentSessionRuntimeImpl(
-        this.baseCreateOptions(
-          workspace,
-          await this.openRuns.settle(sessionFile, sessionRef.sessionId),
-          this.extensionFlagValuesForSession?.(sessionRef),
-        ),
+        this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
     } catch (error) {
+      if (opened) closeSaving(opened);
       await this.releaseLeasePath(leasePath);
       throw error;
     }
@@ -2129,6 +2129,7 @@ export class SessionSupervisor {
       this.records.set(nextKey, record);
     }
 
+    if (record.session && record.session !== session) closeSaving(record.session.sessionManager);
     record.session = session;
     // The old session's agent_settled will not reach this record any more.
     record.runAwaitingSettle = session.isStreaming;

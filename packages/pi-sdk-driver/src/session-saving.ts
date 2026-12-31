@@ -8,10 +8,10 @@ import {
   readSync,
   statSync,
 } from "node:fs";
-import type { FileEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { FileEntry, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { markPiSessionFileExists, piSessionFileExists } from "./compat/pi-session-entries.js";
 import { cannotSave, CHANGED_MEANWHILE } from "./disk-errors.js";
-import { takeUnreadable } from "./session-history.js";
+import { fillGaps, takeUnreadable } from "./session-history.js";
 import { sessionIdIn } from "./session-schema.js";
 
 /**
@@ -20,14 +20,28 @@ import { sessionIdIn } from "./session-schema.js";
  * thread is closed and when the app ends.
  */
 
-const unsaved = new Map<SessionManager, () => void>();
+interface Waiting {
+  readonly file: string;
+  /** A late one comes when nobody goes on with this thread any more. */
+  readonly save: (late?: boolean) => void;
+}
+const unsaved = new Map<SessionManager, Waiting>();
 const kept = new WeakSet<SessionManager>();
+/** The file that a thread was closed for without its end. */
+const lost = new WeakMap<object, string>();
 process.once("exit", () => {
   for (const manager of [...unsaved.keys()]) closeSaving(manager);
 });
 
 /** Whether this process holds a thread right now. */
 export type SessionHolder = (sessionFile: string) => "us" | "nobody" | "other";
+
+/** Every thread passes here before anything is added to it, also one that Pi opens itself. */
+export function makeReady(manager: SessionManager, holder?: SessionHolder): void {
+  closeOthers(manager.getSessionFile(), manager);
+  fillGaps(manager);
+  keepUnsavedEntries(manager, holder);
+}
 
 /**
  * Makes this open thread save again what it could not save. That can be much later, so it happens
@@ -39,11 +53,10 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
   kept.add(manager);
   const persist = manager._persist.bind(manager);
   let waiting: FileEntry[] = [];
-  let waitingFile: string | undefined;
   /** The file as it was left. Undefined when there was none. */
   let left: FileState | undefined;
   let leftTo: ReturnType<SessionHolder> | undefined;
-  const saveWaiting = (file: string) => {
+  const saveWaiting = (file: string, late = false) => {
     const heldBy = holder?.(file);
     if (heldBy === "other" || (heldBy === "nobody" && leftTo !== "nobody")) {
       throw new Error(CHANGED_MEANWHILE);
@@ -51,7 +64,11 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
     const handle = openAsLeft(file, left);
     try {
       const from = fstatSync(handle).size;
-      if (heldBy === "nobody" && from !== (left?.size ?? 0)) throw new Error(CHANGED_MEANWHILE);
+      // The last entry decides what is shown of a thread. So what comes late must not follow anything
+      // that was said since. Only a line end can be there, from opening the file.
+      if ((late || heldBy === "nobody") && readFrom(handle, left?.size ?? 0).trim() !== "") {
+        throw new Error(CHANGED_MEANWHILE);
+      }
       // Before the first entry is there, the header waits too.
       if (waiting[0]?.type !== "session" && sessionIdIn(handle) !== manager.getSessionId()) {
         throw new Error(CHANGED_MEANWHILE);
@@ -79,17 +96,28 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
       leftTo = holder?.(file);
     }
     waiting = entries;
-    waitingFile = file;
-    unsaved.set(manager, () => saveWaiting(file));
+    unsaved.set(manager, { file, save: (late) => saveWaiting(file, late) });
   };
 
   manager._persist = (entry) => {
+    try {
+      save(entry);
+    } catch (error) {
+      // Pi ends the run here, and would forget the results of the steps beside this one. So it is
+      // only kept, and the model's answer, which comes next, ends the run.
+      const isResult = entry.type === "message" && entry.message.role === "toolResult";
+      if (!isResult || !unsaved.has(manager)) throw error;
+    }
+  };
+
+  const save = (entry: SessionEntry) => {
     const file = manager.getSessionFile();
     if (!file) return persist(entry);
-    if (unsaved.has(manager) && file !== waitingFile) closeSaving(manager);
+    const waitsIn = unsaved.get(manager)?.file;
+    if (waitsIn !== undefined && waitsIn !== file) closeSaving(manager);
     const before = takeUnreadable(manager, entry);
     if (unsaved.has(manager) || before.length > 0) {
-      waitFor(file, [...waiting, ...before, entry]);
+      waitFor(file, [...(unsaved.has(manager) ? waiting : []), ...before, entry]);
       return saveWaiting(file);
     }
     const appends = piSessionFileExists(manager);
@@ -108,23 +136,34 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
   };
 }
 
-/** Whether something in this open thread is not saved yet. */
-export function hasUnsavedEntries(manager: SessionManager): boolean {
-  return unsaved.has(manager);
+/** Whether this open thread has something that is not in its file, so that the file tells less. */
+export function hasUnsavedEntries(manager: Pick<SessionManager, "getSessionFile">): boolean {
+  if (unsaved.has(manager as SessionManager)) return true;
+  const file = lost.get(manager);
+  return file !== undefined && file === manager.getSessionFile();
 }
 
 /** Saves what waits, if anything does. Throws in plain words while that still fails. */
 export function saveUnsavedEntries(manager: SessionManager): void {
-  unsaved.get(manager)?.();
+  unsaved.get(manager)?.save();
+}
+
+/** Only one open copy of a thread can have something that waits: the one that is gone on with. */
+export function closeOthers(file: string | undefined, but?: SessionManager): void {
+  for (const [manager, waiting] of [...unsaved]) {
+    if (waiting.file === file && manager !== but) closeSaving(manager);
+  }
 }
 
 /** The last try for a thread that is closed. What still cannot be saved is lost. */
 export function closeSaving(manager: SessionManager): void {
-  const save = unsaved.get(manager);
+  const waiting = unsaved.get(manager);
+  if (!waiting) return;
   unsaved.delete(manager);
   try {
-    save?.();
+    waiting.save(true);
   } catch (error) {
+    lost.set(manager, waiting.file);
     console.warn("[pi-sdk-driver] the end of a session was not saved:", error);
   }
 }
