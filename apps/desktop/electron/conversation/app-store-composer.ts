@@ -181,6 +181,12 @@ export interface ConversationOwner {
     textInput: string,
     options?: SubmitOptions,
   ): Promise<SubmittedState>;
+  /** Puts a message that nobody has back into its thread's box. */
+  returnToBox(
+    sessionRef: SessionRef,
+    message: { readonly text: string; readonly attachments: readonly ComposerAttachment[] },
+    error: unknown,
+  ): Promise<SubmittedState>;
   /** For quitting: what is on its way either reached its thread by now or is in its box again. */
   stopSending(): Promise<void>;
   composerSubmitNeedsSenderView(sessionRef: SessionRef | undefined, textInput: string): boolean;
@@ -217,7 +223,6 @@ export interface ConversationOwner {
     sessionRef: SessionRef,
     text: string,
     attachments: readonly ComposerAttachment[],
-    options?: { readonly rollbackOptimisticMessageOnError?: boolean },
   ): Promise<void>;
   deliverBackgroundInstruction(
     sessionRef: SessionRef,
@@ -242,6 +247,8 @@ export function createConversationOwner(store: ConversationOwnerHost): Conversat
     steerQueuedComposerMessage: (sessionRef, messageId) =>
       steerQueuedComposerMessage(store, sessionRef, messageId),
     submitComposer: (sessionRef, text, options) => submitComposer(store, sessionRef, text, options),
+    returnToBox: (sessionRef, { text, attachments }, error) =>
+      returnToBox(store, sessionRef, text, attachments, error),
     stopSending: () => stopSending(store),
     runExtensionCommand: (sessionRef, command) => runExtensionCommand(store, sessionRef, command),
     composerSubmitNeedsSenderView: (sessionRef, text) =>
@@ -262,8 +269,8 @@ export function createConversationOwner(store: ConversationOwnerHost): Conversat
       setSessionThinkingLevel(store, sessionRef, thinkingLevel),
     cancelCurrentRun: (sessionRef, runId, whenLate) =>
       cancelCurrentRun(store, sessionRef, runId, whenLate),
-    sendMessageToSession: (sessionRef, text, attachments, options) =>
-      sendMessageToSession(store, sessionRef, text, attachments, options),
+    sendMessageToSession: (sessionRef, text, attachments) =>
+      sendMessageToSession(store, sessionRef, text, attachments),
     deliverBackgroundInstruction: (sessionRef, text, options) =>
       deliverBackgroundInstruction(store, sessionRef, text, options),
   };
@@ -993,14 +1000,10 @@ async function sendMessageToSession(
   sessionRef: SessionRef,
   text: string,
   attachments: readonly ComposerAttachment[],
-  options: {
-    readonly rollbackOptimisticMessageOnError?: boolean;
-    readonly keepDraft?: boolean;
-  } = {},
+  options: { readonly keepDraft?: boolean } = {},
 ): Promise<void> {
   const key = sessionKey(sessionRef);
   const draftBefore = store.conversationState.composerDraftsBySession.get(key);
-  const rollbackOptimisticMessageOnError = options.rollbackOptimisticMessageOnError ?? true;
   if (!store.conversationState.loadedTranscriptKeys.has(key)) {
     await store.ensureSessionReady(sessionRef);
   }
@@ -1031,7 +1034,7 @@ async function sendMessageToSession(
       attachments: toSessionAttachments(attachments),
     });
   } catch (error) {
-    if (rollbackOptimisticMessageOnError && !isMessageSent(error)) {
+    if (!isMessageSent(error)) {
       const transcript = store.conversationState.transcriptCache.get(key) ?? [];
       store.conversationState.transcriptCache.set(
         key,

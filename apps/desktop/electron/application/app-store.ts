@@ -533,8 +533,15 @@ export class DesktopAppStore {
       reloadTranscriptFromDriver: (sessionRef) => this.reloadTranscriptFromDriver(sessionRef),
       setPendingAutoTitle: (sessionRef, pending) => this.setPendingAutoTitle(sessionRef, pending),
       getPendingAutoTitle: (sessionRef) => this.getPendingAutoTitle(sessionRef),
-      sendMessageToSession: (sessionRef, text, attachments, sendOptions) =>
-        this.conversationOwner.sendMessageToSession(sessionRef, text, attachments, sendOptions),
+      sendMessageToSession: (sessionRef, text, attachments) =>
+        this.conversationOwner.sendMessageToSession(sessionRef, text, attachments),
+      returnFirstMessage: async (sessionRef, message, draftId, error) => {
+        await this.conversationOwner.returnToBox(sessionRef, message, error);
+        if (!draftId || this.unsavedAttachments.has(sessionKey(sessionRef))) return;
+        // The draft goes only once the box is on the disk, so in doubt the message is in both.
+        await this.persistUiState();
+        await this.newThreadDrafts.isInBox(draftId);
+      },
     });
 
     this.orchestrationOwner = createOrchestrationOwner({

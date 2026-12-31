@@ -1164,20 +1164,10 @@ export class SessionSupervisor {
       await this.persistSnapshot(record);
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
-      if (runId) return this.startFailed(record, runId, error);
-      record.promptStarting = false;
       // Nothing was sent, so its row shows what was said last, also when that came meanwhile.
       if (record.preview === nextPreview) record.preview = preview;
-      if (runId) {
-        // And it must not look busy. Nothing is left to stop, and what waits for its end can go on.
-        record.runningRunId = undefined;
-        record.status = "failed";
-        record.abortOnRunStart = false;
-        record.cancellationRequested = false;
-        await this.tryPersistSnapshot(record);
-        await this.emit(record, sessionUpdatedEvent(record));
-        this.whenIdle(record);
-      }
+      if (runId) return this.startFailed(record, runId, error);
+      record.promptStarting = false;
       throw error;
     }
 
@@ -1297,6 +1287,7 @@ export class SessionSupervisor {
       // A card button's command failing says nothing about the thread, which may be mid-run:
       // leave its state alone and let the app report the failure.
       if (input.extensionCommandOnly) throw error;
+      record.preview = error instanceof Error ? error.message : String(error);
       if (runId) return this.startFailed(record, runId, error);
       if (isExtensionCommand) {
         record.runningRunId = undefined;
@@ -1306,7 +1297,6 @@ export class SessionSupervisor {
         record.status = "running";
       }
       record.updatedAt = nowIso();
-      record.preview = error instanceof Error ? error.message : String(error);
       await this.tryPersistSnapshot(record);
       await this.emit(record, {
         type: "runFailed",
@@ -1335,7 +1325,6 @@ export class SessionSupervisor {
       record.abortOnRunStart = false;
     }
     record.updatedAt = nowIso();
-    record.preview = error instanceof Error ? error.message : String(error);
     // A prompt that failed before a run started has no turn end to run the reload.
     this.whenIdle(record);
     await this.tryPersistSnapshot(record);

@@ -105,7 +105,13 @@ export interface WorkspaceOwnerHost {
     sessionRef: SessionRef,
     text: string,
     attachments: readonly ComposerAttachment[],
-    options?: { readonly rollbackOptimisticMessageOnError?: boolean },
+  ): Promise<void>;
+  /** Puts a first message that was not sent into the box of its thread, to be sent from there. */
+  returnFirstMessage(
+    sessionRef: SessionRef,
+    message: { readonly text: string; readonly attachments: readonly ComposerAttachment[] },
+    draftId: string | undefined,
+    error: unknown,
   ): Promise<void>;
 }
 
