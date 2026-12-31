@@ -1441,25 +1441,38 @@ const bodies: readonly Body[] = [
     name: "step: a lost acknowledgement is unknown, and nothing is sent again",
     uses: ["actAndObserve"],
     async run(start) {
-      for (const lost of ["the connection fails", "nobody answers", "not all is told"])
-        for await (const own of stepsAt(start, isUntold)) {
-          const { act, answerAll, expire, input, advance, lines, step, out } = own;
-          const open = own.open!;
-          let { known } = own;
-          if (lost === "the connection fails") own.dropAll();
-          if (lost === "not all is told") {
-            open.answer(open.lines.length - 1);
-            known += open.lines.length - 1;
-          }
-          await expire();
-          expectUnknown((await step.value()).receipt, known);
-          await advance(LATER_MS);
-          await answerAll();
-          must(isDeepStrictEqual(input(), out), "nothing is sent again", input());
-          act(lines);
-          await answerAll();
-          must(isDeepStrictEqual(input(), out), "asking again on that call sends nothing", input());
+      async function expectLost(own: Awaited<ReturnType<typeof stepAt>>, told = 0) {
+        const { act, answerAll, expire, input, advance, lines, step, out } = own;
+        const known = own.known + told;
+        await expire();
+        const { receipt } = await step.value();
+        expectUnknown(receipt, known);
+        const rest = receipt.lines.slice(known, out.length);
+        must(
+          rest.every((line) => line === "unknown"),
+          "all that nobody told of is unknown",
+          rest,
+        );
+        await advance(LATER_MS);
+        await answerAll();
+        must(isDeepStrictEqual(input(), out), "nothing is sent again", input());
+        act(lines);
+        await answerAll();
+        must(isDeepStrictEqual(input(), out), "asking again on that call sends nothing", input());
+      }
+      for (const point of (await pointsOf(start)).filter(isUntold)) {
+        await expectLost(await stepAt(start, point));
+        const failing = await stepAt(start, point);
+        failing.dropAll();
+        await expectLost(failing);
+        // The answer tells of none of the message's lines, of the first one, and so on.
+        for (let told = 0, all = 1; told < all; told++) {
+          const own = await stepAt(start, point);
+          all = own.open!.lines.length;
+          own.open!.answer(told);
+          await expectLost(own, told);
         }
+      }
     },
   },
   {
@@ -1482,13 +1495,17 @@ const bodies: readonly Body[] = [
     uses: ["actAndObserve"],
     async run(start) {
       for (const after of ["the input", "its answer"]) {
-        const { harness, act, reach, settle, answerAll, expire, advance } = await start();
+        const { harness, isOpen, act, reach, settle, answerAll, expire, advance } = await start();
         const step = act();
         const message = await reach("input");
         if (after === "its answer") message.answer();
         await settle();
         const own = harness.sent.map((each) => each.capturedAtMs);
         const looking = harness.sent.at(-1)?.op === "observe";
+        // From a look, or from the input's answer if that tells when the picture was taken.
+        const hasPicture = harness.sent.some(
+          (each) => !isOpen(each) && (each.op === "observe" || each.capturedAtMs !== undefined),
+        );
         harness.replace();
         await advance(10);
         await answerAll();
@@ -1498,9 +1515,8 @@ const bodies: readonly Body[] = [
           expect(own, "the capture is from the call's controller").toContain(
             receipt.capture.capturedAtMs,
           );
-        // The first controller's picture can have come with its answer: surely if that tells when it
-        // was taken, and perhaps if there was no look.
-        if (after === "the input" || (looking && message.capturedAtMs === undefined))
+        // Without a look, the first controller's picture may have come with its answer.
+        if (!hasPicture && (after === "the input" || looking))
           expect(observation, "the picture is from the call's controller").toBeUndefined();
       }
     },
@@ -1606,7 +1622,7 @@ const bodies: readonly Body[] = [
       const { binding, stop, reach, answerAll } = await start();
       const stopped = stop();
       const { current } = await reach("stop");
-      expect(current, "the call has ended by then").not.toEqual(binding);
+      expect(current, "the call has ended by then").not.toBe(binding);
       await answerAll();
       expect((await stopped.value()).binding, SAME).toBe(binding);
     },

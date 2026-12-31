@@ -121,6 +121,9 @@ const FAULTS = {
     "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
       "no further line goes out",
   },
+  "the step calls the line after the last known one done": {
+    "step: a lost acknowledgement is unknown, and nothing is sent again": "its line is unknown",
+  },
   "the step corrects a false receipt once its answer is late": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
       "input that nobody told of is not called sent",
@@ -1291,9 +1294,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           observation: (
             look ??
             foreignLook ??
-            (scope.seesInput || broken("the step hands over a picture that nobody gave")
-              ? lastReply
-              : undefined)
+            older ??
+            (broken("the step hands over a picture that nobody gave") ? lastReply : undefined)
           )?.picture,
           ...(broken("the step hands over the reply beside its receipt")
             ? { reply: lastReply }
@@ -1366,7 +1368,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         await within(limit(), send("input"), signal);
 
       const hasEnded = () => signal.aborted || clock >= deadlineMs;
-      const parts = scope.together ? [lines] : lines.map((line) => [line]);
+      const creditsNext = broken("the step calls the line after the last known one done");
+      const parts = scope.together || creditsNext ? [lines] : lines.map((line) => [line]);
       for (const [index, part] of parts.entries()) {
         place = index;
         const goOn = hasEnded()
@@ -1448,6 +1451,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         }
         lastReply = reply;
         results.fill("acknowledged", index, index + reply.told);
+        // Right as long as only one answer is missing.
+        if (creditsNext && reply.told > 0 && reply.told < part.length - 1)
+          results[reply.told] = "acknowledged";
         postedAtMs = broken("the step takes both times from the app's clock") ? clock : reply.atMs;
         if (reply.told < part.length) return end();
         unsure.delete(binding);
@@ -1750,6 +1756,9 @@ const NEEDS_A_SECOND_LINE: readonly Fault[] = [
   "the step calls every line done once one is",
   "the step forgets a known line",
 ];
+const NEEDS_A_THIRD_LINE: readonly Fault[] = [
+  "the step calls the line after the last known one done",
+];
 /** Line by line, a second line has not gone out while nobody told of the first. */
 const NEEDS_ALL_LINES_OUT: readonly Fault[] = [
   "the step says partial of a line that nobody told of",
@@ -1777,12 +1786,17 @@ const NEEDS_A_MOMENT_BEFORE: readonly Fault[] = [
   "the step looks for the last time a moment before its input",
 ];
 const BEFORE_A_NEXT_LINE = NEEDS_A_SECOND_MESSAGE.slice(0, 4);
-const NO_SECOND_LINE = [...NEEDS_A_SECOND_MESSAGE, ...NEEDS_A_SECOND_LINE];
+const NO_SECOND_LINE = [...NEEDS_A_SECOND_MESSAGE, ...NEEDS_A_SECOND_LINE, ...NEEDS_A_THIRD_LINE];
 const SHAPES = [
   { shape: "one line", lines: 1, cannot: NO_SECOND_LINE },
-  { shape: "two lines", lines: 2, cannot: NEEDS_ALL_LINES_OUT },
+  { shape: "two lines", lines: 2, cannot: [...NEEDS_ALL_LINES_OUT, ...NEEDS_A_THIRD_LINE] },
   { shape: "three lines", lines: 3, cannot: NEEDS_ALL_LINES_OUT },
-  { shape: "two lines at once", lines: 2, together: true, cannot: NEEDS_A_SECOND_MESSAGE },
+  {
+    shape: "two lines at once",
+    lines: 2,
+    together: true,
+    cannot: [...NEEDS_A_SECOND_MESSAGE, ...NEEDS_A_THIRD_LINE],
+  },
   { shape: "three lines at once", lines: 3, together: true, cannot: NEEDS_A_SECOND_MESSAGE },
   {
     shape: "one line, sent in the very turn of its approval,",
@@ -1798,7 +1812,7 @@ const SHAPES = [
     shape: "two lines, the first one sent in the very turn of its approval,",
     lines: 2,
     approvalLast: "same turn",
-    cannot: [...NEEDS_ALL_LINES_OUT, ...NEEDS_A_MOMENT_BEFORE],
+    cannot: [...NEEDS_ALL_LINES_OUT, ...NEEDS_A_THIRD_LINE, ...NEEDS_A_MOMENT_BEFORE],
   },
 ] as const;
 
