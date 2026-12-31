@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  clickSession,
   createNamedThread,
   dropFilesOnComposer,
   emitTestSessionEvents,
@@ -482,6 +483,8 @@ for (const leaves of [false, true]) {
             .find((button) => button.textContent?.trim() === "New thread")!
             .click();
       }, leaves);
+      // Both pages were asked for, and either can come out on top.
+      if (leaves) await clickSession(window, "New thread");
       await expect(window.getByTestId("composer")).toBeVisible();
       await expect(window.getByTestId("transcript")).toContainText("Start with this");
       await expect(window.getByTestId("transcript")).not.toContainText("one thing more");
