@@ -93,6 +93,12 @@ const FAULTS = {
     "step: one call sends its input once, however often it is asked":
       "one call sends its input once",
   },
+  "the step forgets its input when its call is asked again": {
+    [BACK]: "a line is called what was told of it",
+  },
+  "the step forgets its input when its call was asked twice before it": {
+    [BACK]: "a receipt tells of the input that went out",
+  },
   "the step looks only at its start whether its call has sent": {
     "step: one call sends its input once, however often it is asked":
       "one call sends its input once",
@@ -1016,6 +1022,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   const wentWellOnce = new WeakSet<ScreenBinding>();
   /** Calls whose step ended while its answer was still out, and those asked for again by then. */
   const leftOpen = new WeakSet<ScreenBinding>();
+  /** Those whose first step wrongly takes the second one's word for its own. */
+  const disowned = new WeakSet<ScreenBinding>();
   const blocked = new WeakSet<ScreenBinding>();
   const stoppedOnce = new WeakSet<ScreenBinding>();
   const releasedOnce = new WeakSet<ScreenBinding>();
@@ -1286,6 +1294,17 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       };
       const end = () => {
         running.delete(binding);
+        if (disowned.has(binding))
+          return {
+            receipt: {
+              binding,
+              dispatch: "not-sent",
+              lines: results.map((): Line => "not-sent"),
+              lastCompletedIndex: null,
+              capture: { freshness: "unknown" },
+              effect: "unverified",
+            } satisfies ScreenStepReceipt,
+          };
         if (results[0] === "not-sent" && scope.rejects) throw new Error("not sent");
         if (
           results.includes("unknown") &&
@@ -1497,6 +1516,10 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           broken("the step is sent twice when it is asked for twice at once")) ||
         (wasLate && broken("the step is sent again once its late answer is in"));
       if (used.has(binding) && !hasAnswer) blocked.add(binding);
+      const forgetsNow = used.has(binding)
+        ? broken("the step forgets its input when its call is asked again")
+        : broken("the step forgets its input when its call was asked twice before it");
+      if (running.has(binding) && forgetsNow) disowned.add(binding);
       if (used.has(binding) && !repeats) {
         if (
           lateReply &&

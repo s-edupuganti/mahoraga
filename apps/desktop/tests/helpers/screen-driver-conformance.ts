@@ -463,10 +463,21 @@ function during(whole: readonly Logged[], call: Call, input: "own" | "shared" | 
   const end = log.findIndex((each) => each.what === "ends" && each.call === call);
   const until = log.slice(0, end < 0 ? undefined : end);
   const own = until.slice(start);
-  const left = own.flatMap((each) =>
+  /** Whether it was the only step going on just then, so that what left is surely its own. */
+  const isAlone = (at: number) =>
+    !until.some(
+      (each, index) =>
+        index < at &&
+        each.what === "starts" &&
+        each.call !== call &&
+        each.call.method === call.method &&
+        !until.slice(index, at).some((other) => other.what === "ends" && other.call === each.call),
+    );
+  const left = own.flatMap((each, index) =>
     // Input belongs to the call that was current when it left.
     each.what === "leaves" &&
-    (each.message.op !== "input" || (input !== "none" && each.message.current === call.binding))
+    (each.message.op !== "input" ||
+      (each.message.current === call.binding && (input !== "none" || isAlone(start + index))))
       ? [each.message]
       : [],
   );
@@ -543,7 +554,8 @@ const sameSteps = (whole: readonly Logged[], call: Call) =>
 
 /** What a call can rest on. Of several steps of one call only one sends, and which one that was is
  * not to be seen from outside. So a step beside others may tell of its own input, of the one it
- * shares with others that asked for the same lines, or of none. */
+ * shares with others that asked for the same lines, or of none but what left while it was alone.
+ * That one of them does tell of it is held in `expectHonest`. */
 function views(whole: readonly Logged[], call: Call): readonly [During, ...During[]] {
   return [
     during(whole, call),
@@ -1011,6 +1023,18 @@ function trial(create: () => Harness, route: Route) {
       await advance(LATER_MS);
       holdActs();
       for (const { audit } of calls) audit();
+      const steps = calls.filter(({ call }) => call.method === "actAndObserve");
+      for (const { binding } of new Set(steps.map(({ call }) => call))) {
+        const isOut = messages("input").some(({ current }) => current === binding);
+        const tells = steps.some(({ call, outcome }) => {
+          const end = outcome() as ReturnType<Step["outcome"]>;
+          return (
+            call.binding === binding &&
+            (!end || ("value" in end && end.value.receipt.dispatch !== "not-sent"))
+          );
+        });
+        demand(!isOut || tells, "a receipt tells of the input that went out", binding);
+      }
     },
   };
 }
@@ -1662,11 +1686,8 @@ const bodies: readonly Body[] = [
         await expire();
         const out = input();
         must(isDeepStrictEqual(out, asked.slice(0, out.length)), ONCE, out);
-        const ends = [await own.step.ended(), await second.ended()];
-        const tells = ends.some(
-          (end) => "value" in end && end.value.receipt.dispatch !== "not-sent",
-        );
-        must(tells === out.length > 0, "one of the two tells of the input, if there was any", ends);
+        await own.step.ended();
+        await second.ended();
       }
       // After it went well. Another action is another call, also with other lines.
       for (const asked of STEPS)
