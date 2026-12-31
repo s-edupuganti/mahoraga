@@ -20,7 +20,7 @@ function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): st
   );
   if (!click) return;
   // Freefall converts a fractional JPEG coordinate to the nearest pixel, with ties to even.
-  const pixel = (n: number) => (n % 1 === 0.5 ? 2 * Math.round(n / 2) : Math.round(n));
+  const pixel = (n: number) => (Math.abs(n % 1) === 0.5 ? 2 * Math.round(n / 2) : Math.round(n));
   return `${pixel(Number(click[1]))} ${pixel(Number(click[2]))}`;
 }
 

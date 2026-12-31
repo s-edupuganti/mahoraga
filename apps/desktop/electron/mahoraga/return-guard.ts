@@ -333,30 +333,27 @@ function confirmed(
  * action, or a mixture of simulation and live input, as an acknowledgement. */
 export function confirmedAct(lines: readonly string[], event: ToolResultEvent, mode?: ScreenMode) {
   if (event.isError) return false;
-  const echoes = lines.map(commandEcho);
-  if (confirmed(echoes, event.content)) return true;
-  if (mode === "guide" || mode === "dry-run") {
-    // Freefall can keep one line's comment and strip another's. Choose only
-    // the echo here, then verify the entire batch in the same mode.
-    const expected = lines.map((line, index) => {
-      const part = event.content[index];
-      const echo = echoes[index];
-      return echo && part?.type === "text" && part.text.startsWith(echo + " (")
-        ? echo
-        : parseScreenCommandLine(straightQuotes(line)).echo;
-    });
-    if (confirmed(expected, event.content, mode)) return true;
-  }
-  // Freefall can strip a key/click comment or report what its menu did. Match
+  // Freefall can keep one line's comment and strip another's. Choose just the
+  // echo per line, then verify the entire batch in the same mode. Always parse
+  // the original: after unwrapping a shortcut a trailing backtick can be a key.
+  const commands = lines.map((line, index) => {
+    const part = event.content[index];
+    const full = commandEcho(line);
+    const { echo, verb } = parseScreenCommandLine(straightQuotes(line));
+    const kept = full && part?.type === "text" && part.text.startsWith(full + " (");
+    return { verb, echo: kept ? full : echo };
+  });
+  const expected = commands.map(({ echo }) => echo);
+  if (confirmed(expected, event.content)) return true;
+  if ((mode === "guide" || mode === "dry-run") && confirmed(expected, event.content, mode))
+    return true;
+  // Freefall can also report what its menu did. Match
   // whole, known live replies only. These must never loosen the Return guard.
   return (
     event.content.length === lines.length &&
-    lines.every((line, index) => {
+    commands.every(({ echo, verb }, index) => {
       const part = event.content[index];
       if (part?.type !== "text") return false;
-      // Parse the original just once. After unwrapping a shortcut, a trailing
-      // backtick may be the actual key and must stay in the expected receipt.
-      const { echo, verb } = parseScreenCommandLine(straightQuotes(line));
       if (confirmed([echo], [part])) return true;
       if (!part.text.startsWith(echo)) return false;
       const status = part.text.slice(echo.length);

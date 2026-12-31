@@ -2157,7 +2157,27 @@ for (const route of ["direct", "delegated"]) {
   const simulated = "press esc (ok, simulated)";
   const refused = "press esc (refused: guide mode never acts)";
   const grave = "hotkey(⌘+`)";
+  const tab = "key tab # move";
   for (const [name, mode, first, receipts, held] of [
+    ["live comments", "drive", [esc, tab], ["press esc (ok)", tab + " (ok)"], false],
+    ["live comments reversed", "drive", [esc, tab], [esc + " (ok)", "key tab (ok)"], false],
+    [
+      "live comments with menu",
+      "drive",
+      [esc, "click #2 // open"],
+      ["press esc (ok)", "click #2 // open (ok, its menu is open now)"],
+      false,
+    ],
+    [
+      "live comments with extra status",
+      "drive",
+      [esc, tab],
+      ["press esc (ok)", tab + " (denied: no) (ok)"],
+      true,
+    ],
+    ["live comments partial", "drive", [esc, tab], ["press esc (ok)"], true],
+    ["live comments mixed", "drive", [esc, tab], ["press esc (ok)", tab + " (simulated)"], true],
+    ["live comments truncated", "drive", [esc, grave], [esc + " (ok)", "hotkey ⌘+ (ok)"], true],
     ["simulation", "dry-run", [esc], [simulated], false],
     ["Guide", "guide", [esc], [refused], false],
     [

@@ -2103,6 +2103,38 @@ test("an unanswered act cannot be repeated under another spelling, even after a 
   }
 });
 
+test("uncertain clicks round signed ties to even on either axis", async () => {
+  const act = screen("act");
+  for (const [value, even] of [
+    [0.5, 0],
+    [1.5, 2],
+    [2.5, 2],
+  ] as const) {
+    for (const sign of [-1, 1]) {
+      for (const x of [false, true]) {
+        const click = (n: number) => (x ? `click ${sign * n} 20` : `click 20 ${sign * n}`);
+        for (const [first, again] of [
+          [value, even],
+          [even, value],
+        ] as const) {
+          const h = await load("drive");
+          h.setAnswer(false);
+          const input = { lines: [click(first)] };
+          expect(await h.call(act, input)).toBeUndefined();
+          await h.result(act, input, "lost", true);
+          // The odd neighbor is a different target. Check before declining the retry.
+          expect
+            .soft(await acknowledged(h, [click(2 * value - even)]), click(value))
+            .toBeUndefined();
+          expect
+            .soft(isHeld(await h.call(act, { lines: [click(again)] })), click(first))
+            .toBe(true);
+        }
+      }
+    }
+  }
+});
+
 test("unclear act replies survive unrelated successful input and approval for one retry", async () => {
   for (const result of [
     [],
