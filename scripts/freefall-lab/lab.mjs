@@ -1,5 +1,6 @@
 /** The checks. Each one that acts first makes sure that it can only reach the lab's own page. */
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { ask, findFreefall, LabError } from "./control.mjs";
 import { startPage } from "./page.mjs";
 import { aimAt, readPicture, showsNewestClick } from "./picture.mjs";
@@ -113,11 +114,18 @@ function fieldContinues(before, after, mode) {
 }
 
 async function watchBatch(page, mode, report, word, send) {
-  let latest = report;
+  let latest;
+  let before;
   let lost = false;
   let deadline;
   const inspect = (sample) => {
-    if (!fieldContinues(latest, sample, mode)) lost = true;
+    // The first report predates dispatch. Allow a heartbeat only if the field,
+    // event counters and geometry are still exactly what we aimed at.
+    if (
+      !fieldContinues(latest ?? report, sample, mode) ||
+      (!before && !isDeepStrictEqual({ ...sample, n: report.n }, report))
+    )
+      lost = true;
     else latest = sample;
     // Even a matching word cannot end observation before the action reply.
     return lost || (deadline !== undefined && sample.inputValue === word);
@@ -132,7 +140,11 @@ async function watchBatch(page, mode, report, word, send) {
     lost = true;
   });
   try {
-    if (!lost) await send();
+    // waitFor checks the latest report synchronously. Require that evidence
+    // and count only edits newer than it.
+    if (lost || !latest) return;
+    before = latest;
+    await send();
   } finally {
     deadline = performance.now() + PAGE_MS;
     await watching;
@@ -143,8 +155,8 @@ async function watchBatch(page, mode, report, word, send) {
   if (
     lost ||
     !fieldContinues(latest, after, mode) ||
-    after.n <= report.n ||
-    after.edits <= report.edits
+    after.n <= before.n ||
+    after.edits <= before.edits
   )
     return;
   return { match, after };

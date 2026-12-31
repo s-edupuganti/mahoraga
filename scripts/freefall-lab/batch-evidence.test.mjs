@@ -46,6 +46,9 @@ async function trial({
   earlyMatch = false,
   refused = false,
   monitorError = false,
+  beforeDispatch,
+  missingLatest = false,
+  noEffect = false,
 } = {}) {
   const actions = [];
   let frame = 0,
@@ -60,6 +63,8 @@ async function trial({
     inputValue: "",
     clicks: 0,
     button: { x: 0, y: 0, width: 2, height: 2 },
+    input: { x: 1, y: 0, width: 2, height: 2 },
+    marks: [{ x: 0, y: 0, width: 40, height: 40 }],
   };
   // Like page.mjs, retain only the latest sample. All reports delivered
   // during act are visible only to predicates already subscribed.
@@ -71,10 +76,21 @@ async function trial({
     return latest;
   };
   const openPage = async (page) => {
-    page.next = () => publish({ ...report, n: ++report.n });
+    let omitLatest = false;
+    page.next = () => {
+      const aimed = publish({ ...report, n: ++report.n });
+      omitLatest = missingLatest && aimed.inputFocused && batch + 1 === at;
+      // The page can update between resolving the aim and subscribing.
+      // waitFor will synchronously see only this newer report.
+      if (beforeDispatch && aimed.inputFocused && batch + 1 === at) {
+        report = { ...aimed, n: aimed.n + 1, ...beforeDispatch(aimed) };
+        publish(report);
+      }
+      return aimed;
+    };
     page.waitFor = (fits) =>
       new Promise((resolve, reject) => {
-        if (fits(latest)) return resolve(latest);
+        if (!omitLatest && fits(latest)) return resolve(latest);
         if (monitorError && latest.inputFocused) return reject(new Error("private page error"));
         const done = (sample) => {
           clearImmediate(timeout);
@@ -94,6 +110,7 @@ async function trial({
     if (lines.length > 1) {
       actions.push("batch");
       batch++;
+      if (noEffect && batch === at) return lines.map((line) => line + " (ok)");
       const before = { ...report };
       const word = JSON.parse(lines.at(-1).slice(5));
       const inputValue = batch === miss ? report.inputValue + "mahoraga-ok" + word : word;
@@ -162,6 +179,50 @@ for (const [reason, change] of [
       assert.equal(rows.at(-1).result, "skip");
       assert.doesNotMatch(JSON.stringify(rows), /mahoraga-ok|verified/);
     });
+
+for (const [reason, beforeDispatch, at = 1] of [
+  ["the expected word already present", (r) => ({ edits: r.edits + 1, inputValue: "verified" })],
+  ["another edit", (r) => ({ edits: r.edits + 1, inputValue: "private edit" })],
+  ["an edit to the same value", (r) => ({ edits: r.edits + 1 }), 2],
+  ["a changed value alone", () => ({ inputValue: "private edit" })],
+  ["a different button click", (r) => ({ clicks: r.clicks + 1 })],
+  ["a moved field", (r) => ({ input: { ...r.input, x: 3 } }), 2],
+  ["shifted calibration", (r) => ({ marks: [{ ...r.marks[0], width: 41 }] })],
+  ["a replaced page", () => ({ page: "other" })],
+  ["lost field focus", () => ({ inputFocused: false })],
+  ["lost foreground", () => ({ focused: false })],
+  ["a hidden page", () => ({ visible: false })],
+  ["a regressed report", (r) => ({ n: r.n - 1 })],
+]) {
+  test(`no batch is sent or credited after ${reason} before dispatch`, async () => {
+    const { passed, card, actions, rows } = await trial({ at, beforeDispatch, noEffect: true });
+    assert.equal(passed, false);
+    assert.equal(card.batchPass, false);
+    assert.equal(card.batchPassedCount, at - 1);
+    assert.deepEqual(actions, Array(at - 1).fill("batch"));
+    assert.equal(rows.at(-1).result, "skip");
+    assert.doesNotMatch(JSON.stringify(rows), /private edit|verified/);
+  });
+}
+
+test("a subscription without a current report cannot start dispatch", async () => {
+  const { passed, card, actions } = await trial({ at: 1, missingLatest: true });
+  assert.deepEqual([passed, card.batchPassedCount, actions], [false, 0, []]);
+});
+
+test("an identical heartbeat before dispatch advances the floor for new edits", async () => {
+  const beforeDispatch = () => ({});
+  for (const mode of ["drive", "background"]) {
+    const good = await trial({ mode, at: 1, beforeDispatch });
+    assert.equal(good.passed, true);
+    assert.deepEqual(good.actions, ["batch", "batch", "point"]);
+  }
+  const stale = await trial({ at: 1, beforeDispatch, change: (before) => ({ n: before.n }) });
+  assert.deepEqual(
+    [stale.passed, stale.card.batchPassedCount, stale.actions],
+    [false, 0, ["batch"]],
+  );
+});
 
 test("a partial report without a field value cannot be repaired by a later match", async () => {
   const { passed, card, actions } = await trial({ at: 1, change: { inputValue: undefined } });
