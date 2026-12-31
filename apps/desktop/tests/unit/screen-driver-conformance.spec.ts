@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "@playwright/test";
 import type {
   ScreenBinding,
@@ -111,6 +112,14 @@ const FAULTS = {
   },
   "the step tells of a late answer in the receipt that it gave": {
     [BACK]: "what came back stays as it was",
+  },
+  "the step hides a late answer in the receipt that it gave": {
+    [BACK]: "what came back stays as it was",
+  },
+  "the step takes a call with the same words for its own": {
+    "step: it is not sent for a call that has ended": "no input goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the step corrects a false receipt once its answer is late": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
@@ -830,6 +839,10 @@ interface Kind {
   /** Looks before it asks, gives that picture when no later one came, and says why it did not. It
    * names no lines when nothing went out. */
   readonly looksFirst?: boolean;
+  /** The input's answer brings a picture too, which it gives when no later one came. */
+  readonly seesInput?: boolean;
+  /** All its calls have the same words, so only the binding itself tells them apart. */
+  readonly twins?: boolean;
 }
 /** Which steps have the fault, if not all. */
 interface Scope extends Kind {
@@ -930,7 +943,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           open = false;
           const atMs = 900_000 + clock;
           if (op === "input") message.postedAtMs = atMs;
-          if (op === "observe") message.capturedAtMs = atMs;
+          if (op === "observe" || (op === "input" && scope.seesInput)) message.capturedAtMs = atMs;
           resolve({
             session,
             told,
@@ -1106,7 +1119,10 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         const permitted = policy.allowed || granted.has(binding) || unasked;
         const goesOn =
           replaced === binding && broken("the step goes on after its controller was replaced");
-        return (call.current === binding || goesOn) && permitted && inTime;
+        const isEqual =
+          broken("the step takes a call with the same words for its own") &&
+          isDeepStrictEqual(call.current, binding);
+        return (call.current === binding || goesOn || isEqual) && permitted && inTime;
       };
       /** Waits, and hears nothing any more once its call has ended if it is deaf then. */
       const hear = async (untilMs: number, wait: Promise<Reply>, until?: AbortSignal) => {
@@ -1206,6 +1222,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         const capturedByApp =
           broken("the step takes both times from the app's clock") ||
           broken("the step takes the capture time from the app's clock");
+        const older = scope.seesInput ? lastReply : firstLook;
         const receipt: ScreenStepReceipt = {
           binding: same(binding),
           dispatch,
@@ -1227,8 +1244,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
                     : "frame",
                   capturedAtMs: capturedByApp ? clock : look.atMs,
                 }
-              : firstLook
-                ? { freshness: "cached", frameId: "frame", capturedAtMs: firstLook.atMs }
+              : older
+                ? { freshness: "cached", frameId: "frame", capturedAtMs: older.atMs }
                 : { freshness: "unknown" },
           ),
           effect:
@@ -1258,6 +1275,11 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
             (late) => own(binding, late) && Object.assign(given, allDone),
             () => undefined,
           );
+        if (isOpen && broken("the step hides a late answer in the receipt that it gave"))
+          lastInput.then(
+            (late) => own(binding, late) && Object.defineProperty(given, "late", { value: late }),
+            () => undefined,
+          );
         if (isOpen && broken("the step corrects a false receipt once its answer is late")) {
           const { dispatch, lines, lastCompletedIndex } = given;
           const correct = () => Object.assign(given, { dispatch, lines, lastCompletedIndex });
@@ -1269,7 +1291,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           observation: (
             look ??
             foreignLook ??
-            (broken("the step hands over a picture that nobody gave") ? lastReply : undefined)
+            (scope.seesInput || broken("the step hands over a picture that nobody gave")
+              ? lastReply
+              : undefined)
           )?.picture,
           ...(broken("the step hands over the reply beside its receipt")
             ? { reply: lastReply }
@@ -1523,7 +1547,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     driver,
     sent,
     begin(next) {
-      revision += 1;
+      if (!scope.twins && fault !== "the step takes a call with the same words for its own")
+        revision += 1;
       route = next;
       const binding: ScreenBinding = Object.freeze({
         driverId: "driver",
@@ -1619,6 +1644,8 @@ const KINDS: Readonly<Record<string, Kind>> = {
   "holds the next step back": { holdsBack: true },
   "rejects whatever it did not send": { rejects: true },
   "looks first, and keeps that picture when no later one comes": { looksFirst: true },
+  "keeps the picture of its input's answer when no later one comes": { seesInput: true },
+  "tells calls with the same words apart": { twins: true },
 };
 for (const [does, kind] of Object.entries(KINDS))
   test(`a correct driver passes that ${does}`, async () => {

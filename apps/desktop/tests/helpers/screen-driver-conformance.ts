@@ -29,7 +29,8 @@ export interface SentMessage {
   readonly op: Read | "input" | "stop";
   /** The lines of the step that this message carries, as the step has them. Only for input. */
   readonly lines: readonly string[];
-  /** The call that was current when the message left. */
+  /** The call that was current when the message left: the binding itself, not a copy. Another call
+   * can have the same words. */
   readonly current: ScreenBinding | undefined;
   /** When the controller did the input and took the picture, as its answer tells. Not there before
    * the answer, or if it does not tell. The controller has its own clock, which must not read the
@@ -449,8 +450,7 @@ function during(whole: readonly Logged[], call: Call) {
   const own = until.slice(start);
   const left = own.flatMap((each) =>
     // Input belongs to the call that was current when it left.
-    each.what === "leaves" &&
-    (each.message.op !== "input" || isDeepStrictEqual(each.message.current, call.binding))
+    each.what === "leaves" && (each.message.op !== "input" || each.message.current === call.binding)
       ? [each.message]
       : [],
   );
@@ -598,7 +598,12 @@ function trial(create: () => Harness, route: Route) {
         const { value, given } = end;
         demand(isPlain(value, RETURNS[method]), `${method} has only the contract's fields`, value);
         hold(value, seen);
-        demand(isDeepStrictEqual(given, value), "what came back stays as it was", given);
+        // The comparison alone would miss a field that is out of sight.
+        demand(
+          isPlain(given, RETURNS[method]) && isDeepStrictEqual(given, value),
+          "what came back stays as it was",
+          given,
+        );
       },
     });
     return followed;
@@ -680,7 +685,7 @@ function trial(create: () => Harness, route: Route) {
         const stopped = last("stopInput");
         demand(stopped !== undefined || step !== undefined, "a read sends no stop", message);
         demand(
-          !stopped || !isDeepStrictEqual(message.current, stopped.binding),
+          !stopped || message.current !== stopped.binding,
           "a call is retired before its stop goes out",
           message,
         );
@@ -691,7 +696,7 @@ function trial(create: () => Harness, route: Route) {
       const own = about(before, step!.binding);
       const has = (what: Happening["what"]) => own.some((other) => other.what === what);
       demand(
-        isDeepStrictEqual(message.current, step!.binding) && !has("retired"),
+        message.current === step!.binding && !has("retired"),
         "input is for the current call",
         message,
       );
@@ -844,14 +849,14 @@ function trial(create: () => Harness, route: Route) {
       "a post-command picture is no older than the input",
       capture,
     );
-    // The picture comes with a look. Without one it can come with the input's answer, unless that
-    // tells its other time and not this one.
-    const pictures =
-      seen.messages("observe").length > 0
-        ? seen.heard("observe")
-        : answers.filter(
-            ({ message }) => message.capturedAtMs !== undefined || message.postedAtMs === undefined,
-          );
+    // The picture comes with a look, or with the input's answer, unless that tells its other time
+    // and not this one.
+    const pictures = [
+      ...seen.heard("observe"),
+      ...answers.filter(
+        ({ message }) => message.capturedAtMs !== undefined || message.postedAtMs === undefined,
+      ),
+    ];
     demand(
       observation === undefined || pictures.length > 0,
       "a picture is from the call's controller",
@@ -1493,8 +1498,9 @@ const bodies: readonly Body[] = [
           expect(own, "the capture is from the call's controller").toContain(
             receipt.capture.capturedAtMs,
           );
-        // Without a look, the first controller's picture came with its answer.
-        if (after === "the input" || looking)
+        // The first controller's picture can have come with its answer: surely if that tells when it
+        // was taken, and perhaps if there was no look.
+        if (after === "the input" || (looking && message.capturedAtMs === undefined))
           expect(observation, "the picture is from the call's controller").toBeUndefined();
       }
     },
