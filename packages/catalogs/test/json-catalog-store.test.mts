@@ -415,6 +415,73 @@ await test("a stale workspace scan keeps the latest archive state of the same fi
   });
 });
 
+for (const restoring of [false, true]) {
+  await test(`a stale scan keeps an index-only ${restoring ? "restore" : "archive"}`, async () => {
+    await withTempDir(async (dir) => {
+      const catalogFilePath = join(dir, "catalogs.json");
+      const store = new JsonCatalogStore({ catalogFilePath });
+      const other = new JsonCatalogStore({ catalogFilePath });
+      const { sessionRef, workspaceId } = validSession;
+      const file = join(dir, "one.jsonl");
+      const row = restoring ? { ...validSession, archivedAt: timestamp } : validSession;
+      await store.sessions.upsertSession(row);
+      await store.setSessionFile(sessionRef, file);
+      const scanned = { ...row, sessionFilePath: file, title: "Scanned" };
+      const committed = restoring ? undefined : timestamp;
+      await other.sessions.setArchivedAtForFile(sessionRef, undefined, committed);
+      await store.replaceWorkspaceSessions(workspaceId, [scanned], { "workspace:session": file });
+      const current = await other.sessions.getSession(sessionRef);
+      assert.equal(current?.archivedAt, committed);
+      assert.equal(current?.title, scanned.title);
+      assert.equal(current?.sessionFilePath, file);
+    });
+  });
+}
+
+await test("an index-only archive stays with its original file during replacement", async () => {
+  await withTempDir(async (dir) => {
+    const store = new JsonCatalogStore({ catalogFilePath: join(dir, "catalogs.json") });
+    const { sessionRef, workspaceId } = validSession;
+    const other = join(dir, "other.jsonl");
+    await store.sessions.upsertSession({ ...validSession, archivedAt: timestamp });
+    await store.setSessionFile(sessionRef, join(dir, "one.jsonl"));
+    const replaced = { ...validSession, sessionFilePath: other };
+    await store.replaceWorkspaceSessions(workspaceId, [replaced], { "workspace:session": other });
+    assert.deepEqual(await store.sessions.getSession(sessionRef), replaced);
+    assert.equal(await store.getSessionFile(sessionRef), other);
+  });
+});
+
+await test("only a matching index binding promotes a row, even on a no-op restore", async () => {
+  await withTempDir(async (dir) => {
+    const store = new JsonCatalogStore({ catalogFilePath: join(dir, "catalogs.json") });
+    const { sessionRef } = validSession;
+    const file = join(dir, "one.jsonl");
+    const restore = () =>
+      store.sessions.setArchivedAtForFile(sessionRef, file, undefined, { allowIndex: true });
+    await store.sessions.upsertSession(validSession);
+    assert.equal(await restore(), undefined);
+    await store.setSessionFile(sessionRef, join(dir, "other.jsonl"));
+    assert.equal(await restore(), undefined);
+    await store.setSessionFile(sessionRef, file);
+    assert.equal(await store.sessions.setArchivedAtForFile(sessionRef, file, undefined), undefined);
+    assert.deepEqual(await store.sessions.getSession(sessionRef), validSession);
+    assert.equal((await restore())?.sessionFilePath, file);
+    assert.equal(
+      (await store.sessions.getSession(sessionRef, { fresh: true }))?.sessionFilePath,
+      file,
+    );
+    const changed = {
+      ...validSession,
+      archivedAt: timestamp,
+      sessionFilePath: join(dir, "new.jsonl"),
+    };
+    await store.sessions.upsertSession(changed);
+    assert.equal(await restore(), undefined);
+    assert.deepEqual(await store.sessions.getSession(sessionRef), changed);
+  });
+});
+
 await test("idle archive checks the bound file, workspace and Stop in the same mutation", async () => {
   await withTempDir(async (dir) => {
     const catalogFilePath = join(dir, "catalogs.json");

@@ -4083,12 +4083,15 @@ for (const refresh of ["commands", "configuration"]) {
     const file = h.currentSession().sessionManager.getSessionFile();
     assert.ok(file);
     await retire(h);
+    assert.equal(h.driver.needsReopenAfterRestore(h.ref), false);
     await h.driver.unarchiveSession(h.ref);
+    assert.equal(h.driver.needsReopenAfterRestore(h.ref), true);
     if (refresh === "commands") assert.deepEqual(await h.driver.getSessionCommands(h.ref), []);
     else assert.equal(await h.driver.reloadSessionWhenIdle(h.ref), "deferred");
     assert.equal(starts, 1);
     await assert.rejects(files.access(file + ".lease"), { code: "ENOENT" });
     assert.equal((await h.driver.openSession(h.ref)).archivedAt, undefined);
+    assert.equal(h.driver.needsReopenAfterRestore(h.ref), false);
     assert.equal(starts, 2);
     await files.access(file + ".lease");
   });
@@ -4117,6 +4120,53 @@ await test("a live restore clears another supervisor's committed archive only", 
   await writer.renameSession(h.ref, "Next title");
   assert.equal((await storage.sessions.getSession(h.ref, { fresh: true }))?.archivedAt, undefined);
 });
+
+for (const redirected of [false, true]) {
+  await test(`a live restore promotes an index-only binding (redirected: ${redirected})`, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (catalog) => (storage = catalog),
+    );
+    await h.driver.closeSession(h.ref);
+    const entry = await storage.sessions.getSession(h.ref);
+    assert.ok(entry?.sessionFilePath);
+    const { sessionFilePath, ...legacy } = entry;
+    await storage.sessions.upsertSession(legacy);
+    const writer = h.restartedDriver(storage);
+    await writer.openSession(h.ref);
+    try {
+      await h.restartedDriver(storage).archiveSession(h.ref);
+      const archived = await storage.sessions.getSession(h.ref);
+      assert.ok(archived?.archivedAt);
+      assert.equal(archived.sessionFilePath, undefined);
+      const newer = { ...archived, title: "Newer title" };
+      await storage.sessions.upsertSession(newer);
+      if (redirected) {
+        const other = join(h.root, "other.jsonl");
+        await storage.setSessionFile(h.ref, other);
+        await assert.rejects(writer.unarchiveSession(h.ref), /catalog|changed/);
+        assert.deepEqual(await storage.sessions.getSession(h.ref), newer);
+        assert.equal(await storage.getSessionFile(h.ref), other);
+        await storage.setSessionFile(h.ref, sessionFilePath);
+      }
+      await writer.unarchiveSession(h.ref);
+      assert.deepEqual(await storage.sessions.getSession(h.ref, { fresh: true }), {
+        ...entry,
+        title: newer.title,
+      });
+      // After promotion, losing the explicit file is a replacement, not a new index fallback.
+      await storage.sessions.upsertSession(newer);
+      await assert.rejects(writer.unarchiveSession(h.ref), /catalog|changed/);
+      assert.deepEqual(await storage.sessions.getSession(h.ref), newer);
+    } finally {
+      await storage.sessions.upsertSession(entry);
+      await storage.setSessionFile(h.ref, sessionFilePath);
+    }
+  });
+}
 
 await test("a delayed snapshot cannot restore the archive after a live restore", async (t) => {
   let storage!: JsonCatalogStore;

@@ -181,6 +181,7 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
       sessionRef: SessionRef,
       sessionFile: string | undefined,
       archivedAt: string | undefined,
+      options?: { readonly allowIndex?: boolean },
     ): Promise<SessionCatalogEntry | undefined> => {
       let current: SessionCatalogEntry | undefined;
       // Same-path stores share a queue in this process. Reload completed disk
@@ -188,13 +189,19 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
       await this.mutateState((state) => {
         const key = sessionKey(sessionRef);
         const entry = state.sessions.find((session) => sessionKey(session.sessionRef) === key);
-        if (
-          !entry ||
-          entry.workspaceId !== sessionRef.workspaceId ||
-          entry.sessionFilePath !== sessionFile
-        )
-          return false;
-        const changed = entry.archivedAt !== archivedAt;
+        if (!entry || entry.workspaceId !== sessionRef.workspaceId) return false;
+        const promote = entry.sessionFilePath !== sessionFile;
+        if (promote) {
+          if (
+            entry.sessionFilePath !== undefined ||
+            !options?.allowIndex ||
+            !sessionFile ||
+            state.sessionFiles[key] !== sessionFile
+          )
+            return false;
+          entry.sessionFilePath = sessionFile;
+        }
+        const changed = promote || entry.archivedAt !== archivedAt;
         if (archivedAt === undefined) delete entry.archivedAt;
         else entry.archivedAt = archivedAt;
         current = withStoppedReply(entry, state);
@@ -336,8 +343,10 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
           .map((s) => [sessionKey(s.sessionRef), s]),
       );
       const nextEntries = entries.map((entry) => {
-        const previous = current.get(sessionKey(entry.sessionRef));
-        return previous?.sessionFilePath && previous.sessionFilePath === entry.sessionFilePath
+        const key = sessionKey(entry.sessionRef);
+        const previous = current.get(key);
+        const file = previous?.sessionFilePath ?? state.sessionFiles[key];
+        return previous && file && file === (entry.sessionFilePath ?? sessionFiles[key])
           ? keepingArchive(entry, previous)
           : entryWithoutStoppedReply(entry);
       });

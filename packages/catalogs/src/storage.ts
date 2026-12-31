@@ -24,13 +24,15 @@ export interface CatalogStorage {
       options?: { fresh: true },
     ): Promise<SessionCatalogEntry | undefined>;
     /**
-     * Recheck the file and merge only archivedAt into the latest entry in one
-     * serialized mutation. Never create an entry. Return undefined on mismatch.
+     * Recheck the file and merge archivedAt into the latest entry in one
+     * serialized mutation. Only a runtime opened via the legacy index may
+     * promote that matching path into the row. Return undefined on mismatch.
      */
     setArchivedAtForFile?(
       sessionRef: SessionRef,
       sessionFile: string | undefined,
       archivedAt: string | undefined,
+      options?: { readonly allowIndex?: boolean },
     ): Promise<SessionCatalogEntry | undefined>;
     /** Update the same existing file and its index together, keeping archive and Stop marks. */
     updateSessionKeepingArchive?(

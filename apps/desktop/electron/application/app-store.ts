@@ -2565,6 +2565,7 @@ export class DesktopAppStore {
     this.refreshStateDepth += 1;
     try {
       const previousSelectedKey = this.currentSelectedSessionKey();
+      const selectionEpoch = this.selectionEpoch;
       const selectionAtStart = {
         workspaceId: this.state.selectedWorkspaceId,
         sessionId: this.state.selectedSessionId,
@@ -2595,7 +2596,19 @@ export class DesktopAppStore {
           workspaceId: selectedWorkspaceId,
           sessionId: selectedSessionId,
         };
-        await this.ensureSessionReady(sessionRef);
+        const selected = sessionsSnapshot.sessions.find(
+          (row) =>
+            row.workspaceId === selectedWorkspaceId &&
+            row.sessionRef.sessionId === selectedSessionId,
+        );
+        await this.ensureSessionReady(
+          sessionRef,
+          () =>
+            !!selected &&
+            !selected.archivedAt &&
+            this.selectionEpoch === selectionEpoch &&
+            this.currentSelectedSessionKey() === previousSelectedKey,
+        );
         await this.ensureComposerAttachmentsLoaded(sessionRef);
       }
 
@@ -2842,10 +2855,18 @@ export class DesktopAppStore {
     }
   }
 
-  async ensureSessionReady(sessionRef: SessionRef): Promise<SessionSnapshot | undefined> {
+  async ensureSessionReady(
+    sessionRef: SessionRef,
+    stillSelected?: () => boolean,
+  ): Promise<SessionSnapshot | undefined> {
     await this.ensureTranscriptLoaded(sessionRef);
     let snapshot: SessionSnapshot | undefined;
-    if (!this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef))) {
+    // A subscription survives idle archive. Reopen on selection of a
+    // restored thread, never from a background command refresh.
+    if (
+      !this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef)) ||
+      (stillSelected?.() && this.driver.needsReopenAfterRestore(sessionRef))
+    ) {
       snapshot = await this.driver.openSession(sessionRef);
       this.updateSessionConfig(sessionRef, snapshot.config);
       this.updateLastRunOutcome(snapshot);
@@ -4552,7 +4573,14 @@ export class DesktopAppStore {
   ): Promise<void> {
     const runtimeMissing = !this.runtimeByWorkspace.has(sessionRef.workspaceId);
     const [snapshot] = await Promise.all([
-      this.ensureSessionReady(sessionRef),
+      this.ensureSessionReady(sessionRef, () => {
+        const current = this.sessionFromState(sessionRef);
+        return (
+          !!current &&
+          !current.archivedAt &&
+          this.isCurrentSelectionEpoch(sessionRef, selectionEpoch)
+        );
+      }),
       this.ensureComposerAttachmentsLoaded(sessionRef),
       runtimeMissing ? this.ensureRuntimeLoaded(sessionRef.workspaceId) : Promise.resolve(),
     ]);

@@ -67,6 +67,10 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.forkSession(sourceRef, options);
   }
 
+  needsReopenAfterRestore(sessionRef: SessionRef): boolean {
+    return this.supervisor.needsReopenAfterRestore(sessionRef);
+  }
+
   openSession(sessionRef: SessionRef): Promise<SessionSnapshot> {
     return this.supervisor.openSession(sessionRef);
   }

@@ -953,6 +953,11 @@ export class SessionSupervisor {
     return infos.find((info) => info.id === sessionRef.sessionId)?.path;
   }
 
+  needsReopenAfterRestore(sessionRef: SessionRef): boolean {
+    const record = this.records.get(sessionKey(sessionRef));
+    return !!record?.retiredSelection && !record.archivedAt && record.closed && !record.session;
+  }
+
   async getSessionCommands(sessionRef: SessionRef): Promise<readonly RuntimeCommandRecord[]> {
     // Both archive and restore notify subscribers. Neither selects the thread.
     const cached = this.records.get(sessionKey(sessionRef));
@@ -4263,12 +4268,25 @@ export class SessionSupervisor {
         // A retired supervisor can archive this file even while we own its
         // runtime lease. Restore only that flag, never our stale snapshot.
         const { sessions } = this.catalogs;
-        const file = record.catalogBinding?.file;
-        if (archivedAt === undefined && record.session && file && sessions.setArchivedAtForFile) {
-          // Invalidate an earlier snapshot's pending read of the old flag.
-          record.catalogBinding = { file };
-          if (!(await sessions.setArchivedAtForFile(sessionRef, file, undefined)))
+        const binding = record.catalogBinding;
+        if (
+          archivedAt === undefined &&
+          record.session &&
+          binding?.file &&
+          sessions.setArchivedAtForFile
+        ) {
+          // Invalidate an older read, but keep the index binding until promotion succeeds.
+          const pending = { ...binding };
+          record.catalogBinding = pending;
+          const current = await sessions.setArchivedAtForFile(
+            sessionRef,
+            binding.file,
+            undefined,
+            binding,
+          );
+          if (current?.sessionFilePath !== binding.file)
             throw new Error("The catalog could not update this archived thread safely.");
+          if (record.catalogBinding === pending) record.catalogBinding = { file: binding.file };
         }
         return;
       }
