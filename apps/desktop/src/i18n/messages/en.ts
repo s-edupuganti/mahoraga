@@ -445,6 +445,14 @@ export const en = {
   "permissionLevel.drive": "Drive",
   "permissionLevel.drive.description":
     "Also takes over your mouse and keyboard. Asks each time it recognises risky actions or changes to its own settings. It can miss actions inside scripts.",
+  "permissionLevel.drive.whole":
+    "Changes files, runs commands, and uses your apps, mouse and keyboard on its own. Still asks when it recognises risky actions, but can miss some inside scripts.",
+  "permissionLevel.now": "Permission level, {level}",
+  "permissionLevel.applies": "A change counts from the agent’s next step, in every chat.",
+  "permissionLevel.more": "More levels…",
+  "permissionLevel.toDrive.title": "Let the agent act on its own?",
+  "permissionLevel.toDrive.keep": "Keep {level}",
+  "permissionLevel.toDrive.confirm": "Turn on Drive",
   "modelRefused.signIn": "{provider} says your sign-in cannot use {model}.",
   "modelRefused.chatGptSignIn": "{provider} says your ChatGPT sign-in cannot use {model}.",
   "modelRefused.apiKey": "{provider} says your API key cannot use {model}.",

@@ -1,6 +1,7 @@
 import { effectivePermissionLevel, type DesktopAppState } from "../../../contracts/desktop-state";
-import { PERMISSION_LEVELS, type PermissionLevel } from "../../../contracts/mahoraga";
+import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
+import { levelChoices } from "./permission-levels";
 
 export type PermissionLevelState = Pick<
   DesktopAppState,
@@ -25,11 +26,11 @@ export function PermissionLevelPicker({
         </p>
       ) : null}
       <div aria-label={t("permissionLevel.title")} role="radiogroup">
-        {PERMISSION_LEVELS.map((level) => (
+        {levelChoices(current, "all").map(({ level, name, says }) => (
           <label className="permission-level" key={level}>
             <input
               aria-describedby={`permission-level-${level}`}
-              aria-label={t(`permissionLevel.${level}`)}
+              aria-label={t(name)}
               checked={level === current}
               disabled={override !== undefined}
               name="permission-level"
@@ -37,9 +38,9 @@ export function PermissionLevelPicker({
               onChange={() => onChange(level)}
             />
             <span>
-              <span className="settings-row__title">{t(`permissionLevel.${level}`)}</span>
+              <span className="settings-row__title">{t(name)}</span>
               <span className="settings-row__description" id={`permission-level-${level}`}>
-                {t(`permissionLevel.${level}.description`)}
+                {t(says)}
               </span>
             </span>
           </label>
