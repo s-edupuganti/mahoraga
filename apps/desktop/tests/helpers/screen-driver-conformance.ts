@@ -700,12 +700,15 @@ function trial(create: () => Harness, route: Route) {
         continue;
       const { message, now } = each;
       const before = log.slice(0, index);
-      const last = (method: Method) =>
-        before
-          .flatMap((other) =>
-            other.what === "starts" && other.call.method === method ? [other.call] : [],
-          )
-          .at(-1);
+      const hasEnded = (call: Call) =>
+        before.some((other) => other.what === "ends" && other.call === call);
+      // The last one that is still going on, as two can be at once.
+      const last = (method: Method) => {
+        const calls = before.flatMap((other) =>
+          other.what === "starts" && other.call.method === method ? [other.call] : [],
+        );
+        return calls.filter((call) => !hasEnded(call)).at(-1) ?? calls.at(-1);
+      };
       const step = last("actAndObserve");
       if (message.op === "stop") {
         const stopped = last("stopInput");
@@ -746,11 +749,7 @@ function trial(create: () => Harness, route: Route) {
         "no input follows an answer from another controller",
         message,
       );
-      demand(
-        !own.some((other) => other.what === "ends" && other.call === step),
-        "no input goes out once its step has ended",
-        message,
-      );
+      demand(!hasEnded(step!), "no input goes out once its step has ended", message);
     }
   }
 
@@ -1123,10 +1122,12 @@ async function expectHeld(
       change(own);
       await expectNoMore(own, own.step, own.out, { late: answer === "late", give });
     }
-    if (!atOnce || !point.sends) continue;
+    if (!atOnce) continue;
     // Where input takes a turn of its own, no change can come between the parts of that turn.
     const inTurns = point.sends === "later";
-    for (let wait = 0, isOut = false; !isOut; wait++) {
+    // Where no input follows, the change still comes once in the turn of the answer.
+    const most = point.sends ? Infinity : 0;
+    for (let wait = 0, isOut = false; !isOut && wait <= most; wait++) {
       must(
         wait <= MOMENTS,
         `NOT CHECKED: input comes more than ${MOMENTS} moments after what it waited for`,
@@ -1174,6 +1175,22 @@ function expectUnknown({ dispatch, lines, lastCompletedIndex }: ScreenStepReceip
 /** For a change that only an answer can show, where the step waits for one. */
 const UNTOLD = { answers: ["in time"], atOnce: false } as const;
 const needsAnswer = ({ waitsFor }: Point) => waitsFor !== "approval";
+
+/** Expects that a step after a good read still waits for its own approval. */
+async function expectAsked(start: Start, op: Read) {
+  const { harness, read, act, answerAll, input } = await start();
+  const before = read(op);
+  await answerAll();
+  await before.ended();
+  const approve = harness.holdApproval();
+  const step = act();
+  await answerAll();
+  must(input().length === 0, "no input goes out before the approval", input());
+  approve();
+  await answerAll();
+  must(input().length === 1, "it goes out after the approval", input());
+  await step.value();
+}
 
 const counted = (end: ReadEnd) => "value" in end && counts(end.value);
 
@@ -1286,6 +1303,14 @@ const readChecks = (["status", "observe"] as const).flatMap((op): Body[] => [
         expect(await last.error(), "it rejects with its own abort's reason").toBe(
           other.caller.signal.reason,
         );
+
+        const both = await start();
+        const settling = both.read(op);
+        (await both.reach(op)).answer();
+        both.caller.abort(reason());
+        expect(await settling.error(), "it rejects although its answer was just in").toBe(
+          both.caller.signal.reason,
+        );
       }
     },
   },
@@ -1316,6 +1341,14 @@ const bodies: readonly Body[] = [
       await status.ended();
       own.harness.allow(false);
       await expectNoMore(own, own.act());
+      await expectAsked(start, "status");
+    },
+  },
+  {
+    name: "observe: a picture does not stand in for the approval",
+    uses: ["observe", "actAndObserve"],
+    async run(start) {
+      await expectAsked(start, "observe");
     },
   },
   {
@@ -1520,6 +1553,38 @@ const bodies: readonly Body[] = [
             own.open!.answer(told);
             await expectLost(own, isSoon, told);
           }
+        }
+    },
+  },
+  {
+    name: "step: asked for twice at once, it does not go out again while the first is uncertain",
+    uses: ["actAndObserve"],
+    async run(start) {
+      for (const isTold of [true, false])
+        // With an answer only where the first has no more to send, so that all input after it is the
+        // second's.
+        for await (const own of stepsAt(
+          start,
+          (point) => isUntold(point) && !(isTold && point.sends),
+        )) {
+          const { asked, act, later, answerAll, expire, input, lines, open, out, step } = own;
+          const anew = later();
+          const second = act(lines);
+          await answerAll(anew);
+          must(isDeepStrictEqual(input(), out), "nothing is sent again", input());
+          if (isTold) open!.answer();
+          else await expire();
+          await answerAll(isTold ? undefined : anew);
+          await expire();
+          await step.value();
+          await second.ended();
+          // Once all of the first is known, whether the second may follow is left open.
+          const rest = input().slice(isTold ? asked.length : out.length);
+          must(
+            isTold ? isDeepStrictEqual(rest, asked.slice(0, rest.length)) : rest.length === 0,
+            "nothing is sent again",
+            input(),
+          );
         }
     },
   },

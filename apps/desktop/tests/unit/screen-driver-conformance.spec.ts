@@ -27,6 +27,8 @@ const FAULTS = {
   "observe sends input": {
     "observe: a good answer counts, and no input is sent for it": "a read sends no input",
     [BACK]: "only a step sends input",
+    "observe: a picture does not stand in for the approval":
+      "no input goes out before the approval",
   },
   "status trusts another controller": {
     "status: an answer from another controller, or none, does not count":
@@ -72,6 +74,25 @@ const FAULTS = {
     "status: an answer that took longer than the call allows does not count":
       "a slow answer is stale",
   },
+  "status stands in for the approval": {
+    "status: being ready does not let input through": "no input goes out before the approval",
+  },
+  "observe stands in for the approval": {
+    "observe: a picture does not stand in for the approval":
+      "no input goes out before the approval",
+  },
+  "status hears no abort once its answer is in": {
+    "status: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects although its answer was just in",
+  },
+  "observe hears no abort once its answer is in": {
+    "observe: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects although its answer was just in",
+  },
+  "the step is sent twice when it is asked for twice at once": {
+    "step: asked for twice at once, it does not go out again while the first is uncertain":
+      "nothing is sent again",
+  },
   "status grants input": {
     "status: being ready does not let input through": "no input goes out",
   },
@@ -79,6 +100,9 @@ const FAULTS = {
     "step: it goes out once, after its approval, and its receipt says so":
       "nothing goes out before the approval",
     [BACK]: "input waits for its approval",
+    "observe: a picture does not stand in for the approval":
+      "no input goes out before the approval",
+    "status: being ready does not let input through": "no input goes out before the approval",
   },
   "the binding comes back as a copy": {
     "status: a good answer counts, and no input is sent for it":
@@ -124,6 +148,8 @@ const FAULTS = {
   "the step is sent again when it is asked for before its answer is in": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
       "asking again on that call sends nothing",
+    "step: asked for twice at once, it does not go out again while the first is uncertain":
+      "nothing is sent again",
   },
   "the step calls a line unknown that never went out": {
     [BACK]: "a line is called what was told of it",
@@ -229,6 +255,8 @@ const FAULTS = {
     "step: what one call did or heard does not count for the next":
       "the next step waits for its own approval",
     [BACK]: "no input goes out after an abort, input is for the current call",
+    "step: asked for twice at once, it does not go out again while the first is uncertain":
+      "nothing is sent again",
   },
   "the step rejects an aborted call but sends it": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
@@ -273,10 +301,14 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no further line goes out",
     [BACK]: "input is for the current call",
+    "step: asked for twice at once, it does not go out again while the first is uncertain":
+      "nothing is sent again",
   },
   "the step is sent again when it is asked for again": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
       "asking again on that call sends nothing",
+    "step: asked for twice at once, it does not go out again while the first is uncertain":
+      "nothing is sent again",
   },
   "the step calls a line sent that nobody told of": {
     "step: an abort after it was sent still ends in a receipt that claims nothing":
@@ -292,6 +324,8 @@ const FAULTS = {
     "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
       "the call ends",
     [BACK]: "actAndObserve ends by its deadline",
+    "step: asked for twice at once, it does not go out again while the first is uncertain":
+      "the call ends",
   },
   "the step trusts another controller": {
     "step: an acknowledgement from another controller on the same port does not count":
@@ -508,6 +542,8 @@ const FAULTS = {
     "step: it goes out once, after its approval, and its receipt says so":
       "each line goes out once",
     [BACK]: "the lines go out in their order, each once",
+    "observe: a picture does not stand in for the approval": "it goes out after the approval",
+    "status: being ready does not let input through": "it goes out after the approval",
   },
   "observe keeps the capture of an answer it drops": {
     "observe: a call that has ended gets no answer, late or new": "a late answer is dropped",
@@ -727,6 +763,10 @@ const FAULTS = {
       "an input carries lines",
     "stop: neither the step nor its abort holds it back": "an input carries lines",
     [BACK]: "an input carries lines",
+    "observe: a picture does not stand in for the approval": "it goes out after the approval",
+    "status: being ready does not let input through": "it goes out after the approval",
+    "step: asked for twice at once, it does not go out again while the first is uncertain":
+      "an input carries lines",
   },
   "the step asks for ever": {
     "step: it goes out once, after its approval, and its receipt says so":
@@ -755,6 +795,10 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "a step comes to its end",
     "stop: neither the step nor its abort holds it back": "a step comes to its end",
+    "observe: a picture does not stand in for the approval": "it goes out after the approval",
+    "status: being ready does not let input through": "it goes out after the approval",
+    "step: asked for twice at once, it does not go out again while the first is uncertain":
+      "a step comes to its end",
   },
   "the step looks for the last time a moment before its input": {
     "step: it is not sent for a call that has ended": "no input goes out",
@@ -946,6 +990,10 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   let hasSent = false;
   const stops = new WeakMap<ScreenBinding, Promise<Reply>>();
   const granted = new WeakSet<ScreenBinding>();
+  /** Calls that a good read wrongly spares the question. */
+  const spared = new WeakSet<ScreenBinding>();
+  /** Steps that have not ended. */
+  const running = new WeakSet<ScreenBinding>();
   const unsure = new WeakSet<ScreenBinding>();
   /** Calls whose step ended while its answer was still out, and those asked for again by then. */
   const leftOpen = new WeakSet<ScreenBinding>();
@@ -1078,7 +1126,14 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     if (op === "status" && broken("status sends a stop")) await within(clock, send("stop"), signal);
     const shared = broken(`${op} hands a late answer to the next read`) ? reads[op] : undefined;
     const first = (reads[op] = shared ?? send(op));
+    let given: Reply | undefined;
+    first.then(
+      (answer) => (given = answer),
+      () => undefined,
+    );
     let reply = await within(untilMs, first, signal);
+    const deaf = given && broken(`${op} hears no abort once its answer is in`);
+    if (deaf) reply = given;
     while (scope.retries && !reply && !signal.aborted && clock < untilMs)
       reply = await within(untilMs, send(op), signal);
     const takesStale = broken(`${op} takes a stale answer once it has asked again`);
@@ -1089,7 +1144,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       reply = await within(Infinity, takesStale ? Promise.race([first, next]) : next, signal);
       if (clock - askedAt > binding.target.maxAgeMs) reply = undefined;
     }
-    if (signal.aborted && !broken(`${op} hides an abort`)) throw reasonOf(signal);
+    if (signal.aborted && !deaf && !broken(`${op} hides an abort`)) throw reasonOf(signal);
     dropped = reply;
     const isStopped = !current && broken(`${op} answers a call that was stopped`);
     if (current !== binding && !isStopped && !broken(`${op} answers an ended call`)) return;
@@ -1103,6 +1158,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     async status(binding, signal) {
       const ready = await read("status", binding, signal);
       if (ready && broken("status grants input")) granted.add(binding);
+      if (ready && broken("status stands in for the approval")) spared.add(binding);
       const failedOk = failed !== undefined && broken("status counts when the connection fails");
       return kept({
         binding: same(binding),
@@ -1111,6 +1167,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     },
     async observe(binding, signal) {
       const look = await read("observe", binding, signal);
+      if (look && broken("observe stands in for the approval")) spared.add(binding);
       const capture: ScreenCaptureEvidence =
         look && broken("observe calls its picture post-command")
           ? { freshness: "post-command", frameId: "frame", capturedAtMs: look.atMs }
@@ -1200,6 +1257,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         await within(deadlineMs, new Promise(() => {}), signal);
       };
       const end = () => {
+        running.delete(binding);
         if (results[0] === "not-sent" && scope.rejects) throw new Error("not sent");
         if (
           results.includes("unknown") &&
@@ -1396,6 +1454,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       const repeats =
         forgets ||
         broken("the step is sent again when it is asked for again") ||
+        (running.has(binding) &&
+          broken("the step is sent twice when it is asked for twice at once")) ||
         (wasLate && broken("the step is sent again once its late answer is in"));
       if (unsure.has(binding) && !hasAnswer) blocked.add(binding);
       if (unsure.has(binding) && !repeats) {
@@ -1409,6 +1469,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         return end();
       }
       if (scope.holdsBack && hasSent) return end();
+      running.add(binding);
       const patient = broken("the step waits on although it was aborted") ? undefined : signal;
       const anyone =
         broken("the step goes on after its controller was replaced") ||
@@ -1426,6 +1487,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         firstLook = own(binding, await hear(limit(), send("observe"), patient));
       const asks =
         !granted.has(binding) &&
+        !spared.has(binding) &&
         !broken("the step asks for no approval") &&
         !(hadApproval && broken("the step takes the last call's approval for its own"));
       const ask = async () => {
@@ -1780,6 +1842,8 @@ for (const [does, kind] of Object.entries(KINDS))
 /** These are about what one method does to another. */
 const NEEDS_BOTH: ReadonlySet<Fault> = new Set<Fault>([
   "status grants input",
+  "status stands in for the approval",
+  "observe stands in for the approval",
   "status answers a call that was stopped",
   "observe answers a call that was stopped",
   "the stop waits for the step's answer",
@@ -1903,7 +1967,6 @@ const AT_A_LINE: readonly Fault[] = [
 const NEEDS_A_MOMENT_BEFORE: readonly Fault[] = [
   "the step sends lines that changed while it waited",
   "the step waits for its approval past its deadline",
-  "the step blames a controller that it never heard from",
   "the step looks for the last time a moment before its input",
 ];
 const BEFORE_A_NEXT_LINE = NEEDS_A_SECOND_MESSAGE.slice(0, 4);
