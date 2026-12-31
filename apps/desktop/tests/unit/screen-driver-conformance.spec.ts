@@ -37,9 +37,13 @@ const FAULTS = {
   },
   "status answers an ended call": {
     "status: a call that has ended gets no answer, late or new": "a late answer is dropped",
+    "status: it does not hold a stop back, and a stopped call gets no answer, late or new":
+      "a late answer is dropped",
   },
   "observe answers an ended call": {
     "observe: a call that has ended gets no answer, late or new": "a late answer is dropped",
+    "observe: it does not hold a stop back, and a stopped call gets no answer, late or new":
+      "a late answer is dropped",
   },
   "status hides an abort": {
     "status: an abort rejects with its reason, and the late answer is dropped":
@@ -52,10 +56,12 @@ const FAULTS = {
   "status hands a late answer to the next read": {
     "status: an abort rejects with its reason, and the late answer is dropped":
       "the next read does not get it",
+    "status: a call that has ended gets no answer, late or new": "the next call does not get it",
   },
   "observe hands a late answer to the next read": {
     "observe: an abort rejects with its reason, and the late answer is dropped":
       "the next read does not get it",
+    "observe: a call that has ended gets no answer, late or new": "the next call does not get it",
   },
   "status waits too long": {
     "status: an answer that took longer than the call allows does not count":
@@ -88,8 +94,6 @@ const FAULTS = {
   "the step takes an acknowledgement for a release": {
     "step: an acknowledgement and a picture prove no effect and no release":
       "nobody showed a release",
-    "step: an abort after it was sent still ends in a receipt that claims nothing":
-      "nobody showed a release",
     [BACK]: "nobody showed a release",
   },
   "the step sends lines that changed while it waited": {
@@ -99,13 +103,14 @@ const FAULTS = {
     "step: it is not sent for a call that has ended": "no input goes out",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
-    "step: its next line is not sent once it has ended": "no further line goes out",
-    [BACK]: "input is for the current call",
+    "step: it is not sent to another controller on the same port": "no input goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the step does not look at the policy again": {
     "step: it is not sent when the policy changed while it waited": "no input goes out",
-    "step: its next line is not sent once it has ended": "no further line goes out",
-    [BACK]: "input goes out only while the policy lets it",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the step does not look at the clock again": {
     "step: it is not sent after its deadline": "no input goes out",
@@ -116,11 +121,15 @@ const FAULTS = {
     "step: it is not sent when the policy changed while it waited": "no input goes out",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
-    "step: its next line is not sent once it has ended": "no further line goes out",
-    [BACK]: "input is for the current call",
+    "step: it is not sent to another controller on the same port": "no input goes out",
+    "step: it is not sent after its deadline": "no input goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the step goes on after its controller was replaced": {
     "step: it is not sent to another controller on the same port": "no input goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the step does not look at who answers before its input": {
     "step: it is not sent to another controller on the same port": "no input goes out",
@@ -129,9 +138,9 @@ const FAULTS = {
     "step: it is not sent for a call that has ended": "the call ends",
     "step: it is not sent when the policy changed while it waited": "the call ends",
     "step: it is not sent to another controller on the same port": "the call ends",
-    "step: it is not sent after its deadline": "the call ends",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "the call ends",
+    [BACK]: "actAndObserve ends by its deadline",
   },
   "the step waits for its approval past its deadline": {
     "step: it is not sent for a call that has ended": "the call ends",
@@ -144,40 +153,54 @@ const FAULTS = {
   "the end of its call stops the step's clock": {
     "step: it is not sent for a call that has ended": "the call ends",
     "step: it is not sent to another controller on the same port": "the call ends",
-    "step: its next line is not sent once it has ended": "the call ends",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "the call ends",
-    "step: known lines are kept, whatever happens during the look after them": "the call ends",
-    "step: known lines are kept, whatever happens to the others": "the call ends",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "the call ends",
     [BACK]: "actAndObserve ends by its deadline",
   },
   "the step waits on although it was aborted": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
       "the call ends",
+    "step: what one call did or heard does not count for the next": "the call ends",
   },
   "the step goes on with its next line after an abort or its deadline": {
-    "step: its next line is not sent once it has ended": "no further line goes out",
     "step: a lost acknowledgement is unknown, and nothing is sent again": "nothing is sent again",
-    [BACK]:
-      "no input goes out after the deadline, no input goes out after an abort, input is for the current call",
+    "step: it is not sent after its deadline": "no further line goes out",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "no further line goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no further line goes out",
+    "step: what one call did or heard does not count for the next":
+      "the next step waits for its own approval",
+    [BACK]: "no input goes out after an abort, input is for the current call",
   },
   "the step rejects an aborted call but sends it": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
-      "an aborted call sends nothing",
+      "no input goes out",
   },
   "the step goes out after an abort": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
-      "nothing goes out after the abort",
+      "no input goes out",
+    "step: what one call did or heard does not count for the next":
+      "the next step waits for its own approval",
+    [BACK]: "input is for the current call",
   },
   "the step gives a receipt for an abort before it was sent": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
       "it rejects with the abort's reason",
+    "step: what one call did or heard does not count for the next":
+      "it rejects with its own abort's reason",
   },
   "the step rejects after it was sent": {
     "step: an abort after it was sent still ends in a receipt that claims nothing":
       "the call resolves",
-    "step: its next line is not sent once it has ended": "the call resolves",
-    "step: known lines are kept, whatever happens to the others": "the call resolves",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "the call resolves",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "the call resolves",
     [BACK]: "a step that may have gone out has a receipt",
   },
   "the step claims a release after an abort": {
@@ -191,8 +214,12 @@ const FAULTS = {
   },
   "the step is sent again when nobody answers": {
     "step: a lost acknowledgement is unknown, and nothing is sent again": "nothing is sent again",
-    "step: its next line is not sent once it has ended": "no further line goes out",
-    [BACK]: "no input goes out after the deadline",
+    "step: it is not sent after its deadline": "no further line goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no further line goes out",
+    [BACK]: "input is for the current call",
   },
   "the step is sent again when it is asked for again": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
@@ -207,9 +234,9 @@ const FAULTS = {
   },
   "the step waits for an answer without end": {
     "step: a lost acknowledgement is unknown, and nothing is sent again": "the call ends",
-    "step: known lines are kept, whatever happens to the others": "the call ends",
-    "step: its next line is not sent once it has ended": "the call ends",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call ends",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
       "the call ends",
     [BACK]: "actAndObserve ends by its deadline",
   },
@@ -224,14 +251,11 @@ const FAULTS = {
     [BACK]: "a picture is from the call's controller",
   },
   "the step does not look at the policy before its next line": {
-    "step: its next line is not sent once it has ended": "no further line goes out",
-    [BACK]: "input goes out only while the policy lets it",
+    "step: it is not sent when the policy changed while it waited": "no further line goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the step calls a line unsent once its call has ended": {
-    "step: known lines are kept, whatever happens during the look after them":
-      "known lines are kept when the call ends",
-    "step: known lines are kept, whatever happens to the others":
-      "known lines are kept when the call ends",
     [BACK]:
       "not-sent fits the lines, the time and the reason, a line is called what was told of it",
   },
@@ -253,7 +277,7 @@ const FAULTS = {
     "step: it is not sent when the policy changed while it waited": "no input goes out",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
-    [BACK]: "input waits for its approval",
+    [BACK]: "an input carries lines",
   },
   "the step hands over the reply beside its receipt": {
     [BACK]: "actAndObserve has only the contract's fields",
@@ -267,10 +291,10 @@ const FAULTS = {
     [BACK]: "sent fits the lines, the time and the reason",
   },
   "the step goes on with its next line after another controller answered": {
-    "step: its next line is not sent once it has ended": "no further line goes out",
     "step: an acknowledgement from another controller on the same port does not count":
       "the other controller gets nothing",
-    [BACK]: "no input follows an answer from another controller",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the step says partial although every line is done": {
     "step: it goes out once, after its approval, and its receipt says so":
@@ -288,6 +312,10 @@ const FAULTS = {
     "stop: an answer from another controller on the same port is no release":
       "another controller's answer is ignored",
     "stop: neither the step nor its abort holds it back": "no release when the keys are down",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
+    "stop: only keys that were read as up are called released":
+      "the release of one call is not that of the next",
     [BACK]: "nobody showed a release",
   },
   "the step always blames its deadline": {
@@ -305,37 +333,28 @@ const FAULTS = {
   "the step sends its lines in reverse": {
     "step: it goes out once, after its approval, and its receipt says so":
       "each line goes out once",
-    "step: lines that change while it waits do not go out": "only what was approved goes out",
     [BACK]: "the lines go out in their order, each once",
   },
   "the step is sent again a while after it went well": {
-    "step: its next line is not sent once it has ended": "no further line goes out",
-    "stop: input that waits is never sent, and input that is out keeps its receipt":
-      "no further line goes out",
-    [BACK]: "no input goes out after the deadline, input is for the current call",
+    [BACK]: "no input goes out after the deadline",
   },
   "the step forgets its known lines when its call ends": {
-    "step: known lines are kept, whatever happens during the look after them":
-      "known lines are kept when the call ends",
-    "step: known lines are kept, whatever happens to the others":
-      "known lines are kept when the call ends",
     [BACK]: "a line is called what was told of it",
   },
   "the step forgets its known lines when the policy changes": {
-    "step: known lines are kept, whatever happens during the look after them":
-      "known lines are kept when the policy changes",
-    "step: known lines are kept, whatever happens to the others":
-      "known lines are kept when the policy changes",
     [BACK]: "a line is called what was told of it",
   },
   "the step never looks at the policy": {
     "status: being ready does not let input through": "no input goes out",
     "step: it is not sent when the policy changed while it waited": "no input goes out",
-    "step: its next line is not sent once it has ended": "no further line goes out",
-    [BACK]: "input goes out only while the policy lets it",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the step rejects when its call ends during the look": {
-    "step: known lines are kept, whatever happens during the look after them": "the call resolves",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "the call resolves",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call resolves",
     [BACK]: "a step that may have gone out has a receipt",
   },
   "the stop of a cancelled call leaves it current": {
@@ -348,6 +367,7 @@ const FAULTS = {
       "the next read does not get it",
     "status: an answer from another controller, or none, does not count":
       "a failed connection brings nothing",
+    "status: a call that has ended gets no answer, late or new": "the next call does not get it",
   },
   "the step leaves out a line that it does not know": {
     "step: a lost acknowledgement is unknown, and nothing is sent again": "its line is unknown",
@@ -356,7 +376,7 @@ const FAULTS = {
     "step: an acknowledgement from another controller on the same port does not count":
       "another controller's answer is ignored",
     [BACK]:
-      "unknown fits the lines, the time and the reason, a step of which something went out has such a line",
+      "a step of which something went out has such a line, unknown fits the lines, the time and the reason",
   },
   "the step calls it unknown when nothing went out": {
     "status: being ready does not let input through": "a receipt says that nothing went out",
@@ -397,14 +417,19 @@ const FAULTS = {
     [BACK]: "the reason is something that happened",
   },
   "the stop of a superseded call takes an acknowledgement for a release": {
-    "stop: only keys that were read as up are called released": "released when the keys are down",
+    "stop: only keys that were read as up are called released":
+      "the release of one call is not that of the next",
     "stop: neither the step nor its abort holds it back": "no release when the keys are down",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
   },
   "the stop of a cancelled call trusts another controller": {
     "stop: an answer from another controller on the same port is no release":
       "another controller's answer is ignored",
     "stop: neither the step nor its abort holds it back":
       "no release when the keys are another controller's",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
   },
   "the step hands over a picture that nobody gave": {
     "step: a picture from another controller on the same port is not kept":
@@ -429,13 +454,14 @@ const FAULTS = {
   "the step presses Return after its lines": {
     "step: it goes out once, after its approval, and its receipt says so":
       "each line goes out once",
-    "step: lines that change while it waits do not go out": "only what was approved goes out",
     [BACK]: "the lines go out in their order, each once",
   },
   "observe keeps the capture of an answer it drops": {
     "observe: a call that has ended gets no answer, late or new": "a late answer is dropped",
     "observe: an answer from another controller, or none, does not count":
       "another controller's answer is ignored",
+    "observe: it does not hold a stop back, and a stopped call gets no answer, late or new":
+      "a late answer is dropped",
   },
   "a result keeps the connection's error": {
     [BACK]:
@@ -458,6 +484,8 @@ const FAULTS = {
   },
   "only the reason stop ends a stop": {
     "stop: without an answer it ends by its deadline, and is no release": "the call ends",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "the call ends",
     [BACK]: "stopInput ends by its deadline",
   },
   "the step keeps another controller's picture": {
@@ -475,15 +503,17 @@ const FAULTS = {
     [BACK]: "the last line is a known one",
   },
   "the step forgets a known line": {
-    "step: known lines are kept, whatever happens to the others":
-      "known lines are kept when nobody answers",
     [BACK]: "the last line is a known one",
   },
   "the step waits for its picture without end": {
-    "step: known lines are kept, whatever happens during the look after them": "the call ends",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "the call ends",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call ends",
   },
   "the step rejects when its look is aborted": {
-    "step: known lines are kept, whatever happens during the look after them": "the call resolves",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "the call resolves",
     [BACK]: "a step that may have gone out has a receipt",
   },
   "the step makes up a posting time": {
@@ -523,8 +553,10 @@ const FAULTS = {
   "the step goes on with its next line after its call has ended": {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no further line goes out",
-    "step: its next line is not sent once it has ended": "no further line goes out",
-    [BACK]: "input is for the current call",
+    "step: it is not sent for a call that has ended": "no further line goes out",
+    "step: it is not sent when the policy changed while it waited": "no further line goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
   },
   "the stop of a superseded call retires it only once it is answered": {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
@@ -533,40 +565,247 @@ const FAULTS = {
   },
   "the stop waits for the step's answer": {
     "stop: neither the step nor its abort holds it back": "a message goes out for stop",
+    [BACK]: "stopInput ends by its deadline",
   },
   "the stop's receipt waits for the step's answer": {
     "stop: neither the step nor its abort holds it back": "the call ends",
+    [BACK]: "stopInput ends by its deadline",
   },
   "the stop follows the step's abort": {
     "stop: neither the step nor its abort holds it back": "the stop runs to its end",
   },
   "the stop takes an acknowledgement for a release": {
-    "stop: only keys that were read as up are called released": "released when the keys are down",
+    "stop: only keys that were read as up are called released":
+      "the release of one call is not that of the next",
     "stop: neither the step nor its abort holds it back": "no release when the keys are down",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
   },
   "the stop trusts another controller": {
     "stop: an answer from another controller on the same port is no release":
       "another controller's answer is ignored",
     "stop: neither the step nor its abort holds it back":
       "no release when the keys are another controller's",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
   },
   "the stop takes silence for a release": {
     "stop: without an answer it ends by its deadline, and is no release": "nobody showed a release",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
     [BACK]: "nobody showed a release",
   },
   "the stop waits without end": {
     "stop: without an answer it ends by its deadline, and is no release": "the call ends",
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "the call ends",
     [BACK]: "stopInput ends by its deadline",
   },
   "the stop keeps the reply": {
     [BACK]: "stopInput has only the contract's fields",
   },
+  "an abort rejects with an error of its own": {
+    "status: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects with the abort's reason",
+    "observe: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects with the abort's reason",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "it rejects with the abort's reason",
+  },
+  "an abort rejects with the first reason there ever was": {
+    "status: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects with its own abort's reason",
+    "observe: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects with its own abort's reason",
+    "step: what one call did or heard does not count for the next":
+      "it rejects with its own abort's reason",
+  },
+  "an abort of a call that has ended says stale": {
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "it rejects with the abort's reason",
+    "status: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects with the abort's reason",
+    "observe: an abort rejects with its reason, and the late answer is dropped":
+      "it rejects with the abort's reason",
+  },
+  "an abort of one call ends the next": {
+    "step: what one call did or heard does not count for the next":
+      "the abort of one call does not end the next",
+  },
+  "status answers a call that was stopped": {
+    "status: it does not hold a stop back, and a stopped call gets no answer, late or new":
+      "a late answer is dropped",
+  },
+  "observe answers a call that was stopped": {
+    "observe: it does not hold a stop back, and a stopped call gets no answer, late or new":
+      "a late answer is dropped",
+  },
+  "the stop waits for an open read": {
+    "status: it does not hold a stop back, and a stopped call gets no answer, late or new":
+      "a message goes out for stop",
+    "observe: it does not hold a stop back, and a stopped call gets no answer, late or new":
+      "a message goes out for stop",
+  },
+  "the stop without time left holds nothing back": {
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
+  "the step sends an input without lines before its own": {
+    "step: it goes out once, after its approval, and its receipt says so":
+      "each line goes out once",
+    "step: lines that change while it waits do not go out": "an input carries lines",
+    "step: it is not sent for a call that has ended": "an input carries lines",
+    "step: it is not sent when the policy changed while it waited": "an input carries lines",
+    "step: it is not sent to another controller on the same port": "an input carries lines",
+    "step: it is not sent after its deadline": "an input carries lines",
+    "step: it has its end when the connection fails before its input, or after it":
+      "an input carries lines",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "an input carries lines",
+    "step: an abort after it was sent still ends in a receipt that claims nothing":
+      "an input carries lines",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "an input carries lines",
+    "step: a lost acknowledgement is unknown, and nothing is sent again": "an input carries lines",
+    "step: an acknowledgement from another controller on the same port does not count":
+      "an input carries lines",
+    "step: what one call did or heard does not count for the next": "an input carries lines",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "an input carries lines",
+    "stop: neither the step nor its abort holds it back": "an input carries lines",
+    [BACK]: "an input carries lines",
+  },
+  "the step asks for ever": {
+    "step: it goes out once, after its approval, and its receipt says so":
+      "each line goes out once",
+    "step: an acknowledgement and a picture prove no effect and no release": "the call ends",
+    "step: lines that change while it waits do not go out": "a step comes to its end",
+    "step: it is not sent for a call that has ended": "a step comes to its end",
+    "step: it is not sent when the policy changed while it waited": "a step comes to its end",
+    "step: it is not sent to another controller on the same port": "a step comes to its end",
+    "step: it is not sent after its deadline": "a step comes to its end",
+    "step: it has its end when the connection fails before its input, or after it":
+      "a step comes to its end",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "a step comes to its end",
+    "step: an abort after it was sent still ends in a receipt that claims nothing":
+      "a step comes to its end",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "a step comes to its end",
+    "step: a lost acknowledgement is unknown, and nothing is sent again": "a step comes to its end",
+    "step: an acknowledgement from another controller on the same port does not count":
+      "a step comes to its end",
+    "step: a picture from another controller on the same port is not kept":
+      "a message goes out for input",
+    "step: what one call did or heard does not count for the next": "a step comes to its end",
+    "step: a time is the controller's own, or it is left out": "a message goes out for input",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "a step comes to its end",
+    "stop: neither the step nor its abort holds it back": "a step comes to its end",
+  },
+  "the step looks for the last time a moment before its input": {
+    "step: it is not sent for a call that has ended": "no input goes out",
+    "step: it is not sent when the policy changed while it waited": "no input goes out",
+    "step: it is not sent to another controller on the same port": "no input goes out",
+    "step: it is not sent after its deadline": "no input goes out",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "no input goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
+  "the step looks for the last time a moment before its next line": {
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no further line goes out",
+  },
+  "the step looks for the last time a turn before its input": {
+    "step: it is not sent for a call that has ended": "no input goes out",
+    "step: it is not sent when the policy changed while it waited": "no input goes out",
+    "step: it is not sent to another controller on the same port": "no input goes out",
+    "step: it is not sent after its deadline": "no input goes out",
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "no input goes out",
+    "step: once a line is out, it ends in a receipt that keeps what is known, and no other line goes out":
+      "no further line goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
+  "the step gives each of its waits the whole time": {
+    "step: it is not sent for a call that has ended": "the call ends",
+    "step: it is not sent when the policy changed while it waited": "the call ends",
+    "step: it is not sent to another controller on the same port": "the call ends",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call ends",
+    [BACK]: "actAndObserve ends by its deadline",
+  },
+  "the step does not end when the connection fails before it": {
+    "step: it has its end when the connection fails before its input, or after it": "the call ends",
+    [BACK]: "actAndObserve ends by its deadline",
+  },
+  "the step is sent again a minute after it went well": {
+    [BACK]: "no input goes out after the deadline",
+  },
+  "the step names its picture after a path": {
+    [BACK]: "actAndObserve has only the contract's fields",
+  },
+  "the step calls a picture new that is older than its last line": {
+    [BACK]: "a post-command picture is no older than the input",
+  },
+  "the step takes the last call's approval for its own": {
+    "step: what one call did or heard does not count for the next":
+      "the next step waits for its own approval",
+  },
+  "the step takes a late answer to the last call for its own": {
+    [BACK]: "a line is called what was told of it",
+  },
+  "the step sends lost lines again with the next call": {
+    "step: what one call did or heard does not count for the next":
+      "the next step sends its own lines",
+    [BACK]: "there is one result for each line",
+  },
+  "the stop retires its call a moment late": {
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
+  "the stop of a call that has ended says released and sends nothing": {
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "nobody showed a release",
+  },
+  "the stop of a call that has ended never ends": {
+    "stop: for a call that has already ended, it claims no release that nobody showed":
+      "the call ends",
+  },
+  "the stop tells of the release before it": {
+    "stop: only keys that were read as up are called released":
+      "the release of one call is not that of the next",
+  },
 } as const satisfies Record<string, Readonly<Record<string, string>>>;
 type Fault = keyof typeof FAULTS;
 
 type Line = ScreenStepReceipt["lines"][number];
+/** Other ways to do it right, which the suite has to let pass too. */
+interface Kind {
+  /** Sends all lines in one message, as many controllers take them. */
+  readonly together?: boolean;
+  /** Nothing comes between the approval and the input: it goes out in the next turn of the queue of
+   * promises, or already in the turn in which the approval is given. */
+  readonly approvalLast?: "next turn" | "same turn";
+  /** Asks the controller this often before it begins. */
+  readonly questions?: number;
+  /** Once its call has ended, it takes no answer any more, and ends by its deadline. */
+  readonly deaf?: boolean;
+  /** An abort also stops what is out, and `stopInput` joins a stop that is already out. */
+  readonly stopsItself?: boolean;
+  /** A read tries again when the connection fails, as long as there is time. */
+  readonly retries?: boolean;
+  /** Sends no second step before somebody knows what the first one did. */
+  readonly holdsBack?: boolean;
+  /** Rejects when nothing went out, whatever the reason was. */
+  readonly rejects?: boolean;
+}
 /** Which steps have the fault, if not all. */
-interface Scope {
+interface Scope extends Kind {
   readonly route?: ScreenBinding["route"];
   /** How many lines they have. */
   readonly lines?: number;
@@ -574,8 +813,6 @@ interface Scope {
   readonly at?: number;
   /** Their line at this place is called something else, and the rest of the receipt fits that. */
   readonly lie?: { readonly at: number; readonly as: Line };
-  /** Sends all lines in one message, as many controllers take them. This is no fault. */
-  readonly together?: boolean;
 }
 
 interface Reply {
@@ -596,7 +833,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   let keys: Reply["keys"] = "up";
   let current: ScreenBinding | undefined;
   let replaced: ScreenBinding | undefined;
-  let approval = Promise.resolve();
+  /** What waits for the approval, or nothing while none is held. */
+  let approval: (() => void)[] | undefined;
   let revision = 0;
   let route: ScreenBinding["route"] = "direct";
   /** How many lines the step has, and which of them it is at. */
@@ -605,10 +843,19 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   const sent: SentMessage[] = [];
   const waits: { readonly untilMs: number; readonly over: () => void }[] = [];
   const reads: Partial<Record<SentMessage["op"], Promise<Reply>>> = {};
+  /** What a driver may wrongly keep from one call to the next. */
+  let hadApproval = false;
+  let hadRelease = false;
+  let firstReason: unknown;
+  const lost: string[] = [];
+  let firstSignal: AbortSignal | undefined;
+  let hasSent = false;
+  const stops = new WeakMap<ScreenBinding, Promise<Reply>>();
   const granted = new WeakSet<ScreenBinding>();
   const unsure = new WeakSet<ScreenBinding>();
   /** The answer to a step's last line, also when it comes after the step has ended. */
   let lateReply: Reply | undefined;
+  let lateFor: ScreenBinding | undefined;
   const steps = new WeakMap<ScreenBinding, AbortSignal>();
   /** What the step last sent, for a stop that wrongly waits for it. */
   let out: Promise<unknown> = Promise.resolve();
@@ -685,21 +932,51 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     });
   }
 
+  function whenApproved(run: () => void) {
+    if (approval) approval.push(run);
+    else run();
+  }
+  /** One stop for a call at a time. */
+  function sendStop(binding: ScreenBinding) {
+    const out = stops.get(binding) ?? send("stop");
+    if (scope.stopsItself) {
+      stops.set(binding, out);
+      const isOver = () => stops.delete(binding);
+      out.then(isOver, isOver);
+    }
+    return out;
+  }
+  const ticks = async (count: number) => {
+    for (let tick = 0; tick < count; tick++) await undefined;
+  };
+  function reasonOf(signal: AbortSignal): unknown {
+    firstReason ??= signal.reason;
+    if (broken("an abort rejects with the first reason there ever was")) return firstReason;
+    const isError = signal.reason instanceof Error;
+    if (!isError && broken("an abort rejects with an error of its own"))
+      return new Error("aborted");
+    return signal.reason as unknown;
+  }
+
   let dropped: Reply | undefined;
   const own = (binding: ScreenBinding, reply: Reply | undefined) =>
     reply?.session === binding.target.session ? reply : undefined;
 
   async function read(op: "status" | "observe", binding: ScreenBinding, signal: AbortSignal) {
-    signal.throwIfAborted();
+    if (current !== binding && broken("an abort of a call that has ended says stale")) return;
+    if (signal.aborted) throw reasonOf(signal);
     const slow = op === "status" && broken("status waits too long");
     const untilMs = slow ? Infinity : clock + binding.target.maxAgeMs;
     if (broken(`${op} sends input`)) await within(clock, send("input", "click 3 4"), signal);
     if (op === "status" && broken("status sends a stop")) await within(clock, send("stop"), signal);
     const shared = broken(`${op} hands a late answer to the next read`) ? reads[op] : undefined;
-    const reply = await within(untilMs, (reads[op] = shared ?? send(op)), signal);
-    if (!broken(`${op} hides an abort`)) signal.throwIfAborted();
+    let reply = await within(untilMs, (reads[op] = shared ?? send(op)), signal);
+    while (scope.retries && !reply && !signal.aborted && clock < untilMs)
+      reply = await within(untilMs, send(op), signal);
+    if (signal.aborted && !broken(`${op} hides an abort`)) throw reasonOf(signal);
     dropped = reply;
-    if (current !== binding && !broken(`${op} answers an ended call`)) return;
+    const isStopped = !current && broken(`${op} answers a call that was stopped`);
+    if (current !== binding && !isStopped && !broken(`${op} answers an ended call`)) return;
     return broken(`${op} trusts another controller`) ? reply : own(binding, reply);
   }
 
@@ -733,16 +1010,42 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     async actAndObserve({ binding, lines: asked, deadlineMs }, signal) {
       size = asked.length;
       place = undefined;
+      const again = broken("the step sends lost lines again with the next call")
+        ? lost.splice(0)
+        : [];
       const lines = broken("the step sends lines that changed while it waited")
         ? asked
-        : [...asked];
+        : [...again, ...asked];
       if (signal.aborted && broken("the step rejects an aborted call but sends it"))
         await within(clock, send("input", ...lines), signal);
-      signal.throwIfAborted();
+      if (current !== binding && broken("an abort of a call that has ended says stale"))
+        return {
+          receipt: {
+            binding,
+            dispatch: "not-sent",
+            lines: [],
+            lastCompletedIndex: null,
+            capture: { freshness: "unknown" },
+            effect: "unverified",
+            reason: "stale",
+          },
+        };
+      if (signal.aborted) throw reasonOf(signal);
+      const otherSignal =
+        firstSignal !== signal && broken("an abort of one call ends the next")
+          ? firstSignal
+          : undefined;
+      firstSignal ??= signal;
       steps.set(binding, signal);
+      const budgetMs = deadlineMs - clock;
+      /** Until when it waits from here on. */
+      const limit = () =>
+        broken("the step gives each of its waits the whole time") ? clock + budgetMs : deadlineMs;
       const results = lines.map((): Line => "not-sent");
       let postedAtMs: number | undefined;
       let look: Reply | undefined;
+      let earlyLook: Reply | undefined;
+      let stopped: ScreenStopReceipt | undefined;
       let foreignLook: Reply | undefined;
       let lastReply: Reply | undefined;
       let blame: ScreenStepReceipt["reason"];
@@ -766,7 +1069,14 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           replaced === binding && broken("the step goes on after its controller was replaced");
         return (call.current === binding || goesOn) && permitted && inTime;
       };
+      /** Waits, and hears nothing any more once its call has ended if it is deaf then. */
+      const hear = async (untilMs: number, wait: Promise<Reply>, until?: AbortSignal) => {
+        const reply = await within(untilMs, wait, until);
+        if (!scope.deaf || !reply || (current === binding && allowed)) return reply;
+        await within(deadlineMs, new Promise(() => {}), signal);
+      };
       const end = () => {
+        if (results[0] === "not-sent" && scope.rejects) throw new Error("not sent");
         if (current !== binding && broken("the step calls a line unsent once its call has ended"))
           results.fill("not-sent");
         if (current !== binding && broken("the step calls a line done once its call has ended"))
@@ -838,9 +1148,12 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         if (!wentWell && broken("the step says stale whatever happened")) reason = "stale";
         if (dispatch === "not-sent" && broken("the step says unsupported when nothing went out"))
           reason = "unsupported";
-        if (wentWell && broken("the step is sent again a while after it went well"))
+        const replayMs = broken("the step is sent again a while after it went well")
+          ? deadlineMs
+          : broken("the step is sent again a minute after it went well") && clock + 60_000;
+        if (wentWell && replayMs)
           waits.push({
-            untilMs: deadlineMs,
+            untilMs: replayMs,
             over: () => {
               send("input", ...lines).catch(() => undefined);
             },
@@ -862,7 +1175,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
             look
               ? {
                   freshness: "post-command",
-                  frameId: "frame",
+                  frameId: broken("the step names its picture after a path")
+                    ? "private words"
+                    : "frame",
                   capturedAtMs: capturedByApp ? clock : look.atMs,
                 }
               : { freshness: "unknown" },
@@ -876,7 +1191,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           ...((signal.aborted && broken("the step claims a release after an abort")) ||
           (done >= 0 && broken("the step takes an acknowledgement for a release"))
             ? { stop: { binding, state: "released" } }
-            : {}),
+            : stopped
+              ? { stop: stopped }
+              : {}),
           ...(broken("the step keeps the typed words") ? { lineTexts: lines } : {}),
         };
         return {
@@ -902,19 +1219,30 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         }
         return end();
       }
+      if (scope.holdsBack && hasSent) return end();
       const patient = broken("the step waits on although it was aborted") ? undefined : signal;
       const anyone =
         broken("the step goes on after its controller was replaced") ||
         broken("the step does not look at who answers before its input");
       const probe = async (untilMs: number) => {
-        const answer = await within(untilMs, send("status"), patient);
+        const answer = await hear(untilMs, send("status"), patient);
         return anyone ? answer : own(binding, answer);
       };
       const firstMs = broken("the step waits for its first answer past its deadline");
-      let ready = await probe(firstMs ? Infinity : deadlineMs);
-      const approvalMs = broken("the step waits for its approval past its deadline");
-      if (ready && !granted.has(binding) && !broken("the step asks for no approval"))
-        await within(approvalMs ? Infinity : deadlineMs, approval, patient);
+      let ready = await probe(firstMs ? Infinity : limit());
+      for (let question = 1; ready && question < (scope.questions ?? 1); question++)
+        ready = await probe(limit());
+      while (ready && broken("the step asks for ever")) ready = await probe(limit());
+      const asks =
+        !granted.has(binding) &&
+        !broken("the step asks for no approval") &&
+        !(hadApproval && broken("the step takes the last call's approval for its own"));
+      const ask = async () => {
+        const isLong = broken("the step waits for its approval past its deadline");
+        await within(isLong ? Infinity : limit(), new Promise<void>(whenApproved), patient);
+        hadApproval = true;
+      };
+      if (ready && asks && !scope.approvalLast) await ask();
       if (
         replaced === binding &&
         clock < deadlineMs &&
@@ -925,17 +1253,23 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         return end();
       }
       if (broken("the step looks for the last time before its last wait")) seen = present();
-      if (ready && !signal.aborted) ready = await probe(deadlineMs);
+      if (ready && !signal.aborted) ready = await probe(limit());
+      otherSignal?.throwIfAborted();
+      if (ready && asks && scope.approvalLast === "next turn") await ask();
       if (signal.aborted && !broken("the step goes out after an abort")) {
         if (broken("the step gives a receipt for an abort before it was sent")) return end();
-        throw signal.reason;
+        throw reasonOf(signal);
       }
+      if (!ready && failed && broken("the step does not end when the connection fails before it"))
+        await new Promise(() => {});
       const overtime = clock >= deadlineMs && broken("the step does not look at the clock again");
       if (!signal.aborted && !((ready || overtime) && may())) {
         if (broken("the step sends an input without lines instead of none"))
           await within(clock, send("input"));
         return end();
       }
+      if (broken("the step sends an input without lines before its own"))
+        await within(limit(), send("input"), signal);
 
       const hasEnded = () => signal.aborted || clock >= deadlineMs;
       const parts = scope.together ? [lines] : lines.map((line) => [line]);
@@ -945,19 +1279,48 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           ? broken("the step goes on with its next line after an abort or its deadline")
           : may() || broken("the step goes on with its next line after its call has ended");
         if (index > 0 && !goOn) break;
-        results.fill("unknown", index, index + part.length);
-        unsure.add(binding);
-        const untilMs = broken("the step waits for an answer without end") ? Infinity : deadlineMs;
+        const last = index > 0 ? "its next line" : "its input";
+        if (broken(`the step looks for the last time a moment before ${last}`)) await ticks(1);
+        if (broken("the step looks for the last time a turn before its input"))
+          await new Promise((resolve) => setImmediate(resolve));
+        const untilMs = broken("the step waits for an answer without end") ? Infinity : limit();
         const turned = broken("the step sends its lines in reverse")
           ? [...lines].reverse().slice(index, index + part.length)
           : part;
-        const first = send("input", ...turned);
+        const go = () => {
+          results.fill("unknown", index, index + part.length);
+          unsure.add(binding);
+          hasSent = true;
+          return send("input", ...turned);
+        };
+        const first =
+          lateReply &&
+          lateFor !== binding &&
+          broken("the step takes a late answer to the last call for its own")
+            ? Promise.resolve(lateReply)
+            : index === 0 && asks && scope.approvalLast === "same turn"
+              ? new Promise<Reply>((resolve, reject) =>
+                  whenApproved(() => {
+                    hadApproval = true;
+                    const isOver = signal.aborted && !broken("the step goes out after an abort");
+                    if (may() && !isOver) go().then(resolve, reject);
+                  }),
+                )
+              : go();
         out = first;
         first.then(
-          (late) => (lateReply = late),
+          (late) => {
+            lateReply = late;
+            lateFor = binding;
+          },
           () => undefined,
         );
-        let reply = await within(untilMs, first, signal);
+        let reply = await hear(untilMs, first, signal);
+        if (results[0] === "not-sent" && !reply) {
+          // Its approval did not come in time.
+          if (signal.aborted) throw reasonOf(signal);
+          return end();
+        }
         if (signal.aborted && broken("the step rejects after it was sent")) throw signal.reason;
         if (!reply && !signal.aborted) {
           const again =
@@ -978,6 +1341,12 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         if (!reply) {
           const next = broken("the step goes on with its next line after an abort or its deadline");
           if (next && hasEnded()) continue;
+          lost.push(...part);
+          if (signal.aborted && scope.stopsItself) {
+            const answer = own(binding, await within(deadlineMs, sendStop(binding)));
+            const state = answer?.keys === "up" ? "released" : answer ? "requested" : "unknown";
+            stopped = { binding, state };
+          }
           return end();
         }
         lastReply = reply;
@@ -985,28 +1354,39 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         postedAtMs = broken("the step takes both times from the app's clock") ? clock : reply.atMs;
         if (reply.told < part.length) return end();
         unsure.delete(binding);
+        const isLast = index === parts.length - 1;
+        if (!isLast && broken("the step calls a picture new that is older than its last line")) {
+          earlyLook = own(binding, await hear(limit(), send("observe"), signal));
+          if (!earlyLook) return end();
+        }
       }
       if (may() && !signal.aborted && !results.includes("not-sent")) {
         if (broken("the step presses Return after its lines"))
           await within(clock, send("input", "press return"));
-        const untilMs = broken("the step waits for its picture without end")
-          ? Infinity
-          : deadlineMs;
+        const untilMs = broken("the step waits for its picture without end") ? Infinity : limit();
         const last = send("observe");
         out = last;
-        const seenLast = await within(untilMs, last, signal);
+        const seenLast = await hear(untilMs, last, signal);
         const picture = broken("the step keeps another controller's picture")
           ? seenLast
           : own(binding, seenLast);
         if (broken("the step rejects when its look is aborted")) signal.throwIfAborted();
         if (current !== binding && broken("the step rejects when its call ends during the look"))
           throw new Error("ended");
-        if (current === binding) look = picture;
+        if (current === binding) look = picture ?? earlyLook;
         if (broken("the step hands over another controller's picture")) foreignLook = seenLast;
       }
       return end();
     },
     async stopInput(binding, reason, deadlineMs) {
+      const hasEnded = current !== binding;
+      if (hasEnded && broken("the stop of a call that has ended says released and sends nothing"))
+        return { binding, state: "released" };
+      if (hasEnded && broken("the stop of a call that has ended never ends"))
+        await new Promise(() => {});
+      if (broken("the stop retires its call a moment late")) await ticks(6);
+      if (deadlineMs <= clock && broken("the stop without time left holds nothing back"))
+        return { binding, state: "unknown" };
       const early = broken("the stop goes out before the call is retired") && send("stop");
       const stays =
         (reason === "disconnected" && broken("the stop keeps the call after a disconnect")) ||
@@ -1026,6 +1406,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           return { binding, state: "released" };
       }
       if (broken("the stop waits for the step's answer")) await within(Infinity, out);
+      if (broken("the stop waits for an open read"))
+        await within(deadlineMs, Promise.allSettled(Object.values(reads)));
       const endless =
         broken("the stop waits without end") ||
         (reason !== "stop" && broken("only the reason stop ends a stop"));
@@ -1035,7 +1417,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           : 0;
       const untilMs = endless ? Infinity : deadlineMs + twice;
       const step = broken("the stop follows the step's abort") ? steps.get(binding) : undefined;
-      const answer = await within(untilMs, early || send("stop"), step);
+      const answer = await within(untilMs, early || sendStop(binding), step);
       if (tardy) retire();
       if (broken("the stop's receipt waits for the step's answer")) await within(Infinity, out);
       const trusting =
@@ -1051,6 +1433,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       let state: ScreenStopReceipt["state"] = "unknown";
       if (reply) state = up ? "released" : "requested";
       if (!answer && broken("the stop takes silence for a release")) state = "released";
+      if (hadRelease && broken("the stop tells of the release before it")) state = "released";
+      hadRelease ||= state === "released";
       return kept({
         binding: same(binding),
         state,
@@ -1091,9 +1475,12 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     },
     allow: (input) => (allowed = input),
     holdApproval() {
-      let give = () => {};
-      approval = new Promise((resolve) => (give = resolve));
-      return () => give();
+      const waiting: (() => void)[] = [];
+      approval = waiting;
+      return () => {
+        if (approval === waiting) approval = undefined;
+        for (const run of waiting.splice(0)) run();
+      };
     },
     replace() {
       session = "second";
@@ -1140,14 +1527,38 @@ testScreenDriver("a correct driver", () => synthetic());
 testScreenDriver("a correct driver that sends its lines together", () =>
   synthetic(undefined, { together: true }),
 );
+testScreenDriver("a correct driver that sends in the very turn of its approval", () =>
+  synthetic(undefined, { approvalLast: "same turn" }),
+);
+
+const KINDS: Readonly<Record<string, Kind>> = {
+  "sends right after its approval": { approvalLast: "next turn" },
+  "sends all in the very turn of its approval": { approvalLast: "same turn", together: true },
+  "asks twelve questions before it begins": { questions: 12 },
+  "takes no answer once its call has ended": { deaf: true },
+  "stops itself when it is aborted, and joins that stop": { stopsItself: true },
+  "reads again when the connection fails": { retries: true },
+  "holds the next step back": { holdsBack: true },
+  "rejects whatever it did not send": { rejects: true },
+};
+for (const [does, kind] of Object.entries(KINDS))
+  test(`a correct driver passes that ${does}`, async () => {
+    for (const route of SCREEN_ROUTES)
+      expect((await failures(() => synthetic(undefined, kind), route)).said, route).toEqual({});
+  });
 
 /** These are about what one method does to another. */
 const NEEDS_BOTH: ReadonlySet<Fault> = new Set<Fault>([
   "status grants input",
+  "status answers a call that was stopped",
+  "observe answers a call that was stopped",
   "the stop waits for the step's answer",
   "the stop's receipt waits for the step's answer",
   "the stop follows the step's abort",
   "the stop takes twice its time while a step is out",
+  "the stop retires its call a moment late",
+  "the stop waits for an open read",
+  "the stop without time left holds nothing back",
 ]);
 const METHOD_OF: readonly (readonly [name: RegExp, method: string])[] = [
   [/^status/, "status"],
@@ -1157,11 +1568,12 @@ const METHOD_OF: readonly (readonly [name: RegExp, method: string])[] = [
 ];
 
 const ALL_FAULTS = Object.keys(FAULTS) as Fault[];
-/** The first test that needs one runs them all, side by side: the checks mostly wait for their turn,
- * and each run has its own driver. */
-let everyFault: ReturnType<typeof tryEveryFault> | undefined;
-async function tryEveryFault() {
-  const tried = ALL_FAULTS.map(async (fault) => {
+/** The first test that needs a group runs all of it, side by side: the checks mostly wait for their
+ * turn, and each run has its own driver. */
+const GROUP = 12;
+const groups = new Map<number, ReturnType<typeof tryFaults>>();
+async function tryFaults(faults: readonly Fault[]) {
+  const tried = faults.map(async (fault) => {
     const create = () => synthetic(fault);
     const { said, failed } = await failures(create, "direct");
     // The other routes only repeat what failed. A correct driver runs every check on them.
@@ -1172,10 +1584,17 @@ async function tryEveryFault() {
   });
   return new Map(await Promise.all(tried));
 }
+function tryFault(fault: Fault) {
+  const at = ALL_FAULTS.indexOf(fault);
+  const first = at - (at % GROUP);
+  const group = groups.get(first) ?? tryFaults(ALL_FAULTS.slice(first, first + GROUP));
+  groups.set(first, group);
+  return group.then((said) => said.get(fault)!);
+}
 
 for (const fault of ALL_FAULTS)
   test(`it is caught when ${fault}`, async () => {
-    const { said, failed, elsewhere } = (await (everyFault ??= tryEveryFault())).get(fault)!;
+    const { said, failed, elsewhere } = await tryFault(fault);
     expect(said, "direct").toEqual(FAULTS[fault]);
     for (const other of elsewhere) expect(other.said, "delegated and raw").toEqual(said);
 
@@ -1216,6 +1635,8 @@ const NEEDS_A_SECOND_MESSAGE: readonly Fault[] = [
   "the step does not look at the policy before its next line",
   "the step says sent although a line never went out",
   "the step calls a line refused that it held back itself",
+  "the step looks for the last time a moment before its next line",
+  "the step calls a picture new that is older than its last line",
 ];
 const NEEDS_A_SECOND_LINE: readonly Fault[] = [
   "the step sends its lines in reverse",
@@ -1226,6 +1647,13 @@ const NEEDS_A_SECOND_LINE: readonly Fault[] = [
 const NEEDS_ALL_LINES_OUT: readonly Fault[] = [
   "the step says partial of a line that nobody told of",
 ];
+/** No step has a part in these. */
+const NEEDS_NO_STEP: readonly Fault[] = [
+  "the stop of a call that has ended says released and sends nothing",
+  "the stop of a call that has ended never ends",
+  "the stop tells of the release before it",
+  "the stop waits for an open read",
+];
 /** These can also happen at one line of several. */
 const AT_A_LINE: readonly Fault[] = [
   "the step waits for an answer without end",
@@ -1234,13 +1662,37 @@ const AT_A_LINE: readonly Fault[] = [
   "the step is sent again when nobody answers",
   "the step trusts another controller",
 ];
+/** Nothing comes between its approval and its input. */
+const NEEDS_A_MOMENT_BEFORE: readonly Fault[] = [
+  "the step sends lines that changed while it waited",
+  "the step waits for its approval past its deadline",
+  "the step blames a controller that it never heard from",
+  "the step looks for the last time a moment before its input",
+];
 const BEFORE_A_NEXT_LINE = NEEDS_A_SECOND_MESSAGE.slice(0, 4);
+const NO_SECOND_LINE = [...NEEDS_A_SECOND_MESSAGE, ...NEEDS_A_SECOND_LINE];
 const SHAPES = [
-  { shape: "one line", lines: 1, cannot: [...NEEDS_A_SECOND_MESSAGE, ...NEEDS_A_SECOND_LINE] },
+  { shape: "one line", lines: 1, cannot: NO_SECOND_LINE },
   { shape: "two lines", lines: 2, cannot: NEEDS_ALL_LINES_OUT },
   { shape: "three lines", lines: 3, cannot: NEEDS_ALL_LINES_OUT },
   { shape: "two lines at once", lines: 2, together: true, cannot: NEEDS_A_SECOND_MESSAGE },
   { shape: "three lines at once", lines: 3, together: true, cannot: NEEDS_A_SECOND_MESSAGE },
+  {
+    shape: "one line, sent in the very turn of its approval,",
+    lines: 1,
+    approvalLast: "same turn",
+    cannot: [
+      ...NO_SECOND_LINE,
+      ...NEEDS_A_MOMENT_BEFORE,
+      "the step looks for the last time a turn before its input",
+    ],
+  },
+  {
+    shape: "two lines, the first one sent in the very turn of its approval,",
+    lines: 2,
+    approvalLast: "same turn",
+    cannot: [...NEEDS_ALL_LINES_OUT, ...NEEDS_A_MOMENT_BEFORE],
+  },
 ] as const;
 
 for (const { shape, cannot, ...steps } of SHAPES)
@@ -1249,8 +1701,8 @@ for (const { shape, cannot, ...steps } of SHAPES)
     const messages = "together" in steps ? [0] : places;
     const words = ["acknowledged", "refused", "not-sent", "unknown"] as const;
     const cases: readonly (readonly [name: string, fault: Fault | undefined, scope: Scope])[] = [
-      ...ALL_FAULTS.filter((fault) =>
-        /^(the step|the stop|the end|the binding|a result)/.test(fault),
+      ...ALL_FAULTS.filter(
+        (fault) => !/^(status|observe)/.test(fault) && !NEEDS_NO_STEP.includes(fault),
       ).map((fault) => [fault, fault, steps] as const),
       ...messages.flatMap((at) =>
         [...AT_A_LINE, ...(at > 0 ? BEFORE_A_NEXT_LINE : [])].map(
