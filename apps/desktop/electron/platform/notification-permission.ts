@@ -36,6 +36,8 @@ export class NotificationPermissionService {
     readonly status: DesktopNotificationPermissionStatus;
     readonly learnedAt: number;
   } = { order: 0, status: "unknown", learnedAt: 0 };
+  /** The look that last found an answer, or that found it gone. */
+  private settled = 0;
   private reconciliationBaselineStatus: DesktopNotificationPermissionStatus | null = null;
   private reconciliationPollTimer: ReturnType<typeof setTimeout> | undefined;
   private reconciliationPollCount = 0;
@@ -202,7 +204,7 @@ export class NotificationPermissionService {
   /**
    * Looks overlap, and the person can answer at any moment. Of two answers, or of two looks that
    * found none, the one that began last counts. An answer beats finding none, unless that look began
-   * after the answer was known.
+   * after the answer was known. Then the answer is gone, and no look from before brings one back.
    */
   private learn(
     order: number,
@@ -212,9 +214,10 @@ export class NotificationPermissionService {
     // A look that could not be read says nothing about the status, also when nothing is known yet.
     if (status === "unknown") return newest.status;
     const answered = isDecision(status);
-    const since =
-      answered === isDecision(newest.status) ? newest.order : answered ? 0 : newest.learnedAt + 1;
+    const known = isDecision(newest.status);
+    const since = answered ? this.settled : known ? newest.learnedAt + 1 : newest.order;
     if (order < since) return newest.status;
+    if (answered || known) this.settled = order;
     this.newest = { order, status, learnedAt: this.looks };
     this.publish(status);
     return status;

@@ -31,10 +31,15 @@ export async function requestFromMacOs(
   if (answer !== "default") return answer;
   macOs.connect();
   const over = macOs.pause(WAIT_MS).then(() => "over" as const);
+  const end = () => {
+    // Finds an answer given since the last look. Nobody waits for this one: it reports by itself.
+    macOs.look().catch(() => undefined);
+    return "default" as const;
+  };
   for (;;) {
-    if ((await Promise.race([over, macOs.pause(POLL_MS)])) === "over") return "default";
+    if ((await Promise.race([over, macOs.pause(POLL_MS)])) === "over") return end();
     const status = await Promise.race([over, macOs.look().catch(() => undefined)]);
-    if (status === "over") return "default";
+    if (status === "over") return end();
     // A status that cannot be read says nothing: the question may still be on the screen.
     if (isDecision(status)) return "seen";
   }

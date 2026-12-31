@@ -81,6 +81,37 @@ for (const [when, reads] of UNDECIDED) {
   });
 }
 
+test("one last look begins as the wait ends, and nobody waits for it", async () => {
+  const { status, ms, did } = await request("default", [never]);
+  expect(status).toBe("default");
+  expect(ms).toBeLessThanOrEqual(5_200);
+  expect(did, "the look that hangs, and the last one").toEqual(["ask", "connect", "look", "look"]);
+});
+
+test("once an answer was found, nothing looks again", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let looks = 0;
+    const asking = requestFromMacOs({
+      ask: () => Promise.resolve("default"),
+      connect: () => undefined,
+      look: () => {
+        looks += 1;
+        return Promise.resolve("granted");
+      },
+      pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    });
+    for (let ms = 0; ms < 10_000; ms += 100) {
+      await new Promise((resolve) => setImmediate(resolve));
+      mock.timers.tick(100);
+    }
+    expect(await asking).toBe("seen");
+    expect(looks).toBe(1);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 for (const answer of ["granted", "denied", "unknown", undefined] as const) {
   test(`an answer of ${answer ?? "nothing"} is final, and the app does not connect`, async () => {
     const { status, did } = await request(answer);

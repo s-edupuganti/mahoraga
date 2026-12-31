@@ -271,6 +271,15 @@ function fallback() {
       await turn();
       return looks.poll.at(-1)!;
     },
+    /** Ends the whole wait, and gives the last look that begins with it. */
+    runOut: async () => {
+      await turn();
+      const before = looks.poll.length;
+      pauses[0]?.();
+      await turn();
+      expect(looks.poll.length, "one last look").toBe(before + 1);
+      return looks.poll.at(-1)!;
+    },
     activate: () => {
       const status = service.getCurrentStatus();
       return { status, end: looks.activation.at(-1)! };
@@ -315,6 +324,65 @@ for (const [older, newer] of [
       service.dispose();
     });
   }
+}
+
+for (const answer of ["granted", "denied"] as const) {
+  for (const last of ["found nothing", "never came back"] as const) {
+    test(`${answer} just before the end is found though nobody comes back to the app and the look before ${last}`, async () => {
+      const { service, published, asked, poll, runOut } = fallback();
+      const question = service.requestPermission();
+      const endPoll = await poll();
+      if (last === "found nothing") endPoll("default");
+      const endLast = await runOut();
+      expect(await question, "the question does not wait for the last look").toBe("default");
+      endLast(answer);
+      await turn();
+      expect(published).toEqual(["default", answer]);
+      endPoll("default");
+      await turn();
+      expect(published).toEqual(["default", answer]);
+      expect(asked()).toBe(1);
+      service.dispose();
+    });
+  }
+}
+
+for (const [first, stale] of [
+  ["denied", "granted"],
+  ["granted", "denied"],
+  ["granted", "granted"],
+] as const) {
+  test(`after ${first} was reset, an older look that ends with ${stale} brings nothing back`, async () => {
+    const looks: ((status: Status) => void)[] = [];
+    const service = new NotificationPermissionService(() => null, {
+      read: () => new Promise((resolve) => looks.push(resolve)),
+      request: () => Promise.reject(new Error("nobody asked")),
+    });
+    const published: Status[] = [];
+    service.subscribe((status) => published.push(status));
+    const look = () => ({ status: service.getCurrentStatus(), end: looks.at(-1)! });
+    const beforeAnswer = look();
+    const answered = look();
+    const beforeReset = look();
+    answered.end(first);
+    expect(await answered.status).toBe(first);
+    const reset = look();
+    reset.end("default");
+    expect(await reset.status).toBe("default");
+    for (const old of [beforeAnswer, beforeReset]) {
+      old.end(stale);
+      expect(await old.status).toBe("default");
+    }
+    expect(published).toEqual([first, "default"]);
+    // The next answer counts again, also from a look that began before one that found nothing.
+    const [slow, quick] = [look(), look()];
+    quick.end("default");
+    await quick.status;
+    slow.end(stale);
+    expect(await slow.status).toBe(stale);
+    expect(published).toEqual([first, "default", stale]);
+    service.dispose();
+  });
 }
 
 /** Every order of these steps in which each list keeps its own. */
