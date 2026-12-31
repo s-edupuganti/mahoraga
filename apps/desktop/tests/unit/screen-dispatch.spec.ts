@@ -203,6 +203,30 @@ for (const route of ["direct", "delegated"] as const) {
     }
   });
 
+  test(`${route} a rejected approval still observes the deadline before the timer fires`, async () => {
+    for (const late of [false, true]) {
+      const f = fixture(route);
+      let approvalSignal: AbortSignal | undefined;
+      const send = f.make({
+        approve: async (_step, until) => {
+          approvalSignal = until;
+          f.state.time = f.step.deadlineMs - (late ? 0 : 1);
+          throw Error("private approval failure");
+        },
+      });
+      const { receipt } = await send(f.step, f.caller.signal);
+      expect(receipt).toMatchObject({
+        reason: late ? "timeout" : "unknown",
+        dispatch: "not-sent",
+        effect: "unverified",
+      });
+      expect(approvalSignal?.aborted).toBe(late);
+      expect(f.sent).toEqual([]);
+      expect(f.owner.current().unresolvedAction).toBeUndefined();
+      expect((await f.make()(f.step, f.caller.signal)).receipt.reason).toBe("stale");
+    }
+  });
+
   test(`${route} approval shares the absolute deadline`, async () => {
     const f = fixture(route);
     const waiting = gate();

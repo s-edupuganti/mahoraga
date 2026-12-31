@@ -233,7 +233,9 @@ export function createScreenDispatch(
       const outcome = known.includes("refused") ? "denied" : capture ? undefined : "unknown";
       return finish(outcome, capture, confirmedUnsent);
     } catch {
-      if (!sent) return finish(retired() ?? "unknown");
+      // Approval can reject after the deadline but before the timer runs.
+      // Earlier setup failures may have no usable deadline to check.
+      if (!sent) return finish((timer === undefined ? retired() : invalid()) ?? "unknown");
       const reason = invalid();
       const lost = conflict || foreign || !allAcknowledged();
       return finish(reason ?? (lost ? "lost-ack" : "unknown"));
