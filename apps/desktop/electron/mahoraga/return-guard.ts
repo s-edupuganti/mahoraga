@@ -273,6 +273,8 @@ export function screenReply(message?: Extract<Message, { role: "assistant" }>) {
 const TYPED_INTO =
   /^ \(ok, into (?:textfield|textarea|searchfield|combobox)(?: "((?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\["\\]){1,80})")?\)$/u;
 
+const GUIDE_REFUSED = " (refused: guide mode never acts)";
+
 function confirmed(
   lines: readonly string[],
   content: ToolResultEvent["content"],
@@ -286,9 +288,10 @@ function confirmed(
     return (
       last?.type === "text" &&
       !/[\r\n\u2028\u2029]/.test(last.text) &&
-      last.text === lines[end] + " (refused: guide mode never acts)" &&
+      last.text === lines[end] + GUIDE_REFUSED &&
       lines.slice(0, end).every((line) => onlyPoints({ lines: [line] })) &&
-      confirmed(lines.slice(0, end), content.slice(0, end), nonActing)
+      // Include the refusal so an earlier one cannot appear terminal.
+      confirmed(lines.slice(0, content.length), content, nonActing)
     );
   }
   return (
@@ -306,7 +309,7 @@ function confirmed(
         if (status === " (ok)") return onlyPoints({ lines: [line] });
         if (nonActing === "guide")
           return (
-            status === " (refused: guide mode never acts)" ||
+            (status === GUIDE_REFUSED && index === content.length - 1) ||
             status === " (error: guide_mode: Guide never acts)"
           );
         return (
@@ -332,8 +335,18 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
   if (event.isError) return false;
   const echoes = lines.map(commandEcho);
   if (confirmed(echoes, event.content)) return true;
-  if ((mode === "guide" || mode === "dry-run") && confirmed(echoes, event.content, mode))
-    return true;
+  if (mode === "guide" || mode === "dry-run") {
+    // Freefall can keep one line's comment and strip another's. Choose only
+    // the echo here, then verify the entire batch in the same mode.
+    const expected = lines.map((line, index) => {
+      const part = event.content[index];
+      const echo = echoes[index];
+      return echo && part?.type === "text" && part.text.startsWith(echo + " (")
+        ? echo
+        : parseScreenCommandLine(straightQuotes(line)).echo;
+    });
+    if (confirmed(expected, event.content, mode)) return true;
+  }
   // Freefall can strip a key/click comment or report what its menu did. Match
   // whole, known live replies only. These must never loosen the Return guard.
   return (

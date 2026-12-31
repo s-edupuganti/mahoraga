@@ -2103,3 +2103,116 @@ for (const route of ["direct", "delegated"]) {
     });
   }
 }
+
+for (const route of ["direct", "delegated"]) {
+  test(`${route} Pi keeps Return held after a hard Guide refusal with another reply`, async () => {
+    const steps = [look, act("press return", "wait 10"), look, act("click 1 2")];
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: steps }
+        : { chat: steps }),
+      mode: (index) => (index === 1 ? "guide" : "drive"),
+      freefall: () => ["press return (refused: guide mode never acts)", "wait 10 (ok)"],
+    });
+    try {
+      await pi.session.prompt("Check the menu.");
+      expect(pi.steps.filter((step) => step !== "look")).toEqual(["press return; wait 10"]);
+      const requests = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+      expect(requests.at(-1)?.text).toContain("Return was not confirmed");
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
+  for (const [first, release, retry] of [
+    ["press tab", "release tab", "hold tab"],
+    ["hold tab", "release tab", "press tab"],
+    ["press backspace", "release delete", "hold bksp"],
+    ["hold delete", "release bksp", "key backspace"],
+  ] as const) {
+    test(`${route} Pi shares a lost key down from ${first} with ${retry} but permits release`, async () => {
+      const steps = [look, act(first), look, act(release), act(retry)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        answer: async () => false,
+        freefall: ([line]) => {
+          if (line === first) throw new Error("Lost receipt");
+        },
+      });
+      try {
+        await pi.session.prompt("Check the keyboard.");
+        expect(pi.steps.filter((line) => line !== "look")).toEqual([first, release]);
+        expect(pi.asked).toHaveLength(1);
+        expect(pi.asked[0]).toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
+  const esc = "press esc // close";
+  const simulated = "press esc (ok, simulated)";
+  const refused = "press esc (refused: guide mode never acts)";
+  const grave = "hotkey(⌘+`)";
+  for (const [name, mode, first, receipts, held] of [
+    ["simulation", "dry-run", [esc], [simulated], false],
+    ["Guide", "guide", [esc], [refused], false],
+    [
+      "two comments",
+      "dry-run",
+      [esc, "key tab # move"],
+      [simulated, "key tab # move (simulated)"],
+      false,
+    ],
+    ["literal grave", "dry-run", [esc, grave], [simulated, "hotkey ⌘+` (simulated)"], false],
+    [
+      "early Guide refusal",
+      "guide",
+      ["wait 10", esc, "press tab"],
+      ["wait 10 (ok)", refused],
+      false,
+    ],
+    ["truncated grave", "dry-run", [esc, grave], [simulated, "hotkey ⌘+ (simulated)"], true],
+    ["missing line", "dry-run", [esc, "press tab"], [simulated], true],
+    ["mixed live key", "dry-run", [esc, "press tab"], [simulated, "press tab (ok)"], true],
+    ["wrong key", "guide", [esc], ["press tab (refused: guide mode never acts)"], true],
+    ["missing key", "dry-run", [esc], ["press (ok, simulated)"], true],
+    ["hard refusal with later reply", "guide", [esc, "wait 10"], [refused, "wait 10 (ok)"], true],
+    ["wrong mode", "dry-run", [esc], [refused], true],
+    [
+      "nonterminal Guide error",
+      "guide",
+      [esc, "press tab"],
+      ["press esc (error: guide_mode: Guide never acts)"],
+      true,
+    ],
+    ["live prefix", "guide", ["press tab", esc, "press space"], ["press tab (ok)", refused], true],
+  ] as const) {
+    test(`${route} Pi compares commented replay receipts for ${name}`, async () => {
+      const retry = "press escape";
+      const steps = [look, act(...first), look, act(retry)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        mode: (index) => (index === 1 ? mode : "drive"),
+        freefall: ([line]) => (line === retry ? [retry + " (ok)"] : receipts),
+        answer: async () => false,
+      });
+      try {
+        await pi.session.prompt("Check the menu.");
+        expect(pi.steps.filter((step) => step !== "look")).toEqual([
+          first.join("; "),
+          ...(held ? [] : [retry]),
+        ]);
+        expect(pi.asked).toHaveLength(held ? 1 : 0);
+        if (held) expect(pi.asked[0]).toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+}

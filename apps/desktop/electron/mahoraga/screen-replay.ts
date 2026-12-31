@@ -211,8 +211,12 @@ export function replayGuard() {
         return payloads(args).map((value) =>
           digest(verb + ":" + (verb === "open" ? value.toLowerCase() : value)),
         );
-      if (verb === "press" || verb === "hold" || verb === "release")
-        return physicalKeys(verb, args).map((key) => digest(verb + ":" + key));
+      if (verb === "press" || verb === "hold" || verb === "release") {
+        // Both press and hold send a key down. A release must remain
+        // available without clearing the unresolved down.
+        const effect = verb === "hold" ? "press" : verb;
+        return physicalKeys(verb, args).map((key) => digest(effect + ":" + key));
+      }
       // A lost drag or scroll cannot be located reliably from a later picture.
       return [digest(verb)];
     });

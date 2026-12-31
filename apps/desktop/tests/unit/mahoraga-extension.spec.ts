@@ -1728,6 +1728,16 @@ test("Return needs aligned evidence even after a guide or dry-run observation", 
   const guided = key + " (refused: guide mode never acts)";
   for (const [mode, lines, reply, held] of [
     ["guide", [key], [guided], false],
+    ["guide", [key, "wait 10"], [guided, "wait 10 (ok)"], true],
+    ["guide", [key, "wait 10"], [guided], false],
+    [
+      "guide",
+      ["wait 10", key, "wait 10"],
+      ["wait 10 (refused: guide mode never acts)", guided],
+      true,
+    ],
+    ["guide", [key + " // choose"], [guided], true],
+    ["dry-run", [key + " // choose"], [simulated], true],
     [
       "guide",
       ["wait 100", "press tab", key],
@@ -1893,8 +1903,13 @@ test("a mode change cannot enable a persistent modifier or disable explicit rele
     "press tab # hold cmd",
     'type "hold ctrl"',
     'write "hold(⌘)"',
-  ])
-    expect(await act(line), line).toBeUndefined();
+  ]) {
+    const input = { lines: [line] };
+    expect(await h.call(screen("act"), input), line).toBeUndefined();
+    // The later commented Tab is intentional. A release alone would not
+    // establish whether the earlier key down ran.
+    if (line === "hold tab") await h.result(screen("act"), input, "hold tab (ok)");
+  }
   expect(h.asked).toEqual([]);
 });
 
