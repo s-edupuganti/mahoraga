@@ -27,7 +27,12 @@ function result(call: ReturnType<typeof act>, ...replies: string[]) {
 const backgroundRefusal = " (refused: background mode)";
 
 test("a literal Background shortcut refusal retires only its own attempted press", () => {
-  for (const line of ["press cmd+space", "press cmd+tab"]) {
+  for (const line of [
+    "press cmd+space",
+    "press cmd+tab",
+    "press cmd+shift+tab",
+    "press cmd+option+space",
+  ]) {
     const guard = replayGuard();
     const lost = act(line);
     const refused = act(line);
@@ -55,9 +60,18 @@ test("ambiguous Background refusals never settle replay", () => {
     [key, [key + " (denied: background mode)"]],
     [key, [key + " (skipped: background mode)"]],
     [key, ["press cmd+tab" + backgroundRefusal]],
-    ...["hotkey cmd+space", "press cmd+space # note", "press cmd+s", "press return"].map(
-      (line) => [line, [line + backgroundRefusal]] as const,
-    ),
+    ["press cmd+shift+tab", ["press cmd+tab" + backgroundRefusal]],
+    ["press cmd+option+space", [refusal]],
+    ...[
+      "hotkey cmd+space",
+      "press cmd+space # note",
+      "press cmd+s",
+      "press return",
+      "press cmd+shift+space",
+      "press cmd+alt+space",
+      "press option+cmd+space",
+      "hotkey cmd+shift+tab",
+    ].map((line) => [line, [line + backgroundRefusal]] as const),
   ] as const) {
     const guard = replayGuard();
     const call = act(line);

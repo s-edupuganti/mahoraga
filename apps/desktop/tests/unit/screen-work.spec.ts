@@ -2343,6 +2343,8 @@ for (const route of ["direct", "delegated"]) {
   for (const [line, status, level, question] of [
     ["press cmd+tab", "refused: background mode", "drive", undefined],
     ["press cmd+space", "refused: background mode", "drive", undefined],
+    ["press cmd+shift+tab", "refused: background mode", "drive", undefined],
+    ["press cmd+option+space", "refused: background mode", "drive", undefined],
     ["press cmd+tab", "denied: background mode", "drive", "repeat"],
     ["press cmd+tab", "refused: background mode", "act", "needs the drive level"],
   ] as const) {

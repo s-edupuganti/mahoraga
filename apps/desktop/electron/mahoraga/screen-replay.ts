@@ -174,7 +174,10 @@ function refusedShortcut(lines: readonly string[], event: ToolResultEvent) {
   const [reply] = event.content;
   return (
     lines.length === 1 &&
-    (line === "press cmd+tab" || line === "press cmd+space") &&
+    (line === "press cmd+tab" ||
+      line === "press cmd+shift+tab" ||
+      line === "press cmd+space" ||
+      line === "press cmd+option+space") &&
     event.isError === false &&
     event.content.length === 1 &&
     reply?.type === "text" &&
