@@ -89,7 +89,8 @@ export const LONG_SHELL_INPUTS: Readonly<Record<string, (length: number) => stri
   "groups in groups": repeated("{ sh;"),
   "groups that end twice": repeated("{ sh; } <<< 'rm a'; } <<< 'rm b';"),
   "functions and groups": numbered("f() { sh; }; { f; } <<< 'rm #';"),
-  "downloads for evals": around("curl a | {", repeated('eval "$(a)";'), "}"),
+  "commands before evals": (length) =>
+    `${repeated("cat a | ")(length / 2)}{ ${repeated('eval "$(a)";')(length / 2)}}`,
   "commands with ${ in their names": around("bash -c '", repeated("${a/"), "'"),
   "Python and texts": numbered("python3 <<< 'a #';"),
   "AppleScript and texts": numbered("osascript <<< 'a #';"),

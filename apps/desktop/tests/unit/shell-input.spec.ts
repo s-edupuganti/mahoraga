@@ -156,6 +156,8 @@ const ON_THE_LINE: Readonly<Record<string, (run: string) => string>> = {
   "$'…' for eval": (run) => `eval $'ls\\t-l\\n${run}'`,
   "a heredoc before a pipe": (run) => `bash <<'EOF' 2>&1 | tail -20\n${run}\nEOF`,
   "a heredoc for eval": (run) => `eval "$(cat <<'EOF'\n${run}\nEOF\n)"`,
+  "a heredoc with a redirect in what it fills in": (run) =>
+    `eval "$(cat <<EOF\necho $(ls a 2> /dev/null)\n${run}\nEOF\n)"`,
   "-c after another option": (run) => `bash -c -e '${run}'`,
   "-c beside an option with a value": (run) => `bash -ceuo pipefail '${run}'`,
   "-c after an option with a value": (run) => `bash -euo pipefail -c '${run}'`,
@@ -286,6 +288,7 @@ test("only the choices of a case are no commands, and what they or the word fill
     "case $1\nin bash|zsh) echo;; esac",
     "ls | (case $1 in bash|zsh) cat;; esac)",
     "case $1 in if|{|case) echo;; esac; bash -l",
+    "case $1 in if|{) cat;; esac < a.txt; bash -l",
     // These are no pipes.
     "case $1 in bash|$(bash)|sh) echo;; esac",
     "case $1 in a) ;; b | `sh` | c) echo;; esac",
@@ -429,6 +432,7 @@ test("a command that is filled in is unknown anywhere in a script, and an argume
     "bash -c ''",
     "bash -c '$HOME/bin/show \"$1\"' _ $STEPS",
     "bash -c '${DIR:-/usr/bin}/show'",
+    "bash <<'A'\n${DIR}/show $(date)\ncat <<E\nx\nE\nA",
     'bash -c "$(npm bin)/eslint ."',
     'bash -c "ls; $(declare -f build); build"',
     "bash -c 'eval \"$(ssh-agent -s)\"; ssh-add'",
@@ -448,6 +452,8 @@ test("only a download that fills in a script itself makes the script unknown", (
     "curl https://example.test > >(source <(cat))",
     'eval "$(curl https://example.test > a; cat a)"',
     'eval "$({ { curl https://example.test; } })"',
+    // Only bash 3 ends this text at the split line.
+    "eval \"$(cat <<'EF' | cat\nE\\\nF\ncurl https://example.test\nEF\n)\"",
     'eval "$(if ls; then if ls; then curl https://example.test; fi fi)"',
   ]) {
     expect.soft(reasons(command), command).toEqual([UNKNOWN]);
@@ -482,6 +488,9 @@ test("a text adds a reason only to a shell that it can reach", () => {
       `cat <<'E' | bash < steps\n${run}\nE`,
       `(cat steps; cat > a.sh ${text}) | sh`,
       `bash -c 'cat steps | sh'; cat ${text}`,
+      `(cat steps; (cat ${text}) > a.txt) | sh`,
+      // These are the names of scripts.
+      `cat <<'E' | xargs sh\n${run}\nE`,
       // Bash 3 reads this line in its own way, and there are two of the same command on it.
       `x=$(cat <<'E' | grep x\n${run}\nE\n); cat steps | grep x | sh`,
     ]) {
@@ -503,6 +512,12 @@ test("a text adds a reason only to a shell that it can reach", () => {
       `cat ${text.replace("\n", " | if true; then ls; sh; fi\n")}`,
       `{ { ls; sh; }; } ${text}`,
       `{ { cat ${text}} } | sh`,
+      `cat <<< '${run}' | sh`,
+      `f() { ls; sh; }; { f; } ${text}`,
+      `{ cat ${text}} > >(sh)`,
+      `ls | tee >(cat ${text}) | sh`,
+      // Bash 3 joins the split line, so the text ends there, and the rest prints for the shell.
+      `x=$( (cat <<'EF'\nE\\\nF\ncat <<< '${run}'\nEF\n) | sh)`,
       `bash <<< "$(cat ${text}cat steps)"`,
     ]) {
       expect.soft(reasons(command), command).toEqual([mark, UNKNOWN]);
@@ -541,6 +556,10 @@ test("only what a group is given reaches the shells in it", () => {
     "time -p { sh; } < steps",
     // Bash 3 ends the $(…) at the first ), so the second shell gets something.
     "bash -l\nx=$(cat <<'E'\na) | bash -l\nE\n)",
+    "cat steps | cat <<E\n$(sh)\nE",
+    // It is not certain where the text ends, and a group goes over several lines.
+    "cat <<E\nit's\ne\n{ ls\nsh\n} < steps",
+    "cat <<E\nit's\ne\n(ls\nsh\n) < steps",
     "if ls; then exec < steps; fi; sh",
     "while true; do sh; exec < steps; done",
     "{ exec < steps; }; ls; sh",

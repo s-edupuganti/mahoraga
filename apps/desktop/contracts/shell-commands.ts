@@ -125,8 +125,8 @@ interface Reading {
   readonly inherited: (readonly [inner: Source, outer: Source])[];
   /** What any group on the line is given. A function in the group may read it. */
   readonly forCalls: Source;
-  /** How many of the steps stand in the text of a heredoc. */
-  stepsInTexts: number;
+  /** How many of the steps and redirects stand in the text of a heredoc. */
+  inTexts: { readonly steps: number; readonly targets: number };
   /** How many characters may still be read twice, so that no text takes forever. */
   spare: number;
 }
@@ -179,7 +179,7 @@ function newReading(source: string): Reading {
     isPlain: true,
     inherited: [],
     forCalls: { from: [] },
-    stepsInTexts: 0,
+    inTexts: { steps: 0, targets: 0 },
     spare: 20 * source.length,
   };
 }
@@ -452,11 +452,19 @@ function readInto(
 
   /** Reads a `$(…)` or backticks. Gives its text if that is certain: of a `cat` with a heredoc. */
   const readFilledIn = (read: (group: Group) => unknown): string => {
-    const before = { ...out, steps: out.steps.length, targets: out.redirectTargets.length };
+    // What the text of a heredoc fills in for itself does not count.
+    const count = () => ({
+      steps: out.steps.length - out.inTexts.steps,
+      targets: out.redirectTargets.length - out.inTexts.targets,
+    });
+    const before = count();
+    const at = out.steps.length;
     read(fillingGroup());
-    const first = out.steps[before.steps];
-    const added = out.steps.length - before.steps - (out.stepsInTexts - before.stepsInTexts);
-    if (added !== 1 || !first || out.redirectTargets.length !== before.targets) return FILLED_IN;
+    const after = count();
+    const first = out.steps[at];
+    if (!first || after.steps !== before.steps + 1 || after.targets !== before.targets) {
+      return FILLED_IN;
+    }
     const command = first.words.join(" ");
     if (PRINTS_FUNCTIONS.test(command)) return "";
     return command === "cat" && first.input ? withoutLineEnds(first.input) : FILLED_IN;
@@ -568,9 +576,14 @@ function readInto(
 
   /** Reads what bash fills in in the text of a heredoc, for the command that gets the text. */
   const readBody = (body: string, { isQuoted, step: { source, readsFrom } }: Heredoc) => {
-    const steps = out.steps.length;
-    if (!isQuoted) readPart(at, body, { reads: newInput(out, readsFrom), prints: source }, true);
-    out.stepsInTexts += out.steps.length - steps;
+    if (isQuoted) return;
+    const { inTexts, steps, redirectTargets } = out;
+    const before = { steps: steps.length, targets: redirectTargets.length };
+    readPart(at, body, { reads: newInput(out, readsFrom), prints: source }, true);
+    out.inTexts = {
+      steps: inTexts.steps + steps.length - before.steps,
+      targets: inTexts.targets + redirectTargets.length - before.targets,
+    };
   };
 
   /** Passes the texts of the heredocs that the line before this one started. */
@@ -780,7 +793,6 @@ function readInto(
     };
 
     const leave = () => {
-      for (const { prints } of groups.splice(1)) whole.prints.from.push(prints);
       step = outerStep;
       depth -= 1;
     };
@@ -797,8 +809,8 @@ function readInto(
         if (process.startsWith("<")) readSubstitution(fillingGroup());
         else {
           // It gets what the command prints, or the group that ended before it.
-          const { words, source, ended } = step;
-          const from = [{ from: step.from, words }, source, ...(ended ? [ended.prints] : [])];
+          const { from: printing, words, ended } = step;
+          const from = [{ from: printing, words }, ...(ended ? [ended.prints] : [])];
           const prints: Source = { from: [] };
           readSubstitution({ reads: { from, isFed: true }, prints });
           printed.push(prints);
