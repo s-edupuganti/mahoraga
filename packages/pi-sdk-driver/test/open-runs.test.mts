@@ -407,10 +407,11 @@ await test("a run does not overwrite a mark whose words are not saved yet", asyn
 function follow(manager: SessionManager) {
   const session = { sessionManager: manager } as unknown as AgentSession;
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-  runs.extension({
+  const extend = runs.extension as (pi: unknown) => void;
+  extend({
     on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) =>
       handlers.set(event, handler),
-  } as unknown as Parameters<typeof runs.extension>[0]);
+  });
   const ctx = { sessionManager: manager };
   return (type: string, event: object = {}) => {
     const answer = handlers.get(type)?.({ type, ...event }, ctx);

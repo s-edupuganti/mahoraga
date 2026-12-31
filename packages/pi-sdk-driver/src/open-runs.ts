@@ -123,10 +123,17 @@ export function openRunPath(sessionFile: string): string {
   return `${sessionFile}.run`;
 }
 
-const underWay = new WeakMap<object, ReadonlySet<string>>();
+/** A step of the newest reply: how it ended, or undefined while it is not over. */
+type Outcome = Pick<
+  Extract<AgentSessionEvent, { type: "tool_execution_end" }>,
+  "isError" | "result"
+>;
+export type StepsUnderWay = ReadonlyMap<string, Outcome | undefined>;
+
+const underWay = new WeakMap<object, Map<string, Outcome | undefined>>();
 
 /** The steps that an open thread still waits for in this app: none of them is lost. */
-export function stepsUnderWay(thread: object): ReadonlySet<string> | undefined {
+export function stepsUnderWay(thread: object): StepsUnderWay | undefined {
   return underWay.get(thread);
 }
 
@@ -195,7 +202,7 @@ export class OpenRuns {
           run.steps.clear();
           const { content } = event.message;
           const calls = content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
-          underWay.set(sessionManager, new Set(calls));
+          underWay.set(sessionManager, new Map(calls.map((id) => [id, undefined])));
         }
         // Pi saves the entry right after this event, and starts its tools only after that.
         this.options
@@ -213,6 +220,8 @@ export class OpenRuns {
         return;
       case "tool_execution_end": {
         if (event.parentToolCallId !== undefined) return;
+        // Pi saves it only once every step of the reply is over.
+        underWay.get(sessionManager)?.set(event.toolCallId, event);
         const state = run.steps.get(event.toolCallId);
         // Pi gives a duration only for a tool that it started.
         if (event.durationMs !== undefined) run.steps.set(event.toolCallId, "ended");

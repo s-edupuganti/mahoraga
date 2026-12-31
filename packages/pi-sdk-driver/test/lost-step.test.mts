@@ -55,7 +55,7 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   "a file edit": [`edit unclear: ${LOST_EDIT}`],
   script: [`script unclear: ${LOST}`],
   // Pi saves the results of one reply together, so the quick one waited for the slow one.
-  several: [`quick unclear: ${ENDED}`, `slow unclear: ${LOST}`],
+  several: [`quick unclear: ${ENDED}`, `wrong unclear: ${ENDED}`, `slow unclear: ${LOST}`],
   question: [`question error: ${NOT_RUN}`],
   failed: ["failed error: no\n\n\nCommand exited with code 3", `custom: ${CUT}`],
   answer: [`custom: ${CUT}`],
@@ -167,10 +167,34 @@ await test("a step that runs in this app is never called lost", LAUNCH, async (t
 
   await app.driver.closeSession(ref);
   await app.driver.openSession(ref);
-  assert.deepEqual((await rows(app, ref))[0], "command error: Command aborted");
+  // The shell may still say that its sleep was killed.
+  assert.match((await rows(app, ref))[0]!, /^command error: (.*\n)?Command aborted$/s);
   assert.ok(!readFileSync(file, "utf8").includes(LOST));
   assert.equal(existsSync(openRunPath(file)), false, "the mark goes with the run");
 });
+
+await test(
+  "a thread that is opened while one of its steps runs shows how the others ended",
+  LAUNCH,
+  async (t) => {
+    const app = openDriver(mkdtempSync(join(tmpdir(), "pi-side-by-side-")));
+    const ref = await app.start("several");
+    t.after(() => app.driver.closeSession(ref));
+    const mark = openRunPath((await app.driver.getSessionFilePath(ref))!);
+    const marked = () => (existsSync(mark) ? readFileSync(mark, "utf8") : "");
+    while (!/"ended":\[("quick","wrong"|"wrong","quick")\]/.test(marked())) await delay(20);
+    const [quick, wrong, slow] = await rows(app, ref);
+    assert.match(quick!, /^quick success: /);
+    assert.match(wrong!, /^wrong error: .*code 3/s);
+    assert.equal(slow, "slow running: ");
+
+    writeFileSync(app.file("go.txt"), "");
+    while (existsSync(mark)) await delay(20);
+    const after = await rows(app, ref);
+    assert.deepEqual(after.slice(0, 2), [quick, wrong], "as it is saved");
+    assert.match(after[2]!, /^slow success: /);
+  },
+);
 
 await test("the app killed after every single write of a run", LAUNCH, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-every-write-"));

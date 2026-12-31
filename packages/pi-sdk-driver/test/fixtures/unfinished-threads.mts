@@ -48,7 +48,9 @@ const THREADS: Readonly<Record<string, readonly Reply[]>> = {
       },
     ],
   ],
-  several: [[run("quick", "true"), run("slow", `touch several.txt; ${WAIT}`)]],
+  several: [
+    [run("quick", "true"), run("wrong", "exit 3"), run("slow", `touch several.txt; ${WAIT}`)],
+  ],
   question: [[run("question", "touch never.txt")]],
   failed: [[run("failed", "echo no; exit 3")], "cut"],
   answer: ["cut"],

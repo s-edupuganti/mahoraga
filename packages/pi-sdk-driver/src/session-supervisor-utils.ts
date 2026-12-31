@@ -33,7 +33,7 @@ import {
   parseExtensionAction,
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
-import { stepsUnderWay, UNREPORTED_OUTPUT } from "./open-runs.js";
+import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./open-runs.js";
 
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
 const FILE_ATTACHMENT_BLOCK_END = "</pi-gui-file-attachments>";
@@ -383,7 +383,7 @@ export function transcriptFromSession(
 function transcriptFromSources(
   sources: readonly DisplaySource[],
   fallbackTimestamp: string,
-  running?: ReadonlySet<string>,
+  stepsNow?: StepsUnderWay,
 ): SessionTranscriptItem[] {
   const transcript: SessionTranscriptItem[] = [];
   const toolIndexByCallId = new Map<string, number>();
@@ -458,7 +458,7 @@ function transcriptFromSources(
     }
 
     if (role === "assistant") {
-      const underWay = index === newestReply ? running : undefined;
+      const underWay = index === newestReply ? stepsNow : undefined;
       appendToolCalls(transcript, toolIndexByCallId, message, createdAt, underWay);
     }
   }
@@ -726,12 +726,20 @@ function messageCreatedAt(message: Record<string, unknown>, fallback: string): s
   return fallback;
 }
 
+function stepNow(ended: ReturnType<StepsUnderWay["get"]>) {
+  if (!ended) return { status: "running" as const };
+  return {
+    status: ended.isError ? ("error" as const) : ("success" as const),
+    output: persistedToolOutput(ended.result),
+  };
+}
+
 function appendToolCalls(
   transcript: SessionTranscriptItem[],
   toolIndexByCallId: Map<string, number>,
   message: Record<string, unknown>,
   createdAt: string,
-  running: ReadonlySet<string> | undefined,
+  underWay: StepsUnderWay | undefined,
 ): void {
   const { content } = message;
   if (!Array.isArray(content)) {
@@ -749,8 +757,8 @@ function appendToolCalls(
       callId: part.id,
       toolName: typeof part.name === "string" ? part.name : "tool",
       // Replaced by the call's result, which every finished step has.
-      ...(running?.has(part.id)
-        ? { status: "running" as const }
+      ...(underWay?.has(part.id)
+        ? stepNow(underWay.get(part.id))
         : { status: "error" as const, output: UNREPORTED_OUTPUT }),
       ...(part.arguments !== undefined ? { input: part.arguments } : {}),
       createdAt,
