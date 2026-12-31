@@ -815,18 +815,28 @@ export class DesktopAppStore {
   }
 
   async flushPersistence(): Promise<void> {
-    this.streamingUiPublisher.clear();
     await this.initialize();
     // A thread that is being started can take longer than quitting may, so nothing waits for it.
     const drafts = this.newThreadDrafts.settled();
     try {
-      await this.persistUiState();
-      await this.persistScheduledTasks();
+      await this.flushState();
     } finally {
       await drafts;
     }
     // One that did start has changed the state since.
     if (this.persistUiStateTimer) await this.persistUiState();
+  }
+
+  private async flushState(): Promise<void> {
+    this.streamingUiPublisher.clear();
+    await this.initialize();
+    if (this.persistUiStateTimer) {
+      clearTimeout(this.persistUiStateTimer);
+      this.persistUiStateTimer = undefined;
+    }
+
+    await this.persistUiState();
+    await this.persistScheduledTasks();
   }
 
   releaseSessionLeases(): Promise<void> {
