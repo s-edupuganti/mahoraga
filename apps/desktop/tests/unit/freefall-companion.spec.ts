@@ -2,6 +2,8 @@ import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import { FreefallCompanion, type FreefallState } from "../../electron/freefall/companion";
 import type { BrainReply, FreefallHost, FreefallReadiness } from "../../electron/freefall/host";
+import { createScreenSetup } from "../../electron/freefall/setup";
+import { StoppedScreen } from "../../electron/mahoraga/stopped-screen";
 
 const APP = "/Applications/Freefall.app";
 const READY: FreefallState = {
@@ -34,10 +36,17 @@ function setUp() {
   };
   const held = new Map<string, Promise<void>>();
   /** Holds back the next answer to one question, already given, until it is let go. */
-  const hold = (question: "tasks" | "observe" | "isRunning" | "made" | "quit" | "launch") => {
-    let letGo = () => {};
-    held.set(question, new Promise((resolve) => (letGo = resolve)));
-    return () => letGo();
+  const hold = (
+    question: "tasks" | "observe" | "isRunning" | "made" | "quit" | "launch" | "runsTasks",
+  ) => {
+    let letGo!: (failure?: Error) => void;
+    held.set(
+      question,
+      new Promise<void>((resolve, reject) => {
+        letGo = (failure) => (failure ? reject(failure) : resolve());
+      }),
+    );
+    return letGo;
   };
   const answer = async <T>(question: string, value: T): Promise<T> => {
     const wait = held.get(question);
@@ -71,7 +80,7 @@ function setUp() {
       },
       runsTasks: () => {
         mac.did.push("ask for a model");
-        return Promise.resolve(mac.runsTasks);
+        return answer("runsTasks", mac.runsTasks);
       },
     },
     ask: (request) => {
@@ -84,7 +93,7 @@ function setUp() {
   const companion = new FreefallCompanion(host);
   const seen: FreefallState[] = [];
   companion.subscribe((state) => seen.push(state));
-  return { mac, companion, seen, hold };
+  return { mac, companion, seen, hold, host };
 }
 
 test("without Freefall on the Mac it says so and launches nothing", async () => {
@@ -108,6 +117,466 @@ test("it opens Freefall once, then reports ready with the MCP command", async ()
   expect(companion.state()).toEqual(READY);
   expect(seen).toEqual([{ status: "starting" }, READY]);
   expect(mac.observed).toBe(0);
+});
+
+test("a replaced controller cannot trigger a first launch now or on a later check", async () => {
+  const { mac, companion } = setUp();
+  mac.tasks = { kind: "replaced" };
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "stopped" });
+  mac.tasks = { kind: "no-brain" };
+  await companion.check();
+  mac.now += 60_000;
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(mac.observed).toBe(0);
+  expect(mac.launches).toBe(0);
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
+  expect(mac.did).toEqual([]);
+});
+
+for (const probe of ["tasks", "permission", "mode"]) {
+  test(`replacement during a ${probe} check drops Drive and shows the current missing permission`, async () => {
+    const { mac, companion, hold } = setUp();
+    mac.tasks = { kind: "value", port: 8765 };
+    mac.observe = { kind: "value", port: 8765, mode: "drive" };
+    await companion.check();
+    await companion.refreshMode();
+    expect(companion.mode()).toBe("drive");
+    mac.now += 20_000;
+    if (probe === "permission")
+      mac.readiness = { screenRecording: false, accessibility: true, microphone: false };
+    const op = probe === "tasks" ? "tasks" : "observe";
+    mac[op] = { kind: "replaced" };
+    const release = hold(op);
+    const pending = probe === "mode" ? companion.refreshMode() : companion.check();
+    await settle();
+    mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    release();
+    await pending;
+    expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+    expect(companion.mode()).toBeUndefined();
+    expect(mac.observed).toBe(probe === "tasks" ? 1 : 2);
+    expect(mac.did).toEqual([]);
+    mac.tasks = { kind: "value", port: 8765 };
+    mac.observe = { kind: "value", port: 8765, mode: "background" };
+    await companion.check();
+    await companion.refreshMode();
+    expect(companion.state()).toEqual(READY);
+    expect(companion.mode()).toBe("background");
+  });
+}
+
+for (const phase of ["tasks", "observe"] as const) {
+  test(`late ${phase} replacement drops only mode evidence from before its check`, async () => {
+    for (const look of ["throttled", "busy", "fresh", "fresh drive", "delayed"]) {
+      const { mac, companion, hold } = await driving();
+      if (phase === "observe")
+        mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+      mac[phase] = { kind: "replaced" };
+      const release = hold(phase);
+      const old = companion.check();
+      await settle();
+      if (phase === "observe") expect(mac.observed).toBe(2);
+
+      mac.tasks = { kind: "value", port: 8765 };
+      mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
+      await companion.check();
+      expect(companion.state()).toEqual(READY);
+      const mode = look === "fresh drive" ? "drive" : "guide";
+      mac.observe = { kind: "value", port: 8765, mode };
+      let finish: (() => void) | undefined;
+      let pending: Promise<void> | undefined;
+      if (look === "busy") {
+        mac.now += 15_000;
+        mac.observe = { kind: "error", message: "busy" };
+        await companion.refreshMode();
+        expect(companion.mode()).toBe("drive");
+      } else if (look === "delayed") {
+        mac.now += 15_000;
+        finish = hold("observe");
+        pending = companion.refreshMode();
+      } else if (look !== "throttled") {
+        await companion.refreshMode({ force: true });
+      }
+      release();
+      await old;
+      expect(companion.state()).toEqual(READY);
+      if (look === "fresh" || look === "fresh drive") {
+        expect(companion.mode()).toBe(mode);
+      } else {
+        expect.soft(companion.mode(), look).toBeUndefined();
+        if (finish) {
+          const count = mac.observed;
+          mac.observe = { kind: "error", message: "busy" };
+          await companion.refreshMode();
+          expect.soft(mac.observed).toBe(count);
+          finish();
+          await pending;
+          mac.now += 14_999;
+          await companion.refreshMode();
+          expect.soft(mac.observed).toBe(count);
+        } else {
+          mac.observe = { kind: "value", port: 8765, mode };
+          await companion.refreshMode();
+        }
+        expect.soft(companion.mode(), look).toBe("guide");
+      }
+      expect(mac.did).toEqual([]);
+    }
+  });
+}
+
+test("a newer forced look may supersede a pending one and a failed replacement look can retry", async () => {
+  for (const result of ["success", "error", "rejected"]) {
+    const { mac, companion, hold } = await driving();
+    mac.tasks = { kind: "replaced" };
+    const finishCheck = hold("tasks");
+    const old = companion.check();
+    mac.tasks = { kind: "value", port: 8765 };
+    await companion.check();
+    mac.now += 15_000;
+    const finishPending = hold("observe");
+    const pending = companion.refreshMode();
+    mac.observe =
+      result === "error"
+        ? { kind: "error", message: "busy" }
+        : { kind: "value", port: 8765, mode: "guide" };
+    const finishForced = hold("observe");
+    const forced = companion.refreshMode({ force: true });
+    const count = mac.observed;
+    expect(count).toBe(3);
+    finishCheck();
+    await old;
+    finishPending();
+    await pending;
+    await companion.refreshMode();
+    expect(mac.observed).toBe(count);
+    expect(companion.mode()).toBeUndefined();
+    if (result === "rejected") {
+      finishForced(new Error("disconnected"));
+      await expect(forced).rejects.toThrow("disconnected");
+    } else {
+      finishForced();
+      await forced;
+    }
+    mac.observe = { kind: "value", port: 8765, mode: "background" };
+    await companion.refreshMode();
+    expect.soft(companion.mode()).toBe(result === "success" ? "guide" : "background");
+    expect.soft(mac.observed).toBe(result === "success" ? count : count + 1);
+  }
+});
+
+test("a mode read during the old check still belongs to the replaced controller", async () => {
+  for (const phase of ["tasks", "observe"] as const) {
+    for (const after of ["none", "error", "reopen"]) {
+      const { mac, companion, hold } = await driving();
+      if (phase === "observe")
+        mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+      mac[phase] = { kind: "replaced" };
+      const release = hold(phase);
+      const old = companion.check();
+      await settle();
+      mac.observe = { kind: "value", port: 8765, mode: "drive" };
+      await companion.refreshMode({ force: true });
+      expect(companion.mode()).toBe("drive");
+
+      mac.tasks = { kind: "value", port: 8765 };
+      mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
+      if (after === "reopen") await companion.open();
+      await companion.check();
+      if (after === "error") {
+        mac.now += 15_000;
+        mac.observe = { kind: "error", message: "busy" };
+        await companion.refreshMode();
+      }
+      mac.observe = { kind: "value", port: 8765, mode: "guide" };
+      if (after === "reopen") {
+        await companion.refreshMode();
+        await companion.check();
+      }
+      release();
+      await old;
+      expect(companion.state()).toEqual(READY);
+      expect.soft(companion.mode()).toBe(after === "reopen" ? "guide" : undefined);
+      await companion.refreshMode();
+      expect.soft(companion.mode()).toBe("guide");
+    }
+  }
+});
+
+test("a late successful mode answer cannot survive evidence of a replacement during a check", async () => {
+  const { mac, companion, hold } = await driving();
+  mac.now += 15_000;
+  const finishLook = hold("observe");
+  const pending = companion.refreshMode();
+  mac.tasks = { kind: "replaced" };
+  const finishCheck = hold("tasks");
+  const check = companion.check();
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  finishCheck();
+  await check;
+  finishLook();
+  await pending;
+  expect(companion.state()).toEqual(READY);
+  expect(companion.mode()).toBeUndefined();
+});
+
+test("a stale mode replacement preserves a new answer but not a preexisting one after an error", async () => {
+  for (const next of ["error", "fresh", "reopen"]) {
+    const { mac, companion, hold } = await driving();
+    mac.now += 15_000;
+    mac.observe = { kind: "replaced" };
+    const release = hold("observe");
+    const old = companion.refreshMode();
+    if (next === "reopen") {
+      await companion.open();
+      await companion.check();
+    }
+    mac.now += 15_000;
+    mac.observe =
+      next === "error"
+        ? { kind: "error", message: "busy" }
+        : { kind: "value", port: 8765, mode: "guide" };
+    await companion.refreshMode();
+    release();
+    await old;
+    expect(companion.state()).toEqual(READY);
+    expect(companion.mode()).toBe(next === "error" ? undefined : "guide");
+  }
+});
+
+for (const source of ["mode", "tasks"] as const) {
+  for (const result of ["replaced", "error", "abort"] as const) {
+    test(`late ${source} ${result} rechecks the listener behind the most recent Ready`, async () => {
+      for (const gone of [false, true]) {
+        const { host, mac, companion, hold, seen } = await driving();
+        const retired = new Set<BrainReply>();
+        host.replacedSince = (reply) => retired.has(reply);
+        const first = mac.tasks;
+        const op = source === "mode" ? "observe" : "tasks";
+        mac[op] = result === "replaced" ? { kind: "replaced" } : { kind: "error", message: "busy" };
+        const release = hold(op);
+        mac.now += 15_000;
+        const old = source === "mode" ? companion.refreshMode() : companion.check();
+        if (!gone) retired.add(first);
+        mac.tasks = { kind: "value", port: 8765 };
+        await companion.check();
+        expect(seen).toEqual([READY]);
+        if (gone) retired.add(mac.tasks);
+        else {
+          mac.observe = { kind: "value", port: 8765, mode: "guide" };
+          await companion.refreshMode({ force: true });
+        }
+        if (result === "abort") {
+          release(new Error("aborted"));
+          await expect(old).rejects.toThrow("aborted");
+        } else {
+          release();
+          await old;
+        }
+        expect(seen).toEqual(gone ? [READY, { status: "stopped" }] : [READY]);
+        expect(companion.mode()).toBe(gone ? undefined : "guide");
+        expect(mac.did).toEqual([]);
+      }
+    });
+  }
+}
+
+test("only a proven replacement resets the same-port connection and both caches", async () => {
+  const { host, mac, companion, seen } = await ready();
+  const initial = companion.state();
+  const retired = new Set<BrainReply>();
+  host.replacedSince = (reply) => retired.has(reply);
+  await companion.refreshMode(); // The failed look still owns the normal 15-second interval.
+  expect(await companion.runsTasks()).toBe(true);
+  mac.runsTasks = false;
+  mac.observe = { kind: "value", port: 8765, mode: "guide" };
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  expect(companion.state()).toBe(initial);
+  await companion.refreshMode();
+  expect(mac.observed).toBe(1);
+  expect(await companion.runsTasks()).toBe(true);
+
+  retired.add(mac.tasks);
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  expect.soft(companion.state()).not.toBe(initial);
+  expect(companion.state()).toEqual(READY);
+  expect(seen).toEqual([READY]);
+  await companion.refreshMode();
+  expect.soft(companion.mode()).toBe("guide");
+  expect(await companion.runsTasks()).toBe(false);
+});
+
+for (const timing of ["cached", "pending"]) {
+  test(`a ${timing} model lookup cannot offer whole tasks after the listener changes`, async () => {
+    const { host, mac, companion, hold } = await ready();
+    if (timing === "cached") expect(await companion.runsTasks()).toBe(true);
+    const release = timing === "pending" ? hold("runsTasks") : undefined;
+    const lookup = companion.runsTasks();
+    const previous = mac.tasks;
+    host.replacedSince = (reply) => reply === previous;
+    release?.();
+    expect(await lookup).toBe(false);
+    expect(await companion.runsTasks()).toBe(false);
+    expect(mac.did).toEqual(["ask for a model"]);
+    mac.tasks = { kind: "value", port: 8765 };
+    await companion.check();
+    expect(await companion.runsTasks()).toBe(true);
+    expect(mac.did).toEqual(["ask for a model", "ask for a model"]);
+  });
+}
+
+test("a pending model lookup cannot offer whole tasks for a replacement", async () => {
+  const { mac, companion, host, hold } = await ready();
+  const release = hold("runsTasks");
+  const old = companion.runsTasks();
+  const previous = mac.tasks;
+  host.replacedSince = (reply) => reply === previous;
+  mac.tasks = { kind: "value", port: 8765 };
+  mac.runsTasks = false;
+  await companion.check();
+  expect(await companion.runsTasks()).toBe(false);
+  release();
+  expect(await old).toBe(false);
+});
+
+test("a pending Reopen click cannot apply the replacement's mode to a new connection", async () => {
+  const { host, mac, companion, hold } = await ready();
+  const stopped = new StoppedScreen(companion, () => undefined);
+  stopped.found("step");
+  const release = hold("observe");
+  const click = stopped.reopen();
+  const previous = mac.tasks;
+  host.replacedSince = (reply) => reply === previous;
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  mac.observe = { kind: "value", port: 8765, mode: "drive" };
+  await companion.refreshMode({ force: true });
+  mac.saveError = new Error("unexpected mode change");
+  release();
+  expect(await click).toBe(false);
+  expect(companion.mode()).toBe("drive");
+  expect(mac.did).toEqual([]);
+});
+
+for (const missing of [false, true]) {
+  test(`Setup reads one snapshot when the listener disappears with missing permission ${missing}`, async () => {
+    const { host, mac, companion } = await driving();
+    const setup = createScreenSetup({
+      companion,
+      offered: true,
+      installer: { percent: () => undefined, install: async () => {} },
+      openUrl: async () => {},
+    });
+    mac.readiness = { screenRecording: true, accessibility: !missing, microphone: false };
+    host.replacedSince = (reply) => reply === mac.tasks;
+    const snapshot = setup.read();
+    expect(companion.state().status).toBe(missing ? "needs-permission" : "stopped");
+    expect(snapshot?.status).toBe(companion.state().status);
+    expect(snapshot?.allowed).toEqual(companion.allowed());
+    expect(snapshot?.mode).toBeUndefined();
+    expect(mac.observed).toBe(1);
+    expect(mac.did).toEqual([]);
+  });
+}
+
+test("a retired permission frame invalidates Ready before another observation, even while throttled", async () => {
+  const { mac, companion, host } = await driving();
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+  const frame: BrainReply = { kind: "value", port: 8765 };
+  mac.observe = frame;
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
+  host.replacedSince = (reply) => reply === frame;
+  await companion.refreshMode();
+  expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+  expect(companion.mode()).toBeUndefined();
+  expect(mac.observed).toBe(2);
+  expect(mac.did).toEqual([]);
+});
+
+test("late mode turnover cannot retire a newer same-port Ready", async () => {
+  const { mac, companion, hold } = await driving();
+  mac.now += 15_000;
+  mac.observe = { kind: "replaced" };
+  const release = hold("observe");
+  const old = companion.refreshMode();
+  await companion.check();
+  release();
+  await old;
+  expect(companion.mode()).toBeUndefined();
+  expect(companion.state()).toEqual(READY);
+  mac.observe = { kind: "value", port: 8765, mode: "guide" };
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("guide");
+  expect(mac.did).toEqual([]);
+});
+
+for (const source of ["tasks", "mode"]) {
+  for (const timing of ["completed", "pending"]) {
+    test(`late ${source} turnover preserves a ${timing} mode through a second Ready check`, async () => {
+      const { mac, companion, hold } = await driving();
+      const op = source === "tasks" ? "tasks" : "observe";
+      mac[op] = { kind: "replaced" };
+      const release = hold(op);
+      const old = source === "mode" ? companion.refreshMode({ force: true }) : companion.check();
+      await settle();
+      mac.tasks = { kind: "value", port: 8765 };
+      await companion.check();
+      mac.observe = { kind: "value", port: 8765, mode: "guide" };
+      const resume = timing === "pending" ? hold("observe") : undefined;
+      const fresh = companion.refreshMode({ force: true });
+      if (!resume) await fresh;
+      await companion.check();
+      release();
+      await old;
+      expect(companion.state()).toEqual(READY);
+      resume?.();
+      await fresh;
+      expect(companion.mode()).toBe("guide");
+      expect(mac.did).toEqual([]);
+    });
+  }
+}
+
+test("a mode probe that detects replacement retires overlapping readiness checks", async () => {
+  const { mac, companion, hold } = await driving();
+  const release = hold("tasks");
+  const pending = companion.check();
+  mac.observe = { kind: "replaced" };
+  await companion.refreshMode({ force: true });
+  expect(companion.state()).toEqual({ status: "stopped" });
+  release();
+  await pending;
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(companion.mode()).toBeUndefined();
+  await companion.check();
+  expect(companion.state()).toEqual(READY);
+  expect(mac.did).toEqual([]);
+});
+
+test("a replaced picture from before a manual reopen cannot mark the new app as seen", async () => {
+  const { mac, companion, hold } = await ready();
+  mac.readiness = { screenRecording: false, accessibility: false, microphone: false };
+  mac.observe = { kind: "replaced" };
+  const release = hold("observe");
+  const pending = companion.check();
+  await settle();
+  expect(mac.observed).toBe(1);
+  mac.running = false;
+  mac.tasks = { kind: "no-brain" };
+  await companion.open();
+  release();
+  await pending;
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "starting" });
+  expect(mac.did).toEqual(["open"]);
 });
 
 test("a Freefall that is already open is not opened again", async () => {
@@ -585,6 +1054,43 @@ test("an older settings read cannot undo setup while a new controller proves its
   expect(mac.did).toEqual([]);
 });
 
+test("a pending frame cannot settle a first choice before validation", async () => {
+  const { mac, companion, hold } = setUp();
+  mac.choicesMade = false;
+  await companion.check();
+  expect(companion.needsChoice()).toBe(true);
+  mac.tasks = mac.observe = { kind: "value", port: 8765 };
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+  const release = hold("observe");
+  const pending = companion.check();
+  await settle();
+  expect(mac.observed).toBe(1);
+  expect.soft(companion.needsChoice()).toBe(true);
+  release();
+  await pending;
+  expect(companion.needsChoice()).toBe(false);
+  expect(companion.state()).toEqual(READY);
+});
+
+test("an outdated frame can retire Drive without undoing a newer Ready", async () => {
+  const { host, mac, companion, hold } = await driving();
+  const frame: BrainReply = { kind: "error", message: "retired" };
+  host.replacedSince = (reply) => reply === frame;
+  mac.observe = frame;
+  mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+  const release = hold("observe");
+  const old = companion.check();
+  await settle();
+  expect(mac.observed).toBe(2);
+  mac.readiness = undefined;
+  await companion.check();
+  expect(companion.mode()).toBe("drive");
+  release();
+  await old;
+  expect(companion.state()).toEqual(READY);
+  expect(companion.mode()).toBeUndefined();
+});
+
 test("slow checks can make progress while a newer check is pending", async () => {
   const { mac, companion, hold, seen } = setUp();
   mac.running = true;
@@ -837,6 +1343,159 @@ for (const action of ["launch", "reopen", "switch"] as const) {
       });
     });
   }
+}
+
+for (const action of ["open", "use"]) {
+  test(`socket replacement during ${action} keeps the quick startup checks`, async () => {
+    const app = await driving();
+    const { mac, companion, seen } = app;
+    await watching(app, async (advance) => {
+      mac.probes.length = 0;
+      seen.length = 0;
+      if (action === "open") await companion.open();
+      else await companion.use("drive");
+      mac.tasks = { kind: "replaced" };
+      await advance(125);
+      expect(companion.state()).toEqual({ status: "starting" });
+      expect(companion.mode()).toBeUndefined();
+      mac.tasks = { kind: "value", port: 8765 };
+      await advance(125);
+      expect(mac.probes).toEqual([125, 250]);
+      expect(seen).toEqual([{ status: "starting" }, READY]);
+      expect(mac.launches).toBe(1);
+      expect(companion.mode()).toBeUndefined();
+    });
+  });
+}
+
+test("a retired permission probe does not end Reopen during a brief gap", async () => {
+  const app = await driving();
+  const { mac, companion, seen } = app;
+  await watching(app, async (advance) => {
+    seen.length = 0;
+    mac.probes.length = 0;
+    await companion.use("drive");
+    mac.readiness = { screenRecording: false, accessibility: true, microphone: false };
+    mac.observe = { kind: "replaced" };
+    await advance(125);
+    expect(companion.state()).toEqual({ status: "starting" });
+    mac.tasks = { kind: "no-brain" };
+    mac.running = false;
+    await advance(125);
+    expect(companion.state()).toEqual({ status: "starting" });
+    mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
+    mac.tasks = { kind: "value", port: 8765 };
+    await advance(250);
+    expect(mac.probes).toEqual([125, 250, 500]);
+    expect(seen).toEqual([{ status: "starting" }, READY]);
+    expect(mac.launches).toBe(1);
+    expect(companion.mode()).toBeUndefined();
+  });
+});
+
+test("Reopen forgets a disconnected process seen before listener turnover", async () => {
+  const app = await driving();
+  const { mac, companion, seen } = app;
+  await watching(app, async (advance) => {
+    seen.length = 0;
+    mac.probes.length = 0;
+    await companion.use("drive");
+    mac.running = true;
+    mac.tasks = { kind: "no-brain" };
+    await advance(125);
+    mac.tasks = { kind: "replaced" };
+    await advance(125);
+    mac.running = false;
+    mac.tasks = { kind: "no-brain" };
+    await advance(250);
+    expect(companion.state()).toEqual({ status: "starting" });
+    mac.tasks = { kind: "value", port: 8765 };
+    await advance(500);
+    expect(mac.probes).toEqual([125, 250, 500, 1000]);
+    expect(seen).toEqual([{ status: "starting" }, READY]);
+    expect(mac.launches).toBe(1);
+    expect(companion.mode()).toBeUndefined();
+  });
+});
+
+for (const previouslyLaunched of [false, true]) {
+  test(`an external process closing after turnover stays stopped ${previouslyLaunched ? "after our launch" : "on first contact"}`, async () => {
+    const { mac, companion } = setUp();
+    if (previouslyLaunched) {
+      await companion.check();
+      mac.tasks = { kind: "value", port: 8765 };
+      await companion.check();
+      expect(companion.state()).toEqual(READY);
+      mac.tasks = { kind: "no-brain" };
+      await companion.check();
+      expect(companion.state()).toEqual({ status: "stopped" });
+    }
+    mac.running = true;
+    await companion.check();
+    expect(companion.state()).toEqual({ status: "starting" });
+    mac.tasks = { kind: "replaced" };
+    await companion.check();
+    mac.running = false;
+    mac.tasks = { kind: "no-brain" };
+    await companion.check();
+    expect(companion.state()).toEqual({ status: "stopped" });
+    expect(mac.launches).toBe(previouslyLaunched ? 1 : 0);
+  });
+}
+
+test("turnover cannot extend the startup grace period", async () => {
+  const { mac, companion } = await driving();
+  await companion.open();
+  mac.tasks = { kind: "replaced" };
+  mac.now += 39_999;
+  await companion.check();
+  expect(companion.state().status).toBe("starting");
+  mac.now += 1;
+  await companion.check();
+  expect(companion.state().status).toBe("failed");
+  expect(mac.launches).toBe(1);
+  expect(companion.mode()).toBeUndefined();
+});
+
+test("repeated turnover past the startup deadline keeps Reopen able to quit first", async () => {
+  const { mac, companion } = await driving();
+  await companion.open();
+  mac.tasks = { kind: "replaced" };
+  mac.now += 40_000;
+  await companion.check();
+  const failure = companion.state();
+  expect(failure.status).toBe("failed");
+  mac.now += 2_000;
+  await companion.check();
+  expect.soft(companion.state()).toEqual(failure);
+  expect(companion.mode()).toBeUndefined();
+  expect(mac.did).toEqual(["open"]);
+  await companion.open();
+  expect(mac.did).toEqual(["open", "quit", "open"]);
+  expect(companion.state()).toEqual({ status: "starting" });
+});
+
+for (const [next, expected] of Object.entries({
+  fresh: READY,
+  permission: { status: "needs-permission", missing: ["accessibility"] },
+  closed: { status: "stopped" },
+})) {
+  test(`a ${next} result supersedes the previous failure after listener turnover`, async () => {
+    const { mac, companion } = await failed();
+    mac.tasks = { kind: "replaced" };
+    await companion.check();
+    expect.soft(companion.state().status).toBe("failed");
+    if (next === "fresh") mac.tasks = { kind: "value", port: 8765 };
+    if (next === "permission")
+      mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
+    if (next === "closed") {
+      mac.tasks = { kind: "no-brain" };
+      mac.running = false;
+    }
+    await companion.check();
+    expect(companion.state()).toEqual(expected);
+    expect(mac.did).toEqual([]);
+  });
 }
 
 test("a late check cannot revive a stopped watch or launch Freefall", async () => {

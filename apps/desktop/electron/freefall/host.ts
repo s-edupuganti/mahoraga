@@ -1,6 +1,6 @@
 /** What the companion can see and do outside this app: Freefall's bundle, file, process and socket. */
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -12,7 +12,11 @@ const execFileAsync = promisify(execFile);
 const ASK_TIMEOUT_MS = 5_000;
 // The lab's control client allows a picture of this size too.
 const MAX_REPLY_BYTES = 32 * 1024 * 1024;
-const UNREADABLE = { kind: "error", message: "Freefall sent an unreadable answer" } as const;
+// The reply object owns the endpoint check, including for malformed answers.
+const unreadable = (): BrainReply => ({
+  kind: "error",
+  message: "Freefall sent an unreadable answer",
+});
 const QUIT_TIMEOUT_MS = 10_000;
 /** The port Freefall's brain uses, and the ones after it that it moves to while another program has it. */
 const FIRST_PORT = 8765;
@@ -41,6 +45,7 @@ export interface FreefallReadiness {
  */
 export type BrainReply =
   | { readonly kind: "no-brain" }
+  | { readonly kind: "replaced" }
   | { readonly kind: "offline" }
   | { readonly kind: "value"; readonly port: number; readonly mode?: string }
   | { readonly kind: "error"; readonly message: string };
@@ -60,6 +65,8 @@ export interface FreefallHost {
    * work. `observe` asks the one `tasks` found, and succeeds only when Freefall can see the screen.
    */
   ask(request: "tasks" | "observe"): Promise<BrainReply>;
+  /** Negative evidence for an overlapping reply already delivered to the companion. */
+  replacedSince?(reply: BrainReply): boolean;
   now(): number;
 }
 
@@ -86,16 +93,41 @@ export function createFreefallHost(
   // `freefall mcp` reaches the app through these same sockets.
   const control = (port: number, kind: "sock" | "token") =>
     path.join(home, ".freefall", `control-${port}.${kind}`);
-  const askAt = (port: number, request: string, signal: AbortSignal) =>
-    askBrain(port, control(port, "sock"), control(port, "token"), request, signal);
+  const turnover = new WeakMap<BrainReply, () => boolean>();
+  const askAt = (port: number, request: string, signal: AbortSignal) => {
+    const socket = control(port, "sock");
+    const token = control(port, "token");
+    const listener = stamp(socket);
+    const credential = listener && stamp(token);
+    let changed = false;
+    const replaced = () => {
+      if (listener && !changed) changed = stamp(socket) !== listener || stamp(token) !== credential;
+      return changed;
+    };
+    const reply = listener
+      ? askBrain(port, socket, token, request, signal, replaced)
+      : Promise.resolve<BrainReply>({ kind: "no-brain" });
+    return { reply, replaced, listener };
+  };
   // Kept while it works, so a second Freefall that answers too changes nothing.
   let lastPort = FIRST_PORT;
   let discoveriesStarted = 0;
   let lastDiscovery = 0;
-  const findBrain = async (signal: AbortSignal): Promise<BrainReply> => {
+  const findBrain = async (signal: AbortSignal) => {
     const preferred = lastPort;
-    const others: Promise<BrainReply>[] = [];
+    const first = askAt(preferred, "tasks", signal);
+    // Recheck after the caller resumes too. Either endpoint may turn over
+    // between selecting a reply here and publishing the port in ask().
+    const selection = (reply: BrainReply, alternate?: typeof first) => (): BrainReply => {
+      if (first.replaced() || alternate?.replaced()) return { kind: "replaced" };
+      // Only the selected endpoint backs this answer after discovery ends.
+      const selected = alternate ?? first;
+      if (selected.listener) turnover.set(reply, selected.replaced);
+      return reply;
+    };
+    const others: (typeof first)[] = [];
     const probeOthers = () => {
+      if (first.replaced()) return;
       for (let port = FIRST_PORT; port <= LAST_PORT; port += 1) {
         if (port !== preferred && existsSync(control(port, "sock"))) {
           others.push(askAt(port, "tasks", signal));
@@ -105,18 +137,28 @@ export function createFreefallHost(
     // A silent preferred listener still gets the full deadline. Give alternatives time to
     // answer within the same budget, without contacting them on a healthy fast path.
     const fallback = setTimeout(probeOthers, ASK_TIMEOUT_MS / 2);
-    const last = await askAt(preferred, "tasks", signal);
+    const last = await first.reply;
     clearTimeout(fallback);
-    if (last.kind === "value") return last;
+    if (first.replaced() || last.kind === "value" || last.kind === "replaced")
+      return selection(last);
     if (!others.length && !signal.aborted) probeOthers();
     // Start in parallel but inspect in port order. Never wait for a lower priority listener.
     let failure: BrainReply = last;
+    let failedAlternate: typeof first | undefined;
     for (const pending of others) {
-      const reply = await pending;
-      if (reply.kind === "value") return reply;
-      if (failure.kind === "no-brain") failure = reply;
+      const reply = await pending.reply;
+      // An alternate may have answered before the preferred probe finished.
+      if (reply.kind === "replaced" || first.replaced() || pending.replaced())
+        return selection({ kind: "replaced" });
+      if (reply.kind === "value") return selection(reply, pending);
+      if (failure.kind === "no-brain") {
+        failure = reply;
+        failedAlternate = pending;
+      }
     }
-    return failure;
+    // The selected failure may have aged while a later alternate was answering.
+    if (failedAlternate?.replaced()) return selection({ kind: "replaced" });
+    return selection(failure, failedAlternate);
   };
   const isRunning = async (appPath: string) => {
     const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
@@ -145,13 +187,21 @@ export function createFreefallHost(
       }
     },
     choices: createFreefallChoices(home),
+    replacedSince: (reply) => turnover.get(reply)?.() === true,
     ask: async (request) => {
       const probes = new AbortController();
       const deadline = setTimeout(() => probes.abort(), ASK_TIMEOUT_MS);
       try {
-        if (request === "observe") return await askAt(lastPort, request, probes.signal);
+        if (request === "observe") {
+          const look = askAt(lastPort, request, probes.signal);
+          const answer = await look.reply;
+          if (look.replaced()) return { kind: "replaced" };
+          if (look.listener) turnover.set(answer, look.replaced);
+          return answer;
+        }
         const discovery = ++discoveriesStarted;
-        const reply = await findBrain(probes.signal);
+        const selected = await findBrain(probes.signal);
+        const reply = selected();
         // Each caller gets its own answer. Only a newer completed search can redirect
         // later looks, even when it kept the same port or found no working controller.
         if (discovery > lastDiscovery) {
@@ -206,12 +256,24 @@ function readToken(tokenPath: string): string | undefined {
   }
 }
 
+// Turnover can disqualify a reply. Unchanged files cannot prove that the
+// same app is connected. Older releases have no token file at all.
+function stamp(file: string): string | undefined {
+  try {
+    const info = statSync(file, { bigint: true, throwIfNoEntry: false });
+    return info && `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;
+  } catch {
+    return undefined;
+  }
+}
+
 function askBrain(
   port: number,
   socketPath: string,
   tokenPath: string,
   request: string,
   signal: AbortSignal,
+  replaced: () => boolean,
 ): Promise<BrainReply> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -221,7 +283,7 @@ function askBrain(
     const finish = (reply: BrainReply) => {
       signal.removeEventListener("abort", cancel);
       socket.destroy();
-      resolve(reply);
+      resolve(replaced() ? { kind: "replaced" } : reply);
     };
     const cancel = () => finish({ kind: "error", message: "Freefall did not answer in time" });
     signal.addEventListener("abort", cancel);
@@ -229,6 +291,7 @@ function askBrain(
       connected = true;
       // Freefall writes a new token at each start, before it opens the socket.
       const token = readToken(tokenPath);
+      if (replaced()) return finish({ kind: "replaced" });
       socket.write(`${JSON.stringify({ op: request, token })}\n`);
     });
     // One JSON line per connection. Older helpers can send just the JSON and close.
@@ -237,7 +300,7 @@ function askBrain(
       const newline = chunk.indexOf(10);
       const part = newline < 0 ? chunk : chunk.subarray(0, newline);
       bytes += part.length;
-      if (bytes > MAX_REPLY_BYTES) return finish(UNREADABLE);
+      if (bytes > MAX_REPLY_BYTES) return finish(unreadable());
       chunks.push(part);
       if (newline >= 0) answer();
     });
@@ -253,7 +316,7 @@ function parseReply(port: number, bytes: Buffer): BrainReply {
   try {
     reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
-    return UNREADABLE;
+    return unreadable();
   }
   if (isRecord(reply)) {
     if (typeof reply.error === "string") return { kind: "error", message: reply.error };
@@ -265,7 +328,7 @@ function parseReply(port: number, bytes: Buffer): BrainReply {
         : { kind: "value", port };
     }
   }
-  return UNREADABLE;
+  return unreadable();
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

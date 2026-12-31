@@ -1,10 +1,12 @@
+import { renameSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server, type Socket } from "node:net";
+import { createServer, type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { runInNewContext } from "node:vm";
 import { expect, test } from "@playwright/test";
+import { FreefallCompanion } from "../../electron/freefall/companion";
 import { createFreefallHost, QUIT_SCRIPT } from "../../electron/freefall/host";
 
 let home: string;
@@ -117,6 +119,302 @@ test("a readiness file that is damaged or from another version is no answer", as
   await writeReadiness({ version: 2, screen_recording: true, accessibility: true });
   expect(host.readReadiness()).toBeUndefined();
 });
+
+function socketCompanion() {
+  return new FreefallCompanion({
+    ...createFreefallHost({ home }),
+    findApp: () => home,
+    readReadiness: () => ({ screenRecording: true, accessibility: true, microphone: false }),
+    launch: async () => {
+      throw Error("unexpected launch");
+    },
+    isRunning: async () => {
+      throw Error("unexpected app lookup");
+    },
+  });
+}
+
+async function rotate(token = "b") {
+  const path = join(home, ".freefall", "control-8765.token");
+  await writeFile(path + ".next", token.repeat(32), { mode: 0o600 });
+  await rename(path + ".next", path);
+}
+
+for (const port of [8765, 8766]) {
+  test(`a different controller cannot prove permission for the tasks reply on ${port}`, async () => {
+    const asked = await answer('{"value":{"mode":"drive"}}', port);
+    await writeToken("a".repeat(32), port);
+    const path = join(home, ".freefall", `control-${port}.token`);
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    let rotate = true;
+    const companion = new FreefallCompanion({
+      ...createFreefallHost({ home }),
+      findApp: () => home,
+      readReadiness: () => {
+        if (rotate) renameSync(path + ".next", path);
+        rotate = false;
+        return { screenRecording: false, accessibility: true, microphone: false };
+      },
+    });
+    await companion.check();
+    expect(companion.state()).toEqual({
+      status: "needs-permission",
+      missing: ["screen-recording"],
+    });
+    expect(asked).toHaveLength(1);
+    await companion.check();
+    expect(companion.state().status).toBe("ready");
+    expect(asked).toHaveLength(3);
+  });
+}
+
+test("a replacement after inspection cannot publish Ready", async () => {
+  const asked = await answer('{"value":[]}');
+  const path = join(home, ".freefall", "control-8765.token");
+  await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+  let first = true;
+  const companion = new FreefallCompanion({
+    ...createFreefallHost({ home }),
+    findApp: () => home,
+    readReadiness: () => {
+      if (first) queueMicrotask(() => renameSync(path + ".next", path));
+      first = false;
+      return { screenRecording: true, accessibility: true, microphone: false };
+    },
+  });
+  await companion.check();
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(asked).toHaveLength(1);
+});
+
+for (const stage of ["before frame", "after frame", "at publication"]) {
+  test(`retired tasks cannot complete setup ${stage}`, async () => {
+    await listen(8765, (peer, n) => peer.end(n === 1 ? '{"value":[]}\n' : '{"offline":true}\n'));
+    const host = createFreefallHost({ home });
+    const path = join(home, ".freefall", "control-8765.token");
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    let changed = false;
+    let reads = 0;
+    const companion = new FreefallCompanion({
+      ...host,
+      findApp: () => home,
+      choices: {
+        ...host.choices,
+        made: async () => {
+          reads++;
+          return false;
+        },
+      },
+      isRunning: async () => false,
+      launch: async () => {
+        throw Error("unexpected launch");
+      },
+      readReadiness: () => {
+        if (!changed && stage !== "after frame") {
+          changed = true;
+          const replace = () => renameSync(path + ".next", path);
+          if (stage === "before frame") replace();
+          else queueMicrotask(replace);
+        }
+        return {
+          screenRecording: stage === "at publication",
+          accessibility: true,
+          microphone: false,
+        };
+      },
+      ask: async (request) => {
+        const reply = await host.ask(request);
+        if (request === "observe" && stage === "after frame") await rotate();
+        return reply;
+      },
+    });
+    await companion.check();
+    expect(companion.state().status).not.toBe("ready");
+    await companion.check();
+    expect(companion.needsChoice()).toBe(true);
+    expect(reads).toBe(1);
+  });
+}
+
+for (const stage of ["settings", "process", "publication", "launch"]) {
+  test(`a failed listener replaced during ${stage} cannot drive startup`, async () => {
+    const port = stage === "settings" ? 8766 : 8765;
+    await answer(port === 8766 ? '{"offline":true}' : '{"error":"retired"}', port);
+    const host = createFreefallHost({ home });
+    const path = join(home, ".freefall", `control-${port}.token`);
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    const replace = () => renameSync(path + ".next", path);
+    const events: string[] = [];
+    let first = true;
+    const companion = new FreefallCompanion({
+      ...host,
+      findApp: () => home,
+      choices: {
+        ...host.choices,
+        made: async () => {
+          events.push("settings");
+          if (stage === "settings") replace();
+          return true;
+        },
+      },
+      isRunning: async () => {
+        events.push("process");
+        if (stage === "process") replace();
+        return stage === "publication";
+      },
+      readReadiness: () => {
+        if (stage === "publication" && first) queueMicrotask(replace);
+        first = false;
+        return { screenRecording: true, accessibility: true, microphone: false };
+      },
+      launch: async () => {
+        events.push("launch");
+        if (stage === "launch") replace();
+      },
+    });
+    await companion.check();
+    expect(events).toEqual(
+      stage === "settings"
+        ? ["settings"]
+        : stage === "launch"
+          ? ["settings", "process", "launch"]
+          : ["settings", "process"],
+    );
+    expect(companion.state().status).toBe(stage === "launch" ? "starting" : "stopped");
+  });
+}
+
+test("unreadable replies each retain their own endpoint", async () => {
+  await answer("not-json");
+  const host = createFreefallHost({ home });
+  const old = await host.ask("tasks");
+  await rotate();
+  const fresh = await host.ask("observe");
+  expect(old.kind).toBe("error");
+  expect(fresh.kind).toBe("error");
+  expect(host.replacedSince?.(old)).toBe(true);
+  expect(host.replacedSince?.(fresh)).toBe(false);
+});
+
+test("a new listener needs its own readiness check and can refresh immediately", async () => {
+  const asked = await listen(8765, (peer, n) =>
+    peer.end(n === 2 ? '{"value":{"mode":"drive"}}\n' : '{"value":{"mode":"guide"}}\n'),
+  );
+  const companion = socketCompanion();
+  await companion.check();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("drive");
+  await rotate();
+  await companion.refreshMode();
+  expect(companion.state().status).toBe("stopped");
+  expect(companion.mode()).toBeUndefined();
+  expect(asked).toHaveLength(2);
+  await companion.check();
+  await companion.refreshMode();
+  expect(companion.state().status).toBe("ready");
+  expect(companion.mode()).toBe("guide");
+  expect(asked).toHaveLength(4);
+});
+
+for (const reply of ['{"value":{"mode":"drive"}}', '{"error":"busy"}']) {
+  test(`a mode reply replaced before the companion resumes cannot keep Ready: ${reply}`, async () => {
+    await listen(8765, (peer, n) => peer.end((n === 1 ? '{"value":[]}' : reply) + "\n"));
+    const host = createFreefallHost({ home });
+    const companion = new FreefallCompanion({
+      ...host,
+      findApp: () => home,
+      ask: async (request) => {
+        const answer = await host.ask(request);
+        if (request === "observe") await rotate();
+        return answer;
+      },
+    });
+    await companion.check();
+    expect(companion.state().status).toBe("ready");
+    await companion.refreshMode();
+    expect(companion.state().status).toBe("stopped");
+  });
+}
+
+test("the cached mode cannot survive a replacement between two stable checks", async () => {
+  const asked = await listen(8765, (peer, count) =>
+    peer.end(count === 2 ? '{"value":{"mode":"drive"}}\n' : '{"value":{"mode":"guide"}}\n'),
+  );
+  await writeToken("a".repeat(32));
+  const companion = socketCompanion();
+  await companion.check();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("drive");
+  await rotate();
+  await companion.check();
+  expect(companion.state().status).toBe("ready");
+  expect(companion.mode()).toBeUndefined();
+  await companion.refreshMode();
+  expect(companion.mode()).toBe("guide");
+  expect(asked).toHaveLength(4);
+});
+
+for (const timing of ["pending", "settled", "replaced again"]) {
+  test(`late mode replacement after a forced look started before Ready refresh: ${timing}`, async () => {
+    const first = holdReply();
+    const second = holdReply();
+    const asked = await listen(8765, (peer, count) => {
+      if (count === 2) first.hold(peer);
+      else if (count === 4) second.hold(peer);
+      else peer.end('{"value":[]}\n');
+    });
+    await writeToken("a".repeat(32));
+    const companion = socketCompanion();
+    await companion.check();
+    const old = companion.refreshMode();
+    const previous = await first.requested;
+    await rotate();
+    await companion.check();
+    const fresh = companion.refreshMode({ force: true });
+    const next = await second.requested;
+    const finish = async () => {
+      next.end('{"value":{"mode":"guide"}}\n');
+      await fresh;
+    };
+    if (timing !== "pending") await finish();
+    await companion.check();
+    if (timing === "replaced again") await rotate("c");
+    previous.end('{"value":{"mode":"drive"}}\n');
+    await old;
+    if (timing === "pending") await finish();
+    expect(companion.state().status).toBe(timing === "replaced again" ? "stopped" : "ready");
+    expect(asked).toHaveLength(5);
+    expect(companion.mode()).toBe(timing === "replaced again" ? undefined : "guide");
+  });
+}
+
+for (const initial of ["Stopped", "Ready"]) {
+  for (const changed of ["before", "after"]) {
+    test(`${initial} to Ready with token rotation ${changed} a newer mode read`, async () => {
+      const first = initial === "Ready" ? 2 : 1;
+      const delayed = holdReply();
+      const asked = await listen(8765, (peer, count) => {
+        if (count === first) delayed.hold(peer);
+        else peer.end('{"value":{"mode":"drive"}}\n');
+      });
+      await writeToken("a".repeat(32));
+      const companion = socketCompanion();
+      if (initial === "Ready") await companion.check();
+      const old = companion.check();
+      const peer = await delayed.requested;
+      if (changed === "before") await rotate();
+      await companion.check();
+      await companion.refreshMode();
+      await companion.check();
+      if (changed === "after") await rotate();
+      peer.end('{"value":[]}\n');
+      await old;
+      expect(asked).toHaveLength(first + 3);
+      expect(companion.state().status).toBe(changed === "before" ? "ready" : "stopped");
+      expect(companion.mode()).toBe(changed === "before" ? "drive" : undefined);
+    });
+  }
+}
 
 test("the brain is asked over its control socket", async () => {
   const host = createFreefallHost({ home });
@@ -292,6 +590,248 @@ function holdReply() {
   const requested = new Promise<Socket>((resolve) => (hold = resolve));
   return { hold, requested };
 }
+
+for (const rotate of [false, true]) {
+  test(`an earlier fallback failure is ${rotate ? "retired" : "kept"} while another listener answers`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    let finished!: () => void;
+    const closed = new Promise<void>((resolve) => (finished = resolve));
+    await listen(8766, (socket) => {
+      socket.once("close", finished);
+      socket.end('{"offline":true}\n');
+    });
+    await listen(8767, delayed.hold);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const pending = host.ask("tasks");
+      const peer = await delayed.requested;
+      await closed;
+      if (rotate) await writeToken("a".repeat(32), 8766);
+      peer.end('{"error":"unavailable"}\n');
+      expect(await pending).toEqual({ kind: rotate ? "replaced" : "offline" });
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
+for (const op of ["tasks", "observe"] as const) {
+  test(`a late ${op} reply cannot speak for another legacy socket at the same path`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    const first = await listen(8765, delayed.hold);
+    const other = await answer('{"value":[]}', 8766);
+    const old = host.ask(op);
+    const peer = await delayed.requested;
+    const path = join(home, ".freefall", "control-8765.sock");
+    await rename(path, path + ".retired");
+    const next = await answer('{"value":{"mode":"background"}}');
+    peer.end('{"value":{"mode":"drive"}}' + (op === "tasks" ? "\n" : ""));
+    expect(await old).toEqual({ kind: "replaced" });
+    expect(first).toEqual([JSON.stringify({ op }) + "\n"]);
+    expect(other).toHaveLength(0);
+    expect(next).toHaveLength(0);
+    expect(await host.ask(op)).toEqual({ kind: "value", port: 8765, mode: "background" });
+    expect(next).toEqual([JSON.stringify({ op }) + "\n"]);
+  });
+
+  test(`a fresh authenticated ${op} wins over the earlier reply after token rotation`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    const asked = await listen(8765, (socket, count) => {
+      if (count === 1) delayed.hold(socket);
+      else socket.end('{"value":{"mode":"background"}}\n');
+    });
+    const other = await answer('{"value":[]}', 8766);
+    const previous = "a".repeat(32);
+    const fresh = "b".repeat(32);
+    await writeToken(previous);
+    const old = host.ask(op);
+    const peer = await delayed.requested;
+    const path = join(home, ".freefall", "control-8765.token");
+    await writeFile(path + ".next", fresh, { mode: 0o600 });
+    await rename(path + ".next", path);
+    const current = host.ask(op);
+    peer.end('{"value":{"mode":"drive"}}' + (op === "observe" ? "\n" : ""));
+    expect(await current).toEqual({ kind: "value", port: 8765, mode: "background" });
+    expect(await old).toEqual({ kind: "replaced" });
+    expect(other).toHaveLength(0);
+    expect(asked).toEqual([previous, fresh].map((token) => JSON.stringify({ op, token }) + "\n"));
+  });
+}
+
+for (const change of ["sock", "token", "rewrite"] as const) {
+  test(`a missing endpoint or changed token retires a pending probe: ${change}`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    await listen(8765, delayed.hold);
+    await writeToken("a".repeat(32));
+    const other = await answer('{"value":[]}', 8766);
+    const old = host.ask("tasks");
+    const peer = await delayed.requested;
+    // A different length makes the metadata change visible even on coarse file clocks.
+    if (change === "rewrite") await writeToken("b".repeat(64));
+    else await rm(join(home, ".freefall", `control-8765.${change}`));
+    peer.end('{"value":[]}\n');
+    expect(await old).toEqual({ kind: "replaced" });
+    expect(other).toHaveLength(0);
+  });
+}
+
+test("a client cannot send a replacement token to the previous listener", async () => {
+  const host = createFreefallHost({ home });
+  const first = await answer('{"value":[]}');
+  const path = join(home, ".freefall", "control-8765.token");
+  await writeToken("a".repeat(32));
+  await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+  const old = host.ask("observe");
+  // Change identity before Node can deliver the pending connect event.
+  renameSync(path + ".next", path);
+  expect(await old).toEqual({ kind: "replaced" });
+  await close(servers[0]!);
+  expect(first).toHaveLength(0);
+});
+
+for (const port of [8765, 8766]) {
+  test(`an already answered fallback cannot win after port ${port} disappears`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    await listen(8765, delayed.hold);
+    let consumed!: () => void;
+    const done = new Promise<void>((resolve) => (consumed = resolve));
+    await listen(8766, (socket) => {
+      socket.once("close", consumed);
+      socket.end('{"value":[]}\n');
+    });
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const old = host.ask("tasks");
+      const peer = await delayed.requested;
+      mock.timers.tick(3000);
+      await done;
+      await rm(join(home, ".freefall", `control-${port}.sock`));
+      peer.end('{"offline":true}\n');
+      expect(await old).toEqual({ kind: "replaced" });
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
+test("a changed fallback stays disqualified if its old metadata returns before selection", async () => {
+  const host = createFreefallHost({ home });
+  const preferred = holdReply();
+  const other = holdReply();
+  await listen(8765, preferred.hold);
+  await listen(8766, other.hold);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const old = host.ask("tasks");
+    const first = await preferred.requested;
+    mock.timers.tick(3000);
+    const second = await other.requested;
+    await writeToken("a".repeat(32), 8766);
+    const done = new Promise<void>((resolve) => second.once("close", () => resolve()));
+    second.end('{"value":[]}\n');
+    await done;
+    await rm(join(home, ".freefall", "control-8766.token"));
+    first.end('{"offline":true}\n');
+    expect(await old).toEqual({ kind: "replaced" });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a transient token at the fallback deadline retires the preferred reply", async () => {
+  const host = createFreefallHost({ home });
+  const delayed = holdReply();
+  await listen(8765, delayed.hold);
+  const other = await answer('{"value":[]}', 8766);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const old = host.ask("tasks");
+    const peer = await delayed.requested;
+    await writeToken("a".repeat(32));
+    mock.timers.tick(2_500);
+    await rm(join(home, ".freefall", "control-8765.token"));
+    peer.end('{"value":[]}\n');
+    expect(await old).toEqual({ kind: "replaced" });
+    expect(other).toHaveLength(0);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+for (const op of ["observe", "tasks"] as const) {
+  test(`turnover after timeout but before ${op} resumes disqualifies the failure`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    await listen(8765, delayed.hold);
+    const path = join(home, ".freefall", "control-8765.token");
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const old = host.ask(op);
+      await delayed.requested;
+      mock.timers.tick(5_000);
+      // The socket promise settled, but its caller has not resumed.
+      renameSync(path + ".next", path);
+      expect(await old).toEqual({ kind: "replaced" });
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
+for (const timing of ["observe", "preferred", "publish", "alternate"] as const) {
+  test(`turnover before publishing a successful ${timing} reply`, async () => {
+    const host = createFreefallHost({ home });
+    const delayed = holdReply();
+    const port = timing === "alternate" ? 8766 : 8765;
+    await listen(port, delayed.hold);
+    const path = join(home, ".freefall", `control-${port}.token`);
+    await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
+    const connect = mock.method(Socket.prototype, "connect");
+    try {
+      const old = host.ask(timing === "observe" ? "observe" : "tasks");
+      const peer = await delayed.requested;
+      const client = connect.mock.calls.at(-1)?.result;
+      if (!(client instanceof Socket)) throw new Error("missing fixture socket");
+      // The host's listener resolves the socket promise first. A microtask
+      // rotates after discovery's own continuation, before its caller resumes.
+      client.once("data", () => {
+        const replace = () => renameSync(path + ".next", path);
+        if (timing === "publish" || timing === "alternate") queueMicrotask(replace);
+        else replace();
+      });
+      peer.end('{"value":{"mode":"drive"}}\n');
+      expect(await old).toEqual({ kind: "replaced" });
+      if (timing === "alternate") expect(await host.ask("observe")).toEqual({ kind: "no-brain" });
+    } finally {
+      connect.mock.restore();
+    }
+  });
+}
+
+test("a vanished preferred listener cannot trigger a timed fallback", async () => {
+  const host = createFreefallHost({ home });
+  const delayed = holdReply();
+  await listen(8765, delayed.hold);
+  const other = await answer('{"value":[]}', 8766);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const old = host.ask("tasks");
+    await delayed.requested;
+    await rm(join(home, ".freefall", "control-8765.sock"));
+    mock.timers.tick(5000);
+    expect(await old).toEqual({ kind: "replaced" });
+    await close(servers[1]!);
+    expect(other).toHaveLength(0);
+  } finally {
+    mock.timers.reset();
+  }
+});
 
 for (const timeout of [false, true]) {
   test(`a late fallback ${timeout ? "timeout" : "success"} cannot redirect a newer selection`, async () => {

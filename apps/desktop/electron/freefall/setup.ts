@@ -42,10 +42,11 @@ export function createScreenSetup(options: {
   return {
     read: () => {
       if (!options.offered) return null;
-      const state = companion.state();
       companion.refreshMode().catch((error: unknown) => {
         console.error("[freefall] asking for the mode failed", error);
       });
+      // Starting a refresh can immediately retire a replaced listener.
+      const state = companion.state();
       const mode = companion.mode();
       const installing = installer.percent();
       const version = companion.version();
