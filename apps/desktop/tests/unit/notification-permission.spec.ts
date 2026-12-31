@@ -1069,7 +1069,7 @@ test("an app that closes while the helper is asking does not connect", async () 
 
 test("a helper that hangs is ended, a slow one is not, and a question that hung is not put again", async () => {
   test.skip(process.platform !== "darwin", "Only the Mac app has the helper");
-  const script = `hang() { echo $$ >> hung; exec sleep 600; }
+  const script = `hang() { echo $$ >> hung; exec sleep 30; }
 if [ "$1" = --request ]; then echo asked >> asks; hang; fi
 case "$(cat mode 2>/dev/null)" in hang) hang ;; slow) echo >> slow; sleep 4 ;; esac
 ${SAY_STATUS}`;

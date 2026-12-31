@@ -263,7 +263,7 @@ export const en = {
     "Checking whether macOS notifications are available for Mahoraga.",
   "settings.notifications.turnOn.title": "Turn on notifications",
   "settings.notifications.turnOn.descriptionAsk":
-    "Mahoraga asks macOS when work first goes on in the background. You can also ask now. Once macOS has asked, you can answer in System Settings too.",
+    "Mahoraga asks when work first goes on in the background. You can also ask now, and then answer in System Settings too.",
   "settings.notifications.turnOn.descriptionAsked":
     "Mahoraga has asked macOS and cannot ask again right now. If the question is gone, turn notifications on in System Settings.",
   "settings.notifications.turnOn.descriptionOpen":
