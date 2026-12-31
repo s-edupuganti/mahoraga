@@ -480,13 +480,18 @@ await test("each step says what is known about it", async (t) => {
 });
 
 await test("a step that was refused never ran, and one inside a script says nothing about the script", async () => {
-  const { run, lost } = await stepsOf(["refused", "script"]);
+  const { run, lost, mark } = await stepsOf(["refused", "script"]);
   run("tool_execution_start", { toolCallId: "refused" });
   run("tool_execution_end", { toolCallId: "refused", isError: true });
   run("tool_execution_start", { toolCallId: "script" });
   run("tool_call", { toolCallId: "script" });
   run("tool_execution_start", { toolCallId: "script/1", parentToolCallId: "script" });
-  run("tool_execution_end", { toolCallId: "script/1", parentToolCallId: "script" });
+  run("tool_execution_end", {
+    toolCallId: "script/1",
+    parentToolCallId: "script",
+    durationMs: 1,
+  });
+  assert.ok(!JSON.stringify(mark()).includes("script/1"), "the mark stays small");
   assert.deepEqual(await lost(), [`refused: ${NOT_RUN}`, `script: ${LOST}`]);
 });
 
