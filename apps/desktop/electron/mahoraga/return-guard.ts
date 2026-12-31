@@ -378,7 +378,7 @@ export function confirmedAct(
   event: Pick<ToolResultEvent, "content" | "isError">,
   mode?: ScreenMode,
 ) {
-  if (event.isError) return false;
+  if (event.isError || lines.some((line) => /[\r\n]/.test(line))) return false;
   // Freefall can keep one line's comment and strip another's. Choose just the
   // echo per line, then verify the entire batch in the same mode. Always parse
   // the original: after unwrapping a shortcut a trailing backtick can be a key.
@@ -393,6 +393,8 @@ export function confirmedAct(
   const expected = commands.map(({ echo }) => echo);
   if ((mode === "guide" || mode === "dry-run") && confirmed(expected, event.content, mode))
     return true;
+  const coordinates =
+    /^-?\p{Nd}+(?:\.\p{Nd}+)?[\p{White_Space}\u001c-\u001f,]+-?\p{Nd}+(?:\.\p{Nd}+)?(?:[\p{White_Space}\u001c-\u001f,]+(?:left|right|middle|x[1-3]))*$/iu;
   // Freefall can also report what its menu did. Match
   // whole, known live replies only. These must never loosen the Return guard.
   return (
@@ -401,8 +403,17 @@ export function confirmedAct(
       const part = event.content[index];
       if (part?.type !== "text" || !part.text.startsWith(echo)) return false;
       const status = part.text.slice(echo.length);
+      if (/[\r\n\u2028\u2029]/.test(status)) return false;
       if (status === WINDOW_RAISED) return elementPress(command, echo);
       if (confirmed([echo], [part])) return true;
+      // A dispatch receipt alone proves neither the field contents nor a safe Return.
+      if (status === " (ok, typed into a secure field, not read back)")
+        return verb === "type" && args.length > 0;
+      // Freefall accepts Unicode separators between coordinates. Keep them
+      // out of any retained comment and require one complete target.
+      if (/[\u2028\u2029]/.test(echo.slice(command.length))) return false;
+      if (status === " (ok)")
+        return (verb === "click" || verb === "double") && coordinates.test(args);
       const suggestions =
         " (ok, its list of suggestions is open now: press the suggestion you want to pick it";
       if (verb === "type" && status.startsWith(suggestions)) {
@@ -422,14 +433,7 @@ export function confirmedAct(
       if (!report || (verb !== "press" && verb !== "click")) return false;
       if (args.startsWith("#")) return elementPress(command, echo);
       const [, raised, menu] = report;
-      return (
-        verb === "click" &&
-        !raised &&
-        !!menu &&
-        /^-?\p{Nd}+(?:\.\p{Nd}+)?[\p{White_Space}\u001c-\u001f,]+-?\p{Nd}+(?:\.\p{Nd}+)?(?:[\p{White_Space}\u001c-\u001f,]+(?:left|right|middle|x[1-3]))*$/iu.test(
-          args,
-        )
-      );
+      return verb === "click" && !raised && !!menu && coordinates.test(args);
     })
   );
 }

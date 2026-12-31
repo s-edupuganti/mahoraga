@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { freefallToolName } from "../../contracts/screen-tools";
-import { returnGuard } from "../../electron/mahoraga/return-guard";
+import { confirmedAct, returnGuard } from "../../electron/mahoraga/return-guard";
 import { replayGuard } from "../../electron/mahoraga/screen-replay";
 
 const raised = " (ok, its window came to the front first)";
@@ -100,4 +100,64 @@ test("an element report recognized for replay cannot release the stricter Return
   guard.dispatched(call, "drive");
   guard.received(result(call, "click #2 // choose" + raised, "press return (ok)"), "drive");
   expect(guard.heldBy(call.toolCallId)).toBe(true);
+});
+
+const secure = " (ok, typed into a secure field, not read back)";
+
+test("only the exact secure typing dispatch and exact Unicode separators settle replay", () => {
+  const edit = 'type "fixture"';
+  const click = "click 20\u202830";
+  for (const [line, reply, acknowledged] of [
+    [edit, edit + secure, true],
+    ['write "fixture"', 'write "fixture"' + secure, true],
+    [edit, 'type "other"' + secure, false],
+    [edit, edit + secure + " (denied: no)", false],
+    [edit, edit + " (denied: no)" + secure, false],
+    [edit, edit + secure.replace(", not", ",\u2028not"), false],
+    [edit, edit + secure.replace(", not", ",\u2029not"), false],
+    [edit, edit + secure + "\n", false],
+    ["press tab", "press tab" + secure, false],
+    [click, click + " (ok)", true],
+    [click, "click 20 30 (ok)", false],
+    [click, "click 20\u202930 (ok)", false],
+    [click, click + secure, false],
+    [click, click + " (ok)\u2029 (ok)", false],
+    [click, click + " (ok, its menu closed)\u2028", false],
+    ["click 20\u202930", "click 20\u202930 (ok)", true],
+    ["double 20.5\u202830", "double 20.5\u202830 (ok)", true],
+    ["press\u2028return", "press\u2028return (ok)", false],
+    ["click 20 30 // note\u2028press return", "click 20 30 // note\u2028press return (ok)", false],
+    ["click 20 30\u2028press return", "click 20 30\u2028press return (ok)", false],
+    ["click 20 30\n", "click 20 30 (ok)", false],
+    ["click 20\r30", "click 20\r30 (ok)", false],
+    ["click 20\n30", "click 20\n30 (ok, its menu closed)", false],
+  ] as const) {
+    const call = act(line);
+    const receipt = result(call, reply);
+    expect.soft(confirmedAct(call.input.lines, receipt, "drive"), reply).toBe(acknowledged);
+    const guard = replayGuard();
+    guard.dispatched(call, "drive");
+    guard.received(receipt, "drive");
+    expect.soft(!guard.check(undefined, act(line), "drive")?.reason, reply).toBe(acknowledged);
+  }
+});
+
+test("a dispatch acknowledgement cannot resolve an older lost reply or release Return", () => {
+  for (const [line, status] of [
+    ['type "fixture"', secure],
+    ["click 20\u202830", " (ok)"],
+  ] as const) {
+    const replay = replayGuard();
+    replay.dispatched(act(line), "drive");
+    const later = act(line);
+    replay.dispatched(later, "drive");
+    replay.received(result(later, line + status), "drive");
+    expect(replay.check(undefined, act(line), "drive")?.reason).toContain("unknown");
+
+    const guard = returnGuard();
+    const call = act(line, "press return");
+    guard.dispatched(call, "drive");
+    guard.received(result(call, line + status, "press return (ok)"), "drive");
+    expect(guard.heldBy(call.toolCallId)).toBe(true);
+  }
 });

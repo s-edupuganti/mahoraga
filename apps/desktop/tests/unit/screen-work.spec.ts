@@ -2389,24 +2389,63 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 
-  test(`${route} Pi controller click spacing keeps the later frame and replay check`, async () => {
-    const batch = ["click 20\u001c30", "click 80 30\u0085left"];
-    const steps = [look, act(...batch), act("click 20 30", "click 80 30")];
+  test(`${route} Pi keeps a later frame and a planned edit after exact secure typing dispatch`, async () => {
+    const line = 'type "fixture"';
+    const shortcut = "press cmd+n";
+    const steps = [look, act(line, shortcut), act(line)];
     const pi = await startPi({
       ...(route === "delegated"
         ? { choice: EYES, chat: [handOver], eyes: steps }
         : { chat: steps }),
+      freefall: (lines) =>
+        lines.map(
+          (command) =>
+            command +
+            (command === line ? " (ok, typed into a secure field, not read back)" : " (ok)"),
+        ),
       answer: async () => false,
     });
     try {
-      await pi.session.prompt("Test the pair.");
-      expect.soft(pi.steps).toEqual(["look", batch.join("; "), "look", "look"]);
-      expect.soft(pi.asked).toHaveLength(1);
-      expect.soft(pi.asked[0]).toContain("repeat");
+      await pi.session.prompt("Test the synthetic edits.");
+      const requests = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+      expect(pi.steps).toEqual([
+        "look",
+        [line, "wait 100", shortcut].join("; "),
+        "look",
+        "look",
+        line,
+        "look",
+      ]);
+      expect(requests[2]?.images).toEqual([Buffer.from("picture 1"), Buffer.from("picture 3")]);
+      expect(requests[2]?.text).toContain("not read back");
+      expect(pi.asked).toEqual([]);
     } finally {
       await pi.session.dispose();
     }
   });
+
+  for (const [name, batch] of [
+    ["controller", ["click 20\u001c30", "click 80 30\u0085left"]],
+    ["Unicode", ["click 20\u202830", "click 80\u202930"]],
+  ] as const) {
+    test(`${route} Pi ${name} click spacing keeps the later frame and replay check`, async () => {
+      const steps = [look, act(...batch), act("click 20 30", "click 80 30")];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        answer: async () => false,
+      });
+      try {
+        await pi.session.prompt("Test the pair.");
+        expect.soft(pi.steps).toEqual(["look", batch.join("; "), "look", "look"]);
+        expect.soft(pi.asked).toHaveLength(1);
+        expect.soft(pi.asked[0]).toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
 }
 
 for (const route of ["direct", "delegated"]) {
