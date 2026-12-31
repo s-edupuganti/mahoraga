@@ -11,6 +11,7 @@ import type { ExtensionFlagValues, SessionUsageSnapshot } from "@pi-gui/session-
 import type { RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
 import type {
   ComposerAttachment,
+  DesktopAppState,
   QueuedComposerMessage,
   SessionExtensionNoticeRecord,
   SessionRecord,
@@ -38,6 +39,7 @@ import type {
 import { ContextMeter } from "./context-meter";
 import { findRefusedModel, ModelRefusedNotice } from "./model-refused-notice";
 import { LostScreenNotice } from "./lost-screen-notice";
+import { WaitingAttachments } from "./waiting-attachments";
 import { ModelSelector } from "./model-selector";
 import { ExtensionNotices } from "../extensions/extension-notices";
 import { ExtensionFlagsBadge } from "../threads/extension-flags-selector";
@@ -57,6 +59,7 @@ interface ComposerPanelProps {
   readonly setComposerDraft: Dispatch<SetStateAction<string>>;
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
   readonly attachments: readonly ComposerAttachment[];
+  readonly waitingAttachments: DesktopAppState["waitingAttachments"];
   readonly queuedMessages: readonly QueuedComposerMessage[];
   readonly editingQueuedMessageId?: string;
   readonly provider: string | undefined;
@@ -120,6 +123,7 @@ export function ComposerPanel({
   setComposerDraft,
   composerRef,
   attachments,
+  waitingAttachments,
   queuedMessages,
   editingQueuedMessageId,
   provider,
@@ -185,6 +189,7 @@ export function ComposerPanel({
           activeSlashCommandMeta={activeSlashCommandMeta}
           topNotice={
             <>
+              <WaitingAttachments attachments={waitingAttachments} onRemove={onRemoveAttachment} />
               <LostScreenNotice session={selectedSession} levelState={levelState} />
               {refusedModel ? (
                 <ModelRefusedNotice

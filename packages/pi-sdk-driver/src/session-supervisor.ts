@@ -53,7 +53,7 @@ import type {
 import type { RuntimeCommandRecord } from "@pi-gui/session-driver/runtime-types";
 import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
-import { sessionKey } from "@pi-gui/session-driver";
+import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession, prepareHeldFile } from "./session-opening.js";
@@ -128,6 +128,7 @@ import {
   workspaceToRef,
   type RunOutcome,
 } from "./session-supervisor-utils.js";
+import { isLeavingPi, queueInPi, waitedAs } from "./compat/pi-queue.js";
 import { forcePersistPiSession } from "./compat/pi-session-persistence.js";
 import { createTurnCaptureExtension } from "./turn-capture.js";
 import { createTranscriptIdentityExtension } from "./transcript-identity.js";
@@ -143,6 +144,7 @@ import {
   type PiCreateAgentSessionOptions,
   type PiModelInfo,
 } from "./npm-package-fallback.js";
+import { sendOnce, sentMessageExtension } from "./sent-message.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 
@@ -230,6 +232,8 @@ interface ManagedSessionRecord {
   cancellationRequested: boolean;
   /** A prompt is in Pi's pre-run steps (input handlers, auth, before_agent_start). */
   promptStarting: boolean;
+  /** Set from the start of that prompt's turn until the driver is done with it. */
+  startedPrompt: Promise<void> | undefined;
   /**
    * Stop arrived before Pi started its run (input handlers, auth), where Pi's abort is a
    * no-op; abort at agent_start. From before_agent_start on, Pi handles the abort itself.
@@ -248,11 +252,12 @@ interface ManagedSessionRecord {
   runAwaitingSettle: boolean;
   /** The user stopped the run in runAwaitingSettle; only its agent_settled clears this. */
   stopBeforeSettle: boolean;
-  queuedMessages: SessionQueuedMessage[];
-  /** Taken off the queue to start a turn; shown in the transcript when pi starts it. */
+  /** What waits. A message leaves this list when pi starts it, and only then. */
+  queuedMessages: readonly SessionQueuedMessage[];
+  /** The one that starts a turn of its own. It is still listed until pi starts it. */
   startingQueuedMessage: SessionQueuedMessage | undefined;
   queuedStartScheduled: boolean;
-  /** The latest rebuild of pi's queue from queuedMessages (see changeQueue). */
+  /** The latest rebuild of pi's queue from queuedMessages (see fillPiQueue). */
   piQueueSync: Promise<void>;
   /** An idle point arrived while a start was scheduled; check again when it finishes. */
   queuedStartRecheck: boolean;
@@ -260,14 +265,7 @@ interface ManagedSessionRecord {
   sendsSettling: number;
   /** Queue changes accepted but not yet applied (see queueStep). */
   queueStepsPending: number;
-  /**
-   * Queued messages that already started. The app's list can still hold one for a moment, and a
-   * queue change sent from it must not queue it again.
-   */
-  startedQueuedMessageIds: Set<string>;
-  /** Every queued message id this record accepted, so a late edit is not taken for a send. */
-  acceptedQueuedMessageIds: Set<string>;
-  /** Starting a queued message failed; it waits for the person's next send or queue change. */
+  /** Starting one failed, or was stopped; what waits is for the person's next send or change. */
   queuedStartFailed: boolean;
   closed: boolean;
   listeners: Set<SessionEventListener>;
@@ -361,6 +359,7 @@ export class SessionSupervisor {
   private readonly heldLeasePaths = new Set<string>();
   private readonly leaseWork = new Set<Promise<unknown>>();
   private leasesClosed = false;
+  private sendsNoMore = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
   private readonly isPidAlive = defaultIsPidAlive;
   private self: LeaseIdentity | undefined;
@@ -421,6 +420,7 @@ export class SessionSupervisor {
               onPlanLimits: (limits) => this.planLimitsByProvider.set(limits.provider, limits),
             }),
           },
+          { name: "pi-gui-sent-message", hidden: true, factory: sentMessageExtension },
           {
             name: "pi-gui-transcript-identity",
             hidden: true,
@@ -492,8 +492,15 @@ export class SessionSupervisor {
     return this.catalogs.workspaces.listWorkspaces();
   }
 
-  listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
-    return this.catalogs.sessions.listSessions(workspaceId);
+  /** With what an open thread does now, which can be more than could be saved. */
+  async listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
+    const { sessions } = await this.catalogs.sessions.listSessions(workspaceId);
+    return {
+      sessions: sessions.map((entry) => {
+        const status = this.records.get(sessionKey(entry.sessionRef))?.status;
+        return status ? { ...entry, status } : entry;
+      }),
+    };
   }
 
   async registerWorkspace(path: string, displayName?: string): Promise<WorkspaceRef> {
@@ -1072,12 +1079,27 @@ export class SessionSupervisor {
     let sending: Promise<void>;
     try {
       await this.settleReloadsBeforeSend(record);
+      // The last turn can still be ending, and may have to take its message back out of Pi.
+      while (record.startedPrompt && record.session && !record.session.isStreaming) {
+        if (this.isExtensionCommand(record.session, input.text)) break;
+        await record.startedPrompt.catch(() => undefined);
+        await this.settleReloadsBeforeSend(record);
+      }
       record.queuedStartFailed = false;
       sending = this.sendReadyMessage(record, { ...input, revivesArchived: true });
     } finally {
       record.sendsSettling -= 1;
     }
     return sending;
+  }
+
+  /**
+   * For quitting: no message reaches pi from now on, also not one that is on its way. Answers with
+   * the sessions that have theirs, which all others never get.
+   */
+  stopSending(): ReadonlySet<string> {
+    this.sendsNoMore = true;
+    return new Set([...this.records].flatMap(([key, record]) => (record.startedPrompt ? key : [])));
   }
 
   /** Synchronous until the session counts as busy (promptStarting, or a command running). */
@@ -1091,6 +1113,10 @@ export class SessionSupervisor {
       throw new Error(
         "Session is already streaming. Specify deliverAs ('steer' or 'followUp') to queue the message.",
       );
+    }
+    // Pi would refuse it only later, when the thread's state is that of the other message.
+    if (record.promptStarting && !session.isStreaming && !isExtensionCommand) {
+      throw new Error("Another message is just being sent. Send this one again in a moment.");
     }
 
     // A command can wait on the person (a sign-in dialog), so a reload waits for it. Counted
@@ -1138,19 +1164,10 @@ export class SessionSupervisor {
       await this.persistSnapshot(record);
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
-      record.promptStarting = false;
       // Nothing was sent, so its row shows what was said last, also when that came meanwhile.
       if (record.preview === nextPreview) record.preview = preview;
-      if (runId) {
-        // And it must not look busy. Nothing is left to stop, and what waits for its end can go on.
-        record.runningRunId = undefined;
-        record.status = "failed";
-        record.abortOnRunStart = false;
-        record.cancellationRequested = false;
-        await this.tryPersistSnapshot(record);
-        await this.emit(record, sessionUpdatedEvent(record));
-        this.whenIdle(record);
-      }
+      if (runId) return this.startFailed(record, runId, error);
+      record.promptStarting = false;
       throw error;
     }
 
@@ -1192,7 +1209,7 @@ export class SessionSupervisor {
           if (!current.isStreaming) throw finished();
           record.queuedMessages = [...record.queuedMessages, entry];
           try {
-            await this.queuePrompt(current, promptText, input.deliverAs!, images);
+            await queueInPi(current, entry);
           } catch (error) {
             record.queuedMessages = record.queuedMessages.filter((message) => message !== entry);
             throw error;
@@ -1218,12 +1235,35 @@ export class SessionSupervisor {
           source: "interactive",
         });
       } else {
+        // One that waited, joined this turn and could not be saved.
+        let lost: SessionQueuedMessage | undefined;
+        let began = false;
+        // Begun a moment later, so that `prompt` is there also if pi starts the turn at once.
+        const prompt = Promise.resolve().then(() =>
+          sendOnce(
+            session,
+            promptText,
+            { ...(images && images.length > 0 ? { images } : {}), source: "interactive" },
+            () => {
+              // pi does not get the message then. It stays busy, which nobody sees any more.
+              if (this.sendsNoMore) throw new Error("Mahoraga is quitting, so this was not sent.");
+              began = true;
+              record.startedPrompt = prompt;
+            },
+            (message) => {
+              lost = waitedAs(message);
+            },
+          ),
+        );
         try {
-          await session.prompt(promptText, {
-            ...(images && images.length > 0 ? { images } : {}),
-            source: "interactive",
-          });
+          await prompt;
+          if (!began) {
+            // An extension took the message for itself, and there is no turn that ends.
+            record.runningRunId = undefined;
+            record.status = "idle";
+          }
         } finally {
+          record.startedPrompt = undefined;
           record.promptStarting = false;
           if (record.abortOnRunStart) {
             // Pi never started a run for this prompt, so nothing is left to stop.
@@ -1232,6 +1272,11 @@ export class SessionSupervisor {
           }
           // pi's agent_settled arrives inside prompt(), while the send still counted as busy.
           this.whenIdle(record);
+          if (lost) await this.returnQueuedMessage(record, lost);
+        }
+        if (!began) {
+          await this.tryPersistSnapshot(record);
+          await this.emit(record, sessionUpdatedEvent(record));
         }
       }
 
@@ -1242,33 +1287,57 @@ export class SessionSupervisor {
       // A card button's command failing says nothing about the thread, which may be mid-run:
       // leave its state alone and let the app report the failure.
       if (input.extensionCommandOnly) throw error;
-      if (!isQueuedMessage) {
+      record.preview = error instanceof Error ? error.message : String(error);
+      if (runId) return this.startFailed(record, runId, error);
+      if (isExtensionCommand) {
         record.runningRunId = undefined;
-      }
-      if (!isQueuedMessage && !isExtensionCommand) {
-        record.promptStarting = false;
-        // A prompt that failed before a run started has no turn end to run the reload.
-        this.whenIdle(record);
-      }
-      if (isQueuedMessage) {
+        record.status = "idle";
+      } else if (record.session?.isStreaming || isRecordBusy(record)) {
         // The run may have settled while the message waited to be queued.
-        if (record.session?.isStreaming || isRecordBusy(record)) record.status = "running";
-      } else {
-        record.status = isExtensionCommand ? "idle" : "failed";
+        record.status = "running";
       }
       record.updatedAt = nowIso();
-      record.preview = error instanceof Error ? error.message : String(error);
       await this.tryPersistSnapshot(record);
       await this.emit(record, {
         type: "runFailed",
         sessionRef: record.ref,
         timestamp: nowIso(),
         error: toSessionErrorInfo(error, "SEND_FAILED"),
-        ...(runId ? { runId } : {}),
       });
       await this.emit(record, sessionUpdatedEvent(record));
       throw error;
     }
+  }
+
+  /** The turn of this start ended or never began. One that something else started goes on. */
+  private async startFailed(
+    record: ManagedSessionRecord,
+    runId: string,
+    error: unknown,
+  ): Promise<never> {
+    const ended = !record.session?.isStreaming;
+    record.promptStarting = false;
+    if (ended) {
+      record.runningRunId = undefined;
+      record.status = "failed";
+      // A Stop was for this start, and there is nothing left to stop.
+      record.cancellationRequested = false;
+      record.abortOnRunStart = false;
+    }
+    record.updatedAt = nowIso();
+    // A prompt that failed before a run started has no turn end to run the reload.
+    this.whenIdle(record);
+    await this.tryPersistSnapshot(record);
+    if (ended)
+      await this.emit(record, {
+        type: "runFailed",
+        sessionRef: record.ref,
+        timestamp: record.updatedAt,
+        error: toSessionErrorInfo(error, "SEND_FAILED"),
+        runId,
+      });
+    await this.emit(record, sessionUpdatedEvent(record));
+    throw error;
   }
 
   /**
@@ -1294,53 +1363,76 @@ export class SessionSupervisor {
     }
   }
 
-  async replaceQueuedMessages(
+  async holdQueuedMessage(
     sessionRef: SessionRef,
-    messages: readonly SessionQueuedMessage[],
+    messageId: string,
+    held: boolean,
+  ): Promise<SessionQueuedMessage | undefined> {
+    const record = await this.ensureRecord(sessionRef);
+    let found: SessionQueuedMessage | undefined;
+    await this.changeQueue(record, (waiting) =>
+      waiting.map((message) => {
+        if (message.id !== messageId) return message;
+        const { held: _held, ...free } = message;
+        found = held ? { ...free, held } : free;
+        return found;
+      }),
+    );
+    if (!held) this.startQueuedMessageWhenIdle(record);
+    return found;
+  }
+
+  async changeQueuedMessages(
+    sessionRef: SessionRef,
+    change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void> {
     const record = await this.ensureRecord(sessionRef);
     this.requireSession(record);
-    await this.changeQueue(record, (session) => {
-      // The app's list can still hold messages pi has delivered; they must not go back to pi.
-      forgetDeliveredQueuedMessages(record, session);
-      record.queuedMessages = messages
-        .filter((message) => !record.startedQueuedMessageIds.has(message.id))
-        .map((message) => cloneQueuedMessage(message));
-      record.queuedStartFailed = false;
+    await this.changeQueue(record, (waiting) => {
+      const next = change(waiting);
       // A newly queued message is a send, so it brings the thread back from the archive as a
       // direct send does. This undoes an agent archive that landed while the app was still
-      // preparing the queue change. Editing, removing, or a late copy of a message accepted
-      // before (Stop clears the queue) does not.
-      let accepted = false;
-      for (const message of record.queuedMessages) {
-        if (record.acceptedQueuedMessageIds.has(message.id)) continue;
-        record.acceptedQueuedMessageIds.add(message.id);
-        accepted = true;
-      }
-      if (accepted) record.archivedAt = undefined;
+      // preparing the queue change. Editing or removing does not.
+      const known = new Set(waiting.map(({ id }) => id));
+      if (next.some(({ id }) => !known.has(id))) record.archivedAt = undefined;
+      record.queuedStartFailed = false;
+      return next;
     });
 
     record.updatedAt = nowIso();
-    await this.persistSnapshot(record);
+    // Pi has the queue now, so a failure to save it is not a failed send.
+    await this.tryPersistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
     // The app queues while it believes a turn is running, but pi may have settled already.
     this.startQueuedMessageWhenIdle(record);
   }
 
   /**
-   * Every change to the queue is one step, run one at a time: `update` changes queuedMessages
-   * while pi's queue still matches the list as the last step left it, then pi's queue is rebuilt
-   * from the new list. An older rebuild can then never add back what a newer list dropped.
+   * Every change to the queue is one step, run one at a time: `change` gets what waits at that
+   * moment, then pi's queue is rebuilt from the new list. An older rebuild can then never add back
+   * what a newer list dropped.
    */
   private changeQueue(
     record: ManagedSessionRecord,
-    update: (session: AgentSession) => boolean | void = () => undefined,
+    change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void> {
     return this.queueStep(record, async (session) => {
-      // An update that changed nothing returns false, and pi's queue is left as it is.
-      if (update(session) === false) return;
-      session.clearQueue();
-      await this.queueWithPi(session, record.queuedMessages);
+      const leaving = record.queuedMessages.filter((message) =>
+        isLeaving(record, session, message),
+      );
+      const waiting = record.queuedMessages.filter((message) => !leaving.includes(message));
+      const next = change(waiting);
+      const command = next.find(
+        (message) => !waiting.includes(message) && this.isExtensionCommand(session, message.text),
+      );
+      // Pi runs a command or refuses it, and has no place for it among what waits.
+      if (command) {
+        throw new Error(
+          `${command.text.trim().split(/\s/, 1)[0]} is a command of an extension and cannot wait.`,
+        );
+      }
+      record.queuedMessages = [...leaving, ...next];
+      await this.fillPiQueue(record, session);
     });
   }
 
@@ -1364,26 +1456,52 @@ export class SessionSupervisor {
     return run;
   }
 
-  private async queueWithPi(
-    session: AgentSession,
-    messages: readonly SessionQueuedMessage[],
-  ): Promise<void> {
+  /** Pi gets what may be sent as it is now. The list stays the one that counts. */
+  private async fillPiQueue(record: ManagedSessionRecord, session: AgentSession): Promise<void> {
+    const messages = record.queuedMessages.filter(
+      (message) => !message.held && !isLeaving(record, session, message),
+    );
+    session.clearQueue();
     for (const message of messages) {
-      const images = message.attachments?.flatMap(
-        (attachment: NonNullable<SessionQueuedMessage["attachments"]>[number]) =>
-          attachment.kind === "image"
-            ? [
-                {
-                  type: "image" as const,
-                  data: attachment.data,
-                  mimeType: attachment.mimeType,
-                },
-              ]
-            : [],
-      );
-      const promptText = injectFileAttachmentPreamble(message.text, message.attachments);
-      await this.queuePrompt(session, promptText, message.mode, images);
+      await queueInPi(session, message).catch((error: unknown) => {
+        // It still waits in the list, for a turn of its own.
+        console.warn(
+          `[pi-sdk-driver] pi did not queue a message for ${sessionKey(record.ref)}:`,
+          error,
+        );
+      });
     }
+  }
+
+  /** pi does not have it: it waits in front again, and nothing starts until the person acts. */
+  private async returnQueuedMessage(
+    record: ManagedSessionRecord,
+    message: SessionQueuedMessage,
+  ): Promise<void> {
+    const returned = { ...message, mode: "followUp" as const };
+    let waits = false;
+    await this.queueStep(record, async (session) => {
+      waits = true;
+      record.queuedStartFailed = true;
+      record.queuedMessages = [
+        returned,
+        ...record.queuedMessages.filter((other) => other !== message),
+      ];
+      await this.fillPiQueue(record, session);
+    });
+    // The step is skipped when the session closed.
+    if (!waits) return;
+    // What pi told of its start is still on its way, and shows the queue without it.
+    await record.eventQueue;
+    record.updatedAt = nowIso();
+    await this.tryPersistSnapshot(record);
+    await this.emit(record, {
+      type: "queuedMessageReturned",
+      sessionRef: record.ref,
+      timestamp: record.updatedAt,
+      message: returned,
+    });
+    await this.emit(record, sessionUpdatedEvent(record));
   }
 
   /**
@@ -1394,7 +1512,7 @@ export class SessionSupervisor {
    * waits for the person's next send or queue change, rather than retrying on its own.
    */
   private startQueuedMessageWhenIdle(record: ManagedSessionRecord): void {
-    if (record.queuedMessages.length === 0) return;
+    if (record.queuedMessages.every(({ held }) => held)) return;
     if (record.queuedStartScheduled) {
       record.queuedStartRecheck = true;
       return;
@@ -1408,51 +1526,42 @@ export class SessionSupervisor {
         await this.settleReloadsBeforeSend(record);
         let first: SessionQueuedMessage | undefined;
         let sent: Promise<void> | undefined;
-        await this.changeQueue(record, (session) => {
-          if (record.queuedStartFailed || isRecordBusy(record)) return false;
+        await this.queueStep(record, async (session) => {
+          if (record.queuedStartFailed || isRecordBusy(record)) return;
           if (record.reloadPending || record.reloadInFlight) {
             record.queuedStartRecheck = true;
-            return false;
+            return;
           }
-          const pending = forgetDeliveredQueuedMessages(record, session);
+          const ready = record.queuedMessages.filter(({ held }) => !held);
           // pi delivers steering before follow-ups, so a steer goes first.
-          first = pending.find((message) => message.mode === "steer") ?? pending[0];
-          if (!first) return false;
-          const starting = first;
-          record.queuedMessages = pending.filter((message) => message !== starting);
-          // Shown in the transcript when pi starts it (see takeStartingQueuedMessage).
-          record.startingQueuedMessage = starting;
-          record.startedQueuedMessageIds.add(starting.id);
+          first = ready.find((message) => message.mode === "steer") ?? ready[0];
+          if (!first) return;
+          record.startingQueuedMessage = first;
           started = true;
           // pi's queue is cleared before the prompt reads it. sendReadyMessage marks the session
           // busy before its first await, so nothing else starts a turn in between.
           session.clearQueue();
           sent = this.sendReadyMessage(record, {
-            text: starting.text,
-            ...(starting.attachments ? { attachments: starting.attachments } : {}),
+            text: first.text,
+            ...(first.attachments ? { attachments: first.attachments } : {}),
           });
           sent.catch(() => undefined);
+          await this.fillPiQueue(record, session);
         });
         if (!first || !sent) return;
         const starting = first;
         try {
           await sent;
         } catch (error) {
-          const neverStarted = record.startingQueuedMessage === starting;
-          if (neverStarted && !record.closed) {
-            // pi never took it: back to the front, and no more starts until the person acts.
-            await this.changeQueue(record, () => {
-              record.startedQueuedMessageIds.delete(starting.id);
-              record.queuedStartFailed = true;
-              record.queuedMessages = [starting, ...record.queuedMessages];
-            });
-            record.updatedAt = nowIso();
-            await this.persistSnapshot(record);
-            await this.emit(record, sessionUpdatedEvent(record));
-          }
+          if (!isMessageSent(error)) await this.returnQueuedMessage(record, starting);
           throw error;
         } finally {
           if (record.startingQueuedMessage === starting) record.startingQueuedMessage = undefined;
+          if (record.queuedMessages.includes(starting)) {
+            // An extension took it for itself, so pi never started it.
+            record.queuedMessages = record.queuedMessages.filter((message) => message !== starting);
+            await this.emit(record, sessionUpdatedEvent(record));
+          }
         }
       })
       .catch((error: unknown) => {
@@ -1482,6 +1591,19 @@ export class SessionSupervisor {
     if (record.promptStarting && !record.session.isStreaming) {
       record.abortOnRunStart = true;
     }
+    // A Stop drops what waits, as pi does when a person stops it, but not the one that they are
+    // changing. What they write while the turn still ends comes after this, and waits as usual.
+    const drop = () => {
+      record.queuedMessages = record.queuedMessages.filter(({ held }) => held);
+      record.queuedStartFailed = true;
+    };
+    drop();
+    record.session.clearQueue();
+    // Again after queue changes already on their way, so none of them refills it.
+    this.queueStep(record, (session) => {
+      drop();
+      return this.fillPiQueue(record, session);
+    }).catch(() => undefined);
     try {
       await record.session.abort();
     } catch (error) {
@@ -1492,19 +1614,10 @@ export class SessionSupervisor {
     // The next run can begin as this one ends. Its state and its queue are its own.
     if (record.runningRunId !== undefined && record.runningRunId !== running) return true;
 
-    // Aborting ends the current turn, so any steer/follow-up messages queued
-    // against it can never be delivered. Clear both the SDK queue and our
-    // mirror so the composer stops showing orphaned pending messages — matching
-    // the SDK's own "clear the queue when the user aborts" convention.
-    record.session?.clearQueue();
-    record.queuedMessages = [];
-    // Again after queue changes already on their way, so none of them refills it.
-    this.changeQueue(record, () => {
-      record.queuedMessages = [];
-    }).catch(() => undefined);
     record.runningRunId = undefined;
     record.status = "idle";
-    await this.persistSnapshot(record);
+    // It has ended, so a failure to save that is not a Stop that failed.
+    await this.tryPersistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
     this.whenIdle(record);
     return true;
@@ -1853,6 +1966,7 @@ export class SessionSupervisor {
       runningRunId: undefined,
       cancellationRequested: false,
       promptStarting: false,
+      startedPrompt: undefined,
       abortOnRunStart: false,
       pendingRunOutcome: undefined,
       stoppedReplyId: undefined,
@@ -1865,8 +1979,6 @@ export class SessionSupervisor {
       queuedStartRecheck: false,
       sendsSettling: 0,
       queueStepsPending: 0,
-      startedQueuedMessageIds: new Set(),
-      acceptedQueuedMessageIds: new Set(),
       queuedStartFailed: false,
       closed: false,
       listeners: new Set<SessionEventListener>(),
@@ -2128,6 +2240,8 @@ export class SessionSupervisor {
       this.records.delete(previousKey);
       record.ref = nextRef;
       record.stoppedReplyId = targetStoppedReplyId;
+      // What waits was written for the thread that was left, so it is not sent here by itself.
+      record.queuedStartFailed = true;
       this.records.set(nextKey, record);
     }
 
@@ -2493,23 +2607,6 @@ export class SessionSupervisor {
     return Boolean(session.extensionRunner?.getCommand(commandName));
   }
 
-  private async queuePrompt(
-    session: AgentSession,
-    text: string,
-    deliverAs: SessionMessageDeliveryMode,
-    images?: readonly {
-      readonly type: "image";
-      readonly data: string;
-      readonly mimeType: string;
-    }[],
-  ): Promise<void> {
-    if (deliverAs === "steer") {
-      await session.steer(text, images ? [...images] : undefined);
-      return;
-    }
-    await session.followUp(text, images ? [...images] : undefined);
-  }
-
   private applySessionThinkingLevel(session: AgentSession, thinkingLevel: string): void {
     const availableLevels = session.getAvailableThinkingLevels();
     const effectiveLevel = clampThinkingLevel(
@@ -2853,14 +2950,15 @@ export class SessionSupervisor {
         return [sessionUpdatedEvent(record)];
       case "message_start":
       case "message_end":
-        // pi emits both for a user message; only the start may match, or a second queued
-        // message with the same text would count as started too.
         if (event.type === "message_start" && event.message.role === "user") {
-          const queuedMessage =
-            takeStartingQueuedMessage(record, timestamp) ??
-            reconcileQueuedMessagesForStartedUserMessage(record, event.message, timestamp);
+          // The first one of a turn that a waiting message starts is that message.
+          const queuedMessage = record.startingQueuedMessage ?? waitedAs(event.message);
           if (queuedMessage) {
-            record.startedQueuedMessageIds.add(queuedMessage.id);
+            record.startingQueuedMessage = undefined;
+            record.queuedMessages = record.queuedMessages.filter(
+              (message) => message !== queuedMessage,
+            );
+            record.updatedAt = timestamp;
             this.updatePreviewFromMessage(record, event.message);
             return [
               {
@@ -3844,21 +3942,6 @@ const extensionUiThemeStub = new Proxy(
   },
 ) as ExtensionUIContext["theme"];
 
-function cloneQueuedMessage(message: SessionQueuedMessage): SessionQueuedMessage {
-  return {
-    ...message,
-    ...(message.attachments
-      ? {
-          attachments: message.attachments.map(
-            (attachment: NonNullable<SessionQueuedMessage["attachments"]>[number]) => ({
-              ...attachment,
-            }),
-          ),
-        }
-      : {}),
-  };
-}
-
 function queuedMessageFromInput(
   input: SessionMessageInput,
   timestamp: string,
@@ -3877,74 +3960,13 @@ function queuedMessageFromInput(
   };
 }
 
-/**
- * A message pi delivered stays listed when its text did not match the started one (pi expanded
- * a template, say). pi queues each kind in list order and takes from the front, so what it still
- * holds is the last of each kind, as many as it counts; the rest count as started. Call it only
- * when pi's queue was built from the list (no rebuild in flight).
- */
-function forgetDeliveredQueuedMessages(
+/** It is just being sent, so it is too late to change it. */
+function isLeaving(
   record: ManagedSessionRecord,
   session: AgentSession,
-): SessionQueuedMessage[] {
-  const steers = record.queuedMessages.filter((message) => message.mode === "steer");
-  const followUps = record.queuedMessages.filter((message) => message.mode === "followUp");
-  const held = new Set([
-    ...steers.slice(Math.max(0, steers.length - session.getSteeringMessages().length)),
-    ...followUps.slice(Math.max(0, followUps.length - session.getFollowUpMessages().length)),
-  ]);
-  for (const message of record.queuedMessages) {
-    if (!held.has(message)) record.startedQueuedMessageIds.add(message.id);
-  }
-  record.queuedMessages = record.queuedMessages.filter((message) => held.has(message));
-  return record.queuedMessages;
-}
-
-/** pi's first user message after a queued message started a turn is that message. */
-function takeStartingQueuedMessage(
-  record: ManagedSessionRecord,
-  timestamp: string,
-): SessionQueuedMessage | undefined {
-  const started = record.startingQueuedMessage;
-  if (!started) return undefined;
-  record.startingQueuedMessage = undefined;
-  record.updatedAt = timestamp;
-  return started;
-}
-
-function reconcileQueuedMessagesForStartedUserMessage(
-  record: ManagedSessionRecord,
-  message: unknown,
-  timestamp: string,
-): SessionQueuedMessage | undefined {
-  if (typeof message !== "object" || message === null) {
-    return undefined;
-  }
-
-  const text = messageText(message as Record<string, unknown>);
-  if (!text) {
-    return undefined;
-  }
-
-  const steeringIndex = record.queuedMessages.findIndex(
-    (item) => item.mode === "steer" && item.text === text,
-  );
-  if (steeringIndex !== -1) {
-    const [started] = record.queuedMessages.splice(steeringIndex, 1);
-    record.updatedAt = timestamp;
-    return started;
-  }
-
-  const followUpIndex = record.queuedMessages.findIndex(
-    (item) => item.mode === "followUp" && item.text === text,
-  );
-  if (followUpIndex !== -1) {
-    const [started] = record.queuedMessages.splice(followUpIndex, 1);
-    record.updatedAt = timestamp;
-    return started;
-  }
-
-  return undefined;
+  message: SessionQueuedMessage,
+): boolean {
+  return message === record.startingQueuedMessage || isLeavingPi(session, message);
 }
 
 /**

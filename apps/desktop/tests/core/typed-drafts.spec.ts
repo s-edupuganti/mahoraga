@@ -395,7 +395,13 @@ test("a first message sent as the app quits is in its thread or still there to s
   if (left.length === 0) {
     await expect(fresh(window)).toHaveValue("");
     await selectSession(window, threads[0]!.title);
-    await expect(window.getByTestId("transcript")).toContainText(text);
+    // Or in its box, if it came too late to be sent.
+    await expect
+      .poll(async () => {
+        const said = (await window.getByTestId("transcript").innerText()).includes(text);
+        return said !== ((await window.getByTestId("composer").inputValue()) === text);
+      })
+      .toBe(true);
   } else {
     await expect(fresh(window)).toHaveValue(text);
     expect(JSON.stringify(workspaces)).not.toContain(text);
@@ -523,8 +529,7 @@ for (const later of ["Another one: This one is swallowed", "This one is swallowe
       const composer = window.getByTestId("composer");
       const stop = window.getByRole("button", { name: "Stop run", exact: true });
       await expect(composer).toBeVisible();
-      // The app waits for an answer that this extension never lets Pi begin.
-      await stop.click();
+      // No answer begins, so the thread does not wait for one.
       await expect(stop).toHaveCount(0);
       // The same file, and words that end in the same way or are the same.
       await dropFilesOnComposer(window, [notes], "composer-surface");
@@ -566,7 +571,9 @@ test("a first message that its thread could not save was not sent, also if that 
     await expect(window.locator(".composer__error")).toBeVisible();
     const asked = server.requests.filter(({ toolNames }) => toolNames.includes("bash"));
     expect(asked).toEqual([]);
-    expect(await prompts()).toEqual([text]);
+    // It waits in the box of its thread, and so no longer as a thread that is not started.
+    await expect(window.getByTestId("composer")).toHaveValue(text);
+    await expect.poll(prompts).toEqual([]);
 
     const sessions = inData(join("agent", "sessions"));
     for (const name of await readdir(sessions, { recursive: true }))
@@ -574,14 +581,14 @@ test("a first message that its thread could not save was not sent, also if that 
     await window.getByTestId("composer").fill("Sent after it");
     await window.getByTestId("composer").press("Enter");
     await expect(window.getByTestId("transcript")).toContainText("Answered.");
-    expect(await prompts()).toEqual([text]);
     await harness.close();
-    expect(await prompts()).toEqual([text]);
+    expect(await prompts()).toEqual([]);
 
     harness = await open();
     window = await harness.firstWindow();
+    await expect(window.locator(".timeline-item--user")).toHaveText([/Sent after it$/]);
     await openNewThread(window);
-    await expect(fresh(window)).toHaveValue(text);
+    await expect(fresh(window)).toHaveValue("");
   } finally {
     await harness.close();
   }

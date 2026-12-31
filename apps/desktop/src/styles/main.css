@@ -1112,6 +1112,32 @@
   margin-bottom: 10px;
 }
 
+.waiting-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 10px;
+  color: var(--muted-strong);
+  font-size: 13px;
+}
+
+.waiting-attachments p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.waiting-attachments__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: min(280px, 100%);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px dashed var(--line);
+}
+
 /* Capped like the pinned cards, so a long queue or one huge message never pushes the input off
    screen. */
 .queued-composer-messages {

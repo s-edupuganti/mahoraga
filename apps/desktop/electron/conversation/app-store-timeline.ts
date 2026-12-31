@@ -239,6 +239,11 @@ export function applyTimelineEvent(
       clearActiveAssistantMessage(state.activeAssistantMessageBySession, event.sessionRef);
       appendQueuedUserMessage(transcriptCache, event.sessionRef, event.message);
       return;
+    case "queuedMessageReturned": {
+      const index = transcript.findIndex((item) => item.id === event.message.id);
+      if (index >= 0) transcript.splice(index, 1);
+      break;
+    }
     case "toolStarted": {
       if (isTaskCheck(transcript, event.callId, event.toolName)) return;
       clearActiveAssistantMessage(state.activeAssistantMessageBySession, event.sessionRef);

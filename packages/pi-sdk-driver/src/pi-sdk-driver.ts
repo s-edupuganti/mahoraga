@@ -90,11 +90,23 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.sendUserMessage(sessionRef, input);
   }
 
-  replaceQueuedMessages(
+  stopSending(): ReadonlySet<string> {
+    return this.supervisor.stopSending();
+  }
+
+  holdQueuedMessage(
     sessionRef: SessionRef,
-    messages: readonly SessionQueuedMessage[],
+    messageId: string,
+    held: boolean,
+  ): Promise<SessionQueuedMessage | undefined> {
+    return this.supervisor.holdQueuedMessage(sessionRef, messageId, held);
+  }
+
+  changeQueuedMessages(
+    sessionRef: SessionRef,
+    change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void> {
-    return this.supervisor.replaceQueuedMessages(sessionRef, messages);
+    return this.supervisor.changeQueuedMessages(sessionRef, change);
   }
 
   cancelCurrentRun(sessionRef: SessionRef, runId?: string): Promise<boolean> {

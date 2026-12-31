@@ -79,6 +79,8 @@ import {
   type CreateScheduledTaskInput,
   type ScheduledTaskRecord,
   type UpdateScheduledTaskInput,
+  type SubmitOptions,
+  type SubmittedState,
 } from "../../contracts/desktop-state";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
@@ -118,7 +120,6 @@ import {
   mergeQueuedComposerMessages,
   mapToRecord,
   previewFromTranscript,
-  toSessionQueuedMessages,
   toSessionRef,
   transcriptForWindow,
   transcriptImageResponse,
@@ -132,7 +133,11 @@ import type {
 } from "../../contracts/ipc";
 import { resolveRepoWorkspaceId } from "../../contracts/workspace-roots";
 import { decodeTaskWorkbenchTemplate, type TaskWorkbenchTemplate } from "../../contracts/workbench";
-import { composerImageSavedSkipMessage } from "../../contracts/composer-attachments";
+import {
+  attachmentsWithRoom,
+  composerImageSavedSkipMessage,
+} from "../../contracts/composer-attachments";
+import { withReturnedText } from "../../contracts/composer-commands";
 import { extensionToolLabels } from "../../contracts/tool-labels";
 import { quarantinePersistedComposerAttachments } from "../ipc/composer-attachment-pixels";
 import { SessionStateMap, type QueuedComposerEditState } from "../conversation/session-state-map";
@@ -187,6 +192,8 @@ export interface DesktopAppStoreOptions {
   readonly permissionLevelOverride?: PermissionLevel;
   readonly getWindow?: () => BrowserWindow | null;
   readonly shouldKeepSessionDialogs?: (sessionRef: SessionRef) => boolean;
+  /** More than one is open. */
+  readonly hasOtherWindows?: () => boolean;
   readonly activity?: Pick<ActivityLog, "sessionEvent" | "questionAnswered">;
   readonly driverOptions?: Pick<
     PiSdkDriverConfig,
@@ -275,6 +282,8 @@ export class DesktopAppStore {
   readonly newThreadDrafts: NewThreadDrafts;
   private readonly sessionState = new SessionStateMap();
   private readonly taskWorkbenchTemplatesBySession = new Map<string, TaskWorkbenchTemplate>();
+  /** Threads whose box holds other attachments than the disk, because saving them failed. */
+  private readonly unsavedAttachments = new Set<string>();
   private readonly runtimeByWorkspace = new Map<string, RuntimeSnapshot>();
   private readonly extensionCommandCompatibilityByWorkspace = new Map<
     string,
@@ -366,6 +375,8 @@ export class DesktopAppStore {
         activeAssistantMessageBySession: this.sessionState.activeAssistantMessageBySession,
         composerAttachmentsBySession: this.sessionState.composerAttachmentsBySession,
         composerDraftsBySession: this.sessionState.composerDraftsBySession,
+        boxChangesBySession: this.sessionState.boxChangesBySession,
+        messagesOnTheirWay: this.sessionState.messagesOnTheirWay,
         loadedTranscriptKeys: this.sessionState.loadedTranscriptKeys,
         sessionCommandsBySession: this.sessionState.sessionCommandsBySession,
         sessionConfigBySession: this.sessionState.sessionConfigBySession,
@@ -392,6 +403,7 @@ export class DesktopAppStore {
       isSelectedSession: (sessionRef) =>
         this.state.selectedWorkspaceId === sessionRef.workspaceId &&
         this.state.selectedSessionId === sessionRef.sessionId,
+      hasOtherWindows: options.hasOtherWindows ?? (() => false),
       clearConversationError: () => {
         const selected = this.selectedSessionRef();
         if (selected) {
@@ -399,13 +411,13 @@ export class DesktopAppStore {
         }
         this.state = { ...this.state, lastError: undefined, revision: this.state.revision + 1 };
       },
-      publishComposerAttachments: (sessionRef, attachments) => {
+      publishComposerAttachments: (sessionRef) => {
         this.state = {
           ...this.state,
           composerAttachments:
             this.state.selectedWorkspaceId === sessionRef.workspaceId &&
             this.state.selectedSessionId === sessionRef.sessionId
-              ? cloneComposerAttachments(attachments)
+              ? this.resolveComposerAttachments(sessionRef.workspaceId, sessionRef.sessionId)
               : this.state.composerAttachments,
           revision: this.state.revision + 1,
         };
@@ -524,8 +536,15 @@ export class DesktopAppStore {
       reloadTranscriptFromDriver: (sessionRef) => this.reloadTranscriptFromDriver(sessionRef),
       setPendingAutoTitle: (sessionRef, pending) => this.setPendingAutoTitle(sessionRef, pending),
       getPendingAutoTitle: (sessionRef) => this.getPendingAutoTitle(sessionRef),
-      sendMessageToSession: (sessionRef, text, attachments, sendOptions) =>
-        this.conversationOwner.sendMessageToSession(sessionRef, text, attachments, sendOptions),
+      sendMessageToSession: (sessionRef, text, attachments) =>
+        this.conversationOwner.sendMessageToSession(sessionRef, text, attachments),
+      returnFirstMessage: async (sessionRef, message, draftId, error) => {
+        await this.conversationOwner.returnToBox(sessionRef, message, error);
+        if (!draftId || this.unsavedAttachments.has(sessionKey(sessionRef))) return;
+        // The draft goes only once the box is on the disk, so in doubt the message is in both.
+        await this.persistUiState();
+        await this.newThreadDrafts.isInBox(draftId);
+      },
     });
 
     this.orchestrationOwner = createOrchestrationOwner({
@@ -777,6 +796,9 @@ export class DesktopAppStore {
       activeView,
       sidebarCollapsed,
       composerDraft: this.resolveComposerDraft(selectedWorkspaceId, selectedSessionId),
+      boxChanges: this.sessionState.boxChangesBySession.get(
+        sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }),
+      ),
       composerDraftSyncSource: selectionChanged
         ? "selection"
         : syncTargetsProjectedSession ||
@@ -797,6 +819,9 @@ export class DesktopAppStore {
           ? this.allocateComposerDraftSyncNonce(state.composerDraftSyncNonce)
           : state.composerDraftSyncNonce,
       composerAttachments: this.resolveComposerAttachments(selectedWorkspaceId, selectedSessionId),
+      waitingAttachments: this.boxOf(selectedWorkspaceId, selectedSessionId).waiting.map(
+        ({ id, name }) => ({ id, name }),
+      ),
       queuedComposerMessages: this.resolveQueuedComposerMessages(
         selectedWorkspaceId,
         selectedSessionId,
@@ -809,6 +834,11 @@ export class DesktopAppStore {
         this.resolveSelectedSessionError(selectedWorkspaceId, selectedSessionId, false) ??
         (selectedSessionId ? undefined : state.lastError),
     };
+  }
+
+  /** For quitting: what is on its way either reached its thread by now or is in its box again. */
+  stopSending(): Promise<void> {
+    return this.conversationOwner.stopSending();
   }
 
   async flushPersistence(): Promise<void> {
@@ -834,6 +864,11 @@ export class DesktopAppStore {
 
     await this.persistUiState();
     await this.persistScheduledTasks();
+    for (const key of [...this.unsavedAttachments])
+      await this.persistComposerAttachments(
+        key,
+        this.sessionState.composerAttachmentsBySession.get(key) ?? [],
+      );
   }
 
   releaseSessionLeases(): Promise<void> {
@@ -1205,8 +1240,9 @@ export class DesktopAppStore {
   async updateComposerDraft(
     sessionRef: SessionRef | undefined,
     composerDraft: string,
+    seen?: number,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.updateComposerDraft(sessionRef, composerDraft);
+    return this.conversationOwner.updateComposerDraft(sessionRef, composerDraft, seen);
   }
 
   async addComposerAttachments(
@@ -1226,8 +1262,8 @@ export class DesktopAppStore {
   async submitComposer(
     sessionRef: SessionRef | undefined,
     textInput: string,
-    options?: { readonly deliverAs?: "steer" | "followUp" },
-  ): Promise<DesktopAppState> {
+    options?: SubmitOptions,
+  ): Promise<SubmittedState> {
     return this.conversationOwner.submitComposer(sessionRef, textInput, options);
   }
 
@@ -1258,9 +1294,8 @@ export class DesktopAppStore {
   async editQueuedComposerMessage(
     sessionRef: SessionRef | undefined,
     messageId: string,
-    currentDraft?: string,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.editQueuedComposerMessage(sessionRef, messageId, currentDraft);
+    return this.conversationOwner.editQueuedComposerMessage(sessionRef, messageId);
   }
 
   async cancelQueuedComposerEdit(sessionRef: SessionRef | undefined): Promise<DesktopAppState> {
@@ -3771,8 +3806,7 @@ export class DesktopAppStore {
           this.sessionState.extensionUiBySession.delete(key);
           this.sessionState.sessionCommandsBySession.delete(key);
           this.sessionState.sessionUsageBySession.delete(key);
-          this.sessionState.queuedComposerMessagesBySession.delete(key);
-          this.sessionState.queuedComposerEditsBySession.delete(key);
+          this.updateQueuedComposerMessages(event.sessionRef, undefined);
           this.clearPendingAutoTitle(event.sessionRef);
           this.pendingRuntimeCommandsBySession.delete(key);
           this.reportedCompatibilityIssuesBySession.delete(key);
@@ -4353,13 +4387,21 @@ export class DesktopAppStore {
     if (this.persistenceReadiness !== "ready") {
       return;
     }
+    const composerDraftsBySession = mapToRecord(this.sessionState.composerDraftsBySession);
+    // Nothing else of a change to a waiting message is there after a restart.
+    for (const [key, { restoreDraft }] of this.sessionState.queuedComposerEditsBySession)
+      composerDraftsBySession[key] = withReturnedText(
+        composerDraftsBySession[key] ?? "",
+        restoreDraft,
+      );
     const payload: PersistedUiState = {
       taskWorkbenchTemplatesBySession: Object.fromEntries(this.taskWorkbenchTemplatesBySession),
       selectedWorkspaceId: this.state.selectedWorkspaceId || undefined,
       selectedSessionId: this.state.selectedSessionId || undefined,
       activeView: this.state.activeView,
-      composerDraft: this.state.composerDraft || undefined,
-      composerDraftsBySession: mapToRecord(this.sessionState.composerDraftsBySession),
+      // The state still has a message that was just sent, and it would be back in the box.
+      composerDraft: composerDraftsBySession[this.currentSelectedSessionKey()] || undefined,
+      composerDraftsBySession,
       extensionCommandCompatibilityByWorkspace: serializeCompatibilityByWorkspace(
         this.extensionCommandCompatibilityByWorkspace,
       ),
@@ -4404,7 +4446,17 @@ export class DesktopAppStore {
     key: string,
     attachments: readonly ComposerAttachment[],
   ): Promise<void> {
-    await this.attachmentStore.write(key, cloneComposerAttachments(attachments));
+    const before = this.sessionState.queuedComposerEditsBySession.get(key)?.restoreAttachments;
+    try {
+      await this.attachmentStore.write(
+        key,
+        cloneComposerAttachments([...attachments, ...(before ?? [])]),
+      );
+      this.unsavedAttachments.delete(key);
+    } catch (error) {
+      this.unsavedAttachments.add(key);
+      throw error;
+    }
     await this.persistUiState();
   }
 
@@ -4593,7 +4645,10 @@ export class DesktopAppStore {
       lastError: this.isSelectedSession(sessionRef) ? message : this.state.lastError,
       revision: this.state.revision + 1,
     };
-    await this.persistUiState();
+    // The person has to see this also while nothing can be saved.
+    await this.persistUiState().catch((failure: unknown) => {
+      console.error("[app-store] persistUiState failed", failure);
+    });
     return this.emit();
   }
 
@@ -4919,14 +4974,13 @@ export class DesktopAppStore {
     selectedWorkspaceId: string,
     selectedSessionId: string,
   ): readonly ComposerAttachment[] {
-    if (!selectedWorkspaceId || !selectedSessionId) {
-      return [];
-    }
+    return this.boxOf(selectedWorkspaceId, selectedSessionId).inBox.map(cloneComposerAttachment);
+  }
 
-    return (
-      this.sessionState.composerAttachmentsBySession
-        .get(sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }))
-        ?.map(cloneComposerAttachment) ?? []
+  private boxOf(workspaceId: string, sessionId: string): ReturnType<typeof attachmentsWithRoom> {
+    return attachmentsWithRoom(
+      this.sessionState.composerAttachmentsBySession.get(sessionKey({ workspaceId, sessionId })) ??
+        [],
     );
   }
 
@@ -5025,9 +5079,19 @@ export class DesktopAppStore {
       this.sessionState.queuedComposerMessagesBySession.delete(key);
     }
 
-    const editState = this.sessionState.queuedComposerEditsBySession.get(key);
+    const { queuedComposerEditsBySession: edits, composerDraftsBySession: drafts } =
+      this.sessionState;
+    const editState = edits.get(key);
     if (editState && !next.some((message) => message.id === editState.messageId)) {
-      this.sessionState.queuedComposerEditsBySession.delete(key);
+      // It is gone with its thread. What a person wrote in the box, and had there before, is not.
+      edits.delete(key);
+      const boxes = this.sessionState.composerAttachmentsBySession;
+      boxes.set(key, [...(boxes.get(key) ?? []), ...editState.restoreAttachments]);
+      this.setComposerDraftForSession(
+        sessionRef,
+        withReturnedText(drafts.get(key) ?? "", editState.restoreDraft),
+        "queued-message-edit",
+      );
     }
   }
 

@@ -32,6 +32,8 @@ export interface SessionQueuedMessage {
   readonly attachments?: readonly SessionAttachment[];
   readonly createdAt: Timestamp;
   readonly updatedAt: Timestamp;
+  /** A person is changing it. It keeps its place, and is not sent before they are done. */
+  readonly held?: true;
 }
 
 /**
@@ -230,6 +232,12 @@ export interface QueuedMessageStartedEvent extends SessionEventBase {
   readonly message: SessionQueuedMessage;
 }
 
+/** It could not be sent after it started, and waits in the queue again, for a turn of its own. */
+export interface QueuedMessageReturnedEvent extends SessionEventBase {
+  readonly type: "queuedMessageReturned";
+  readonly message: SessionQueuedMessage;
+}
+
 export interface ToolStartedEvent extends SessionEventBase {
   readonly type: "toolStarted";
   readonly toolName: string;
@@ -387,6 +395,7 @@ export type SessionDriverEvent =
   | AssistantMessagePersistedEvent
   | TranscriptItemAppendedEvent
   | QueuedMessageStartedEvent
+  | QueuedMessageReturnedEvent
   | ToolStartedEvent
   | ToolUpdatedEvent
   | ToolFinishedEvent
@@ -407,9 +416,22 @@ export interface SessionDriver {
   archiveSession(sessionRef: SessionRef): Promise<void>;
   unarchiveSession(sessionRef: SessionRef): Promise<void>;
   sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void>;
-  replaceQueuedMessages(
+  /**
+   * Holds a waiting message while a person changes it, or lets it wait like the others again.
+   * Resolves to the message as it is now, or to nothing if it does not wait any more.
+   */
+  holdQueuedMessage(
     sessionRef: SessionRef,
-    messages: readonly SessionQueuedMessage[],
+    messageId: string,
+    held: boolean,
+  ): Promise<SessionQueuedMessage | undefined>;
+  /**
+   * Changes the messages that wait. `change` gets them as they are at that moment, so that two
+   * changes at once never undo each other. One that is just being sent is not among them.
+   */
+  changeQueuedMessages(
+    sessionRef: SessionRef,
+    change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void>;
   /**
    * Stops what runs in the session, or with `runId` only that run: a Stop can be late, and the next
