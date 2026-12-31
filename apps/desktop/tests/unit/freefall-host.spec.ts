@@ -1,4 +1,4 @@
-import { renameSync } from "node:fs";
+import fs, { renameSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { runInNewContext } from "node:vm";
 import { expect, test } from "@playwright/test";
 import { FreefallCompanion } from "../../electron/freefall/companion";
 import { createFreefallHost, QUIT_SCRIPT } from "../../electron/freefall/host";
+import { PICTURE } from "../helpers/picture";
 
 let home: string;
 let servers: Server[] = [];
@@ -142,7 +143,7 @@ async function rotate(token = "b") {
 
 for (const port of [8765, 8766]) {
   test(`a different controller cannot prove permission for the tasks reply on ${port}`, async () => {
-    const asked = await answer('{"value":{"mode":"drive"}}', port);
+    const asked = await answer(JSON.stringify({ value: { ...PICTURE, mode: "drive" } }), port);
     await writeToken("a".repeat(32), port);
     const path = join(home, ".freefall", `control-${port}.token`);
     await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
@@ -432,6 +433,60 @@ test("what Freefall wrote is the same object until it writes again", async () =>
   expect(host.readReadiness()).toBeUndefined();
   await writeReadiness(said);
   expect(host.readReadiness()).toEqual(first);
+});
+
+/** One call of Node's own fails or does more, and then it works as before. */
+function once<Name extends "readFileSync" | "statSync">(name: Name, call: () => void) {
+  const real = fs[name] as (...args: unknown[]) => unknown;
+  const mocked = mock.method(fs, name, (...args: unknown[]) => {
+    mocked.mock.restore();
+    call();
+    return real(...args);
+  });
+}
+const fail = () => {
+  throw new Error("EMFILE: too many open files");
+};
+
+test("what Freefall wrote is read again after a read that failed", async () => {
+  const host = createFreefallHost({ home });
+  await writeReadiness({ version: 1, screen_recording: true, accessibility: false });
+  once("readFileSync", fail);
+  expect(host.readReadiness()).toBeUndefined();
+  // The file did not change in between.
+  const said = host.readReadiness();
+  expect(said).toMatchObject({ screenRecording: true, accessibility: false });
+  // One moment without it does not make it new.
+  once("statSync", fail);
+  expect(host.readReadiness()).toBeUndefined();
+  expect(host.readReadiness()).toBe(said);
+});
+
+test("a write during a read does not count as two", async () => {
+  const host = createFreefallHost({ home });
+  const said = { version: 1, screen_recording: true, accessibility: true };
+  await writeReadiness(said);
+  const path = join(home, "Library", "Application Support", "Freefall", "readiness.json");
+  once("readFileSync", () =>
+    writeFileSync(path, JSON.stringify({ ...said, accessibility: false }) + " "),
+  );
+  const seen = [1, 2, 3].map(() => host.readReadiness()).filter(Boolean);
+  expect(seen.at(-1)).toMatchObject({ accessibility: false });
+  expect(new Set(seen).size).toBe(1);
+});
+
+test("of a look only the mode is kept, and that a picture came", async () => {
+  const look = { ...PICTURE, mode: "drive", label: "private", tasks: [{ text: "private" }] };
+  await listen(8765, (socket) => socket.end(`${JSON.stringify({ value: look })}\n`));
+  const host = createFreefallHost({ home });
+  expect(await host.ask("observe")).toStrictEqual({
+    kind: "value",
+    port: 8765,
+    mode: "drive",
+    picture: true,
+  });
+  // The same answer to another question is no look at the screen.
+  expect(await host.ask("tasks")).toStrictEqual({ kind: "value", port: 8765, mode: "drive" });
 });
 
 test("the brain is asked over its control socket", async () => {

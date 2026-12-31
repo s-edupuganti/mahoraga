@@ -86,7 +86,10 @@ function setUp() {
     ask: (request) => {
       if (request === "observe") mac.observed += 1;
       else mac.probes.push(mac.now);
-      return answer(request, mac[request]);
+      const reply = mac[request];
+      // A look that works brings a picture.
+      if (request === "observe" && reply.kind === "value") Object.assign(reply, { picture: true });
+      return answer(request, reply);
     },
     now: () => mac.now,
   };

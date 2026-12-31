@@ -5,6 +5,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createConnection, createServer, type Server } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { PICTURE } from "./picture";
 
 const MCP_FIXTURE = resolve(
   __dirname,
@@ -91,7 +92,7 @@ export async function makeFreefall(
         return;
       }
       const blind = op === "observe" && (!asked.accessibility || asked.refusing);
-      const value = op === "observe" ? { mode: asked.mode } : [];
+      const value = op === "observe" ? { ...PICTURE, mode: asked.mode } : [];
       const reply = `${JSON.stringify(blind ? { error: "held" } : { value })}\n`;
       if (swap?.op !== op) return void socket.end(reply);
       const { now, answered } = swap;
