@@ -4,38 +4,52 @@ import {
   constants,
   existsSync,
   fstatSync,
+  mkdirSync,
   openSync,
   readSync,
   statSync,
 } from "node:fs";
+import { dirname } from "node:path";
 import type { FileEntry, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { markPiSessionFileExists, piSessionFileExists } from "./compat/pi-session-entries.js";
-import { cannotSave, CHANGED_MEANWHILE } from "./disk-errors.js";
-import { fillGaps, takeUnreadable } from "./session-history.js";
+import { cannotSave, cannotSaveAnew, CHANGED_MEANWHILE } from "./disk-errors.js";
+import { fillGaps, takeUnreadable, wholeThread } from "./session-history.js";
 import { sessionIdIn } from "./session-schema.js";
 
 /**
  * Pi keeps an entry that it could not save and never tries again, so later ones point to a parent
  * that is not in the file. Here it is saved again, in its place, with the next entry, when the
  * thread is closed and when the app ends.
+ *
+ * When the file was deleted from outside, Pi would begin a new one with the next entry alone, and
+ * nobody could open that. So all of the thread is saved in a new file, as this app still has it, once
+ * something is said in it again. Until then the file stays deleted, for a person can have meant that.
  */
 
 interface Waiting {
   readonly file: string;
+  /** All of the thread waits, because its file was deleted. */
+  readonly isAnew: boolean;
   /** A late one comes when nobody goes on with this thread any more. */
   readonly save: (late?: boolean) => void;
 }
 const unsaved = new Map<SessionManager, Waiting>();
 const kept = new WeakSet<SessionManager>();
+/** Nobody goes on with these, so a deleted file does not come back for them. */
+const closed = new WeakSet<SessionManager>();
 process.once("exit", () => {
   for (const manager of [...unsaved.keys()]) closeSaving(manager);
 });
 
 /**
  * Who holds a thread right now. This process gives its leases back when it quits, and saves what
- * waits after that. Then another one can have had the thread in between.
+ * waits after that. Then another one can have had the thread in between. With `again`, a lease of ours
+ * that was deleted together with the thread is put back first.
  */
-export type SessionHolder = (sessionFile: string) => "us" | "released" | "nobody" | "other";
+export type SessionHolder = (
+  sessionFile: string,
+  again?: boolean,
+) => "us" | "released" | "nobody" | "other";
 
 /** Every thread passes here before anything is added to it, also one that Pi opens itself. */
 export function makeReady(manager: SessionManager, holder?: SessionHolder): void {
@@ -57,12 +71,20 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
   /** The file as it was left. Undefined when that could not be read. */
   let left: FileState | "none" | undefined;
   let leftTo: ReturnType<SessionHolder> | undefined;
+  let isAnew = false;
   const saveWaiting = (file: string, late = false) => {
-    const heldBy = holder?.(file);
+    if (!late && left !== "none" && isMissing(file)) waitForNewFile(file);
+    const plain = isAnew ? cannotSaveAnew : cannotSave;
+    try {
+      if (left === "none") mkdirSync(dirname(file), { recursive: true });
+    } catch (error) {
+      throw plain(error);
+    }
+    const heldBy = holder?.(file, isAnew && !late);
     if (heldBy === "other" || (heldBy === "nobody" && leftTo !== "nobody")) {
       throw new Error(CHANGED_MEANWHILE);
     }
-    const handle = openAsLeft(file, left);
+    const handle = openAsLeft(file, left, plain);
     try {
       const from = fstatSync(handle).size;
       // The last entry decides what is shown of a thread. So what comes late must not follow anything
@@ -86,7 +108,7 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
         // Half an entry stays: someone else can have written behind it. The next one begins anew.
         waiting = missingOf(waiting, () => readFrom(handle, from));
         left = stateOf(handle);
-        throw cannotSave(error);
+        throw plain(error);
       }
       if (!isSameFile(file, fstatSync(handle))) throw new Error(CHANGED_MEANWHILE);
     } finally {
@@ -96,13 +118,26 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
     unsaved.delete(manager);
   };
 
+  const wait = (file: string, entries: FileEntry[]) => {
+    waiting = entries;
+    unsaved.set(manager, { file, isAnew, save: (late) => saveWaiting(file, late) });
+  };
+
   const waitFor = (file: string, entries: FileEntry[]) => {
     if (!unsaved.has(manager)) {
       left = stateAt(file);
       leftTo = holder?.(file);
+      isAnew = false;
     }
-    waiting = entries;
-    unsaved.set(manager, { file, save: (late) => saveWaiting(file, late) });
+    wait(file, entries);
+  };
+
+  /** The lease can be gone with the file. As for a new thread, nothing may be there then. */
+  const waitForNewFile = (file: string) => {
+    left = "none";
+    leftTo = "nobody";
+    isAnew = true;
+    wait(file, wholeThread(manager));
   };
 
   manager._persist = (entry) => {
@@ -120,16 +155,28 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
     const file = manager.getSessionFile();
     if (!file) return persist(entry);
     const waitsIn = unsaved.get(manager)?.file;
-    if (waitsIn !== undefined && waitsIn !== file) closeSaving(manager);
+    if (waitsIn !== undefined && waitsIn !== file) saveLast(manager);
+    const appends = piSessionFileExists(manager);
+    if (appends && !unsaved.has(manager) && isMissing(file)) {
+      // Nobody says these, such as the note that a cache was kept warm. Pi has them, so they are saved
+      // once something is said.
+      if (entry.type !== "message") return;
+      if (closed.has(manager)) {
+        console.warn("[pi-sdk-driver] the end of a closed session was not saved: its file is gone");
+        return;
+      }
+      JSON.stringify(entry); // Throws for a mistake in it.
+      waitForNewFile(file);
+      return saveWaiting(file);
+    }
     const before = takeUnreadable(manager, entry);
-    if (unsaved.has(manager) || before.length > 0) {
+    if (unsaved.has(manager) || before.length > 0 || (appends && isReplaced(file, manager))) {
       const waits = [...(unsaved.has(manager) ? waiting : []), ...before];
       waitFor(file, waits);
       JSON.stringify(entry); // Throws for a mistake in it, which must not keep the others waiting.
       waitFor(file, [...waits, entry]);
       return saveWaiting(file);
     }
-    const appends = piSessionFileExists(manager);
     let from: number | undefined;
     try {
       from = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
@@ -150,6 +197,12 @@ export function hasUnsavedEntries(manager: SessionManager): boolean {
   return unsaved.has(manager);
 }
 
+/** Whether the file of this open thread was deleted from outside, and no whole one is there yet. */
+export function isFileDeleted(manager: SessionManager): boolean {
+  const file = manager.getSessionFile();
+  return unsaved.get(manager)?.isAnew || (file !== undefined && isMissing(file));
+}
+
 /** Saves what waits, if anything does. Throws in plain words while that still fails. */
 export function saveUnsavedEntries(manager: SessionManager): void {
   unsaved.get(manager)?.save();
@@ -164,6 +217,11 @@ export function closeOthers(file: string | undefined, but?: SessionManager): voi
 
 /** The last try for a thread that is closed. What still cannot be saved is lost. */
 export function closeSaving(manager: SessionManager): void {
+  closed.add(manager);
+  saveLast(manager);
+}
+
+function saveLast(manager: SessionManager): void {
   const waiting = unsaved.get(manager);
   if (!waiting) return;
   unsaved.delete(manager);
@@ -224,13 +282,35 @@ function stateAt(file: string): FileState | "none" | undefined {
   }
 }
 
+/** Only when that is certain. A folder that cannot be looked into tells nothing. */
+function isMissing(file: string): boolean {
+  try {
+    return statSync(file, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether something else is in place of the thread's file. When that cannot be read, saving tells. */
+function isReplaced(file: string, manager: SessionManager): boolean {
+  try {
+    return withFile(file, sessionIdIn) !== manager.getSessionId();
+  } catch {
+    return false;
+  }
+}
+
 function isSameFile(file: string, { dev, ino }: Pick<FileState, "dev" | "ino">): boolean {
   const now = statSync(file, { throwIfNoEntry: false });
   return now?.dev === dev && now.ino === ino;
 }
 
 /** Opens a file for adding to it, if it still begins with all that it had when it was left. */
-function openAsLeft(file: string, left: FileState | "none" | undefined): number {
+function openAsLeft(
+  file: string,
+  left: FileState | "none" | undefined,
+  plain: (error: unknown) => unknown,
+): number {
   let handle: number;
   try {
     const create = constants.O_CREAT | constants.O_EXCL;
@@ -244,7 +324,7 @@ function openAsLeft(file: string, left: FileState | "none" | undefined): number 
     // It is gone, or there is one now.
     throw code === "ENOENT" || code === "EEXIST"
       ? new Error(CHANGED_MEANWHILE, { cause: error })
-      : cannotSave(error);
+      : plain(error);
   }
   if (left === "none" || left === undefined) return handle;
   try {

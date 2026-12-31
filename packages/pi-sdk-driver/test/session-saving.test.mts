@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs, { copyFileSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
@@ -13,6 +13,7 @@ import {
   makeReady,
   type SessionHolder,
 } from "../dist/session-saving.js";
+import { openSession } from "../dist/session-history.js";
 
 const user = (text: string) => ({ role: "user" as const, content: text, timestamp: 1 });
 
@@ -411,7 +412,6 @@ await test("what waited is not saved into a file that changed or was taken over 
       ({ file }) => fs.writeFileSync(file, read(file).replace(/.{40}$/s, "y".repeat(40))),
     ],
     ["it is shorter", ({ file }) => fs.writeFileSync(file, read(file).slice(0, -50))],
-    ["it is gone", ({ file }) => fs.rmSync(file)],
     ["another copy of the app holds it", ({ hold }) => hold("other")],
     ["nobody holds it", ({ hold }) => hold("nobody")],
   ];
@@ -533,4 +533,298 @@ await test("the end of the app saves what waits", () => {
   const cwd = new URL("..", import.meta.url);
   const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], { cwd });
   assert.deepEqual(inFile(out.toString().trim()).texts, ["one", "two"]);
+});
+
+/** A thread in which this was said, and all of what is said in it later. */
+function longThread(holder?: SessionHolder) {
+  const folder = join(mkdtempSync(join(tmpdir(), "saving-")), "threads");
+  const manager = SessionManager.create(folder, folder);
+  keepUnsavedEntries(manager, holder);
+  const said = ["one", "two ".repeat(100), "three"];
+  for (const text of said) manager.appendMessage(user(text));
+  return { folder, manager, file: manager.getSessionFile()!, said };
+}
+const DELETED = /^The file of this chat was deleted, and /;
+const deleted = (error: Error) => {
+  assert.match(error.message, DELETED);
+  assert.doesNotMatch(error.message, /\/|[A-Z]{4}/);
+  return true;
+};
+
+await test("a thread whose file was deleted is saved whole with the next message", async (t) => {
+  await t.test("nothing waited", () => {
+    const { manager, file, said } = longThread();
+    const before = readFileSync(file, "utf8");
+    fs.rmSync(file);
+    manager.appendMessage(user("four"));
+    manager.appendMessage(user("five"));
+    assert.deepEqual(inFile(file), { entries: 5, texts: [...said, "four", "five"] });
+    assert.ok(readFileSync(file, "utf8").startsWith(before), "each entry is what it was");
+  });
+  await t.test("its folder is gone too", () => {
+    const { folder, manager, file, said } = longThread();
+    fs.rmSync(folder, { recursive: true });
+    manager.appendMessage(user("four"));
+    assert.deepEqual(inFile(file).texts, [...said, "four"]);
+  });
+  await t.test("its end waited for room", (t) => {
+    const { manager, file, id } = waitingThread(t);
+    fs.rmSync(file);
+    manager.appendMessage(user("three"));
+    assert.deepEqual(inFile(file).texts.slice(1), ["two", "three"]);
+    assert.equal(manager.getSessionId(), id);
+    assert.equal(hasUnsavedEntries(manager), false);
+  });
+  await t.test("it was deleted again", () => {
+    const { manager, file, said } = longThread();
+    for (const text of ["four", "five"]) {
+      fs.rmSync(file);
+      manager.appendMessage(user(text));
+      said.push(text);
+      assert.deepEqual(inFile(file).texts, said);
+    }
+  });
+  await t.test("something in it could never be saved", () => {
+    const { manager, file, said } = longThread();
+    const circle: Record<string, unknown> = {};
+    circle.itself = circle;
+    assert.throws(() => manager.appendCustomEntry("circle", circle), TypeError);
+    manager.branch(manager.getEntries().at(-2)!.id);
+    fs.rmSync(file);
+    manager.appendMessage(user("four"));
+    assert.deepEqual(inFile(file), { entries: 4, texts: [...said, "four"] });
+  });
+  await t.test("it had lost something before, and what is in its place comes once", async () => {
+    const { manager: whole, file } = longThread();
+    const [lost] = whole.getEntries().slice(1);
+    const lines = readFileSync(file, "utf8").split("\n");
+    fs.writeFileSync(file, lines.filter((line) => !line.includes(`"id":"${lost!.id}"`)).join("\n"));
+    const manager = await openSession(file, () => undefined);
+    makeReady(manager);
+    const texts = () =>
+      manager
+        .buildSessionContext()
+        .messages.map((message) => "content" in message && message.content);
+    const shown = texts();
+    assert.equal(shown.length, 3);
+    fs.rmSync(file);
+    manager.appendMessage(user("four"));
+    assert.deepEqual(inFile(file), { entries: 4, texts: [...shown, "four"] });
+    // To what was lost, too.
+    manager.appendLabelChange(lost!.id, "Here");
+    assert.equal(inFile(file).entries, 5);
+  });
+});
+
+await test("a deleted thread waits whole until there is room for it", async (t) => {
+  const { size } = (() => {
+    const { file } = longThread();
+    return fs.statSync(file);
+  })();
+  for (const room of [undefined, 0, 30, 200, 400, size - 20, size + 20]) {
+    await t.test(`${room ?? "no file and no"} bytes of it fit`, (t) => {
+      const disk = smallDisk(t);
+      const { manager, file, said } = longThread();
+      fs.rmSync(file);
+      const { openSync } = fs;
+      const noFile = () => {
+        throw Object.assign(new Error("ENOSPC: no space left, open"), { code: "ENOSPC" });
+      };
+      if (room === undefined) {
+        fs.openSync = noFile as never;
+        syncBuiltinESMExports();
+      }
+      const isStart = () => {
+        // If the app were killed now, the file would hold the start of the thread without a gap.
+        if (!existsSync(file) || !/^\{"type":"session".*\}\n/m.test(readFileSync(file, "utf8")))
+          return;
+        const { texts } = inFile(file);
+        assert.deepEqual(texts, said.slice(0, texts.length));
+      };
+      for (const [text, fits] of [
+        ["four", room ?? 0],
+        ["five", 5],
+      ] as const) {
+        said.push(text);
+        disk.room = fits;
+        assert.throws(() => manager.appendMessage(user(text)), deleted);
+        assert.ok(hasUnsavedEntries(manager));
+        disk.room = Infinity;
+        isStart();
+      }
+      fs.openSync = openSync;
+      syncBuiltinESMExports();
+      manager.appendMessage(user("six"));
+      assert.deepEqual(inFile(file), { entries: 6, texts: [...said, "six"] });
+      assert.equal(hasUnsavedEntries(manager), false);
+      // From now on it is a file like any other.
+      disk.room = 0;
+      assert.throws(() => manager.appendMessage(user("seven")), noRoom);
+    });
+  }
+});
+
+await test("what was said after the deletion is saved when the thread is closed, if there is room by then", (t) => {
+  const disk = smallDisk(t);
+  const { folder, manager, file, said } = longThread();
+  fs.rmSync(folder, { recursive: true });
+  disk.room = 0;
+  assert.throws(() => manager.appendMessage(user("four")), deleted);
+  disk.room = Infinity;
+  fs.rmSync(folder, { recursive: true });
+  t.mock.method(console, "warn", () => undefined);
+  closeSaving(manager);
+  assert.ok(!existsSync(file), "but not when it was deleted once more");
+
+  const other = longThread();
+  fs.rmSync(other.file);
+  disk.room = 300;
+  assert.throws(() => other.manager.appendMessage(user("four")), deleted);
+  disk.room = Infinity;
+  closeSaving(other.manager);
+  assert.deepEqual(inFile(other.file).texts, [...said, "four"]);
+});
+
+await test("that no new file can be made is said in plain words, whatever the reason", async (t) => {
+  for (const code of ["EACCES", "EROFS", "EIO", "ENAMETOOLONG"]) {
+    for (const step of ["openSync", "mkdirSync"] as const) {
+      await t.test(`${code}, ${step}`, (t) => {
+        const { folder, manager, file, said } = longThread();
+        fs.rmSync(folder, { recursive: true });
+        t.mock.method(fs, step, () => {
+          throw Object.assign(new Error(`${code}: '/a/path'`), { code });
+        });
+        syncBuiltinESMExports();
+        assert.throws(
+          () => manager.appendMessage(user("four")),
+          (error: Error) => {
+            assert.match(error.message, /no new one can be made/);
+            return deleted(error);
+          },
+        );
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        manager.appendMessage(user("five"));
+        assert.deepEqual(inFile(file).texts, [...said, "four", "five"]);
+      });
+    }
+  }
+});
+
+await test("a file that came in place of a deleted one is left as it is", async (t) => {
+  const theirs = anotherThread();
+  const [, ...headless] = theirs.split("\n");
+  for (const [name, content] of [
+    ["another thread's", theirs],
+    ["one without a start", headless.join("\n")],
+    ["an empty one", ""],
+  ] as const) {
+    await t.test(`${name}, before anything is said`, () => {
+      const { manager, file, said } = longThread();
+      fs.rmSync(file);
+      fs.writeFileSync(file, content);
+      for (const text of ["four", "five"]) {
+        assert.throws(() => manager.appendMessage(user(text)), CHANGED);
+        assert.equal(readFileSync(file, "utf8"), content);
+      }
+      fs.rmSync(file);
+      manager.appendMessage(user("six"));
+      assert.deepEqual(inFile(file).texts, [...said, "four", "five", "six"]);
+    });
+    await t.test(`${name}, while there is no room`, (t) => {
+      const disk = smallDisk(t);
+      const { manager, file } = longThread();
+      fs.rmSync(file);
+      disk.room = 50;
+      assert.throws(() => manager.appendMessage(user("four")), deleted);
+      disk.room = Infinity;
+      fs.rmSync(file);
+      fs.writeFileSync(file, content);
+      assert.throws(() => manager.appendMessage(user("five")), CHANGED);
+      assert.equal(readFileSync(file, "utf8"), content);
+    });
+    await t.test(`${name}, at the last moment`, (t) => {
+      const { manager, file } = longThread();
+      fs.rmSync(file);
+      const { mkdirSync } = fs;
+      t.mock.method(fs, "mkdirSync", (...args: Parameters<typeof mkdirSync>) => {
+        fs.writeFileSync(file, content);
+        return mkdirSync(...args);
+      });
+      syncBuiltinESMExports();
+      assert.throws(() => manager.appendMessage(user("four")), CHANGED);
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      assert.equal(readFileSync(file, "utf8"), content);
+    });
+  }
+});
+
+await test("a deleted file does not come back unless something is said in the thread", async (t) => {
+  /** What the app and Pi add by themselves, or what is only set. */
+  const quiet = (manager: SessionManager) => {
+    manager.appendUsage("cache_warm", "p", "m", {} as never, undefined);
+    manager.appendModelChange("p", "m");
+    manager.appendThinkingLevelChange("low");
+    manager.appendSessionInfo("Another name");
+    manager.appendCustomEntry("note", {});
+  };
+  await t.test("only then, with all that came meanwhile", () => {
+    const { folder, manager, file, said } = longThread();
+    fs.rmSync(folder, { recursive: true });
+    quiet(manager);
+    assert.ok(!existsSync(folder));
+    assert.equal(hasUnsavedEntries(manager), false, "and nobody is told that something waits");
+    manager.appendMessage(user("four"));
+    assert.deepEqual(inFile(file), { entries: 9, texts: [...said, "four"] });
+  });
+  await t.test("it is closed", (t) => {
+    const warn = t.mock.method(console, "warn", () => undefined);
+    const { manager, file } = longThread();
+    fs.rmSync(file);
+    quiet(manager);
+    closeSaving(manager);
+    assert.equal(warn.mock.callCount(), 0);
+    // Such as the end of a command that ran when the thread was removed.
+    manager.appendMessage(user("four"));
+    assert.ok(!existsSync(file));
+    assert.equal(warn.mock.callCount(), 1);
+  });
+  await t.test("it is closed while its end waited for room", (t) => {
+    const warn = t.mock.method(console, "warn", () => undefined);
+    const { manager, file } = waitingThread(t);
+    fs.rmSync(file);
+    closeSaving(manager);
+    assert.ok(!existsSync(file));
+    assert.equal(warn.mock.callCount(), 1);
+  });
+});
+
+await test("only a deleted thread asks for its lease again, and not once it is closed", (t) => {
+  const disk = smallDisk(t);
+  const asked: boolean[] = [];
+  let isThere = true;
+  const { folder, manager, file, said } = longThread((of, again = false) => {
+    assert.equal(of, file);
+    asked.push(again);
+    if (again) {
+      assert.ok(existsSync(dirname(of)), "its folder is there by then");
+      isThere = true;
+    }
+    return isThere ? "us" : "nobody";
+  });
+  assert.throws(() => {
+    disk.room = 0;
+    manager.appendMessage(user("four"));
+  }, noRoom);
+  assert.ok(asked.length > 0 && !asked.includes(true));
+  fs.rmSync(folder, { recursive: true });
+  isThere = false;
+  assert.throws(() => manager.appendMessage(user("five")), deleted);
+  assert.equal(asked.at(-1), true);
+  isThere = false;
+  disk.room = Infinity;
+  closeSaving(manager);
+  assert.equal(asked.at(-1), false);
+  assert.deepEqual(inFile(file).texts, [...said, "four", "five"]);
 });

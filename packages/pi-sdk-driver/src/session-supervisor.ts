@@ -60,6 +60,7 @@ import { openHeldSession, prepareHeldFile } from "./session-opening.js";
 import {
   closeSaving,
   hasUnsavedEntries,
+  isFileDeleted,
   saveUnsavedEntries,
   type SessionHolder,
 } from "./session-saving.js";
@@ -79,6 +80,7 @@ import {
   leaseHeldBy,
   type LeaseIdentity,
   type LeaseStalenessOptions,
+  putLeaseBack,
   refreshLeaseFile,
   releaseLeaseFile,
   sessionLeasePath,
@@ -403,7 +405,7 @@ export class SessionSupervisor {
     const createOptions: PiCreateAgentSessionOptions = {
       cwd: workspace.path,
       sessionManager,
-      sessionHolder: (file) => this.sessionHolder(file),
+      sessionHolder: (file, again) => this.sessionHolder(file, again),
       ...(extensionFlagValues && Object.keys(extensionFlagValues).length > 0
         ? { extensionFlagValues: new Map(Object.entries(extensionFlagValues)) }
         : {}),
@@ -540,17 +542,20 @@ export class SessionSupervisor {
             return undefined;
           }
 
+          let isMissing = false;
           try {
             await access(sessionFilePath);
           } catch (error) {
             // Only a confirmed missing file may drop a session. Transient
             // failures (unmounted volume, permissions) must not delete state.
-            if (isMissingFileError(error)) {
-              return undefined;
-            }
+            isMissing = isMissingFileError(error);
           }
 
           const record = this.records.get(key);
+          // While something is said in it, it is saved anew in a new file.
+          if (isMissing && !(record && isBeingContinued(record))) {
+            return undefined;
+          }
           const runtimeSnapshot =
             record && record.session && !record.closed ? buildSnapshot(record) : undefined;
           return {
@@ -1950,7 +1955,11 @@ export class SessionSupervisor {
     }));
   }
 
-  private sessionHolder(sessionFile: string): ReturnType<SessionHolder> {
+  private sessionHolder(sessionFile: string, again = false): ReturnType<SessionHolder> {
+    const leasePath = sessionLeasePath(sessionFile);
+    if (again && this.self && this.heldLeasePaths.has(leasePath)) {
+      putLeaseBack(leasePath, this.self);
+    }
     const holder = leaseHeldBy(sessionFile, this.self);
     if (holder === "nobody") return this.leasesClosed ? "released" : "nobody";
     return holder === "us" ? "us" : "other";
@@ -2078,7 +2087,7 @@ export class SessionSupervisor {
       }
       try {
         const result = await refreshLeaseFile(leasePath, await this.getLeaseIdentity(), Date.now());
-        if (result === "lost" && record.leasePath === leasePath) {
+        if (result === "lost" && record.leasePath === leasePath && !this.isLeaseDeleted(record)) {
           // Only possible if this process stopped refreshing for a whole TTL
           // (e.g. it was suspended) and another writer took the file over.
           // Stop writing it: close the runtime so a later open has to claim
@@ -2098,6 +2107,14 @@ export class SessionSupervisor {
       }
     }
     this.syncLeaseHeartbeat();
+  }
+
+  /** Its folder was deleted with everything in it. The lease comes back with the thread's file. */
+  private isLeaseDeleted(record: ManagedSessionRecord): boolean {
+    const manager = record.session?.sessionManager;
+    const file = manager?.getSessionFile();
+    if (!manager || !file) return false;
+    return this.sessionHolder(file) === "nobody" && isFileDeleted(manager);
   }
 
   private async rebindRuntimeSession(
@@ -3992,6 +4009,12 @@ function toDriverEvents(
   const id = runId ?? record.runningRunId;
   const event = id ? { ...base, runId: id } : base;
   return [event, sessionUpdatedEvent(record)];
+}
+
+/** Whether something is on its way into the thread's file. */
+function isBeingContinued(record: ManagedSessionRecord): boolean {
+  const manager = record.session?.sessionManager;
+  return isRecordBusy(record) || (manager !== undefined && hasUnsavedEntries(manager));
 }
 
 /** A turn (or the steps before it), a compaction or an extension command is running. */
