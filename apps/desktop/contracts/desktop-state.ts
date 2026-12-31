@@ -455,6 +455,8 @@ export type StartThreadInput = {
    * the flags the workspace's extensions registered before pi sees them.
    */
   readonly extensionFlags?: ExtensionFlagValues;
+  /** Names what is kept of this message until its thread has it. Only New thread keeps one. */
+  readonly draftId?: string;
 };
 
 export type ForkThreadPosition = "before" | "at" | "after";
