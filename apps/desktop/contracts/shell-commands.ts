@@ -108,7 +108,8 @@ function readInto(
   let out = found;
   let at = 0;
   let bracketEnd = 0;
-  let quoteDepth = 0;
+  /** How many double quotes and `<(…)` are open. */
+  let commentless = 0;
   let doubtFrom: number | undefined;
 
   /** Whether only the end of a `$(…)` is looked for. */
@@ -148,7 +149,8 @@ function readInto(
   const readSubstitution = () => {
     if (text[at] === "(") passBracket(at);
     if (!isBash3 || isSearching()) return readCommands("$(");
-    // Bash 3 first looks for the `)`. While it does, it knows no heredoc, and no comment in quotes.
+    // Bash 3 first looks for the `)`. While it does, it knows no heredoc, and no comment inside
+    // double quotes or `<(…)`.
     const start = at;
     out = newReading("");
     readCommands("$(");
@@ -159,7 +161,7 @@ function readInto(
   /** Text in which only `$(…)` and backticks run: in double quotes, or in a heredoc. */
   const readText = (close?: string): string => {
     let value = "";
-    if (close) quoteDepth += 1;
+    if (close) commentless += 1;
     while (at < text.length && text[at] !== close) {
       if (matchHere(EXPANSION_IN_QUOTES)) out.isPlain = false;
       if (text[at] === "\\") {
@@ -177,7 +179,7 @@ function readInto(
         at += 1;
       }
     }
-    if (close) quoteDepth -= 1;
+    if (close) commentless -= 1;
     if (close && at >= text.length) doubt();
     at += 1;
     return value;
@@ -321,14 +323,16 @@ function readInto(
         at += 1;
       } else if (char === "$" && text[at] === '"') {
         // `$"…"` is `"…"`, translated.
-      } else if (char === "#" && word === undefined && !(isSearching() && quoteDepth > 0)) {
+      } else if (char === "#" && word === undefined && !(isSearching() && commentless > 0)) {
         const lineEnd = text.indexOf("\n", at);
         at = lineEnd === -1 ? text.length : lineEnd;
       } else if (char === "(") {
         const isSubstitution = /[<>]/.test(text[at - 2] ?? "");
         endCommand();
         if (isSubstitution) {
+          commentless += 1;
           readSubstitution();
+          commentless -= 1;
         } else {
           if (text[at] === "(") passBracket(at);
           readCommands("(", heredocs);

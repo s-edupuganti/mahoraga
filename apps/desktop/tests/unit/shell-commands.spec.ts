@@ -49,7 +49,7 @@ async function questionsAtDrive(commands: readonly string[]): Promise<readonly n
   return asked;
 }
 
-/** Bash runs `run` in each of these. */
+/** Bash 3.2, the one on a Mac, runs `run` in each of these. */
 const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "<< in double quotes": (run) => `grep -n "<<E" a.sh\n${run}\ncat <<E > a.txt\nhi\nE`,
   "<< in single quotes": (run) => `grep -n '<<E' a.sh\n${run}\nE`,
@@ -74,6 +74,7 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "below an end word with a dollar": (run) => `cat <<$x\nit's\n$x\n${run}`,
   "below $'E'": (run) => `cat <<$'E'\nit's\nE\n${run}`,
   'below $"E"': (run) => `cat <<$"E"\nit's\nE\n${run}`,
+  "below an end word with $(…) in it": (run) => `cat <<$(echo a)\n\nit's\n$(echo a)\n${run}`,
   "below an empty end word": (run) => `cat <<''\nit's\n\n${run}`,
   "below <<-": (run) => `cat <<-E\n\tit's\n\t\tE\n${run}`,
   "below <<--": (run) => `cat <<--E\nit's\n-E\n${run}`,
@@ -87,42 +88,52 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "beside a heredoc": (run) => `cat <<E && ${run}\nit's\nE`,
   "beside a heredoc on a split line": (run) => `cat <<E \\\n && ${run}\nit's\nE`,
   "in a subshell": (run) => `(cat <<E\nit's\nE\n${run})`,
-  "in a function": (run) => `f() { cat <<E\nit's\nE\n${run}\n}`,
-  "in $(…)": (run) => `x=$(cat <<E\nit's\nE\n${run})`,
-  'in "$(…)"': (run) => `x="$(cat <<E\nit's\nE\n${run})"`,
+  "in a function": (run) => `f() { cat <<E\nit's\nE\n${run}\n}\nf`,
+  "in $(…)": (run) => `x=$(cat <<E\nhi\nE\n${run})`,
+  'in "$(…)"': (run) => `x="$(cat <<E\nhi\nE\n${run})"`,
   "in backticks": (run) => `x=\`cat <<E\nit's\nE\n${run}\``,
-  "below an end word right before )": (run) => `x=$(cat <<E\nit's\nE)\n${run}`,
-  "below a heredoc cut off by )": (run) => `x=$(cat <<E)\nit's\n${run}\necho don't`,
-  "below a heredoc in brackets that are no sum": (run) => `((cat <<E)\nit's\nE\n${run})`,
+  "below an end word right before )": (run) => `x=$(cat <<E\nhi\nE)\n${run}`,
   // Bash takes the text of this one from below the brackets.
   "in brackets that are no sum": (run) => `(((: <<'')\n${run})\n\n)`,
   "in quotes, below a comment that is none for bash 3": (run) =>
-    `echo "$( #'\n)"<<\\E\n$(${run})')\nE\n"`,
+    `echo "$( #'\n)"<<\\E\n$(${run})')\nE\n"\n# "`,
+  "in <(…), below a comment that is none for bash 3": (run) =>
+    `cat <(cat <<'E' #'\n( #'\n)$(${run})\nE\n)`,
   "in the text, in $(…)": (run) => `cat <<E\nit's $(${run})\nE`,
   "in the text, in backticks": (run) => `cat <<E\nit's \`${run}\`\nE`,
   "in the text, in an expansion": (run) => `cat <<E\n\${x:-"$(${run})"}\nE`,
-  "in the text of a heredoc in the text": (run) => `cat <<A\n$(cat <<B\nit's $(${run})\nB\n)\nA`,
+  "in the text of a heredoc in the text": (run) => `cat <<A\n$(cat <<B\n$(${run})\nB\n)\nA`,
   "in a text without an end line": (run) => `cat <<E\nit's $(${run})\n`,
-  // Bash 3.2, the one on a Mac, looks for the `)` first and ends the text there.
+  // Bash 3.2 looks for the `)` first and ends the text there.
   "in the text, below a ) that ends $(…)": (run) => `x=$(cat <<'E'\n1) foo\n${run}\nE\n)`,
   "below $'…' with an apostrophe": (run) => `echo $'it\\'s'\n${run}`,
-  "below an escaped quote in backticks": (run) => `echo \`echo \\'; ${run}\``,
+  "below an escaped quote in backticks": (run) => `echo \`echo \\'; ${run} # '\``,
 };
+
+/** A quote that was opened by mistake is closed by these, and for bash they are only comments. */
+const COMMENTS = ["", "\n# '", '\n# "'];
 
 test("what bash runs near a heredoc, or near what looks like one, asks and is marked", async () => {
   for (const [place, commandWith] of Object.entries(RUNS)) {
     for (const [run, mark] of Object.entries(RISKY)) {
-      const command = commandWith(run);
-      const message = `${place}: ${command}`;
-      expect.soft(await questionsAtDrive([command]), message).toEqual([1]);
-      expect.soft(undoMarkOf({ toolName: "bash", input: { command } }), message).toBe(mark);
+      for (const command of COMMENTS.map((comment) => commandWith(run) + comment)) {
+        const message = `${place}: ${command}`;
+        expect.soft(await questionsAtDrive([command]), message).toEqual([1]);
+        expect.soft(undoMarkOf({ toolName: "bash", input: { command } }), message).toBe(mark);
+      }
     }
   }
 });
 
-/** Not certain, so checked: bash takes the first two for text and refuses the others. */
+/** Bash 3.2 runs `run` in none of these, but a newer bash may, or a misread quote could hide it. */
 const IN_DOUBT: Readonly<Record<string, (run: string) => string>> = {
-  "no end line": (run) => `cat <<E\nit's\n${run}`,
+  "an apostrophe in $(…)": (run) => `x=$(cat <<E\nit's\nE\n${run})`,
+  'an apostrophe in "$(…)"': (run) => `x="$(cat <<E\nit's\nE\n${run})"`,
+  "an apostrophe above an end word right before )": (run) => `x=$(cat <<E\nit's\nE)\n${run}\nE`,
+  "a heredoc cut off by )": (run) => `x=$(cat <<E)\nit's\n${run}\necho don't`,
+  "a heredoc in brackets that are no sum": (run) => `((cat <<E)\nit's\nE\n${run})\n# '`,
+  "no end line in backticks": (run) => `x=\`cat <<E\nit's\n${run}\nit's\``,
+  "no end line": (run) => `cat <<E\nit's\n${run}\nit's`,
   "an end line in other letters": (run) => `cat <<E\nit's\ne\n${run}`,
   "an open quote": (run) => `echo 'a\n${run}`,
   "an open double quote": (run) => `echo "a\n${run}`,
@@ -160,6 +171,17 @@ const WRITES: Readonly<Record<string, (run: string) => string>> = {
   "an indented end word": (run) => `cat > a.sh <<EOF\n  ${run}\n  EOF\necho done`,
   "an end word with blanks after it": (run) => `cat > a.sh <<EOF\n${run}\nEOF \necho done`,
   "a line that only starts with the end word": (run) => `cat <<E\nEE\nE \n E\n${run}\nE`,
+  "a heredoc before a subshell": (run) => `cat <<E; (echo a\n${run}\nE\necho b)`,
+  "two heredocs on a line": (run) => `cat <<A <<B\n${run}\nA\n${run}\nB`,
+  "a tab, the end word and a blank": (run) => `cat <<-E\n\tE \n${run}\n\tE`,
+  "a split <<": (run) => `cat <\\\n<E\nit's\n${run}\nE`,
+  "an end line joined to the line before it": (run) => `cat <<E\na\\\nE\n${run}\nE`,
+  "an escaped end word": (run) => `cat <<\\E\n$(${run})\nE`,
+  "an end word in double quotes": (run) => `cat <<"E"\n$(${run})\nE`,
+  "an end word in $'…'": (run) => `cat <<$'E'\n$(${run})\nE`,
+  'an end word in $"…"': (run) => `cat <<$"E"\n$(${run})\nE`,
+  "an end word with a carriage return": (run) => `cat <<E\r\nE\n${run}\nE\r`,
+  "a subshell with E) in the text": (run) => `(cat <<E\nE)\n${run}\nE\n)`,
   "a loop": (run) => `while read -r l; do echo "$l"; done <<E\n${run}\nE`,
   "a heredoc in the text": (run) => `cat > a.sh <<'A'\ncat > b <<'B'\n${run}\nB\n${run}\nA`,
   "HTML with <<": (run) => `cat > a.html <<'EOF'\n<p title="<<E">&lt;<<b>it's</b>\n${run}\nEOF`,
