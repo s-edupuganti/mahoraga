@@ -74,6 +74,8 @@ import {
   DEFAULT_LEASE_TTL_MS,
   type LeaseIdentity,
   type LeaseStalenessOptions,
+  isSameHolder,
+  readLeaseSnapshot,
   refreshLeaseFile,
   releaseLeaseFile,
   sessionLeasePath,
@@ -146,6 +148,13 @@ function requireModel(modelRuntime: ModelRuntime, provider: string, modelId: str
     throw new Error(`Unknown model ${provider}:${modelId}`);
   }
   return model;
+}
+
+function requireSelectedModel(registry: ModelRuntime, model: { provider: string; id: string }) {
+  const selected = requireModel(registry, model.provider, model.id);
+  if (!registry.hasConfiguredAuth(model.provider))
+    throw new Error("The selected model requires authentication.");
+  return selected;
 }
 
 /**
@@ -400,6 +409,7 @@ export class SessionSupervisor {
   /** A value copied into memory on cold open is not yet a committed write. */
   private readonly coldArchiveWrites = new Map<string, ArchiveIntent>();
   private readonly ensureRecordInFlight = new Map<string, Promise<ManagedSessionRecord>>();
+  private readonly switchingRetired = new Map<ManagedSessionRecord, number>();
   // An explicit replacement model is private to the operation selecting it.
   private readonly choosingRetiredModel = new Set<string>();
   /** Preserve invocation order so stale touches cannot undo a later rename or removal. */
@@ -450,6 +460,20 @@ export class SessionSupervisor {
     const createOptions: PiCreateAgentSessionOptions = {
       cwd: workspace.path,
       sessionManager,
+      prepareResume: async (manager, registry) => {
+        const file = manager.getSessionFile();
+        if (!file) throw new Error("Cannot switch to a thread without a session file.");
+        const target = this.switchTarget(workspace.workspaceId, file, manager.getSessionId());
+        if (!target) return;
+        await this.checkRetiredSwitch(target, file, manager);
+        const initial = reopenSelection(manager, target.retiredSelection);
+        if (!initial) return { rejectFallback: true };
+        if (initial.model)
+          return {
+            model: requireSelectedModel(registry, initial.model),
+            thinkingLevel: initial.thinkingLevel,
+          };
+      },
       ...(extensionFlagValues && Object.keys(extensionFlagValues).length > 0
         ? { extensionFlagValues: new Map(Object.entries(extensionFlagValues)) }
         : {}),
@@ -1211,12 +1235,25 @@ export class SessionSupervisor {
     sessionRef: SessionRef,
     expect: { readonly lastRunOutcome?: SessionRunOutcome } = {},
   ): Promise<void> {
-    const record = await this.ensureRecord(sessionRef);
+    return this.withArchiveBorrow(sessionRef, (record, session) =>
+      this.archiveIdleRecord(record, session, expect),
+    );
+  }
+
+  private async archiveIdleRecord(
+    record: ManagedSessionRecord,
+    session: AgentSession,
+    expect: { readonly lastRunOutcome?: SessionRunOutcome },
+  ): Promise<void> {
     // Every Stop mark write on its way, including one queued while waiting, must land (or
     // fail) before the checks below; nothing awaits between the last one and the checks.
     for (let write; (write = this.stopMarkWrites.get(sessionKey(record.ref)));) await write;
-    const session = this.requireSession(record);
-    if (record.runtimeMutations > 0 || hasArchiveWork(record, session)) {
+    if (
+      record.session !== session ||
+      record.closed ||
+      record.runtimeMutations > 0 ||
+      hasArchiveWork(record, session)
+    ) {
       throw new Error(
         "The thread is running, waiting, or has queued messages; it was not archived.",
       );
@@ -1238,6 +1275,7 @@ export class SessionSupervisor {
     // mark and writes archivedAt in one serialized step: a completed reply a Stop marked is
     // refused, and no other copy of the mark decides.
     const archivedAt = nowIso();
+    const previous = record.archivedAt;
     this.coldArchiveWrites.delete(sessionKey(record.ref));
     record.archivedAt = archivedAt;
     const archived = await this.catalogs.sessions
@@ -1249,7 +1287,7 @@ export class SessionSupervisor {
           : undefined,
       )
       .catch(() => false);
-    if (!archived && record.archivedAt === archivedAt) record.archivedAt = undefined;
+    if (!archived && record.archivedAt === archivedAt) record.archivedAt = previous;
     await this.persistSnapshot(record);
     if (!archived) throw changed;
     await this.emit(record, sessionUpdatedEvent(record));
@@ -1258,6 +1296,13 @@ export class SessionSupervisor {
 
   async unarchiveSession(sessionRef: SessionRef): Promise<void> {
     await this.updateArchivedState(sessionRef, undefined);
+  }
+
+  // A startup hook can re-enter the driver. Never wait for that hook from
+  // inside itself or dispatch to tools before their final restrictions apply.
+  private checkInputReady(record: ManagedSessionRecord): void {
+    if (record.bindingExtensions || this.ensureRecordInFlight.has(sessionKey(record.ref)))
+      throw new Error("The thread is still opening. Try sending again shortly.");
   }
 
   async sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void> {
@@ -1282,6 +1327,7 @@ export class SessionSupervisor {
       checkOwner();
     }
     if (record.closed) throw new Error("The thread was closed before sending.");
+    this.checkInputReady(record);
     // Counted until the send marks the session busy, so an idle-only archive cannot
     // slip in while it waits for reloads to settle.
     record.sendsSettling += 1;
@@ -1299,6 +1345,7 @@ export class SessionSupervisor {
 
   /** Synchronous until the session counts as busy (promptStarting, or a command running). */
   private async sendReadyMessage(record: ManagedSessionRecord, input: SendInput): Promise<void> {
+    this.checkInputReady(record);
     const session = this.requireSession(record);
     const isExtensionCommand = this.isExtensionCommand(session, input.text);
     if (input.extensionCommandOnly && !isExtensionCommand) {
@@ -1502,6 +1549,7 @@ export class SessionSupervisor {
     messages: readonly SessionQueuedMessage[],
   ): Promise<void> {
     const record = await this.ensureRecord(sessionRef);
+    this.checkInputReady(record);
     this.requireSession(record);
     let accepted = false;
     await this.changeQueue(record, (session) => {
@@ -1790,21 +1838,30 @@ export class SessionSupervisor {
     await this.emit(record, sessionUpdatedEvent(record));
   }
 
-  // Metadata may need Pi's live manager and writer lease. Retire only a
-  // runtime borrowed for that purpose, never one the user explicitly opened.
-  private async withSessionMetadata<T>(
+  // A guard or metadata read may need Pi's live manager and writer lease.
+  // Retire only a runtime borrowed for it, never one the user explicitly opened.
+  private async withArchiveBorrow<T>(
     ref: SessionRef,
-    use: (record: ManagedSessionRecord, manager: SessionManager) => T | Promise<T>,
+    use: (record: ManagedSessionRecord, session: AgentSession) => Promise<T>,
   ): Promise<T> {
     const record = await this.ensureRecord(ref, true);
     const session = this.requireSession(record);
     try {
-      return await this.mutateRuntime(record, async () => use(record, session.sessionManager));
+      return await use(record, session);
     } finally {
       if (record.metadataOnly && record.archivedAt) {
         await this.retireArchivedRuntime(record, session, record.archivedAt, "metadata");
       }
     }
+  }
+
+  private withSessionMetadata<T>(
+    ref: SessionRef,
+    use: (record: ManagedSessionRecord, manager: SessionManager) => T | Promise<T>,
+  ): Promise<T> {
+    return this.withArchiveBorrow(ref, (record) =>
+      this.mutateRuntime(record, async (session) => use(record, session.sessionManager)),
+    );
   }
 
   async renameSession(sessionRef: SessionRef, title: string): Promise<void> {
@@ -2017,6 +2074,8 @@ export class SessionSupervisor {
     if (!choice && this.choosingRetiredModel.has(key))
       throw new Error("The thread is still changing models. Try again shortly.");
     const existing = this.records.get(key);
+    if (existing && this.switchingRetired.has(existing))
+      throw new Error("The thread is still opening. Try again shortly.");
     if (existing && existing.session && !existing.closed) {
       return existing;
     }
@@ -2139,9 +2198,7 @@ export class SessionSupervisor {
               // Resolve only an explicit selection against this workspace.
               // Pi can append the initial choice to a blank file on creation.
               resolveInitialModel: async (registry: ModelRuntime) => {
-                const requested = requireModel(registry, model.provider, model.id);
-                if (!registry.hasConfiguredAuth(model.provider))
-                  throw new Error("The selected model requires authentication.");
+                const requested = requireSelectedModel(registry, model);
                 if (choice) {
                   const auth = await new ModelRegistry(registry).getApiKeyAndHeaders(requested);
                   if (!auth.ok) throw new Error(auth.error);
@@ -2530,13 +2587,21 @@ export class SessionSupervisor {
     if (previousKey !== nextKey) {
       const target = await this.catalogs.sessions.getSession(nextRef);
       if (existingTarget && existingTarget !== record) {
-        for (const listener of existingTarget.listeners) {
-          record.listeners.add(listener);
-        }
+        // As on ordinary reopen, undo Pi's provisional seed on blank branches.
+        if (existingTarget.retiredSelection && existingTarget.sessionFile)
+          await this.checkRetiredSwitch(
+            existingTarget,
+            existingTarget.sessionFile,
+            session.sessionManager,
+          );
         existingTarget.unsubscribeAgent?.();
         existingTarget.unsubscribeAgent = undefined;
         this.cancelPendingHostUiRequests(existingTarget);
         await this.disposeRecordRuntime(existingTarget);
+        if (allowed) this.checkSwitchOwner(existingTarget);
+        for (const listener of existingTarget.listeners) {
+          record.listeners.add(listener);
+        }
       }
       this.records.delete(previousKey);
       record.ref = nextRef;
@@ -2705,6 +2770,52 @@ export class SessionSupervisor {
     }
   }
 
+  private switchTarget(workspaceId: WorkspaceId, file: string, sessionId: string | undefined) {
+    const target = sessionId && this.records.get(sessionKey({ workspaceId, sessionId }));
+    if (target && target.retiredSelection) {
+      if (target.sessionFile !== file) throw new Error("The archived thread changed files.");
+      return target;
+    }
+    // A valid replacement header at a known path must not bypass this guard.
+    for (const record of this.records.values()) {
+      if (record.retiredSelection && record.sessionFile === file)
+        throw new Error("The archived thread changed on disk.");
+    }
+  }
+
+  private checkSwitchOwner(target: ManagedSessionRecord) {
+    // A second close keeps a retired record closed but cancels this switch.
+    if (
+      this.switchingRetired.get(target) !== (target.manualClose ?? 0) ||
+      this.records.get(sessionKey(target.ref)) !== target
+    )
+      throw new Error("The archived thread changed during the switch.");
+  }
+
+  private async checkRetiredSwitch(
+    target: ManagedSessionRecord,
+    file: string,
+    manager?: SessionManager,
+  ) {
+    const current = await this.catalogs.sessions.getSession(target.ref, { fresh: true });
+    await verifyRetiredFile(target.ref, file);
+    const lease = sessionLeasePath(file);
+    const owner = await readLeaseSnapshot(lease);
+    if (!owner || !isSameHolder(owner.info, await this.getLeaseIdentity()))
+      throw new Error("The archived thread lost its writer lease.");
+    this.checkSwitchOwner(target);
+    if (
+      !target.closed ||
+      !target.retiredSelection ||
+      target.sessionFile !== file ||
+      current?.sessionFilePath !== file ||
+      !this.heldLeasePaths.has(lease) ||
+      (manager && manager.getSessionFile() !== file)
+    )
+      throw new Error("The archived thread changed during the switch.");
+    if (manager) this.restoreSelection(target.ref, manager, target.retiredSelection);
+  }
+
   private createCommandContextActions(
     record: ManagedSessionRecord,
   ): ExtensionCommandContextActions {
@@ -2729,21 +2840,31 @@ export class SessionSupervisor {
         // switchSession adopts an arbitrary existing JSONL. Claim it before the
         // runtime opens it, mirroring the reopen path, so this seam can't fork
         // a session another process holds. The rebind then moves our lease.
-        const claimedPath = await this.claimSessionLease(sessionPath);
-        const releaseUnusedClaim = async () => {
-          if (record.leasePath !== claimedPath) {
-            await this.releaseLeasePath(claimedPath);
-          }
-        };
+        const target = this.switchTarget(
+          record.workspace.workspaceId,
+          sessionPath,
+          await readSessionFileId(sessionPath),
+        );
+        if (target) {
+          if (
+            this.switchingRetired.has(target) ||
+            this.ensureRecordInFlight.has(sessionKey(target.ref))
+          )
+            throw new Error("The thread is still opening. Try again shortly.");
+          this.switchingRetired.set(target, target.manualClose ?? 0);
+        }
+        let claimedPath: string | undefined;
         let cancelled: boolean;
         try {
+          claimedPath = await this.claimSessionLease(sessionPath);
+          if (target) await this.checkRetiredSwitch(target, sessionPath);
           ({ cancelled } = await this.requireRuntime(record).switchSession(sessionPath, options));
-        } catch (error) {
-          await releaseUnusedClaim();
-          throw error;
-        }
-        if (cancelled) {
-          await releaseUnusedClaim();
+        } finally {
+          // A cancelled or failed switch never adopted this lease. Release
+          // it before another opener can claim it using our process identity.
+          if (claimedPath && record.leasePath !== claimedPath)
+            await this.releaseLeasePath(claimedPath);
+          if (target) this.switchingRetired.delete(target);
         }
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled };

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import files, { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -2397,6 +2397,8 @@ for (const unavailable of ["provider", "credentials"]) {
     async (t) => {
       const calls: string[] = [];
       const starts: string[] = [];
+      let file = "";
+      let switchError: unknown;
       const h = await fixture(
         t,
         (model) => {
@@ -2404,6 +2406,16 @@ for (const unavailable of ["provider", "credentials"]) {
           return response(model, "ok");
         },
         (pi) => {
+          pi.registerCommand("switch-target", {
+            description: "Switch to the retired thread",
+            handler: async (_, ctx) => {
+              try {
+                await ctx.switchSession(file);
+              } catch (error) {
+                switchError = error;
+              }
+            },
+          });
           pi.on("session_start", (_event, ctx) => {
             starts.push(ctx.model?.id ?? "none");
           });
@@ -2411,6 +2423,7 @@ for (const unavailable of ["provider", "credentials"]) {
       );
       await h.driver.sendUserMessage(h.ref, { text: "first" });
       await h.until(() => h.completions().length === 1);
+      file = h.currentSession().sessionFile!;
       const writer = await openOtherWriter(h);
       await writer.setSessionModel(h.ref, { provider: "z-selected", modelId: "chosen" });
       await writer.closeSession(h.ref);
@@ -2429,11 +2442,22 @@ for (const unavailable of ["provider", "credentials"]) {
       assert.deepEqual(starts, ["scripted"]);
       assert.deepEqual(calls, ["scripted"]);
 
+      const source = await h.driver.createSession({
+        workspaceId: h.ref.workspaceId,
+        path: h.workspacePath,
+      });
+      t.after(() => h.driver.closeSession(source.ref));
+      await h.driver.sendUserMessage(source.ref, { text: "/switch-target" });
+      assert.deepEqual(starts, ["scripted", "scripted"], "no substituted target started");
+      assert.match(String(switchError), /selected model/i);
+      assert.deepEqual(calls, ["scripted"]);
+      await assert.rejects(files.access(file + ".lease"), { code: "ENOENT" });
+
       await writeFile(path, saved);
       await h.driver.openSession(h.ref);
       await h.driver.sendUserMessage(h.ref, { text: "next" });
       await h.until(() => h.completions().length === 2);
-      assert.deepEqual(starts, ["scripted", "chosen"]);
+      assert.deepEqual(starts, ["scripted", "scripted", "chosen"]);
       assert.deepEqual(calls, ["scripted", "chosen"]);
     },
   );
@@ -2745,6 +2769,246 @@ await test(
     assert.match(String(result.reason), /closed while reopening/);
   },
 );
+
+for (const fail of [false, true]) {
+  await test(
+    `reopened tools cannot accept input during ${fail ? "failed" : "successful"} startup`,
+    { timeout: 15000 },
+    async (t) => {
+      const entered = gate(),
+        resume = gate();
+      let starts = 0;
+      let sent = 0;
+      const h = await fixture(
+        t,
+        (m) => {
+          sent++;
+          return response(m, "ok");
+        },
+        (pi) => {
+          pi.on("session_start", async () => {
+            if (++starts !== 2) return;
+            entered.release();
+            await resume.promise;
+            pi.setActiveTools(["read"]);
+          });
+        },
+        undefined,
+        ["read", "edit"],
+      );
+      await retire(h);
+      if (fail) {
+        const { supervisor } = h.driver as unknown as {
+          supervisor: { statMtimeMs: () => Promise<number | undefined> };
+        };
+        t.mock.method(
+          supervisor,
+          "statMtimeMs",
+          async () => {
+            throw new Error("failed baseline");
+          },
+          { times: 1 },
+        );
+      }
+      const opening = h.driver.openSession(h.ref);
+      await entered.promise;
+      try {
+        await assert.rejects(h.driver.sendUserMessage(h.ref, { text: "too early" }), /opening/);
+        const now = new Date().toISOString();
+        await assert.rejects(
+          h.driver.replaceQueuedMessages(h.ref, [
+            { id: "e", mode: "followUp", text: "also early", createdAt: now, updatedAt: now },
+          ]),
+          /opening/,
+        );
+        await h.driver.cancelCurrentRun(h.ref);
+      } finally {
+        resume.release();
+        if (fail) await assert.rejects(opening, /failed baseline/);
+        else await opening;
+      }
+      assert.equal(sent, 0);
+      if (!fail) {
+        assert.deepEqual(h.currentSession().getActiveToolNames(), ["read"]);
+        await h.driver.sendUserMessage(h.ref, { text: "ready" });
+        assert.equal(sent, 1);
+      }
+    },
+  );
+}
+
+for (const branch of ["populated", "root", "empty"]) {
+  await test(
+    `switchSession builds the retired ${branch} context before session_start`,
+    { timeout: 15000 },
+    async (t) => {
+      let file = "";
+      let startupLeaf: string | null | undefined;
+      const h = await fixture(
+        t,
+        (model) => response(model, "ok"),
+        (pi) => {
+          pi.registerCommand("switch-target", {
+            description: "Switch to the retired thread",
+            handler: async (_, ctx) => {
+              await ctx.switchSession(file);
+            },
+          });
+          pi.on("session_start", (_, ctx) => {
+            if (ctx.sessionManager.getSessionFile() === file)
+              startupLeaf = ctx.sessionManager.getLeafId();
+          });
+        },
+      );
+      const manager = h.currentSession().sessionManager;
+      file = manager.getSessionFile()!;
+      await h.driver.setSessionModel(h.ref, { provider: "z-selected", modelId: "chosen" });
+      await h.driver.setSessionThinkingLevel(h.ref, "high");
+      if (branch === "populated") {
+        await h.driver.sendUserMessage(h.ref, { text: "first" });
+        await h.until(() => h.completions().length === 1);
+      }
+      const leaf = branch === "root" ? null : manager.getLeafId();
+      const history = h.currentSession().messages.slice();
+      await h.driver.sendUserMessage(h.ref, { text: "different branch" });
+      await h.until(() => h.completions().length === (branch === "populated" ? 2 : 1));
+      if (leaf === null) manager.resetLeaf();
+      else manager.branch(leaf);
+      await retire(h);
+      const before = await h.driver.getTranscript(h.ref);
+      const source = await h.driver.createSession({
+        workspaceId: h.ref.workspaceId,
+        path: h.workspacePath,
+      });
+      await h.driver.sendUserMessage(source.ref, { text: "/switch-target" });
+      assert.equal(h.currentSession().sessionId, h.ref.sessionId);
+      assert.equal(startupLeaf, leaf);
+      assert.equal(h.currentSession().sessionManager.getLeafId(), leaf);
+      assert.equal(h.currentSession().model?.id, "chosen");
+      assert.equal(h.currentSession().thinkingLevel, "high");
+      assert.deepEqual(h.currentSession().messages, history);
+      assert.deepEqual(await h.driver.getTranscript(h.ref), before);
+    },
+  );
+}
+
+for (const change of [
+  "path",
+  "id",
+  "catalog",
+  "lease",
+  "foreign lease",
+  "model",
+  "close",
+  "close during adoption",
+]) {
+  await test(
+    `switchSession refuses a retired target with changed ${change}`,
+    { timeout: 15000 },
+    async (t) => {
+      let file = "";
+      let refusal: unknown;
+      let starts = 0;
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        (pi) => {
+          pi.registerCommand("switch-target", {
+            description: "Switch to the retired thread",
+            handler: async (_, ctx) => {
+              try {
+                await ctx.switchSession(file);
+              } catch (error) {
+                refusal = error;
+              }
+            },
+          });
+          pi.on("session_start", () => {
+            starts++;
+          });
+        },
+        (s) => (storage = s),
+      );
+      file = h.currentSession().sessionFile!;
+      if (change === "model")
+        await h.driver.setSessionModel(h.ref, { provider: "z-selected", modelId: "chosen" });
+      await retire(h);
+      const source = await h.driver.createSession({
+        workspaceId: h.ref.workspaceId,
+        path: h.workspacePath,
+      });
+      t.after(() => h.driver.closeSession(source.ref));
+      const copy = join(h.root, "other.jsonl");
+      if (change === "path") {
+        await files.copyFile(file, copy);
+        file = copy;
+      } else if (change === "id") {
+        await writeFile(file, (await readFile(file, "utf8")).replace(h.ref.sessionId, "other"));
+      } else if (change === "catalog") {
+        const row = await storage.sessions.getSession(h.ref);
+        assert.ok(row);
+        await storage.sessions.upsertSession({ ...row, sessionFilePath: copy });
+      } else if (change === "close") {
+        const get = storage.sessions.getSession;
+        t.mock.method(storage.sessions, "getSession", async (...args: Parameters<typeof get>) => {
+          const row = await get(...args);
+          if (args[0].sessionId === h.ref.sessionId && args[1]?.fresh)
+            await h.driver.closeSession(h.ref);
+          return row;
+        });
+      } else if (change === "close during adoption") {
+        const { supervisor } = h.driver as unknown as {
+          supervisor: { disposeRecordRuntime: (record: { ref: typeof h.ref }) => Promise<void> };
+        };
+        const dispose = supervisor.disposeRecordRuntime.bind(supervisor);
+        t.mock.method(
+          supervisor,
+          "disposeRecordRuntime",
+          async (record: { ref: typeof h.ref }) => {
+            await dispose(record);
+            if (record.ref.sessionId === h.ref.sessionId) await h.driver.closeSession(h.ref);
+          },
+          { times: 1 },
+        );
+      } else if (change === "model") {
+        const path = join(h.root, "agent", "models.json");
+        const config = JSON.parse(await readFile(path, "utf8")) as {
+          providers: Record<string, unknown>;
+        };
+        delete config.providers["z-selected"];
+        await writeFile(path, JSON.stringify(config));
+      } else {
+        const managerOpen = SessionManager.open;
+        const { supervisor } = h.driver as unknown as {
+          supervisor: { heldLeasePaths: Set<string> };
+        };
+        t.mock.method(
+          SessionManager,
+          "open",
+          (path: string) => {
+            if (change === "lease") supervisor.heldLeasePaths.delete(path + ".lease");
+            else {
+              const lease = JSON.parse(readFileSync(path + ".lease", "utf8")) as Record<
+                string,
+                unknown
+              >;
+              writeFileSync(path + ".lease", JSON.stringify({ ...lease, token: "foreign" }));
+            }
+            return managerOpen(path);
+          },
+          { times: 1 },
+        );
+      }
+      await h.driver.sendUserMessage(source.ref, { text: "/switch-target" });
+      assert.match(String(refusal), change === "model" ? /Unknown model/ : /archived thread/);
+      assert.equal(starts, 2);
+      if (change === "foreign lease")
+        assert.match(await readFile(file + ".lease", "utf8"), /foreign/);
+      else await assert.rejects(files.access(file + ".lease"), { code: "ENOENT" });
+    },
+  );
+}
 
 await test(
   "switchSession restricts tools to the retired target before and after extension startup",
@@ -3089,6 +3353,70 @@ for (const race of ["archive", "close", "archive then close", "archive then remo
         assert.deepEqual(calls, []);
         assert.equal(starts, 1, "no stale reopen");
       }
+    },
+  );
+}
+
+for (const action of ["mismatch", "stop", "open", "send"]) {
+  await test(
+    `refused guarded archive releases only its own metadata borrow after ${action}`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (m) => response(m, "done"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      await h.driver.sendUserMessage(h.ref, { text: "first" });
+      await h.until(() => h.completions().length === 1);
+      const reply = h.currentSession().sessionManager.getLeafId();
+      assert.ok(reply);
+      await retire(h);
+      const row = await storage.sessions.getSession(h.ref);
+      assert.ok(row?.sessionFilePath && row.archivedAt);
+      const lease = row.sessionFilePath + ".lease";
+      if (action === "mismatch") {
+        await assert.rejects(
+          h.driver.archiveSessionIfIdle(h.ref, { lastRunOutcome: "failed" }),
+          /last run changed/,
+        );
+      } else {
+        await storage.sessions.setStoppedReplyId(h.ref, reply);
+        const entered = gate(),
+          resume = gate();
+        const archive = storage.sessions.archiveSessionUnlessStopped;
+        t.mock.method(
+          storage.sessions,
+          "archiveSessionUnlessStopped",
+          async (...args: Parameters<typeof archive>) => {
+            const result = await archive(...args);
+            entered.release();
+            await resume.promise;
+            return result;
+          },
+        );
+        const pending = h.driver.archiveSessionIfIdle(h.ref, { lastRunOutcome: "completed" });
+        try {
+          await entered.promise;
+          if (action === "open") await h.driver.openSession(h.ref);
+          if (action === "send") await h.driver.sendUserMessage(h.ref, { text: "keep working" });
+        } finally {
+          resume.release();
+          await assert.rejects(pending, /last run changed/);
+        }
+      }
+      const { supervisor } = h.driver as unknown as {
+        supervisor: { records: Map<string, { archiveShutdown?: Promise<void> }> };
+      };
+      await [...supervisor.records.values()][0]?.archiveShutdown;
+      if (action === "open" || action === "send") await files.access(lease);
+      else await assert.rejects(files.access(lease), { code: "ENOENT" });
+      assert.equal(
+        (await storage.sessions.getSession(h.ref))?.archivedAt,
+        action === "send" ? undefined : row.archivedAt,
+      );
     },
   );
 }

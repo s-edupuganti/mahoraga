@@ -21,6 +21,14 @@ export type PiModelInfo = NonNullable<CreateAgentSessionOptions["model"]>;
 
 export interface PiCreateAgentSessionOptions extends CreateAgentSessionOptions {
   readonly resourceLoaderOptions?: PiResourceLoaderOptions;
+  /** Pi opens a new manager on switch. Select its branch before it builds context. */
+  readonly prepareResume?: (
+    manager: SessionManager,
+    modelRuntime: ModelRuntime,
+  ) => Promise<
+    | (Pick<CreateAgentSessionOptions, "model" | "thinkingLevel"> & { rejectFallback?: true })
+    | undefined
+  >;
   /** Extension flag values, applied by pi once the services load the extensions that registered them. */
   readonly extensionFlagValues?: CreateAgentSessionServicesOptions["extensionFlagValues"];
   /**
@@ -130,18 +138,30 @@ async function createAgentSessionResultWithNpmFallback(
   options?: PiCreateAgentSessionOptions,
 ): Promise<CreateAgentSessionRuntimeResult> {
   const services = await createAgentSessionServicesWithNpmFallback(cwd, agentDir, options);
-  const model = options?.model ?? (await options?.resolveInitialModel?.(services.modelRuntime));
+  const resume = await options?.prepareResume?.(sessionManager, services.modelRuntime);
+  const model =
+    resume?.model ??
+    options?.model ??
+    (await options?.resolveInitialModel?.(services.modelRuntime));
+  const thinkingLevel = resume?.thinkingLevel ?? options?.thinkingLevel;
+  const result = await createAgentSessionFromServices({
+    services,
+    sessionManager,
+    ...(options?.sessionStartEvent ? { sessionStartEvent: options.sessionStartEvent } : {}),
+    ...(model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(options?.scopedModels ? { scopedModels: options.scopedModels } : {}),
+    ...(options?.tools ? { tools: options.tools } : {}),
+    ...(options?.customTools ? { customTools: options.customTools } : {}),
+  });
+  // A populated branch can name a model selected by another writer. Only
+  // Pi resolves that selection, but a substitute must never reach startup.
+  if (resume?.rejectFallback && result.modelFallbackMessage !== undefined) {
+    result.session.dispose();
+    throw new Error("The selected model is unavailable. Check its provider and authentication.");
+  }
   return {
-    ...(await createAgentSessionFromServices({
-      services,
-      sessionManager,
-      ...(options?.sessionStartEvent ? { sessionStartEvent: options.sessionStartEvent } : {}),
-      ...(model ? { model } : {}),
-      ...(options?.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
-      ...(options?.scopedModels ? { scopedModels: options.scopedModels } : {}),
-      ...(options?.tools ? { tools: options.tools } : {}),
-      ...(options?.customTools ? { customTools: options.customTools } : {}),
-    })),
+    ...result,
     services,
     diagnostics: services.diagnostics,
   };
@@ -158,6 +178,7 @@ export async function createAgentSessionRuntimeWithNpmFallback(
     agentDir: _optionAgentDir,
     sessionManager: _optionSessionManager,
     sessionStartEvent: _optionSessionStartEvent,
+    prepareResume,
     resourceLoaderOptions: stableResourceLoaderOptions,
     model: initialModel,
     resolveInitialModel: initialModelResolver,
@@ -171,6 +192,9 @@ export async function createAgentSessionRuntimeWithNpmFallback(
       useInitialSessionOptions = false;
       return createAgentSessionResultWithNpmFallback(runtimeCwd, runtimeAgentDir, sessionManager, {
         ...stableOptions,
+        ...(!includeInitialSessionOptions && sessionStartEvent?.reason === "resume" && prepareResume
+          ? { prepareResume }
+          : {}),
         ...(stableResourceLoaderOptions
           ? { resourceLoaderOptions: stableResourceLoaderOptions }
           : {}),
