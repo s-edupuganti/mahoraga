@@ -886,6 +886,17 @@ export class DesktopAppStore {
     this.scheduleOrchestrationSupervision();
   }
 
+  /** Leaves a lasting error in a thread about something the app did there on its own. */
+  async tellThread(sessionRef: SessionRef, message: string): Promise<void> {
+    await this.initialize();
+    await this.handleSessionEvent({
+      type: "hostUiRequest",
+      sessionRef,
+      timestamp: new Date().toISOString(),
+      request: { kind: "notify", requestId: randomUUID(), message, level: "error" },
+    });
+  }
+
   async emitTestSessionEvent(event: SessionDriverEvent): Promise<void> {
     await this.initialize();
     await this.handleSessionEvent(event);

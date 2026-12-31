@@ -388,8 +388,14 @@ function fakeWindow(opened: Rectangle = FULL) {
   let fullScreen = false;
   let minimized = false;
   let overFullScreen: boolean | undefined;
-  let closed: (() => void) | undefined;
+  const closed = new Set<() => void>();
   const sent: unknown[] = [];
+  const close = () => {
+    destroyed = true;
+    const listeners = [...closed];
+    closed.clear();
+    for (const listener of listeners) listener();
+  };
   const window = {
     isDestroyed: () => destroyed,
     isMinimized: () => minimized,
@@ -414,16 +420,9 @@ function fakeWindow(opened: Rectangle = FULL) {
     },
     setFullScreenable: () => undefined,
     setWindowButtonVisibility: () => undefined,
-    once: (_event: string, listener: () => void) => {
-      closed = listener;
-    },
-    off: () => {
-      closed = undefined;
-    },
-    destroy: () => {
-      destroyed = true;
-      closed?.();
-    },
+    once: (_event: string, listener: () => void) => closed.add(listener),
+    off: (_event: string, listener: () => void) => closed.delete(listener),
+    destroy: () => close(),
     webContents: {
       isDestroyed: () => destroyed,
       isCrashed: () => false,
@@ -445,26 +444,43 @@ function fakeWindow(opened: Rectangle = FULL) {
     setMinimized: (next: boolean) => {
       minimized = next;
     },
-    close: () => {
-      destroyed = true;
-      closed?.();
-    },
+    close,
   };
 }
 
 function createBar(windowsShowing: (sessionId: string) => readonly BrowserWindow[]) {
   /** Every window that was opened only to be a bar. */
   const own: ReturnType<typeof fakeWindow>[] = [];
+  /** The full windows that threads got instead, and how to make the page of each window fail. */
+  const full: ReturnType<typeof fakeWindow>[] = [];
+  const fail = new Map<ReturnType<typeof fakeWindow>, (reason: string) => void>();
+  const said: unknown[] = [];
+  const log: string[] = [];
   const openedThreads: unknown[] = [];
   const stoppedThreads: unknown[] = [];
   const bar = createScreenBar({
-    windowsShowing: ({ sessionId }) => windowsShowing(sessionId),
+    windowsShowing: ({ sessionId }) => [
+      ...windowsShowing(sessionId),
+      ...(sessionId === "one" ? full.filter((fake) => !fake.isGone()) : []).map(
+        ({ window }) => window,
+      ),
+    ],
     workAreaOf: () => ({ x: 0, y: 25, width: 1512, height: 900 }),
-    openOwn: (bounds) => {
+    openOwn: (bounds, failed) => {
       const fake = fakeWindow(bounds);
       own.push(fake);
+      fail.set(fake, failed);
       return fake.window;
     },
+    openFull: (sessionRef, failed) => {
+      expect(sessionRef).toEqual(first);
+      const fake = fakeWindow();
+      full.push(fake);
+      fail.set(fake, failed);
+      return fake.window;
+    },
+    tellThread: async (sessionRef, message) => void said.push([sessionRef, message]),
+    log: (error) => log.push(error),
     openThread: async (sessionRef) => void openedThreads.push(sessionRef),
     stopThread: async (sessionRef) => void stoppedThreads.push(sessionRef),
   });
@@ -481,7 +497,20 @@ function createBar(windowsShowing: (sessionId: string) => readonly BrowserWindow
   };
   bar.stateChanged(appState());
   const ownOpen = () => own.filter((fake) => !fake.isGone());
-  return { bar, act, own, ownOpen, openedThreads, stoppedThreads, press, threadIn };
+  /** Its page asks what to show, as every page does at its start. */
+  const start = ({ window }: Pick<ReturnType<typeof fakeWindow>, "window">) => bar.stateFor(window);
+  const failLast = (windows: typeof own, reason = "its page ended: crashed") => {
+    const last = windows.at(-1)!;
+    fail.get(last)!(reason);
+    expect(last.isGone()).toBe(true);
+    // A crash during a load is told of twice.
+    fail.get(last)!(reason);
+  };
+  return {
+    ...{ bar, act, own, ownOpen, openedThreads, stoppedThreads, press, threadIn },
+    ...{ full, said, log, start, failLast },
+    tellLate: (fake: (typeof own)[number]) => fail.get(fake)!("its page did not load"),
+  };
 }
 
 function setUp(showing = first) {
@@ -851,6 +880,109 @@ test.describe("with a clock the test moves", () => {
     mock.timers.tick(1);
     expect(now()).toEqual(AT_REST);
   });
+
+  test("a bar whose page fails is tried three times with a pause, then its thread gets a full window", () => {
+    const { bar, act, own, ownOpen, full, log, failLast, stoppedThreads } = setUp(second);
+    act();
+    for (let tries = 1; tries <= 3; tries += 1) {
+      expect(own).toHaveLength(tries);
+      failLast(own);
+      act(first, `more-${tries}`);
+      mock.timers.tick(999);
+      expect(ownOpen()).toEqual([]);
+      expect(full).toEqual([]);
+      mock.timers.tick(1);
+    }
+    expect(own).toHaveLength(3);
+    expect(full).toHaveLength(1);
+    expect(log).toHaveLength(3);
+    expect(log[0]).toContain("its page ended: crashed");
+    // It stays full, and nothing else opens however long the thread goes on.
+    bar.stateFor(full[0]!.window);
+    act(first, "later");
+    mock.timers.tick(60_000);
+    expect(full[0]!.now()).toEqual(AT_REST);
+    expect([own.length, full.length]).toEqual([3, 1]);
+    expect(stoppedThreads).toEqual([]);
+  });
+
+  test("one failure and then a good start is a bar like any other", async () => {
+    const { act, own, ownOpen, full, start, failLast, press, stoppedThreads } = setUp(second);
+    act();
+    start(own[0]!);
+    failLast(own);
+    mock.timers.tick(1_000);
+    expect(ownOpen()).toHaveLength(1);
+    start(own[1]!);
+    mock.timers.tick(20_000);
+    expect(ownOpen()).toEqual([own[1]]);
+    expect(full).toEqual([]);
+    await press(own[1]!).stop();
+    expect(stoppedThreads).toEqual([first]);
+  });
+
+  test("a page that never starts is not waited for again", () => {
+    const { act, own, ownOpen, full, log } = setUp(second);
+    act();
+    mock.timers.tick(14_999);
+    expect(ownOpen()).toHaveLength(1);
+    mock.timers.tick(1);
+    expect(ownOpen()).toEqual([]);
+    mock.timers.tick(1_000);
+    expect(own).toHaveLength(1);
+    expect(full).toHaveLength(1);
+    expect(log).toEqual([expect.stringContaining("did not start in time")]);
+  });
+
+  test("a bar that went as it should is no failure, and a window that shows the thread needs none", () => {
+    const { one, open, bar, act, own, full, log, failLast, tellLate } = setUpTwo();
+    open.set(one, "other");
+    act(first);
+    bar.sessionEvent(failed(first));
+    tellLate(own[0]!);
+    mock.timers.tick(60_000);
+    expect(log).toEqual([]);
+    act(first);
+    failLast(own);
+    open.set(one, "one");
+    bar.windowsChanged();
+    expect(one.now().onTop).toBe(true);
+    mock.timers.tick(60_000);
+    expect(own).toHaveLength(2);
+    expect(full).toEqual([]);
+  });
+
+  for (const lost of ["fails", "is closed"] as const) {
+    test(`a thread whose full window ${lost} twice is stopped, and says why`, async () => {
+      const app = setUp(second);
+      const { bar, act, own, full, said, stoppedThreads, start, failLast } = app;
+      act();
+      for (let tries = 0; tries < 3; tries += 1) {
+        failLast(own);
+        mock.timers.tick(1_000);
+      }
+      for (let tries = 1; tries <= 2; tries += 1) {
+        expect(full).toHaveLength(tries);
+        expect(stoppedThreads).toEqual([]);
+        if (lost === "fails") failLast(full, "its page did not load");
+        else {
+          start(full.at(-1)!);
+          full.at(-1)!.close();
+          bar.windowsChanged();
+        }
+        mock.timers.tick(1_000);
+      }
+      act(first, "still");
+      expect(stoppedThreads).toEqual([first]);
+      bar.sessionEvent(failed(first));
+      // The clock of the test stands still for `expect.poll` too.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(said).toEqual([[first, expect.stringContaining("stopped the thread")]]);
+      // Below a minute in all, as the time limit of the test hears this clock too.
+      mock.timers.tick(20_000);
+      expect([own.length, full.length, stoppedThreads.length]).toEqual([3, 2, 1]);
+    });
+  }
 
   test("each thread has its own second to come back to the screen", () => {
     const { one, two, bar, act } = setUpTwo();

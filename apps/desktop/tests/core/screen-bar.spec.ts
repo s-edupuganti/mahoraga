@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -184,6 +184,11 @@ async function start(level: string, steps: readonly ScriptedReply[], held?: numb
     },
     launch,
     letReply,
+    log: async () => {
+      const logs = join(userDataDir, "logs");
+      const names = await readdir(logs);
+      return (await Promise.all(names.map((name) => readFile(join(logs, name), "utf8")))).join("");
+    },
     /** The run got as far as the held reply. */
     replyHeld: () => expect.poll(() => replyWaits).toBe(true),
     finishCommand: (name: string) => writeFile(join(workspace, name), ""),
@@ -540,6 +545,124 @@ test("Stop from a page that still shows an earlier bar stops no other thread, an
     await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
     await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
     await app.expectBack();
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+/** Makes the pages that open from now on fail, and counts the small windows that were tried. */
+async function breakPages(
+  { electronApp }: DesktopHarness,
+  broken: { readonly how: "crash" | "do not load"; readonly pages: "bars" | "all" },
+) {
+  await electronApp.evaluate(({ app }, { how, pages }) => {
+    const tried = { bars: 0 };
+    Object.assign(globalThis, { __triedPages: tried });
+    app.on("web-contents-created", (_event, contents) => {
+      contents.on("did-start-navigation", ({ url, isMainFrame, isSameDocument }) => {
+        if (!isMainFrame || isSameDocument) return;
+        const isBar = url.includes("screen-bar.html");
+        if (isBar) tried.bars += 1;
+        if (!isBar && pages === "bars") return;
+        if (how === "crash") contents.once("dom-ready", () => contents.forcefullyCrashRenderer());
+        else setImmediate(() => contents.stop());
+      });
+    });
+  }, broken);
+  return () =>
+    electronApp.evaluate(
+      () => (globalThis as unknown as { __triedPages: { bars: number } }).__triedPages.bars,
+    );
+}
+
+test("a bar of its own comes back after one crash, and its Stop works", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT]);
+  try {
+    const { id } = await ownBar(app.harness, "Hidden thread");
+    await app.harness.electronApp.evaluate(
+      ({ BrowserWindow }, window) =>
+        BrowserWindow.fromId(window)!.webContents.forcefullyCrashRenderer(),
+      id,
+    );
+    await expect
+      .poll(() =>
+        app.harness.electronApp.evaluate(({ BrowserWindow }, old) => {
+          return BrowserWindow.getAllWindows().some((window) => window.id === old);
+        }, id),
+      )
+      .toBe(false);
+    const { page } = await ownBar(app.harness, "Hidden thread");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+for (const how of ["crash", "do not load"] as const) {
+  test(`when bars of its own ${how}, a thread gets a full window with its Stop`, async () => {
+    test.setTimeout(120_000);
+    const app = await start("drive", [LOOK, LIVE, ACT], 2);
+    const { electronApp } = app.harness;
+    try {
+      const tried = await breakPages(app.harness, { how, pages: "bars" });
+      await createNamedThread(app.page, "Hidden thread");
+      await app.send("Open Calculator.");
+      await app.replyHeld();
+      await selectSession(app.page, "Screen thread");
+      app.letReply();
+      await app.actionArrived();
+
+      const others = () =>
+        electronApp
+          .windows()
+          .filter((page) => page !== app.page && page.url().includes("index.html"));
+      await expect.poll(() => others().length, { timeout: 20_000 }).toBe(1);
+      const full = others()[0]!;
+      await expect(full.locator(".chat-header__title")).toHaveText("Hidden thread");
+      expect(await tried()).toBe(3);
+      // The window someone reads in is left alone.
+      await expect(app.page.locator(".chat-header__title")).toHaveText("Screen thread");
+      await full.getByTestId("send").click();
+      await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+      expect(await tried()).toBe(3);
+      expect(others()).toHaveLength(1);
+    } finally {
+      app.letReply();
+      await app.close();
+    }
+  });
+}
+
+test("a thread for which no Stop can be shown at all is stopped, and says why", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT], 2);
+  try {
+    const tried = await breakPages(app.harness, { how: "crash", pages: "all" });
+    await createNamedThread(app.page, "Hidden thread");
+    await app.send("Open Calculator.");
+    await app.replyHeld();
+    await selectSession(app.page, "Screen thread");
+    app.letReply();
+    await app.actionArrived();
+    await expect.poll(() => statusOf(app.page, "Hidden thread"), { timeout: 30_000 }).toBe("idle");
+    expect(await tried()).toBe(3);
+    await expect.poll(() => app.harness.electronApp.windows()).toEqual([app.page]);
+    // One line for each window that failed, with the reason, and one for the stop.
+    const log = await app.log();
+    const failures = (what: string) =>
+      log.match(new RegExp(` app\\.error from=screen-bar error="A ${what} .*its page `, "g"));
+    expect(failures("bar")).toHaveLength(3);
+    expect(failures("full window")).toHaveLength(2);
+    expect(log.match(/ app\.error from=screen-bar .*the thread is stopped/g)).toHaveLength(1);
+    await selectSession(app.page, "Hidden thread");
+    await expect(app.page.getByTestId("transcript")).toContainText(
+      "Mahoraga could not keep a Stop button for this thread in sight while it used your screen, so it stopped the thread.",
+    );
   } finally {
     app.letReply();
     await app.close();
