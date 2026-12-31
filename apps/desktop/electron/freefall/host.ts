@@ -261,7 +261,7 @@ export function readToken(tokenPath: string): string | undefined {
 
 // Turnover can disqualify a reply. Unchanged files cannot prove that the
 // same app is connected. Older releases have no token file at all.
-export function stamp(file: string): string | undefined {
+function stamp(file: string): string | undefined {
   try {
     const info = statSync(file, { bigint: true, throwIfNoEntry: false });
     return info && `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;

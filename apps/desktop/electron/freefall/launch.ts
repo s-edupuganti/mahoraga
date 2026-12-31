@@ -1,10 +1,10 @@
 /** Sends requests to one launch of Freefall, and never to the next one on the same port. */
 import { randomBytes } from "node:crypto";
-import { createConnection } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { controlFile, readToken, stamp } from "./host";
+import { controlFile, readToken } from "./host";
 
-/** For pinning as a whole, and for each request after it. */
+/** For pinning as a whole, and for each request after it with its proof. */
 const LIMIT_MS = 5_000;
 const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
 
@@ -20,7 +20,7 @@ export type LaunchAnswer =
   | { readonly kind: "answered"; readonly reply: Reply }
   /** Another launch has the port. It did nothing. */
   | { readonly kind: "refused" }
-  /** This launch is over or cannot be reached, so nothing was written. */
+  /** Nothing was written: this launch is over, or could not be shown to be the one at the port. */
   | { readonly kind: "not-sent" }
   /** It may have arrived. */
   | { readonly kind: "no-answer" };
@@ -53,15 +53,16 @@ export type LaunchPin =
         | "no-answer";
     };
 
+/** Lists the tasks. A version without the check gets the same read from us every few seconds. */
+const QUESTION = { op: "tasks" } as const;
+
 /**
- * Pins the launch of Freefall that answers now, for one piece of work. Two things then keep a
- * request from the next launch.
+ * Pins the launch of Freefall that answers now, for one piece of work.
  *
- * - Freefall makes a secret at each launch and refuses any other before it looks at the request.
- *   Ours is read once, here, and lives only in this call: it is in no result, error or log.
- * - Each launch makes a new socket file, and an old one never comes back. So if it is still the
- *   same once connected, the connection is to this launch, and only then is anything written. This
- *   covers a next launch that checks no secret, such as an older version.
+ * Freefall makes a secret at each launch, and from 0.4.0 it refuses any other before it looks at a
+ * request. Ours is read once, here, and lives only in this call: it is in no result, error or log.
+ * That alone keeps a request from a next launch which checks too, but not from an older version,
+ * which would take any secret. So each request also needs a proof, see `throughLaunch`.
  *
  * A reconnect of Freefall's app within one launch does not show from here.
  */
@@ -69,46 +70,76 @@ export async function pinLaunch(
   port: number,
   { home = homedir() }: { readonly home?: string } = {},
 ): Promise<LaunchPin> {
+  const limit = startLimit();
   if (!Number.isInteger(port)) return { bound: false, why: "no-answer" };
   const socketPath = controlFile(home, port, "sock");
-  const secretPath = controlFile(home, port, "token");
-  const socketFile = stamp(socketPath);
-  if (!socketFile) return { bound: false, why: "no-answer" };
-  const ask = (token: string, request: Look | { readonly op: "stop" }, signal: AbortSignal) =>
-    exchange(socketPath, socketFile, token, request, signal);
+  const secret = readToken(controlFile(home, port, "token"));
 
-  return withLimit(async (signal): Promise<LaunchPin> => {
-    // Whether it checks is found out by asking, with a secret that nobody has. That is safe: one
-    // that checks turns it down unread, and for one that does not, it is the same read that it gets
-    // from us every few seconds.
-    const stranger = await ask(randomBytes(32).toString("hex"), { op: "tasks" }, signal);
-    if (stranger.kind === "answered" && !("error" in stranger.reply))
+  const stranger = connect(socketPath, limit);
+  const known = connect(socketPath, limit);
+  try {
+    const refusal = await stranger.ask(QUESTION, noSecret());
+    if (refusal.kind === "answered" && !("error" in refusal.reply))
       return { bound: false, why: "checks-no-secret" };
-    if (stranger.kind !== "refused") return { bound: false, why: "no-answer" };
-
-    const secret = readToken(secretPath);
+    if (refusal.kind !== "refused") return { bound: false, why: "no-answer" };
     if (!secret) return { bound: false, why: "no-secret" };
-    const known = await ask(secret, { op: "tasks" }, signal);
-    if (known.kind === "refused") return { bound: false, why: "another-secret" };
-    if (known.kind !== "answered" || !("value" in known.reply && Array.isArray(known.reply.value)))
-      return { bound: false, why: "no-answer" };
+    const answer = await known.ask(QUESTION, secret);
+    if (answer.kind === "refused") return { bound: false, why: "another-secret" };
+    if (!isList(answer)) return { bound: false, why: "no-answer" };
+  } finally {
+    stranger.close();
+    known.close();
+    limit.end();
+  }
 
-    let stop: Promise<"asked" | "unconfirmed"> | undefined;
-    const launch: PinnedLaunch = Object.freeze({
-      port,
-      look: async (request: Look, caller: AbortSignal): Promise<LaunchAnswer> => {
-        const look = copyLook(request);
-        if (!look) return { kind: "not-sent" };
-        return withLimit((limit) => ask(secret, look, AbortSignal.any([caller, limit])));
-      },
-      askToStopAll: () =>
-        (stop ??= withLimit(async (limit) => {
-          const answer = await ask(secret, { op: "stop" }, limit);
-          return answer.kind === "answered" && isStopped(answer.reply) ? "asked" : "unconfirmed";
-        })),
-    });
-    return { bound: true, launch };
+  let stop: Promise<"asked" | "unconfirmed"> | undefined;
+  const launch: PinnedLaunch = Object.freeze({
+    port,
+    look: async (request: Look, caller: AbortSignal): Promise<LaunchAnswer> => {
+      const look = copyLook(request);
+      return look ? throughLaunch(socketPath, secret, look, caller) : { kind: "not-sent" };
+    },
+    askToStopAll: () =>
+      (stop ??= throughLaunch(socketPath, secret, { op: "stop" }).then((answer) =>
+        answer.kind === "answered" && isStopped(answer.reply) ? "asked" : "unconfirmed",
+      )),
   });
+  return { bound: true, launch };
+}
+
+/**
+ * Sends one request to the launch that made this secret, or to nobody.
+ *
+ * Freefall reads one line from each connection, so nothing can be asked on the one that carries the
+ * request. Two more are therefore made right after it, before anything else can happen here. On
+ * them a wrong secret must be refused, and then ours accepted. Together only the pinned launch does
+ * both, so it still had the port after the request's own connection was made. It had it before, and
+ * a launch that has ended does not come back: the request's connection is to it.
+ */
+async function throughLaunch(
+  socketPath: string,
+  secret: string,
+  request: Look | { readonly op: "stop" },
+  caller?: AbortSignal,
+): Promise<LaunchAnswer> {
+  const limit = startLimit(caller);
+  const own = connect(socketPath, limit);
+  const stranger = connect(socketPath, limit);
+  const known = connect(socketPath, limit);
+  try {
+    if ((await stranger.ask(QUESTION, noSecret())).kind !== "refused") return { kind: "not-sent" };
+    if (!isList(await known.ask(QUESTION, secret))) return { kind: "not-sent" };
+    return await own.ask(request, secret);
+  } finally {
+    for (const connection of [own, stranger, known]) connection.close();
+    limit.end();
+  }
+}
+
+const noSecret = () => randomBytes(32).toString("hex");
+
+function isList(answer: LaunchAnswer): boolean {
+  return answer.kind === "answered" && "value" in answer.reply && Array.isArray(answer.reply.value);
 }
 
 /** Only the fields we know, each read once and now: the caller's object can change while this waits
@@ -128,60 +159,72 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function withLimit<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const limit = new AbortController();
-  const timer = setTimeout(() => limit.abort(), LIMIT_MS);
-  try {
-    return await run(limit.signal);
-  } finally {
-    clearTimeout(timer);
-  }
+interface Limit {
+  /** Whether the time is up or the caller has gone. The clock decides, since a timer can be late. */
+  over(): boolean;
+  /** Aborted then too, at the latest when a timer can run. */
+  readonly signal: AbortSignal;
+  end(): void;
 }
 
-/** One request on a connection of its own: Freefall reads one line from each. */
-function exchange(
-  socketPath: string,
-  socketFile: string,
-  token: string,
-  request: Look | { readonly op: "stop" },
-  signal: AbortSignal,
-): Promise<LaunchAnswer> {
-  const line = `${JSON.stringify({ ...request, token })}\n`;
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve({ kind: "not-sent" });
-    let written = false;
-    const socket = createConnection(socketPath);
-    const finish = (answer: LaunchAnswer) => {
-      signal.removeEventListener("abort", fail);
+function startLimit(caller?: AbortSignal): Limit {
+  const until = performance.now() + LIMIT_MS;
+  const timeUp = new AbortController();
+  const timer = setTimeout(() => timeUp.abort(), LIMIT_MS);
+  const signal = caller ? AbortSignal.any([caller, timeUp.signal]) : timeUp.signal;
+  return {
+    signal,
+    over: () => signal.aborted || !(performance.now() < until),
+    end: () => clearTimeout(timer),
+  };
+}
+
+/** Connects before it returns, as Node does for a socket file, to whoever listens at that moment. */
+function connect(socketPath: string, limit: Limit) {
+  const socket = createConnection(socketPath);
+  let failed = () => {};
+  const failure = new Promise<undefined>((resolve) => (failed = () => resolve(undefined)));
+  // The reason can hold a local path, so it goes no further.
+  socket.on("error", failed);
+  if (limit.signal.aborted) failed();
+  else limit.signal.addEventListener("abort", failed, { once: true });
+  const connected = new Promise<true>((resolve) => socket.once("connect", () => resolve(true)));
+
+  return {
+    close: () => {
+      limit.signal.removeEventListener("abort", failed);
       socket.destroy();
-      resolve(answer);
-    };
-    const fail = () => finish({ kind: written ? "no-answer" : "not-sent" });
-    signal.addEventListener("abort", fail);
-    socket.once("connect", () => {
-      if (stamp(socketPath) !== socketFile) return fail();
-      written = true;
+    },
+    /** One request. For Freefall it is also the only one on its connection. */
+    async ask(request: Look | { readonly op: "stop" }, token: string): Promise<LaunchAnswer> {
+      const line = `${JSON.stringify({ ...request, token })}\n`;
+      if (!(await Promise.race([failure, connected])) || limit.over()) return { kind: "not-sent" };
       socket.write(line);
-    });
-    // The reason can hold a local path, so it goes no further.
-    socket.on("error", fail);
+      const bytes = await Promise.race([failure, readLine(socket)]);
+      const reply = bytes && parse(bytes, token);
+      // Last, because reading it takes time as well.
+      if (!reply || limit.over()) return { kind: "no-answer" };
+      const isRefused = "error" in reply && reply.error === "unauthorized";
+      return isRefused ? { kind: "refused" } : { kind: "answered", reply };
+    },
+  };
+}
+
+/** What comes before the end of the line or of the connection. Nothing if it is too long. */
+function readLine(socket: Socket): Promise<Buffer | undefined> {
+  return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    const answer = () => {
-      const reply = parse(Buffer.concat(chunks, size), token);
-      if (!reply) return fail();
-      const isRefused = "error" in reply && reply.error === "unauthorized";
-      finish(isRefused ? { kind: "refused" } : { kind: "answered", reply });
-    };
+    const done = () => resolve(Buffer.concat(chunks, size));
     socket.on("data", (chunk: Buffer) => {
       const end = chunk.indexOf(10);
       const part = end < 0 ? chunk : chunk.subarray(0, end);
       size += part.length;
-      if (size > MAX_ANSWER_BYTES) return fail();
+      if (size > MAX_ANSWER_BYTES) return resolve(undefined);
       chunks.push(part);
-      if (end >= 0) answer();
+      if (end >= 0) done();
     });
-    socket.once("end", answer);
+    socket.once("end", done);
   });
 }
 

@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer, Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -149,58 +149,96 @@ test("a pinned launch gets each request, with the secret it had when the work be
   expect(launch.work).toEqual(["observe", "one"]);
 });
 
-for (const end of ["quit", "kill"] as const) {
-  for (const checks of [true, false]) {
-    test(`after a ${end}, a new launch ${checks ? "" : "without a check "}gets nothing meant for the old one`, async () => {
-      const old = await new Launch().start();
-      const pin = await pinned();
-      // Its file exists before the old one goes. Otherwise Linux can give both the same number.
-      const next = new Launch(checks);
-      await next.listen();
-      old[end]();
-      next.takePort();
-      expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "not-sent" });
-      expect(await pin.askToStopAll()).toBe("unconfirmed");
-      expect(next.heard).toEqual([]);
-      expect(old.work).toEqual([]);
+/** Only the questions that show who has the port. One that checks no secret never sees ours. */
+function expectOnlyQuestions(next: Launch, old: Launch) {
+  expect(next.work).toEqual([]);
+  expect(next.heard.every(({ op }) => op === "tasks")).toBe(true);
+  if (!next.checks) expect(next.heard.map(({ token }) => token)).not.toContain(old.secret);
+}
+
+/** Every socket file looks the same, whoever made it and when. */
+function alikeFiles() {
+  for (const method of ["statSync", "lstatSync"] as const) {
+    const real = fs[method] as (...args: unknown[]) => object | undefined;
+    const alike = { dev: 1n, ino: 1n, ctimeNs: 1n, mtimeNs: 1n, birthtimeNs: 1n, size: 0n };
+    mock.method(fs, method, (path: string, ...rest: unknown[]) => {
+      const stats = real(path, ...rest);
+      return stats && path === file("sock") ? Object.assign(stats, alike) : stats;
     });
   }
 }
 
-test("a new launch refuses the old secret even when nothing here shows the change", async () => {
+for (const end of ["quit", "kill"] as const) {
+  for (const checks of [true, false]) {
+    for (const alike of [false, true]) {
+      test(`after a ${end}, a new launch ${checks ? "" : "without a check "}gets nothing meant for the old one${alike ? ", though their files look the same" : ""}`, async () => {
+        if (alike) alikeFiles();
+        const old = await new Launch().start();
+        const pin = await pinned();
+        old[end]();
+        // The usual order: the new one starts once the old one has ended.
+        const next = await new Launch(checks).start();
+        expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "not-sent" });
+        expect(await pin.askToStopAll()).toBe("unconfirmed");
+        expectOnlyQuestions(next, old);
+        expect(old.work).toEqual([]);
+      });
+    }
+  }
+}
+
+test("a new launch gets nothing behind the very same file either", async () => {
   const launch = await new Launch().start();
   const pin = await pinned();
   launch.secret = "f".repeat(64); // Another launch behind the same file.
-  expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "refused" });
+  expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "not-sent" });
   expect(await pin.askToStopAll()).toBe("unconfirmed");
   expect(launch.work).toEqual([]);
 });
 
-/** Does something at the last moment before a connection is made, where only another program could. */
-function beforeConnecting(change: () => void) {
+/** Does something at the last moment before a connection is made, where only another program could.
+ * `which` counts the connections from now on. */
+function beforeConnecting(change: () => void, which = 1) {
   const connect = Socket.prototype.connect as (this: Socket, ...args: unknown[]) => Socket;
+  let left = which;
   const swapped = mock.method(
     Socket.prototype,
     "connect",
     function (this: Socket, ...args: unknown[]) {
-      swapped.mock.restore();
-      change();
+      left -= 1;
+      if (left === 0) {
+        swapped.mock.restore();
+        change();
+      }
       return connect.apply(this, args);
     },
   );
 }
 
-test("a launch without a check that takes the port at the last moment is sent nothing", async () => {
+for (const checks of [true, false]) {
+  for (const which of [1, 2, 3]) {
+    test(`a launch ${checks ? "" : "without a check "}that takes the port just before connection ${which} gets no stop`, async () => {
+      const old = await new Launch().start();
+      const pin = await pinned();
+      const next = new Launch(checks);
+      await next.listen();
+      beforeConnecting(() => {
+        old.kill();
+        next.takePort();
+      }, which);
+      expect(await pin.askToStopAll()).toBe("unconfirmed");
+      expectOnlyQuestions(next, old);
+    });
+  }
+}
+
+test("a launch that still listens elsewhere is not taken for the one that has the port", async () => {
   const old = await new Launch().start();
   const pin = await pinned();
-  const next = new Launch(false);
-  await next.listen();
-  beforeConnecting(() => {
-    old.kill();
-    next.bind();
-  });
+  const next = await new Launch(false).start(); // The old one has not ended.
   expect(await pin.askToStopAll()).toBe("unconfirmed");
-  expect(next.heard).toEqual([]);
+  expectOnlyQuestions(next, old);
+  expect(old.work).toEqual([]);
 });
 
 for (const left of [false, true]) {
@@ -419,7 +457,7 @@ test("a look is what it was when it was asked for, and carries nothing else", as
     toJSON: () => ({ op: "stop" }),
   };
   expect(await pin.look(shifty as unknown as Look, signal)).toMatchObject({ kind: "answered" });
-  expect(launch.did.slice(-2)).toEqual([
+  expect(launch.did.filter(({ op }) => op !== "tasks")).toEqual([
     { op: "status", probe: "first", token: launch.secret },
     { op: "observe", token: launch.secret },
   ]);
@@ -513,12 +551,82 @@ for (const [name, answer] of Object.entries(TWO_THINGS)) {
     launch.refusal = '{"error": "unauthorized"}\n';
     stage = "tasks";
     expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
-    expect(await pin.look({ op: "tasks" }, signal)).toEqual({ kind: "no-answer" });
+    // Such an answer does not show either that a request would reach this launch.
+    expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "not-sent" });
+    stage = "observe";
+    expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "no-answer" });
     stage = "stop";
     expect(await pin.askToStopAll()).toBe("unconfirmed");
-    expect(launch.work).toEqual(["stop"]);
+    expect(launch.work).toEqual(["observe", "stop"]);
   });
 }
+
+/** Lets the time limit pass at one reading of the clock, while no timer gets to run, as when
+ * something holds up the app. Notes what is written after that. */
+function timeUpAtReading(which: number) {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const now = performance.now.bind(performance);
+  const seen = { readings: 0, writtenLate: 0 };
+  const isUp = () => which <= seen.readings;
+  mock.method(performance, "now", () => {
+    seen.readings += 1;
+    return now() + (isUp() ? 5_000 : 0);
+  });
+  const write = Socket.prototype.write as (this: Socket, ...args: unknown[]) => boolean;
+  mock.method(Socket.prototype, "write", function (this: Socket, ...args: unknown[]) {
+    if (isUp() && String(args[0]).includes('"op"')) seen.writtenLate += 1;
+    return write.apply(this, args);
+  });
+  return seen;
+}
+
+test("once the time is up nothing is written and no answer counts, though no timer has run", async () => {
+  // One round for each time the clock is read: at the start, then before writing and before an
+  // answer counts, for the two questions and for the stop. The last round is within the limit.
+  const run = async (use: (which: number) => Promise<boolean>) => {
+    for (let which = 2; !(await use(which)); which += 1);
+  };
+  await run(async (which) => {
+    const launch = await new Launch().start();
+    const seen = timeUpAtReading(which);
+    const { bound } = await pinLaunch(PORT, { home });
+    mock.restoreAll();
+    mock.timers.reset();
+    expect(seen.writtenLate).toBe(0);
+    expect(bound).toBe(which > 5);
+    launch.quit();
+    return bound;
+  });
+  await run(async (which) => {
+    const launch = await new Launch().start();
+    const pin = await pinned();
+    const seen = timeUpAtReading(which);
+    const stop = await pin.askToStopAll();
+    mock.restoreAll();
+    mock.timers.reset();
+    expect(await pin.askToStopAll()).toBe(stop);
+    expect(seen.writtenLate).toBe(0);
+    // The sixth reading comes just before the stop is written, the seventh once it is answered.
+    expect(launch.work).toEqual(which > 6 ? ["stop"] : []);
+    expect(stop).toBe(which > 7 ? "asked" : "unconfirmed");
+    launch.quit();
+    return stop === "asked";
+  });
+});
+
+test("the time also runs while the secret is read", async () => {
+  const launch = await new Launch().start();
+  const now = performance.now.bind(performance);
+  let ahead = 0;
+  mock.method(performance, "now", () => now() + ahead);
+  const read = fs.readFileSync;
+  mock.method(fs, "readFileSync", ((...args: Parameters<typeof read>) => {
+    if (args[0] === file("token")) ahead = 5_000;
+    return read(...args);
+  }) as typeof read);
+  expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
+  expect(launch.heard).toEqual([]);
+});
 
 test("the secret shows nowhere: not in the pin, an answer, an error or the output", async () => {
   const written: unknown[] = [];
@@ -529,7 +637,8 @@ test("the secret shows nowhere: not in the pin, an answer, an error or the outpu
 
   let repeats = false;
   const launch = await new Launch(true, (request, socket) => {
-    if (repeats) socket.end(`${JSON.stringify({ error: `bad ${request.token}` })}\n`);
+    if (repeats && request.op !== "tasks")
+      socket.end(`${JSON.stringify({ error: `bad ${request.token}` })}\n`);
     else socket.end(usual(request));
   }).start();
   const seen: unknown[] = [];
