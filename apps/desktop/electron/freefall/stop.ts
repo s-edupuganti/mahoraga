@@ -117,9 +117,11 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     try {
       const started = clock();
       const connection = source.connection(binding);
-      const retired = isRetired(binding);
-      // Nothing comes between this and the stop: what was asked before can begin another call.
-      if (!connection || !isTheirs(binding, connection) || !mayStop(binding)) return "unknown";
+      if (!connection || !isTheirs(binding, connection)) return "unknown";
+      // One last look decides whether the stop goes out and what it can prove. Nothing comes between
+      // it and the stop: what was asked before can begin another call.
+      const before = holder(binding);
+      if (before === "another" || disconnected.has(binding)) return "unknown";
       const ceiling = new Promise<StopState>((resolve) => {
         timer = setTimeout(() => {
           controller.abort();
@@ -134,8 +136,9 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
         ceiling,
         // The timer can be late too, so the clock has the last word.
         answered.then((reply) =>
-          retired &&
-          isRetired(binding) &&
+          // Without knowing that nothing more of the call can be sent, a release proves nothing.
+          before === "nobody" &&
+          ["nobody", "another"].includes(holder(binding)) &&
           clock() - started < CEILING_MS &&
           isTheirs(binding, connection)
             ? judge(stopId, reply)
@@ -161,41 +164,28 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     return sent;
   }
 
-  function owner(): ReturnType<StopSource["current"]> | undefined {
+  /** Who has the screen, in one look. */
+  function holder(binding: ScreenBinding): "the call" | "another" | "nobody" | "not known" {
     try {
-      return source.current();
+      const active = source.current().binding;
+      if (active === undefined) return "nobody";
+      return active === binding ? "the call" : "another";
     } catch {
-      return undefined;
+      return "not known";
     }
   }
 
-  /** Whether another call has the screen. Not knowing is no reason to let input go on. */
-  function isTaken(binding: ScreenBinding): boolean {
-    const active = owner()?.binding;
-    return active !== undefined && active !== binding;
-  }
-
-  /** Whether nothing more of the call can be sent. Without that, a release proves nothing. */
-  function isRetired(binding: ScreenBinding): boolean {
-    const now = owner();
-    return now !== undefined && now.binding !== binding;
-  }
-
-  function mayStop(binding: ScreenBinding): boolean {
-    return !isTaken(binding) && !disconnected.has(binding);
-  }
-
-  /** Whether the stop may still go out once the call is retired. */
+  /** Whether a stop may still go out. Right before it does, `exchange` looks once more. */
   function retire(binding: ScreenBinding, reason: Reason): boolean {
     if (reason === "disconnected") disconnected.add(binding);
-    if (isTaken(binding)) return false;
+    // Not knowing is no reason to let input go on.
+    if (holder(binding) === "another") return false;
     try {
       source.invalidate(binding, reason);
     } catch {
       // A listener that failed is no reason either. Whether the call is retired is looked up.
     }
-    // Those listeners can begin the next call at once, and this stop would hit that one.
-    return mayStop(binding);
+    return !disconnected.has(binding);
   }
 
   return async (binding, reason, deadlineMs) => {

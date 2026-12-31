@@ -479,6 +479,49 @@ test("a release does not count when the call has the screen again, or nobody can
   }
 });
 
+/** The owner as each look at it finds it, once the connection was looked up. The last one stays. */
+const LOOKS: readonly (readonly [
+  string,
+  readonly ("newer" | "nobody" | "fails")[],
+  number,
+  string,
+])[] = [
+  ["a newer call", ["newer"], 0, "unknown"],
+  ["a newer call, and then fails", ["newer", "fails"], 0, "unknown"],
+  ["nobody", ["nobody"], 1, "released"],
+  ["nobody, and then a newer call", ["nobody", "newer"], 1, "released"],
+  ["nobody, and then fails", ["nobody", "fails"], 1, "unknown"],
+  ["nothing, as it fails", ["fails"], 1, "unknown"],
+  ["nothing, as it fails, and then nobody", ["fails", "nobody"], 1, "unknown"],
+];
+for (const [what, looks, writes, state] of LOOKS) {
+  test(`when the last look at the owner finds ${what}, that decides alone`, async () => {
+    const binding = pin();
+    const owner = owning(binding);
+    let left: string[] | undefined;
+    let written = 0;
+    const stop = createDriveStop({
+      current: () => {
+        if (!left) return owner.current();
+        const found = left.length > 1 ? left.shift() : left[0];
+        if (found === "fails") throw new Error("no owner");
+        return found === "newer" ? { binding: pin("newer") } : {};
+      },
+      invalidate: owner.invalidate,
+      connection: () => {
+        left = [...looks];
+        return connected((request) => {
+          written += 1;
+          return released(request);
+        });
+      },
+      now: () => 0,
+    });
+    expect((await stop(binding, "stop", 500)).state).toBe(state);
+    expect(written).toBe(writes);
+  });
+}
+
 test("a release still counts when the next call has begun by the time it is known", async () => {
   const { binding, sent, state, stop, now } = fixture();
   const receipt = stop(binding, "stop", now() + 500);
@@ -536,6 +579,15 @@ test("an answer after five seconds is late, whatever the caller would wait and t
   expect(await answerAt(4_999)).toBe("released");
   expect(await answerAt(5_000)).toBe("unknown");
   expect(await answerAt(5_001)).toBe("unknown");
+});
+
+test("a disconnect does not wait for a stop that is out", async () => {
+  const { binding, sent, stop, now } = fixture();
+  const receipt = stop(binding, "stop", now() + 500);
+  expect((await stop(binding, "disconnected", now() + 500)).state).toBe("unknown");
+  sent[0]?.answer();
+  expect((await receipt).state).toBe("released");
+  expect(sent).toHaveLength(1);
 });
 
 test("a call that disconnects behind a newer one is never sent a stop, and the newer one goes on", async () => {
