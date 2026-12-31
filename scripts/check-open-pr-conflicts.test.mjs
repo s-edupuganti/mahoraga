@@ -53,11 +53,28 @@ function makePull({
   number,
   headRefName = `pr-${number}`,
   headRefOid = SHA_A,
+  baseRefName = "main",
+  baseRefOid = SHA_C,
+  mergeable = "MERGEABLE",
+  baseConflictState,
+  baseConflictFiles,
   isDraft = false,
   readyAt = isDraft ? null : "2026-12-31T01:00:00Z",
   conflictCheckState = "failed",
 }) {
-  return { number, headRefName, headRefOid, isDraft, readyAt, conflictCheckState };
+  return {
+    number,
+    headRefName,
+    headRefOid,
+    baseRefName,
+    baseRefOid,
+    mergeable,
+    ...(baseConflictState !== undefined ? { baseConflictState } : {}),
+    ...(baseConflictFiles !== undefined ? { baseConflictFiles } : {}),
+    isDraft,
+    readyAt,
+    conflictCheckState,
+  };
 }
 
 function makeCheckRun({
@@ -117,6 +134,10 @@ function makeGraphqlNode({
   number,
   headRefName = `pr-${number}`,
   headRefOid = SHA_A,
+  baseRefName = "main",
+  baseRefOid = SHA_C,
+  baseRef,
+  mergeable = "MERGEABLE",
   isDraft = false,
   createdAt = "2026-12-31T01:00:00Z",
   timeline = [],
@@ -124,10 +145,15 @@ function makeGraphqlNode({
   checks = [],
   contextsPageInfo = { hasPreviousPage: false, startCursor: null },
 }) {
+  const resolvedBaseRef =
+    baseRef !== undefined ? baseRef : baseRefOid ? { target: { oid: baseRefOid } } : null;
   return {
     number,
     headRefName,
     headRefOid,
+    baseRefName,
+    baseRef: resolvedBaseRef,
+    mergeable,
     isDraft,
     createdAt,
     timelineItems: { nodes: timeline },
@@ -1579,6 +1605,7 @@ test("check workflow retriggers on draft transitions and passes authoritative co
   assert.equal(workflow.permissions?.contents, "read");
   assert.equal(workflow.permissions?.["pull-requests"], "read");
   assert.equal(workflow.permissions?.checks, "read");
+  assert.equal(workflow.permissions?.statuses, "read");
   assert.equal(workflow.permissions?.actions, "read");
   const step = workflow.jobs.check.steps.find(
     (s) => s.run === "node scripts/check-open-pr-conflicts.mjs",
@@ -1589,4 +1616,455 @@ test("check workflow retriggers on draft transitions and passes authoritative co
   assert.equal(step.env?.CONFLICT_DRAFT, "${{ github.event.pull_request.draft }}");
   assert.equal(step.env?.CONFLICT_REPO, "${{ github.repository }}");
   assert.ok(step["continue-on-error"] === undefined || step["continue-on-error"] === false);
+});
+
+test("confirmed base conflicts unblock earlier ready PRs, name the base-conflicting PR, and keep unresolved/incomplete states blocking", () => {
+  const overlap = () => ["shared.txt"];
+  const earlierOwn = { own: 10, ownIsDraft: false, ownReadyAt: "2026-12-31T01:00:00Z" };
+  const laterOwn = { own: 30, ownIsDraft: false, ownReadyAt: "2026-12-31T03:00:00Z" };
+
+  // 1. Earlier ready PR #10 vs later ready PR #20 with no Check run and a confirmed base conflict
+  // against main: #10 is unblocked with a warning naming #20's conflict against main.
+  const laterBaseConflicting = makePull({
+    number: 20,
+    headRefName: "stale-pr",
+    readyAt: "2026-12-31T02:00:00Z",
+    conflictCheckState: "unrun",
+    mergeable: "CONFLICTING",
+    baseConflictState: "conflicting",
+    baseConflictFiles: ["shared.txt"],
+  });
+  const earlierResult = classifyConflicts([laterBaseConflicting], overlap, earlierOwn);
+  assert.deepEqual(earlierResult.errors, []);
+  assert.equal(earlierResult.warnings.length, 1);
+  assert.match(earlierResult.warnings[0], /#20 \(stale-pr\)/);
+  assert.match(earlierResult.warnings[0], /main/i);
+  assert.match(earlierResult.warnings[0], /conflict/i);
+
+  // 2. Later ready PR #30 vs earlier ready PR #20 with no Check run and a confirmed base conflict:
+  // #30 stays blocked, and the message names #20 as needing base resolution rather than waiting
+  // for #20's nonexistent check.
+  const laterResult = classifyConflicts([laterBaseConflicting], overlap, laterOwn);
+  assert.equal(laterResult.errors.length, 1);
+  assert.match(laterResult.errors[0], /#20 \(stale-pr\)/);
+  assert.match(laterResult.errors[0], /main/i);
+  assert.match(laterResult.errors[0], /base conflict|resolve/i);
+  assert.doesNotMatch(laterResult.errors[0], /wait for #20's check to finish/i);
+
+  // 3. Unresolved-state control (baseConflictState: "unknown" or omitted): stays blocking.
+  for (const state of ["unknown", undefined]) {
+    const unresolved = makePull({
+      number: 20,
+      headRefName: "unresolved-pr",
+      readyAt: "2026-12-31T02:00:00Z",
+      conflictCheckState: "unrun",
+      mergeable: "UNKNOWN",
+      baseConflictState: state,
+    });
+    const res = classifyConflicts([unresolved], overlap, earlierOwn);
+    assert.equal(res.errors.length, 1, `expected blocking error for baseConflictState=${state}`);
+    assert.deepEqual(res.warnings, []);
+  }
+
+  // 4. Newly queued / clean-against-base unrun control: stays blocking.
+  const cleanUnrun = makePull({
+    number: 20,
+    headRefName: "clean-unrun",
+    readyAt: "2026-12-31T02:00:00Z",
+    conflictCheckState: "unrun",
+    mergeable: "MERGEABLE",
+    baseConflictState: "clean",
+  });
+  const cleanRes = classifyConflicts([cleanUnrun], overlap, earlierOwn);
+  assert.equal(cleanRes.errors.length, 1);
+  assert.match(cleanRes.errors[0], /wait for #20's check to finish/i);
+
+  // 5. Passing, pending, or ambiguous check states NEVER waive even if baseConflictState is conflicting.
+  for (const checkState of ["passed", "pending", "ambiguous"]) {
+    const conflictingWithCheck = makePull({
+      number: 20,
+      headRefName: "has-check",
+      readyAt: "2026-12-31T02:00:00Z",
+      conflictCheckState: checkState,
+      mergeable: "CONFLICTING",
+      baseConflictState: "conflicting",
+    });
+    const res = classifyConflicts([conflictingWithCheck], overlap, earlierOwn);
+    assert.equal(res.errors.length, 1, `${checkState} must remain blocking`);
+    assert.deepEqual(res.warnings, []);
+  }
+
+  // 6. Mixed StatusContext and CheckRun nodes in statusCheckRollup.contexts are parsed cleanly
+  // (StatusContext nodes are ignored without disrupting CheckRun classification).
+  const mixedContexts = listOpenPullRequests(
+    () => ({
+      data: {
+        repository: {
+          pullRequests: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              makeGraphqlNode({
+                number: 20,
+                headRefName: "mixed-pr",
+                headRefOid: SHA_B,
+                isDraft: false,
+                createdAt: "2026-12-31T02:00:00Z",
+                contextsPageInfo: { hasPreviousPage: true, startCursor: "mixed-prev" },
+                checks: [
+                  { __typename: "StatusContext", context: "check", state: "FAILURE" },
+                  { __typename: "StatusContext", context: "legacy/ci", state: "SUCCESS" },
+                ],
+              }),
+            ],
+          },
+        },
+      },
+    }),
+    (oid) => ({
+      data: {
+        repository: {
+          object: {
+            oid,
+            statusCheckRollup: {
+              contexts: {
+                pageInfo: { hasPreviousPage: false, startCursor: null },
+                nodes: [
+                  makeCheckRun({
+                    pullNumber: 20,
+                    branchName: "mixed-pr",
+                    conclusion: "SUCCESS",
+                  }),
+                  { __typename: "StatusContext", context: "check", state: "ERROR" },
+                ],
+              },
+            },
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(mixedContexts[0].conflictCheckState, "passed");
+
+  // 7. Missing/invalid mergeable or baseRefName fails closed in listOpenPullRequests.
+  assert.throws(
+    () =>
+      listOpenPullRequests(() => ({
+        data: {
+          repository: {
+            pullRequests: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [makeGraphqlNode({ number: 20, mergeable: null })],
+            },
+          },
+        },
+      })),
+    /mergeable/i,
+  );
+  assert.throws(
+    () =>
+      listOpenPullRequests(() => ({
+        data: {
+          repository: {
+            pullRequests: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [makeGraphqlNode({ number: 20, baseRefName: "" })],
+            },
+          },
+        },
+      })),
+    /baseRefName/i,
+  );
+});
+
+test("runConflictCheck locally verifies confirmed base conflicts against main and fails closed on unresolved or inconsistent states", () => {
+  const gitBin = findExecutableOnPath("git");
+  const remote = mkdtempSync(join(tmpdir(), "pr-base-conflict-remote-"));
+  const clone = mkdtempSync(join(tmpdir(), "pr-base-conflict-clone-"));
+  const fixtureDir = mkdtempSync(join(tmpdir(), "pr-base-conflict-gh-"));
+  const emptyPathDir = mkdtempSync(join(tmpdir(), "pr-base-conflict-empty-"));
+  try {
+    const gitRemote = (...args) => execFileSync(gitBin, args, { cwd: remote, encoding: "utf8" });
+    gitRemote("init", "--quiet", "--initial-branch=main");
+    gitRemote("config", "user.email", "test@example.com");
+    gitRemote("config", "user.name", "Test");
+    gitRemote("config", "commit.gpgsign", "false");
+    writeFileSync(join(remote, "shared.txt"), "one\ntwo\nthree\n");
+    gitRemote("add", ".");
+    gitRemote("commit", "--quiet", "-m", "initial");
+    const oldMainSha = gitRemote("rev-parse", "HEAD").trim();
+
+    // Branch later-conflicting from old main BEFORE main moves.
+    gitRemote("switch", "--quiet", "-c", "later-conflicting", "main");
+    writeFileSync(join(remote, "shared.txt"), "one\nTWO from later-conflicting\nthree\n");
+    gitRemote("commit", "--quiet", "-am", "later-conflicting");
+    const laterConflictingSha = gitRemote("rev-parse", "HEAD").trim();
+
+    // Clone BEFORE main advances so the clone does not have newMainSha locally yet.
+    execFileSync(gitBin, ["clone", "--quiet", remote, clone], { encoding: "utf8" });
+
+    // Advance main on remote with a conflicting edit to shared.txt.
+    gitRemote("switch", "--quiet", "main");
+    writeFileSync(join(remote, "shared.txt"), "one\nTWO from main\nthree\n");
+    gitRemote("commit", "--quiet", "-am", "main advances");
+    const newMainSha = gitRemote("rev-parse", "HEAD").trim();
+
+    // Branch earlier-clean cleanly from new main, also changing shared.txt line 2.
+    gitRemote("switch", "--quiet", "-c", "earlier-clean", "main");
+    writeFileSync(join(remote, "shared.txt"), "one\nTWO from earlier-clean\nthree\n");
+    gitRemote("commit", "--quiet", "-am", "earlier-clean");
+    const earlierCleanSha = gitRemote("rev-parse", "HEAD").trim();
+
+    // Branch later-clean cleanly from new main, changing shared.txt line 2 (no conflict with main!).
+    gitRemote("switch", "--quiet", "-c", "later-clean", "main");
+    writeFileSync(join(remote, "shared.txt"), "one\nTWO from later-clean\nthree\n");
+    gitRemote("commit", "--quiet", "-am", "later-clean");
+    const laterCleanSha = gitRemote("rev-parse", "HEAD").trim();
+
+    gitRemote("update-ref", "refs/pull/10/head", earlierCleanSha);
+    gitRemote("update-ref", "refs/pull/20/head", laterConflictingSha);
+    gitRemote("update-ref", "refs/pull/21/head", laterCleanSha);
+
+    // Fetch PR #10 and PR #21 heads into clone so CONFLICT_HEAD resolves locally (without fetching new main).
+    execFileSync(
+      gitBin,
+      ["fetch", "--quiet", "--no-tags", "origin", "pull/10/head", "pull/21/head"],
+      { cwd: clone, encoding: "utf8" },
+    );
+
+    const fakeGhJs = join(fixtureDir, "fake-gh.mjs");
+    const payloadFile = join(fixtureDir, "payload.json");
+    writeFileSync(
+      fakeGhJs,
+      `import { readFileSync } from "node:fs";
+process.stdout.write(readFileSync(${JSON.stringify(payloadFile)}, "utf8"));
+`,
+    );
+
+    const runScenario = ({ own, head, nodes }) => {
+      writeFileSync(
+        payloadFile,
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequests: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes,
+              },
+            },
+          },
+        }),
+      );
+      return runConflictCheck({
+        cwd: clone,
+        env: {
+          ...withScrubbedPath(process.env, emptyPathDir),
+          CONFLICT_HEAD: head,
+          CONFLICT_PULL: String(own),
+          CONFLICT_DRAFT: "false",
+          CONFLICT_REPO: "s-edupuganti/mahoraga",
+        },
+        git: { file: gitBin, prefixArgs: [] },
+        gh: { file: process.execPath, prefixArgs: [fakeGhJs] },
+      });
+    };
+
+    const pr10Clean = makeGraphqlNode({
+      number: 10,
+      headRefName: "earlier-clean",
+      headRefOid: earlierCleanSha,
+      baseRefName: "main",
+      baseRefOid: newMainSha,
+      mergeable: "MERGEABLE",
+      isDraft: false,
+      createdAt: "2026-12-31T01:00:00Z",
+      checks: [
+        makeCheckRun({
+          pullNumber: 10,
+          branchName: "earlier-clean",
+          status: "IN_PROGRESS",
+          conclusion: null,
+        }),
+      ],
+    });
+
+    // Case 1: Earlier ready PR #10 vs later ready PR #20 with confirmed conflict against main
+    // (and zero Check runs). Must fetch new main, locally confirm conflict, and unblock #10.
+    const confirmed = runScenario({
+      own: 10,
+      head: earlierCleanSha,
+      nodes: [
+        pr10Clean,
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "later-conflicting",
+          headRefOid: laterConflictingSha,
+          baseRefName: "main",
+          baseRefOid: newMainSha,
+          mergeable: "CONFLICTING",
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [],
+        }),
+      ],
+    });
+    assert.deepEqual(confirmed.errors, []);
+    assert.equal(confirmed.warnings.length, 1);
+    assert.match(confirmed.warnings[0], /#20 \(later-conflicting\)/);
+    assert.match(confirmed.warnings[0], /main/);
+
+    // Case 2: Unresolved-state control (same repo, but GitHub mergeable is UNKNOWN) -> stays blocked.
+    const unresolved = runScenario({
+      own: 10,
+      head: earlierCleanSha,
+      nodes: [
+        pr10Clean,
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "later-conflicting",
+          headRefOid: laterConflictingSha,
+          baseRefName: "main",
+          baseRefOid: newMainSha,
+          mergeable: "UNKNOWN",
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [],
+        }),
+      ],
+    });
+    assert.equal(unresolved.errors.length, 1);
+    assert.match(unresolved.errors[0], /unresolved/i);
+
+    // Case 3: Newly queued / clean-against-main control (PR #21 has no base conflict and no Check) -> stays blocked.
+    const cleanUnrun = runScenario({
+      own: 10,
+      head: earlierCleanSha,
+      nodes: [
+        pr10Clean,
+        makeGraphqlNode({
+          number: 21,
+          headRefName: "later-clean",
+          headRefOid: laterCleanSha,
+          baseRefName: "main",
+          baseRefOid: newMainSha,
+          mergeable: "MERGEABLE",
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [],
+        }),
+      ],
+    });
+    assert.equal(cleanUnrun.errors.length, 1);
+    assert.match(cleanUnrun.errors[0], /wait for #21's check to finish/i);
+
+    // Case 4: Inconsistent / incomplete evidence control: GitHub says CONFLICTING, but local
+    // merge-tree against baseRefOid finds NO conflict (PR #21 is clean against newMainSha, or
+    // baseRef is null, or oldMainSha has no conflict with #20) -> fails closed.
+    const inconsistentLocal = runScenario({
+      own: 10,
+      head: earlierCleanSha,
+      nodes: [
+        pr10Clean,
+        makeGraphqlNode({
+          number: 21,
+          headRefName: "later-clean",
+          headRefOid: laterCleanSha,
+          baseRefName: "main",
+          baseRefOid: newMainSha,
+          mergeable: "CONFLICTING",
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [],
+        }),
+      ],
+    });
+    assert.equal(inconsistentLocal.errors.length, 1);
+
+    const missingBaseRef = runScenario({
+      own: 10,
+      head: earlierCleanSha,
+      nodes: [
+        pr10Clean,
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "later-conflicting",
+          headRefOid: laterConflictingSha,
+          baseRefName: "main",
+          baseRef: null,
+          mergeable: "CONFLICTING",
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [],
+        }),
+      ],
+    });
+    assert.equal(missingBaseRef.errors.length, 1);
+
+    const staleBaseOid = runScenario({
+      own: 10,
+      head: earlierCleanSha,
+      nodes: [
+        pr10Clean,
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "later-conflicting",
+          headRefOid: laterConflictingSha,
+          baseRefName: "main",
+          baseRefOid: oldMainSha,
+          mergeable: "CONFLICTING",
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [],
+        }),
+      ],
+    });
+    assert.equal(staleBaseOid.errors.length, 1);
+
+    // Case 5: Reverse precedence — later ready PR #21 vs earlier ready PR #20 with a confirmed
+    // base conflict against main and no Check run: #21 stays blocked and the error identifies #20
+    // as needing base conflict resolution against main (not waiting for #20's nonexistent check).
+    const reversePrecedence = runScenario({
+      own: 21,
+      head: laterCleanSha,
+      nodes: [
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "later-conflicting",
+          headRefOid: laterConflictingSha,
+          baseRefName: "main",
+          baseRefOid: newMainSha,
+          mergeable: "CONFLICTING",
+          isDraft: false,
+          createdAt: "2026-12-31T01:00:00Z",
+          checks: [],
+        }),
+        makeGraphqlNode({
+          number: 21,
+          headRefName: "later-clean",
+          headRefOid: laterCleanSha,
+          baseRefName: "main",
+          baseRefOid: newMainSha,
+          mergeable: "MERGEABLE",
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [
+            makeCheckRun({
+              pullNumber: 21,
+              branchName: "later-clean",
+              status: "IN_PROGRESS",
+              conclusion: null,
+            }),
+          ],
+        }),
+      ],
+    });
+    assert.equal(reversePrecedence.errors.length, 1);
+    assert.match(reversePrecedence.errors[0], /#20 \(later-conflicting\)/);
+    assert.match(reversePrecedence.errors[0], /main/);
+    assert.doesNotMatch(reversePrecedence.errors[0], /wait for #20's check to finish/i);
+  } finally {
+    rmSync(remote, { recursive: true, force: true });
+    rmSync(clone, { recursive: true, force: true });
+    rmSync(fixtureDir, { recursive: true, force: true });
+    rmSync(emptyPathDir, { recursive: true, force: true });
+  }
 });

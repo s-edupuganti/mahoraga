@@ -18,6 +18,8 @@ export const MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_GIT = { file: "git", prefixArgs: [] };
 const DEFAULT_GH = { file: "gh", prefixArgs: [] };
 const VALID_CHECK_STATES = new Set(["passed", "pending", "unrun", "ambiguous", "failed"]);
+const VALID_MERGEABLE_STATES = new Set(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
+const VALID_BASE_CONFLICT_STATES = new Set(["clean", "conflicting", "unknown"]);
 const FAILED_CHECK_CONCLUSIONS = new Set([
   "FAILURE",
   "CANCELLED",
@@ -74,6 +76,13 @@ query($owner: String!, $name: String!, $cursor: String) {
         number
         headRefName
         headRefOid
+        baseRefName
+        baseRef {
+          target {
+            oid
+          }
+        }
+        mergeable
         isDraft
         createdAt
         timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, REOPENED_EVENT]) {
@@ -394,6 +403,17 @@ function parsePullNode(node, fetchCommitContexts) {
   if (typeof node.headRefOid !== "string" || !SHA_PATTERN.test(node.headRefOid)) {
     throw new Error(`Incomplete pull request snapshot: missing headRefOid for #${node.number}.`);
   }
+  if (typeof node.baseRefName !== "string" || node.baseRefName.length === 0) {
+    throw new Error(`Incomplete pull request snapshot: missing baseRefName for #${node.number}.`);
+  }
+  if (typeof node.mergeable !== "string" || !VALID_MERGEABLE_STATES.has(node.mergeable)) {
+    throw new Error(
+      `Incomplete pull request snapshot: missing or invalid mergeable state for #${node.number}.`,
+    );
+  }
+  const rawBaseOid = node.baseRef?.target?.oid;
+  const baseRefOid =
+    typeof rawBaseOid === "string" && SHA_PATTERN.test(rawBaseOid) ? rawBaseOid : null;
   if (typeof node.isDraft !== "boolean") {
     throw new Error(`Incomplete pull request snapshot: missing draft state for #${node.number}.`);
   }
@@ -434,6 +454,9 @@ function parsePullNode(node, fetchCommitContexts) {
     number: node.number,
     headRefName: node.headRefName,
     headRefOid: node.headRefOid,
+    baseRefName: node.baseRefName,
+    baseRefOid,
+    mergeable: node.mergeable,
     isDraft: node.isDraft,
     readyAt,
     conflictCheckState: classifyCheckRuns(contexts, {
@@ -475,6 +498,9 @@ export function listOpenPullRequests(fetchPage, fetchCommitContexts) {
       if (
         existing &&
         (existing.headRefOid.toLowerCase() !== parsed.headRefOid.toLowerCase() ||
+          existing.baseRefName !== parsed.baseRefName ||
+          existing.baseRefOid !== parsed.baseRefOid ||
+          existing.mergeable !== parsed.mergeable ||
           existing.isDraft !== parsed.isDraft ||
           existing.readyAt !== parsed.readyAt ||
           existing.conflictCheckState !== parsed.conflictCheckState)
@@ -615,6 +641,8 @@ export function classifyConflicts(pulls, conflictsWith, { own = 0, ownIsDraft, o
     }
 
     const otherReadyMs = parseTimestamp(pull.readyAt, `readyAt for #${pull.number}`);
+    const otherIsEarlier =
+      otherReadyMs < ownReadyMs || (otherReadyMs === ownReadyMs && pull.number < own);
     if (pull.conflictCheckState === "passed") {
       errors.push(
         `Pull request #${pull.number} (${pull.headRefName}) already has a passing check and changes the same lines in: ${list}. Wait for #${pull.number} to merge, then merge main into this branch and resolve the conflict.`,
@@ -624,14 +652,44 @@ export function classifyConflicts(pulls, conflictsWith, { own = 0, ownIsDraft, o
         `Pull request #${pull.number} (${pull.headRefName}) has a check currently in progress and changes the same lines in: ${list}. Wait for #${pull.number}'s check to finish before re-running this check.`,
       );
     } else if (pull.conflictCheckState === "unrun") {
-      errors.push(
-        `Pull request #${pull.number} (${pull.headRefName}) has no completed Check workflow run yet on its current head and changes the same lines in: ${list}. Wait for #${pull.number}'s check to finish before re-running this check.`,
-      );
+      if (
+        pull.baseConflictState !== undefined &&
+        !VALID_BASE_CONFLICT_STATES.has(pull.baseConflictState)
+      ) {
+        throw new Error(
+          `Invalid baseConflictState (${pull.baseConflictState}) for pull request #${pull.number}.`,
+        );
+      }
+      const baseState = pull.baseConflictState ?? "unknown";
+      const baseRefLabel = pull.baseRefName || "main";
+      const baseFileNote =
+        Array.isArray(pull.baseConflictFiles) && pull.baseConflictFiles.length > 0
+          ? ` (${pull.baseConflictFiles.join(", ")})`
+          : "";
+      if (baseState === "conflicting") {
+        if (otherIsEarlier) {
+          errors.push(
+            `Pull request #${pull.number} (${pull.headRefName}) became ready earlier and changes the same lines in: ${list}, but has an unresolved merge conflict against ${baseRefLabel}${baseFileNote} so its Check workflow cannot run. #${pull.number} must merge ${baseRefLabel} in and resolve its base conflict (or be converted to draft) before this pull request can proceed.`,
+          );
+        } else {
+          warnings.push(
+            `Warning: later ready pull request #${pull.number} (${pull.headRefName}) also changes the same lines in: ${list}, and has an unresolved merge conflict against ${baseRefLabel}${baseFileNote} so its Check workflow cannot run until #${pull.number} merges ${baseRefLabel} in. Merge this pull request first, then #${pull.number} can merge ${baseRefLabel} in and resolve its conflicts.`,
+          );
+        }
+      } else if (baseState === "unknown") {
+        errors.push(
+          `Pull request #${pull.number} (${pull.headRefName}) has no completed Check workflow run yet on its current head (and its mergeability against ${baseRefLabel} is unresolved) and changes the same lines in: ${list}. Wait for #${pull.number}'s mergeability and Check workflow to settle before re-running this check.`,
+        );
+      } else {
+        errors.push(
+          `Pull request #${pull.number} (${pull.headRefName}) has no completed Check workflow run yet on its current head and changes the same lines in: ${list}. Wait for #${pull.number}'s check to finish before re-running this check.`,
+        );
+      }
     } else if (pull.conflictCheckState === "ambiguous") {
       errors.push(
-        `Pull request #${pull.number} (${pull.headRefName}) has a check run with missing or ambiguous workflow identity and changes the same lines in: ${list}. Keeping the conflict gate in place until the Check workflow identity is unambiguous.`,
+        `Pull request #${pull.number} (${pull.headRefName}) has a check run with missing or ambiguous workflow identity or pull request association and changes the same lines in: ${list}. Keeping the conflict gate in place until the Check workflow identity is unambiguous.`,
       );
-    } else if (otherReadyMs < ownReadyMs || (otherReadyMs === ownReadyMs && pull.number < own)) {
+    } else if (otherIsEarlier) {
       errors.push(
         `Pull request #${pull.number} (${pull.headRefName}) became ready earlier and changes the same lines in: ${list}. Wait for #${pull.number} to merge, then merge main into this branch and resolve the conflict.`,
       );
@@ -763,6 +821,77 @@ function fetchCommitContextsPage(owner, name, oid, cursor, gh, runOptions) {
   return JSON.parse(runCommand(gh, args, runOptions));
 }
 
+function hasLocalCommit(oid, cwd, { git = DEFAULT_GIT, env = process.env, maxBuffer } = {}) {
+  try {
+    execFileSync(git.file, [...git.prefixArgs, "cat-file", "-e", `${oid}^{commit}`], {
+      cwd,
+      env,
+      maxBuffer,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function fetchMissingBaseRefs(pulls, cwd, runOptions) {
+  const missingBases = new Set();
+  for (const pull of pulls) {
+    if (
+      !pull.isDraft &&
+      pull.conflictCheckState === "unrun" &&
+      pull.mergeable === "CONFLICTING" &&
+      pull.baseRefOid &&
+      pull.baseRefName &&
+      !hasLocalCommit(pull.baseRefOid, cwd, runOptions)
+    ) {
+      missingBases.add(pull.baseRefName);
+    }
+  }
+  if (missingBases.size === 0) return;
+  const refspecs = [...missingBases].map((name) => `refs/heads/${name}`);
+  try {
+    runCommand(
+      runOptions.git,
+      ["fetch", "--quiet", "--no-tags", "origin", ...refspecs],
+      runOptions,
+    );
+  } catch {
+    for (const refspec of refspecs) {
+      try {
+        runCommand(
+          runOptions.git,
+          ["fetch", "--quiet", "--no-tags", "origin", refspec],
+          runOptions,
+        );
+      } catch {
+        // Leave unverified base refs missing so annotateBaseConflictStates fails closed.
+      }
+    }
+  }
+}
+
+function annotateBaseConflictStates(pulls, heads, cwd, runOptions) {
+  fetchMissingBaseRefs(pulls, cwd, runOptions);
+  return pulls.map((pull) => {
+    if (pull.mergeable === "MERGEABLE") {
+      return { ...pull, baseConflictState: "clean" };
+    }
+    if (pull.isDraft || pull.conflictCheckState !== "unrun" || pull.mergeable !== "CONFLICTING") {
+      return { ...pull, baseConflictState: "unknown" };
+    }
+    if (!pull.baseRefOid || !hasLocalCommit(pull.baseRefOid, cwd, runOptions)) {
+      return { ...pull, baseConflictState: "unknown" };
+    }
+    const baseFiles = conflictedFiles(pull.baseRefOid, heads.get(pull.number), cwd, runOptions);
+    if (baseFiles.length > 0) {
+      return { ...pull, baseConflictState: "conflicting", baseConflictFiles: baseFiles };
+    }
+    return { ...pull, baseConflictState: "unknown" };
+  });
+}
+
 export function runConflictCheck({
   cwd = process.cwd(),
   env = process.env,
@@ -788,9 +917,15 @@ export function runConflictCheck({
   const { ownPull, others } = resolveOwnPull(allPulls, { own, head, eventDraft });
   const heads = fetchPullHeads(others, cwd, { git, env, maxBuffer });
   verifyFetchedHeads(others, heads);
+  const annotatedOthers = annotateBaseConflictStates(others, heads, cwd, {
+    cwd,
+    git,
+    env,
+    maxBuffer,
+  });
 
   const { errors, warnings } = classifyConflicts(
-    others,
+    annotatedOthers,
     (pull) => conflictedFiles(head, heads.get(pull.number), cwd, { git, env, maxBuffer }),
     ownPull
       ? { own: ownPull.number, ownIsDraft: ownPull.isDraft, ownReadyAt: ownPull.readyAt }
