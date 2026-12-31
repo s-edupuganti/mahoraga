@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { describe } from "node:test";
 import { ask, findFreefall } from "./control.mjs";
@@ -12,7 +13,6 @@ import { paced, runLab, table, timings } from "./lab.mjs";
 import { startPage } from "./page.mjs";
 import { COLORS } from "./picture.mjs";
 import { planSeries, runSeries } from "./series.mjs";
-import { temporaryFolder } from "../temporary-folder.mjs";
 
 const { jpegjs } = createRequire(import.meta.url)("playwright-core/lib/utilsBundle");
 const PRIVATE = "PRIVATE_MARKER /Users/fake/private.txt\nsecond line";
@@ -21,7 +21,7 @@ const unix = { skip: process.platform === "win32" && "Freefall's control socket 
 
 /** A home folder of its own, so the real ~/.freefall is never looked at. */
 function makeHome() {
-  const home = temporaryFolder("lab-");
+  const home = mkdtempSync(join(tmpdir(), "lab-"));
   mkdirSync(join(home, ".freefall"));
   return home;
 }
