@@ -190,7 +190,10 @@ export class FreefallCompanion implements ScreenCompanion {
       this.forgetMode(this.lastMode.look);
   }
 
-  /** The mode Freefall last said it is in. None while it is being closed and opened again. */
+  /**
+   * The mode Freefall last said it is in. None after two looks in a row that did not confirm it, and
+   * while it is being closed and opened again.
+   */
   mode(): string | undefined {
     this.retireChangedMode();
     return this.current.status === "ready" && this.restarting === 0
@@ -236,13 +239,22 @@ export class FreefallCompanion implements ScreenCompanion {
       this.checkedThrough = this.checksStarted;
       return this.set(this.replacementState());
     }
-    if (reply.kind === "error") return;
+    if (reply.kind === "error") return this.missMode(look);
     // The Freefall that gave the old mode is gone, or another one answered.
     if (reply.kind !== "value" || reply.port !== port) this.forgetMode();
-    else if (reply.mode !== undefined) {
+    else if (reply.mode === undefined) this.missMode(look);
+    else {
       this.lastMode = { value: reply.mode, look, reply };
       this.modeAskedAt = now;
     }
+  }
+
+  /**
+   * Freefall can be busy once, so one look without a mode changes nothing. After two in a row
+   * nothing confirms the old mode. The next look is still not due before its 15 seconds.
+   */
+  private missMode(look: number): void {
+    if (this.lastMode && look - this.lastMode.look > 1) this.lastMode = undefined;
   }
 
   /** A late answer can retire Ready only if its current listener is itself gone. */
