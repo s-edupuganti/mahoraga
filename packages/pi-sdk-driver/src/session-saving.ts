@@ -99,6 +99,11 @@ export function keepUnsavedEntries(manager: SessionManager): void {
   };
 }
 
+/** Saves what waits, if anything does. Throws in plain words while that still fails. */
+export function saveUnsavedEntries(manager: SessionManager): void {
+  unsaved.get(manager)?.();
+}
+
 /** The last try for a thread that is closed. What still cannot be saved is lost. */
 export function closeSaving(manager: SessionManager): void {
   const save = unsaved.get(manager);

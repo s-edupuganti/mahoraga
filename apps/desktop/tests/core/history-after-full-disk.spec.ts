@@ -189,7 +189,16 @@ test("a disk that is full for a moment costs nothing", async () => {
         await expect(error).toContainText("saved yet");
         await expect(error).not.toContainText(/\/|ENOSPC/);
         await expect(window.getByTestId("composer")).toHaveValue("Third");
+        await expect.poll(() => status(window)).toBe("failed");
         await window.screenshot({ path: test.info().outputPath("full.png") });
+      });
+
+      await test.step("trying again meanwhile asks and adds nothing", async () => {
+        const asked = app.server.requests.length;
+        await send(window, "Third");
+        await expect(window.getByTestId("composer")).toHaveValue("Third");
+        await expect.poll(() => status(window)).toBe("failed");
+        expect(app.server.requests).toHaveLength(asked);
       });
 
       disk.free();

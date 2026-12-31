@@ -135,7 +135,11 @@ await test("a run on a full disk fails in plain words, and is all saved with the
   await say(driver, ref, "one");
   // The message fits, half of the answer does.
   const free = fullDisk(t, 420);
-  await assert.rejects(say(driver, ref, "two"), /^Error: There is no room left on the disk, .*yet/);
+  const noRoom = /^Error: There is no room left on the disk, .*yet/;
+  await assert.rejects(say(driver, ref, "two"), noRoom);
+  const asked = told.length;
+  await assert.rejects(say(driver, ref, "two"), noRoom);
+  assert.equal(told.length, asked, "the model is not asked while nothing can be saved");
   free();
   await say(driver, ref, "three");
   const all = ["one", "one!", "two", "two!", "three", "three!"];

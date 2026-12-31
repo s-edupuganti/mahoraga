@@ -56,7 +56,7 @@ import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
 import { forkSession, openSession, viewSession } from "./session-history.js";
-import { closeSaving } from "./session-saving.js";
+import { closeSaving, saveUnsavedEntries } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
   gatedBuiltinExtensions,
@@ -1131,10 +1131,17 @@ export class SessionSupervisor {
     // A card button's command is not something the user said, so it leaves the preview.
     if (!input.extensionCommandOnly) record.preview = truncate(input.text);
     try {
+      saveUnsavedEntries(session.sessionManager);
       await this.persistSnapshot(record);
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
       record.promptStarting = false;
+      if (runId) {
+        // Nothing was sent, so the thread must not look busy.
+        record.runningRunId = undefined;
+        record.status = "failed";
+        await this.emit(record, sessionUpdatedEvent(record));
+      }
       throw error;
     }
 
@@ -1242,7 +1249,7 @@ export class SessionSupervisor {
       }
       record.updatedAt = nowIso();
       record.preview = error instanceof Error ? error.message : String(error);
-      await this.persistSnapshot(record);
+      await this.tryPersistSnapshot(record);
       await this.emit(record, {
         type: "runFailed",
         sessionRef: record.ref,
@@ -2733,7 +2740,7 @@ export class SessionSupervisor {
       record.eventQueue,
       async () => {
         if (options?.persistSnapshot !== false) {
-          await this.persistSnapshot(record);
+          await this.tryPersistSnapshot(record);
         }
         for (const event of events) {
           await this.emit(record, event);
@@ -3116,6 +3123,13 @@ export class SessionSupervisor {
         );
       }
     }
+  }
+
+  /** For news that the person has to see also while nothing can be saved. */
+  private async tryPersistSnapshot(record: ManagedSessionRecord): Promise<void> {
+    await this.persistSnapshot(record).catch((error: unknown) => {
+      console.warn(`[pi-sdk-driver] saving ${sessionKey(record.ref)} failed:`, error);
+    });
   }
 
   private async persistSnapshot(record: ManagedSessionRecord): Promise<void> {
