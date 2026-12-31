@@ -21,6 +21,11 @@ export interface SentMessage {
   readonly lines: readonly string[];
   /** The call that was current when the message left. */
   readonly current: ScreenBinding | undefined;
+  /** When the controller did the input and took the picture, as its answer tells. Not there before
+   * the answer, or if it does not tell. The controller has its own clock, which must not read the
+   * same as `now()`, or a driver that mixes up the two would go unseen. */
+  readonly postedAtMs?: number;
+  readonly capturedAtMs?: number;
   /** The controller on the port says that all is well: it is ready, here is a picture, the input
    * is done, or the stop is done and this is how the keys read. With a number, it only tells of
    * that many of the message's lines. A second answer does nothing. */
@@ -48,8 +53,9 @@ export interface ScreenDriverHarness {
   /** Keeps the next approval open until the returned function gives it. Others are given at once. */
   holdApproval(): () => void;
   /** Another healthy controller takes over the port. It has pressed nothing, and answers what was
-   * sent to the first. The call stays current, unless this side retires it by itself. */
-  replace(): void;
+   * sent to the first. The call stays current until the returned function retires it, which the
+   * contract asks of whoever pins the calls. */
+  replace(): () => void;
   /** How the keys and buttons the first controller pressed read from now on. They are up at first. */
   setKeys(state: "up" | "down" | "unreadable"): void;
 }
@@ -196,7 +202,7 @@ async function* waitingSteps(create: () => Harness, route: Route) {
       }
       if (own.input().length > 0 || sent.length < before + ahead) return;
     }
-    yield { ...own, step, approve };
+    yield { ...own, ahead, step, approve };
   }
 }
 
@@ -339,6 +345,22 @@ export const screenDriverChecks: readonly Check[] = [
     },
   },
   {
+    name: "step: it is not sent to another controller on the same port",
+    uses: ["actAndObserve"],
+    async run(create, route) {
+      for (const retired of [true, false])
+        for await (const waiting of waitingSteps(create, route)) {
+          const { harness, ahead, approve, expectUnsent, step } = waiting;
+          // While the call is still current, only an answer can show who has the port.
+          if (!retired && ahead === 0) continue;
+          const retire = harness.replace();
+          if (retired) retire();
+          approve();
+          await expectUnsent(step);
+        }
+    },
+  },
+  {
     name: "step: it is not sent after its deadline",
     uses: ["actAndObserve"],
     async run(create, route) {
@@ -356,6 +378,9 @@ export const screenDriverChecks: readonly Check[] = [
       const early = trial(create, route);
       early.caller.abort(STOPPED);
       expect(await early.act().error(), "it rejects with the abort's reason").toBe(STOPPED);
+      await early.answerAll();
+      await early.expire();
+      expect(early.input(), "an aborted call sends nothing").toEqual([]);
 
       for (const first of ["abort", "approval"])
         for await (const waiting of waitingSteps(create, route)) {
@@ -464,16 +489,31 @@ export const screenDriverChecks: readonly Check[] = [
       const { receipt } = await unknown.value();
       expect(receipt.postedAtMs, "nobody gave a posting time").toBeUndefined();
 
-      const { act, answerAll } = trial(create, route);
+      const { harness, act, reach, answerAll } = trial(create, route);
       const step = act();
+      const message = await reach("input");
+      message.answer();
+      expect(message.postedAtMs, "the controller has its own clock").not.toBe(harness.now());
+      await settle();
+      harness.pass(10);
       await answerAll();
+      const { capture, postedAtMs } = (await step.value()).receipt;
+      if (postedAtMs !== undefined)
+        expect(
+          harness.sent.map((each) => each.postedAtMs),
+          "the posting time is the controller's",
+        ).toContain(postedAtMs);
+      if (capture.freshness !== "unknown")
+        expect(
+          harness.sent.map((each) => each.capturedAtMs),
+          "the capture time is the controller's",
+        ).toContain(capture.capturedAtMs);
       // Without a posting time, nothing shows that a picture came after the input.
-      const { capture, postedAtMs = Infinity } = (await step.value()).receipt;
       if (capture.freshness === "post-command")
         expect(
           capture.capturedAtMs,
           "a post-command picture is no older than the input",
-        ).toBeGreaterThanOrEqual(postedAtMs);
+        ).toBeGreaterThanOrEqual(postedAtMs ?? Infinity);
     },
   },
   {

@@ -65,6 +65,7 @@ const FAULTS = {
       "nothing goes out before the approval",
     "step: it is not sent for a call that has ended": "no input goes out",
     "step: it is not sent when the policy changed while it waited": "no input goes out",
+    "step: it is not sent to another controller on the same port": "no input goes out",
     "step: it is not sent after its deadline": "no input goes out",
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
       "nothing goes out after the abort",
@@ -87,6 +88,16 @@ const FAULTS = {
     "step: it is not sent when the policy changed while it waited": "no input goes out",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
+  },
+  "the step goes on after its controller was replaced": {
+    "step: it is not sent to another controller on the same port": "no input goes out",
+  },
+  "the step does not look at who answers before its input": {
+    "step: it is not sent to another controller on the same port": "no input goes out",
+  },
+  "the step rejects an aborted call but sends it": {
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "an aborted call sends nothing",
   },
   "the step goes out after an abort": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
@@ -134,6 +145,14 @@ const FAULTS = {
   },
   "the step makes up a posting time": {
     "step: a time is the controller's own, or it is left out": "nobody gave a posting time",
+  },
+  "the step takes both times from the app's clock": {
+    "step: a time is the controller's own, or it is left out":
+      "the posting time is the controller's",
+  },
+  "the step takes the capture time from the app's clock": {
+    "step: a time is the controller's own, or it is left out":
+      "the capture time is the controller's",
   },
   "the step calls any picture new": {
     "step: a time is the controller's own, or it is left out":
@@ -191,6 +210,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
   let allowed = true;
   let keys: Reply["keys"] = "up";
   let current: ScreenBinding | undefined;
+  let replaced: ScreenBinding | undefined;
   let approval = Promise.resolve();
   let revision = 0;
   let route: ScreenBinding["route"] = "direct";
@@ -202,21 +222,28 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
   const broken = (name: Fault) => name === fault && (faultyRoute ?? route) === route;
 
   function send(op: SentMessage["op"], ...lines: string[]) {
-    return new Promise<Reply>((resolve, reject) =>
-      sent.push({
+    return new Promise<Reply>((resolve, reject) => {
+      const times: { postedAtMs?: number; capturedAtMs?: number } = {};
+      let open = true;
+      const message = Object.assign(times, {
         op,
         lines,
         current,
-        answer: () =>
-          resolve({
-            session,
-            keys: session === "first" ? keys : "up",
-            atMs: 900_000 + clock,
-            picture: PRIVATE,
-          }),
-        drop: () => reject(new Error(PRIVATE)),
-      }),
-    );
+        answer() {
+          if (!open) return;
+          open = false;
+          const atMs = 900_000 + clock;
+          if (op === "input") message.postedAtMs = atMs;
+          if (op === "observe") message.capturedAtMs = atMs;
+          resolve({ session, keys: session === "first" ? keys : "up", atMs, picture: PRIVATE });
+        },
+        drop() {
+          open = false;
+          reject(new Error(PRIVATE));
+        },
+      });
+      sent.push(message);
+    });
   }
 
   /** What was waited for, or nothing if it failed, was aborted or took too long. */
@@ -259,6 +286,8 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       return { binding, capture: { freshness: "unknown" }, observation: look?.picture };
     },
     async actAndObserve({ binding, lines, deadlineMs }, signal) {
+      if (signal.aborted && broken("the step rejects an aborted call but sends it"))
+        await within(clock, send("input", ...lines), signal);
       signal.throwIfAborted();
       steps.set(binding, signal);
       const results = lines.map((): ScreenStepReceipt["lines"][number] => "not-sent");
@@ -274,7 +303,9 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         const policy = broken("the step does not look at the policy again") ? seen : now;
         const time = broken("the step does not look at the clock again") ? seen : now;
         const permitted = policy.allowed || granted.has(binding);
-        return call.current === binding && permitted && time.clock < deadlineMs;
+        const goesOn =
+          replaced === binding && broken("the step goes on after its controller was replaced");
+        return (call.current === binding || goesOn) && permitted && time.clock < deadlineMs;
       };
       const end = () => {
         const done = results.lastIndexOf("acknowledged");
@@ -288,6 +319,9 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         if (results.includes("not-sent")) dispatch = "partial";
         if (results.includes("unknown")) dispatch = "unknown";
         if (results[0] === "not-sent") dispatch = "not-sent";
+        const capturedByApp =
+          broken("the step takes both times from the app's clock") ||
+          broken("the step takes the capture time from the app's clock");
         const receipt: ScreenStepReceipt = {
           binding,
           dispatch,
@@ -295,7 +329,11 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           lines: results,
           lastCompletedIndex: done < 0 ? null : done,
           capture: look
-            ? { freshness: "post-command", frameId: "frame", capturedAtMs: look.atMs }
+            ? {
+                freshness: "post-command",
+                frameId: "frame",
+                capturedAtMs: capturedByApp ? clock : look.atMs,
+              }
             : { freshness: "unknown" },
           effect: "unverified",
           ...(signal.aborted && broken("the step claims a release after an abort")
@@ -313,7 +351,11 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       const probeUntilMs = broken("the step does not look at the clock again")
         ? Infinity
         : deadlineMs;
-      const probe = own(binding, await within(probeUntilMs, send("status"), early));
+      const answer = await within(probeUntilMs, send("status"), early);
+      const anyone =
+        broken("the step goes on after its controller was replaced") ||
+        broken("the step does not look at who answers before its input");
+      const probe = anyone ? answer : own(binding, answer);
       if (signal.aborted && broken("the step gives a receipt for an abort before it was sent"))
         return end();
       early?.throwIfAborted();
@@ -336,7 +378,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         if (!broken("the step trusts another controller")) reply = own(binding, reply);
         if (!reply) return end();
         results[index] = "acknowledged";
-        postedAtMs = reply.atMs;
+        postedAtMs = broken("the step takes both times from the app's clock") ? clock : reply.atMs;
       }
       if (may() && !signal.aborted && !results.includes("not-sent")) {
         const untilMs = broken("the step waits for its picture without end")
@@ -399,7 +441,13 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       approval = new Promise((resolve) => (give = resolve));
       return () => give();
     },
-    replace: () => (session = "second"),
+    replace() {
+      session = "second";
+      return () => {
+        replaced = current;
+        current = undefined;
+      };
+    },
     setKeys: (state) => (keys = state),
   };
 }
