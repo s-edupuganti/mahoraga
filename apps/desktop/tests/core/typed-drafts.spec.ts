@@ -1,9 +1,10 @@
-import { readdir, rm, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
   dropFilesOnComposer,
+  emitTestSessionEvents,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
@@ -27,6 +28,7 @@ async function mac(...names: readonly string[]) {
     folders,
     open: (initialWorkspaces: readonly string[] = folders) =>
       launchDesktop(userDataDir, { initialWorkspaces, testMode: "background" }),
+    saved: () => readFile(join(userDataDir, "ui-state.json"), "utf8"),
     /** Everything kept of new threads that were not started. */
     kept: () =>
       readdir(join(userDataDir, "new-thread-drafts"), { recursive: true }).catch(() => []),
@@ -140,6 +142,52 @@ test("text typed without a pause is saved while it is typed", async () => {
     await fresh(window).click();
     await type();
     await expect.poll(kept).not.toEqual([]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a draft is saved while an answer is streaming", async () => {
+  const { open, saved } = await mac("streaming");
+  const harness = await open();
+  let streaming = true;
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Streaming");
+    const { selectedWorkspaceId: workspaceId, selectedSessionId } = await getDesktopState(window);
+    const sessionRef = { workspaceId, sessionId: selectedSessionId };
+    const answer = (async () => {
+      while (streaming) {
+        const timestamp = new Date().toISOString();
+        await emitTestSessionEvents(harness, [
+          { type: "assistantDelta", sessionRef, timestamp, text: "more " },
+        ]);
+        await window.waitForTimeout(40);
+      }
+    })();
+    await expect(window.getByTestId("transcript")).toContainText("more more");
+    await window.getByTestId("composer").fill("Typed while it answers");
+    await expect.poll(saved).toContain("Typed while it answers");
+    streaming = false;
+    await answer;
+  } finally {
+    streaming = false;
+    await harness.close();
+  }
+});
+
+test("a first message whose thread cannot be started stays, and says why", async () => {
+  const { open } = await mac("no-repository");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    await openNewThread(window);
+    // This folder has no Git, which a worktree needs.
+    await window.getByRole("button", { name: "Worktree", exact: true }).click();
+    await fresh(window).fill("Not to be lost");
+    await window.getByRole("button", { name: "Start thread" }).click();
+    await expect(window.locator(".new-thread .composer__error")).toBeVisible();
+    await expect(fresh(window)).toHaveValue("Not to be lost");
   } finally {
     await harness.close();
   }
