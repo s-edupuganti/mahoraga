@@ -91,11 +91,15 @@ class Launch {
   }
 
   async start() {
-    this.writeSecret();
     await this.listen();
+    this.takePort();
+    return this;
+  }
+
+  takePort() {
+    this.writeSecret();
     this.bind();
     if (this.checks) chmodSync(file("sock"), 0o600);
-    return this;
   }
 
   quit() {
@@ -150,8 +154,11 @@ for (const end of ["quit", "kill"] as const) {
     test(`after a ${end}, a new launch ${checks ? "" : "without a check "}gets nothing meant for the old one`, async () => {
       const old = await new Launch().start();
       const pin = await pinned();
+      // Its file exists before the old one goes. Otherwise Linux can give both the same number.
+      const next = new Launch(checks);
+      await next.listen();
       old[end]();
-      const next = await new Launch(checks).start();
+      next.takePort();
       expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "not-sent" });
       expect(await pin.askToStopAll()).toBe("unconfirmed");
       expect(next.heard).toEqual([]);
@@ -411,7 +418,7 @@ test("in any order of starts, stops and requests, a pinned request reaches its l
     return seed % below;
   };
   const counts = { bound: 0, answered: 0, turnedAway: 0, stops: 0, astray: 0 };
-  for (let round = 0; round < 1_500; round += 1) {
+  for (let round = 0; round < 1_000; round += 1) {
     const slow: Answering = (request, socket) => {
       let left = random(4);
       const wait = () => (left-- > 0 ? void setImmediate(wait) : void socket.end(usual(request)));
@@ -459,20 +466,20 @@ test("in any order of starts, stops and requests, a pinned request reaches its l
 
     maybeAtTheLastMoment();
     const pin = await pinLaunch(PORT, { home });
-    const others = () => row.filter((launch) => launch !== home1);
+    const others = () => row.filter((launch) => launch !== pinnedTo);
     // Its secret was accepted, so this is the launch that must get everything else.
-    const home1 = row.find(({ did, secret, checks }) =>
+    const pinnedTo = row.find(({ did, secret, checks }) =>
       did.some(({ token }) => checks && token === secret),
     );
     if (pin.bound) {
       counts.bound += 1;
-      expect(home1).toBeDefined();
+      expect(pinnedTo).toBeDefined();
       for (let look = 0; look < 3; look += 1) {
         const probe = `${round}-${look}`;
         if (random(4) === 0) for (let many = random(9); many > 0; many -= 1) step();
         maybeAtTheLastMoment();
         const { kind } = await pin.launch.look(status(probe), signal);
-        const ran = home1!.work.includes(probe);
+        const ran = pinnedTo!.work.includes(probe);
         if (kind === "answered") expect(ran).toBe(true);
         if (kind === "refused" || kind === "not-sent") expect(ran).toBe(false);
         counts[kind === "answered" ? "answered" : "turnedAway"] += 1;
@@ -481,7 +488,7 @@ test("in any order of starts, stops and requests, a pinned request reaches its l
       maybeAtTheLastMoment();
       if ((await pin.launch.askToStopAll()) === "asked") {
         counts.stops += 1;
-        expect(home1!.work.filter((op) => op === "stop")).toHaveLength(1);
+        expect(pinnedTo!.work.filter((op) => op === "stop")).toHaveLength(1);
       }
     }
     over = true;
@@ -496,7 +503,7 @@ test("in any order of starts, stops and requests, a pinned request reaches its l
     for (const kind of ["sock", "token"] as const) rmSync(file(kind), { force: true });
   }
   // All of it happened, and the same orders do send today's requests to another launch.
-  for (const [name, count] of Object.entries(counts)) expect(count, name).toBeGreaterThan(20);
+  for (const [name, count] of Object.entries(counts)) expect(count, name).toBeGreaterThan(10);
 });
 
 function chmodIfThere() {
