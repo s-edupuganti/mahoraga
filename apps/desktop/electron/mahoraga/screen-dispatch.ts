@@ -67,14 +67,17 @@ export function createScreenDispatch(
     let sent = false;
     let closed = false;
     let previous = 0;
+    let clockFailure: "timeout" | "unknown" | undefined;
 
     const invalid = (): Reason => {
-      let clock: number;
+      let clock = previous;
       try {
-        clock = now();
+        if (!clockFailure) clock = now();
       } catch {
-        return "unknown";
+        clockFailure ??= "unknown";
       }
+      // A report can reenter during now(). Never forget its first clock failure.
+      if (clockFailure) return clockFailure;
       const current = owner.current();
       if (signal.aborted || (lifetime.aborted && lifetime.reason === "stop")) return "cancelled";
       if (
@@ -90,8 +93,10 @@ export function createScreenDispatch(
         clock < previous ||
         !Number.isFinite(deadlineMs) ||
         clock >= deadlineMs
-      )
-        return "timeout";
+      ) {
+        clockFailure = "timeout";
+        return clockFailure;
+      }
       previous = clock;
     };
     const finish = (
@@ -169,7 +174,13 @@ export function createScreenDispatch(
       sent = true;
       const end = await Promise.race([dispatch(step, until, report), interrupted]);
       const received = end?.binding === binding;
-      const capture = received ? readCapture(end.capture) : undefined;
+      let capture: ScreenCaptureEvidence | undefined;
+      try {
+        if (received && !clockFailure) capture = readCapture(end.capture);
+      } catch {
+        // An unreadable picture does not invalidate matching line evidence.
+        capture = undefined;
+      }
       // Reading the final evidence can itself cross the deadline or retire the call.
       const reason = invalid();
       if (reason) return finish(reason);

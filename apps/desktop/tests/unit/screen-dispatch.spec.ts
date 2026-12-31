@@ -440,3 +440,106 @@ test("only matching non-dispatch is conclusive and only refusal counts as denial
     expect(f.sent).toHaveLength(1);
   }
 });
+
+test("a failed clock during a line cannot be repaired by a duplicate or a later capture", async () => {
+  for (const fault of ["rollback", "expired", "nonfinite", "throw"]) {
+    const f = fixture("direct");
+    let fail = false;
+    const send = f.make({
+      now: () => {
+        if (!fail) return f.state.time;
+        if (fault === "throw") throw Error("private clock error");
+        return fault === "rollback" ? 9 : fault === "expired" ? 110 : Number.NaN;
+      },
+      dispatch: async ({ binding }, _signal, line) => {
+        line(binding, 0, "acknowledged");
+        fail = true;
+        line(binding, 1, "refused");
+        fail = false;
+        line(binding, 1, "acknowledged");
+        return { binding, capture: f.capture };
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(receipt, fault).toMatchObject({
+      dispatch: "partial",
+      lines: ["acknowledged", "unknown"],
+      lastCompletedIndex: 0,
+      capture: { freshness: "unknown" },
+      effect: "unverified",
+      reason: fault === "throw" ? "unknown" : "timeout",
+    });
+    expect(JSON.stringify(receipt)).not.toContain("private");
+    expect(f.owner.current().unresolvedAction).toBe(true);
+    await send(f.step, f.caller.signal);
+    expect(f.sent).toHaveLength(1);
+  }
+});
+
+test("an unreadable capture preserves line evidence and still checks the call after the read", async () => {
+  for (const [first, fault, dispatch, reason] of [
+    ["not-sent", "none", "not-sent", "unknown"],
+    ["refused", "none", "unknown", "denied"],
+    ["acknowledged", "none", "partial", "unknown"],
+    ["unknown", "none", "unknown", "lost-ack"],
+    ["not-sent", "expired", "unknown", "timeout"],
+    ["refused", "replaced", "unknown", "stale"],
+  ] as const) {
+    const f = fixture("delegated");
+    const send = f.make({
+      dispatch: async ({ binding }, _signal, line) => {
+        line(binding, 0, first);
+        line(binding, 1, "not-sent");
+        return {
+          binding,
+          get capture(): typeof f.capture {
+            if (fault === "expired") f.state.time = 110;
+            if (fault === "replaced") f.owner.begin(f.identity);
+            throw Error("private frame error");
+          },
+        };
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(receipt).toMatchObject({
+      dispatch,
+      lines: [first, "not-sent"],
+      capture: { freshness: "unknown" },
+      effect: "unverified",
+      reason,
+    });
+    expect(JSON.stringify(receipt)).not.toContain("private");
+    expect(f.owner.current().unresolvedAction).toBe(true);
+    await send(f.step, f.caller.signal);
+    expect(f.sent).toHaveLength(1);
+  }
+});
+
+test("a clock failure reported reentrantly during the last check stays latched", async () => {
+  const f = fixture("direct");
+  let late: (() => void) | undefined;
+  const send = f.make({
+    now: () => {
+      late?.();
+      return f.state.time;
+    },
+    dispatch: async ({ binding }, _signal, line) => {
+      line(binding, 0, "acknowledged");
+      line(binding, 1, "acknowledged");
+      late = () => {
+        late = undefined;
+        f.state.time = 110;
+        line(binding, 1, "refused");
+        f.state.time = 10;
+      };
+      return { binding, capture: f.capture };
+    },
+  });
+  const { receipt } = await send(f.step, f.caller.signal);
+  expect(receipt).toMatchObject({
+    reason: "timeout",
+    capture: { freshness: "unknown" },
+    effect: "unverified",
+  });
+  expect(f.owner.current().unresolvedAction).toBe(true);
+});
