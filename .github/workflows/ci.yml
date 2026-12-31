@@ -137,7 +137,8 @@ jobs:
           if-no-files-found: error
 
   desktop-package-linux:
-    runs-on: ubuntu-latest
+    # Not 26.04 yet: electron-builder's AppImage tools bring a libm.so.6 that is too old for its programs.
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v7
