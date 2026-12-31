@@ -105,7 +105,7 @@ export class WindowOwner {
     this.windowIds.set(window, webContentsId);
     this.setView(webContentsId, this.resolveView(sourceView));
     this.setActiveWindow(window);
-    this.attachStatePublisher(window);
+    this.attachStatePublisher(window, page);
     this.attachActivationTracking(window);
   }
 
@@ -229,9 +229,7 @@ export class WindowOwner {
   }
 
   private showsSession(window: BrowserWindow, sessionRef: SessionRef): boolean {
-    // One whose page crashed comes back to its thread, and to the question that is open there. One
-    // that has nothing left does not.
-    if (window.isDestroyed() || this.pages.get(window)?.shows() === "nothing") return false;
+    if (window.isDestroyed() || this.pages.get(window)?.state() === "nothing") return false;
     const view = this.views.get(window.webContents.id);
     return (
       view?.activeView === "threads" &&
@@ -545,7 +543,7 @@ export class WindowOwner {
     }
   }
 
-  private attachStatePublisher(window: BrowserWindow): void {
+  private attachStatePublisher(window: BrowserWindow, page: CrashedPage): void {
     const webContentsId = window.webContents.id;
     const startPublishing = () => {
       this.lastPublishedTranscript.delete(webContentsId);
@@ -582,17 +580,8 @@ export class WindowOwner {
     };
 
     startPublishing();
-    let recovering = false;
-    window.webContents.on("render-process-gone", () => {
-      recovering = true;
-      stopPublishing();
-    });
-    window.webContents.on("did-finish-load", () => {
-      // The page that says the window keeps crashing has no use for a thread.
-      if (!recovering || this.pages.get(window)?.shows() !== "app") {
-        return;
-      }
-      recovering = false;
+    page.onChange((state) => {
+      if (state !== "app") return stopPublishing();
       startPublishing();
       this.publishState(window);
       this.publishTranscriptSoon(window);

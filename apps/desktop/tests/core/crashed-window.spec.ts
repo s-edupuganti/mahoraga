@@ -1,7 +1,7 @@
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { desktopCommands, desktopIpc } from "../../contracts/ipc";
 import {
   actInWindow,
@@ -334,16 +334,19 @@ test("a question stays open while a window can still show it, and no longer", as
   try {
     const page = await harness.firstWindow();
     const window = windowOf(harness);
+    const ask = async (from: Page) => {
+      await from.getByTestId("composer").fill(ASK);
+      await from.getByTestId("composer").press("Enter");
+      await expect(from.getByTestId("extension-dialog")).toContainText(COMMAND);
+    };
     await createNamedThread(page, "Counting");
-    await page.getByTestId("composer").fill(ASK);
-    await page.getByTestId("composer").press("Enter");
-    await expect(page.getByTestId("extension-dialog")).toContainText(COMMAND);
+    await ask(page);
     await harness.electronApp.evaluate(({ BrowserWindow }) => {
       // Background tests hide their windows, and nobody sees a question in a hidden one.
       BrowserWindow.fromId(1)!.isVisible = () => true;
     });
-    /** Opens the thread in another window, does something to the first, and closes the other. */
-    const closeOtherAfter = async (then: () => Promise<unknown>) => {
+    /** Opens the thread in another window, does something, and closes that window. */
+    const withOther = async (then: (other: Page) => Promise<unknown>) => {
       const opened = harness.electronApp.waitForEvent("window");
       await harness.electronApp.evaluate(
         ({ BrowserWindow }, modifier) => {
@@ -356,8 +359,8 @@ test("a question stays open while a window can still show it, and no longer", as
         process.platform === "darwin" ? ("meta" as const) : ("control" as const),
       );
       const other = await opened;
-      await expect(other.getByTestId("extension-dialog")).toContainText(COMMAND);
-      await then();
+      await expect(other.getByTestId("transcript")).toContainText(ASK);
+      await then(other);
       const gone = other.waitForEvent("close");
       await harness.electronApp.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()
@@ -366,45 +369,117 @@ test("a question stays open while a window can still show it, and no longer", as
       );
       await gone;
     };
+    const reload = () =>
+      harness.electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.fromId(1)!.webContents.reload(),
+      );
     const questionIsOpen = async () => {
       await expect
         .poll(() => window.text("extension-dialog"), { timeout: 20_000 })
         .toContain(COMMAND);
       expect([await count(), asked()]).toEqual([0, 1]);
     };
-    const keepsCrashing = async () => {
-      await window.crash();
-      await expect
+    const saysItKeepsCrashing = () =>
+      expect
         .poll(() => window.text("shell-status-card"), { timeout: 20_000 })
         .toContain("keeps crashing");
+    /** The agent goes on without the command. */
+    const questionIsClosed = async (requests: number) => {
+      await expect.poll(asked).toBe(requests);
+      expect(await count()).toBe(0);
+    };
+    const threadIsBack = async () => {
+      await expect
+        .poll(() => window.text("transcript"), { timeout: 20_000 })
+        .toContain("All counted.");
+      expect(await window.text("extension-dialog")).toBe("");
     };
 
     await test.step("an ordinary reload keeps it", async () => {
-      await closeOtherAfter(() =>
-        harness.electronApp.evaluate(({ BrowserWindow }) =>
-          BrowserWindow.fromId(1)!.webContents.reload(),
-        ),
-      );
+      await withOther(reload);
+      await questionIsOpen();
+    });
+
+    await test.step("so does a crash while the page comes back", async () => {
+      await harness.electronApp.evaluate(({ BrowserWindow }) => {
+        const { webContents } = BrowserWindow.fromId(1)!;
+        webContents.once("did-start-navigation", () =>
+          webContents.once("dom-ready", () => webContents.forcefullyCrashRenderer()),
+        );
+      });
+      await window.crash();
+      await saysItKeepsCrashing();
+      await window.click("hydrate-retry");
       await questionIsOpen();
     });
 
     await test.step("so does the page with the button", async () => {
-      await window.crash();
-      await questionIsOpen();
-      await closeOtherAfter(keepsCrashing);
+      await withOther(async () => {
+        await window.crash();
+        await saysItKeepsCrashing();
+      });
       expect([await count(), asked()]).toEqual([0, 1]);
       await window.click("hydrate-retry");
       await questionIsOpen();
     });
 
-    await test.step("with nothing left in the window, closing the other one closes the question", async () => {
-      await closeOtherAfter(async () => {
-        await keepsCrashing();
+    await test.step("if that page crashes too, closing the other window closes the question", async () => {
+      await withOther(async () => {
+        await window.crash();
+        await saysItKeepsCrashing();
         await window.crash();
         expect(asked()).toBe(1);
       });
-      await expect.poll(asked).toBe(2);
-      expect(await count()).toBe(0);
+      await questionIsClosed(2);
+    });
+
+    /** Nothing can be loaded until this is called again. */
+    const blockLoads = (blocked: boolean) =>
+      harness.electronApp.evaluate(({ BrowserWindow }, cancel) => {
+        BrowserWindow.fromId(1)!.webContents.session.webRequest.onBeforeRequest((_, answer) =>
+          answer({ cancel }),
+        );
+      }, blocked);
+    /** Its page with the button does not load either. */
+    const crashWithoutReturn = async () => {
+      await blockLoads(true);
+      const failed = harness.electronApp.evaluate(
+        ({ BrowserWindow }) =>
+          new Promise<void>((resolve) =>
+            BrowserWindow.fromId(1)!.webContents.once("did-fail-load", () => resolve()),
+          ),
+      );
+      await window.crash();
+      await failed;
+      await blockLoads(false);
+    };
+    const openAgain = async () => {
+      await reload();
+      await saysItKeepsCrashing();
+      await window.click("hydrate-retry");
+      await threadIsBack();
+    };
+
+    await test.step("it is the same if the page cannot be loaded", async () => {
+      await reload();
+      await threadIsBack();
+      await withOther(async (other) => {
+        await ask(other);
+        await crashWithoutReturn();
+        await expect(other.getByTestId("extension-dialog")).toContainText(COMMAND);
+        expect(asked()).toBe(3);
+      });
+      await questionIsClosed(4);
+    });
+
+    await test.step("without another window the question is closed at once", async () => {
+      await openAgain();
+      await withOther(ask);
+      await expect.poll(() => window.text("extension-dialog")).toContain(COMMAND);
+      expect(asked()).toBe(5);
+      await crashWithoutReturn();
+      await questionIsClosed(6);
+      await openAgain();
     });
   } finally {
     await close();
@@ -453,7 +528,9 @@ test("a click in a window is made once, also if its answer is late or never come
       (globalThis as unknown as { state: { crashes: boolean } }).state.crashes = true;
     });
     await expect(window.click("slow")).rejects.toThrow("uncertain");
-    await expect.poll(() => window.text("crash-notice"), { timeout: 20_000 }).not.toBe("");
+    await expect
+      .poll(() => window.text("crash-notice"), { timeout: 20_000 })
+      .toContain("may be missing");
     await expect
       .poll(() => window.read(`document.querySelector('[data-testid="slow"]') !== null`))
       .toBe(true);
