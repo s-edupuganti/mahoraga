@@ -110,12 +110,18 @@ function builtInOutcome(
   if (kind === "observe" || kind === "capture") return undefined;
   if (isError && wasHeldBack(result)) return "stopped";
   const text = result.content.find((part) => part.type === "text")?.text ?? "";
-  const batch =
-    tool === BUILT_IN_SCREEN_BATCH_TOOL && /^run_steps: (\d+)\/(\d+) steps ok/.exec(text);
-  if (batch && batch[1] !== batch[2]) return Number(batch[1]) > 0 ? "partly" : "failed";
-  if (isError) return "failed";
-  if (text.startsWith("Partly done:")) return "partly";
-  return text.startsWith("Sent, but probably had no effect:") ? "unclear" : "ran";
+  // A batch that stops says how many steps ran before the one that failed, and those stay done.
+  const [, ranBefore] =
+    /^run_steps: step \d+ of \d+ failed; (\d+) step\(s\) ran before it/.exec(text) ?? [];
+  if (isError) return Number(ranBefore) > 0 ? "partly" : "failed";
+  // In a batch each step has a line of its own, with the words a single step starts with.
+  const replies =
+    tool === BUILT_IN_SCREEN_BATCH_TOOL
+      ? [...text.matchAll(/^\d+\. \w+ ok: (.*)$/gm)].map(([, words = ""]) => words)
+      : [text];
+  const said = (lead: string) => replies.some((words) => words.startsWith(lead));
+  if (said("Partly done:")) return "partly";
+  return said("Sent, but probably had no effect:") ? "unclear" : "ran";
 }
 
 /** Freefall hands these to a model of its own, which would get the picture too. */

@@ -597,17 +597,33 @@ test("a built-in action another model makes needs its own reply, as one of the c
   expect(pi.requests.eyes[1]?.text).toContain("this screen action needs its own reply");
 });
 
-for (const [tool, answer, counted] of [
-  ["click", new Error("window not found"), "1 failed"],
-  ["click", "Partly done: it was sent once.", "1 partly done"],
-  ["click", "Sent, but probably had no effect: AXPress", "1 unclear"],
-  ["run_steps", "run_steps: 2/2 steps ok\n1. click ok: ✅", "1 done"],
-  ["run_steps", "run_steps: 1/2 steps ok\n1. click ok: ✅", "1 partly done"],
-  ["run_steps", new Error("run_steps: 1/2 steps ok"), "1 partly done"],
-  ["run_steps", new Error("run_steps: 0/2 steps ok"), "1 failed"],
+const SENT = "Sent, effect not verified: pressed return in window 9 of pid 7, in the background.";
+const NO_EFFECT = SENT.replace("Sent, effect not verified:", "Sent, but probably had no effect:");
+const PARTLY = SENT.replace("Sent, effect not verified:", "Partly done:");
+const batchOf = (...said: string[]) =>
+  [
+    `run_steps: ${said.length}/${said.length} steps ok`,
+    ...said.map((words, index) => `${index + 1}. press_key ok: ${words}`),
+  ].join("\n");
+const stopped = (ran: number) =>
+  new Error(
+    [
+      `run_steps: step ${ran + 1} of 2 failed; ${ran} step(s) ran before it, ${1 - ran} not run`,
+      ...(ran ? [`1. press_key ok: ${SENT}`] : []),
+      `${ran + 1}. press_key ERROR (action): the window is gone`,
+    ].join("\n"),
+  );
+for (const [words, tool, answer, counted] of [
+  ["with an error", "click", new Error("window not found"), "1 failed"],
+  ["Partly done", "click", PARTLY, "1 partly done"],
+  ["probably had no effect", "click", NO_EFFECT, "1 unclear"],
+  ["every step sent", "run_steps", batchOf(SENT, SENT), "1 done"],
+  ["one step probably had no effect", "run_steps", batchOf(SENT, NO_EFFECT), "1 unclear"],
+  ["one step partly done", "run_steps", batchOf(PARTLY, SENT), "1 partly done"],
+  ["it stopped at its second step", "run_steps", stopped(1), "1 partly done"],
+  ["it stopped at its first step", "run_steps", stopped(0), "1 failed"],
 ] as const) {
-  const words = answer instanceof Error ? `error ${answer.message}` : answer;
-  test(`a built-in step that answers "${words}" counts as ${counted}`, async () => {
+  test(`a built-in ${tool} that answers ${words} counts as ${counted}`, async () => {
     const args = { steps: [{ tool: "click", args: {} }] };
     const pi = await startPi({
       driver: () => answer,
