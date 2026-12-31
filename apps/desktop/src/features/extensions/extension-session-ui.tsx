@@ -362,10 +362,23 @@ function scrollsOf(
   return below ? (above ? "between" : "at-start") : above ? "at-end" : "no";
 }
 
-function MoreSign({ scrolls, words }: { readonly scrolls: Scrolls; readonly words: string }) {
+function MoreSign({
+  scrolls,
+  words,
+  id,
+}: {
+  readonly scrolls: Scrolls;
+  readonly words: string;
+  readonly id?: string;
+}) {
   if (scrolls === "no") return null;
   return (
-    <span aria-hidden="true" className="extension-dialog__more" data-shown={scrolls !== "at-end"}>
+    <span
+      aria-hidden="true"
+      className="extension-dialog__more"
+      data-shown={scrolls !== "at-end"}
+      id={id}
+    >
       <ChevronDownIcon />
       {words}
     </span>
@@ -661,6 +674,7 @@ function ExtensionDialog({
   const titleId = useId();
   const bodyId = useId();
   const stepId = useId();
+  const moreId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const yesButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -976,7 +990,7 @@ function ExtensionDialog({
               {isNextWaiting ? " Another question is waiting." : null}
             </p>
           ) : null}
-          <MoreSign scrolls={scrolls} words="More below" />
+          <MoreSign id={moreId} scrolls={scrolls} words="More below" />
           <div className="extension-dialog__buttons" ref={buttonsRef}>
             <button
               ref={cancelButtonRef}
@@ -993,6 +1007,7 @@ function ExtensionDialog({
                 className="button button--primary"
                 data-testid={isText ? "extension-dialog-confirm" : "extension-dialog-submit"}
                 type="button"
+                aria-describedby={isRead ? undefined : moreId}
                 aria-disabled={!ready}
                 onClick={(event) => press(event.currentTarget, event, yes)}
               >

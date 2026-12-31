@@ -351,12 +351,15 @@ for (const [name, width, height, zoom] of [
         await window.keyboard.press("ControlOrMeta+Enter");
         expect(await waitsBegun()).toBe(before);
         await expect(yes()).toHaveAttribute("aria-disabled", "true");
+        // Said to somebody who cannot see the sign for it.
+        await expect(yes()).toHaveAccessibleDescription("More below");
       });
 
       await window.keyboard.press("End");
       await expect(more()).toBeHidden();
       await expectEndInView(last);
       await expect(yes()).toHaveAttribute("aria-disabled", "false");
+      await expect(yes()).toHaveAccessibleDescription("");
 
       // Somebody who goes back to read again has still seen all of it.
       await window.keyboard.press("Home");
