@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
 import type { ComposerImageAttachment } from "../../contracts/desktop-state";
 import {
+  clickSession,
   commitAllInGitRepo,
   createNamedThread,
   dropFilesOnComposer,
@@ -189,6 +190,37 @@ async function holdDecoding(window: Page): Promise<() => Promise<void>> {
     };
   });
   return () => window.evaluate(() => (globalThis as unknown as { goOn: () => void }).goOn());
+}
+
+/** Main is too busy for a click on a thread, and for what is sent after it, until it may go on. */
+async function holdClick(harness: DesktopHarness): Promise<() => Promise<void>> {
+  await harness.electronApp.evaluate(({ ipcMain }) => {
+    type Handler = (...args: unknown[]) => unknown;
+    const handlers = (ipcMain as typeof ipcMain & { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers;
+    const select = handlers.get("pi-gui:select-session")!;
+    const submit = handlers.get("pi-gui:submit-composer")!;
+    const wait = new Promise<void>((goOn) => Object.assign(globalThis, { goOn }));
+    const selected = new Promise<void>((done) => {
+      handlers.set("pi-gui:select-session", async (...args) => {
+        await wait;
+        const state = await select(...args);
+        done();
+        return state;
+      });
+    });
+    handlers.set("pi-gui:submit-composer", async (...args) => {
+      await selected;
+      return submit(...args);
+    });
+    Object.assign(globalThis, { selected });
+  });
+  return () =>
+    harness.electronApp.evaluate(async () => {
+      const main = globalThis as unknown as { goOn: () => void; selected: Promise<void> };
+      main.goOn();
+      await main.selected;
+    });
 }
 
 /** To the one that is kept there, as if its limit had been another one before. */
@@ -1159,6 +1191,48 @@ for (const how of [
       await expect(composer).toHaveValue("");
       await selectSession(window, "Drafted");
       await expect(composer).toHaveValue("Not sent yet");
+    } finally {
+      await harness.close();
+    }
+  });
+
+for (const then of ["something else is typed", "it is sent"] as const)
+  test(`a click on the open thread brings nothing old back into its box when ${then}`, async () => {
+    const { open, server } = await mac("clicked");
+    const harness = await open();
+    try {
+      const window = await harness.firstWindow();
+      await createNamedThread(window, "Open");
+      const composer = window.getByTestId("composer");
+      await composer.fill("From before");
+      await expect
+        .poll(async () => (await getDesktopState(window)).composerDraft)
+        .toBe("From before");
+      await holdTimers(window);
+      const goOn = await holdClick(harness);
+      await clickSession(window, "Open");
+      const isSent = then === "it is sent";
+      if (isSent) await composer.press("Enter");
+      else await composer.fill("Typed since");
+      await expect(composer).toHaveValue(isSent ? "" : "Typed since");
+      await goOn();
+      // The page has main's answer to the click before the one to this, and has drawn it.
+      await getDesktopState(window);
+      await window.evaluate(async () => {
+        for (let turn = 0; turn < 10; turn += 1)
+          await new Promise((done) => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = done;
+            port2.postMessage(null);
+          });
+      });
+      await expect(composer).toHaveValue(isSent ? "" : "Typed since");
+      if (!isSent) await composer.press("Enter");
+      const sent = isSent ? "From before" : "Typed since";
+      await expect(window.locator(".timeline-item--user")).toHaveText([sent]);
+      const asked = () => server.requests.filter(({ toolNames }) => toolNames.includes("bash"));
+      await expect.poll(() => asked().at(-1)?.messages.at(-1)?.content).toBe(sent);
+      await expect(composer).toHaveValue("");
     } finally {
       await harness.close();
     }
