@@ -100,6 +100,36 @@ test("keeps showing not enabled yet when Ask macOS does not change packaged macO
   }
 });
 
+test("shows what can be done once the first look failed and a later one does not, though nobody comes back to the app", async () => {
+  const userDataDir = await makeUserDataDir();
+  const helperStatusFilePath = join(userDataDir, "notification-settings-packaged-failed.txt");
+  const requestLogPath = join(userDataDir, "notification-settings-packaged-failed.log");
+  await writeFile(helperStatusFilePath, "unknown\n", "utf8");
+  const harness = await launchPackagedDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("notification-settings-packaged-failed-workspace")],
+    testMode: "background",
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_HELPER_STATUS_FILE: helperStatusFilePath,
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "granted",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
+  });
+  try {
+    const window = await harness.firstWindow();
+    await openNotificationSettings(window);
+    await expect(window.locator(".settings-view")).toContainText("Checking…");
+    // The page's own look has ended by now, and found nothing.
+    expect(
+      await window.evaluate(() => globalThis.window.piApp.getNotificationPermissionStatus()),
+    ).toBe("unknown");
+    await writeFile(helperStatusFilePath, "default\n", "utf8");
+    await expect(window.getByRole("button", { name: "Ask macOS", exact: true })).toBeEnabled();
+    expect(await readSettingsLog(requestLogPath), "nothing was asked for").toBe("");
+  } finally {
+    await harness.close();
+  }
+});
+
 test("refreshes packaged notification status after returning from System Settings", async () => {
   const userDataDir = await makeUserDataDir();
   const workspacePath = await makeWorkspace("notification-settings-packaged-refresh-workspace");

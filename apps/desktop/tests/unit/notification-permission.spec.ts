@@ -867,14 +867,71 @@ test("before a notification the person is asked unless they have decided, and on
   let truth: Status = "default";
   const clock = onClock(() => Promise.resolve(truth));
   try {
-    await clock.service.askBeforeNotifying();
-    await clock.service.askBeforeNotifying();
+    await clock.service.askBeforeNotifying(() => true);
+    await clock.service.askBeforeNotifying(() => true);
     expect(clock.asked()).toBe(1);
     truth = "granted";
     await clock.service.getCurrentStatus();
     const looks = clock.looks.length;
-    await clock.service.askBeforeNotifying();
+    await clock.service.askBeforeNotifying(() => true);
     expect(clock.looks, "a known answer holds nothing up").toHaveLength(looks);
+  } finally {
+    clock.end();
+  }
+});
+
+test("nobody is asked when it is not wanted any more after the look before the question", async () => {
+  const clock = onClock(() => Promise.resolve("default"));
+  try {
+    let wanted = true;
+    const question = clock.service.ensurePermission(() => wanted);
+    wanted = false;
+    await question;
+    await clock.service.askBeforeNotifying(() => false);
+    expect(clock.asked()).toBe(0);
+    await clock.service.askBeforeNotifying(() => true);
+    expect(clock.asked()).toBe(1);
+  } finally {
+    clock.end();
+  }
+});
+
+for (const [how, fails] of [
+  ["fails", () => Promise.resolve<Status>("unknown")],
+  ["hangs", () => new Promise<Status>(() => undefined)],
+] as const)
+  test(`a page that opens while the first look ${how} gets its status without anybody coming back or being asked`, async () => {
+    let read: () => Promise<Status> = fails;
+    const clock = onClock(() => read());
+    try {
+      const opened = clock.service.refresh();
+      await clock.pass(4_000);
+      expect(await opened).toBe("unknown");
+      expect(clock.published).toEqual([]);
+      read = () => Promise.resolve("default");
+      await clock.pass(4_000);
+      expect(clock.published).toHaveLength(1);
+      expect(clock.published[0]).toMatch(/^default/);
+      const looks = clock.looks.length;
+      await clock.pass(5_000);
+      expect(clock.looks, "then nothing looks any more").toHaveLength(looks);
+      expect(clock.asked()).toBe(0);
+    } finally {
+      clock.end();
+    }
+  });
+
+test("a status that can never be read is looked at for a minute from when a page was last opened", async () => {
+  const clock = onClock(() => Promise.resolve("unknown"));
+  try {
+    await clock.service.refresh();
+    await clock.pass(30_000);
+    await clock.service.refresh();
+    await clock.pass(120_000);
+    expect(clock.looks.at(-1), "a minute after the second").toBe(90_000);
+    // Two looks in a second, never twice as many, and one by each page.
+    expect(clock.looks.length).toBeLessThanOrEqual(2 * 90 + 2);
+    expect(clock.asked()).toBe(0);
   } finally {
     clock.end();
   }

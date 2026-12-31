@@ -131,6 +131,18 @@ export class NotificationPermissionService {
     return this.shown();
   }
 
+  /**
+   * For a page that shows the status. While nothing at all is known such a page has nothing to
+   * offer, so it goes on looking for a minute from then. What it finds is published.
+   */
+  async refresh(): Promise<DesktopNotificationPermissionStatus> {
+    if ((await this.glance(LOOK_MS)) === "unknown") {
+      this.reconciliationBaselineStatus = "unknown";
+      this.startReconciliationPoll(LATE_ANSWER_MS);
+    }
+    return this.shown();
+  }
+
   private shown(): DesktopNotificationPermissionStatus {
     const { status } = this.newest;
     return status === "default" && this.askingAgainShowsNothing ? "asked" : status;
@@ -184,12 +196,14 @@ export class NotificationPermissionService {
     return this.shown();
   }
 
-  /** Asks once at most: the person can still be thinking about it, and Settings can ask again. */
-  async ensurePermission(): Promise<DesktopNotificationPermissionStatus> {
+  /**
+   * Asks once at most: the person can still be thinking about it, and Settings can ask again. The
+   * look before it can take a while, so whether it is still wanted counts after that.
+   */
+  async ensurePermission(wanted = () => true): Promise<DesktopNotificationPermissionStatus> {
     await this.getCurrentStatus();
-    if (this.closing.signal.aborted || this.newest.status !== "default" || this.asked) {
-      return this.shown();
-    }
+    const over = this.closing.signal.aborted || !wanted();
+    if (over || this.newest.status !== "default" || this.asked) return this.shown();
     return this.requestPermission();
   }
 
@@ -197,8 +211,8 @@ export class NotificationPermissionService {
    * Before a notification is shown: that connects the app, so macOS would put its question then,
    * without the app knowing. Asking first also gives the person the time to allow this one.
    */
-  async askBeforeNotifying(): Promise<void> {
-    if (!isDecision(this.newest.status)) await this.ensurePermission();
+  async askBeforeNotifying(wanted: () => boolean): Promise<void> {
+    if (!isDecision(this.newest.status)) await this.ensurePermission(wanted);
   }
 
   async openSystemSettings(): Promise<void> {

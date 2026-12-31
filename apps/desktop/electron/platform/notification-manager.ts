@@ -30,6 +30,9 @@ export class NotificationManager {
   private backgroundCandidateSessions: SessionRef[] = [];
   private permissionRequestPending = false;
   private stopped = false;
+  private deliveries = 0;
+  /** The last delivery of each thread that is over: it was shown, or the person saw the thread. */
+  private readonly settled = new Map<string, number>();
 
   constructor(
     private readonly store: DesktopAppStore,
@@ -155,17 +158,13 @@ export class NotificationManager {
         }
         this.completedRunKeys.delete(oldest);
       }
-      await this.showNotification(
-        event.sessionRef,
-        event.snapshot.title,
-        "Agent finished responding",
-      );
+      await this.showNotification(event, event.snapshot.title, "Agent finished responding");
       return;
     }
 
     if (event.type === "runFailed") {
       await this.showNotification(
-        event.sessionRef,
+        event,
         this.titleForSession(event.sessionRef),
         event.error.message,
       );
@@ -177,7 +176,7 @@ export class NotificationManager {
         return;
       }
       await this.showNotification(
-        event.sessionRef,
+        event,
         this.titleForSession(event.sessionRef),
         hostUiBody(event, this.store.scheduledTaskBehind(event.sessionRef.sessionId)),
       );
@@ -262,6 +261,7 @@ export class NotificationManager {
       this.enqueueBackgroundCandidate(previousActivelyViewedSession);
     }
     if (nextActivelyViewedSession) {
+      this.settled.set(sessionKey(nextActivelyViewedSession), this.deliveries);
       this.backgroundCandidateSessions = this.backgroundCandidateSessions.filter(
         (candidateSessionRef) => !sameSessionRef(candidateSessionRef, nextActivelyViewedSession),
       );
@@ -301,7 +301,12 @@ export class NotificationManager {
 
     this.permissionRequestPending = true;
     try {
-      await this.notificationPermissionService.ensurePermission();
+      await this.notificationPermissionService.ensurePermission(
+        () =>
+          !this.stopped &&
+          this.latestState !== undefined &&
+          this.notificationPreferencesEnabled(this.latestState),
+      );
     } finally {
       this.backgroundCandidateSessions = [];
       this.permissionRequestPending = false;
@@ -320,23 +325,37 @@ export class NotificationManager {
   }
 
   private async showNotification(
-    sessionRef: SessionRef,
+    event: SessionDriverEvent,
     title: string,
     body: string,
   ): Promise<void> {
+    const { sessionRef } = event;
+    const key = sessionKey(sessionRef);
+    const delivery = ++this.deliveries;
     if (process.platform === "darwin") {
-      await this.notificationPermissionService.askBeforeNotifying().catch((error: unknown) => {
-        console.error("[notification-manager] askBeforeNotifying failed", error);
-      });
-      // The person can have closed the app or opened this very thread while macOS was asking.
-      if (this.stopped) return;
-      if (isSessionActivelyViewed(this.latestState, sessionRef, this.getWindow())) return;
+      const wasOpen = this.isOpenQuestion(event);
+      // Everything that can change while macOS is asking.
+      const wanted = () =>
+        !this.stopped &&
+        delivery > (this.settled.get(key) ?? 0) &&
+        (!wasOpen || this.isOpenQuestion(event)) &&
+        this.shouldNotify(event);
+      await this.notificationPermissionService
+        .askBeforeNotifying(wanted)
+        .catch((error: unknown) => {
+          console.error("[notification-manager] askBeforeNotifying failed", error);
+        });
+      if (!wanted()) return;
     }
+    // Nothing is waited for from here until it is on the screen.
+    this.settled.set(key, delivery);
     this.dismissForSession(sessionRef);
+    if (!process.env.PI_APP_TEST_MODE) this.present(sessionRef, title, body);
     await this.logNotification(sessionRef, title, body);
-    if (process.env.PI_APP_TEST_MODE) {
-      return;
-    }
+  }
+
+  private present(sessionRef: SessionRef, title: string, body: string): void {
+    const key = sessionKey(sessionRef);
     const notification = new Notification({
       title,
       body,
@@ -348,10 +367,18 @@ export class NotificationManager {
       });
     });
     notification.on("close", () => {
-      this.activeBySession.delete(sessionKey(sessionRef));
+      // One that was replaced says so late.
+      if (this.activeBySession.get(key) === notification) this.activeBySession.delete(key);
     });
-    this.activeBySession.set(sessionKey(sessionRef), notification);
+    this.activeBySession.set(key, notification);
     notification.show();
+  }
+
+  private isOpenQuestion(event: SessionDriverEvent): boolean {
+    if (event.type !== "hostUiRequest") return false;
+    const { requestId } = event.request;
+    const ui = this.latestState?.sessionExtensionUiBySession[sessionKey(event.sessionRef)];
+    return ui?.pendingDialogs.some((dialog) => dialog.requestId === requestId) ?? false;
   }
 
   private async logNotification(
