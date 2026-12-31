@@ -2899,7 +2899,10 @@ export class SessionSupervisor {
             success: !event.isError,
             // Match the saved tool result. Pi 0.99 results can also carry structuredContent
             // (up to 1 MiB of bash output) that Pi never saves.
-            output: persistedToolOutput(event.result),
+            output: persistedToolOutput(
+              { ...event.result, isError: event.isError, durationMs: event.durationMs },
+              true,
+            ),
           },
           record,
         );

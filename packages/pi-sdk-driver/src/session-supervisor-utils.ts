@@ -381,6 +381,8 @@ function transcriptFromSources(
 ): SessionTranscriptItem[] {
   const transcript: SessionTranscriptItem[] = [];
   const toolIndexByCallId = new Map<string, number>();
+  // The calls of a reply that Pi timed. A result has to belong to such a row to count as timed.
+  const timedRows = new Set<SessionTranscriptItem>();
   const cardIndexById = new Map<string, number>();
   // Pi can reuse a tool ID on a later turn. The completed row, unlike its ID,
   // belongs to exactly one result and its own set of nested calls.
@@ -408,7 +410,7 @@ function transcriptFromSources(
     const createdAt = messageCreatedAt(message, fallbackTimestamp);
 
     if (role === "toolResult") {
-      const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt);
+      const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt, timedRows);
       if (parent) {
         const calls = nestedCallsOf(message, parent.callId);
         if (calls.length) nestedCallsByParent.set(parent, calls);
@@ -450,7 +452,10 @@ function transcriptFromSources(
     }
 
     if (role === "assistant") {
+      const first = transcript.length;
       appendToolCalls(transcript, toolIndexByCallId, message, createdAt);
+      if (typeof message.durationMs === "number")
+        for (const row of transcript.slice(first)) timedRows.add(row);
     }
   }
 
@@ -753,15 +758,25 @@ function appendToolCalls(
   }
 }
 
-/** The part of a tool result Pi saves in the session: its content and details. */
-export function persistedToolOutput(result: unknown): Record<string, unknown> {
-  if (typeof result !== "object" || result === null) {
+/**
+ * The part of a tool result Pi saves in the session: its content and details. That of a failed step
+ * also says in `started` whether Pi started the tool, unless that is not certain.
+ *
+ * From 1.1 on Pi times its replies (`timed`) and every tool it starts. A step without a time was
+ * refused, invalid or stopped before it began. Pi leaves the details of such a step empty, so
+ * anything else in them comes from a result that was written or rebuilt by others.
+ */
+export function persistedToolOutput(result: unknown, timed = false): Record<string, unknown> {
+  if (!isRecord(result)) {
     return {};
   }
-  const { content, details } = result as Record<string, unknown>;
+  const { content, details, isError, durationMs } = result;
+  const started = typeof durationMs === "number";
+  const certain = started || (timed && isRecord(details) && Object.keys(details).length === 0);
   return {
     ...(content !== undefined ? { content } : {}),
     ...(details !== undefined ? { details } : {}),
+    ...(isError === true && certain ? { started } : {}),
   };
 }
 
@@ -770,6 +785,7 @@ function applyToolResult(
   toolIndexByCallId: Map<string, number>,
   message: Record<string, unknown>,
   createdAt: string,
+  timedRows: ReadonlySet<SessionTranscriptItem>,
 ): SessionTranscriptToolCall | undefined {
   const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
   if (!callId) {
@@ -777,10 +793,10 @@ function applyToolResult(
   }
 
   const status = message.isError === true ? ("error" as const) : ("success" as const);
-  const output = persistedToolOutput(message);
   const index = toolIndexByCallId.get(callId);
   toolIndexByCallId.delete(callId);
   const existing = index !== undefined ? transcript[index] : undefined;
+  const output = persistedToolOutput(message, existing !== undefined && timedRows.has(existing));
   if (index !== undefined && existing?.kind === "tool") {
     const row = { ...existing, status, output };
     transcript[index] = row;
