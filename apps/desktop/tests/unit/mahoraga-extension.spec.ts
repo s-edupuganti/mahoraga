@@ -3070,3 +3070,25 @@ test("controller decimal digits match pixel pairs across scripts and fractional 
     expect.soft(isHeld(await h.call(screen("act"), { lines: ["click 16 30"] }))).toBe(true);
   }
 });
+
+test("settings approval keeps the replay warning with the exact shell command", async () => {
+  const command = shellClick.command + " > /own/agent/settings.json";
+  for (const parent of [undefined, "work"]) {
+    const h = await load("drive");
+    const action = { lines: ["click 10 20"] };
+    expect(await h.call(screen("act"), action, true, "first", parent)).toBeUndefined();
+    await h.result(screen("act"), action, "lost", true, "first", parent);
+    h.setAnswer(false);
+    expect(isHeld(await h.call("bash", { command }))).toBe(true);
+    expect(h.asked).toHaveLength(1);
+    expect(h.asked[0]).toContain("Pi's own settings");
+    expect(h.asked[0]).toContain("may repeat an earlier action whose result is unknown");
+    expect(h.asked[0]?.split(command)).toHaveLength(2);
+  }
+  const clear = await load("drive");
+  expect(await acknowledged(clear, ["click 10 20"])).toBeUndefined();
+  expect(await clear.call("bash", { command })).toBeUndefined();
+  expect(clear.asked).toHaveLength(1);
+  expect(clear.asked[0]).toContain("Pi's own settings");
+  expect(clear.asked[0]).not.toContain("repeat");
+});

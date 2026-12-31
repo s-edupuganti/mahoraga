@@ -552,13 +552,10 @@ export function replayGuard() {
         const presses = physicalKeys(verb, args);
         const distinct = new Set(presses);
         const keys = [...distinct].map((key) => digest("press:" + key));
-        let joinable = !retry;
+        const printable = new Map<string, string>();
         for (const key of distinct) {
           const main = /^(?:alt\+)?(?:shift\+)?(.|space)$/u.exec(key)?.[1];
-          if (!main) {
-            joinable = false;
-            continue;
-          }
+          if (!main) continue;
           if (retry) {
             keys.push("edit:printable");
             break;
@@ -566,25 +563,41 @@ export function replayGuard() {
           // Freefall resolves characters on the active layout, with an ASCII
           // fallback. Neither that fallback nor an extra Shift/Option layer
           // establishes the actual glyph. Command and Control are shortcuts.
-          keys.push(...whole(main === "space" ? " " : main));
+          const glyph = main === "space" ? " " : main;
+          keys.push(...whole(glyph));
           if (main === "=") keys.push(...whole("+"));
           if (main !== "space") keys.push("edit:layout");
-          if (key !== main) {
-            if (!/^shift\+[a-z]$/.test(key)) joinable = false;
-            keys.push("edit:modified");
+          if (key !== main) keys.push("edit:modified");
+          if (key === main || /^shift\+[a-z]$/.test(key)) printable.set(key, glyph);
+        }
+        if (!printable.size) {
+          edits.length = 0;
+          return keys;
+        }
+        if (verb === "hold") held.add(presses[0]!);
+        // Freefall sends the main keys in order. A Tab or other boundary
+        // ends one run, leaving the next free to join only later input.
+        const seen = new Set<string>();
+        const run: string[] = [];
+        const finish = () => {
+          if (!run.length) return;
+          const text = run.join("");
+          if (run.length > 1 && !seen.has(text)) {
+            seen.add(text);
+            keys.push(...whole(text));
+          }
+          combine(keys, text);
+          run.length = 0;
+        };
+        for (const key of presses) {
+          const glyph = printable.get(key);
+          if (glyph !== undefined) run.push(glyph);
+          else {
+            finish();
+            edits.length = 0;
           }
         }
-        if (joinable) {
-          if (verb === "hold") held.add(presses[0]!);
-          // One contribution per line, even for a long list of repeated keys.
-          const text = presses
-            .map((key) => (key === "space" ? " " : key.replace(/^shift\+/, "")))
-            .join("");
-          if (presses.length > 1) keys.push(...whole(text));
-          combine(keys, text);
-        } else {
-          edits.length = 0;
-        }
+        finish();
         return keys;
       }
       // A lost drag or scroll cannot be located reliably from a later picture.

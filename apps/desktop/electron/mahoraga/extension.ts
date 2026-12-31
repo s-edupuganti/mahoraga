@@ -474,7 +474,10 @@ export function createMahoragaExtension(options: {
           : stepQuestion(event, surface, needed, level, everyTime);
         let approved: boolean;
         try {
-          approved = await confirm(title, message);
+          // The settings dialog replaces the ordinary step question. Keep both
+          // reasons in the same approval, before any command or path text.
+          const warning = ownSettings && everyTime ? `This ${everyTime}. ` : "";
+          approved = await confirm(title, warning + message);
         } catch {
           if (steer?.aborted) return supersededStep(surface);
           // A failed dialog must return an explicit block to Pi, just like a refusal.

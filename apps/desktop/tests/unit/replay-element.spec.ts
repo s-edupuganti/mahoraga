@@ -653,6 +653,47 @@ test("a combined retry compares contiguous edits that can share a field", () => 
   }
 });
 
+test("navigation within one chord separates the printable edits on each side", () => {
+  for (const [line, held, unrelated] of [
+    ["press a+b+tab", ["ab"], ["ba"]],
+    ["key tab+a+a+b", ["aab"], ["aba"]],
+    ["press a+b+tab+a+b", ["ab"], ["abab"]],
+    ["hotkey(a+b+arrowleft+c+d+pgdn+e+f)", ["ab", "cd", "ef"], ["bc", "de", "abcd", "cdef"]],
+    ["keypress a+spacebar+b+home+c+slash+d", ["a b", "c/d"], ["a bc/d"]],
+    ["press a+b+rightshift+tab+c+d", ["AB", "CD"], ["ABCD"]],
+    ["press shift+a+b+1+c+d", ["AB", "CD"], ["AB1CD", "ABCD"]],
+    ["press a+b+command+tab+c+d", [], ["ab", "cd"]],
+    ["press control+a+b+tab", [], ["ab"]],
+    ["press option+a+b+tab", [], ["ab"]],
+  ] as const) {
+    const guard = replayGuard();
+    const lost = act(line);
+    guard.dispatched(lost, "drive");
+    const retry = (text: string) => guard.check(undefined, act('type "' + text + '"'), "drive");
+    for (const text of held) expect.soft(retry(text)?.reason, line).toContain("unknown");
+    for (const text of unrelated) expect.soft(retry(text)?.reason, line).toBeUndefined();
+    const echo = line.startsWith("hotkey(") ? "hotkey a+b+arrowleft+c+d+pgdn+e+f" : line;
+    guard.received(result(lost, echo + " (ok)"), "drive");
+    for (const text of held) expect.soft(retry(text)?.reason, line).toBeUndefined();
+  }
+});
+
+test("only the nearest printable run joins adjacent typing and its cuts", () => {
+  const guard = replayGuard();
+  const lost = act('type "Dear "', "key a+b+tab+c+d", 'write " Sam"');
+  guard.dispatched(lost, "drive");
+  const retry = (text: string) => guard.check(undefined, act('type "' + text + '"'), "drive");
+  for (const text of ["Dear ab", "Dear a", "cd Sam", "d Sam"])
+    expect.soft(retry(text)?.reason, text).toContain("unknown");
+  for (const text of ["Dear abc", "bc", "bcd Sam", "Dear Sam", "Dear abcd Sam"])
+    expect.soft(retry(text)?.reason, text).toBeUndefined();
+  guard.received(
+    result(lost, 'type "Dear " (ok)', "key a+b+tab (ok)", 'write " Sam" (ok)'),
+    "drive",
+  );
+  expect(retry("cd Sam")?.reason).toContain("unknown");
+});
+
 test("a long repeated chord keeps key order without manufacturing every substring", () => {
   const guard = replayGuard();
   const chars = "ab".repeat(800);
