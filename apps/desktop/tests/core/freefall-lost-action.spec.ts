@@ -297,7 +297,12 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
                 .poll(() => told(message))
                 .toEqual([expect.stringMatching(LOST_TOLD[route])]);
             }
-            if (how === TOLD) await stop.click();
+            rows.push(...lostRows(route, action));
+            if (how === TOLD) {
+              // The model has the result and waits, so only the loss can have made these rows.
+              await expectRows(window, "last", 2);
+              await stop.click();
+            }
             await expect.poll(status).toBe("idle");
             await comeBack(connection);
 
@@ -305,7 +310,6 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
             expect(asked()).toEqual(sent);
             expect(told(message)).toHaveLength(how === WAITING ? 0 : 1);
             await expect(composer).toHaveValue(how ? "" : DRAFT);
-            rows.push(...lostRows(route, action));
             await expectRows(window, "last", 2);
           });
         };
