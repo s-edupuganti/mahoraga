@@ -39,7 +39,6 @@ export function createFreefallExtension(
   level: () => PermissionLevel,
 ): ExtensionFactory {
   return (pi) => {
-    let registeredPort: number | undefined;
     // Pi's event does not say which start has ended: earlier starts and other servers have events too.
     const starts = new AsyncLocalStorage<object>();
     let starting: { readonly on: Ready; begun: boolean } | undefined;
@@ -74,6 +73,7 @@ export function createFreefallExtension(
       waitUntil = 0;
       endWait?.(true);
     };
+    let registeredPort: number | undefined;
     const apply = (state: FreefallState) => {
       if (state.status === "ready" && state.port !== registeredPort) {
         clearTimeout(again);
@@ -82,17 +82,10 @@ export function createFreefallExtension(
         waitUntil = Date.now() + START_WAIT_MS;
         registeredPort = state.port;
       } else if (state.status !== "ready" && registeredPort !== undefined) {
+        stopStarting();
         pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
         registeredPort = undefined;
-        stopStarting();
       }
-    };
-    const startAgain = (on: Ready, pause: number) => {
-      again = setTimeout(() => {
-        // Nothing starts while an answer of Freefall is missing.
-        if (companion.state().status === "ready") register(on);
-        else startAgain(on, pause);
-      }, pause);
     };
     // Pi's own handler runs first and returns once the start has ended, well or not.
     pi.on("mcp_servers_change", (_event, ctx) => {
@@ -111,7 +104,7 @@ export function createFreefallExtension(
       }
       starting = undefined;
       pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
-      startAgain(start.on, pause);
+      again = setTimeout(register, pause, start.on);
     });
     // Mahoraga writes the guide for the model after this, from the tools that are there. Later on, Pi
     // would also hold up a Stop until the wait ends.
@@ -132,6 +125,8 @@ export function createFreefallExtension(
       endWait = undefined;
       return send && ctx.isIdle() ? undefined : { action: "handled" };
     });
+    // Another run starts while a message waits, so the person stopped that one.
+    pi.on("before_agent_start", () => endWait?.(false));
     let unsubscribe: (() => void) | undefined;
     // Not while loading: Pi would start the server with the session and not say how that ended.
     pi.on("session_start", () => {
@@ -187,11 +182,7 @@ export function createFreefallExtension(
       }
       if (changed) pi.setActiveTools([...active]);
     };
-    pi.on("before_agent_start", () => {
-      // Another run starts while a message waits, so the person stopped that one.
-      endWait?.(false);
-      return offer();
-    });
+    pi.on("before_agent_start", offer);
     pi.on("turn_end", offer);
     pi.on("session_tree", () => {
       taken = undefined;
