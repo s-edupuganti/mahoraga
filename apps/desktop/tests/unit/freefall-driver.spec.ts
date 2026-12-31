@@ -63,6 +63,7 @@ function assemble({ lineByLine = false } = {}) {
   let approval = Promise.resolve();
   let clock = 1_000;
   let calls = 0;
+  let pictures = 0;
 
   /** Waits for the test to answer. */
   function send(
@@ -72,16 +73,21 @@ function assemble({ lineByLine = false } = {}) {
     lines: readonly string[] = [],
   ) {
     written.push(op);
-    return new Promise<number>((resolve, reject) =>
-      sent.push({
+    return new Promise<number>((resolve, reject) => {
+      const message = {
         op,
         lines,
         signal: until,
         current: owner.current().binding,
-        answer: (told = lines.length) => resolve(told),
+        picture: undefined as { seq: number; jpeg: string } | undefined,
+        answer(told = lines.length) {
+          if (op === "observe") message.picture ??= { seq: (pictures += 1), jpeg: JPEG };
+          resolve(told);
+        },
         drop: () => reject(new Error(PRIVATE)),
-      }),
-    );
+      };
+      sent.push(message);
+    });
   }
 
   /** Writes on the call's own connection, which fails once that has closed. */
@@ -107,7 +113,7 @@ function assemble({ lineByLine = false } = {}) {
     const { port: _, ...identity } = connection.controller;
     const value =
       request.op === "observe"
-        ? { mode: "drive", seq: 1, jpeg: JPEG, label: PRIVATE }
+        ? { mode: "drive", seq: pictures, jpeg: JPEG, label: PRIVATE }
         : {
             ...identity,
             protocol: 1,
@@ -280,7 +286,11 @@ const over = (binding: ScreenBinding) => [
 ];
 const good = (binding: ScreenBinding) => [
   { binding, decision: "check_permission" },
-  { binding, capture: { freshness: "unknown" }, observation: { seq: 1, jpeg: JPEG } },
+  {
+    binding,
+    capture: { freshness: "unknown" },
+    observation: { seq: expect.any(Number) as number, jpeg: JPEG },
+  },
 ];
 
 testScreenDriver("the assembled driver, lines in one message", () => assemble().harness);
