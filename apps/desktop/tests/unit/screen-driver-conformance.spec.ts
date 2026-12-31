@@ -803,6 +803,9 @@ interface Kind {
   readonly holdsBack?: boolean;
   /** Rejects when nothing went out, whatever the reason was. */
   readonly rejects?: boolean;
+  /** Looks before it asks, gives that picture when no later one came, and says why it did not. It
+   * names no lines when nothing went out. */
+  readonly looksFirst?: boolean;
 }
 /** Which steps have the fault, if not all. */
 interface Scope extends Kind {
@@ -1045,6 +1048,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       let postedAtMs: number | undefined;
       let look: Reply | undefined;
       let earlyLook: Reply | undefined;
+      let firstLook: Reply | undefined;
       let stopped: ScreenStopReceipt | undefined;
       let foreignLook: Reply | undefined;
       let lastReply: Reply | undefined;
@@ -1126,6 +1130,12 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
             ? "unknown"
             : "not-sent";
         let reason = blame;
+        if (scope.looksFirst && !look) {
+          if (signal.aborted) reason = "cancelled";
+          else if (clock >= deadlineMs) reason = "timeout";
+          else if (current !== binding) reason = "stale";
+          else if (!allowed) reason = "denied";
+        }
         if (broken("the step always blames its deadline")) reason = "timeout";
         if (
           dispatch === "not-sent" &&
@@ -1168,7 +1178,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           ...(reason ? { reason } : {}),
           lines: broken("the step leaves out a line that it does not know")
             ? results.filter((result) => result !== "unknown")
-            : results,
+            : scope.looksFirst && dispatch === "not-sent"
+              ? []
+              : results,
           lastCompletedIndex:
             done < 0 && !broken("the step names a last line that was not done") ? null : done,
           capture: keptInside(
@@ -1180,7 +1192,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
                     : "frame",
                   capturedAtMs: capturedByApp ? clock : look.atMs,
                 }
-              : { freshness: "unknown" },
+              : firstLook
+                ? { freshness: "cached", frameId: "frame", capturedAtMs: firstLook.atMs }
+                : { freshness: "unknown" },
           ),
           effect:
             done >= 0 && broken("the step takes an acknowledgement for the effect")
@@ -1233,6 +1247,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       for (let question = 1; ready && question < (scope.questions ?? 1); question++)
         ready = await probe(limit());
       while (ready && broken("the step asks for ever")) ready = await probe(limit());
+      if (ready && scope.looksFirst)
+        firstLook = own(binding, await hear(limit(), send("observe"), patient));
       const asks =
         !granted.has(binding) &&
         !broken("the step asks for no approval") &&
@@ -1540,6 +1556,7 @@ const KINDS: Readonly<Record<string, Kind>> = {
   "reads again when the connection fails": { retries: true },
   "holds the next step back": { holdsBack: true },
   "rejects whatever it did not send": { rejects: true },
+  "looks first, and keeps that picture when no later one comes": { looksFirst: true },
 };
 for (const [does, kind] of Object.entries(KINDS))
   test(`a correct driver passes that ${does}`, async () => {

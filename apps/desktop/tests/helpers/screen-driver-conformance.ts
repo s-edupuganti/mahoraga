@@ -750,8 +750,11 @@ function trial(create: () => Harness, route: Route) {
   ) {
     if (reason === undefined) return;
     const isLate = endedAt! >= endsBy;
+    // Only then nothing is missing. An older picture may stand in for one that did not come.
     const wentWell =
-      lines.every((line) => line === "acknowledged") && capture.freshness !== "unknown";
+      lines.length > 0 &&
+      lines.every((line) => line === "acknowledged") &&
+      capture.freshness === "post-command";
     const isSo = {
       cancelled: aborted || retired,
       stale: retired || denied || foreign || blind || again || isLate,
