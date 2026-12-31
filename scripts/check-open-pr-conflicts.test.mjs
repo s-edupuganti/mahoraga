@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import {
   classifyConflicts,
@@ -56,6 +57,43 @@ function makePull({
   conflictCheckState = "failed",
 }) {
   return { number, headRefName, headRefOid, isDraft, readyAt, conflictCheckState };
+}
+
+function makeCheckRun({
+  name = "check",
+  status = "COMPLETED",
+  conclusion = "SUCCESS",
+  startedAt = "2026-12-31T04:01:00Z",
+  completedAt = status === "COMPLETED" ? "2026-12-31T04:08:00Z" : null,
+  appSlug = "github-actions",
+  workflowPath = ".github/workflows/check.yml",
+  workflowName = "Check",
+  workflowEvent = "pull_request",
+  checkSuite,
+} = {}) {
+  const defaultSuite =
+    appSlug === "github-actions"
+      ? {
+          app: { slug: appSlug },
+          workflowRun: {
+            event: workflowEvent,
+            file: { path: workflowPath },
+            workflow: { name: workflowName },
+          },
+        }
+      : {
+          app: { slug: appSlug },
+          workflowRun: null,
+        };
+  return {
+    __typename: "CheckRun",
+    name,
+    status,
+    conclusion,
+    startedAt,
+    completedAt,
+    checkSuite: checkSuite !== undefined ? checkSuite : defaultSuite,
+  };
 }
 
 function makeGraphqlNode({
@@ -387,22 +425,16 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
       createdAt: "2026-12-31T01:00:00Z",
       timeline: [{ __typename: "ReadyForReviewEvent", createdAt: "2026-12-31T04:00:00Z" }],
       checks: [
-        {
-          __typename: "CheckRun",
-          name: "check",
-          status: "COMPLETED",
+        makeCheckRun({
           conclusion: "FAILURE",
           startedAt: "2026-12-31T03:00:00Z",
           completedAt: "2026-12-31T03:05:00Z",
-        },
-        {
-          __typename: "CheckRun",
-          name: "check",
-          status: "COMPLETED",
+        }),
+        makeCheckRun({
           conclusion: "SUCCESS",
           startedAt: "2026-12-31T04:01:00Z",
           completedAt: "2026-12-31T04:08:00Z",
-        },
+        }),
       ],
     }),
     makeGraphqlNode({
@@ -412,22 +444,17 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
       isDraft: false,
       createdAt: "2026-12-31T01:00:00Z",
       checks: [
-        {
-          __typename: "CheckRun",
-          name: "check",
+        makeCheckRun({
           status: "IN_PROGRESS",
           conclusion: null,
           startedAt: "2026-12-31T03:00:00Z",
           completedAt: null,
-        },
-        {
-          __typename: "CheckRun",
-          name: "check",
-          status: "COMPLETED",
+        }),
+        makeCheckRun({
           conclusion: "FAILURE",
           startedAt: "2026-12-31T03:01:00Z",
           completedAt: "2026-12-31T03:01:15Z",
-        },
+        }),
       ],
     }),
     makeGraphqlNode({
@@ -445,14 +472,11 @@ test("listOpenPullRequests paginates across >100 open PRs and computes readyAt a
       isDraft: false,
       createdAt: "2026-12-31T01:00:00Z",
       checks: [
-        {
-          __typename: "CheckRun",
-          name: "check",
-          status: "COMPLETED",
+        makeCheckRun({
           conclusion: "NEUTRAL",
           startedAt: "2026-12-31T03:00:00Z",
           completedAt: "2026-12-31T03:01:00Z",
-        },
+        }),
       ],
     }),
   ];
@@ -502,14 +526,11 @@ test("listOpenPullRequests pages check contexts backwards when >100 unrelated co
     startedAt: "2026-12-31T04:00:00Z",
     completedAt: "2026-12-31T04:01:00Z",
   }));
-  const hiddenSuccess = {
-    __typename: "CheckRun",
-    name: "check",
-    status: "COMPLETED",
+  const hiddenSuccess = makeCheckRun({
     conclusion: "SUCCESS",
     startedAt: "2026-12-31T02:00:00Z",
     completedAt: "2026-12-31T02:08:00Z",
-  };
+  });
   const nodeWithTruncatedContexts = makeGraphqlNode({
     number: 20,
     headRefName: "many-contexts",
@@ -816,6 +837,344 @@ test("fetchPullHeads fetches multiple pull/<n>/head refs from origin in one batc
   });
 });
 
+test("workflow identity prevents unrelated check runs from displacing the Check workflow and fails closed when ambiguous", () => {
+  const singlePull = (checks) =>
+    listOpenPullRequests(() => ({
+      data: {
+        repository: {
+          pullRequests: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              makeGraphqlNode({
+                number: 20,
+                headRefName: "later-pr",
+                headRefOid: SHA_B,
+                isDraft: false,
+                createdAt: "2026-12-31T02:00:00Z",
+                checks,
+              }),
+            ],
+          },
+        },
+      },
+    }));
+
+  const overlap = () => ["shared.txt"];
+  const earlierOwn = { own: 10, ownIsDraft: false, ownReadyAt: "2026-12-31T01:00:00Z" };
+
+  // 1. Green Check workflow followed by another workflow's failed "check" job must stay blocked.
+  const greenThenOtherFail = singlePull([
+    makeCheckRun({
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    }),
+    makeCheckRun({
+      conclusion: "FAILURE",
+      startedAt: "2026-12-31T02:06:00Z",
+      completedAt: "2026-12-31T02:07:00Z",
+      workflowPath: ".github/workflows/other.yml",
+      workflowName: "Other",
+    }),
+  ]);
+  assert.equal(greenThenOtherFail[0].conflictCheckState, "passed");
+  assert.equal(classifyConflicts(greenThenOtherFail, overlap, earlierOwn).errors.length, 1);
+
+  // Also when the later failed "check" comes from a third-party app.
+  const greenThenExternalFail = singlePull([
+    makeCheckRun({
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    }),
+    makeCheckRun({
+      conclusion: "FAILURE",
+      startedAt: "2026-12-31T02:06:00Z",
+      completedAt: "2026-12-31T02:07:00Z",
+      appSlug: "third-party-ci",
+    }),
+  ]);
+  assert.equal(greenThenExternalFail[0].conflictCheckState, "passed");
+  assert.equal(classifyConflicts(greenThenExternalFail, overlap, earlierOwn).errors.length, 1);
+
+  // 2. Reverse: failed Check workflow followed by another workflow's green "check" must keep the
+  // Check failure (not let the unrelated workflow displace it).
+  const failThenOtherGreen = singlePull([
+    makeCheckRun({
+      conclusion: "FAILURE",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    }),
+    makeCheckRun({
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:06:00Z",
+      completedAt: "2026-12-31T02:07:00Z",
+      workflowPath: ".github/workflows/other.yml",
+      workflowName: "Other",
+    }),
+  ]);
+  assert.equal(failThenOtherGreen[0].conflictCheckState, "failed");
+  const reversedEarlier = classifyConflicts(failThenOtherGreen, overlap, earlierOwn);
+  assert.deepEqual(reversedEarlier.errors, []);
+  assert.equal(reversedEarlier.warnings.length, 1);
+
+  // And when only another workflow (or a push-event run) failed with no pull_request Check run,
+  // the conflict cannot be waived.
+  const onlyOtherFailed = singlePull([
+    makeCheckRun({
+      conclusion: "FAILURE",
+      workflowPath: ".github/workflows/other.yml",
+      workflowName: "Other",
+    }),
+  ]);
+  assert.equal(onlyOtherFailed[0].conflictCheckState, "unrun");
+  assert.equal(classifyConflicts(onlyOtherFailed, overlap, earlierOwn).errors.length, 1);
+
+  const onlyPushFailed = singlePull([
+    makeCheckRun({
+      conclusion: "FAILURE",
+      workflowEvent: "push",
+    }),
+  ]);
+  assert.equal(onlyPushFailed[0].conflictCheckState, "unrun");
+  assert.equal(classifyConflicts(onlyPushFailed, overlap, earlierOwn).errors.length, 1);
+
+  // 3. Missing or ambiguous identity on any "check" run leaves the gate in place, even beside a
+  // failed real Check run.
+  const validFailed = makeCheckRun({
+    conclusion: "FAILURE",
+    startedAt: "2026-12-31T02:00:00Z",
+    completedAt: "2026-12-31T02:05:00Z",
+  });
+  const ambiguousRuns = [
+    makeCheckRun({ conclusion: "FAILURE", checkSuite: null }),
+    makeCheckRun({ conclusion: "FAILURE", checkSuite: { app: null, workflowRun: null } }),
+    makeCheckRun({
+      conclusion: "FAILURE",
+      checkSuite: { app: { slug: "github-actions" }, workflowRun: null },
+    }),
+    makeCheckRun({
+      conclusion: "FAILURE",
+      checkSuite: {
+        app: { slug: "github-actions" },
+        workflowRun: { event: "pull_request", file: null, workflow: { name: "Check" } },
+      },
+    }),
+    makeCheckRun({
+      conclusion: "FAILURE",
+      checkSuite: {
+        app: { slug: "github-actions" },
+        workflowRun: {
+          event: "pull_request",
+          file: { path: ".github/workflows/check.yml" },
+          workflow: null,
+        },
+      },
+    }),
+    makeCheckRun({
+      conclusion: "FAILURE",
+      checkSuite: {
+        app: { slug: "github-actions" },
+        workflowRun: {
+          event: "",
+          file: { path: ".github/workflows/check.yml" },
+          workflow: { name: "Check" },
+        },
+      },
+    }),
+    makeCheckRun({
+      conclusion: "FAILURE",
+      workflowPath: ".github/workflows/check.yml",
+      workflowName: "Other",
+    }),
+    makeCheckRun({
+      conclusion: "FAILURE",
+      workflowPath: ".github/workflows/other.yml",
+      workflowName: "Check",
+    }),
+  ];
+  for (const ambiguous of ambiguousRuns) {
+    const pulls = singlePull([validFailed, ambiguous]);
+    assert.equal(pulls[0].conflictCheckState, "ambiguous");
+    const res = classifyConflicts(pulls, overlap, earlierOwn);
+    assert.equal(res.errors.length, 1);
+    assert.match(res.errors[0], /identity/i);
+  }
+});
+
+test("CLI handles a >1 MiB GraphQL response page across pagination and fails closed on truncated output", () => {
+  const scriptPath = fileURLToPath(new URL("./check-open-pr-conflicts.mjs", import.meta.url));
+  withRepoBranches((remote) => {
+    const clone = mkdtempSync(join(tmpdir(), "pr-conflicts-cli-"));
+    const binDir = mkdtempSync(join(tmpdir(), "pr-conflicts-gh-"));
+    try {
+      const gitRemote = (...args) => execFileSync("git", args, { cwd: remote, encoding: "utf8" });
+      const firstSha = gitRemote("rev-parse", "first").trim();
+      const secondSha = gitRemote("rev-parse", "second").trim();
+      const elsewhereSha = gitRemote("rev-parse", "elsewhere").trim();
+      gitRemote("update-ref", "refs/pull/10/head", firstSha);
+      gitRemote("update-ref", "refs/pull/20/head", elsewhereSha);
+      gitRemote("update-ref", "refs/pull/21/head", elsewhereSha);
+      gitRemote("update-ref", "refs/pull/30/head", secondSha);
+      execFileSync("git", ["clone", "--quiet", remote, clone], { encoding: "utf8" });
+
+      // Build a valid page-1 response exceeding Node's default 1 MiB execFileSync maxBuffer.
+      const paddedChecks = Array.from({ length: 1_800 }, (_, i) =>
+        makeCheckRun({
+          name: `unrelated-job-${i}-${"x".repeat(600)}`,
+          workflowPath: ".github/workflows/other.yml",
+          workflowName: "Other",
+        }),
+      );
+      const largePage1Nodes = [
+        makeGraphqlNode({
+          number: 10,
+          headRefName: "first",
+          headRefOid: firstSha,
+          isDraft: false,
+          createdAt: "2026-12-31T02:00:00Z",
+          checks: [makeCheckRun({ status: "IN_PROGRESS", conclusion: null })],
+        }),
+        makeGraphqlNode({
+          number: 20,
+          headRefName: "elsewhere",
+          headRefOid: elsewhereSha,
+          isDraft: false,
+          createdAt: "2026-12-31T01:00:00Z",
+          checks: [makeCheckRun({ conclusion: "SUCCESS" }), ...paddedChecks],
+        }),
+      ];
+      const page1 = JSON.stringify({
+        data: {
+          repository: {
+            pullRequests: {
+              pageInfo: { hasNextPage: true, endCursor: "page-2" },
+              nodes: largePage1Nodes,
+            },
+          },
+        },
+      });
+      assert.ok(
+        Buffer.byteLength(page1, "utf8") > 1_200_000,
+        `expected >1.2 MiB fixture, got ${Buffer.byteLength(page1, "utf8")} bytes`,
+      );
+
+      const page2Clean = JSON.stringify({
+        data: {
+          repository: {
+            pullRequests: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                makeGraphqlNode({
+                  number: 21,
+                  headRefName: "elsewhere-two",
+                  headRefOid: elsewhereSha,
+                  isDraft: false,
+                  createdAt: "2026-12-31T01:05:00Z",
+                  checks: [makeCheckRun({ conclusion: "SUCCESS" })],
+                }),
+              ],
+            },
+          },
+        },
+      });
+      const page2Conflict = JSON.stringify({
+        data: {
+          repository: {
+            pullRequests: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                makeGraphqlNode({
+                  number: 30,
+                  headRefName: "second",
+                  headRefOid: secondSha,
+                  isDraft: false,
+                  createdAt: "2026-12-31T01:00:00Z",
+                  checks: [makeCheckRun({ conclusion: "SUCCESS" })],
+                }),
+              ],
+            },
+          },
+        },
+      });
+
+      writeFileSync(join(binDir, "page1.json"), page1);
+      writeFileSync(join(binDir, "page2-clean.json"), page2Clean);
+      writeFileSync(join(binDir, "page2-conflict.json"), page2Conflict);
+      writeFileSync(join(binDir, "truncated.json"), page1.slice(0, 4096));
+      const logPath = join(binDir, "calls.log");
+      const fakeGhJs = join(binDir, "fake-gh.mjs");
+      writeFileSync(
+        fakeGhJs,
+        `import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const dir = ${JSON.stringify(binDir)};
+const args = process.argv.slice(2);
+const cursorArg = args.find((a) => a.startsWith("cursor=")) ?? "cursor=NONE";
+appendFileSync(${JSON.stringify(logPath)}, cursorArg + "\\n");
+const mode = process.env.FAKE_GH_MODE;
+if (mode === "truncated") {
+  process.stdout.write(readFileSync(join(dir, "truncated.json"), "utf8"));
+  process.exit(0);
+}
+if (cursorArg === "cursor=NONE") {
+  process.stdout.write(readFileSync(join(dir, "page1.json"), "utf8"));
+} else if (cursorArg === "cursor=page-2") {
+  const file = mode === "conflict" ? "page2-conflict.json" : "page2-clean.json";
+  process.stdout.write(readFileSync(join(dir, file), "utf8"));
+} else {
+  process.exit(1);
+}
+`,
+      );
+      if (process.platform === "win32") {
+        writeFileSync(
+          join(binDir, "gh.cmd"),
+          `@echo off\r\n"${process.execPath}" "${fakeGhJs}" %*\r\n`,
+        );
+      } else {
+        const shim = join(binDir, "gh");
+        writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${fakeGhJs}" "$@"\n`);
+        chmodSync(shim, 0o755);
+      }
+
+      const runCli = (mode) =>
+        spawnSync(process.execPath, [scriptPath], {
+          cwd: clone,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+            CONFLICT_HEAD: firstSha,
+            CONFLICT_PULL: "10",
+            CONFLICT_DRAFT: "false",
+            CONFLICT_REPO: "s-edupuganti/mahoraga",
+            FAKE_GH_MODE: mode,
+          },
+        });
+
+      const clean = runCli("clean");
+      assert.equal(clean.status, 0, clean.stderr);
+      assert.match(clean.stdout, /No blocking conflicts with 2 other open pull request/);
+      assert.deepEqual(readFileSync(logPath, "utf8").trim().split("\n"), [
+        "cursor=NONE",
+        "cursor=page-2",
+      ]);
+
+      const conflict = runCli("conflict");
+      assert.equal(conflict.status, 1);
+      assert.match(conflict.stderr, /#30 \(second\).*shared\.txt/);
+
+      const truncated = runCli("truncated");
+      assert.equal(truncated.status, 1);
+      assert.ok(truncated.stderr.length > 0);
+    } finally {
+      rmSync(clone, { recursive: true, force: true });
+      rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+});
+
 test("check workflow retriggers on draft transitions and passes authoritative conflict env", () => {
   const workflow = parse(
     readFileSync(new URL("../.github/workflows/check.yml", import.meta.url), "utf8"),
@@ -834,6 +1193,7 @@ test("check workflow retriggers on draft transitions and passes authoritative co
   assert.equal(workflow.permissions?.contents, "read");
   assert.equal(workflow.permissions?.["pull-requests"], "read");
   assert.equal(workflow.permissions?.checks, "read");
+  assert.equal(workflow.permissions?.actions, "read");
   const step = workflow.jobs.check.steps.find(
     (s) => s.run === "node scripts/check-open-pr-conflicts.mjs",
   );

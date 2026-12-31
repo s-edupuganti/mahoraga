@@ -5,7 +5,16 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/i;
-const VALID_CHECK_STATES = new Set(["passed", "pending", "unrun", "failed"]);
+const EXPECTED_CHECK_RUN_NAME = "check";
+const EXPECTED_CHECK_APP_SLUG = "github-actions";
+const EXPECTED_WORKFLOW_PATH = ".github/workflows/check.yml";
+const EXPECTED_WORKFLOW_NAME = "Check";
+const EXPECTED_WORKFLOW_EVENT = "pull_request";
+const PULL_REQUESTS_PAGE_SIZE = 25;
+const INITIAL_CONTEXTS_PAGE_SIZE = 25;
+const COMMIT_CONTEXTS_PAGE_SIZE = 100;
+export const MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024;
+const VALID_CHECK_STATES = new Set(["passed", "pending", "unrun", "ambiguous", "failed"]);
 const FAILED_CHECK_CONCLUSIONS = new Set([
   "FAILURE",
   "CANCELLED",
@@ -15,10 +24,35 @@ const FAILED_CHECK_CONCLUSIONS = new Set([
   "STALE",
 ]);
 
+const CHECK_RUN_FIELDS = `
+  __typename
+  ... on CheckRun {
+    name
+    status
+    conclusion
+    startedAt
+    completedAt
+    checkSuite {
+      app {
+        slug
+      }
+      workflowRun {
+        event
+        file {
+          path
+        }
+        workflow {
+          name
+        }
+      }
+    }
+  }
+`;
+
 const OPEN_PULL_REQUESTS_QUERY = `
 query($owner: String!, $name: String!, $cursor: String) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: 100, after: $cursor) {
+    pullRequests(states: OPEN, first: ${PULL_REQUESTS_PAGE_SIZE}, after: $cursor) {
       pageInfo {
         hasNextPage
         endCursor
@@ -41,20 +75,13 @@ query($owner: String!, $name: String!, $cursor: String) {
             commit {
               oid
               statusCheckRollup {
-                contexts(last: 100) {
+                contexts(last: ${INITIAL_CONTEXTS_PAGE_SIZE}) {
                   pageInfo {
                     hasPreviousPage
                     startCursor
                   }
                   nodes {
-                    __typename
-                    ... on CheckRun {
-                      name
-                      status
-                      conclusion
-                      startedAt
-                      completedAt
-                    }
+                    ${CHECK_RUN_FIELDS}
                   }
                 }
               }
@@ -74,20 +101,13 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $cursor: String) {
       ... on Commit {
         oid
         statusCheckRollup {
-          contexts(last: 100, before: $cursor) {
+          contexts(last: ${COMMIT_CONTEXTS_PAGE_SIZE}, before: $cursor) {
             pageInfo {
               hasPreviousPage
               startCursor
             }
             nodes {
-              __typename
-              ... on CheckRun {
-                name
-                status
-                conclusion
-                startedAt
-                completedAt
-              }
+              ${CHECK_RUN_FIELDS}
             }
           }
         }
@@ -105,6 +125,7 @@ export function conflictedFiles(ours, theirs, cwd = process.cwd()) {
       {
         cwd,
         encoding: "utf8",
+        maxBuffer: MAX_COMMAND_OUTPUT_BYTES,
         stdio: ["ignore", "pipe", "ignore"],
       },
     );
@@ -142,16 +163,63 @@ function completedCheckRank(run) {
   return { completed, started, isPassing };
 }
 
+function classifyCheckRunIdentity(run) {
+  const suite = run?.checkSuite;
+  const appSlug = suite?.app?.slug;
+  if (typeof appSlug !== "string" || appSlug.length === 0) return "ambiguous";
+  if (appSlug !== EXPECTED_CHECK_APP_SLUG) return "unrelated";
+
+  const workflowRun = suite.workflowRun;
+  const workflowPath = workflowRun?.file?.path;
+  const workflowName = workflowRun?.workflow?.name;
+  const workflowEvent = workflowRun?.event;
+  if (
+    typeof workflowPath !== "string" ||
+    workflowPath.length === 0 ||
+    typeof workflowName !== "string" ||
+    workflowName.length === 0 ||
+    typeof workflowEvent !== "string" ||
+    workflowEvent.length === 0
+  ) {
+    return "ambiguous";
+  }
+
+  if (
+    workflowPath === EXPECTED_WORKFLOW_PATH &&
+    workflowName === EXPECTED_WORKFLOW_NAME &&
+    workflowEvent === EXPECTED_WORKFLOW_EVENT
+  ) {
+    return "expected";
+  }
+  if (workflowPath === EXPECTED_WORKFLOW_PATH && workflowName !== EXPECTED_WORKFLOW_NAME) {
+    return "ambiguous";
+  }
+  if (workflowPath !== EXPECTED_WORKFLOW_PATH && workflowName === EXPECTED_WORKFLOW_NAME) {
+    return "ambiguous";
+  }
+  return "unrelated";
+}
+
 function classifyCheckRuns(contexts) {
   if (!Array.isArray(contexts)) return "unrun";
-  const runs = contexts.filter((node) => node?.__typename === "CheckRun" && node.name === "check");
-  if (runs.length === 0) return "unrun";
-  // Any non-completed run (queued, in progress, waiting, etc.) could still finish green.
-  if (runs.some((run) => run.status !== "COMPLETED")) return "pending";
+  const sameName = contexts.filter(
+    (node) => node?.__typename === "CheckRun" && node.name === EXPECTED_CHECK_RUN_NAME,
+  );
+  if (sameName.length === 0) return "unrun";
 
-  let latest = runs[0];
+  const expectedRuns = [];
+  for (const run of sameName) {
+    const identity = classifyCheckRunIdentity(run);
+    if (identity === "ambiguous") return "ambiguous";
+    if (identity === "expected") expectedRuns.push(run);
+  }
+  if (expectedRuns.length === 0) return "unrun";
+  // Any non-completed run (queued, in progress, waiting, etc.) could still finish green.
+  if (expectedRuns.some((run) => run.status !== "COMPLETED")) return "pending";
+
+  let latest = expectedRuns[0];
   let latestRank = completedCheckRank(latest);
-  for (const run of runs.slice(1)) {
+  for (const run of expectedRuns.slice(1)) {
     const rank = completedCheckRank(run);
     const newer =
       rank.completed > latestRank.completed ||
@@ -322,7 +390,9 @@ export function listOpenPullRequests(fetchPage, fetchCommitContexts) {
       if (
         existing &&
         (existing.headRefOid.toLowerCase() !== parsed.headRefOid.toLowerCase() ||
-          existing.isDraft !== parsed.isDraft)
+          existing.isDraft !== parsed.isDraft ||
+          existing.readyAt !== parsed.readyAt ||
+          existing.conflictCheckState !== parsed.conflictCheckState)
       ) {
         throw new Error(
           `Stale snapshot: pull request #${parsed.number} changed during pagination.`,
@@ -470,7 +540,11 @@ export function classifyConflicts(pulls, conflictsWith, { own = 0, ownIsDraft, o
       );
     } else if (pull.conflictCheckState === "unrun") {
       errors.push(
-        `Pull request #${pull.number} (${pull.headRefName}) has no completed check yet on its current head and changes the same lines in: ${list}. Wait for #${pull.number}'s check to finish before re-running this check.`,
+        `Pull request #${pull.number} (${pull.headRefName}) has no completed Check workflow run yet on its current head and changes the same lines in: ${list}. Wait for #${pull.number}'s check to finish before re-running this check.`,
+      );
+    } else if (pull.conflictCheckState === "ambiguous") {
+      errors.push(
+        `Pull request #${pull.number} (${pull.headRefName}) has a check run with missing or ambiguous workflow identity and changes the same lines in: ${list}. Keeping the conflict gate in place until the Check workflow identity is unambiguous.`,
       );
     } else if (otherReadyMs < ownReadyMs || (otherReadyMs === ownReadyMs && pull.number < own)) {
       errors.push(
@@ -501,7 +575,11 @@ export function parseFetchHead(content) {
 }
 
 function run(command, args, cwd = process.cwd()) {
-  return execFileSync(command, args, { cwd, encoding: "utf8" }).trim();
+  return execFileSync(command, args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: MAX_COMMAND_OUTPUT_BYTES,
+  }).trim();
 }
 
 export function fetchPullHeads(pulls, cwd = process.cwd()) {
