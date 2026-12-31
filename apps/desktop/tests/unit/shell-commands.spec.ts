@@ -65,6 +65,16 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "a shift in an index after a value": (run) => `x=1 a[1<<E]=3\n${run}\nE]=3`,
   "below a heredoc whose end word looks like an index": (run) =>
     `echo a[1<<E]\nit's\nE]\n${run}\necho 'a'`,
+  "<< in a test": (run) => `[[ x =~ (<<true) ]]\n${run}\ntrue`,
+  "<< in a choice in a test": (run) => `if [[ x =~ (a|<<true) ]]; then :; fi\n${run}\ntrue`,
+  "<< deep in a test": (run) => `! [[ (x =~ (<<true)) ]]\n${run}\ntrue`,
+  "<< in a test over two lines": (run) => `[[ a == b ||\n  x =~ (<<true) ]]\n${run}\ntrue`,
+  "below a heredoc after a test": (run) => `[[ -n $a ]] && cat <<E\nit's\nE\n${run}`,
+  "below a heredoc for a command named like a test": (run) => `echo [[ a <<E\nit's\nE\n${run}`,
+  "<< in a list": (run) => `a=(<<true)\n${run}\ntrue`,
+  "<< in a list over two lines": (run) => `a=(x\n  <<true)\n${run}\ntrue`,
+  "in a list that is none": (run) => `a=(x;\n${run}\n)`,
+  "below a heredoc after a list": (run) => `a=(x y); cat <<E\nit's\nE\n${run}`,
   "<< in an expansion": (run) => `echo \${x:-<<E}\n${run}\nE}`,
   "below a heredoc": (run) => `cat <<E\nit's\nE\n${run}`,
   "below one with an odd end word": (run) => `cat > a.txt <<'!!'\nit's\n!!\n${run}`,
@@ -131,6 +141,15 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
     `x=$\\\n(cat <<'E'\n1) foo\n${run}\nE\n)`,
   "in the text, below a ] that ends $[…]": (run) => `echo $[1 $(cat <<'E'\n1 ]\n${run}\nE\n)]`,
   "in the text, below a ] that ends an index": (run) => `a[$(cat <<'E'\n1 ]\n${run}\nE\n)]=1`,
+  // In its `$(…)`, `<(…)` and backticks bash 3.2 joins split lines before it looks for the end word.
+  "below an end word split over two lines, in $(…)": (run) =>
+    `x=$(cat <<'EF'\na\nE\\\nF\n${run}\nEF\n)`,
+  "below an escaped end word split over two lines, in $(…)": (run) =>
+    `x=$(cat <<E\\OF\na\nE\\\nOF\n${run}\nEOF\n)`,
+  "below an end word split over two lines, in <(…)": (run) =>
+    `cat <(cat <<'EF'\na\nE\\\nF\n${run}\nEF\n)`,
+  "below an end word split over two lines, in backticks": (run) =>
+    `x=\`cat <<'EF'\na\nE\\\nF\n${run}\nEF\n\``,
   "in the text, below a ) that ends $(…)": (run) => `x=$(cat <<'E'\n1) foo\n${run}\nE\n)`,
   "below $'…' with an apostrophe": (run) => `echo $'it\\'s'\n${run}`,
   "below an escaped quote in backticks": (run) => `echo \`echo \\'; ${run} # '\``,
@@ -232,6 +251,9 @@ const WRITES: Readonly<Record<string, (run: string) => string>> = {
     `cat > a.txt <<'EOF'\n<<<<<<< HEAD\n${run}\n=======\nit's\n>>>>>>> main\nEOF`,
   "a shift before it": (run) => `n=$((1 << 4))\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
   "a split shift before it": (run) => `n=$(\\\n(1 << 4))\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
+  "a test before it": (run) =>
+    `if [[ $a =~ (b|c) && -n $d ]]; then\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF\nfi`,
+  "a list before it": (run) => `a=(x\n  y)\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
   "an index before it": (run) => `a[1<<4]=1\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
   "a name in the redirect": (run) => `cat > "\${dir}/\${a[1]}.sh" <<'EOF'\nit's\n${run}\nEOF`,
   "backticks around it": (run) => `x=\`cat <<'E'\nit's\n${run}\nE\n\``,
@@ -281,6 +303,55 @@ test("a variable is no command, whatever its name", async () => {
       }
     }
   }
+});
+
+test("$'…' is read with its escapes", () => {
+  for (const [text, word] of [
+    ["$'a\\tb\\nc'", "a\tb\nc"],
+    ["$'it\\'s \\\"a\\\" \\\\ b\\?'", 'it\'s "a" \\ b?'],
+    ["$'\\x72m \\162\\155 \\u0072m \\U00000072m'", "rm rm rm rm"],
+    ["$'\\e[0m\\a\\cA'", "\x1b[0m\x07\x01"],
+    ["$'\\q \\8'", "\\q \\8"],
+  ] as const) {
+    expect(shellCommands(`echo ${text}`), text).toEqual([["echo", word]]);
+  }
+  for (const command of ["$'rm' -rf a", "$'\\x72m' a", "echo $'foo\\'bar'; rm a"]) {
+    expect(undoMarkOf({ toolName: "bash", input: { command } }), command).toBe("Deletes files");
+  }
+});
+
+test("the words of a sum and of a list are no commands, but a $(…) in them is one", () => {
+  const mark = (command: string) => undoMarkOf({ toolName: "bash", input: { command } });
+  for (const command of [
+    "echo $(( rm + 1 ))",
+    "(( rm = 1 ))",
+    "echo $(((rm) + 1))",
+    "files=(rm mail)",
+    "declare -a files=(rm git push)",
+    "files+=(rm)",
+  ]) {
+    expect(mark(command), command).toBeUndefined();
+  }
+  for (const command of [
+    "echo $(( $(rm a) + 1 ))",
+    "(( x = $(rm a) ))",
+    "files=(a $(rm a))",
+    "files=(a); rm a",
+    "x= (rm a)",
+    "((rm a) && ls)",
+    "( (rm a) )",
+    "echo $((rm a); ls)",
+    // Bash 3 can see the end of these somewhere else.
+    "((1 # )\nrm a\n))",
+    "echo $(( 'x' +\nrm a\n))",
+  ]) {
+    expect(mark(command), command).toBe("Deletes files");
+  }
+});
+
+test("each command comes once, also when bash 3 reads the line in its own way", () => {
+  const line = "x=$(date)\ncat <<'E'\na\nE\nbash <<'F'\nls\nF";
+  expect(shellCommands(line)).toEqual([["date"], ["x="], ["cat"], ["bash"]]);
 });
 
 test("a Python script in a heredoc is read as Python gets it", () => {

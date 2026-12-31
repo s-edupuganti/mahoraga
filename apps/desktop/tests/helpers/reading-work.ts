@@ -53,6 +53,21 @@ const numbered = (piece: string) => (length: number) =>
 const around = (before: string, text: (length: number) => string, after: string) => (n: number) =>
   before + text(n) + after;
 
+/** Texts with many shells that all read input, so that each could look through the line again. */
+export const LONG_SHELL_INPUTS: Readonly<Record<string, (length: number) => string>> = {
+  "shells behind a pipe": around("cat a | sh\n", repeated("sh;"), ""),
+  "choices of a case": around("cat a | sh\n", repeated("case a in b) ;; "), ""),
+  "choices without a case": around("cat a | sh\n", repeated(";;a|a"), ""),
+  "choices with gaps": around("cat a | sh\n;;a", repeated("|  "), "\n"),
+  "strings for shells": around("cat a | sh\n", repeated("bash <<< 'a b'\n"), ""),
+  "strings with a shell in them": repeated("bash <<< 'sh'\n"),
+  "evals of nothing": around("cat a | sh\n", repeated('eval "";'), ""),
+  "scripts of nothing": repeated("bash -c '';"),
+  "full stops": around("cat a | sh\n", repeated(".;"), ""),
+  "files that are filled in": repeated(". <(a);"),
+  "a long script": around("bash <<'EOF'\n", repeated("echo a\n"), "rm x\nEOF"),
+};
+
 /** Shell texts of any length that could make a reader look through the same text again and again. */
 export const LONG_SHELL_TEXTS: Readonly<Record<string, (length: number) => string>> = {
   words: repeated("echo some words\n"),
