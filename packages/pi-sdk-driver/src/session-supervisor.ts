@@ -76,6 +76,7 @@ import {
   SessionLeasedError,
 } from "./session-lease.js";
 import { currentMachineId } from "./machine-id.js";
+import { OpenRuns } from "./open-runs.js";
 import {
   applyHostUiRequestToExtensionUiState,
   createEmptyExtensionUiState,
@@ -353,6 +354,10 @@ export class SessionSupervisor {
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
   private readonly isPidAlive = defaultIsPidAlive;
   private leaseHeartbeat: ReturnType<typeof setInterval> | undefined;
+  private readonly openRuns = new OpenRuns({
+    identity: () => this.getLeaseIdentity(),
+    isPidAlive: this.isPidAlive,
+  });
 
   constructor(options: PiSdkDriverOptions = {}) {
     this.catalogs =
@@ -684,7 +689,7 @@ export class SessionSupervisor {
       throw new Error(`Session ${sessionKey(sessionRef)} has no tracked session file.`);
     }
 
-    const sessionManager = SessionManager.open(sessionFile);
+    const sessionManager = await this.openRuns.read(sessionFile);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
@@ -1773,7 +1778,7 @@ export class SessionSupervisor {
       runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(
           workspace,
-          SessionManager.open(sessionFile),
+          await this.openRuns.settle(sessionFile),
           this.extensionFlagValuesForSession?.(sessionRef),
         ),
       );
@@ -2774,6 +2779,7 @@ export class SessionSupervisor {
   }
 
   private handleAgentEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
+    if (record.session) this.openRuns.follow(record.session, event);
     const mapped = this.mapAgentEvent(record, event);
     if (mapped.length === 0) {
       if (event.type === "agent_settled" || event.type === "compaction_end") {

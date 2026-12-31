@@ -33,6 +33,7 @@ import {
   parseExtensionAction,
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
+import { UNREPORTED_OUTPUT } from "./open-runs.js";
 
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
 const FILE_ATTACHMENT_BLOCK_END = "</pi-gui-file-attachments>";
@@ -735,7 +736,9 @@ function appendToolCalls(
       id: part.id,
       callId: part.id,
       toolName: typeof part.name === "string" ? part.name : "tool",
+      // Replaced by the call's result, which every finished step has.
       status: "error",
+      output: UNREPORTED_OUTPUT,
       ...(part.arguments !== undefined ? { input: part.arguments } : {}),
       createdAt,
     });
