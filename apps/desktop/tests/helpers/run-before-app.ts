@@ -10,6 +10,16 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
+/** Says which app was started and has been ended because the file could not be run in it. */
+export class PreloadError extends Error {
+  constructor(
+    cause: unknown,
+    readonly child: ChildProcess,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Starts an app with `--inspect-brk=<port>` and runs a file in it before its own code. Whatever goes
  * wrong, the app has ended by the time this rejects.
@@ -35,7 +45,7 @@ export async function launchWithPreload<App extends { process(): ChildProcess }>
       child.kill("SIGKILL");
       await ended;
     }
-    throw error;
+    throw new PreloadError(error, child);
   }
   return launched;
 }

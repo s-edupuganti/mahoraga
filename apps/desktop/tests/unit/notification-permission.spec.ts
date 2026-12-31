@@ -578,6 +578,104 @@ test("a look that fails is tried again, and one that never comes back does not h
   }
 });
 
+test("a look that hangs is not waited for, and what it finds later still counts in its order", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let ms = 0;
+  const looks: { readonly at: number; readonly end: (status: Status) => void }[] = [];
+  let asked = 0;
+  const service = new NotificationPermissionService(
+    () => null,
+    {
+      read: () => new Promise((end) => looks.push({ at: ms, end })),
+      request: () => {
+        asked += 1;
+        return Promise.resolve("default");
+      },
+    },
+    () => ms,
+  );
+  const published: Status[] = [];
+  service.subscribe((status) => published.push(status));
+  const pass = async (length: number) => {
+    for (const end = ms + length; ms < end;) {
+      ms += 100;
+      mock.timers.tick(100);
+      await turn();
+    }
+  };
+  try {
+    await service.requestPermission();
+    await pass(4_500);
+    expect(
+      looks.map(({ at }) => at),
+      "the next one begins although the first hangs",
+    ).toEqual([500, 4_000]);
+    looks[1]!.end("denied");
+    await turn();
+    looks[0]!.end("default");
+    await turn();
+    expect(published, "the older one does not undo it").toEqual(["default", "denied"]);
+    await pass(5_000);
+    expect(looks, "an answer ends the wait").toHaveLength(2);
+    expect(asked).toBe(1);
+  } finally {
+    service.dispose();
+    mock.timers.reset();
+  }
+});
+
+test("while every look hangs, the wait still ends after its minute", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let ms = 0;
+  const looks: number[] = [];
+  const service = new NotificationPermissionService(
+    () => null,
+    {
+      read: () => {
+        looks.push(ms);
+        return new Promise(() => undefined);
+      },
+      request: () => Promise.resolve("default"),
+    },
+    () => ms,
+  );
+  try {
+    await service.requestPermission();
+    while (ms < 120_000) {
+      ms += 100;
+      mock.timers.tick(100);
+      await turn();
+    }
+    expect(looks.length).toBeGreaterThan(15);
+    expect(looks.at(-1)).toBeLessThan(60_000);
+  } finally {
+    service.dispose();
+    mock.timers.reset();
+  }
+});
+
+test("the app asks by itself once, the person as often as they want, and one that could not be asked is no ask", async () => {
+  let asked = 0;
+  let answer: Status = "unknown";
+  const service = new NotificationPermissionService(() => null, {
+    read: () => Promise.resolve("default"),
+    request: () => {
+      asked += 1;
+      return Promise.resolve(answer);
+    },
+  });
+  await service.ensurePermission();
+  answer = "default";
+  await service.ensurePermission();
+  expect(asked, "the first one never reached the person").toBe(2);
+  await service.ensurePermission();
+  await service.ensurePermission();
+  expect(asked).toBe(2);
+  await service.requestPermission();
+  expect(asked).toBe(3);
+  service.dispose();
+});
+
 test("nothing looks any more once the service is closed, also when its question ends after that", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   let runOut: (status: Status) => void = () => undefined;
@@ -661,6 +759,14 @@ test("in the packaged app only macOS says what the person chose, also while its 
     await says("denied");
     expect(await nextLook()).toBe("denied");
     expect(published).toEqual(["default", "denied"]);
+
+    // One that hangs is ended, and says nothing.
+    await writeFile(helper, `#!/bin/sh\necho $$ > "$(dirname "$0")/pid"\nexec sleep 60\n`);
+    const started = performance.now();
+    expect(await readNotificationPermissionStatus(window)).toBe("unknown");
+    expect(performance.now() - started).toBeLessThan(6_000);
+    const pid = Number(await readFile(join(contents, "MacOS", "pid"), "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
     expect(asked).toBe(1);
   } finally {
     service.dispose();

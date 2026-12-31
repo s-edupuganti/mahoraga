@@ -67,6 +67,44 @@ test("requests notification permission when the user switches away from a runnin
   }
 });
 
+test("asks once while the person has not decided, however often work moves to the background", async () => {
+  const userDataDir = await makeUserDataDir();
+  const requestLogPath = join(userDataDir, "notification-onboarding-undecided.log");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("notification-onboarding-undecided")],
+    testMode: "background",
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "default",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
+  });
+  const asks = async () => (await readOptionalLog(requestLogPath)).split("\n").filter(Boolean);
+  try {
+    const window = await harness.firstWindow();
+    const sessionA = await createThread(window, "Undecided Session A");
+    const sessionB = await createThread(window, "Undecided Session B");
+    await setSessionVisibilityOverride(harness, "active");
+    await selectSessionByTitle(window, "Undecided Session A");
+    await emitRunningEvent(harness, sessionA, "UndecidedA");
+    await selectSessionByTitle(window, "Undecided Session B");
+    await expect.poll(async () => (await asks()).length).toBe(1);
+    // The other thread works now, and goes to the background too.
+    await emitRunningEvent(harness, sessionB, "UndecidedB");
+    await selectSessionByTitle(window, "Undecided Session A");
+    await selectSessionByTitle(window, "Undecided Session B");
+    await openNotificationSettings(window);
+    const ask = window.getByRole("button", { name: "Ask macOS" });
+    await expect(ask).toBeEnabled();
+    expect(await asks()).toHaveLength(1);
+    // Asking again is up to the person.
+    await ask.click();
+    await expect.poll(async () => (await asks()).length).toBe(2);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("requests notification permission when the user leaves the threads surface", async () => {
   const userDataDir = await makeUserDataDir();
   const requestLogPath = join(userDataDir, "notification-onboarding-settings.log");

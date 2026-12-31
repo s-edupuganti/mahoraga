@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import {
   getDesktopState,
@@ -15,6 +13,7 @@ import {
   notificationAsks,
   readOptionalLog,
 } from "../helpers/notification-events";
+import { PreloadError } from "../helpers/run-before-app";
 import {
   createThread,
   selectSessionByTitle,
@@ -63,11 +62,19 @@ test("a packaged app whose counter could not be put in does not stay open", asyn
   const userDataDir = await makeUserDataDir();
   const preload = join(userDataDir, "broken.cjs");
   await writeFile(preload, `throw new Error("no counter");`, "utf8");
-  await expect(
-    launchPackagedDesktop(userDataDir, { testMode: "background", preload }),
-  ).rejects.toThrow(/no counter/);
-  const { stdout } = await promisify(execFile)("ps", ["-Axww", "-E", "-o", "command="]);
-  expect(stdout.split("\n").filter((line) => line.includes(userDataDir))).toEqual([]);
+  const failed: unknown = await launchPackagedDesktop(userDataDir, {
+    testMode: "background",
+    preload,
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  if (!(failed instanceof PreloadError)) throw new Error("the launch did not fail as expected");
+  expect(failed.message).toContain("no counter");
+  // The very app that was started, ended by us.
+  expect(failed.child.pid).toBeGreaterThan(0);
+  expect(failed.child.signalCode).toBe("SIGKILL");
+  expect(() => process.kill(failed.child.pid!, 0), "it is gone").toThrow(/ESRCH/);
 });
 
 test("requests notification permission in the packaged app when active work moves to the background", async () => {
