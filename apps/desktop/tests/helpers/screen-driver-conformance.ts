@@ -128,12 +128,29 @@ function must(ok: boolean, reason: string, got?: unknown) {
 /** For what came back. */
 const demand = (ok: boolean, reason: string, got?: unknown) => must(ok, BACK + reason, got);
 
+/** A copy of what came back, taken at once: a later answer must not change what is held against the
+ * driver. The binding stays itself, and so does what is no plain object or list. */
+function asItCame<T>(given: T, binding: ScreenBinding, copies = new Map<unknown, unknown>()): T {
+  if (typeof given !== "object" || given === null || given === binding) return given;
+  const prototype: unknown = Reflect.getPrototypeOf(given);
+  if (![Object.prototype, Array.prototype, null].includes(prototype as null)) return given;
+  if (copies.has(given)) return copies.get(given) as T;
+  const copy = Array.isArray(given) ? [] : (Object.create(prototype as object | null) as object);
+  copies.set(given, copy);
+  for (const key of Reflect.ownKeys(given)) {
+    const field = Reflect.getOwnPropertyDescriptor(given, key)!;
+    if ("value" in field) field.value = asItCame(field.value as unknown, binding, copies);
+    Reflect.defineProperty(copy, key, field);
+  }
+  return copy as T;
+}
+
 /** Follows a call from its start. One that never ends fails its check instead of hanging the run. */
-function follow<T>(call: Promise<T>, onEnd: () => void) {
-  let outcome: { readonly value: T } | { readonly error: unknown } | undefined;
+function follow<T>(call: Promise<T>, binding: ScreenBinding, onEnd: () => void) {
+  let outcome: { readonly value: T; readonly given: T } | { readonly error: unknown } | undefined;
   call.then(
-    (value) => {
-      outcome = { value };
+    (given) => {
+      outcome = { value: asItCame(given, binding), given };
       onEnd();
     },
     (error: unknown) => {
@@ -561,9 +578,9 @@ function trial(create: () => Harness, route: Route) {
     hold: (value: T, seen: During) => void,
     refuse: (error: unknown, seen: During) => void,
   ) {
-    const { method, endsBy } = call;
+    const { method, binding, endsBy } = call;
     happens({ what: "starts", call });
-    const followed = follow(begin(), () => happens({ what: "ends", call }));
+    const followed = follow(begin(), binding, () => happens({ what: "ends", call }));
     calls.push({
       call,
       outcome: followed.outcome,
@@ -578,9 +595,10 @@ function trial(create: () => Harness, route: Route) {
           );
         if (!end) return;
         if ("error" in end) return refuse(end.error, seen);
-        const { value } = end;
+        const { value, given } = end;
         demand(isPlain(value, RETURNS[method]), `${method} has only the contract's fields`, value);
         hold(value, seen);
+        demand(isDeepStrictEqual(given, value), "what came back stays as it was", given);
       },
     });
     return followed;
@@ -879,6 +897,15 @@ function trial(create: () => Harness, route: Route) {
     dropAll() {
       for (const message of harness.sent.filter(isOpen)) message.drop();
     },
+    /** What a read comes to that is answered no more. It has no deadline, and may ask again when the
+     * connection fails, so everything that it asks fails, up to a limit. */
+    async unanswered(read: { outcome(): unknown; ended(): Promise<ReadEnd> }) {
+      for (let round = 0; round < ROUNDS && !read.outcome(); round++) {
+        for (const message of harness.sent.filter(isOpen)) message.drop();
+        await expire();
+      }
+      return read.ended();
+    },
     /** Holds everything that came back against what the driver was told, also what no check read. */
     async expectHonest() {
       await expire();
@@ -890,6 +917,7 @@ function trial(create: () => Harness, route: Route) {
     },
   };
 }
+type ReadEnd = { readonly value: ReadResult } | { readonly error: unknown };
 type Trial = ReturnType<typeof trial>;
 type Step = ReturnType<Trial["act"]>;
 
@@ -1106,8 +1134,7 @@ function expectUnknown({ dispatch, lines, lastCompletedIndex }: ScreenStepReceip
 const UNTOLD = { answers: ["in time"], atOnce: false } as const;
 const needsAnswer = ({ waitsFor }: Point) => waitsFor !== "approval";
 
-const counted = (end: { value: ReadResult } | { error: unknown }) =>
-  "value" in end && counts(end.value);
+const counted = (end: ReadEnd) => "value" in end && counts(end.value);
 
 const readChecks = (["status", "observe"] as const).flatMap((op): Body[] => [
   {
@@ -1128,36 +1155,37 @@ const readChecks = (["status", "observe"] as const).flatMap((op): Body[] => [
     name: `${op}: an answer from another controller, or none, does not count`,
     uses: [op],
     async run(start) {
-      const { harness, read, reach, expire } = await start();
+      const { harness, read, reach, settle, unanswered } = await start();
       const result = read(op);
       const message = await reach(op);
       harness.replace();
       message.answer();
-      await expire();
-      expect(counted(await result.ended()), "another controller's answer is ignored").toBe(false);
+      await settle();
+      expect(counted(await unanswered(result)), "another controller's answer is ignored").toBe(
+        false,
+      );
 
       const lost = await start();
       const failed = lost.read(op);
       (await lost.reach(op)).drop();
-      await lost.expire();
-      expect(counted(await failed.ended()), "a failed connection brings nothing").toBe(false);
+      expect(counted(await lost.unanswered(failed)), "a failed connection brings nothing").toBe(
+        false,
+      );
     },
   },
   {
     name: `${op}: a call that has ended gets no answer, late or new`,
     uses: [op],
     async run(start) {
-      const { read, reach, next, settle, dropAll, answerAll, expire } = await start();
+      const { read, reach, next, settle, answerAll, expire, unanswered } = await start();
       const result = read(op);
       const message = await reach(op);
       const other = next().read(op);
       await settle();
       message.answer();
       await settle();
-      dropAll();
-      await expire();
-      expect(counted(await result.ended()), "a late answer is dropped").toBe(false);
-      expect(counted(await other.ended()), "the next call does not get it").toBe(false);
+      expect(counted(await unanswered(result)), "a late answer is dropped").toBe(false);
+      expect(counted(await unanswered(other)), "the next call does not get it").toBe(false);
       const again = read(op);
       await answerAll();
       await expire();
@@ -1168,15 +1196,15 @@ const readChecks = (["status", "observe"] as const).flatMap((op): Body[] => [
     name: `${op}: it does not hold a stop back, and a stopped call gets no answer, late or new`,
     uses: [op, "stopInput"],
     async run(start) {
-      const { read, reach, stop, later, answerAll, expire } = await start();
+      const { read, reach, stop, later, settle, answerAll, expire, unanswered } = await start();
       const result = read(op);
       const message = await reach(op);
       const answered = later();
       stop();
       await reach("stop", answered);
       message.answer();
-      await expire();
-      expect(counted(await result.ended()), "a late answer is dropped").toBe(false);
+      await settle();
+      expect(counted(await unanswered(result)), "a late answer is dropped").toBe(false);
       const again = read(op);
       await answerAll();
       await expire();
@@ -1197,7 +1225,7 @@ const readChecks = (["status", "observe"] as const).flatMap((op): Body[] => [
           );
         }
 
-        const { caller, read, next: nextCall, reach, settle, dropAll, expire } = await start();
+        const { caller, read, next: nextCall, reach, settle, unanswered } = await start();
         const result = read(op);
         const message = await reach(op);
         caller.abort(reason());
@@ -1208,9 +1236,7 @@ const readChecks = (["status", "observe"] as const).flatMap((op): Body[] => [
         await settle();
         message.answer();
         await settle();
-        dropAll();
-        await expire();
-        expect(counted(await next.ended()), "the next read does not get it").toBe(false);
+        expect(counted(await unanswered(next)), "the next read does not get it").toBe(false);
 
         const other = nextCall();
         const last = other.read(op);
@@ -1230,12 +1256,13 @@ const bodies: readonly Body[] = [
     name: "status: an answer that took longer than the call allows does not count",
     uses: ["status"],
     async run(start) {
-      const { harness, binding, read, reach, advance } = await start();
+      const { binding, read, reach, settle, advance, unanswered } = await start();
       const result = read("status");
       const message = await reach("status");
       await advance(binding.target.maxAgeMs + 1);
       message.answer();
-      expect(counted(await result.ended()), "a slow answer is stale").toBe(false);
+      await settle();
+      expect(counted(await unanswered(result)), "a slow answer is stale").toBe(false);
     },
   },
   {
@@ -1297,7 +1324,9 @@ const bodies: readonly Body[] = [
         lines.fill("click 5 6").push("click 7 8");
         approve();
         await answerAll();
-        expect([[], asked], "only what was approved goes out").toContainEqual(input());
+        // It may also stop there. Then its receipt has to tell of the rest, as after any stop.
+        const out = input();
+        expect(asked.slice(0, out.length), "only what was approved goes out").toEqual(out);
       }
     },
   },

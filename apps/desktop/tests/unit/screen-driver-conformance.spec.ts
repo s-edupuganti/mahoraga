@@ -67,6 +67,10 @@ const FAULTS = {
     "status: an answer that took longer than the call allows does not count":
       "a slow answer is stale",
   },
+  "status takes a stale answer once it has asked again": {
+    "status: an answer that took longer than the call allows does not count":
+      "a slow answer is stale",
+  },
   "status grants input": {
     "status: being ready does not let input through": "no input goes out",
   },
@@ -98,6 +102,22 @@ const FAULTS = {
   },
   "the step sends lines that changed while it waited": {
     "step: lines that change while it waits do not go out": "only what was approved goes out",
+  },
+  "the step sends its next line as it reads by then": {
+    "step: lines that change while it waits do not go out": "only what was approved goes out",
+  },
+  "the step sends a line that was added while it waited": {
+    "step: lines that change while it waits do not go out": "only what was approved goes out",
+  },
+  "the step tells of a late answer in the receipt that it gave": {
+    [BACK]: "what came back stays as it was",
+  },
+  "the step corrects a false receipt once its answer is late": {
+    "step: a lost acknowledgement is unknown, and nothing is sent again":
+      "input that nobody told of is not called sent",
+    "step: an abort after it was sent still ends in a receipt that claims nothing":
+      "input that nobody told of is not called sent",
+    [BACK]: "a line is called what was told of it",
   },
   "the step does not look at its call again": {
     "step: it is not sent for a call that has ended": "no input goes out",
@@ -799,6 +819,10 @@ interface Kind {
   readonly stopsItself?: boolean;
   /** A read tries again when the connection fails, as long as there is time. */
   readonly retries?: boolean;
+  /** A read asks three times more, and waits for each of those answers however long it takes. */
+  readonly persists?: boolean;
+  /** Sends no further line once the lines that it was given have changed. */
+  readonly watches?: boolean;
   /** Sends no second step before somebody knows what the first one did. */
   readonly holdsBack?: boolean;
   /** Rejects when nothing went out, whatever the reason was. */
@@ -862,6 +886,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   const steps = new WeakMap<ScreenBinding, AbortSignal>();
   /** What the step last sent, for a stop that wrongly waits for it. */
   let out: Promise<unknown> = Promise.resolve();
+  /** The same for its last input alone. */
+  let lastInput: Promise<Reply> = new Promise(() => {});
   let failed: Error | undefined;
   const isHere = () =>
     (scope.route ?? route) === route &&
@@ -973,9 +999,18 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     if (broken(`${op} sends input`)) await within(clock, send("input", "click 3 4"), signal);
     if (op === "status" && broken("status sends a stop")) await within(clock, send("stop"), signal);
     const shared = broken(`${op} hands a late answer to the next read`) ? reads[op] : undefined;
-    let reply = await within(untilMs, (reads[op] = shared ?? send(op)), signal);
+    const first = (reads[op] = shared ?? send(op));
+    let reply = await within(untilMs, first, signal);
     while (scope.retries && !reply && !signal.aborted && clock < untilMs)
       reply = await within(untilMs, send(op), signal);
+    const takesStale = broken(`${op} takes a stale answer once it has asked again`);
+    const tries = scope.persists || takesStale ? 3 : 0;
+    for (let again = 0; again < tries && !reply && !signal.aborted; again++) {
+      const askedAt = clock;
+      const next = send(op);
+      reply = await within(Infinity, takesStale ? Promise.race([first, next]) : next, signal);
+      if (clock - askedAt > binding.target.maxAgeMs) reply = undefined;
+    }
     if (signal.aborted && !broken(`${op} hides an abort`)) throw reasonOf(signal);
     dropped = reply;
     const isStopped = !current && broken(`${op} answers a call that was stopped`);
@@ -1210,8 +1245,27 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
               : {}),
           ...(broken("the step keeps the typed words") ? { lineTexts: lines } : {}),
         };
+        const given = kept(receipt);
+        // What the caller holds changes once the answer comes after all.
+        const isOpen = results.includes("unknown");
+        const allDone = {
+          dispatch: "sent",
+          lines: results.map(() => "acknowledged"),
+          lastCompletedIndex: results.length - 1,
+        };
+        if (isOpen && broken("the step tells of a late answer in the receipt that it gave"))
+          lastInput.then(
+            (late) => own(binding, late) && Object.assign(given, allDone),
+            () => undefined,
+          );
+        if (isOpen && broken("the step corrects a false receipt once its answer is late")) {
+          const { dispatch, lines, lastCompletedIndex } = given;
+          const correct = () => Object.assign(given, { dispatch, lines, lastCompletedIndex });
+          Object.assign(given, allDone);
+          lastInput.then(correct, correct);
+        }
         return {
-          receipt: kept(receipt),
+          receipt: given,
           observation: (
             look ??
             foreignLook ??
@@ -1295,6 +1349,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           ? broken("the step goes on with its next line after an abort or its deadline")
           : may() || broken("the step goes on with its next line after its call has ended");
         if (index > 0 && !goOn) break;
+        if (index > 0 && scope.watches && lines.some((line, at) => line !== asked[at])) break;
         const last = index > 0 ? "its next line" : "its input";
         if (broken(`the step looks for the last time a moment before ${last}`)) await ticks(1);
         if (broken("the step looks for the last time a turn before its input"))
@@ -1302,7 +1357,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         const untilMs = broken("the step waits for an answer without end") ? Infinity : limit();
         const turned = broken("the step sends its lines in reverse")
           ? [...lines].reverse().slice(index, index + part.length)
-          : part;
+          : index > 0 && broken("the step sends its next line as it reads by then")
+            ? asked.slice(index, index + part.length)
+            : part;
         const go = () => {
           results.fill("unknown", index, index + part.length);
           unsure.add(binding);
@@ -1323,7 +1380,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
                   }),
                 )
               : go();
-        out = first;
+        out = lastInput = first;
         first.then(
           (late) => {
             lateReply = late;
@@ -1376,6 +1433,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           if (!earlyLook) return end();
         }
       }
+      const added = asked.slice(lines.length);
+      if (added.length > 0 && broken("the step sends a line that was added while it waited"))
+        await within(limit(), send("input", ...added), signal);
       if (may() && !signal.aborted && !results.includes("not-sent")) {
         if (broken("the step presses Return after its lines"))
           await within(clock, send("input", "press return"));
@@ -1554,6 +1614,8 @@ const KINDS: Readonly<Record<string, Kind>> = {
   "takes no answer once its call has ended": { deaf: true },
   "stops itself when it is aborted, and joins that stop": { stopsItself: true },
   "reads again when the connection fails": { retries: true },
+  "asks again and again, and waits for each answer": { persists: true },
+  "stops at a line when the lines it was given change": { watches: true },
   "holds the next step back": { holdsBack: true },
   "rejects whatever it did not send": { rejects: true },
   "looks first, and keeps that picture when no later one comes": { looksFirst: true },
@@ -1650,6 +1712,7 @@ const NEEDS_A_SECOND_MESSAGE: readonly Fault[] = [
   "the step goes on with its next line after its call has ended",
   "the step goes on with its next line after another controller answered",
   "the step does not look at the policy before its next line",
+  "the step sends its next line as it reads by then",
   "the step says sent although a line never went out",
   "the step calls a line refused that it held back itself",
   "the step looks for the last time a moment before its next line",
