@@ -25,7 +25,7 @@ async function profile(name: string) {
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace(name);
   await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
-  return (answers: Answers, driver = "built-in") =>
+  return (answers: Answers, driver: string | null = "builtin") =>
     launchDesktop(userDataDir, {
       agentDir,
       initialWorkspaces: [workspace],
@@ -33,7 +33,7 @@ async function profile(name: string) {
       testMode: "background",
       envOverrides: {
         MAHORAGA_SETUP: "1",
-        MAHORAGA_SCREEN_DRIVER: driver,
+        MAHORAGA_SCREEN_DRIVER: driver ?? undefined,
         MAHORAGA_LEVEL: undefined,
         PI_APP_TEST_OWN_PERMISSIONS: JSON.stringify(answers),
       },
@@ -135,7 +135,7 @@ async function capture(page: Page, step: Locator, name: string) {
 
 test("with Freefall, setup shows its own step and none of Mahoraga's permissions", async () => {
   const launch = await profile("own-freefall");
-  for (const driver of ["", "something-else"]) {
+  for (const driver of [null, "", "built-in"]) {
     const harness = await launch(NEITHER, driver);
     try {
       const page = await harness.firstWindow();

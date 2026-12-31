@@ -166,8 +166,8 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
     <SetupView
       api={setupApi}
       state={state}
-      screen={own === "freefall" ? screen : null}
-      ownStep={own === "freefall" ? null : <OwnPermissionsStep api={api} state={state} own={own} />}
+      screen={own === "none" ? screen : null}
+      ownStep={own === "none" ? null : <OwnPermissionsStep api={api} state={state} own={own} />}
       onState={accept}
       onClose={(view) => {
         window.localStorage.setItem(DONE_KEY, "1");

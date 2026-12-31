@@ -55,7 +55,7 @@ import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
-import { screenDriverFromEnv } from "./application/screen-driver-choice";
+import { usesBuiltInScreenDriver } from "./application/built-in-screen-driver";
 import {
   createOrchestrationRuntimeExtension,
   createOrchestrationRuntimeTools,
@@ -1094,14 +1094,13 @@ app
       debugged: app.commandLine.hasSwitch("remote-debugging-port"),
       electron: { systemPreferences, desktopCapturer, shell },
     });
-    const ownPermissions =
-      screenDriverFromEnv(process.env) === "built-in"
-        ? createOwnPermissions({
-            macOs,
-            askedFile: path.join(configuredUserDataDir, "own-permissions.json"),
-            onChange: (next) => pushToWindows(desktopIpc.ownPermissionsChanged, next),
-          })
-        : undefined;
+    const ownPermissions = usesBuiltInScreenDriver(process.env)
+      ? createOwnPermissions({
+          macOs,
+          askedFile: path.join(configuredUserDataDir, "own-permissions.json"),
+          onChange: (next) => pushToWindows(desktopIpc.ownPermissionsChanged, next),
+        })
+      : undefined;
     app.on("did-become-active", () => ownPermissions?.becameActive());
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),

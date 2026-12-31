@@ -10,14 +10,14 @@ import { useTranslation } from "../../i18n";
 import { pushedValue } from "../../lib/use-pushed";
 import { Step, Tick } from "./setup-view";
 
-/** Null until it is known whether Mahoraga needs permissions of its own. */
-export const ownPermissions = pushedValue<OwnPermissions | "freefall">(
+/** Null until it is known whether Mahoraga needs permissions of its own, and `none` if it does not. */
+export const ownPermissions = pushedValue<OwnPermissions | "none">(
   (api) =>
     api.getOwnPermissions().then(
-      (own) => own ?? "freefall",
+      (own) => own ?? "none",
       (error: unknown) => {
         console.error("[setup] getOwnPermissions failed", error);
-        return "freefall";
+        return "none";
       },
     ),
   (api, listener) => api.onOwnPermissionsChanged(listener),

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { OwnPermission, OwnPermissions } from "../../contracts/ipc";
-import { screenDriverFromEnv } from "../../electron/application/screen-driver-choice";
+import { usesBuiltInScreenDriver } from "../../electron/application/built-in-screen-driver";
 import {
   createOwnPermissions,
   macOsFor,
@@ -42,12 +42,21 @@ async function setUp(
   return { askedFile, open, ...open(standIn(answers)) };
 }
 
-test("the screen driver is Freefall unless the built-in one is named exactly", () => {
-  expect(screenDriverFromEnv({})).toBe("freefall");
-  for (const other of ["", "freefall", "Built-in", "builtin", "1", "constructor"]) {
-    expect(screenDriverFromEnv({ MAHORAGA_SCREEN_DRIVER: other })).toBe("freefall");
+test("only the exact word picks the driver inside Mahoraga", () => {
+  expect(usesBuiltInScreenDriver({})).toBe(false);
+  for (const other of [
+    "",
+    "freefall",
+    "Builtin",
+    "built-in",
+    " builtin",
+    "builtin ",
+    "1",
+    "true",
+  ]) {
+    expect(usesBuiltInScreenDriver({ MAHORAGA_SCREEN_DRIVER: other }), other).toBe(false);
   }
-  expect(screenDriverFromEnv({ MAHORAGA_SCREEN_DRIVER: "built-in" })).toBe("built-in");
+  expect(usesBuiltInScreenDriver({ MAHORAGA_SCREEN_DRIVER: "builtin" })).toBe(true);
 });
 
 test("an automated run never reaches macOS, whatever it reads, asks or opens", async () => {
