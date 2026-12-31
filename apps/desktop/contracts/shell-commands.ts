@@ -1,11 +1,18 @@
 /** A `\` before a line end is as good as nothing, also inside `<<`. */
 const REDIRECT = /&>>?|\d*(?:<(?:\\\n)*<(?:\\\n)*[<-]?|<>|<&|<|>>|>&|>\||>)/y;
 const HEREDOC = /^\d*<<-?$/;
+const HEREDOC_SIGN = /<(?:\\\n)*</;
 /** A line of a heredoc. Unless its end word is quoted, a `\` before a line end joins two lines. */
 const LINE = /[^\n]*/y;
 const JOINED_LINE = /[^\\\n]*(?:\\[^][^\\\n]*)*/y;
-/** What counts when looking for the end of a bracket. */
-const BRACKET_PART = /\\[^]|'[^']*'|"[^"\\]*(?:\\[^][^"\\]*)*"|[(){}[\]]|[^\\'"(){}[\]]+/y;
+/** Line ends after a `\`. Bash drops them before it looks at what they split. */
+const JOINS = /(?:\\\n)*/y;
+const SUBSTITUTION = /\$(?:\\\n)*\(/y;
+const PROCESS = /[<>](?:\\\n)*\(/y;
+/** An end word that bash reads in another way than it is written here. */
+const UNKNOWN_END_WORD = /`|\$[([]|\$\{(?!\w+\})|\$'[^'\\]*\\/;
+/** What bash 3 sees when it looks for the end of a bracket. */
+const BRACKET_PART = /\\[^]|'[^']*'|"[^"\\]*(?:\\[^][^"\\]*)*"|[[\]}]|[^\\'"[\]}]+/y;
 /** Unquoted text that bash turns into other words, or that starts a nested shell. */
 const EXPANSION = /[`$()]|\{(?![\w-]{0,999}\}[^\s,'"\\]{0,999}(?:\s|$))|[^\S \t\n]/y;
 /** Inside double quotes, a `$` before one of these stands for itself. */
@@ -72,7 +79,7 @@ function readShell(source: string): Reading {
   const found = newReading(source);
   const doubtFrom = readInto(found, source);
   // Bash 3, the one on every Mac, sees another end of a `$(…)` with a heredoc in it.
-  if (found.heredocs.length > 0 && /[$<>]\(/.test(source)) {
+  if (found.heredocs.length > 0 && /[$<>](?:\\\n)*\(/.test(source)) {
     readInto(found, source, { isBash3: true });
   }
   if (doubtFrom !== undefined) {
@@ -107,7 +114,13 @@ function readInto(
   if (depth > MAX_DEPTH) return 0;
   let out = found;
   let at = 0;
-  let bracketEnd = 0;
+  const hasHeredoc = HEREDOC_SIGN.test(text);
+  const noBrackets = () => ({ closers: [] as string[], start: 0, heredoc: Infinity });
+  /**
+   * The open brackets in which `<<` is no heredoc: `${…}`, `$[…]`, `a[…]` and `((…))`. What closes
+   * them, where the first one starts, and the first `<<` in them.
+   */
+  let brackets = noBrackets();
   /** How many double quotes and `<(…)` are open. */
   let commentless = 0;
   let doubtFrom: number | undefined;
@@ -123,6 +136,39 @@ function readInto(
   const matchHere = (pattern: RegExp, from = at): string | undefined => {
     pattern.lastIndex = from;
     return pattern.exec(text)?.[0];
+  };
+
+  const skipJoins = () => {
+    at += (matchHere(JOINS) ?? "").length;
+  };
+
+  const openBracket = (closer: string) => {
+    if (brackets.closers.length === 0) brackets.start = at;
+    brackets.closers.push(closer);
+  };
+
+  /** Reads `${…}`, `$[…]` or `a[…]` after its first bracket. */
+  const enterBracket = (closer: "}" | "]") => {
+    if (!isBash3 || isSearching()) return openBracket(closer);
+    // Bash 3 takes the first `}` or the matching `]`, even one in the text of a heredoc.
+    const start = at;
+    for (let open = 1; open > 0;) {
+      const part = matchHere(BRACKET_PART);
+      at = part === undefined ? text.length : at + part.length;
+      if (part === undefined) return;
+      if (part === closer) open -= 1;
+      else if (part === "[" && closer === "]") open += 1;
+    }
+    readPart(start, text.slice(start, at - 1));
+  };
+
+  const closeBrackets = (count: number) => {
+    brackets.closers.length = count;
+    if (count === 0) brackets.heredoc = Infinity;
+  };
+
+  const endBrackets = () => {
+    if (brackets.closers.length > 0 && hasHeredoc) doubt(brackets.start);
   };
 
   const readPart = (from: number, part: string, isHeredoc = false) => {
@@ -145,17 +191,45 @@ function readInto(
     readPart(start, inner);
   };
 
-  /** Reads what follows a `$(`, up to its `)`. */
-  const readSubstitution = () => {
-    if (text[at] === "(") passBracket(at);
-    if (!isBash3 || isSearching()) return readCommands("$(");
-    // Bash 3 first looks for the `)`. While it does, it knows no heredoc, and no comment inside
-    // double quotes or `<(…)`.
+  /** Reads what follows a `$(` or `<(`, up to its `)`. Returns whether it is a sum, `$((…))`. */
+  const readSubstitution = (): boolean => {
     const start = at;
-    out = newReading("");
-    readCommands("$(");
-    out = found;
-    readPart(start, text.slice(start, at - 1));
+    if (isBash3 && !isSearching()) {
+      // Bash 3 first looks for the `)`. While it does, it knows no heredoc, and no comment inside
+      // double quotes or `<(…)`.
+      out = newReading("");
+      const isSum = readSubstitution();
+      out = found;
+      const part = text.slice(start, at - 1);
+      readPart(start, isSum ? `(${part})` : part);
+      return isSum;
+    }
+    const outer = brackets;
+    brackets = noBrackets();
+    const heredocs: Heredoc[] = [];
+    skipJoins();
+    const isSum = text[at] === "(" && readSum(heredocs);
+    if (!isSum) readCommands("$(", heredocs);
+    endBrackets();
+    brackets = outer;
+    return isSum;
+  };
+
+  /** Reads from the second bracket of `((`. Returns false when it is no sum and the first is open. */
+  const readSum = (heredocs: Heredoc[]): boolean => {
+    const count = brackets.closers.length;
+    const start = at;
+    at += 1;
+    openBracket("))");
+    readCommands("(", heredocs);
+    const isCertain = text[at] === ")";
+    skipJoins();
+    const isSum = text[at] === ")";
+    if (isSum) at += 1;
+    // `((a) b)` is a subshell in another, and bash can take the text of a heredoc in it from below.
+    if (!isCertain && HEREDOC_SIGN.test(text.slice(start, at))) doubt(start);
+    closeBrackets(count);
+    return isSum;
   };
 
   /** Text in which only `$(…)` and backticks run: in double quotes, or in a heredoc. */
@@ -164,12 +238,13 @@ function readInto(
     if (close) commentless += 1;
     while (at < text.length && text[at] !== close) {
       if (matchHere(EXPANSION_IN_QUOTES)) out.isPlain = false;
+      const substitution = matchHere(SUBSTITUTION);
       if (text[at] === "\\") {
         const escaped = text[at + 1] ?? "";
         value += /[$`"\\]/.test(escaped) ? escaped : escaped === "\n" ? "" : `\\${escaped}`;
         at += 2;
-      } else if (text.startsWith("$(", at)) {
-        at += 2;
+      } else if (substitution) {
+        at += substitution.length;
         readSubstitution();
       } else if (text[at] === "`") {
         at += 1;
@@ -183,26 +258,6 @@ function readInto(
     if (close && at >= text.length) doubt();
     at += 1;
     return value;
-  };
-
-  /** Finds the end of a bracket in which `<<` is no heredoc: `${…}`, `$[…]`, `a[…]`, `((…))`. */
-  const passBracket = (open: number, isCertain = true) => {
-    if (open < bracketEnd) return;
-    if (found.spare <= 0) return doubt(open);
-    const closing = { "(": ")", "{": "}", "[": "]" }[text[open] ?? ""];
-    let nested = 0;
-    let end = open;
-    for (let part = matchHere(BRACKET_PART, end); part; part = matchHere(BRACKET_PART, end)) {
-      end += part.length;
-      if (part === text[open]) nested += 1;
-      else if (part === closing) nested -= 1;
-      if (nested === 0) break;
-    }
-    found.spare -= end - open;
-    // `((a) b)` is a subshell in another, and bash can take the text of a heredoc in it from below.
-    const isBracket = nested === 0 && (closing !== ")" || text[end] === ")");
-    if (isBracket) bracketEnd = end;
-    if (!(isBracket && isCertain) && text.slice(open, end).includes("<<")) doubt(open);
   };
 
   /** Where the text of a heredoc that starts here ends, and where reading goes on. */
@@ -219,10 +274,13 @@ function readInto(
       const bare = dropsTabs ? joined.replace(/^\t+/, "") : joined;
       if (joined === endWord || bare === endWord) return [from, next];
       const indent = line.length - line.trimStart().length;
-      if (line.startsWith(endWord, indent)) {
-        const wordEnd = indent + endWord.length;
-        if (isInSubstitution && bare.startsWith(`${endWord})`)) return [from, from + wordEnd];
-        if (/^[ \t]*(?:\)|$)/.test(line.slice(wordEnd))) almost ??= [from, from + wordEnd];
+      const isWhole = line.startsWith(endWord, indent);
+      const wordEnd = indent + endWord.length;
+      if (isInSubstitution && bare.startsWith(`${endWord})`)) {
+        return isWhole ? [from, from + wordEnd] : undefined;
+      }
+      if (isWhole && /^[ \t]*(?:\)|$)/.test(line.slice(wordEnd))) {
+        almost ??= [from, from + wordEnd];
       }
       from = next;
     }
@@ -236,7 +294,10 @@ function readInto(
     for (const heredoc of heredocs.splice(0)) {
       const end = findEnd(heredoc, isInSubstitution);
       if (!end) return doubt(at);
-      const body = text.slice(at, end[0]);
+      const written = text.slice(at, end[0]);
+      const body = heredoc.isQuoted
+        ? written
+        : written.replace(/\\[^]/g, (pair) => (pair === "\\\n" ? "" : pair));
       out.heredocs.push(body);
       if (!heredoc.isQuoted) readPart(at, body, true);
       at = end[1];
@@ -252,13 +313,13 @@ function readInto(
     let hasGlob = false;
     let redirect = "";
     let targetStart = 0;
-    const endWord = () => {
+    const endWord = (isWhole = true) => {
       if (word === undefined) return;
       if (hasGlob && word.startsWith("-")) out.isPlain = false;
       if (HEREDOC.test(redirect)) {
         const target = text.slice(targetStart, at).replaceAll("\\\n", "");
         heredocs.push({
-          endWord: /`|\$\(/.test(target) ? undefined : word,
+          endWord: isWhole && !UNKNOWN_END_WORD.test(target) ? word : undefined,
           isQuoted: /[\\'"]/.test(target),
           dropsTabs: redirect.endsWith("-"),
         });
@@ -280,14 +341,28 @@ function readInto(
     };
 
     while (at < text.length) {
+      const process = matchHere(PROCESS);
+      if (process) {
+        out.isPlain = false;
+        // An end word right before it is longer than what was read.
+        endWord(false);
+        endCommand();
+        at += process.length;
+        commentless += 1;
+        readSubstitution();
+        commentless -= 1;
+        continue;
+      }
       const isDigitInWord = word !== undefined && /\d/.test(text[at] ?? "");
       const operator = isDigitInWord ? undefined : matchHere(REDIRECT);
       if (operator) {
         if (operator.includes("<")) out.isPlain = false;
         endWord();
+        const isInBrackets = brackets.closers.length > 0;
+        if (isInBrackets) brackets.heredoc = Math.min(brackets.heredoc, at);
+        redirect = isInBrackets || isSearching() ? "<" : operator.replaceAll("\\\n", "");
         at += operator.length;
         targetStart = at;
-        redirect = at > bracketEnd && !isSearching() ? operator.replaceAll("\\\n", "") : "<";
         continue;
       }
       if (matchHere(EXPANSION)) out.isPlain = false;
@@ -309,34 +384,36 @@ function readInto(
       } else if (char === "`") {
         word ??= "";
         readBackticks(/[$`\\]/);
-      } else if (char === "$" && text[at] === "(") {
-        word ??= "";
-        at += 1;
-        readSubstitution();
-      } else if (char === "$" && text[at] === "'") {
-        const start = at + 1;
-        for (at = start; at < text.length && text[at] !== "'"; at += 1) {
-          if (text[at] === "\\") at += 1;
+      } else if (char === "$") {
+        skipJoins();
+        const next = text[at] ?? "";
+        if (next === "(") {
+          word ??= "";
+          at += 1;
+          readSubstitution();
+        } else if (next === "'") {
+          const start = at + 1;
+          for (at = start; at < text.length && text[at] !== "'"; at += 1) {
+            if (text[at] === "\\") at += 1;
+          }
+          if (at >= text.length) doubt();
+          word = (word ?? "") + text.slice(start, at);
+          at += 1;
+        } else if (next === "{" || next === "[") {
+          word = `${word ?? ""}$${next}`;
+          at += 1;
+          enterBracket(next === "{" ? "}" : "]");
+        } else if (next !== '"') {
+          // `$"…"` is `"…"`, translated.
+          word = `${word ?? ""}$`;
         }
-        if (at >= text.length) doubt();
-        word = (word ?? "") + text.slice(start, at);
-        at += 1;
-      } else if (char === "$" && text[at] === '"') {
-        // `$"…"` is `"…"`, translated.
       } else if (char === "#" && word === undefined && !(isSearching() && commentless > 0)) {
         const lineEnd = text.indexOf("\n", at);
         at = lineEnd === -1 ? text.length : lineEnd;
       } else if (char === "(") {
-        const isSubstitution = /[<>]/.test(text[at - 2] ?? "");
         endCommand();
-        if (isSubstitution) {
-          commentless += 1;
-          readSubstitution();
-          commentless -= 1;
-        } else {
-          if (text[at] === "(") passBracket(at);
-          readCommands("(", heredocs);
-        }
+        skipJoins();
+        if (text[at] !== "(" || !readSum(heredocs)) readCommands("(", heredocs);
       } else if (char === ")") {
         endCommand();
         if (!place) continue;
@@ -347,14 +424,24 @@ function readInto(
         if (char === "&" && text[at] === "&") at += 1;
         else if (char === "&") out.isPlain = false;
         endCommand();
-        if (char === "\n" && at > bracketEnd) readHeredocs(heredocs, place === "$(");
+        if (char === "\n" && brackets.closers.length === 0) {
+          readHeredocs(heredocs, place === "$(");
+        }
       } else if (/[ \t]/.test(char) || (/\s/.test(char) && !HEREDOC.test(redirect))) {
         endWord();
       } else {
-        if (/[{[]/.test(char) && text[at - 2] === "$") passBracket(at - 1);
-        // An index of a variable, but only where bash expects one.
-        else if (char === "[" && !hasGlob && /^\w+$/.test(word ?? "")) {
-          passBracket(at - 1, words.length === 0);
+        const closer = brackets.closers.at(-1);
+        if (char === closer || (char === "]" && closer === "] perhaps")) {
+          if (char !== closer && brackets.heredoc < Infinity) doubt(brackets.heredoc);
+          closeBrackets(brackets.closers.length - 1);
+        } else if (char === "{" && closer === "}") {
+          openBracket("}");
+        } else if (char === "[" && closer?.startsWith("]")) {
+          openBracket("]");
+        } else if (char === "[" && !hasGlob && /^\w+$/.test(word ?? "")) {
+          // An index of a variable, but for certain only where bash expects one.
+          if (words.length === 0) enterBracket("]");
+          else openBracket("] perhaps");
         }
         if (/[*?[]/.test(char)) {
           if (word) hasGlob = true;
@@ -369,5 +456,6 @@ function readInto(
 
   if (isHeredoc) readText();
   else readCommands();
+  endBrackets();
   return doubtFrom;
 }

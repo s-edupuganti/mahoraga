@@ -103,8 +103,28 @@ const RUNS: Readonly<Record<string, (run: string) => string>> = {
   "in the text, in backticks": (run) => `cat <<E\nit's \`${run}\`\nE`,
   "in the text, in an expansion": (run) => `cat <<E\n\${x:-"$(${run})"}\nE`,
   "in the text of a heredoc in the text": (run) => `cat <<A\n$(cat <<B\n$(${run})\nB\n)\nA`,
+  "in the text, in a split $(…)": (run) => `cat <<E\n$\\\n(${run})\nE`,
+  "in the text, in a split $(…) after an escaped backslash": (run) =>
+    `cat <<E\n\\\\$\\\n\\\n(${run})\nE`,
+  "in double quotes, in a split $(…)": (run) => `echo "$\\\n(${run})"`,
+  "a shift in a sum that starts split": (run) => `echo $(\\\n(1<<E))\n${run}\nE`,
+  "a shift in a sum that ends split": (run) => `echo $((1<<E)\\\n)\n${run}\nE`,
+  "a shift in a split ((…))": (run) => `(\\\n(x = 1 << E))\n${run}\nE`,
+  "<< in a split expansion": (run) => `echo $\\\n{x:-<<E}\n${run}\nE}`,
+  "in a split <(…)": (run) => `cat <\\\n(cat <<E\nhi\nE\n${run})`,
+  "below $'…' with a code in it": (run) => `cat <<$'\\x45'\nit's\nE\n${run}\n\\x45`,
+  "below $'…' with an octal code in it": (run) => `cat <<A$'\\105'\nit's\nAE\n${run}\nA\\105`,
+  "below $'…' with an escaped quote in it": (run) => `cat <<$'E\\'F'\nit's\nE'F\n${run}\nE\\'F`,
+  "below an end word with a blank in ${…}": (run) =>
+    `cat <<\${x:-a b}\nit's\n\${x:-a b}\n${run}\n\${x:-a`,
+  "below an end word with <(…) in it": (run) => `cat <<E<(:)\nit's\nE<(:)\n${run}\nE`,
+  "below a heredoc in an expansion": (run) => `echo \${x:-$(cat <<'E'\nit's } Bob's\nE\n)}\n${run}`,
+  "in an unquoted heredoc in an expansion": (run) => `echo \${x:-$(cat <<E\n$(${run})\nE\n)}`,
   "in a text without an end line": (run) => `cat <<E\nit's $(${run})\n`,
   // Bash 3.2 looks for the `)` first and ends the text there.
+  "in the text, below a } that ends ${…}": (run) => `echo \${x:-$(cat <<'E'\na }\n${run}\nE\n)}`,
+  "in the text, below a ] that ends $[…]": (run) => `echo $[1 $(cat <<'E'\n1 ]\n${run}\nE\n)]`,
+  "in the text, below a ] that ends an index": (run) => `a[$(cat <<'E'\n1 ]\n${run}\nE\n)]=1`,
   "in the text, below a ) that ends $(…)": (run) => `x=$(cat <<'E'\n1) foo\n${run}\nE\n)`,
   "below $'…' with an apostrophe": (run) => `echo $'it\\'s'\n${run}`,
   "below an escaped quote in backticks": (run) => `echo \`echo \\'; ${run} # '\``,
@@ -130,6 +150,9 @@ const IN_DOUBT: Readonly<Record<string, (run: string) => string>> = {
   "an apostrophe in $(…)": (run) => `x=$(cat <<E\nit's\nE\n${run})`,
   'an apostrophe in "$(…)"': (run) => `x="$(cat <<E\nit's\nE\n${run})"`,
   "an apostrophe above an end word right before )": (run) => `x=$(cat <<E\nit's\nE)\n${run}\nE`,
+  "a split end word right before )": (run) => `x=$(cat <<EF\nit's\nE\\\nF)\n${run}\nEF`,
+  "<< after a bracket in a $(…) of its own": (run) => `echo \${x:-$(echo })<<E}\n${run}\nE}`,
+  "a heredoc in brackets that end split": (run) => `((cat <<E)\\\n)\nit's\nE\n${run}\n# '`,
   "a heredoc cut off by )": (run) => `x=$(cat <<E)\nit's\n${run}\necho don't`,
   "a heredoc in brackets that are no sum": (run) => `((cat <<E)\nit's\nE\n${run})\n# '`,
   "no end line in backticks": (run) => `x=\`cat <<E\nit's\n${run}\nit's\``,
@@ -181,6 +204,20 @@ const WRITES: Readonly<Record<string, (run: string) => string>> = {
   "an end word in $'…'": (run) => `cat <<$'E'\n$(${run})\nE`,
   'an end word in $"…"': (run) => `cat <<$"E"\n$(${run})\nE`,
   "an end word with a carriage return": (run) => `cat <<E\r\nE\n${run}\nE\r`,
+  "a split $(…) after a second backslash": (run) => `cat <<E\n$\\\\\n(${run})\nE`,
+  "a split $(…) below a quoted end word": (run) => `cat <<'E'\n$\\\n(${run})\nE`,
+  "a quoted heredoc in an expansion": (run) =>
+    `echo \${x:-$(cat <<'E'\n$(${run}) '}'\n${run}\nE\n)}`,
+  "a quoted heredoc in quotes in an expansion": (run) =>
+    `echo \${x:-"$(cat <<'E'\n$(${run})\nE\n)"}`,
+  "a quoted heredoc in a sum": (run) => `echo $((1+$(cat <<'E'\n${run}\nE\n)))`,
+  "a quoted heredoc in ((…))": (run) => `((x = $(cat <<'E'\n${run}\nE\n)))`,
+  "a quoted heredoc in an old sum": (run) => `echo $[1+$(cat <<'E'\n${run}\nE\n)]`,
+  "a quoted heredoc with brackets in an old sum": (run) =>
+    `echo $[1 $(cat <<'E'\n[1]\n${run}\nE\n)]`,
+  "a quoted heredoc in an index": (run) => `a[$(cat <<'E'\n${run}\nE\n)]=1`,
+  "a quoted heredoc in <(…) in an expansion": (run) => `echo \${x:-<(cat <<'E'\n${run}\nE\n)}`,
+  "a heredoc after a closed expansion": (run) => `cat \${x:-(a} > a.sh <<'E'\nit's\n${run}\nE`,
   "a subshell with E) in the text": (run) => `(cat <<E\nE)\n${run}\nE\n)`,
   "a loop": (run) => `while read -r l; do echo "$l"; done <<E\n${run}\nE`,
   "a heredoc in the text": (run) => `cat > a.sh <<'A'\ncat > b <<'B'\n${run}\nB\n${run}\nA`,
@@ -203,6 +240,12 @@ test("a heredoc that only writes text asks nothing and is not marked", async () 
       expect.soft(undoMarkOf({ toolName: "bash", input: { command } }), message).toBeUndefined();
     }
   }
+});
+
+test("a Python script in a heredoc is read as Python gets it", () => {
+  const mark = (command: string) => undoMarkOf({ toolName: "bash", input: { command } });
+  expect(mark("python3 <<E\nshutil.rm\\\ntree('old')\nE")).toBe("May delete files from Python");
+  expect(mark("python3 <<'E'\nshutil.rm\\\ntree('old')\nE")).toBeUndefined();
 });
 
 test("a command below an open quote is found, wherever the quotes on its line are", () => {
