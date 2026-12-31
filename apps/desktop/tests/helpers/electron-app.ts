@@ -17,6 +17,7 @@ import type {
 } from "../../contracts/desktop-state";
 import { resolvePackagedAppExecutable } from "./packaged-app";
 import { TINY_PNG_BASE64 } from "./native-input";
+import { freePort, runBeforeApp } from "./run-before-app";
 
 export {
   copyAppBundle,
@@ -200,7 +201,7 @@ export async function launchPackagedDesktop(
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
   const releaseDir = resolvePackagedReleaseDir(process.env.PI_APP_TEST_RELEASE_DIR);
   const executablePath = await resolvePackagedAppExecutable(releaseDir);
-  return launchDesktopExecutable(executablePath, env);
+  return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
 export async function launchDesktopByExecutable(
@@ -211,19 +212,24 @@ export async function launchDesktopByExecutable(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  return launchDesktopExecutable(executablePath, env);
+  return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
 async function launchDesktopExecutable(
   executablePath: string,
   env: NodeJS.ProcessEnv,
+  preload?: string,
 ): Promise<DesktopHarness> {
-  const electronApp = await electron.launch({
-    executablePath,
-    args: electronCliArgs(),
-    cwd: dirname(executablePath),
-    env,
-  });
+  const port = preload === undefined ? undefined : await freePort();
+  const [electronApp] = await Promise.all([
+    electron.launch({
+      executablePath,
+      args: [...(port === undefined ? [] : [`--inspect-brk=${port}`]), ...electronCliArgs()],
+      cwd: dirname(executablePath),
+      env,
+    }),
+    port !== undefined && preload !== undefined ? runBeforeApp(port, preload) : undefined,
+  ]);
 
   return createDesktopHarness(electronApp);
 }

@@ -1,4 +1,3 @@
-import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -7,7 +6,12 @@ import {
   makeUserDataDir,
   makeWorkspace,
 } from "../helpers/electron-app";
-import { emitRunningEvent, readOptionalLog } from "../helpers/notification-events";
+import {
+  countNotificationAsks,
+  emitRunningEvent,
+  notificationAsks,
+  readOptionalLog,
+} from "../helpers/notification-events";
 import {
   createThread,
   selectSessionByTitle,
@@ -237,41 +241,16 @@ test("does not request notification permission again after macOS already decided
 test("leaves macOS's notification system alone until there is something to say", async () => {
   test.skip(process.platform !== "darwin", "Only macOS asks for permission when an app connects");
   const userDataDir = await makeUserDataDir();
-  // Electron connects to it to answer `isSupported`, and on a new Mac that alone shows the prompt.
-  // Counted from before the app's own code runs, so that a call during startup shows too.
-  const counter = join(userDataDir, "count-notification-asks.cjs");
-  await writeFile(
-    counter,
-    `const Module = require("node:module");
-const load = Module._load;
-Module._load = function (request, ...rest) {
-  const loaded = load.call(this, request, ...rest);
-  if (request === "electron" && loaded.Notification && globalThis.__notificationAsks === undefined) {
-    globalThis.__notificationAsks = 0;
-    const { Notification } = loaded;
-    const isSupported = Notification.isSupported.bind(Notification);
-    Notification.isSupported = () => {
-      globalThis.__notificationAsks += 1;
-      return isSupported();
-    };
-  }
-  return loaded;
-};`,
-  );
   const harness = await launchDesktop(userDataDir, {
     initialWorkspaces: [await makeWorkspace("notification-connection")],
     testMode: "background",
-    preload: counter,
+    preload: await countNotificationAsks(userDataDir),
     envOverrides: { PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default" },
   });
   try {
     const window = await harness.firstWindow();
-    const asked = () =>
-      harness.electronApp.evaluate(
-        () => (globalThis as { __notificationAsks?: number }).__notificationAsks,
-      );
     // Zero, not missing: the counter was there before the app's own code.
-    expect(await asked()).toBe(0);
+    expect(await notificationAsks(harness)).toBe(0);
     await harness.electronApp.evaluate(({ BrowserWindow }) => {
       const [first] = BrowserWindow.getAllWindows();
       first?.emit("blur");
@@ -280,7 +259,7 @@ Module._load = function (request, ...rest) {
     await openNotificationSettings(window);
     await returnToThreads(window);
     await expect(window.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
-    expect(await asked()).toBe(0);
+    expect(await notificationAsks(harness)).toBe(0);
   } finally {
     await harness.close();
   }

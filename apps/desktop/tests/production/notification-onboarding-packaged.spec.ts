@@ -7,12 +7,48 @@ import {
   makeUserDataDir,
   makeWorkspace,
 } from "../helpers/electron-app";
-import { emitRunningEvent, readOptionalLog } from "../helpers/notification-events";
+import {
+  countNotificationAsks,
+  emitRunningEvent,
+  notificationAsks,
+  readOptionalLog,
+} from "../helpers/notification-events";
 import {
   createThread,
   selectSessionByTitle,
   setSessionVisibilityOverride,
 } from "../helpers/session-event-test-helpers";
+
+test("the packaged app leaves macOS's notification system alone on its first open", async () => {
+  const userDataDir = await makeUserDataDir();
+  const helperStatusFilePath = join(userDataDir, "notification-first-open-status.txt");
+  await writeFile(helperStatusFilePath, "default\n", "utf8");
+  const harness = await launchPackagedDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("notification-first-open")],
+    testMode: "background",
+    preload: await countNotificationAsks(userDataDir),
+    envOverrides: { PI_APP_TEST_NOTIFICATION_PERMISSION_HELPER_STATUS_FILE: helperStatusFilePath },
+  });
+  try {
+    const window = await harness.firstWindow();
+    // Zero, not missing: the counter was there before the app's own code.
+    expect(await notificationAsks(harness)).toBe(0);
+    await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      const [first] = BrowserWindow.getAllWindows();
+      first?.emit("blur");
+      first?.emit("focus");
+    });
+    await window.getByRole("button", { name: "Settings", exact: true }).click();
+    await window.getByRole("button", { name: "Notifications", exact: true }).click();
+    await expect(window.getByRole("button", { name: "Back to app", exact: true })).toBeVisible();
+    expect(await notificationAsks(harness)).toBe(0);
+    // A control: the counter does see an ask in this app.
+    await harness.electronApp.evaluate(({ Notification }) => Notification.isSupported());
+    expect(await notificationAsks(harness)).toBe(1);
+  } finally {
+    await harness.close();
+  }
+});
 
 test("requests notification permission in the packaged app when active work moves to the background", async () => {
   const userDataDir = await makeUserDataDir();
