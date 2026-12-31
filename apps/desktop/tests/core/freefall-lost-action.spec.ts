@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -12,6 +12,7 @@ import {
   makeWorkspace,
   seedAgentDir,
   selectSession,
+  TINY_PNG_BASE64,
   writeProjectExtension,
 } from "../helpers/electron-app";
 import { makeFreefall } from "../helpers/freefall";
@@ -22,39 +23,61 @@ import {
 } from "../helpers/scripted-openai-server";
 
 const ACT = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_act`;
+const RECEIVER = join(__dirname, "lost-action-receiver.mjs");
 const THREAD = "Lost action";
 const DRAFT = "Not sent yet";
-const STEP = { tool: "screen_do", args: { lines: ["click 10 20"] } };
-/** The model's reply to a message that ends with this word. */
-const ROUTES: Readonly<Record<string, ScriptedReply>> = {
-  Direct: STEP,
-  Script: {
+const WAITING = ", stopped while it waits";
+const TOLD = ", stopped once the model was told";
+type Route = "Direct" | "Script" | "Delegated";
+
+const step = (action: string) => ({ tool: "screen_do", args: { lines: [action] } });
+/** The model's reply to a message that names one of these and an action. */
+const ROUTES: Readonly<Record<Route, (action: string) => ScriptedReply>> = {
+  Direct: step,
+  Script: (action) => ({
     tool: "codemode",
-    args: { code: `return await tools.${ACT}(${JSON.stringify(STEP.args)});` },
-  },
-  Delegated: { tool: "screen_work", args: { task: "Click it" } },
+    args: { code: `return await tools.${ACT}(${JSON.stringify(step(action).args)});` },
+  }),
+  Delegated: (action) => ({ tool: "screen_work", args: { task: `Do ${action}` } }),
 };
-const LOST =
-  /^(?:Do on screen|Screen step): click 10 20.*\(May have acted in a live app\)(?:failed|unclear)$/s;
-/** What the thread says about each after its action was lost: what made the step, and the step. */
-const LOST_ROWS: Readonly<Record<string, readonly RegExp[]>> = {
-  Direct: [LOST, LOST],
-  Script: [/^Ran codemode.*failed$/s, LOST],
-  Delegated: [/^Screen work with Eyes: Click it.*unclear$/s, LOST],
-};
-const DONE_ROWS = [
-  /^Worked on the screen with Eyes: Click it.*done$/s,
-  /^Screen step: click 10 20.*done$/s,
+
+/** What the thread says about a lost action: what made the step, and the step. */
+function lostRows(route: Route, action: string): readonly RegExp[] {
+  const lost = new RegExp(
+    `^(?:Do on screen|Screen step): ${action}\\D.*\\(May have acted in a live app\\)(?:failed|unclear)$`,
+    "s",
+  );
+  const made: Readonly<Record<Route, RegExp>> = {
+    Direct: lost,
+    Script: /^Ran codemode.*failed$/s,
+    Delegated: new RegExp(`^Screen work with Eyes: Do ${action}\\D.*unclear$`, "s"),
+  };
+  return [made[route], lost];
+}
+const doneRows = (action: string) => [
+  new RegExp(`^Worked on the screen with Eyes: Do ${action}\\D.*done$`, "s"),
+  new RegExp(`^Screen step: ${action}\\D.*done$`, "s"),
   /^Looked at the screen.*done$/s,
 ];
-const LOST_TOLD = /^MCP connection closed\n|^Script failed\n|^Mahoraga's result for .*: unclear\./;
-/** Shows the test which tools the chat would offer next, so it never has to ask the model. */
+const LOST_TOLD: Readonly<Record<Route, RegExp>> = {
+  Direct: /^MCP connection closed\n/,
+  Script: /^Script failed\n.*Error: MCP connection closed\n/s,
+  Delegated: /^Mahoraga's result for Eyes \(Eyes Co\): unclear\./,
+};
+/** Shows the test which tools each thread would offer next, so it never has to ask the model. */
 const SHOW_TOOLS = `export default (pi) => {
   pi.on("session_start", () => {
-    globalThis.chatTools = () => pi.getActiveTools();
+    (globalThis.chatTools ??= []).push(() => pi.getActiveTools());
   });
 };
 `;
+
+/** One line of what the connections wrote down. */
+interface Recorded {
+  readonly connection: number;
+  readonly action?: string;
+  readonly ended?: true;
+}
 
 test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
 
@@ -67,15 +90,7 @@ const resultsOf = ({ messages }: ScriptedChatRequest) =>
     .slice(messages.map(isMessage).lastIndexOf(true))
     .flatMap(({ role, content }) => (role === "tool" ? [content] : []));
 
-const routeOf = (message: string) => message.split(" ").at(-1) ?? "";
-
-const isAlive = (pid: number) => {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-};
+const actionIn = (message: string) => /click \d+ 20/.exec(message)?.[0] ?? "";
 
 async function letAnotherModelWorkTheScreen(window: Page) {
   await window.keyboard.press(desktopShortcut(","));
@@ -89,10 +104,11 @@ async function letAnotherModelWorkTheScreen(window: Page) {
   await expect(settings).toHaveCount(0);
 }
 
-for (const [loss, stopped] of [
-  ["closes", "Direct"],
-  ["loses its connection", "Script"],
-  ["is replaced on the same port", "Delegated"],
+for (const [loss, stoppedWaiting, stoppedTold] of [
+  ["closes", "Direct", "Script"],
+  ["loses its connection", "Script", "Direct"],
+  // Delegated work stopped while its step waits says "not done", which is #406.
+  ["is replaced on the same port", "Direct", "Delegated"],
 ] as const) {
   test(`an action is sent once and never shown as done when Freefall ${loss} before it answers`, async () => {
     test.setTimeout(120_000);
@@ -101,33 +117,41 @@ for (const [loss, stopped] of [
     const workspace = await makeWorkspace("freefall-lost-action");
     await writeProjectExtension(workspace, "show-tools.ts", SHOW_TOOLS);
     const home = await mkdtemp(join(tmpdir(), "la-"));
-    const freefall = await makeFreefall(home, {
-      needsToken: true,
-      mcp: ["picked=drive", "record-tools"],
-    });
+    const freefall = await makeFreefall(home, { needsToken: true });
     await freefall.allow();
-    await mkdir(freefall.markerDir, { recursive: true });
-    const hold = join(freefall.markerDir, "hold");
-    const marks = async (name: string) =>
-      (await readFile(join(freefall.markerDir, name), "utf8").catch(() => ""))
+    // Freefall's tools are this test's own, so it knows which connection took an action.
+    const record = join(home, "record");
+    await mkdir(record);
+    await writeFile(
+      join(freefall.appPath, "Contents/Resources/brain/python/bin/python3"),
+      `#!/bin/sh\nexec "${process.execPath}" "${RECEIVER}" "${record}" "${TINY_PNG_BASE64}"\n`,
+    );
+    const recorded = async () =>
+      (await readFile(join(record, "record.jsonl"), "utf8").catch(() => ""))
         .split("\n")
-        .filter(Boolean);
-    const actions = async () =>
-      (await marks("tools.txt")).filter((name) => name === "freefall_act").length;
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Recorded);
+    /** The connection that took this action. */
+    const connectionOf = async (action: string) =>
+      (await recorded()).find((each) => each.action === action)?.connection ?? 0;
+    const actions = async () => (await recorded()).flatMap(({ action }) => action ?? []);
+    const decide = (action: string, what: "ok" | "gone") => writeFile(join(record, action), what);
 
     const chat = await startScriptedOpenAiServer((request) => {
       if (!request.toolNames.includes("bash")) return { text: "Thread title" };
       const message = messageOf(request);
       // A stopped run asks nothing more. If it did, it would be running still.
       if (resultsOf(request).length > 0) {
-        return message.startsWith("Stop")
+        return message.includes("stopped")
           ? new Promise(() => {})
           : { text: `Finished: ${message}` };
       }
-      return ROUTES[routeOf(message)] ?? { text: "Unknown message" };
+      return ROUTES[message.split(" ")[0] as Route](actionIn(message));
     });
     const eyes = await startScriptedOpenAiServer((request) =>
-      resultsOf(request).length > 0 ? { text: "Done: clicked it." } : STEP,
+      resultsOf(request).length > 0
+        ? { text: "Done: clicked it." }
+        : step(actionIn(messageOf(request))),
     );
     await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
     await writeFile(
@@ -172,8 +196,20 @@ for (const [loss, stopped] of [
         .filter((request) => request.toolNames.includes("bash") && resultsOf(request).length === 0)
         .map(messageOf);
     const rowsIn = (window: Page) => window.getByTestId("transcript").locator(".timeline-tool");
+    const told = (message: string) =>
+      chat.requests.filter((request) => messageOf(request) === message).flatMap(resultsOf);
     const sent: string[] = [];
     const rows: RegExp[] = [];
+    /** The thread draws only the rows near its view, so each half is checked at its own end. */
+    const expectRows = async (window: Page, half: "first" | "last", count: number) => {
+      const part = <T>(all: readonly T[]) =>
+        half === "first" ? all.slice(0, count) : all.slice(-count);
+      await expect
+        .poll(async () =>
+          part(await rowsIn(window).evaluateAll((all) => all.map((row) => row.textContent))),
+        )
+        .toEqual(part(rows).map((row) => expect.stringMatching(row) as unknown));
+    };
 
     try {
       const first = await launch();
@@ -190,26 +226,30 @@ for (const [loss, stopped] of [
         const screenIs = (offered: boolean) =>
           expect
             .poll(
-              async () =>
-                (
-                  await first.electronApp.evaluate(
-                    () => (globalThis as { chatTools?: () => string[] }).chatTools?.() ?? [],
-                  )
-                ).includes(ACT),
+              () =>
+                first.electronApp.evaluate(
+                  (_, tool) =>
+                    ((globalThis as { chatTools?: (() => string[])[] }).chatTools ?? []).map(
+                      (tools) => tools().includes(tool),
+                    ),
+                  ACT,
+                ),
               { timeout: 20_000 },
             )
-            .toBe(offered);
-        const lose = async (connection: number) => {
+            .toEqual([offered, offered]);
+        const lose = async (action: string) => {
           if (loss === "closes") await freefall.quit();
-          else if (loss === "loses its connection") process.kill(connection, "SIGKILL");
+          else if (loss === "loses its connection") await decide(action, "gone");
           else await freefall.replaceDuring("tasks", { mode: "drive" });
         };
-        /** The lost connection is gone by then, so nothing it left behind can answer later. */
         const comeBack = async (connection: number) => {
           // While Freefall itself stays, so do its tools. They connect again when they are used.
           if (loss !== "loses its connection") await screenIs(false);
-          await expect.poll(() => isAlive(connection)).toBe(false);
-          await rm(hold);
+          await expect
+            .poll(async () =>
+              (await recorded()).some((each) => each.connection === connection && each.ended),
+            )
+            .toBe(true);
           if (loss === "closes") await freefall.start();
           if (loss === "is replaced on the same port") await freefall.allow();
           await screenIs(true);
@@ -221,48 +261,74 @@ for (const [loss, stopped] of [
         };
 
         await createNamedThread(window, THREAD);
+        // Its connection is newer than the one that takes the actions.
+        await createNamedThread(window, "Another thread");
+        await selectSession(window, THREAD);
         await screenIs(true);
-        for (const message of Object.keys(ROUTES).flatMap((route) =>
-          route === stopped ? [route, `Stop ${route}`] : [route],
-        )) {
-          await test.step(message, async () => {
-            if (message === "Delegated") await letAnotherModelWorkTheScreen(window);
-            const stops = message.startsWith("Stop");
-            const before = await actions();
-            await writeFile(hold, "");
+        const lost = new Set<number>();
+        const loseOne = (route: Route, how = "") => {
+          const action = `click ${10 + sent.length} 20`;
+          const message = `${route} ${action}${how}`;
+          return test.step(message, async () => {
             await send(message);
-            await expect.poll(actions).toBe(before + 1);
-            const connection = Number((await marks("initialized.txt")).at(-1));
-            await bar.getByRole("button", { name: /click 10 20/ }).click();
+            await expect.poll(actions).toEqual(sent.map(actionIn));
+            const connection = await connectionOf(action);
+            expect(lost).not.toContain(connection);
+            lost.add(connection);
+            await bar.getByRole("button", { name: `Screen step: ${action}` }).click();
             // The composer has a Stop button only while it is empty.
-            if (!stops) await composer.fill(DRAFT);
-            const told = () =>
-              chat.requests.filter((request) => messageOf(request) === message).flatMap(resultsOf);
-            await lose(connection);
-            // Only a closed Freefall takes a moment to be missed, so there Stop meets the action
-            // itself. Elsewhere it comes once the model was told. Work stopped earlier is in #406.
-            if (stops && loss !== "closes") await expect.poll(told).toHaveLength(1);
-            if (stops) await window.getByRole("button", { name: "Stop run", exact: true }).click();
+            const stop = window.getByRole("button", { name: "Stop run", exact: true });
+            if (how === WAITING) {
+              // Freefall has the action and says nothing, as one that is gone and not yet missed.
+              await stop.click();
+              await expect.poll(status).toBe("idle");
+              await expect(rowsIn(window).filter({ hasText: action }).last()).toContainText(
+                "MCP request aborted",
+              );
+              expect(told(message)).toEqual([]);
+              expect((await recorded()).filter((each) => each.connection === connection)).toEqual([
+                { connection, action },
+              ]);
+            }
+            if (!how) await composer.fill(DRAFT);
+            await lose(action);
+            if (how !== WAITING) {
+              await expect
+                .poll(() => told(message))
+                .toEqual([expect.stringMatching(LOST_TOLD[route])]);
+            }
+            if (how === TOLD) await stop.click();
             await expect.poll(status).toBe("idle");
             await comeBack(connection);
 
-            expect(await actions()).toBe(before + 1);
+            expect(await actions()).toEqual(sent.map(actionIn));
             expect(asked()).toEqual(sent);
-            await expect(composer).toHaveValue(stops ? "" : DRAFT);
-            rows.push(...(LOST_ROWS[routeOf(message)] ?? []));
-            await expect(rowsIn(window)).toHaveText(rows);
-            if (!stops) expect(told()).toHaveLength(1);
-            for (const text of told()) expect(text).toMatch(LOST_TOLD);
+            expect(told(message)).toHaveLength(how === WAITING ? 0 : 1);
+            await expect(composer).toHaveValue(how ? "" : DRAFT);
+            rows.push(...lostRows(route, action));
+            await expectRows(window, "last", 2);
           });
-        }
+        };
+        await loseOne("Direct");
+        await loseOne("Script");
+        await loseOne(stoppedWaiting, WAITING);
+        if (stoppedTold !== "Delegated") await loseOne(stoppedTold, TOLD);
+        await letAnotherModelWorkTheScreen(window);
+        await loseOne("Delegated");
+        if (stoppedTold === "Delegated") await loseOne(stoppedTold, TOLD);
 
         await test.step("a new message uses the screen again, and its result is done", async () => {
-          await send("After Delegated");
-          await expect(window.getByTestId("transcript")).toContainText("Finished: After Delegated");
-          rows.push(...DONE_ROWS);
-          await expect(rowsIn(window)).toHaveText(rows);
+          const action = `click ${10 + sent.length} 20`;
+          await decide(action, "ok");
+          await send(`Delegated ${action}`);
+          await expect(window.getByTestId("transcript")).toContainText(
+            `Finished: Delegated ${action}`,
+          );
+          rows.push(...doneRows(action));
+          await expectRows(window, "last", 3);
           expect(asked()).toEqual(sent);
-          expect(await actions()).toBe(sent.length);
+          expect(await actions()).toEqual(sent.map(actionIn));
+          expect(lost).not.toContain(await connectionOf(action));
         });
       } finally {
         await first.close();
@@ -271,12 +337,18 @@ for (const [loss, stopped] of [
       try {
         const window = await second.firstWindow();
         await selectSession(window, THREAD);
-        await expect(rowsIn(window)).toHaveText(rows);
-        expect(asked()).toEqual(sent);
-        expect(await actions()).toBe(sent.length);
+        const half = Math.ceil(rows.length / 2);
+        await expectRows(window, "last", half);
+        await window.getByTestId("timeline-pane").evaluate((pane) => {
+          pane.scrollTop = 0;
+        });
+        await expectRows(window, "first", half);
       } finally {
         await second.close();
       }
+      // With both apps closed nothing can come any more, so a late repeat would be here.
+      expect(asked()).toEqual(sent);
+      expect(await actions()).toEqual(sent.map(actionIn));
     } finally {
       await chat.close();
       await eyes.close();
