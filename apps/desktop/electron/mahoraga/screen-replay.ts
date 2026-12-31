@@ -516,10 +516,10 @@ export function replayGuard() {
 
   function claims(lines: readonly string[], retry: boolean) {
     let pointer = false;
-    // Within this one batch, index each contiguous run that could edit one
-    // field. Keep both interpretations of element echoes in lockstep, never
-    // a Cartesian product. At most 12 lines, only digests leave this call.
-    const edits: { field: number | undefined; short: string; full: string }[] = [];
+    // Keep at most four readings per contiguous edit. The two possible
+    // element echoes are independent of the Plus key's fallback to Equal.
+    // Apply each interpretation across the batch, never branch per line.
+    const edits: { field: number | undefined; forms: string[] }[] = [];
     // A release of all keys can also finish a drag. Remember whether
     // each outstanding hold in this batch is a printable key.
     const held = new Map<string, boolean>();
@@ -530,16 +530,18 @@ export function replayGuard() {
         ? whole(value)
         : typing(value, false, { first: folded(first), last: folded(last) });
     }
-    function combine(keys: string[], short: string, full = short, field?: number) {
-      const edit = { field, short, full };
+    function combine(keys: string[], parts: [string, string, string, string], field?: number) {
+      const edit = { field, forms: parts };
+      let forms: string[] = parts;
       for (let j = edits.length - 1; j >= 0; j--) {
         const previous = edits[j]!;
         if (field !== undefined && previous.field !== undefined && field !== previous.field) break;
         field ??= previous.field;
-        short = previous.short + short;
-        full = previous.full + full;
-        keys.push(...joined(short, previous.short, edit.short));
-        if (full !== short) keys.push(...joined(full, previous.full, edit.full));
+        forms = forms.map((value, k) => previous.forms[k]! + value);
+        for (const [k, value] of forms.entries()) {
+          if (forms.indexOf(value) === k)
+            keys.push(...joined(value, previous.forms[k]!, edit.forms[k]!));
+        }
       }
       edits.push(edit);
     }
@@ -591,7 +593,9 @@ export function replayGuard() {
         const keys = values.flatMap((value) => typing(value, retry));
         const id = /^#(\p{Nd}{1,6})/u.exec(args)?.[1];
         const field = id ? Number(id.replace(/\p{Nd}/gu, decimalDigit)) : undefined;
-        combine(keys, values[0]!, values[1], field);
+        const short = values[0]!;
+        const full = values[1] ?? short;
+        combine(keys, [short, full, short, full], field);
         return keys;
       }
       if (verb === "open")
@@ -601,7 +605,9 @@ export function replayGuard() {
       if (physical) {
         const presses = physicalKeys(verb, args);
         const distinct = new Set(presses);
-        const keys = [...distinct].map((key) => digest("press:" + key));
+        // Compare shortcuts by physical key, but keep + and = distinct
+        // when counting actual key-downs and joining text below.
+        const keys = [...distinct].map((key) => digest("press:" + key.replace(/\+$/, "=")));
         const printable = new Map<string, string>();
         for (const key of distinct) {
           const main = /^(?:alt\+)?(?:shift\+)?(.|space)$/u.exec(key)?.[1];
@@ -615,7 +621,7 @@ export function replayGuard() {
           // establishes the actual glyph. Command and Control are shortcuts.
           const glyph = main === "space" ? " " : main;
           keys.push(...whole(glyph));
-          if (main === "=") keys.push(...whole("+"));
+          if (main === "=" || main === "+") keys.push(...whole(main === "=" ? "+" : "="));
           if (main !== "space") keys.push("edit:layout");
           if (key !== main) keys.push("edit:modified");
           if (key === main || /^shift\+[a-z]$/.test(key)) printable.set(key, glyph);
@@ -638,11 +644,14 @@ export function replayGuard() {
         const finish = () => {
           if (!run.length) return;
           const text = run.join("");
+          // Keep the ANSI fallback alongside the requested glyphs.
+          const fallback = text.replaceAll("+", "=");
           if (run.length > 1 && !seen.has(text)) {
             seen.add(text);
             keys.push(...whole(text));
+            if (fallback !== text) keys.push(...whole(fallback));
           }
-          combine(keys, text);
+          combine(keys, [text, text, fallback, fallback]);
           run.length = 0;
         };
         for (const key of presses) {

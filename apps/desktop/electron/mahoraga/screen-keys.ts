@@ -20,7 +20,10 @@ const keyNames = new Map(
     ["down", "arrowdown"],
     ["space", "spacebar"],
     ["-", "minus"],
-    ["=", "equal", "equals", "+", "plus"],
+    // The planner tracks these holds separately even on layouts where
+    // the same physical key produces both characters.
+    ["=", "equal", "equals"],
+    ["+", "plus"],
     [",", "comma"],
     [".", "period"],
     ["/", "slash"],
