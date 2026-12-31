@@ -147,6 +147,26 @@ test("identical plain requests finish in their sending threads after a window sw
       await observed("dispatch", id);
       await expect(page.getByTestId("composer")).toHaveValue("");
     }
+    // agent_end records the reply, but the desktop keeps running until
+    // agent_settled. Check both windows while each unreleased turn is held.
+    async function status(alpha: "running" | "idle", bravo: "running" | "idle") {
+      await expect
+        .poll(async () =>
+          Promise.all(
+            [first, second].map(async (page) => {
+              const { workspaces } = await getDesktopState(page);
+              const sessions = workspaces.find((item) => item.id === workspace.id)?.sessions;
+              return [a, b, spare].map(
+                (target) => sessions?.find((item) => item.id === target.sessionId)?.status,
+              );
+            }),
+          ),
+        )
+        .toEqual([
+          [alpha, bravo, "idle"],
+          [alpha, bravo, "idle"],
+        ]);
+    }
     await submit(first, a.sessionId);
     await submit(second, b.sessionId);
     await second.getByTestId("composer").fill("Keep Bravo's draft");
@@ -160,11 +180,14 @@ test("identical plain requests finish in their sending threads after a window sw
     await expect
       .poll(async () => (await getDesktopState(first)).composerDraft)
       .toBe("Keep this unsent");
+    await status("running", "running");
     await writeFile(journal + "." + b.sessionId, "release", { flag: "wx" });
     await observed("finish", b.sessionId);
+    await status("running", "idle");
     await checkThread(second, b, true);
     await writeFile(journal + "." + a.sessionId, "release", { flag: "wx" });
     await observed("finish", a.sessionId);
+    await status("idle", "idle");
 
     async function checkThread(page: Page, target: typeof a, answered: boolean) {
       await waitForSelectedSessionReady(page, target);
