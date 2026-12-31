@@ -34,8 +34,9 @@ import { readSessionFileSchemaVersion, RUNTIME_SCHEMA_VERSION } from "./session-
  * the file. Pi reads from the last entry to its parent and so on, stops there, and everything before
  * is gone from view. It also skips a line it cannot read, though a whole entry can follow a half one
  * on the same line. Here such a thread gets a note in place of each lost entry, under the lost one's
- * own id. Only an entry that has no id gets one made up. The file is not changed: a note exists in memory only, until a new
- * entry follows it. Then it is added to the end of the file, right before that one.
+ * own id. Only an entry that has no id gets one made up. The file is not changed: a note exists in
+ * memory only, until a new entry follows it. Then it is added to the end of the file, right before
+ * that one.
  */
 
 const NOT_SAVED = "Not saved";
@@ -70,8 +71,8 @@ const ENTRY_START =
   /\{"type":"(?:session|message|model_change|thinking_level_change|session_info|usage|label|custom|custom_message|context_edit|compaction|branch_summary)",/g;
 /** Only right behind the type. Further on it can be the place of something that the entry holds. */
 const ENTRY_PLACE = /^\{"type":"\w+","id":"([^"\\]+)","parentId":(?:"([^"\\]+)"|null)/;
-/** Half an entry that ends where only a plain text can follow. */
-const BEFORE_TEXT = /^\{(?:"\w+":(?:"[^"\\]*"|null),)*"(?:type|id|parentId|timestamp)":$/;
+/** An entry's own fields that hold a plain text, so nothing begins in them. */
+const TEXT_FIELD = /"(?:type|id|parentId|timestamp)":$/;
 const NEWLINE = 10;
 
 /** The thread in this file for reading only. It is in memory, and the file is never written to. */
@@ -338,13 +339,17 @@ function historyOf(found: readonly Piece[]): History {
         add({ ...first, parentId: placeOf(lastBefore(index), index).parentId });
       } else {
         const place = parentId && !placed.has(parentId) ? placeOf(parentId, index) : undefined;
-        if (place && parentId && !isNote(entry)) {
-          const note = noteFor(parentId, place.parentId, place.sure, entry.timestamp);
-          unreadable.set(parentId, note);
-          add(note);
+        if (place && isNote(entry)) {
+          // One note is enough for several that are lost in a row.
+          add({ ...entry, parentId: place.parentId });
+        } else {
+          if (place && parentId) {
+            const note = noteFor(parentId, place.parentId, place.sure, entry.timestamp);
+            unreadable.set(parentId, note);
+            add(note);
+          }
+          add(entry);
         }
-        // One note is enough for several that are lost in a row.
-        add(place && isNote(entry) ? { ...entry, parentId: place.parentId } : entry);
         waiting.pop();
       }
       if (waiting.length === 0 && !placed.has(piece.entry.id)) waiting.push(piece.entry);
@@ -516,9 +521,9 @@ function piecesOfDamagedLine(line: string): Piece[] {
       else if (sign === "}" || sign === "]") open.pop();
     }
     const before = line[start - 1] ?? "";
-    const isInside = garbled || (!inText && (before !== "," || open.at(-1) === "["));
-    const canBegin = isInside && /[:,[]/.test(before) && !BEFORE_TEXT.test(line.slice(from, start));
-    if (canBegin && start < line.length) {
+    const isTextField = open.length === 1 && TEXT_FIELD.test(line.slice(from, start).slice(-12));
+    const isInside = !inText && !isTextField && (before !== "," || open.at(-1) === "[");
+    if (/[:,[]/.test(before) && (garbled || isInside) && start < line.length) {
       parts.push(start - from);
       continue;
     }

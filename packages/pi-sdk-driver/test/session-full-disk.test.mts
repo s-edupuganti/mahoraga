@@ -175,11 +175,12 @@ await test("a message that cannot be sent leaves the row of its thread as it was
   });
   const { supervisor } = driver as unknown as {
     readonly supervisor: {
-      readonly catalogs: { readonly sessions: JsonCatalogStore["sessions"] };
-      readonly records: ReadonlyMap<string, object>;
+      readonly catalogs: JsonCatalogStore;
+      readonly records: ReadonlyMap<string, Record<string, unknown>>;
     };
   };
-  const { sessions } = supervisor.catalogs;
+  const { catalogs } = supervisor;
+  const { sessions } = catalogs;
   const savedRow = async () => (await sessions.getSession(ref))?.previewSnippet;
   await say(driver, ref, "one");
 
@@ -191,6 +192,14 @@ await test("a message that cannot be sent leaves the row of its thread as it was
     full.mock.restore();
     await driver.renameSession(ref, "Another name");
     assert.deepEqual([rows.at(-1)?.preview, await savedRow()], ["one!", "one!"]);
+  });
+
+  await t.test("only a part of it could be saved, with the message", async (t) => {
+    const full = t.mock.method(catalogs, "setSessionFile", () => Promise.reject(new Error("full")));
+    await assert.rejects(say(driver, ref, "Never sent"), /full/);
+    full.mock.restore();
+    assert.equal((await sessions.getSession(ref))?.status, "failed");
+    assert.equal(await savedRow(), "one!");
   });
 
   await t.test("the end of the thread is not saved yet", async (t) => {
@@ -211,16 +220,17 @@ await test("a message that cannot be sent leaves the row of its thread as it was
     const full = t.mock.method(sessions, "upsertSession", () => saving);
     const sending = say(driver, ref, "Never sent");
     while (full.mock.callCount() === 0) await setImmediate();
+    const [record] = supervisor.records.values();
+    record!.preview = "Said meanwhile";
     const stopping = driver.cancelCurrentRun(ref);
     assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
     fail(new Error("full"));
     await assert.rejects(sending, /full/);
     await assert.rejects(stopping, /full/);
     full.mock.restore();
-    const [record] = supervisor.records.values();
-    const { abortOnRunStart, cancellationRequested } = record as Record<string, unknown>;
-    assert.deepEqual([abortOnRunStart, cancellationRequested], [false, false]);
-    while ((record as Record<string, unknown>).reloadPending) await setImmediate();
+    assert.equal(rows.at(-1)?.preview, "Said meanwhile");
+    assert.deepEqual([record!.abortOnRunStart, record!.cancellationRequested], [false, false]);
+    while (record!.reloadPending) await setImmediate();
   });
   await driver.closeSession(ref);
 });
