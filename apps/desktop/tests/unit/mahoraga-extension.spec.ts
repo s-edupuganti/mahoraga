@@ -510,9 +510,23 @@ test("at drive ordinary commands, file changes, clicks and typing do not ask", a
     expect(await harness.call("bash", { command }), command).toBeUndefined();
   }
   for (const tool of ["edit", "write"]) await harness.call(tool, { path: "delete.txt" });
-  await harness.call(screen("act"), { lines: ["click 1 2", 'type "delete and send"'] });
+  const input = { lines: ["click 1 2", 'type "delete and send"'] };
+  await harness.call(screen("act"), input);
+  await harness.result(
+    screen("act"),
+    input,
+    input.lines.map((line) => line + " (ok)"),
+  );
   await harness.call(screen("run_task"), { text: "Send the email" });
   expect(harness.asked).toEqual([]);
+});
+
+test("a whole task after the same click and typing needs confirmation if the receipt is lost", async () => {
+  const harness = await load("drive");
+  harness.setAnswer(false);
+  await harness.call(screen("act"), { lines: ["click 1 2", 'type "delete and send"'] });
+  expect(isHeld(await harness.call(screen("run_task"), { text: "Send the email" }))).toBe(true);
+  expect(harness.asked).toEqual([expect.stringContaining("repeat")]);
 });
 
 test("a tool whose name says it sends, deletes or pays asks every time", async () => {

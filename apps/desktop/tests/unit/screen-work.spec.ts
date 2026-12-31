@@ -60,6 +60,7 @@ async function startPi(options: {
   readonly mode?: string | ((look: number) => string);
   readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
   readonly freefall?: Freefall;
+  readonly onTask?: () => void;
   readonly onReceipt?: () => void;
   readonly onLook?: (index: number, signal?: AbortSignal) => Promise<void | string | Buffer>;
   /** Freefall connects only once the agent has begun its first step. */
@@ -257,6 +258,7 @@ async function startPi(options: {
       parameters,
       execute: async () => {
         steps.push("whole task");
+        options.onTask?.();
         return { content: [], details: {} };
       },
     });
@@ -1768,6 +1770,106 @@ test("a lost reply never permits an automatic replay, even after another look", 
   expect(pi.steps).toEqual(["look", calculation.join("; "), "look"]);
   expect(pi.asked[0]).toContain("repeat");
 });
+
+for (const route of ["raw", "fast", "script"]) {
+  for (const [first, second] of [
+    ["task", "task"],
+    ["task", "click"],
+    ["click", "task"],
+  ] as const) {
+    test(`lost ${first} needs confirmation before ${second} via ${route}`, async () => {
+      const click = "click 10 20";
+      const step = (kind: "task" | "click"): Call => {
+        const task = kind === "task";
+        const args = task ? { text: "Click Apply" } : { lines: [click] };
+        const tool = screen(task ? "run_task" : "act");
+        if (route === "script")
+          return {
+            tool: "codemode",
+            args: { code: `await tools.${tool}(${JSON.stringify(args)});` },
+          };
+        return { tool: route === "fast" ? (task ? "screen_task" : "screen_do") : tool, args };
+      };
+      const lose = () => {
+        throw new Error("lost acknowledgement");
+      };
+      const pi = await startPi({
+        codemode: route === "script",
+        chat: [look, step(first), look, step(second)],
+        freefall: lose,
+        onTask: lose,
+        answer: async () => false,
+      });
+      try {
+        await pi.session.prompt("Click Apply once.");
+        const sent = pi.steps.filter((s) => s !== "look");
+        expect.soft(sent).toEqual([first === "task" ? "whole task" : click]);
+        expect(pi.asked).toEqual([expect.stringContaining("repeat")]);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+}
+
+test("the mode cache reset on an explicit task still allows a verified matching status", async () => {
+  const pi = await startPi({
+    stdio: true,
+    chat: [
+      look,
+      { tool: screen("run_task"), args: { text: "Inspect", mode: "drive" } },
+      look,
+      { tool: screen("task_status"), args: { id: 1 } },
+      rawType("click 1 2"),
+    ],
+    answer: async () => false,
+  });
+  try {
+    await pi.session.prompt("Inspect, then click.");
+    expect(await pi.dispatched()).toEqual([
+      "freefall_observe",
+      "freefall_run_task",
+      "freefall_observe",
+      "freefall_task_status",
+      "freefall_act",
+    ]);
+    expect(pi.asked).toEqual([]);
+  } finally {
+    await pi.session.dispose();
+  }
+});
+
+for (const route of ["fast", "script"]) {
+  test(`a completed nested task permits the next action via ${route}`, async () => {
+    const code = `
+      await tools.${screen("run_task")}({ text: "Check the window" });
+      await tools.${screen("task_status")}({ id: 1 });
+    `;
+    const pi = await startPi({
+      stdio: true,
+      codemode: route === "script",
+      chat: [
+        route === "fast"
+          ? { tool: "screen_task", args: { text: "Check the window" } }
+          : { tool: "codemode", args: { code } },
+        rawType("click 3 4"),
+      ],
+      answer: async () => false,
+    });
+    try {
+      await pi.session.prompt("Check the window then click.");
+      expect(await pi.dispatched()).toEqual([
+        "freefall_run_task",
+        "freefall_task_status",
+        ...(route === "fast" ? ["freefall_observe"] : []),
+        "freefall_act",
+      ]);
+      expect(pi.asked).toEqual([]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
 
 test("a new request can intentionally repeat a completed action", async () => {
   const job = [look, act(...calculation), { text: "Done." }];

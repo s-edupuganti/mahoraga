@@ -1,7 +1,9 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
-import { screenToolName, type ScreenMode } from "../../contracts/screen-tools";
+import { asScreenMode, screenToolName, type ScreenMode } from "../../contracts/screen-tools";
 import { confirmedAct } from "./return-guard";
 import { documentShortcut, physicalKeys } from "./screen-keys";
 import { deniedBeforeTyping, MAX_ACT_LINES } from "./screen-fast-tools";
@@ -209,12 +211,98 @@ function unquote(text: string) {
     .replace(/\\([nt"'\\])/g, (_, c: string) => (c === "n" ? "\n" : c === "t" ? "\t" : c));
 }
 
+// Pi exposes the raw MCP result alongside its model-facing text. Neither a
+// wrapper summary nor a lone task ID says that the job finished. This checks
+// dispatch through Pi, not the native controller identity or the screen effect.
+function taskReceipt(event: ToolResultEvent, tool: "run_task" | "task_status") {
+  const { content, structuredContent: raw } = event;
+  const part = content[0];
+  const source = { server: SCREEN_MCP_SERVER_NAME, tool: "freefall_" + tool };
+  if (
+    event.isError !== false ||
+    !isDeepStrictEqual(event.details, source) ||
+    content.length !== 1 ||
+    part?.type !== "text" ||
+    !raw ||
+    typeof raw !== "object" ||
+    !("content" in raw)
+  )
+    return;
+  try {
+    const value: unknown = JSON.parse(part.text);
+    // JSON.parse alone silently drops duplicate keys. Accept compact and pretty
+    // printed receipts but reject ambiguous key or numeric representations.
+    const compact = part.text.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (token) =>
+      token.startsWith('"') ? token : "",
+    );
+    if (
+      JSON.stringify(value) !== compact ||
+      !value ||
+      typeof value !== "object" ||
+      !("task_id" in value) ||
+      !("title" in value) ||
+      !("notes" in value)
+    )
+      return;
+    const { task_id: id, title, notes } = value;
+    if (
+      typeof id !== "number" ||
+      !Number.isSafeInteger(id) ||
+      id <= 0 ||
+      typeof title !== "string" ||
+      !title.trim() ||
+      !Array.isArray(notes) ||
+      !notes.every((note) => typeof note === "string")
+    )
+      return;
+    // A list start carries all the IDs. Its first job cannot settle the others.
+    const status = tool === "task_status";
+    const done = status && "state" in value && value.state === "done";
+    if (
+      !isDeepStrictEqual(value, {
+        task_id: id,
+        title,
+        notes,
+        origin: "model",
+        state: done ? "done" : "active",
+        ...(status ? { outcome: done ? "completed" : null } : {}),
+      }) ||
+      !isDeepStrictEqual(raw, {
+        content,
+        ...(raw.isError === false ? { isError: false } : {}),
+        ...(raw.structuredContent !== undefined ? { structuredContent: value } : {}),
+      })
+    )
+      return;
+    return { id, title, done };
+  } catch {
+    return;
+  }
+}
+
 /** One request only. Keep no text, screenshots or approvals. Each unresolved
  * dispatch has its own claim, even when an approved retry overlaps the original. */
 export function replayGuard() {
   const key = randomBytes(32);
   const digest = (text: string) => createHmac("sha256", key).update(text).digest("hex");
   const uncertain = new Map<string, number>();
+  // A whole task can do any input. A lost start stays counted without an ID
+  // and no later poll can claim it. IDs stay reserved even after completion.
+  let outstanding = 0;
+  // An explicit mode invalidates the cache. Polling may finish before the
+  // next observation. Keep that completion provisional until the mode agrees.
+  let awaitingMode: ScreenMode | undefined;
+  type Job = {
+    title: string;
+    parent?: string;
+    mode?: ScreenMode;
+    selected?: ScreenMode;
+    polling: boolean;
+  };
+  const jobs = new Map<number, Job | null>();
+  const taskCalls = new WeakMap<object, { issued: string; mode?: ScreenMode; job?: Job }>();
+  const signature = (event: ToolCallEvent | ToolResultEvent) =>
+    digest(JSON.stringify([event.toolName, event.toolCallId, event.parentToolCallId, event.input]));
   // Another look can shift a suggested target slightly. Probe the circle
   // around the rounded pixel, but count and settle only exact dispatches.
   function nearbyClick(key: string) {
@@ -273,17 +361,51 @@ export function replayGuard() {
   return {
     check(previous: Transition | undefined, event: ToolCallEvent, mode?: ScreenMode) {
       const check = checkReplay(previous, event, mode);
-      if (check?.reason || !uncertain.size) return check;
+      const taskHeld = outstanding > 0 || (awaitingMode && awaitingMode !== mode);
+      if (check?.reason || (!uncertain.size && !taskHeld)) return check;
       const lines = actLines(event);
-      if (!lines) return check;
-      const repeat = claims(lines).keys.some(
-        (key) => uncertain.has(key) || (key.startsWith("click:") && nearbyClick(key)),
-      );
+      const repeat =
+        screenToolName(event.toolName) === "run_task" ||
+        (lines &&
+          claims(lines).keys.some(
+            (key) =>
+              taskHeld || uncertain.has(key) || (key.startsWith("click:") && nearbyClick(key)),
+          ));
       return repeat
         ? { ...check, reason: "may repeat an earlier action whose result is unknown" }
         : check;
     },
     dispatched(event: ToolCallEvent, mode?: ScreenMode) {
+      if (mode && mode === awaitingMode) awaitingMode = undefined;
+      const tool = screenToolName(event.toolName);
+      if (tool === "run_task") {
+        outstanding++;
+        // An explicit task mode deliberately invalidates the previous cache.
+        const explicit = "mode" in event.input && event.input.mode != null;
+        taskCalls.set(event.input, { issued: signature(event), mode: explicit ? undefined : mode });
+        return;
+      }
+      if (tool === "task_status") {
+        const { input } = event;
+        if (!("id" in input) || typeof input.id !== "number" || Object.keys(input).length !== 1)
+          return;
+        const job = jobs.get(input.id);
+        if (job && job.parent === event.parentToolCallId) {
+          // Only a poll begun after acknowledgement can settle the job. If a
+          // poll overlaps, fails or disappears, a later reply cannot speak for it.
+          if (
+            job.polling ||
+            (job.mode && job.mode !== mode) ||
+            (mode && job.selected && job.selected !== mode)
+          )
+            jobs.set(input.id, null);
+          else {
+            job.polling = true;
+            taskCalls.set(input, { issued: signature(event), mode, job });
+          }
+        }
+        return;
+      }
       const lines = actLines(event);
       if (!lines) return;
       const { keys: actions, pointer } = claims(lines);
@@ -301,6 +423,53 @@ export function replayGuard() {
     },
     received(event: ToolResultEvent, mode?: ScreenMode) {
       const tool = screenToolName(event.toolName);
+      const task = taskCalls.get(event.input);
+      if (task) {
+        taskCalls.delete(event.input);
+        if (
+          (tool !== "run_task" && tool !== "task_status") ||
+          task.issued !== signature(event) ||
+          (task.mode && task.mode !== mode)
+        )
+          return;
+        const row = taskReceipt(event, tool);
+        if (!row) return;
+        if (tool === "run_task") {
+          const selected = asScreenMode(event.input.mode);
+          if (event.input.mode != null && (!selected || (mode && selected !== mode))) return;
+          const accepted = row.title === event.input.text && !jobs.has(row.id);
+          jobs.set(
+            row.id,
+            accepted
+              ? {
+                  title: digest(row.title),
+                  parent: event.parentToolCallId,
+                  selected,
+                  mode,
+                  polling: false,
+                }
+              : null,
+          );
+        } else if (
+          task.job &&
+          task.job === jobs.get(row.id) &&
+          (!mode || !task.job.selected || mode === task.job.selected) &&
+          digest(row.title) === task.job.title
+        ) {
+          if (row.done) {
+            jobs.set(row.id, null);
+            if (!mode && task.job.selected) {
+              if (awaitingMode && awaitingMode !== task.job.selected) return;
+              awaitingMode = task.job.selected;
+            }
+            outstanding--;
+          } else {
+            task.job.polling = false;
+            task.job.mode = mode;
+          }
+        }
+        return;
+      }
       if (tool !== "act" && tool !== "point") return;
       const call = pending.get(event.input);
       if (!call) return;
