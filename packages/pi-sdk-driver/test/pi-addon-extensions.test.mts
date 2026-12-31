@@ -376,3 +376,56 @@ await test(
     await count(0);
   },
 );
+
+for (const restriction of ["narrowed", "disabled", "session disabled"]) {
+  await test(`archived code mode setting with restriction ${restriction}`, async (t) => {
+    const { agentDir, workspace } = await setup(
+      t,
+      restriction === "disabled" ? { defaultTools: ["+codemode"] } : {},
+    );
+    let runtime!: AgentSessionRuntime;
+    const driver = new PiSdkDriver({
+      agentDir,
+      catalogFilePath: join(agentDir, "catalogs.json"),
+      createAgentSessionRuntimeImpl: async (options) => {
+        runtime = await createAgentSessionRuntimeWithNpmFallback(options);
+        return runtime;
+      },
+    });
+    const { ref } = await driver.createSession(workspace);
+    t.after(() => driver.closeSession(ref));
+    const session = runtime.session;
+    const prior = session.getActiveToolNames();
+    if (restriction === "session disabled") {
+      // Active tools and settings after an explicit disable can be identical
+      // to an untouched off-by-default thread. Never infer consent from that.
+      const loadout = () => ({
+        defaults: session.settingsManager.getDefaultTools(),
+        active: session.getActiveToolNames(),
+        callable: session.getCallableToolNames(),
+        registered: session
+          .getAllTools()
+          .map((tool) => [tool.name, tool.exposure, tool.sourceInfo.path]),
+      });
+      const untouched = loadout();
+      session.setActiveToolsByName([...prior, "codemode"]);
+      assert.ok(session.getActiveToolNames().includes("codemode"));
+      session.setActiveToolsByName(prior);
+      assert.deepEqual(loadout(), untouched);
+    }
+    if (restriction === "narrowed") session.setActiveToolsByName(["read"]);
+    if (restriction === "disabled") {
+      assert.ok(prior.includes("codemode"));
+      session.setActiveToolsByName(prior.filter((name) => name !== "codemode"));
+    }
+    const original = session.getActiveToolNames();
+    assert.ok(!original.includes("codemode"));
+    await driver.archiveSession(ref);
+    await new RuntimeSupervisor({ agentDir }).setCodemodeAlwaysOn(workspace, true);
+    assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
+    await driver.unarchiveSession(ref);
+    await driver.openSession(ref);
+    assert.notEqual(runtime.session, session);
+    assert.deepEqual(runtime.session.getActiveToolNames().sort(), original.sort());
+  });
+}

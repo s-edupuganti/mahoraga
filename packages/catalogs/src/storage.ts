@@ -19,7 +19,19 @@ export interface CatalogStorage {
   };
   sessions: {
     listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot>;
-    getSession(sessionRef: SessionRef): Promise<SessionCatalogEntry | undefined>;
+    getSession(
+      sessionRef: SessionRef,
+      options?: { fresh: true },
+    ): Promise<SessionCatalogEntry | undefined>;
+    /**
+     * Recheck the file and merge only archivedAt into the latest entry in one
+     * serialized mutation. Never create an entry. Return undefined on mismatch.
+     */
+    setArchivedAtForFile?(
+      sessionRef: SessionRef,
+      sessionFile: string | undefined,
+      archivedAt: string | undefined,
+    ): Promise<SessionCatalogEntry | undefined>;
     /** Writes the entry; its stoppedReplyId is ignored, the stored one is kept. */
     upsertSession(entry: SessionCatalogEntry): Promise<void>;
     /**

@@ -1920,7 +1920,9 @@ export class SessionSupervisor {
       await this.disposeRecordRuntimeSafely(record);
     }
 
-    await this.persistSnapshot(record);
+    // An archived runtime has already persisted and surrendered its writer
+    // lease. A later close must not replace another writer's catalog entry.
+    if (!record.retiredSelection) await this.persistSnapshot(record);
     await this.emit(record, {
       type: "sessionClosed",
       sessionRef: record.ref,
@@ -1973,7 +1975,7 @@ export class SessionSupervisor {
         "The archived thread is still closing. Try again shortly.",
       );
     }
-    const sessionEntry = await this.catalogs.sessions.getSession(sessionRef);
+    let sessionEntry = await this.catalogs.sessions.getSession(sessionRef);
     if (!sessionEntry) {
       throw new Error(`Session ${key} is not in the catalog.`);
     }
@@ -2000,6 +2002,14 @@ export class SessionSupervisor {
     const selection = existing?.retiredSelection;
     let runtime: AgentSessionRuntime;
     try {
+      if (selection) {
+        // The previous writer may have finished after our first catalog read.
+        // Only the same file, checked under the lease, can inherit these choices.
+        const current = await this.catalogs.sessions.getSession(sessionRef, { fresh: true });
+        if (current?.sessionFilePath !== sessionFile)
+          throw new Error("The archived thread changed in the catalog.");
+        sessionEntry = current;
+      }
       if (existing?.manualClose !== manualClose)
         throw new Error("The thread was closed while reopening.");
       const manager = SessionManager.open(sessionFile);
@@ -2051,16 +2061,12 @@ export class SessionSupervisor {
     record.runtime = runtime;
     record.session = session;
     record.sessionFile = sessionFile;
-    record.title = sessionEntry.title;
-    record.status = sessionEntry.status;
-    record.updatedAt = sessionEntry.updatedAt;
+    applyCatalogFields(record, sessionEntry);
     // Archive changes can arrive during catalog, lease or runtime I/O, even
     // before a cold open publishes a record.
     const change = this.openingArchiveStates.get(key);
     record.archivedAt = change ? change.archivedAt : sessionEntry.archivedAt;
     record.metadataOnly = metadataOnly && Boolean(record.archivedAt);
-    record.stoppedReplyId = sessionEntry.stoppedReplyId;
-    record.preview = sessionEntry.previewSnippet ?? undefined;
     record.config = deriveSessionConfig(session.sessionManager);
     record.closed = false;
     record.leasePath = leasePath;
@@ -3686,7 +3692,8 @@ export class SessionSupervisor {
     if (this.openingArchiveStates.has(key)) this.openingArchiveStates.set(key, intent);
     const superseded = this.coldArchiveWrites.delete(key);
     let record = this.records.get(key);
-    if (record) {
+    const retired = record?.closed && !record.session ? record.retiredSelection : undefined;
+    if (record && !retired) {
       if (!superseded && record.archivedAt === archivedAt) return;
     } else {
       this.coldArchiveWrites.set(key, intent);
@@ -3699,13 +3706,46 @@ export class SessionSupervisor {
         // Only the latest caller owns this write, even when timestamps match.
         if (this.coldArchiveWrites.get(key) !== intent) return;
         record = this.records.get(key);
-        if (!record) {
+        // A retired record retains local choices, not ownership of the
+        // catalog. Merge only the archive flag into the current entry.
+        if (!record || retired) {
           if (!entry) throw new Error(`Session ${key} is not in the catalog.`);
-          if (entry.archivedAt === archivedAt) return;
-          const next = { ...entry };
-          if (archivedAt === undefined) delete next.archivedAt;
-          else next.archivedAt = archivedAt;
-          await this.catalogs.sessions.upsertSession(next);
+          // A never-opened catalog entry may have no file or use a legacy
+          // store. A retired runtime must never fall back to a stale upsert.
+          if (!retired && !this.catalogs.sessions.setArchivedAtForFile) {
+            if (entry.archivedAt === archivedAt) return;
+            const next = { ...entry };
+            if (archivedAt === undefined) delete next.archivedAt;
+            else next.archivedAt = archivedAt;
+            await this.catalogs.sessions.upsertSession(next);
+            return;
+          }
+          if (retired && (!entry.sessionFilePath || record?.sessionFile !== entry.sessionFilePath))
+            throw new Error("The archived thread changed in the catalog.");
+          if (
+            record &&
+            (record.closed ? record.retiredSelection !== retired : record.archivedAt !== archivedAt)
+          )
+            return;
+          const current = await this.catalogs.sessions.setArchivedAtForFile?.(
+            sessionRef,
+            entry.sessionFilePath,
+            archivedAt,
+          );
+          if (this.coldArchiveWrites.get(key) !== intent) return;
+          if (!current)
+            throw new Error("The catalog could not update this archived thread safely.");
+          if (!record) return;
+          if (record.closed) {
+            if (record.retiredSelection !== retired) return;
+            applyCatalogFields(record, current);
+            record.archivedAt = archivedAt;
+          }
+          if (record.archivedAt === archivedAt) {
+            const session = record.session;
+            await this.emit(record, sessionUpdatedEvent(record));
+            if (archivedAt) await this.retireArchivedRuntime(record, session, archivedAt);
+          }
           return;
         }
         // Open already copied this request. Persist the live snapshot unless
@@ -3723,6 +3763,17 @@ export class SessionSupervisor {
     await this.emit(record, sessionUpdatedEvent(record));
     if (archivedAt) await this.retireArchivedRuntime(record, session, archivedAt);
   }
+}
+
+function applyCatalogFields(
+  record: ManagedSessionRecord,
+  entry: SessionCatalogSnapshot["sessions"][number],
+): void {
+  record.title = entry.title;
+  record.status = entry.status;
+  record.updatedAt = entry.updatedAt;
+  record.stoppedReplyId = entry.stoppedReplyId;
+  record.preview = entry.previewSnippet;
 }
 
 function reopenSelection(

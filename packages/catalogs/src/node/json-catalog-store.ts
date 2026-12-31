@@ -163,12 +163,44 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
         .map((entry) => withStoppedReply(entry, state));
       return { sessions };
     },
-    getSession: async (sessionRef: SessionRef): Promise<SessionCatalogEntry | undefined> => {
+    getSession: async (
+      sessionRef: SessionRef,
+      options?: { fresh: true },
+    ): Promise<SessionCatalogEntry | undefined> => {
+      if (options?.fresh) {
+        await this.coordinator.mutationQueue;
+        this.clearStateCache();
+      }
       const state = await this.getState();
       const entry = state.sessions.find(
         (session) => sessionKey(session.sessionRef) === sessionKey(sessionRef),
       );
       return entry ? withStoppedReply(entry, state) : undefined;
+    },
+    setArchivedAtForFile: async (
+      sessionRef: SessionRef,
+      sessionFile: string | undefined,
+      archivedAt: string | undefined,
+    ): Promise<SessionCatalogEntry | undefined> => {
+      let current: SessionCatalogEntry | undefined;
+      // Same-path stores share a queue in this process. Reload completed disk
+      // changes too, but this is not a lock against simultaneous external writes.
+      await this.mutateState((state) => {
+        const key = sessionKey(sessionRef);
+        const entry = state.sessions.find((session) => sessionKey(session.sessionRef) === key);
+        if (
+          !entry ||
+          entry.workspaceId !== sessionRef.workspaceId ||
+          entry.sessionFilePath !== sessionFile
+        )
+          return false;
+        const changed = entry.archivedAt !== archivedAt;
+        if (archivedAt === undefined) delete entry.archivedAt;
+        else entry.archivedAt = archivedAt;
+        current = withStoppedReply(entry, state);
+        if (!changed) return false;
+      });
+      return current;
     },
     upsertSession: async (entry: SessionCatalogEntry): Promise<void> => {
       await this.mutateState((state) => {

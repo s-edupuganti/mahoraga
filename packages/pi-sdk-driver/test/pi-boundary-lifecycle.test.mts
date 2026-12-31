@@ -2268,3 +2268,233 @@ for (const phase of [
     },
   );
 }
+
+function pauseCatalogRead(t: TestContext, storage: JsonCatalogStore) {
+  const read = gate();
+  const resume = gate();
+  const get = storage.sessions.getSession;
+  t.mock.method(
+    storage.sessions,
+    "getSession",
+    async (ref: Parameters<typeof get>[0]) => {
+      const current = await get(ref);
+      read.release();
+      await resume.promise;
+      return current;
+    },
+    { times: 1 },
+  );
+  return { read, resume };
+}
+
+for (const change of ["rename", "message", "reopening"]) {
+  await test(
+    `retired restore preserves another writer's ${change}`,
+    { timeout: 15000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "Updated preview"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      const writer = await openOtherWriter(h);
+      // An open racing the writer reads the old entry before it can acquire the lease.
+      const pause = change === "reopening" ? pauseCatalogRead(t, storage) : undefined;
+      const opening = pause && h.driver.openSession(h.ref);
+      await pause?.read.promise;
+      try {
+        if (change === "message") {
+          const finished = gate();
+          const unsubscribe = writer.subscribe(h.ref, (event) => {
+            if (event.type === "runCompleted") finished.release();
+          });
+          await writer.sendUserMessage(h.ref, { text: "Fresh question" });
+          await finished.promise;
+          unsubscribe();
+        }
+        await writer.renameSession(h.ref, "Current title");
+        await writer.closeSession(h.ref);
+        const latest = await storage.sessions.getSession(h.ref);
+        assert.equal(latest?.title, "Current title");
+        if (change === "message") assert.equal(latest.previewSnippet, "Updated preview");
+        const expected = { ...latest };
+        delete expected.archivedAt;
+        await h.driver.unarchiveSession(h.ref);
+        assert.deepEqual(await storage.sessions.getSession(h.ref), expected);
+        const update = h.events.filter((event) => event.type === "sessionUpdated").at(-1);
+        assert.ok(update?.type === "sessionUpdated");
+        assert.equal(update.snapshot.title, latest.title);
+        assert.equal(update.snapshot.preview, latest.previewSnippet);
+        pause?.resume.release();
+        const opened = await (opening ?? h.driver.openSession(h.ref));
+        assert.equal(opened.title, latest.title);
+        assert.equal(opened.preview, latest.previewSnippet);
+        assert.equal(opened.archivedAt, undefined);
+      } finally {
+        pause?.resume.release();
+        await opening;
+      }
+    },
+  );
+}
+
+for (const change of ["deleted", "replaced", "failed delete", "close"]) {
+  await test(`retired restore respects ${change} catalog state`, { timeout: 15000 }, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      undefined,
+      (catalog) => (storage = catalog),
+    );
+    await h.driver.archiveSession(h.ref);
+    const entry = await storage.sessions.getSession(h.ref);
+    assert.ok(entry?.archivedAt);
+    if (change === "deleted") await storage.sessions.deleteSession(h.ref);
+    else
+      await storage.sessions.upsertSession({
+        ...entry,
+        title: "Newer",
+        ...(change === "replaced" ? { sessionFilePath: join(h.root, "another.jsonl") } : {}),
+      });
+    const expected = await storage.sessions.getSession(h.ref);
+    if (change === "close") {
+      await h.driver.closeSession(h.ref);
+    } else if (change === "failed delete") {
+      const { read, resume } = pauseCatalogRead(t, storage);
+      t.mock.method(storage.workspaces, "deleteWorkspace", async () => {
+        throw new Error("cannot delete");
+      });
+      const restore = h.driver.unarchiveSession(h.ref);
+      try {
+        await read.promise;
+        await assert.rejects(h.driver.removeWorkspace(h.ref.workspaceId), /cannot delete/);
+      } finally {
+        resume.release();
+        await restore;
+      }
+      const updated = await storage.sessions.getSession(h.ref);
+      assert.equal(updated?.archivedAt, undefined);
+      assert.equal(updated?.title, "Newer");
+      return;
+    } else {
+      await assert.rejects(h.driver.unarchiveSession(h.ref), /catalog|changed/);
+      await assert.rejects(h.driver.openSession(h.ref), /catalog|changed/);
+    }
+    assert.deepEqual(await storage.sessions.getSession(h.ref), expected);
+  });
+}
+
+for (const change of ["rename", "delete", "replace", "supersede", "unsupported"]) {
+  await test(`retired restore paused across ${change}`, { timeout: 15000 }, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      undefined,
+      (catalog) => (storage = catalog),
+    );
+    const writer = change === "rename" ? await openOtherWriter(h) : undefined;
+    if (!writer) await h.driver.archiveSession(h.ref);
+    const initial = await storage.sessions.getSession(h.ref);
+    assert.ok(initial?.archivedAt);
+    if (change === "unsupported")
+      Object.defineProperty(storage.sessions, "setArchivedAtForFile", { value: undefined });
+    const { read, resume } = pauseCatalogRead(t, storage);
+    const restore = h.driver.unarchiveSession(h.ref);
+    await read.promise;
+    try {
+      if (writer) {
+        await writer.renameSession(h.ref, "Newer writer");
+        await writer.closeSession(h.ref);
+      } else if (change === "delete") await storage.sessions.deleteSession(h.ref);
+      else if (change === "replace")
+        await storage.sessions.upsertSession({
+          ...initial,
+          sessionFilePath: join(h.root, "different.jsonl"),
+        });
+      else if (change === "supersede") await h.driver.archiveSession(h.ref);
+      const expected = await storage.sessions.getSession(h.ref);
+      resume.release();
+      if (writer) {
+        assert.equal(expected?.title, "Newer writer");
+        delete expected.archivedAt;
+        await restore;
+        const update = h.events.filter((e) => e.type === "sessionUpdated").at(-1);
+        assert.ok(update?.type === "sessionUpdated");
+        assert.equal(update.snapshot.title, expected.title);
+      } else if (change === "supersede") await restore;
+      else await assert.rejects(restore, /catalog|changed/);
+      assert.deepEqual(await storage.sessions.getSession(h.ref), expected);
+    } finally {
+      resume.release();
+      await Promise.allSettled([restore]);
+    }
+  });
+}
+
+await test(
+  "retired reopen refreshes the catalog under its lease",
+  { timeout: 15000 },
+  async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      undefined,
+      (catalog) => (storage = catalog),
+    );
+    await h.driver.archiveSession(h.ref);
+    const entry = await storage.sessions.getSession(h.ref);
+    assert.ok(entry?.archivedAt);
+    // A second path to the same fixture models another process with an independent cache.
+    const alias = join(h.root, "alias");
+    await symlink(h.root, alias, "dir");
+    const other = new JsonCatalogStore({ catalogFilePath: join(alias, "catalogs.json") });
+    const touch = storage.workspaces.upsertWorkspace;
+    t.mock.method(
+      storage.workspaces,
+      "upsertWorkspace",
+      async (workspace: Parameters<typeof touch>[0]) => {
+        await touch(workspace);
+        await other.sessions.upsertSession({ ...entry, title: "Fresh disk title" });
+      },
+      { times: 1 },
+    );
+    const opened = await h.driver.openSession(h.ref);
+    assert.equal(opened.title, "Fresh disk title");
+  },
+);
+
+for (const legacy of [false, true]) {
+  await test(
+    `cold archive supports catalog-only entries with ${legacy ? "legacy" : "current"} storage`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (m) => response(m, "unused"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      const sessionRef = { workspaceId: h.ref.workspaceId, sessionId: "no-file" };
+      const entry = {
+        sessionRef,
+        workspaceId: sessionRef.workspaceId,
+        title: "Cold",
+        status: "idle" as const,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
+      await storage.sessions.upsertSession(entry);
+      if (legacy)
+        Object.defineProperty(storage.sessions, "setArchivedAtForFile", { value: undefined });
+      await h.driver.archiveSession(sessionRef);
+      assert.ok((await storage.sessions.getSession(sessionRef))?.archivedAt);
+      await h.driver.unarchiveSession(sessionRef);
+      assert.deepEqual(await storage.sessions.getSession(sessionRef), entry);
+    },
+  );
+}

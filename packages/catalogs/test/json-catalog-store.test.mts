@@ -393,3 +393,45 @@ await test("a catalog that kept the stopped-reply mark on its entry still reads 
     assert.equal((await reopened.sessions.getSession(sessionRef))?.stoppedReplyId, "reply-1");
   });
 });
+
+await test("archive changes merge with the latest entry only for the expected file", async () => {
+  await withTempDir(async (dir) => {
+    const catalogFilePath = join(dir, "catalogs.json");
+    const { sessions } = new JsonCatalogStore({ catalogFilePath });
+    const other = new JsonCatalogStore({ catalogFilePath });
+    const sessionRef = { workspaceId: "ws", sessionId: "one" };
+    const sessionFilePath = join(dir, "one.jsonl");
+    const original = {
+      sessionRef,
+      workspaceId: "ws",
+      title: "Original",
+      updatedAt: timestamp,
+      status: "idle" as const,
+      sessionFilePath,
+    };
+    await sessions.upsertSession(original);
+    const newer = { ...original, title: "New", previewSnippet: "Saved reply" };
+    const expected = { ...newer, stoppedReplyId: "reply" };
+    const results = await Promise.all([
+      other.sessions.upsertSession(newer),
+      other.sessions.setStoppedReplyId(sessionRef, "reply"),
+      sessions.setArchivedAtForFile(sessionRef, sessionFilePath, timestamp),
+    ]);
+    assert.deepEqual(results[2], { ...expected, archivedAt: timestamp });
+    assert.equal(
+      await sessions.setArchivedAtForFile(sessionRef, join(dir, "different"), undefined),
+      undefined,
+    );
+    assert.deepEqual(await other.sessions.getSession(sessionRef), results[2]);
+    assert.deepEqual(
+      await sessions.setArchivedAtForFile(sessionRef, sessionFilePath, undefined),
+      expected,
+    );
+    await other.sessions.deleteSession(sessionRef);
+    assert.equal(
+      await sessions.setArchivedAtForFile(sessionRef, sessionFilePath, timestamp),
+      undefined,
+    );
+    assert.equal(await sessions.getSession(sessionRef), undefined);
+  });
+});
