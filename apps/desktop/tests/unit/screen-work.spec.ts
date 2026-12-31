@@ -2322,6 +2322,48 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 
+  test(`${route} Pi holds a mixed drag on the last acknowledged burst target`, async () => {
+    const burst = ["click 10 20", "click 30 40", "click 640 480"];
+    const steps = [look, act(...burst), act("drag 640 480 640 480", "click 10 20")];
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: steps }
+        : { chat: steps }),
+      answer: async () => false,
+    });
+    try {
+      await pi.session.prompt("Check the last control.");
+      expect(pi.steps).toEqual(["look", burst.join("; "), "look", "look"]);
+      expect(pi.asked).toEqual([expect.stringContaining("earlier click or batch")]);
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
+  test(`${route} Pi withholds the cached picture after a mismatched New refusal`, async () => {
+    const steps = [look, act("press cmd+n"), act("press cmd+n")];
+    const refusal = "click 10 20 (denied: not confirmed)";
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: steps }
+        : { chat: steps }),
+      answer: async () => false,
+      freefall: () => [refusal],
+    });
+    try {
+      await pi.session.prompt("Check the new document.");
+      const requests = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+      expect(pi.steps).toEqual(["look", "press cmd+n", "look"]);
+      expect(requests[2]?.images).toEqual([Buffer.from("picture 1")]);
+      expect(requests[2]?.text.split(refusal)).toHaveLength(2);
+      expect(requests[2]?.text).toMatch(/unverified.*do not repeat/i);
+      expect(pi.asked).toEqual([expect.stringContaining("repeat")]);
+      if (route === "delegated") expect(pi.result()).toContain("1 unclear");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
   for (const lines of [
     ["press cmd+n", "click 30 40"],
     ["click 10 20", "click 60 20", "click 90 20"],

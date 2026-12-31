@@ -22,7 +22,7 @@ import {
   SCREEN_TASK,
   screenModeOf,
 } from "../../contracts/screen-tools";
-import { confirmedAct } from "./return-guard";
+import { matchesActForPicture } from "./return-guard";
 import { documentShortcut } from "./screen-keys";
 import { withPacingWaits } from "./screen-pacing";
 import { screenModeFromResult } from "./surface";
@@ -323,34 +323,23 @@ export async function runLines(
   // delivered. Do not expose the cached frame or hide a missing receipt
   // behind a successful automatic wait.
   const outcome = screenOutcomeOf(reply);
-  if (outcome !== "ran") {
-    if (
-      content.length !== lines.length ||
-      done.result.content.length !== paced.length ||
-      (outcome !== "stopped" && outcome !== "partly")
-    )
-      return unverified();
-    if (outcome === "partly") {
-      // A later refusal cannot undo New or the clicks that already ran. Keep
-      // the warning outside the receipt count so the partial result survives.
-      const partial = withLook(acted, content, undefined);
-      partial.content.push(warning);
-      return partial;
-    }
-    return withLook(acted, content, first);
+  if (
+    content.length !== lines.length ||
+    (outcome !== "ran" && outcome !== "stopped" && outcome !== "partly") ||
+    !matchesActForPicture(paced, done.result.content, outcome)
+  )
+    return unverified();
+  if (outcome === "partly") {
+    // A later refusal cannot undo New or the clicks that already ran. Keep
+    // the warning outside the receipt count so the partial result survives.
+    const partial = withLook(acted, content, undefined);
+    partial.content.push(warning);
+    return partial;
   }
+  if (outcome === "stopped") return withLook(acted, content, first);
   if (!first) return unverified();
   const seq = driveFrame(first);
-  if (
-    mode !== "drive" ||
-    seq === undefined ||
-    signal?.aborted ||
-    // Validate the whole dispatched batch before hiding automatic waits.
-    // A typed field report is valid only on its matching edit.
-    !confirmedAct(paced, { content: done.result.content, isError: done.isError }, mode)
-  ) {
-    return unverified();
-  }
+  if (mode !== "drive" || seq === undefined || signal?.aborted) return unverified();
 
   // Cancel through Pi so even a timed-out look completes its hooks and cannot update mode later.
   const receipt = receivedAt?.(first, started);

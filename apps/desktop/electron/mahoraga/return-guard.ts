@@ -3,6 +3,7 @@ import { notRunReason } from "../../contracts/held-step";
 import { parseScreenCommandLine } from "../../contracts/screen-command";
 import { screenOutcomeOf } from "../../contracts/screen-outcome";
 import {
+  freefallToolName,
   isOwnScreenTool,
   onlyPoints,
   SCREEN_DO,
@@ -10,6 +11,7 @@ import {
   type ScreenMode,
 } from "../../contracts/screen-tools";
 import type { Message } from "./captures";
+import { physicalKeys } from "./screen-keys";
 import { isPacingWait } from "./screen-pacing";
 import type { ToolCallClass } from "./surface";
 
@@ -371,6 +373,16 @@ function elementPress(command: string, echo: string) {
   return id >= 1 && id <= 100_000;
 }
 
+// Freefall can keep one line's comment and strip another's. Choose the echo per line.
+// Always parse the original: after unwrapping a shortcut a trailing backtick can be a key.
+function issuedCommand(line: string, part: ToolResultEvent["content"][number] | undefined) {
+  const text = straightQuotes(line);
+  const full = replayEcho(text);
+  const { echo, verb, args, display } = parseScreenCommandLine(text);
+  const kept = full && part?.type === "text" && part.text.startsWith(full + " (");
+  return { verb, args, display, command: echo, echo: kept ? full : echo };
+}
+
 /** Use the same whole-command check for replay and later frames. Never accept an "ok" on another
  * action, or a mixture of simulation and live input, as an acknowledgement. */
 export function confirmedAct(
@@ -379,17 +391,7 @@ export function confirmedAct(
   mode?: ScreenMode,
 ) {
   if (event.isError || lines.some((line) => /[\r\n]/.test(line))) return false;
-  // Freefall can keep one line's comment and strip another's. Choose just the
-  // echo per line, then verify the entire batch in the same mode. Always parse
-  // the original: after unwrapping a shortcut a trailing backtick can be a key.
-  const commands = lines.map((line, index) => {
-    const part = event.content[index];
-    const text = straightQuotes(line);
-    const full = replayEcho(text);
-    const { echo, verb, args } = parseScreenCommandLine(text);
-    const kept = full && part?.type === "text" && part.text.startsWith(full + " (");
-    return { verb, args, command: echo, echo: kept ? full : echo };
-  });
+  const commands = lines.map((line, index) => issuedCommand(line, event.content[index]));
   const expected = commands.map(({ echo }) => echo);
   if ((mode === "guide" || mode === "dry-run") && confirmed(expected, event.content, mode))
     return true;
@@ -448,18 +450,75 @@ function alignedRefusal(lines: readonly string[], event: ToolResultEvent) {
   let line = lines[index];
   // Only a refusal can omit a nested tool's automatic wait. Never credit a success this way.
   if (isPacingWait(index) && !last.text.startsWith(`${line} (`)) line = lines[index + 1];
+  return singleRefusal(line, last, event.toolName);
+}
+
+function singleRefusal(
+  line: string | undefined,
+  last: ToolResultEvent["content"][number],
+  toolName: string,
+) {
+  if (last.type !== "text") return false;
   if (!line || !last.text.startsWith(line)) return false;
   const status = last.text.slice(line.length);
   // One status, possibly containing the controller's nested "(not confirmed)".
   if (!/^ \((?:[^()\r\n\u2028\u2029]|\([^()\r\n\u2028\u2029]*\))*\)$/u.test(status)) return false;
   return (
     screenOutcomeOf({
-      toolName: event.toolName,
+      toolName,
       input: { lines: [line] },
       output: { content: [last] },
       status: "success",
     }) === "stopped"
   );
+}
+
+const MAX_STROKES = 6;
+
+/** For the post-action picture only. Unlike a terminal Return refusal this
+ * requires every dispatched line, including each inserted wait, in order. */
+export function matchesActForPicture(
+  lines: readonly string[],
+  content: ToolResultEvent["content"],
+  outcome: "ran" | "stopped" | "partly",
+) {
+  if (lines.length !== content.length) return false;
+  let refused = false;
+  let strokes = 0;
+  for (const [index, line] of lines.entries()) {
+    const part = content[index];
+    if (part?.type !== "text" || /[\r\n]/.test(line)) return false;
+    const { verb, args, echo, display } = issuedCommand(line, part);
+    const stroke =
+      verb === "drag" || (verb === "hold" && physicalKeys(verb, args).includes("mouse"));
+    if (stroke) strokes++;
+    // Direct dispatch stops on a hard denial. Only a drawing refusal or
+    // the drawing limit can be soft. After the seventh stroke only releases
+    // can run. The separate 40-move limit cannot fit in a 12-line call.
+    if (confirmedAct([line], { content: [part], isError: false })) {
+      if (strokes > MAX_STROKES && verb !== "release") return false;
+      continue;
+    }
+    if (!singleRefusal(echo, part, freefallToolName("act"))) return false;
+    const status = part.text.slice(echo.length);
+    // The controller checks a drawing's own limits first, even after the cap.
+    if (status.startsWith(" (not drawn:")) {
+      if (display !== "points" || verb === "point") return false;
+    } else if (stroke && strokes === MAX_STROKES + 1) {
+      if (status !== ` (skipped: more than ${MAX_STROKES} strokes in one turn)`) return false;
+    } else if (strokes > MAX_STROKES) {
+      if (status !== " (skipped: an earlier line went past the drawing limit)") return false;
+    } else if (
+      index !== lines.length - 1 ||
+      // Windows Start and planner-only named presses are not direct Mac input.
+      /^ \((?:not pressed:|not run:|skipped: (?:more than |an earlier line went past ))/.test(
+        status,
+      )
+    )
+      return false;
+    refused = true;
+  }
+  return refused === (outcome !== "ran");
 }
 
 /** One Pi request, shared by raw actions, screen_do and delegated work. Reserve first

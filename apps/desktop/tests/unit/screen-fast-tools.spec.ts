@@ -695,6 +695,116 @@ async function checkAfter(
   }
 }
 
+test("all-ok receipts cannot bypass the direct stroke limit for a later picture", async () => {
+  const strokes = Array.from({ length: 6 }, (_, i) => `drag ${i} 2 90 50`);
+  for (const extra of [[], ["drag 6 2 90 50"], ["hold mouse", "release all"]]) {
+    const lines = [...strokes, ...extra, "press cmd+n"];
+    let seq = 0;
+    const harness = await load("drive", "drive", (tool) =>
+      tool === "act" ? ack(lines) : frame(++seq),
+    );
+    const result = await harness.run("screen_do", { lines });
+    if (!extra.length) {
+      expect(harness.steps).toEqual(["act", "observe", "observe"]);
+      expect(result).toMatchObject({ pictures: 1, outcome: "ran" });
+    } else {
+      expect.soft(harness.steps).toEqual(["act", "observe"]);
+      expect.soft(result).toMatchObject({ pictures: 0, outcome: "unclear" });
+      expect.soft(result.texts.join(" ")).toMatch(/unverified.*do not repeat/i);
+    }
+  }
+});
+
+test("risky refusals require ordered receipts for every dispatch including pacing", async () => {
+  const shortcut = "press cmd+n";
+  const refused = shortcut + " (denied: not confirmed)";
+  const wrong = "click 10 20 (denied: not confirmed)";
+  const typed = EDIT + ' (ok, into textfield "Title")';
+  const wait = "wait 100 (ok)";
+  const burst = ["click 10 20", "click 30 40"];
+  const clicked = "click 10 20 (ok)";
+  const halted = "click 30 40 (denied: risk (not confirmed))";
+  const circle = "circle 40 50 12";
+  const notDrawn = circle + " (not drawn: drawing too fast (at most 4 in 1 s))";
+  const capped = " (skipped: more than 6 strokes in one turn)";
+  const skipped = " (skipped: an earlier line went past the drawing limit)";
+  const strokes = Array.from({ length: 6 }, (_, i) => `drag ${i} 2 90 50`);
+  const hold = "hold mouse";
+  const strokeBatch = [...strokes, hold, shortcut, "release all"];
+  const limited = [...ack(strokes), hold + capped];
+  for (const [lines, replies, outcome] of [
+    [[shortcut], [refused], "stopped"],
+    [["hotkey(cmd+n)"], ["hotkey cmd+n (denied: not confirmed)"], "stopped"],
+    [[shortcut], [wrong], "unclear"],
+    [[shortcut], [shortcut + " (ok) (denied: no)"], "unclear"],
+    [[shortcut], [refused + " (denied: no)"], "unclear"],
+    [[shortcut], [shortcut + " (not drawn: limit)"], "unclear"],
+    [
+      [shortcut],
+      [shortcut + " (not pressed: Start is already open, and the key would close it)"],
+      "unclear",
+    ],
+    [[shortcut], [shortcut + " (not run: unknown control)"], "unclear"],
+    [[shortcut], [shortcut + " (skipped: interrupted)"], "stopped"],
+    [[shortcut], [shortcut + skipped], "unclear"],
+    [[shortcut], [shortcut + capped], "unclear"],
+    [burst, [wrong, "click 30 40 (ok)"], "unclear"],
+    [burst, [wrong, halted], "unclear"],
+    [burst, ["click 10 20 (skipped: interrupted)", "click 30 40 (ok)"], "unclear"],
+    [burst, [clicked, "click 30 40 (not drawn: limit)"], "unclear"],
+    [[circle, shortcut], [notDrawn, shortcut + " (ok)"], "partly"],
+    [[circle, shortcut], [circle + " (denied: not confirmed)", shortcut + " (ok)"], "unclear"],
+    [strokeBatch, [...limited, shortcut + skipped, "release all (ok)"], "partly"],
+    [[...strokes, hold, circle, shortcut], [...limited, notDrawn, shortcut + skipped], "partly"],
+    [[...strokes, hold, circle, shortcut], [...limited, notDrawn, shortcut + " (ok)"], "unclear"],
+    [strokeBatch, [...limited, shortcut + " (not drawn: limit)", "release all (ok)"], "unclear"],
+    [
+      [...strokes, hold, "release mouse", shortcut],
+      [...limited, "release mouse" + skipped, shortcut + skipped],
+      "partly",
+    ],
+    [strokeBatch, [...limited, shortcut + " (ok)", "release all (ok)"], "unclear"],
+    [burst, [clicked, halted], "partly"],
+    [burst, [halted, clicked], "unclear"],
+    [burst, [clicked, wrong], "unclear"],
+    [burst, ["click 10 20 (ok, into textarea)", halted], "unclear"],
+    [burst, [halted, wrong], "unclear"],
+    [[EDIT, shortcut], [typed, wait, refused], "partly"],
+    [[EDIT, shortcut], [typed, refused], "unclear"],
+    [[EDIT, shortcut], [typed, wait, wrong], "unclear"],
+    [[EDIT, shortcut], [typed, "wait 200 (ok)", refused], "unclear"],
+  ] as const) {
+    const { calls, result } = await checkAfter([...lines], [...replies]);
+    const step = {
+      toolName: "screen_do",
+      input: { lines },
+      output: result,
+      status: "success",
+    } as const;
+    const label = replies.join("; ");
+    expect.soft(calls, label).toEqual([
+      ["act", 0],
+      ["observe", POST_ACT_SETTLE_MS],
+    ]);
+    expect.soft(screenOutcomeOf(step), label).toBe(outcome);
+    expect
+      .soft(
+        result.content.some((part) => part.type === "image"),
+        label,
+      )
+      .toBe(outcome === "stopped");
+    const texts = result.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    expect
+      .soft(
+        texts.some((text) => /unverified.*do not repeat/i.test(text)),
+        label,
+      )
+      .toBe(outcome !== "stopped");
+    const shown = replies.filter((text) => text !== wait);
+    expect.soft(texts.slice(0, shown.length), label).toEqual(shown);
+  }
+});
+
 test("a single exact Drive focus denial checks once without a settle", async () => {
   const { calls, result } = await checkAfter([EDIT], [denied(EDIT)]);
   expect(calls).toEqual([

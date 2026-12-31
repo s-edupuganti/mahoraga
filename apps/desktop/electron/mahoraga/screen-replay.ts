@@ -52,6 +52,7 @@ function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): st
 // from another call, an element number or an intervening action.
 function mouseDowns(lines: ReturnType<typeof parseScreenCommandLine>[]) {
   const downs: string[] = [];
+  const gestures: string[] = [];
   let moved: string | undefined;
   for (const command of lines) {
     const { verb, args, display } = command;
@@ -60,13 +61,19 @@ function mouseDowns(lines: ReturnType<typeof parseScreenCommandLine>[]) {
       moved = pixelPair(args);
       continue;
     }
-    if (isClick(verb) || verb === "drag") {
-      const down = pixelPair(args);
-      if (down) downs.push(down);
-    } else if (verb === "hold" && moved && pressesTarget(command)) downs.push(moved);
+    const down =
+      verb === "hold" && pressesTarget(command)
+        ? moved
+        : verb === "drag"
+          ? pixelPair(args)
+          : position(command);
+    if (down) {
+      downs.push(down);
+      if (!isClick(verb)) gestures.push(down);
+    }
     moved = undefined;
   }
-  return downs;
+  return { downs, gestures };
 }
 
 function pixelPair(args: string) {
@@ -84,10 +91,17 @@ function pixelPair(args: string) {
 
 /** A repeat of the sequence, or one more press on its final control. A pair of menu clicks
  * alone isn't enough to single out a final control. Ordinary single clicks never arm this. */
-function repeated(prior: readonly string[], clicks: readonly string[]): boolean {
-  // A single saved target came from a separate approval after a document change.
-  if (clicks.length === 1)
-    return (prior.length === 1 || new Set(prior).size >= 3) && clicks[0] === prior.at(-1);
+function repeated(
+  prior: readonly string[],
+  clicks: readonly string[],
+  gestures: readonly string[] = [],
+): boolean {
+  // Preserve ordinary multi-click navigation. A drag or mapped hold directly
+  // on the protected target still presses it, even among unrelated clicks.
+  const final = prior.at(-1);
+  const targets = clicks.length === 1 ? clicks : gestures;
+  if (final && targets.includes(final) && (prior.length === 1 || new Set(prior).size >= 3))
+    return true;
   // A stale image can prompt the model to redo only the tail of the batch.
   const tail = prior.slice(-3);
   return (
@@ -128,10 +142,11 @@ export function checkReplay(
     }
   }
   // Keep the literal comparison too: an extra drag must not hide a click retry.
-  const repeats =
-    previous &&
-    "clicks" in previous &&
-    (repeated(previous.clicks, clicks) || repeated(previous.clicks, mouseDowns(lines)));
+  let repeats = false;
+  if (previous && "clicks" in previous) {
+    const { downs, gestures } = mouseDowns(lines);
+    repeats = repeated(previous.clicks, clicks) || repeated(previous.clicks, downs, gestures);
+  }
   return {
     ...(repeats ? { reason: "may repeat an earlier click or batch" } : {}),
     ...(mode !== "background" && (document || clicks.length > 1) ? { next } : {}),
