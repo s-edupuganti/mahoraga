@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import type { ComposerAttachment, StartThreadInput } from "../../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../../contracts/ipc";
 import { draftSaveDelay } from "../../conversation/hooks/use-composer-draft-sync";
@@ -11,23 +11,38 @@ export type NewThreadPage = Omit<StartThreadInput, "draftId"> & {
 
 type Message = Pick<NewThreadPage, "prompt" | "attachments">;
 
-const isBlank = (page: Message) => !page.prompt.trim() && page.attachments.length === 0;
+export const isBlank = (page: Message) => !page.prompt.trim() && page.attachments.length === 0;
 const isSame = (one: Message, other: Message) =>
   one.prompt === other.prompt && one.attachments === other.attachments;
 
+interface Draft {
+  readonly id: string;
+  kept: boolean;
+  /** Those that main has already. */
+  attachments?: unknown;
+  /** What a thread was being started with when this was written instead. */
+  insteadOf?: string | undefined;
+}
+const newDraft = (insteadOf?: string): Draft => ({
+  id: crypto.randomUUID(),
+  kept: false,
+  insteadOf,
+});
+
 /**
- * Keeps what is on the New thread page until it is sent or cleared. `latest` is read when it is
- * saved, so an edit that React has not shown yet counts too.
+ * Keeps what is on the New thread page until it is sent or cleared. Everything here reads
+ * `pageRef`, which has an edit before React shows it. `page` only tells when to save.
  */
 export function useNewThreadDraft(
   api: PiDesktopApi | undefined,
   page: NewThreadPage,
-  latest: () => NewThreadPage,
+  pageRef: RefObject<NewThreadPage>,
 ) {
-  const draftRef = useRef<{ id: string; kept: boolean; attachments?: unknown } | null>(null);
-  draftRef.current ??= { id: crypto.randomUUID(), kept: false };
-  const latestRef = useRef(latest);
-  latestRef.current = latest;
+  const draftRef = useRef<Draft | null>(null);
+  draftRef.current ??= newDraft();
+  /** Another object for each message on the page, for whatever takes a while to know its own. */
+  const messageRef = useRef({});
+  const questionRef = useRef(0);
   /** What a thread is being started with. Only what is written on since then is still a draft. */
   const startedRef = useRef<Message | undefined>(undefined);
   const unsavedSinceRef = useRef<number | undefined>(undefined);
@@ -37,23 +52,32 @@ export function useNewThreadDraft(
   const save = useCallback(() => {
     window.clearTimeout(timerRef.current);
     if (!api || unsavedSinceRef.current === undefined) return;
-    const { attachments, ...rest } = latestRef.current();
+    const { attachments, ...rest } = pageRef.current;
     if (!rest.rootWorkspaceId) return;
     unsavedSinceRef.current = undefined;
     if (startedRef.current) {
       if (isSame(startedRef.current, { ...rest, attachments })) return;
       // The first one goes once it is sent, and must not take this with it.
       startedRef.current = undefined;
-      draftRef.current = { id: crypto.randomUUID(), kept: false };
+      draftRef.current = newDraft(draftRef.current!.id);
     }
     const draft = draftRef.current!;
     const blank = isBlank({ ...rest, attachments });
-    if (blank && !draft.kept) return;
+    const { insteadOf } = draft;
+    if (blank && !draft.kept && !insteadOf) return;
     const same = draft.attachments === attachments;
     draft.kept = !blank;
     draft.attachments = attachments;
     const saving = api
-      .saveNewThreadDraft({ ...rest, draftId: draft.id, ...(same ? {} : { attachments }) })
+      .saveNewThreadDraft({
+        ...rest,
+        draftId: draft.id,
+        ...(same ? {} : { attachments }),
+        ...(insteadOf ? { insteadOf } : {}),
+      })
+      .then(() => {
+        draft.insteadOf = undefined;
+      })
       .catch((error: unknown) => {
         // The next save has to bring everything, and to clear what may be there.
         draft.kept = true;
@@ -62,7 +86,7 @@ export function useNewThreadDraft(
       })
       .finally(() => savingRef.current.delete(saving));
     savingRef.current.add(saving);
-  }, [api]);
+  }, [api, pageRef]);
 
   useEffect(() => {
     if (isBlank(page) && !draftRef.current?.kept) return undefined;
@@ -91,43 +115,55 @@ export function useNewThreadDraft(
       save,
       /** Returns the id of what a thread is being started with. */
       start: (sent: Message): string => {
-        if (isSame(sent, latestRef.current())) save();
+        if (isSame(sent, pageRef.current)) save();
         startedRef.current = sent;
         return draftRef.current!.id;
       },
+      /** The page is a draft like any other again. Saved now, so that main drops older words. */
       notStarted: () => {
+        if (startedRef.current && isSame(startedRef.current, pageRef.current))
+          startedRef.current = undefined;
+        unsavedSinceRef.current ??= performance.now();
+        save();
         startedRef.current = undefined;
       },
       /** Whether the page has more than the thread was started with. If so, that is kept. */
       keepMore: (): boolean => {
-        if (startedRef.current && isSame(startedRef.current, latestRef.current())) return false;
+        if (startedRef.current && isSame(startedRef.current, pageRef.current)) return false;
         unsavedSinceRef.current ??= performance.now();
         save();
         return true;
       },
-      isBlank: () => isBlank(latestRef.current()),
+      message: (): object => messageRef.current,
       /** What is on the page from now on is another message. */
       startAnother: () => {
         window.clearTimeout(timerRef.current);
         unsavedSinceRef.current = undefined;
         startedRef.current = undefined;
-        draftRef.current = { id: crypto.randomUUID(), kept: false };
+        draftRef.current = newDraft();
+        messageRef.current = {};
+        questionRef.current += 1;
+      },
+      /** The person chose something on the blank page, so no kept message comes on top of it. */
+      keepPage: () => {
+        questionRef.current += 1;
       },
       /** A kept message that no window shows. `show` puts it on the page. */
       bringBack: async (
         from: Parameters<PiDesktopApi["takeNewThreadDraft"]>[0],
         show: (kept: NewThreadPage, attachmentsUnread: boolean) => void,
       ): Promise<void> => {
-        const before = draftRef.current;
+        const question = (questionRef.current += 1);
         const kept = await api?.takeNewThreadDraft(from);
-        // Something was typed or opened meanwhile. The next save gives the other one back.
-        if (!kept?.draftId || draftRef.current !== before || !isBlank(latestRef.current())) return;
+        // Something was typed, chosen or asked since. The next save gives this one back.
+        if (!kept?.draftId || questionRef.current !== question || !isBlank(pageRef.current)) return;
         const { draftId: id, prompt = "", attachments = [], ...rest } = kept;
         // Also when none could be read: a save leaves out what is the same, so main keeps them.
         draftRef.current = { id, kept: true, attachments };
+        messageRef.current = {};
         show({ ...rest, prompt, attachments }, kept.attachments === undefined);
       },
     }),
-    [api, save],
+    [api, pageRef, save],
   );
 }

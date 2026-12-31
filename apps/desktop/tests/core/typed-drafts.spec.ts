@@ -3,10 +3,12 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   clickSession,
+  commitAllInGitRepo,
   createNamedThread,
   dropFilesOnComposer,
   emitTestSessionEvents,
   getDesktopState,
+  initGitRepo,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -23,6 +25,12 @@ const fresh = (window: Page) => window.getByTestId("new-thread-composer");
 const folderOf = (window: Page) => window.locator(".new-thread__workspace option:checked");
 const badge = (window: Page, index: number) =>
   window.locator(".new-thread__hint .model-selector__badge").nth(index);
+
+interface Kept {
+  readonly prompt: string;
+  readonly attachmentsIn?: string;
+  readonly savedAt: number;
+}
 
 /** One Mac with its folders, on which the app is opened again and again. */
 async function mac(...names: readonly string[]) {
@@ -76,12 +84,14 @@ async function mac(...names: readonly string[]) {
     /** Everything kept of new threads that were not started. */
     kept: () =>
       readdir(join(userDataDir, "new-thread-drafts"), { recursive: true }).catch(() => []),
+    /** Those that are whole. A folder can be on its way in or out while this looks. */
     drafts: async () => {
       const root = join(userDataDir, "new-thread-drafts");
-      const texts = (await readdir(root)).map((id) =>
-        readFile(join(root, id, "draft.json"), "utf8"),
+      const ids = await readdir(root).catch(() => []);
+      const texts = await Promise.all(
+        ids.map((id) => readFile(join(root, id, "draft.json"), "utf8").catch(() => "")),
       );
-      return (await Promise.all(texts)).map((text) => JSON.parse(text) as { savedAt: number });
+      return texts.filter(Boolean).map((text) => JSON.parse(text) as Kept);
     },
   };
 }
@@ -99,6 +109,46 @@ async function pick(window: Page, index: number, label: string): Promise<void> {
     .filter({ hasText: label })
     .first()
     .click();
+}
+
+/** Holds back main's answer about a kept message, until the page is told to go on. */
+async function holdKeptMessage(harness: DesktopHarness): Promise<() => Promise<void>> {
+  await harness.electronApp.evaluate(({ ipcMain }) => {
+    type Handler = (...args: unknown[]) => unknown;
+    const handlers = (ipcMain as typeof ipcMain & { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers;
+    const channel = "pi-gui:take-new-thread-draft";
+    const take = handlers.get(channel)!;
+    const wait = new Promise<void>((done) => {
+      (globalThis as { goOn?: () => void }).goOn = done;
+    });
+    handlers.set(channel, async (...args) => {
+      const kept = await take(...args);
+      await wait;
+      return kept;
+    });
+  });
+  return () => harness.electronApp.evaluate(() => (globalThis as { goOn?: () => void }).goOn!());
+}
+
+/** Holds back the decoding of pictures that are added from now on. */
+async function holdDecoding(window: Page): Promise<() => Promise<void>> {
+  await window.evaluate(() => {
+    const page = globalThis as unknown as { Image: new () => HTMLImageElement; goOn: () => void };
+    const Real = page.Image;
+    const held: (() => void)[] = [];
+    page.Image = function () {
+      const image = new Real();
+      const { set } = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+      const hold = (src: string) => held.push(() => set!.call(image, src));
+      return Object.defineProperty(image, "src", { set: hold });
+    } as unknown as typeof Real;
+    page.goOn = () => {
+      page.Image = Real;
+      held.forEach((decode) => decode());
+    };
+  });
+  return () => window.evaluate(() => (globalThis as unknown as { goOn: () => void }).goOn());
 }
 
 async function kill(harness: DesktopHarness): Promise<void> {
@@ -396,18 +446,23 @@ test("a first message whose folder is gone waits for a person to choose another"
 
 test("a first message that never arrived is not taken for a later one that did", async () => {
   test.setTimeout(90_000);
-  const { answers, open, kept } = await mac("swallowed");
+  const { answers, folders, open, kept } = await mac("swallowed");
+  const notes = join(folders[0]!, "notes.txt");
+  await writeFile(notes, "notes");
   // The person's own extension answers the first message itself, so Pi never saves it.
   const server = await answers(
     { text: "Answered." },
     `export default (pi) => pi.on("input", ({ text }) =>
-      text.includes("swallowed") ? { action: "handled" } : undefined);`,
+      text.endsWith("This one is swallowed") && !text.includes("through")
+        ? { action: "handled" }
+        : undefined);`,
   );
   let harness = await open();
   try {
     let window = await harness.firstWindow();
     await openNewThread(window);
-    await pasteTinyPng(window, "shot.png", "new-thread-composer");
+    await dropFilesOnComposer(window, [notes], "new-thread-composer-surface");
+    await expect(window.locator(".composer-attachment")).toHaveCount(1);
     await fresh(window).fill("This one is swallowed");
     await window.getByRole("button", { name: "Start thread" }).click();
     const composer = window.getByTestId("composer");
@@ -416,7 +471,10 @@ test("a first message that never arrived is not taken for a later one that did",
     // The app waits for an answer that this extension never lets Pi begin.
     await stop.click();
     await expect(stop).toHaveCount(0);
-    await composer.fill("A different one gets through");
+    // The same file, and words that end in the same way.
+    await dropFilesOnComposer(window, [notes], "composer-surface");
+    await expect(window.locator(".composer-attachment")).toHaveCount(1);
+    await composer.fill("Another one gets through: This one is swallowed");
     await composer.press("Enter");
     await expect(window.getByTestId("transcript")).toContainText("Answered.");
     await expect(stop).toHaveCount(0);
@@ -495,3 +553,173 @@ for (const leaves of [false, true]) {
     }
   });
 }
+
+test("a picture that is ready late does not land on another message", async () => {
+  test.setTimeout(60_000);
+  const { open, drafts } = await mac("first", "second");
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    await openNewThread(window);
+    await window.locator(".new-thread__workspace").selectOption({ label: "first" });
+    await fresh(window).fill("Words for the first");
+    // Neither folder has a thread yet, so both have a "+".
+    const plus = (folder: string) =>
+      window.getByRole("button", { name: `New thread in ${folder}` });
+    await plus("second").click();
+    await expect(fresh(window)).toHaveValue("");
+    await fresh(window).fill("Words for the second");
+    let goOn = await holdDecoding(window);
+    await pasteTinyPng(window, "shot.png", "new-thread-composer");
+    await plus("first").click();
+    await expect(fresh(window)).toHaveValue("Words for the first");
+    await goOn();
+    await expect(window.locator(".new-thread")).toContainText("was not ready before");
+    await expect(window.locator(".composer-attachment")).toHaveCount(0);
+
+    // On its own message it is welcome, also when words and folder were changed meanwhile.
+    goOn = await holdDecoding(window);
+    await pasteTinyPng(window, "shot.png", "new-thread-composer");
+    await fresh(window).fill("Newer words");
+    await window.locator(".new-thread__workspace").selectOption({ label: "second" });
+    await goOn();
+    await expect(window.locator(".composer-attachment")).toHaveCount(1);
+    await harness.close();
+    const kept = (await drafts()).map(({ prompt, attachmentsIn }) => [prompt, !!attachmentsIn]);
+    expect(kept.sort()).toEqual([
+      ["Newer words", true],
+      ["Words for the second", false],
+    ]);
+
+    harness = await open();
+    window = await harness.firstWindow();
+    await openNewThread(window);
+    await expect(fresh(window)).toHaveValue("Newer words");
+    await expect(window.locator(".composer-attachment")).toHaveCount(1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a kept message does not come on top of what a person chose meanwhile", async () => {
+  test.setTimeout(90_000);
+  const { open, drafts } = await mac("first", "second");
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    await createNamedThread(window, "Old thread", { workspaceName: "second" });
+    await openNewThread(window);
+    await window.locator(".new-thread__workspace").selectOption({ label: "first" });
+    await fresh(window).fill("Words for the first");
+    for (const chosen of ["a folder", "words"] as const) {
+      await selectSession(window, "Old thread");
+      await harness.close();
+      harness = await open();
+      window = await harness.firstWindow();
+      await expect(window.locator(".chat-header__title")).toHaveText("Old thread");
+      const goOn = await holdKeptMessage(harness);
+      await openNewThread(window);
+      await expect(fresh(window)).toHaveValue("");
+      const folder = window.locator(".new-thread__workspace");
+      if (chosen === "words") await fresh(window).fill("Typed at once");
+      else {
+        await folder.selectOption({ label: "first" });
+        await folder.selectOption({ label: "second" });
+      }
+      await goOn();
+      // The answer is there once a question that was asked after it is answered.
+      await window.evaluate(() => globalThis.window.piApp!.getState());
+      await expect(folderOf(window)).toHaveText("second");
+      await expect(fresh(window)).toHaveValue(chosen === "words" ? "Typed at once" : "");
+    }
+    await harness.close();
+    expect((await drafts()).map(({ prompt }) => prompt).sort()).toEqual([
+      "Typed at once",
+      "Words for the first",
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+for (const how of ["changed", "cleared", "changed, and the page left"] as const)
+  test(`when a start fails, only the newer words stay: ${how}`, async () => {
+    test.setTimeout(60_000);
+    const { folders, open, drafts, kept } = await mac("repository");
+    const folder = folders[0]!;
+    const goOn = join(folder, ".git", "go-on");
+    await writeFile(join(folder, "a.txt"), "a");
+    await initGitRepo(folder);
+    await commitAllInGitRepo(folder, "a");
+    // Git waits here while it makes the worktree, and is then stopped.
+    const hook = `#!/bin/sh\nwhile [ ! -e "${goOn}" ]; do sleep 0.05; done\nkill $PPID\n`;
+    await writeFile(join(folder, ".git", "hooks", "post-checkout"), hook, { mode: 0o755 });
+    let harness = await open();
+    try {
+      let window = await harness.firstWindow();
+      await openNewThread(window);
+      await window.getByRole("button", { name: "Worktree", exact: true }).click();
+      await fresh(window).fill("The older words");
+      await window.getByRole("button", { name: "Start thread" }).click();
+      const newer = how === "cleared" ? "" : "The newer words";
+      await fresh(window).fill(newer);
+      if (newer) await expect.poll(async () => (await drafts()).length).toBe(2);
+      if (how.endsWith("left")) {
+        await window
+          .locator(".sidebar")
+          .getByRole("button", { name: "New thread", exact: true })
+          .click();
+        await expect(fresh(window)).toHaveValue(newer);
+      }
+      await writeFile(goOn, "");
+      if (newer)
+        await expect
+          .poll(async () => (await drafts()).map(({ prompt }) => prompt))
+          .toEqual([newer]);
+      else await expect.poll(kept).toEqual([]);
+      await expect(fresh(window)).toHaveValue(newer);
+      await harness.close();
+
+      harness = await open();
+      window = await harness.firstWindow();
+      await openNewThread(window);
+      await expect(fresh(window)).toHaveValue(newer);
+    } finally {
+      await harness.close();
+    }
+  });
+
+test("a picked folder that is ready late does not take a kept message along", async () => {
+  const { folders, open, drafts } = await mac("first", "picked");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Old thread", { workspaceName: "first" });
+    await openNewThread(window);
+    await window.locator(".new-thread__workspace").selectOption({ label: "first" });
+    await fresh(window).fill("Words for the first");
+    await selectSession(window, "Old thread");
+    const id = await window.evaluate(async () => {
+      const app = globalThis.window.piApp!;
+      const { id } = (await app.getState()).workspaces.find(({ name }) => name === "picked")!;
+      await app.removeWorkspace(id);
+      return id;
+    });
+    // The person picks it, but goes on before the app has it.
+    await harness.electronApp.evaluate(({ BrowserWindow }, id) => {
+      BrowserWindow.getAllWindows()[0]!.webContents.send("pi-gui:workspace-picked", id);
+    }, id);
+    await window.evaluate(() => globalThis.window.piApp!.setActiveView("new-thread"));
+    await expect(fresh(window)).toHaveValue("");
+    await selectSession(window, "Old thread");
+    await window.evaluate(() => globalThis.window.piApp!.setActiveView("new-thread"));
+    await expect(fresh(window)).toHaveValue("Words for the first");
+    await window.evaluate((path) => globalThis.window.piApp!.addWorkspacePath(path), folders[1]!);
+    await expect(window.locator(".new-thread__workspace option")).toHaveCount(2);
+    await expect(folderOf(window)).toHaveText("first");
+    await harness.close();
+    expect(await drafts()).toHaveLength(1);
+  } finally {
+    await harness.close();
+  }
+});
