@@ -66,7 +66,7 @@ async function smallDisk() {
 }
 
 /** A thread in which one message was answered, with everything the app saves on a small disk. */
-async function openThread() {
+async function openThread(extension?: string) {
   const disk = await smallDisk();
   const userDataDir = join(disk.at, "app");
   const agentDir = join(userDataDir, "agent");
@@ -96,6 +96,10 @@ async function openThread() {
       },
     }),
   );
+  if (extension) {
+    await mkdir(join(agentDir, "extensions"), { recursive: true });
+    await writeFile(join(agentDir, "extensions", "test.js"), extension);
+  }
   const launch = () =>
     launchDesktop(userDataDir, {
       agentDir,
@@ -109,8 +113,11 @@ async function openThread() {
   const sentRows = () => window.getByTestId("transcript").locator(".timeline-item--user");
   return {
     disk,
+    rows: sentRows,
     window: () => window,
     box,
+    /** A file on the disk with room, for an extension to look at. */
+    signal: join(workspace, "go"),
     /** How often the model was asked, and what it was told of the person's messages the last time. */
     asked: () => asked().length,
     told: () =>
@@ -363,6 +370,96 @@ test("a message that the model has is not back in the box after a force quit", a
     await thread.start();
     await thread.expectSent(["First", "Second"]);
     expect(thread.asked()).toBe(2);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("of two messages with the same words at once, one is sent and the other stays in the box", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread();
+  try {
+    await thread.askFirst();
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    thread.whenAsked(async () => {
+      await answered;
+      return LONG;
+    });
+    await thread.window().evaluate(() => {
+      const { piApp } = window as unknown as {
+        piApp: { submitComposer(text: string): Promise<unknown> };
+      };
+      void piApp.submitComposer("Second");
+      void piApp.submitComposer("Second");
+    });
+    await expect
+      .poll(async () => (await getDesktopState(thread.window())).composerDraft)
+      .toBe("Second");
+    await expect.poll(thread.asked).toBe(2);
+    answer();
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    await idle(thread.window());
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
+    expect((await getDesktopState(thread.window())).composerDraft).toBe("Second");
+
+    await thread.quit();
+    await thread.start();
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
+    await expect(thread.box()).toHaveValue("Second");
+    expect(thread.asked()).toBe(2);
+    expect(thread.told()).toEqual(["First", "Second"]);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("a message that was not sent comes back beside what was typed since", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  // It holds the second message until there is a file, and forbids Pi to leave a message.
+  const thread = await openThread(`
+    const { existsSync } = require("node:fs");
+    module.exports = (pi) => {
+      pi.on("session_before_tree", () => ({ cancel: true }));
+      pi.on("before_agent_start", async ({ prompt }, { cwd }) => {
+        while (prompt.includes("Second") && !existsSync(cwd + "/go"))
+          await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+  `);
+  try {
+    const attached = () => thread.window().locator(".composer-attachment");
+    await thread.askFirst();
+    await thread.attach();
+    await thread.box().fill("Second");
+    await thread.allowMessages(false);
+    await thread.box().press("Enter");
+    await expect(thread.box()).toHaveValue("");
+    await expect(attached()).toHaveCount(0);
+    await thread.attach();
+    await thread.box().fill("Later");
+    await thread.boxIsSaved("Later");
+    await writeFile(thread.signal, "");
+    await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expect(thread.box()).toHaveValue("Second\n\nLater");
+    await expect(attached()).toHaveCount(4);
+    await expect(thread.rows()).toHaveText([/First$/]);
+    await thread.boxIsSaved("Second\n\nLater");
+
+    await thread.allowMessages(true);
+    await thread.quit();
+    await thread.start();
+    await expect(thread.box()).toHaveValue("Second\n\nLater");
+    await expect(attached()).toHaveCount(4);
+    await expect(thread.window().locator(".composer-attachment")).toHaveCount(4);
+    await expect(thread.rows()).toHaveText([/First$/]);
+    expect(thread.asked()).toBe(1);
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    expect(thread.asked()).toBe(2);
+    expect(thread.told()).toEqual(["First", "Second"]);
   } finally {
     await thread.close();
   }

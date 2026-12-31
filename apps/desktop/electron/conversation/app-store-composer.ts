@@ -620,14 +620,24 @@ async function submitComposerToSession(
       // The command path cleared the shown draft before sending, so hand the text back there too.
       store.setComposerDraftForSession(sessionRef, textInput, "command");
     } else if (textInput) {
-      store.conversationState.composerDraftsBySession.set(key, textInput);
+      // It comes back before what was written since, and does not replace it.
+      const since = store.conversationState.composerDraftsBySession.get(key);
+      store.conversationState.composerDraftsBySession.set(
+        key,
+        since && since !== textInput ? `${textInput}\n\n${since}` : textInput,
+      );
     }
     if (attachments.length > 0) {
+      const since = store.conversationState.composerAttachmentsBySession.get(key) ?? [];
+      const returned = [
+        ...attachments,
+        ...since.filter(({ id }) => !attachments.some((attachment) => attachment.id === id)),
+      ];
       store.conversationState.composerAttachmentsBySession.set(
         key,
-        cloneComposerAttachments(attachments),
+        cloneComposerAttachments(returned),
       );
-      await store.persistComposerAttachments(key, attachments).catch((failure: unknown) => {
+      await store.persistComposerAttachments(key, returned).catch((failure: unknown) => {
         console.error("[composer] saving the attachments in the box failed", failure);
       });
     }

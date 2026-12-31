@@ -60,7 +60,11 @@ async function setUp(t: TestContext, extension?: ExtensionFactory) {
   await writeFile(join(agentDir, "auth.json"), "{}");
   await writeFile(
     join(agentDir, "settings.json"),
-    JSON.stringify({ packages: [], compaction: { enabled: false, keepRecentTokens: 1 }, cacheWarming: "off" }),
+    JSON.stringify({
+      packages: [],
+      compaction: { enabled: false, keepRecentTokens: 1 },
+      cacheWarming: "off",
+    }),
   );
   await writeFile(
     join(agentDir, "models.json"),
@@ -299,7 +303,10 @@ await test("a message is not sent when a turn that something else started comes 
       if (!interrupt) return;
       interrupt = false;
       const before = asked.length;
-      pi.sendMessage({ customType: "note", content: "Note", display: false }, { triggerTurn: true });
+      pi.sendMessage(
+        { customType: "note", content: "Note", display: false },
+        { triggerTurn: true },
+      );
       await until(() => asked.length > before);
     });
   });
