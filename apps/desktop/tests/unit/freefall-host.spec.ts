@@ -1,13 +1,20 @@
-import { renameSync } from "node:fs";
+import { ChildProcess } from "node:child_process";
+import { existsSync, readFileSync, renameSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { mock } from "node:test";
 import { runInNewContext } from "node:vm";
 import { expect, test } from "@playwright/test";
+import { runHelper } from "../../electron/freefall/choices";
 import { FreefallCompanion } from "../../electron/freefall/companion";
-import { createFreefallHost, QUIT_SCRIPT } from "../../electron/freefall/host";
+import {
+  createFreefallHost,
+  freefallPython,
+  QUIT_SCRIPT,
+  type FreefallHost,
+} from "../../electron/freefall/host";
 
 let home: string;
 let servers: Server[] = [];
@@ -1061,4 +1068,334 @@ test("quitting an app that is not open ends without an error on a real Mac", asy
   test.skip(process.platform !== "darwin", "asks macOS for its running programs");
   const appPath = join(home, "Freefall.app");
   await createFreefallHost({ home, appPath }).quit(appPath);
+});
+
+test.describe("macOS's own programs", () => {
+  // Small scripts stand in for them, so the real Freefall and its settings are never touched. The
+  // clock is the test's own; the scripts are real programs that end only when told or killed.
+  // The runner's own time limit runs on that clock too, so it has to be longer than ours.
+  test.describe.configure({ timeout: 600_000 });
+  test.beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
+  test.afterEach(() => {
+    mock.timers.reset();
+    mock.restoreAll();
+    for (const { pid } of ran()) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+  });
+
+  const YES = "echo 1";
+  const NO = "exit 1";
+  const HANGS = "exec sleep 600";
+  const IGNORES_THE_END = "trap '' TERM; exec sleep 600";
+  const later = (answer: string) => `while [ ! -e "$HERE/go" ]; do sleep 0.02; done; ${answer}`;
+  const go = () => writeFile(join(home, "go"), "");
+  /** What was started, in order. */
+  function ran() {
+    const file = join(home, "ran");
+    if (!existsSync(file)) return [];
+    const lines = readFileSync(file, "utf8").trim().split("\n");
+    return lines.map((line) => {
+      const [name = "", pid, what = "", , key = ""] = line.split(" ");
+      return { name, pid: Number(pid), what: name === "defaults" ? `${what} ${key}` : name };
+    });
+  }
+  const names = () => ran().map(({ name }) => name);
+  function isAlive(pid: number) {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  }
+  /** `setTimeout` is held, that of the test runner too, so this keeps its own time. */
+  async function until(done: () => boolean) {
+    const end = Date.now() + 20_000;
+    while (!done()) {
+      if (Date.now() > end) throw new Error(`Still waiting after ${names().join(", ")}`);
+      await new Promise((next) => setImmediate(next));
+    }
+  }
+  async function program(name: string, does: string) {
+    const file = join(home, `${name}.new`);
+    const log = `echo "${name} $$ $1 $2 $3" >> "$HERE/ran"`;
+    await writeFile(file, `#!/bin/sh\nHERE='${home}'\n${log}\n${does}\n`, { mode: 0o755 });
+    await rename(file, join(home, name));
+  }
+  const run: typeof runHelper = (file, args, limitMs) =>
+    runHelper(join(home, basename(file)), args, limitMs);
+  /** Freefall is open, closes when asked, and has settings, unless a program is given. */
+  async function mac(programs: Record<string, string> = {}) {
+    const all = {
+      pgrep: '[ ! -e "$HERE/closed" ]',
+      osascript: 'touch "$HERE/closed"',
+      open: 'rm -f "$HERE/closed"',
+      defaults: YES,
+      ...programs,
+    };
+    for (const [name, does] of Object.entries(all)) await program(name, does);
+    const appPath = join(home, "Freefall.app");
+    await mkdir(join(freefallPython(appPath), ".."), { recursive: true });
+    await writeFile(freefallPython(appPath), "");
+    return { host: createFreefallHost({ home, appPath, run }), appPath };
+  }
+  /** Follows a call without waiting for it. */
+  function follow(call: Promise<unknown>) {
+    const followed: { ended: boolean; value?: unknown; error?: Error } = { ended: false };
+    call.then(
+      (value) => Object.assign(followed, { ended: true, value }),
+      (error: Error) => Object.assign(followed, { ended: true, error }),
+    );
+    return followed;
+  }
+
+  type Call = (host: FreefallHost, appPath: string) => Promise<unknown>;
+  const calls: {
+    readonly call: string;
+    readonly program: string;
+    readonly limit: number;
+    readonly run: Call;
+    readonly onTime: unknown;
+    /** What the caller is told, or nothing when the call just ends. */
+    readonly refuses?: RegExp;
+  }[] = [
+    {
+      call: "isRunning",
+      program: "pgrep",
+      limit: 10_000,
+      run: (host, appPath) => host.isRunning(appPath),
+      onTime: true,
+      refuses: /did not say whether Freefall is open/,
+    },
+    {
+      call: "launch",
+      program: "open",
+      limit: 60_000,
+      run: (host, appPath) => host.launch(appPath),
+      onTime: undefined,
+    },
+    {
+      call: "quit",
+      program: "osascript",
+      limit: 30_000,
+      run: (host, appPath) => host.quit(appPath),
+      onTime: undefined,
+      refuses: /did not answer in time/,
+    },
+    {
+      call: "made",
+      program: "defaults",
+      limit: 10_000,
+      run: (host) => host.choices.made(),
+      onTime: true,
+      refuses: /did not answer in time/,
+    },
+    {
+      call: "save",
+      program: "defaults",
+      limit: 10_000,
+      run: (host) => host.choices.save("background"),
+      onTime: undefined,
+      refuses: /did not answer in time/,
+    },
+  ];
+  for (const { call, program, limit, run, onTime, refuses } of calls) {
+    test(`${call}: a slow ${program} is waited for until just before its limit`, async () => {
+      const answer = program === "osascript" ? 'touch "$HERE/closed"' : YES;
+      const { host, appPath } = await mac({ [program]: later(answer) });
+      const followed = follow(run(host, appPath));
+      await until(() => names().includes(program));
+      mock.timers.tick(limit - 1);
+      await go();
+      await until(() => followed.ended);
+      expect(followed).toEqual({ ended: true, value: onTime });
+    });
+
+    test(`${call}: ${program} is ended at its limit, even one that ignores a polite end`, async () => {
+      const { host, appPath } = await mac({ [program]: IGNORES_THE_END });
+      const followed = follow(run(host, appPath));
+      await until(() => names().includes(program));
+      const { pid } = ran().at(-1)!;
+      mock.timers.tick(limit - 1);
+      await new Promise((next) => setImmediate(next));
+      expect([followed.ended, isAlive(pid)]).toEqual([false, true]);
+      mock.timers.tick(1);
+      await until(() => followed.ended && !isAlive(pid));
+      if (refuses) expect(followed.error?.message).toMatch(refuses);
+      else expect(followed).toEqual({ ended: true, value: undefined });
+      expect(ran().at(-1)).toMatchObject({ pid });
+    });
+  }
+
+  test("only pgrep's own no means that Freefall is not open", async () => {
+    const answers = { [YES]: true, [NO]: false };
+    const odd = ["exit 3", "kill -KILL $$", "exec yes"];
+    for (const does of [...Object.keys(answers), ...odd]) {
+      const { host, appPath } = await mac({ pgrep: does });
+      const followed = follow(host.isRunning(appPath));
+      await until(() => followed.ended);
+      expect(followed.value, does).toBe(answers[does]);
+      expect(followed.error !== undefined, does).toBe(odd.includes(does));
+    }
+  });
+
+  test("a quit is not confirmed while macOS does not say that Freefall closed", async () => {
+    const { host, appPath } = await mac({ pgrep: HANGS });
+    const followed = follow(host.quit(appPath));
+    await until(() => names().includes("pgrep"));
+    mock.timers.tick(10_000);
+    await until(() => followed.ended);
+    expect(followed.error?.message).toMatch(/did not say/);
+  });
+
+  test("settings that could not be read are not taken for none and written over", async () => {
+    for (const does of [HANGS, "kill -KILL $$", "exec yes"]) {
+      const { host } = await mac({ defaults: does });
+      const before = ran().length;
+      const followed = follow(host.choices.save("drive"));
+      await until(() => ran().length > before);
+      mock.timers.tick(10_000);
+      await until(() => followed.ended);
+      expect(followed.error, does).toBeDefined();
+      expect(ran().slice(before)).toMatchObject([{ what: "read onboarded" }]);
+    }
+  });
+
+  test("nothing more is saved after a part that macOS did not confirm", async () => {
+    const { host } = await mac({ defaults: `[ "$1 $3" = "write mode" ] && ${HANGS}\n${YES}` });
+    const followed = follow(host.choices.save("drive"));
+    await until(() => ran().at(-1)?.what === "write mode");
+    mock.timers.tick(10_000);
+    await until(() => followed.ended);
+    expect(followed.error?.message).toMatch(/did not answer in time/);
+    expect(ran().at(-1)?.what).toBe("write mode");
+  });
+
+  test("whole tasks are not offered while macOS does not say which model there is", async () => {
+    const { host } = await mac({ defaults: HANGS });
+    const followed = follow(host.choices.runsTasks());
+    await until(() => names().includes("defaults"));
+    mock.timers.tick(10_000);
+    await until(() => followed.ended);
+    expect(followed).toEqual({ ended: true, value: false });
+  });
+
+  test("a program that macOS refuses at once is still an error", async () => {
+    const { host, appPath } = await mac({ open: NO });
+    const followed = follow(host.launch(appPath));
+    await until(() => followed.ended);
+    expect(followed.error).toBeDefined();
+  });
+
+  test("only one of a kind runs at a time, and each gets its own answer", async () => {
+    const { host, appPath } = await mac({ pgrep: later(YES) });
+    const first = follow(host.isRunning(appPath));
+    const second = follow(host.isRunning(appPath));
+    await until(() => names().length === 1);
+    const { pid } = ran()[0]!;
+    await program("pgrep", NO);
+    expect(names()).toEqual(["pgrep"]);
+    await go();
+    await until(() => first.ended && second.ended);
+    expect([first.value, second.value]).toEqual([true, false]);
+    expect(ran()[1]!.pid).not.toBe(pid);
+  });
+
+  test("one that cannot be killed is not joined by more, and what it says later does not count", async () => {
+    const { host, appPath } = await mac({ pgrep: later(YES), open: later(YES) });
+    mock.method(ChildProcess.prototype, "kill", () => true);
+    for (const [name, limit] of [
+      ["pgrep", 10_000],
+      ["open", 60_000],
+    ] as const) {
+      const ask = () => (name === "open" ? host.launch(appPath) : host.isRunning(appPath));
+      const started = () => names().filter((each) => each === name).length;
+      const stuck = follow(ask());
+      await until(() => started() === 1);
+      mock.timers.tick(limit);
+      await until(() => stuck.ended);
+      const told = { ...stuck };
+      const next = follow(ask());
+      await new Promise((after) => setImmediate(after));
+      mock.timers.tick(limit);
+      await until(() => next.ended);
+      // This one was never asked, so even `launch` says so.
+      expect(next.error, name).toBeDefined();
+      expect(started()).toBe(1);
+
+      await go();
+      const { pid } = ran().find((each) => each.name === name)!;
+      await until(() => !isAlive(pid));
+      const free = follow(ask());
+      await until(() => free.ended);
+      expect(free.error).toBeUndefined();
+      expect(stuck).toEqual(told);
+      expect(started()).toBe(2);
+      await rm(join(home, "go"));
+    }
+  });
+
+  test("a program that cannot even be started does not block the next", async () => {
+    const { host, appPath } = await mac();
+    const failed = follow(run("/usr/bin/pgrep", ["\0"], 10_000));
+    await until(() => failed.ended);
+    expect(failed.error).toBeDefined();
+    const next = follow(host.isRunning(appPath));
+    await until(() => next.ended);
+    expect(next.value).toBe(true);
+  });
+
+  for (const stuck of ["pgrep", "defaults"]) {
+    test(`the watch goes on after ${stuck} did not answer`, async () => {
+      const logged = mock.method(console, "error", () => {});
+      const { host } = await mac({ [stuck]: HANGS });
+      const companion = new FreefallCompanion(host);
+      companion.start();
+      await until(() => names().includes(stuck));
+      await program(stuck, YES);
+      await answer('{"value": []}');
+      mock.timers.tick(10_000);
+      const { pid } = ran().find(({ name }) => name === stuck)!;
+      await until(() => !isAlive(pid) && logged.mock.callCount() === 1);
+      mock.timers.tick(2_000);
+      await until(() => companion.state().status === "ready");
+      companion.stop();
+      // Not knowing opened no second Freefall and asked for no first choice.
+      expect(names()).not.toContain("open");
+      expect(companion.needsChoice()).toBe(false);
+    });
+  }
+
+  test("a Freefall that answers is found again although open did not end", async () => {
+    const { host } = await mac({ open: HANGS });
+    await answer('{"value": []}');
+    const companion = new FreefallCompanion(host);
+    await companion.check();
+    companion.start();
+    const used = follow(companion.use("background"));
+    await until(() => names().includes("open"));
+    expect(companion.state().status).toBe("starting");
+    mock.timers.tick(60_000);
+    await until(() => used.ended);
+    expect(used.error).toBeUndefined();
+    mock.timers.tick(125);
+    await until(() => companion.state().status === "ready");
+    companion.stop();
+  });
+
+  test("a change of mode stops at the step that got no answer", async () => {
+    for (const [stuck, limit, never] of [
+      ["pgrep", 10_000, ["osascript", "defaults", "open"]],
+      ["osascript", 30_000, ["defaults", "open"]],
+      ["defaults", 10_000, ["open"]],
+    ] as const) {
+      await rm(join(home, "ran"), { force: true });
+      await rm(join(home, "closed"), { force: true });
+      const { host } = await mac({ [stuck]: HANGS });
+      const used = follow(new FreefallCompanion(host).use("background"));
+      await until(() => names().includes(stuck));
+      mock.timers.tick(limit);
+      await until(() => used.ended);
+      expect(used.error, stuck).toBeDefined();
+      for (const name of never) expect(names(), stuck).not.toContain(name);
+    }
+  });
 });

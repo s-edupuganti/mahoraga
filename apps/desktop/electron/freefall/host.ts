@@ -1,14 +1,12 @@
 /** What the companion can see and do outside this app: Freefall's bundle, file, process and socket. */
-import { execFile } from "node:child_process";
+import type { ExecFileException } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
-import { createFreefallChoices, type FreefallChoices } from "./choices";
+import { createFreefallChoices, NoAnswer, runHelper, type FreefallChoices } from "./choices";
 
-const execFileAsync = promisify(execFile);
 const ASK_TIMEOUT_MS = 5_000;
 // The lab's control client allows a picture of this size too.
 const MAX_REPLY_BYTES = 32 * 1024 * 1024;
@@ -18,6 +16,12 @@ const unreadable = (): BrainReply => ({
   message: "Freefall sent an unreadable answer",
 });
 const QUIT_TIMEOUT_MS = 10_000;
+/** It looks through all programs in about 30 ms, or longer on a Mac short of memory. */
+const PGREP_LIMIT_MS = 10_000;
+/** It loads AppKit and passes the request on in about 0.1 seconds, without waiting for the app. */
+const OSASCRIPT_LIMIT_MS = 30_000;
+/** The first time, macOS may check the whole app or ask the person before it answers. */
+const OPEN_LIMIT_MS = 60_000;
 /** The port Freefall's brain uses, and the ones after it that it moves to while another program has it. */
 const FIRST_PORT = 8765;
 const LAST_PORT = 8775;
@@ -55,9 +59,14 @@ export interface FreefallHost {
   /** The version in the bundle, or `undefined` when it cannot be read. */
   version(appPath: string): string | undefined;
   readReadiness(): FreefallReadiness | undefined;
+  /** Rejects when macOS does not say: that is not a no. */
   isRunning(appPath: string): Promise<boolean>;
+  /**
+   * Asks macOS to open Freefall. It may open late or never, so only later checks can tell. Rejects
+   * when macOS refuses.
+   */
   launch(appPath: string): Promise<void>;
-  /** Resolves once Freefall is closed. */
+  /** Resolves once Freefall is closed, and rejects when that is not certain. */
   quit(appPath: string): Promise<void>;
   readonly choices: FreefallChoices;
   /**
@@ -75,8 +84,13 @@ export function freefallPython(appPath: string): string {
 }
 
 export function createFreefallHost(
-  options: { readonly home?: string; readonly appPath?: string } = {},
+  options: {
+    readonly home?: string;
+    readonly appPath?: string;
+    readonly run?: typeof runHelper;
+  } = {},
 ): FreefallHost {
+  const run = options.run ?? runHelper;
   const home = options.home ?? homedir();
   const appPaths = options.appPath
     ? [options.appPath]
@@ -163,10 +177,12 @@ export function createFreefallHost(
   const isRunning = async (appPath: string) => {
     const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
     try {
-      await execFileAsync("/usr/bin/pgrep", ["-f", `^${escapeRegExp(executable)}`]);
+      await run("/usr/bin/pgrep", ["-f", `^${escapeRegExp(executable)}`], PGREP_LIMIT_MS);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      // Only 1 means that no program matched.
+      if ((error as ExecFileException).code === 1) return false;
+      throw new Error("Your Mac did not say whether Freefall is open", { cause: error });
     }
   };
   return {
@@ -176,17 +192,23 @@ export function createFreefallHost(
     isRunning,
     // -g keeps this app in front.
     launch: async (appPath) => {
-      await execFileAsync("/usr/bin/open", ["-g", appPath]);
+      try {
+        await run("/usr/bin/open", ["-g", appPath], OPEN_LIMIT_MS);
+      } catch (error) {
+        // It may be opening all the same, which is not a failure.
+        if (!(error instanceof NoAnswer)) throw error;
+      }
     },
     quit: async (appPath) => {
       const deadline = Date.now() + QUIT_TIMEOUT_MS;
-      await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", QUIT_SCRIPT, appPath]);
+      const script = ["-l", "JavaScript", "-e", QUIT_SCRIPT, appPath];
+      await run("/usr/bin/osascript", script, OSASCRIPT_LIMIT_MS);
       while (await isRunning(appPath)) {
         if (Date.now() > deadline) throw new Error("Freefall did not close");
         await delay(200);
       }
     },
-    choices: createFreefallChoices(home),
+    choices: createFreefallChoices(home, run),
     replacedSince: (reply) => turnover.get(reply)?.() === true,
     ask: async (request) => {
       const probes = new AbortController();
