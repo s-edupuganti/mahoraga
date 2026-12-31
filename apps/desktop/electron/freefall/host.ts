@@ -198,7 +198,6 @@ export function createFreefallHost(
     },
     choices: createFreefallChoices(home),
     replacedSince: (reply) => turnover.get(reply)?.() === true,
-    missedAt: (reply) => missed.get(reply),
     ask: async (request) => {
       const probes = new AbortController();
       const deadline = setTimeout(() => probes.abort(), ASK_TIMEOUT_MS);
@@ -226,6 +225,7 @@ export function createFreefallHost(
       }
     },
     now: () => Date.now(),
+    missedAt: (reply) => missed.get(reply),
   };
 }
 
