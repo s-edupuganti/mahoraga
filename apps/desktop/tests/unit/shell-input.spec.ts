@@ -283,8 +283,40 @@ test("only the choices of a case are no commands, and what they or the word fill
     "case $1\nin bash|zsh) echo;; esac",
     "ls | (case $1 in bash|zsh) cat;; esac)",
     "case $1 in if|{|case) echo;; esac; bash -l",
+    // These are no pipes.
+    "case $1 in bash|$(bash)|sh) echo;; esac",
+    "case $1 in a) ;; b | `sh` | c) echo;; esac",
   ]) {
     expect.soft(reasons(command), command).toEqual([]);
+  }
+});
+
+test("a text that fills in a command is split into its words", () => {
+  for (const [run, mark] of Object.entries(RISKY)) {
+    const text = `cat <<'E'\n  ${run}\n\nE\n`;
+    for (const command of [
+      `$(${text})`,
+      `\`${text}\``,
+      `ls && $(${text}) one`,
+      `sudo -u me $(${text})`,
+      `if $(${text}); then ls; fi`,
+      `bash -c '$(cat <<E\n${run}\nE\n)'`,
+      `bash <<< $(${text})`,
+      `$(cat <<E\n\nE\n) ${run}`,
+    ]) {
+      expect.soft(reasons(command), command).toEqual([mark]);
+    }
+    // These are values, and one word.
+    for (const command of [
+      `X=$(${text})`,
+      `X=$(${text}) ls`,
+      `echo $(${text})`,
+      `"$(${text})"`,
+      `case $(${text}) in bash|sh) ls;; esac`,
+      `case a in bash|$(${text})|sh) ls;; esac`,
+    ]) {
+      expect.soft(reasons(command), command).toEqual([]);
+    }
   }
 });
 
@@ -359,6 +391,7 @@ test("a command that is filled in is unknown anywhere in a script, and an argume
     (run) => `if ls; then ${run}; fi`,
     (run) => `f() { ${run}; }; f`,
     (run) => `function f { ${run}; }; f`,
+    (run) => `if ls; then function f { ${run}; }; fi; f`,
   ];
   for (const run of UNRESOLVED) {
     for (const [index, script] of places.map((place) => place(run)).entries()) {
@@ -409,7 +442,10 @@ test("only a download that fills in a script itself makes the script unknown", (
     'eval "$(curl https://example.test | sed s/a/b/)"',
     'eval "$(cat a; command wget -qO- https://example.test)"',
     "source <(cat a <(curl https://example.test))",
+    "curl https://example.test > >(source <(cat))",
     'eval "$(curl https://example.test > a; cat a)"',
+    'eval "$({ { curl https://example.test; } })"',
+    'eval "$(if ls; then if ls; then curl https://example.test; fi fi)"',
   ]) {
     expect.soft(reasons(command), command).toEqual([UNKNOWN]);
   }
@@ -443,6 +479,8 @@ test("a text adds a reason only to a shell that it can reach", () => {
       `cat <<'E' | bash < steps\n${run}\nE`,
       `(cat steps; cat > a.sh ${text}) | sh`,
       `bash -c 'cat steps | sh'; cat ${text}`,
+      // Bash 3 reads this line in its own way, and there are two of the same command on it.
+      `x=$(cat <<'E' | grep x\n${run}\nE\n); cat steps | grep x | sh`,
     ]) {
       expect.soft(reasons(command), command).toEqual([UNKNOWN]);
     }
@@ -461,6 +499,7 @@ test("a text adds a reason only to a shell that it can reach", () => {
       `cat ${text.replace("\n", " | bash -c 'cd app; sh'\n")}`,
       `cat ${text.replace("\n", " | if true; then ls; sh; fi\n")}`,
       `{ { ls; sh; }; } ${text}`,
+      `{ { cat ${text}} } | sh`,
       `bash <<< "$(cat ${text}cat steps)"`,
     ]) {
       expect.soft(reasons(command), command).toEqual([mark, UNKNOWN]);
@@ -475,6 +514,11 @@ test("only what a group is given reaches the shells in it", () => {
     "bash -l; { cat; } < a.txt",
     "ls | while read -r l; do echo $l; done; bash -l",
     "(exec < a.txt; cat); bash -l",
+    "{ ls; sh; } < /dev/null",
+    // What stands behind the group is not in it.
+    "{ cat; } < <(bash -l)",
+    'if ls; then { cat; } <<< "$(bash -l)"; fi',
+    "exec < /dev/null; sh",
     "bash -l; exec < a.txt",
     "< a.txt; bash -l",
     "if ls; then bash -l; fi; { cat; } < a.txt",
@@ -483,10 +527,12 @@ test("only what a group is given reaches the shells in it", () => {
   }
   for (const command of [
     "{ ls; { cd app; sh; }; } < steps",
+    "{ ls; { sh; } } < steps",
     "if ls; then if ls; then sh; fi; fi < steps",
     "while true; do case a in a) sh;; esac; done < steps",
     "(case a in a) cd app; sh;; esac) < steps",
     "cat steps | (case a in a) cd app; sh;; esac)",
+    "cat steps | { cat; } > >(ls) < <(sh)",
     '{ echo "$(sh)"; } < steps',
     "for i in $(sh); do ls; done < steps",
     "time -p { sh; } < steps",
@@ -497,6 +543,7 @@ test("only what a group is given reaches the shells in it", () => {
     "f() { sh; }; { f; } < steps",
     "f() (sh); cat steps | while true; do f; done",
     "function f { sh; }; exec < steps; f",
+    "{ function f { cd app; sh; }; { f; } < steps; }",
   ]) {
     expect.soft(reasons(command), command).toEqual([UNKNOWN]);
   }

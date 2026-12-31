@@ -101,8 +101,8 @@ interface Step extends Source {
   ended?: Group | undefined;
   /** Whether only words such as `then` stand before the word that is read now. */
   isAtStart: boolean;
-  /** At which word a `case` starts. */
-  caseAt?: number;
+  /** Which of the words is a `case` or `function` that gets a word of its own. */
+  headAt?: number;
   isChoice?: boolean;
 }
 
@@ -112,6 +112,8 @@ interface Group {
   readonly prints: Source;
   /** The word that ends it, unless a bracket does. */
   readonly end?: string | undefined;
+  /** What is read where the group stands. */
+  readonly around?: Source;
 }
 
 interface Reading {
@@ -231,9 +233,17 @@ function addNew(found: Reading, other: Reading): void {
   const keyOf = ({ scripts, input, isChoice }: Step) => JSON.stringify([scripts, input, isChoice]);
   passInputs(found);
   passInputs(other);
-  const steps = new Map(found.steps.map((step) => [keyOf(step), step]));
+  const steps = new Map<string, Step[]>();
+  for (const step of [...found.steps].reverse()) {
+    const key = keyOf(step);
+    const same = steps.get(key);
+    if (same) same.push(step);
+    else steps.set(key, [step]);
+  }
   for (const step of other.steps) {
-    const same = steps.get(keyOf(step));
+    // Of commands with the same words, the first here is the first there.
+    const alike = steps.get(keyOf(step));
+    const same = alike && alike.length > 1 ? alike.pop() : alike?.[0];
     if (!same) {
       found.steps.push(step);
       continue;
@@ -601,7 +611,7 @@ function readInto(
       }
       isFunction = false;
       if (step.readsFrom.isFed) feed(out.forCalls, step.readsFrom);
-      return { reads, prints: { from: [] }, end };
+      return { reads, prints: { from: [] }, end, around: step.readsFrom };
     };
 
     const endPipe = () => {
@@ -616,12 +626,13 @@ function readInto(
         const opened = openGroup(end);
         groups.push(opened);
         step.readsFrom = opened.reads;
-        if (name === "case") step.caseAt = step.words.length - 1;
       } else if (ENDS_GROUP.has(name)) {
         endPipe();
         // With an end that does not fit, it is not clear what the redirects behind it are for.
         step.ended = group().end === name ? groups.pop() : whole;
+        step.readsFrom = step.ended?.around ?? group().reads;
       }
+      if (name === "case" || name === "function") step.headAt = step.words.length - 1;
       step.isAtStart = BEFORE_COMMAND.test(name);
     };
 
@@ -662,6 +673,8 @@ function readInto(
           step.fills[step.words.length - 1] = fill;
           step.from.push(fill);
         }
+        // Two groups can end in a row, as in `} }`.
+        if (step.ended) printed.push(step.ended.prints);
         step.ended = undefined;
         // A choice can have any name, and only an `esac` can stand there instead.
         if (choices?.length === 0 && bare === "esac") choices = undefined;
@@ -678,12 +691,27 @@ function readInto(
       word = undefined;
       hasGlob = false;
       step.fill = undefined;
-      if (bare === "in" && step.caseAt === step.words.length - 3) {
-        endStep();
-        choices = [];
-      } else if (step.words.length === 2 && step.words[0] === "function") {
+      const { headAt = Infinity, words } = step;
+      if (words[headAt] === "function" && words.length === headAt + 2) {
         endStep();
         isFunction = true;
+      } else if (bare === "in" && words.length === headAt + 3) {
+        endStep();
+        choices = [];
+      }
+    };
+
+    /** Adds what fills in a word outside quotes. Where bash splits that into words, this does too. */
+    const addFilledIn = (value: string) => {
+      const parts = value.split(/[ \t\n]+/);
+      const isInCase = choices !== undefined || step.headAt !== undefined;
+      if (redirect || isInCase || (parts.length > 1 && /^\w+\+?=/.test(word ?? ""))) {
+        word = (word ?? "") + value;
+        return;
+      }
+      for (const [index, part] of parts.entries()) {
+        if (index > 0) endWord();
+        if (part) word = (word ?? "") + part;
       }
     };
 
@@ -706,8 +734,11 @@ function readInto(
         else choices = undefined;
       }
       if (step.input === undefined) source.from.push(step.readsFrom);
-      else if (ended) feedGroup(ended, source);
-      else if (words.at(-1) === "exec" && BEFORE_COMMAND.test(words.at(-2) ?? "!")) {
+      // `/dev/null` gives nothing.
+      const isGiven = step.input !== undefined && step.input !== "";
+      const isExec = words.at(-1) === "exec" && BEFORE_COMMAND.test(words.at(-2) ?? "!");
+      if (isGiven && ended) feedGroup(ended, source);
+      else if (isGiven && isExec) {
         // From here on, and in a loop also before it.
         if (groups[1]) feedGroup(groups[1], source);
         groups[0] = { ...whole, reads: newInput(out, groups[0]?.reads ?? whole.reads) };
@@ -754,7 +785,8 @@ function readInto(
         if (process.startsWith("<")) readSubstitution(fillingGroup());
         else {
           // It gets what the command prints, or the group that ended before it.
-          const from = [step.source, { from: step.from }, step.ended?.prints ?? step.source];
+          const { words, source, ended } = step;
+          const from = [{ from: step.from, words }, source, ...(ended ? [ended.prints] : [])];
           const prints: Source = { from: [] };
           readSubstitution({ reads: { from, isFed: true }, prints });
           printed.push(prints);
@@ -794,13 +826,13 @@ function readInto(
       } else if (char === '"') {
         word = (word ?? "") + readText('"');
       } else if (char === "`") {
-        word = (word ?? "") + readFilledIn((group) => readBackticks(/[$`\\]/, group));
+        addFilledIn(readFilledIn((group) => readBackticks(/[$`\\]/, group)));
       } else if (char === "$") {
         skipJoins();
         const next = text[at] ?? "";
         if (next === "(") {
           at += 1;
-          word = (word ?? "") + readFilledIn(readSubstitution);
+          addFilledIn(readFilledIn(readSubstitution));
         } else if (next === "'") {
           const start = at + 1;
           for (at = start; at < text.length && text[at] !== "'"; at += 1) {
@@ -864,8 +896,14 @@ function readInto(
         if (next === char || isChoiceNext || (isPipe && next === "&")) at += 1;
         if ((char === "&") !== (next === "&")) out.isPlain = false;
         // A line may end after a pipe, after `case $x` and before a choice.
-        const isInCase = step.caseAt !== undefined && step.caseAt === step.words.length - 2;
-        if (char !== "\n" || !(isBlank() || isInCase)) endCommand(isPipe);
+        const isInCase = step.headAt === step.words.length - 2;
+        if (char !== "\n" || !(isBlank() || isInCase)) {
+          const isChoice = isPipe && choices !== undefined;
+          endStep();
+          // The `|` between the choices of a `case` is no pipe.
+          if (isChoice && choices) step = newStep(group().reads);
+          else endCommand(isPipe);
+        }
         if (isChoiceNext) {
           if (text[at] === "&") at += 1;
           choices = [];

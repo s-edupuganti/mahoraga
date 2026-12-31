@@ -61,9 +61,10 @@ interface Line {
   readonly isScript: boolean;
   /** How many characters of scripts in scripts may still be read. What is beyond is unknown. */
   readonly budget: { spare: number };
-  /** All text on it. */
+  /** All text on it, and what a program does that may run one of these texts. */
   readonly texts: () => Args;
-  readonly hasPythonDelete: () => boolean;
+  readonly pythonFromTexts: () => string | undefined;
+  readonly appleScriptFromTexts: () => string | undefined;
   /** What a shell does that reads this text as its input. */
   readonly inputReasons: (script: string) => Args;
   /** What the texts do that come from here. Each is only told once for a line. */
@@ -301,9 +302,17 @@ function wrappedReason(name: string, args: Args, line: Line): string | undefined
   return reason ?? (name === "sudo" ? AS_ADMINISTRATOR : undefined);
 }
 
-function screenUseReason(name: string, args: Args, line: Line): string | undefined {
-  const use = commandScreenUse(name, args, line.texts);
+function screenUseReason(name: string, args: Args, texts: () => Args): string | undefined {
+  const use = commandScreenUse(name, args, texts);
   return use && (use === "acts" ? ACTS_IN_APP : CAPTURES_SCREEN);
+}
+
+function appleScriptReason(args: Args, texts: () => Args): string | undefined {
+  const use = screenUseReason("osascript", args, texts);
+  const scripts = args.includes("-e") ? args.filter((_, i) => args[i - 1] === "-e") : texts();
+  return scripts.some((text) => APPLESCRIPT_SEND.test(text))
+    ? joined(use ? [use, SENDS_MESSAGE] : [SENDS_MESSAGE])
+    : use;
 }
 
 function shellReason(args: Args, line: Line): string | undefined {
@@ -352,10 +361,10 @@ function shellInputReasons({ input, inputReasons, unknownInputReasons }: Line): 
   return [...unknownInputReasons().filter((reason) => reason !== UNKNOWN_SCRIPT), UNKNOWN_SCRIPT];
 }
 
-function pythonReason(args: Args, line: Line): string | undefined {
-  const inline = optionValue(args, "-c");
-  const isDelete = inline === undefined ? line.hasPythonDelete() : PYTHON_DELETE.test(inline);
-  return isDelete ? "May delete files from Python" : undefined;
+function pythonReason(scripts: Args): string | undefined {
+  return scripts.some((text) => PYTHON_DELETE.test(text))
+    ? "May delete files from Python"
+    : undefined;
 }
 
 function deploymentReason(name: string, args: Args): string | undefined {
@@ -409,7 +418,10 @@ function commandReason(words: Args, line: Line): string | undefined {
   const args = words.slice(start + 1);
   if (Object.hasOwn(WRAPPERS, name)) return wrappedReason(name, args, line);
   if (SHELLS.has(name)) return shellReason(args, line);
-  if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) return pythonReason(args, line);
+  if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) {
+    const inline = optionValue(args, "-c");
+    return inline === undefined ? line.pythonFromTexts() : pythonReason([inline]);
+  }
   if (name === "mkfs" || name.startsWith("mkfs.")) return "Overwrites a disk or file";
   switch (name) {
     case "rm":
@@ -456,15 +468,10 @@ function commandReason(words: Args, line: Line): string | undefined {
     case "mail":
     case "mailx":
       return hasFlag(args, "fH") ? undefined : SENDS_MESSAGE;
-    case "osascript": {
-      const use = screenUseReason(name, args, line);
-      const scripts = args.includes("-e")
-        ? args.filter((_, i) => args[i - 1] === "-e")
-        : line.texts();
-      return scripts.some((text) => APPLESCRIPT_SEND.test(text))
-        ? joined(use ? [use, SENDS_MESSAGE] : [SENDS_MESSAGE])
-        : use;
-    }
+    case "osascript":
+      return args.includes("-e")
+        ? appleScriptReason(args, line.texts)
+        : line.appleScriptFromTexts();
     case "cp":
       return hasFlag(args, "f", "--force") ? MAY_OVERWRITE : undefined;
     case "truncate":
@@ -499,7 +506,7 @@ function commandReason(words: Args, line: Line): string | undefined {
     case "killall":
       return STOPS_PROGRAMS;
     default:
-      return screenUseReason(name, args, line);
+      return screenUseReason(name, args, line.texts);
   }
 }
 
@@ -546,9 +553,8 @@ function bashReasons(command: string, outer?: Line): Args {
     isScript: outer?.isScript ?? false,
     input: outer?.input,
     unknownInputReasons: outer?.unknownInputReasons ?? (() => []),
-    hasPythonDelete: once(
-      () => command.includes("<<") && texts().some((text) => PYTHON_DELETE.test(text)),
-    ),
+    pythonFromTexts: once(() => pythonReason(command.includes("<<") ? texts() : [])),
+    appleScriptFromTexts: once(() => appleScriptReason([], texts)),
     inputReasons: (script) => {
       // Another shell in it would go on reading, so that is unknown.
       const rest = { input: null, unknownInputReasons: () => [] };

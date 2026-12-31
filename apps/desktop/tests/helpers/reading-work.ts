@@ -92,6 +92,7 @@ export const LONG_SHELL_INPUTS: Readonly<Record<string, (length: number) => stri
   "downloads for evals": around("curl a | {", repeated('eval "$(a)";'), "}"),
   "commands with ${ in their names": around("bash -c '", repeated("${a/"), "'"),
   "Python and texts": numbered("python3 <<< 'a #';"),
+  "AppleScript and texts": numbered("osascript <<< 'a #';"),
 };
 
 /** Shell texts of any length that could make a reader look through the same text again and again. */
