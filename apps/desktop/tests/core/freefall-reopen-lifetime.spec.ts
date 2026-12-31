@@ -113,7 +113,11 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
     mcp: ["picked=drive", "record-tools"],
   });
   await freefall.allow();
+  // Only the delayed socket can return Drive. Neither a cached mode from
+  // startup nor a fresh observe triggered by reading Setup can supply it.
   freefall.setMode("drive");
+  const answer = await freefall.ask("observe", undefined);
+  freefall.setMode("guide");
   await freefall.stop();
   let holdMode = false;
   let delayed: Socket | undefined;
@@ -210,7 +214,6 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
       .filter({ hasText: SECOND });
     const newest = second.getByRole("button", { name: REOPEN });
     const reopen = await holdReopenDeadline(app);
-    const answer = await freefall.ask("observe", undefined);
     holdMode = true;
     await notice.getByRole("button", { name: REOPEN }).click();
     await expect(notice.getByRole("status")).toHaveText("Reopening Freefall…");
@@ -223,11 +226,11 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
       throw new Error("Reopen did not wait for the second refusal");
     delayed.end(JSON.stringify(answer) + "\n");
     await expect.poll(reopen).toMatchObject({ invokeCount: 1, sentinel: "superseded" });
-    // A forced check discards the previous mode. Wait for this answer to
-    // be applied before deciding which row can still offer a restart.
-    await expect
-      .poll(() => page.evaluate(() => globalThis.window.piApp?.getScreenSetup()))
-      .toMatchObject({ status: "ready", mode: "drive" });
+    // The completed handler already awaited its forced mode read.
+    expect(await page.evaluate(() => globalThis.window.piApp?.getScreenSetup())).toMatchObject({
+      status: "ready",
+      mode: "drive",
+    });
     await expect(newest).toBeVisible();
     await expect(page.getByTestId("stopped-screen")).toHaveCount(1);
     const previous = await row.elementHandle();
