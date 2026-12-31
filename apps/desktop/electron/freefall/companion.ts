@@ -167,11 +167,12 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   /**
-   * Whether a ready Freefall can do whole tasks; false only when its local model is missing. Asked
-   * around every message, so the answer is kept for a short while.
+   * Whether this connection has a local model for whole tasks. Asked around every
+   * message, so the answer is kept for a short while on the same connection.
    */
   async runsTasks(): Promise<boolean> {
-    if (this.current.status !== "ready") return true;
+    const connection = this.current;
+    if (connection.status !== "ready") return true;
     const now = this.host.now();
     if (!this.tasksAsked || now - this.tasksAsked.at >= RUNS_TASKS_TTL_MS) {
       const asked = { at: now, answer: this.host.choices.runsTasks() };
@@ -180,7 +181,7 @@ export class FreefallCompanion implements ScreenCompanion {
         if (this.tasksAsked === asked) this.tasksAsked = undefined;
       });
     }
-    return this.tasksAsked.answer;
+    return (await this.tasksAsked.answer) && this.current === connection;
   }
 
   private retireChangedMode(): void {
@@ -288,6 +289,8 @@ export class FreefallCompanion implements ScreenCompanion {
       const outdated = () => check <= this.checkedThrough;
       let next = await this.inspect(outdated, probe);
       if (!next || outdated()) return;
+      // Check the previous listener before the final validation of the new answer.
+      const reconnected = next.status === "ready" && this.readyReplaced?.();
       if (probe.replaced?.()) next = this.replacementState();
       else if (probe.answered) this.choicesMade = true;
       // Starting a later check must not starve a slow one. Only a completed check supersedes
@@ -302,7 +305,7 @@ export class FreefallCompanion implements ScreenCompanion {
         this.startup = undefined;
         this.startDelays = [];
       }
-      this.set(next, probe.replaced);
+      this.set(next, probe.replaced, reconnected);
     } finally {
       this.pending.delete(probe);
       this.checking -= 1;
@@ -311,13 +314,15 @@ export class FreefallCompanion implements ScreenCompanion {
     }
   }
 
-  private set(next: FreefallState, replaced?: () => boolean): void {
-    // Another controller may answer on the same port with an identical state.
+  private set(next: FreefallState, replaced?: () => boolean, reconnected = false): void {
     this.readyReplaced = next.status === "ready" ? replaced : undefined;
-    if (isDeepStrictEqual(next, this.current)) return;
+    const same = isDeepStrictEqual(next, this.current);
+    if (same && !reconnected) return;
     this.tasksAsked = undefined;
     this.forgetMode();
+    // Reopen binds to this object, even if subscribers see the same port and status.
     this.current = next;
+    if (same) return;
     for (const listener of [...this.listeners]) listener(next);
   }
 

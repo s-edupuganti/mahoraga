@@ -2,6 +2,8 @@ import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import { FreefallCompanion, type FreefallState } from "../../electron/freefall/companion";
 import type { BrainReply, FreefallHost, FreefallReadiness } from "../../electron/freefall/host";
+import { createScreenSetup } from "../../electron/freefall/setup";
+import { StoppedScreen } from "../../electron/mahoraga/stopped-screen";
 
 const APP = "/Applications/Freefall.app";
 const READY: FreefallState = {
@@ -34,7 +36,9 @@ function setUp() {
   };
   const held = new Map<string, Promise<void>>();
   /** Holds back the next answer to one question, already given, until it is let go. */
-  const hold = (question: "tasks" | "observe" | "isRunning" | "made" | "quit" | "launch") => {
+  const hold = (
+    question: "tasks" | "observe" | "isRunning" | "made" | "quit" | "launch" | "runsTasks",
+  ) => {
     let letGo!: (failure?: Error) => void;
     held.set(
       question,
@@ -76,7 +80,7 @@ function setUp() {
       },
       runsTasks: () => {
         mac.did.push("ask for a model");
-        return Promise.resolve(mac.runsTasks);
+        return answer("runsTasks", mac.runsTasks);
       },
     },
     ask: (request) => {
@@ -380,6 +384,87 @@ for (const source of ["mode", "tasks"] as const) {
       }
     });
   }
+}
+
+test("only a proven replacement resets the same-port connection and both caches", async () => {
+  const { host, mac, companion, seen } = await ready();
+  const initial = companion.state();
+  const retired = new Set<BrainReply>();
+  host.replacedSince = (reply) => retired.has(reply);
+  await companion.refreshMode(); // The failed look still owns the normal 15-second interval.
+  expect(await companion.runsTasks()).toBe(true);
+  mac.runsTasks = false;
+  mac.observe = { kind: "value", port: 8765, mode: "guide" };
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  expect(companion.state()).toBe(initial);
+  await companion.refreshMode();
+  expect(mac.observed).toBe(1);
+  expect(await companion.runsTasks()).toBe(true);
+
+  retired.add(mac.tasks);
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  expect.soft(companion.state()).not.toBe(initial);
+  expect(companion.state()).toEqual(READY);
+  expect(seen).toEqual([READY]);
+  await companion.refreshMode();
+  expect.soft(companion.mode()).toBe("guide");
+  expect(await companion.runsTasks()).toBe(false);
+});
+
+test("a pending model lookup cannot offer whole tasks for a replacement", async () => {
+  const { mac, companion, host, hold } = await ready();
+  const release = hold("runsTasks");
+  const old = companion.runsTasks();
+  const previous = mac.tasks;
+  host.replacedSince = (reply) => reply === previous;
+  mac.tasks = { kind: "value", port: 8765 };
+  mac.runsTasks = false;
+  await companion.check();
+  expect(await companion.runsTasks()).toBe(false);
+  release();
+  expect(await old).toBe(false);
+});
+
+test("a pending Reopen click cannot apply the replacement's mode to a new connection", async () => {
+  const { host, mac, companion, hold } = await ready();
+  const stopped = new StoppedScreen(companion, () => undefined);
+  stopped.found("step");
+  const release = hold("observe");
+  const click = stopped.reopen();
+  const previous = mac.tasks;
+  host.replacedSince = (reply) => reply === previous;
+  mac.tasks = { kind: "value", port: 8765 };
+  await companion.check();
+  mac.observe = { kind: "value", port: 8765, mode: "drive" };
+  await companion.refreshMode({ force: true });
+  mac.saveError = new Error("unexpected mode change");
+  release();
+  expect(await click).toBe(false);
+  expect(companion.mode()).toBe("drive");
+  expect(mac.did).toEqual([]);
+});
+
+for (const missing of [false, true]) {
+  test(`Setup reads one snapshot when the listener disappears with missing permission ${missing}`, async () => {
+    const { host, mac, companion } = await driving();
+    const setup = createScreenSetup({
+      companion,
+      offered: true,
+      installer: { percent: () => undefined, install: async () => {} },
+      openUrl: async () => {},
+    });
+    mac.readiness = { screenRecording: true, accessibility: !missing, microphone: false };
+    host.replacedSince = (reply) => reply === mac.tasks;
+    const snapshot = setup.read();
+    expect(companion.state().status).toBe(missing ? "needs-permission" : "stopped");
+    expect(snapshot?.status).toBe(companion.state().status);
+    expect(snapshot?.allowed).toEqual(companion.allowed());
+    expect(snapshot?.mode).toBeUndefined();
+    expect(mac.observed).toBe(1);
+    expect(mac.did).toEqual([]);
+  });
 }
 
 test("a retired permission frame invalidates Ready before another observation, even while throttled", async () => {
