@@ -382,7 +382,9 @@ function transcriptFromSources(
   const transcript: SessionTranscriptItem[] = [];
   const toolIndexByCallId = new Map<string, number>();
   const cardIndexById = new Map<string, number>();
-  const nestedCallsByCallId = new Map<string, readonly NestedCall[]>();
+  // Pi can reuse a tool ID on a later turn. The completed row, unlike its ID,
+  // belongs to exactly one result and its own set of nested calls.
+  const nestedCallsByParent = new Map<SessionTranscriptToolCall, readonly NestedCall[]>();
 
   for (const [index, source] of sources.entries()) {
     if (source.kind === "card") {
@@ -406,9 +408,10 @@ function transcriptFromSources(
     const createdAt = messageCreatedAt(message, fallbackTimestamp);
 
     if (role === "toolResult") {
-      applyToolResult(transcript, toolIndexByCallId, message, createdAt);
-      if (typeof message.toolCallId === "string") {
-        nestedCallsByCallId.set(message.toolCallId, nestedCallsOf(message, message.toolCallId));
+      const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt);
+      if (parent) {
+        const calls = nestedCallsOf(message, parent.callId);
+        if (calls.length) nestedCallsByParent.set(parent, calls);
       }
       continue;
     }
@@ -455,7 +458,7 @@ function transcriptFromSources(
     item.kind === "tool"
       ? [
           item,
-          ...(nestedCallsByCallId.get(item.callId) ?? []).map((call) =>
+          ...(nestedCallsByParent.get(item) ?? []).map((call) =>
             transcriptItemFromNestedCall(call, item.createdAt),
           ),
         ]
@@ -474,7 +477,10 @@ function nestedCallsOf(message: Record<string, unknown>, callId: string): readon
   return nestedCalls.calls
     .filter(
       (call): call is NestedToolCallRecord =>
-        isRecord(call) && typeof call.id === "string" && typeof call.name === "string",
+        isRecord(call) &&
+        typeof call.id === "string" &&
+        call.id.startsWith(`${callId}/`) &&
+        typeof call.name === "string",
     )
     .map((call) => {
       const keptOutput = outputs[call.id.slice(callId.length + 1)];
@@ -725,11 +731,16 @@ function appendToolCalls(
     return;
   }
 
+  const seen = new Set<string>();
   for (const part of content) {
     if (!isRecord(part) || part.type !== "toolCall" || typeof part.id !== "string") {
       continue;
     }
-    toolIndexByCallId.set(part.id, transcript.length);
+    // With duplicate IDs in one batch no result identifies the right input.
+    // Keep those results as standalone rows, just like a missing tool call.
+    if (seen.has(part.id)) toolIndexByCallId.delete(part.id);
+    else toolIndexByCallId.set(part.id, transcript.length);
+    seen.add(part.id);
     transcript.push({
       kind: "tool",
       id: part.id,
@@ -759,7 +770,7 @@ function applyToolResult(
   toolIndexByCallId: Map<string, number>,
   message: Record<string, unknown>,
   createdAt: string,
-): void {
+): SessionTranscriptToolCall | undefined {
   const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
   if (!callId) {
     return;
@@ -768,13 +779,15 @@ function applyToolResult(
   const status = message.isError === true ? ("error" as const) : ("success" as const);
   const output = persistedToolOutput(message);
   const index = toolIndexByCallId.get(callId);
+  toolIndexByCallId.delete(callId);
   const existing = index !== undefined ? transcript[index] : undefined;
   if (index !== undefined && existing?.kind === "tool") {
-    transcript[index] = { ...existing, status, output };
-    return;
+    const row = { ...existing, status, output };
+    transcript[index] = row;
+    return row;
   }
 
-  transcript.push({
+  const row: SessionTranscriptToolCall = {
     kind: "tool",
     id: callId,
     callId,
@@ -782,7 +795,9 @@ function applyToolResult(
     status,
     output,
     createdAt,
-  });
+  };
+  transcript.push(row);
+  return row;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
