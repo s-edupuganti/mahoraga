@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { describe } from "node:test";
+import timersPromises from "node:timers/promises";
 import { ask, findFreefall } from "./control.mjs";
 import { paced, runLab, table, timings } from "./lab.mjs";
 import { startPage } from "./page.mjs";
@@ -26,7 +27,10 @@ function makeHome() {
   return home;
 }
 
-/** Answers each request with `reply(request)`: a value for Freefall's usual reply, or raw chunks. */
+/**
+ * Answers each request with `reply(request, socket)`: a value for Freefall's usual reply, or raw
+ * chunks.
+ */
 async function mockFreefall(t, home, reply, port = 8765) {
   const requests = [];
   const server = createServer((socket) => {
@@ -37,7 +41,7 @@ async function mockFreefall(t, home, reply, port = 8765) {
       if (!text.endsWith("\n")) return;
       const request = JSON.parse(text);
       requests.push(request);
-      const answer = await reply(request);
+      const answer = await reply(request, socket);
       const chunks = Array.isArray(answer?.chunks)
         ? answer.chunks
         : [`${JSON.stringify(answer)}\n`];
@@ -638,9 +642,50 @@ test("the Drive series varies by seed and always exercises the same tasks", () =
   assert.equal(targets.indexOf("close"), targets.indexOf("open") + 1);
 });
 
+/**
+ * Holds the lab's clock: it moves only when the lab pauses or the test says so. Answers cost no time
+ * on it, so a busy computer cannot use up a limit, and a series that has to run out of time does so
+ * without waiting for it.
+ */
+function holdClock(t) {
+  let now = 0;
+  const timers = new Map();
+  const pass = (ms) => {
+    now += ms;
+    for (const [timer, { at, fire }] of timers) {
+      if (at <= now && timers.delete(timer)) fire();
+    }
+  };
+  // A series that waits for something that never comes still has to end, by the lab's own limits.
+  const lastResort = setTimeout(pass, 60_000, Infinity);
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (fire, ms) => {
+    const timer = {};
+    if (now === Infinity) setImmediate(fire);
+    else timers.set(timer, { at: now + ms, fire });
+    return timer;
+  });
+  t.mock.method(globalThis, "clearTimeout", (timer) => timers.delete(timer));
+  t.mock.method(timersPromises, "setTimeout", async (ms) => {
+    await new Promise(setImmediate);
+    pass(ms);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.reset();
+    syncBuiltinESMExports();
+    clearTimeout(lastResort);
+  });
+  return pass;
+}
+
+/** On the held clock, so this only decides how many pictures a series looks at before it gives up. */
+const SERIES_MS = 400;
+
 // A small display, fake browser and fake control socket. The fake browser learns what
 // was clicked from the coordinates alone, without seeing the seed or expected target.
 async function fakeSeries(t, fault) {
+  const pass = holdClock(t);
   const home = makeHome();
   const names = [
     "one",
@@ -680,7 +725,7 @@ async function fakeSeries(t, fault) {
       method: "POST",
       headers: { Origin: new URL(url).origin },
       body: JSON.stringify(state),
-    }).catch(() => clearInterval(reporting));
+    }).catch(() => {}); // As in a browser, the next report makes up for a lost one.
   };
   t.after(() => clearInterval(reporting));
   const draw = () => {
@@ -706,13 +751,23 @@ async function fakeSeries(t, fault) {
   };
   let seq = 1;
   let afterCount = 0;
-  const requests = await mockFreefall(t, home, async ({ op, lines }) => {
+  let acknowledged;
+  let seeClick;
+  const clickSeen = new Promise((resolve) => (seeClick = resolve));
+  // The series closes its side of a connection as soon as it has read the answer.
+  const read = (socket) => new Promise((resolve) => socket.once("close", resolve));
+  const requests = await mockFreefall(t, home, async ({ op, lines }, socket) => {
     if (op === "tasks") return { value: [] };
     if (op === "observe") {
+      // Else the pauses between pictures could use up the time for the reply. "late" is about that.
+      if (fault !== "late") await acknowledged;
       if (fault === "beforeError" || (fault === "afterError" && state.count))
         return { error: PRIVATE };
       if (state.count && ++afterCount > 1) {
-        if (fault === "stall") return { chunks: [], stayOpen: true };
+        if (fault === "stall") {
+          pass(SERIES_MS);
+          return { chunks: [], stayOpen: true };
+        }
         if (fault === "broken") return { chunks: [] };
       }
       if (!state.count || !["stale", "stall", "broken"].includes(fault)) seq += 1;
@@ -723,11 +778,15 @@ async function fakeSeries(t, fault) {
         state.focused = true;
       }
       const frame = { mode: fault === "mode" ? "background" : "drive", seq, jpeg: draw() };
-      if (fault === "late") frame.capturedAtMs = 123456;
+      if (fault === "late") {
+        frame.capturedAtMs = 123456;
+        if (state.count) void read(socket).then(seeClick);
+      }
       return { value: frame };
     }
     assert.equal(op, "act");
     assert.equal(lines.length, 1);
+    acknowledged = read(socket);
     const [action, x, y, x2, y2] = lines[0].split(" ");
     const at = (a, b) =>
       names.find(
@@ -747,8 +806,10 @@ async function fakeSeries(t, fault) {
     if (fault === "uncertain")
       return { value: [lines[0] + " (sent, no acknowledgement: it may have run)"] };
     if (fault === "simulated") return { value: [lines[0] + " (ok, simulated)"] };
-    if (fault === "late" && state.count === 1)
-      await new Promise((resolve) => setTimeout(resolve, 200));
+    if (fault === "late" && state.count === 1) {
+      await clickSeen;
+      pass(200);
+    }
     return { value: [lines[0] + " (ok)"] };
   });
   const rows = [];
@@ -760,8 +821,9 @@ async function fakeSeries(t, fault) {
       reporting = setInterval(report, 10);
     },
     onRow: (row) => rows.push(structuredClone(row)),
-    timeoutMs: 1200,
+    timeoutMs: SERIES_MS,
   });
+  assert.notEqual(performance.now(), Infinity, "The series waited for something that never came.");
   assert.deepEqual(rows, result.rows, "write each row, including failures and skips");
   return { ...result, requests, lines: requests.flatMap(({ lines }) => lines ?? []) };
 }
@@ -798,9 +860,10 @@ test(
   },
 );
 
+// One at a time, because they hold the same clock.
 describe(
   "Drive stops on uncertainty, even when a button really changed",
-  { concurrency: true },
+  { concurrency: 1 },
   () => {
     for (const fault of [
       "before",
@@ -828,7 +891,8 @@ describe(
           return;
         }
         assert.equal(passed, false);
-        assert.equal(lines.length, ["before", "mode", "covered"].includes(fault) ? 0 : 1);
+        const steps = ["before", "mode", "covered"].includes(fault) ? 0 : 1;
+        assert.equal(lines.length, steps, `${lines.length} steps sent: ${rows[0].reason}`);
         assert.equal(rows[0].correct, false);
         assert.equal(rows.length, 22);
         assert.ok(rows.slice(1).every((row) => row.result === "skip"));
@@ -840,6 +904,7 @@ describe(
           assert.match(rows[0].reason, /Do not retry/);
         }
         if (fault === "stale" || fault === "stall") assert.match(rows[0].reason, /stale pictures/);
+        if (fault === "covered") assert.match(rows[0].reason, /two fresh pictures/);
         if (fault === "broken") assert.match(rows[0].reason, /unreadable/);
         if (fault === "unrelated") assert.match(rows[0].reason, /Newer pictures/);
         if (["stale", "unrelated", "wrongPixels"].includes(fault))
