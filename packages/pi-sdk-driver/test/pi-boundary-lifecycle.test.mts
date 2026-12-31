@@ -1495,19 +1495,21 @@ for (const intent of [
       publish.release();
       assert.equal(Boolean((await open).archivedAt), archive);
       const writes = t.mock.method(storage.sessions, "upsertSession");
+      const commits = t.mock.method(storage.sessions, "setArchivedAtForFile");
       const superseded = intent.startsWith("superseded");
       if (superseded) await set(!archive);
       if (intent === "restore after removal") await driver.removeWorkspace(h.ref.workspaceId);
       commit.release();
       await pending;
+      assert.equal(writes.mock.callCount(), 0, "a bound thread never overwrites the row");
       const list = await driver.listSessions(h.ref.workspaceId);
       if (intent === "restore after removal") {
         assert.equal(list.sessions.length, 0);
-        assert.equal(writes.mock.callCount(), 0);
+        assert.equal(commits.mock.callCount(), 0);
         return;
       }
       assert.equal(Boolean(list.sessions[0]?.archivedAt), superseded ? !archive : archive);
-      assert.equal(writes.mock.callCount(), 1, "only the latest intent persists");
+      assert.equal(commits.mock.callCount(), 1, "only the latest intent persists");
     },
   );
 }
@@ -4099,6 +4101,230 @@ for (const refresh of ["commands", "configuration"]) {
     await files.access(file + ".lease");
   });
 }
+
+for (const change of ["delete", "redirect", "legacy delete", "legacy redirect"]) {
+  for (const operation of ["archive", "restore", "send", "queue"]) {
+    await test(`a bound ${operation} refuses a catalog ${change}`, async (t) => {
+      let storage!: JsonCatalogStore;
+      let sends = 0;
+      const h = await fixture(
+        t,
+        (m) => {
+          sends++;
+          return response(m, "unwanted");
+        },
+        undefined,
+        (s) => (storage = s),
+      );
+      if (operation !== "archive") {
+        await retire(h);
+        assert.ok((await h.driver.openSession(h.ref)).archivedAt);
+      }
+      const entry = await storage.sessions.getSession(h.ref);
+      assert.ok(entry?.sessionFilePath);
+      if (change.startsWith("legacy")) {
+        Object.defineProperty(storage.sessions, "setArchivedAtForFile", { value: undefined });
+        Object.defineProperty(storage.sessions, "updateSessionKeepingArchive", {
+          value: undefined,
+        });
+      }
+      const replacement = change.endsWith("redirect")
+        ? { ...entry, sessionFilePath: join(h.root, "elsewhere.jsonl") }
+        : undefined;
+      if (replacement) {
+        await storage.sessions.upsertSession(replacement);
+        await storage.setSessionFile(h.ref, replacement.sessionFilePath);
+      } else await storage.sessions.deleteSession(h.ref);
+      const now = new Date().toISOString();
+      try {
+        const write =
+          operation === "archive"
+            ? h.driver.archiveSession(h.ref)
+            : operation === "restore"
+              ? h.driver.unarchiveSession(h.ref)
+              : operation === "send"
+                ? h.driver.sendUserMessage(h.ref, { text: "Rejected" })
+                : h.driver.replaceQueuedMessages(h.ref, [
+                    {
+                      id: "reject",
+                      mode: "followUp",
+                      text: "Rejected",
+                      createdAt: now,
+                      updatedAt: now,
+                    },
+                  ]);
+        await assert.rejects(write, /catalog|changed/);
+        assert.deepEqual(await storage.sessions.getSession(h.ref), replacement);
+        assert.equal(await storage.getSessionFile(h.ref), replacement?.sessionFilePath);
+        assert.equal(sends, 0);
+        const reopened = await h.driver.openSession(h.ref);
+        assert.equal(reopened.archivedAt, entry.archivedAt);
+        assert.equal(reopened.status, "idle");
+        assert.equal(reopened.runningRunId, undefined);
+        assert.deepEqual(h.currentSession().getFollowUpMessages(), []);
+      } finally {
+        await storage.sessions.upsertSession(entry);
+        await storage.setSessionFile(h.ref, entry.sessionFilePath);
+      }
+    });
+  }
+}
+
+for (const action of ["edit", "remove", "replace"]) {
+  await test(`a queue ${action} withdraws the old follow-up before slow persistence`, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (s) => (storage = s),
+    );
+    const session = h.currentSession();
+    const busy = t.mock.getter(session, "isCompacting", () => true);
+    const now = new Date().toISOString();
+    const old = {
+      id: "first",
+      mode: "followUp" as const,
+      text: "Old",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await h.driver.replaceQueuedMessages(h.ref, [old]);
+    assert.deepEqual(session.getFollowUpMessages(), ["Old"]);
+    const writing = gate(),
+      resume = gate();
+    const save = storage.sessions.updateSessionKeepingArchive;
+    t.mock.method(
+      storage.sessions,
+      "updateSessionKeepingArchive",
+      async (...args: Parameters<typeof save>) => {
+        writing.release();
+        await resume.promise;
+        return save(...args);
+      },
+      { times: 1 },
+    );
+    const next =
+      action === "remove" ? [] : [{ ...old, id: action === "edit" ? old.id : "new", text: "New" }];
+    const pending = h.driver.replaceQueuedMessages(h.ref, next);
+    try {
+      await writing.promise;
+      assert.deepEqual(session.getFollowUpMessages(), action === "edit" ? ["New"] : []);
+    } finally {
+      resume.release();
+      await pending;
+      await h.driver.replaceQueuedMessages(h.ref, []);
+      busy.mock.restore();
+    }
+  });
+}
+
+for (const retry of ["rename", "idle archive"]) {
+  await test(`index-only snapshot retries a transient failure via ${retry}`, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (s) => (storage = s),
+    );
+    await h.driver.closeSession(h.ref);
+    const entry = await storage.sessions.getSession(h.ref);
+    assert.ok(entry?.sessionFilePath);
+    const { sessionFilePath, ...legacy } = entry;
+    await storage.sessions.upsertSession(legacy);
+    const writer = h.restartedDriver(storage);
+    await writer.openSession(h.ref);
+    t.mock.method(
+      storage.sessions,
+      "updateSessionKeepingArchive",
+      async () => {
+        if (retry === "rename") throw new Error("transient failure");
+        return false;
+      },
+      { times: 1 },
+    );
+    try {
+      await assert.rejects(writer.renameSession(h.ref, "First"), /transient|catalog/);
+      assert.equal((await storage.sessions.getSession(h.ref))?.sessionFilePath, undefined);
+      if (retry === "rename") await writer.renameSession(h.ref, "Retry");
+      else await writer.archiveSessionIfIdle(h.ref);
+      const current = await storage.sessions.getSession(h.ref);
+      assert.equal(current?.sessionFilePath, sessionFilePath);
+      if (retry === "rename") assert.equal(current.title, "Retry");
+      else assert.ok(current.archivedAt);
+    } finally {
+      await storage.sessions.upsertSession(entry);
+    }
+  });
+}
+
+await test("external restore makes the retired selection available without starting tools", async (t) => {
+  let starts = 0;
+  const h = await fixture(
+    t,
+    (m) => response(m, "unused"),
+    (pi) => {
+      pi.on("session_start", () => {
+        starts++;
+      });
+      pi.registerCommand("restored", { description: "Resume", handler: async () => {} });
+    },
+  );
+  await retire(h);
+  const other = h.restartedDriver();
+  await other.unarchiveSession(h.ref);
+  assert.equal((await h.driver.listSessions()).sessions[0]?.archivedAt, undefined);
+  assert.equal(h.driver.needsReopenAfterRestore(h.ref), true);
+  assert.deepEqual(await h.driver.getSessionCommands(h.ref), []);
+  assert.equal(starts, 1);
+  await other.archiveSession(h.ref);
+  assert.ok((await h.driver.listSessions()).sessions[0]?.archivedAt);
+  assert.equal(h.driver.needsReopenAfterRestore(h.ref), false);
+  await other.unarchiveSession(h.ref);
+  await h.driver.listSessions();
+  assert.equal(h.driver.needsReopenAfterRestore(h.ref), true);
+  assert.equal((await h.driver.openSession(h.ref)).archivedAt, undefined);
+  assert.ok((await h.driver.getSessionCommands(h.ref)).some((c) => c.name === "restored"));
+  assert.equal(starts, 2);
+});
+
+await test("a delayed external restore listing cannot undo a new archive", async (t) => {
+  let storage!: JsonCatalogStore;
+  const h = await fixture(
+    t,
+    (m) => response(m, "unused"),
+    undefined,
+    (s) => (storage = s),
+  );
+  await retire(h);
+  const other = h.restartedDriver();
+  await other.unarchiveSession(h.ref);
+  const list = storage.sessions.listSessions;
+  const read = gate(),
+    resume = gate();
+  t.mock.method(
+    storage.sessions,
+    "listSessions",
+    async () => {
+      const stale = await list();
+      read.release();
+      await resume.promise;
+      return stale;
+    },
+    { times: 1 },
+  );
+  const pending = h.driver.listSessions();
+  try {
+    await read.promise;
+    await other.archiveSession(h.ref);
+    assert.ok((await h.driver.listSessions()).sessions[0]?.archivedAt);
+  } finally {
+    resume.release();
+    await pending;
+  }
+  assert.equal(h.driver.needsReopenAfterRestore(h.ref), false);
+});
 
 await test("a live restore clears another supervisor's committed archive only", async (t) => {
   let storage!: JsonCatalogStore;

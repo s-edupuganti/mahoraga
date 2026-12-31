@@ -301,6 +301,7 @@ interface ManagedSessionRecord {
   retiredOutcome?: SessionRunOutcome | undefined;
   retiredSelection?: {
     legacyArchive: boolean;
+    catalogRead?: object;
     model?: { provider: string; id: string };
     thinkingLevel: AgentSession["thinkingLevel"];
     tools: ReadonlySet<string>;
@@ -561,8 +562,32 @@ export class SessionSupervisor {
     return this.catalogs.workspaces.listWorkspaces();
   }
 
-  listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
-    return this.catalogs.sessions.listSessions(workspaceId);
+  async listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
+    // Another supervisor can restore a thread whose subscription survived
+    // retirement. Only the latest listing for this retirement can refresh
+    // its archive flag. Listing alone must never start tools.
+    const read = {};
+    for (const [key, record] of this.records) {
+      if (
+        record.retiredSelection &&
+        record.closed &&
+        (!workspaceId || record.ref.workspaceId === workspaceId) &&
+        !this.coldArchiveWrites.has(key)
+      )
+        record.retiredSelection.catalogRead = read;
+    }
+    const snapshot = await this.catalogs.sessions.listSessions(workspaceId);
+    for (const row of snapshot.sessions) {
+      const record = this.records.get(sessionKey(row.sessionRef));
+      if (
+        record?.retiredSelection?.catalogRead === read &&
+        record.closed &&
+        row.sessionFilePath &&
+        record.sessionFile === row.sessionFilePath
+      )
+        record.archivedAt = row.archivedAt;
+    }
+    return snapshot;
   }
 
   async registerWorkspace(path: string, displayName?: string): Promise<WorkspaceRef> {
@@ -1410,6 +1435,11 @@ export class SessionSupervisor {
   ): Promise<void> {
     const isQueuedMessage = session.isStreaming && !isExtensionCommand && Boolean(input.deliverAs);
     const runId = isQueuedMessage || isExtensionCommand ? undefined : crypto.randomUUID();
+    const before = {
+      status: record.status,
+      runningRunId: record.runningRunId,
+      preview: record.preview,
+    };
     if (!isQueuedMessage && !isExtensionCommand) {
       record.cancellationRequested = false;
       record.abortOnRunStart = false;
@@ -1423,16 +1453,20 @@ export class SessionSupervisor {
     // before a send. This also undoes an agent archive that landed while the caller was
     // still preparing the send. A queued message starting does not: the user may have
     // archived the thread while it ran.
-    const revive = input.revivesArchived && !isExtensionCommand;
-    if (revive) this.revive(record);
+    const archive =
+      input.revivesArchived && !isExtensionCommand
+        ? this.beginArchiveWrite(record, undefined)
+        : undefined;
     record.config = deriveSessionConfig(session.sessionManager);
     // A card button's command is not something the user said, so it leaves the preview.
     if (!input.extensionCommandOnly) record.preview = truncate(input.text);
     try {
-      await this.persistSnapshot(record, revive ? "write" : "keep");
+      await this.persistSnapshot(record, archive);
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
       record.promptStarting = false;
+      if (runId && record.runningRunId === runId && record.session === session)
+        Object.assign(record, before);
       throw error;
     }
 
@@ -1584,27 +1618,38 @@ export class SessionSupervisor {
     this.checkInputReady(record);
     this.requireSession(record);
     let accepted = false;
-    await this.changeQueue(record, (session) => {
+    await this.queueStep(record, async (session) => {
       // The app's list can still hold messages pi has delivered; they must not go back to pi.
       forgetDeliveredQueuedMessages(record, session);
-      record.queuedMessages = messages
+      const next = messages
         .filter((message) => !record.startedQueuedMessageIds.has(message.id))
         .map((message) => cloneQueuedMessage(message));
-      record.queuedStartFailed = false;
-      // A newly queued message is a send, so it brings the thread back from the archive as a
-      // direct send does. This undoes an agent archive that landed while the app was still
-      // preparing the queue change. Editing, removing, or a late copy of a message accepted
-      // before (Stop clears the queue) does not.
-      for (const message of record.queuedMessages) {
-        if (record.acceptedQueuedMessageIds.has(message.id)) continue;
-        record.acceptedQueuedMessageIds.add(message.id);
-        accepted = true;
+      // Withdraw removed or edited messages before any catalog I/O. Only
+      // newly submitted IDs revive a thread, and Pi must not see them yet.
+      session.clearQueue();
+      record.updatedAt = nowIso();
+      const retained = next.filter((message) => record.acceptedQueuedMessageIds.has(message.id));
+      accepted = retained.length !== next.length;
+      if (accepted) {
+        record.queuedMessages = retained;
+        const current = () =>
+          record.session === session && !record.closed && record.queuedMessages === retained;
+        try {
+          await this.persistSnapshot(record, this.beginArchiveWrite(record, undefined));
+        } catch (error) {
+          // Keep the previous queue, minus cancellations. Stop supersedes it.
+          if (current()) await this.queueWithPi(session, retained);
+          throw error;
+        }
+        if (!current()) throw new Error("The thread stopped or changed before sending.");
       }
-      if (accepted) this.revive(record);
+      record.queuedMessages = next;
+      record.queuedStartFailed = false;
+      for (const message of record.queuedMessages) record.acceptedQueuedMessageIds.add(message.id);
+      await this.queueWithPi(session, record.queuedMessages);
     });
 
-    record.updatedAt = nowIso();
-    await this.persistSnapshot(record, accepted ? "write" : "keep");
+    if (!accepted) await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
     // The app queues while it believes a turn is running, but pi may have settled already.
     this.startQueuedMessageWhenIdle(record);
@@ -2298,9 +2343,7 @@ export class SessionSupervisor {
     record.sessionFile = sessionFile;
     record.catalogBinding = sessionEntry.sessionFilePath
       ? { file: sessionEntry.sessionFilePath }
-      : this.catalogs.sessions.updateSessionKeepingArchive
-        ? { file: sessionFile, allowIndex: true }
-        : undefined;
+      : { file: sessionFile, allowIndex: true };
     applyCatalogFields(record, sessionEntry);
     // Archive changes can arrive during catalog, lease or runtime I/O, even
     // before a cold open publishes a record.
@@ -3887,10 +3930,22 @@ export class SessionSupervisor {
     }
   }
 
+  private beginArchiveWrite(record: ManagedSessionRecord, archivedAt: string | undefined) {
+    // An accepted send supersedes even a provisional restore with the same value.
+    this.coldArchiveWrites.delete(sessionKey(record.ref));
+    const before = record.archivedAt;
+    record.archivedAt = archivedAt;
+    return { before };
+  }
+
   private async persistSnapshot(
     record: ManagedSessionRecord,
-    archive: "keep" | "write" = "keep",
+    archive?: { before: string | undefined },
   ): Promise<void> {
+    const key = sessionKey(record.ref);
+    const previous = record.catalogBinding;
+    if (previous && previous.file !== record.sessionFile)
+      throw new Error("The thread changed in the catalog.");
     const snapshot = buildSnapshot(record);
     const entry = {
       sessionRef: snapshot.ref,
@@ -3903,7 +3958,6 @@ export class SessionSupervisor {
     };
     // A rename or other independent snapshot must not commit an optimistic
     // archive, nor overwrite one that committed while its answer was pending.
-    const key = sessionKey(record.ref);
     const adopted = this.coldArchiveWrites.get(key)?.adopted;
     if (adopted) {
       if (record.closed || record.session !== adopted.session || this.records.get(key) !== record)
@@ -3917,42 +3971,70 @@ export class SessionSupervisor {
     }
     // A different supervisor can restore or archive this file while we hold
     // the runtime lease. Ordinary snapshots must merge into that decision.
-    const previous = record.catalogBinding;
     const binding = entry.sessionFilePath ? { file: entry.sessionFilePath } : undefined;
-    if (previous && previous.file !== binding?.file)
-      throw new Error("The thread changed in the catalog.");
     record.catalogBinding = binding;
     const sessions = this.catalogs.sessions;
     let archivedAt = snapshot.archivedAt;
-    const keep = archive === "keep" && previous;
-    const atomic = keep && sessions.updateSessionKeepingArchive;
-    if (keep) {
-      if (atomic && !(await atomic.call(sessions, entry, previous)))
-        throw new Error("The catalog could not update this thread safely.");
-      // A newer snapshot can already own this record. Reading its catalog
-      // state here would delay the older event behind unrelated disk I/O.
-      if (binding !== record.catalogBinding) return;
-      // Legacy stores only have whole-row writes. At least refresh the
-      // committed flag before writing instead of using our runtime's copy.
-      const current = await sessions.getSession(
-        entry.sessionRef,
-        atomic ? undefined : { fresh: true },
-      );
-      if (binding !== record.catalogBinding) return;
-      if (current?.sessionFilePath !== previous.file)
-        throw new Error("The thread changed in the catalog.");
-      if (record.archivedAt !== snapshot.archivedAt || this.coldArchiveWrites.has(key)) return;
-      record.archivedAt = archivedAt = current.archivedAt;
-    }
-    if (!atomic) {
+    let promoted = false;
+    try {
+      if (previous) {
+        const explicit = archive && sessions.setArchivedAtForFile;
+        const atomic = (!archive || explicit) && sessions.updateSessionKeepingArchive;
+        if (explicit) {
+          const current = await explicit.call(
+            sessions,
+            entry.sessionRef,
+            previous.file,
+            archivedAt,
+            previous,
+          );
+          if (current?.sessionFilePath !== previous.file)
+            throw new Error("The catalog could not update this thread safely.");
+          promoted = true;
+          if (binding !== record.catalogBinding) return;
+        }
+        if (atomic && !(await atomic.call(sessions, entry, promoted ? undefined : previous)))
+          throw new Error("The catalog could not update this thread safely.");
+        if (atomic) promoted = true;
+        // A newer snapshot can already own this record. Reading its catalog
+        // state here would delay the older event behind unrelated disk I/O.
+        if (binding !== record.catalogBinding) return;
+        // Legacy stores only have whole-row writes. Refresh the committed
+        // binding under the writer lease before passing them the snapshot.
+        const current = await sessions.getSession(
+          entry.sessionRef,
+          atomic ? undefined : { fresh: true },
+        );
+        if (binding !== record.catalogBinding) return;
+        if (!current || current.workspaceId !== entry.workspaceId)
+          throw new Error("The thread changed in the catalog.");
+        const file =
+          current.sessionFilePath ??
+          (!promoted && previous.allowIndex
+            ? await this.catalogs.getSessionFile(entry.sessionRef)
+            : undefined);
+        if (binding !== record.catalogBinding) return;
+        if (file !== previous.file) throw new Error("The thread changed in the catalog.");
+        if (record.archivedAt !== snapshot.archivedAt || this.coldArchiveWrites.has(key)) return;
+        if (!archive || explicit) record.archivedAt = archivedAt = current.archivedAt;
+        if (atomic) return;
+      }
       await sessions.upsertSession({
         ...entry,
         ...(archivedAt !== undefined ? { archivedAt } : {}),
       });
-      // The conditional writer already updated the index while it owned the
-      // row. A separate write after its readback could undo a delete or rebind.
-      if (binding) await this.catalogs.setSessionFile(entry.sessionRef, binding.file);
+    } catch (error) {
+      // A rejected promotion still owns the original index. Invalidate
+      // delayed readers, but never grant index access to a newer writer.
+      if (!promoted && record.catalogBinding === binding) {
+        if (previous?.allowIndex) record.catalogBinding = { ...previous };
+        if (archive && record.archivedAt === archivedAt) record.archivedAt = archive.before;
+      }
+      throw error;
     }
+    // An existing file already owns its index. Writing the index again
+    // after the row risks undoing an intervening deletion or rebind.
+    if (binding && !previous) await this.catalogs.setSessionFile(entry.sessionRef, binding.file);
   }
 
   private collectSessionCommands(session: AgentSession): RuntimeCommandRecord[] {
@@ -4195,12 +4277,6 @@ export class SessionSupervisor {
     });
   }
 
-  private revive(record: ManagedSessionRecord): void {
-    // An accepted send supersedes even an optimistic restore with the same value.
-    this.coldArchiveWrites.delete(sessionKey(record.ref));
-    record.archivedAt = undefined;
-  }
-
   // Older catalogs can write only a whole row. Claim the file just for the
   // fresh read and write, without restarting tools. Use a distinct token so
   // even an opener in this supervisor cannot share or release our lease.
@@ -4263,6 +4339,7 @@ export class SessionSupervisor {
     if (this.openingArchiveStates.has(key)) this.openingArchiveStates.set(key, intent);
     let record = this.records.get(key);
     const retired = record?.closed && !record.session ? record.retiredSelection : undefined;
+    if (retired) delete retired.catalogRead;
     if (record && !retired) {
       if (!superseded && record.archivedAt === archivedAt) {
         // A retired supervisor can archive this file even while we own its
@@ -4404,8 +4481,8 @@ export class SessionSupervisor {
 
     const session = record.session;
     if (session) this.deferredRetirements.delete(session);
-    record.archivedAt = archivedAt;
-    await this.persistSnapshot(record, "write");
+    const archive = this.beginArchiveWrite(record, archivedAt);
+    await this.persistSnapshot(record, archive);
     await this.emit(record, sessionUpdatedEvent(record));
     if (archivedAt && !intent.adopted?.replacement)
       await this.retireArchivedRuntime(record, session, archivedAt);
