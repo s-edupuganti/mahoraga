@@ -102,6 +102,7 @@ test("a command that was running at a normal quit is unclear, for the person and
     harness = await launch();
     window = await harness.firstWindow();
     const row = window.locator(".timeline-tool");
+    await expect(row).toContainText(`Run bash: ${COMMAND}`);
     await expect(row).toContainText("bash · unclear");
     await expect(row).toContainText(LOST);
     await expect(row).toContainText("cannot be undone");

@@ -15,7 +15,7 @@ import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
 import { foundFreefallStopped, screenOutcomeOf } from "../../../contracts/screen-outcome";
 import { screenRefusalWords, screenRowWords } from "../../../contracts/screen-words";
-import { extensionToolRowLabel } from "../../../contracts/tool-labels";
+import { extensionToolRowLabel, isUnreported } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
 import { undoMarkOf } from "../../../contracts/undo-mark";
 import { useExtensionToolLabel } from "../extensions/extension-tool-labels";
@@ -483,13 +483,6 @@ function formatToolContent(input: unknown, output: unknown): string {
     parts.push(typeof output === "string" ? output : stringifyToolValue(output));
   }
   return parts.join("\n\n");
-}
-
-/** The driver marks a step whose end nobody knows, because the app closed before it was saved. */
-function isUnreported(output: unknown): boolean {
-  const details = (output as { readonly details?: { readonly unreported?: unknown } } | undefined)
-    ?.details;
-  return details?.unreported === true;
 }
 
 function statusLabel(status: "running" | "success" | "error") {
