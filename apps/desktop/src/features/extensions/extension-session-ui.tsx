@@ -291,8 +291,8 @@ function linesOf(parts: readonly AskedPart[]): CSSProperties {
   return { "--lines": Math.max(ends, Math.ceil(characters / 80)) } as CSSProperties;
 }
 
-const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonly AskedPart[] }) {
-  return parts.map(({ text: exact, kind, mark }, index) => {
+const drawParts = (parts: readonly AskedPart[]) =>
+  parts.map(({ text: exact, kind, mark }, index) => {
     if (kind === undefined) return exact;
     if (kind === "turned") return <bdi key={index}>{exact}</bdi>;
     return (
@@ -301,6 +301,14 @@ const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonl
       </span>
     );
   });
+
+/** Drawn and measured once. The pieces that come after it leave it alone. */
+const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonly AskedPart[] }) {
+  return (
+    <span className="extension-dialog__piece" style={linesOf(parts)}>
+      {drawParts(parts)}
+    </span>
+  );
 });
 
 /** A question has a title, and a message or choices, which are numbered from 0. */
@@ -337,12 +345,8 @@ const AskedText = memo(function AskedText({
     const timer = window.setTimeout(() => setCount(count + 1));
     return () => window.clearTimeout(timer);
   }, [count, isDrawn]);
-  if (pieces.length === 1) return <AskedPiece parts={pieces[0] ?? []} />;
-  return pieces.slice(0, count).map((parts, index) => (
-    <span className="extension-dialog__piece" key={index} style={linesOf(parts)}>
-      <AskedPiece parts={parts} />
-    </span>
-  ));
+  if (pieces.length === 1) return drawParts(pieces[0] ?? []);
+  return pieces.slice(0, count).map((parts, index) => <AskedPiece key={index} parts={parts} />);
 });
 
 type Scrolls = "no" | "at-start" | "between" | "at-end";

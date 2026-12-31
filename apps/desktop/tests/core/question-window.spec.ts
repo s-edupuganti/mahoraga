@@ -127,8 +127,8 @@ const SETTLE_MS = 600;
  * each side of the moment when a question can get a yes can be tried.
  */
 interface Timers {
-  /** The next piece of a long text, while the test holds those back. */
-  readonly pieces: (() => void)[];
+  /** The next piece of each long text by its number, while the test holds those back. */
+  readonly pieces: Map<number, () => void>;
   holdsPieces: boolean;
   /** The ends of the waits before a yes, by their number. More than one would be a mistake. */
   readonly waits: Map<number, () => void>;
@@ -140,23 +140,24 @@ const takeTimers = () =>
   window.evaluate((settleMs) => {
     const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
     const timers: Timers = {
-      ...{ pieces: [], holdsPieces: false },
+      ...{ pieces: new Map(), holdsPieces: false },
       ...{ waits: new Map(), begun: 0, holdsWaits: true },
     };
     let last = 0;
     const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
       // Playwright has timers of its own on this page.
       const isOurs = new Error().stack?.includes("/renderer/assets/");
-      if (isOurs && !ms && timers.holdsPieces) timers.pieces.push(then);
+      // Only a piece is asked for without any time, not even 0.
+      if (isOurs && ms === undefined && timers.holdsPieces) timers.pieces.set((last -= 1), then);
       else if (isOurs && ms === settleMs && timers.holdsWaits) {
         timers.begun += 1;
         timers.waits.set((last -= 1), then);
-        return last;
       } else return set.call(globalThis, then, ms, ...rest);
-      return (last -= 1);
+      return last;
     };
     const forget = (which: number) => {
-      if (!timers.waits.delete(which)) clear.call(globalThis, which);
+      if (!timers.waits.delete(which) && !timers.pieces.delete(which))
+        clear.call(globalThis, which);
     };
     Object.assign(globalThis, { timers, setTimeout: later, clearTimeout: forget });
   }, SETTLE_MS);
@@ -410,13 +411,21 @@ test("a long gap is a number, not an empty page", async () => {
 
 const holdPieces = () =>
   window.evaluate(() => void ((globalThis as WithTimers).timers.holdsPieces = true));
-const drawNextPiece = () =>
+const drawHeldPieces = () =>
   window.evaluate(() => {
-    for (const draw of (globalThis as WithTimers).timers.pieces.splice(0)) draw();
+    const { pieces } = (globalThis as WithTimers).timers;
+    const draws = [...pieces.values()];
+    pieces.clear();
+    for (const draw of draws) draw();
   });
+async function drawNextPiece() {
+  // The window asks for it only after it has drawn the one before.
+  await window.waitForFunction(() => (globalThis as WithTimers).timers.pieces.size > 0);
+  await drawHeldPieces();
+}
 async function drawAllPieces() {
   await window.evaluate(() => void ((globalThis as WithTimers).timers.holdsPieces = false));
-  await drawNextPiece();
+  await drawHeldPieces();
 }
 
 /** React gives an element new properties each time it draws it. The same ones: it was left alone. */
@@ -491,6 +500,58 @@ test("a very long step is drawn piece by piece, and the window goes on meanwhile
   });
   expect(copied === step).toBe(true);
   await no().click();
+  await expect(dialog()).toHaveCount(0);
+});
+
+test("a piece of a long step takes the same work, however many came before it", async () => {
+  await resize(1000, 800, 1);
+  // Every character is a part of its own, so a piece has as many parts as it can hold.
+  const step = "a\tb\t".repeat(12_000);
+  const pieces = inPieces(askedParts(step));
+  expect(pieces.length).toBeGreaterThan(40);
+  await holdPieces();
+  await ask({ kind: "confirm", title: "Allow this?", value: step });
+  // Every time that a list of parts is gone through, by the number of its parts.
+  await window.evaluate(() => {
+    const counted = { parts: 0 };
+    const lists = Array.prototype as unknown as Record<string | symbol, unknown>;
+    const ways = [
+      ...["map", "filter", "reduce", "forEach", "some", "every", "flatMap"],
+      Symbol.iterator,
+    ].map((way) => [way, lists[way] as (...rest: unknown[]) => unknown] as const);
+    for (const [way, go] of ways)
+      lists[way] = function (this: readonly { readonly text?: unknown }[], ...rest: unknown[]) {
+        if (typeof this[0]?.text === "string") counted.parts += this.length;
+        return go.apply(this, rest);
+      };
+    const stop = () => {
+      for (const [way, go] of ways) lists[way] = go;
+    };
+    Object.assign(globalThis, { counted, stop });
+  });
+  const work: number[] = [];
+  let length = pieces[0]!.reduce((sum, { text }) => sum + text.length, 0);
+  for (const piece of pieces.slice(1)) {
+    await drawNextPiece();
+    length += piece.reduce((sum, { text }) => sum + text.length, 0);
+    await window.waitForFunction(
+      (wanted) => document.querySelector(".extension-dialog__body")?.textContent?.length === wanted,
+      length,
+    );
+    work.push(
+      await window.evaluate(() => {
+        const { counted } = globalThis as unknown as { counted: { parts: number } };
+        return counted.parts;
+      }),
+    );
+  }
+  await window.evaluate(() => (globalThis as unknown as { stop: () => void }).stop());
+  await drawAllPieces();
+  const each = work.map((parts, n) => (parts - (work[n - 1] ?? 0)) / pieces[n + 1]!.length);
+  // Once to draw it, and a few times to see how high it is. Nothing at all would be a wrong count.
+  expect(Math.min(...each)).toBeGreaterThanOrEqual(1);
+  expect(Math.max(...each)).toBeLessThanOrEqual(4);
+  await window.keyboard.press("Escape");
   await expect(dialog()).toHaveCount(0);
 });
 
