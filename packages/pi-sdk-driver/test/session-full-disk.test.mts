@@ -175,8 +175,12 @@ await test("the last that is told of a turn that could not be saved is that it f
     if (event.type === "runFailed") told.push(event.type);
   });
   const { supervisor } = driver as unknown as {
-    readonly supervisor: { readonly catalogs: JsonCatalogStore };
+    readonly supervisor: {
+      readonly catalogs: JsonCatalogStore;
+      readonly records: ReadonlyMap<string, { readonly status: string }>;
+    };
   };
+  const [record] = supervisor.records.values();
   // The list of threads is saved before each part of the turn is told.
   let goOn = () => {};
   const held = new Promise<void>((resolve) => (goOn = resolve));
@@ -188,8 +192,13 @@ await test("the last that is told of a turn that could not be saved is that it f
   const settle = async () => {
     for (let turn = 0; turn < 50; turn += 1) await setImmediate();
   };
+  while (record!.status !== "failed") await setImmediate();
   await settle();
-  assert.equal(told.at(-1), "running", "Pi is through with the turn, and its end is not told yet");
+  assert.equal(
+    told.at(-1),
+    "running",
+    "the driver knows of the failure, and tells what came before",
+  );
   goOn();
   await sent;
   await settle();
