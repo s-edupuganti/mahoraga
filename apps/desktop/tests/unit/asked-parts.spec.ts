@@ -52,8 +52,23 @@ test("what cannot be seen gets a mark", () => {
   expect(shown(`rm${"\u200b".repeat(500)} x`)).toEqual([["\u200b".repeat(500), "U+200B ×500"]]);
 });
 
-test("words read from right to left stand on their own, without a hidden character among them", () => {
-  expect(shown("echo שלום, עולם 1 2; rm x")).toEqual([["שלום, עולם", "turned"]]);
+test("words read from right to left stand on their own, and all that separates them stays outside", () => {
+  for (const [text, turned] of [
+    ["mv א ב", ["א", "ב"]],
+    ["mv من إلى", ["من", "إلى"]],
+    ["click ١٠ ٢٠", ["١٠", "٢٠"]],
+    ["cp א/ב.ג-ד=ה;ו|ז>ח,ט:י", [..."אבגדהוזחטי"]],
+    ["א1b.txt ٣א", ["א", "٣", "א"]],
+    ["من؛إلى", ["من", "؛", "إلى"]],
+    ["צה״ל בית־ספר שָׁלוֹם", ["צה״ל", "בית־ספר", "שָׁלוֹם"]],
+  ] as const)
+    expect(shown(text)).toEqual(turned.map((word) => [word, "turned"]));
+  expect(shown("mv  א  ב")).toEqual([
+    ["  ", "spaces"],
+    ["א", "turned"],
+    ["  ", "spaces"],
+    ["ב", "turned"],
+  ]);
   expect(shown("א\u200fב")).toEqual([
     ["א", "turned"],
     ["\u200f", "U+200F"],
@@ -70,6 +85,7 @@ test("the parts together are the text itself, whatever it holds", () => {
     const parts = askedParts(text);
     expect(parts.map((part) => part.text).join("")).toBe(text);
     for (const { text: plain, kind } of parts)
-      if (!kind) expect(plain).not.toMatch(/[\t\n\r\0\u202e\u2069]/);
+      if (!kind) expect(plain).not.toMatch(/[\t\n\r\0\u202e\u2069א]/);
+      else if (kind === "turned") expect(plain).toMatch(/^א+$/);
   }
 });

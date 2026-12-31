@@ -3003,6 +3003,10 @@
   overflow-wrap: anywhere;
 }
 
+.extension-dialog--bounded > .extension-dialog__title[data-scrolls="true"] {
+  border-bottom: 1px solid var(--line);
+}
+
 /* Reaches the edges of the dialog, for its scrollbar and for focus rings, but takes no room. */
 .extension-dialog__content {
   min-height: calc-size(max-content, min(size, 48px));
@@ -3028,6 +3032,7 @@
 
 /* Shown as it will run. A space at the end of a line keeps its width. */
 .extension-dialog__asked {
+  direction: ltr;
   tab-size: 4;
   white-space: break-spaces;
 }

@@ -26,8 +26,18 @@ const GENERIC_ACTIVE_LABEL = "Extension UI active";
  * direction marks, tags, private use, half a pair, and every space but the ordinary one.
  */
 const UNSEEN = String.raw`[[\p{Zs}--\x20]\p{Zl}\p{Zp}\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800]`;
-/** Letters read from right to left. Left alone, they also turn around the numbers beside them. */
+/** Every character that is read from right to left, or that turns around the ones beside it. */
 const RIGHT_TO_LEFT = String.raw`[[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefe\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]--\p{Cf}--\p{Default_Ignorable_Code_Point}]`;
+/**
+ * What may be read from right to left together: the letters of one word, with the marks inside
+ * Hebrew words, or the digits of one number. Spaces, and every sign that means something to a
+ * shell, stay outside. So a source and its destination keep the order they have in the step.
+ */
+const TURNED = [
+  String.raw`[${RIGHT_TO_LEFT}&&[\p{L}\p{M}\u05be\u05f3\u05f4]]+`,
+  String.raw`[${RIGHT_TO_LEFT}&&\p{Nd}]+`,
+  RIGHT_TO_LEFT,
+].join("|");
 const ASKED_PART = new RegExp(
   [
     // First, because some of these hold a joiner that is no secret.
@@ -35,7 +45,7 @@ const ASKED_PART = new RegExp(
     String.raw`(?<lineEnd>\n)`,
     String.raw`(?<tab>\t)`,
     String.raw`(?<unseen>${UNSEEN})\k<unseen>*`,
-    String.raw`(?<turned>${RIGHT_TO_LEFT}+(?:[\x20,.!?:\-]+${RIGHT_TO_LEFT}+)*)`,
+    `(?<turned>${TURNED})`,
     String.raw`(?<spaces>\x20+)`,
   ].join("|"),
   "gv",
@@ -264,11 +274,14 @@ export function ExtensionDialog({
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const firstOptionButtonRef = useRef<HTMLButtonElement | null>(null);
+  const titleRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const [titleScrolls, setTitleScrolls] = useState(false);
   const [scrolls, setScrolls] = useState<"no" | "at-start" | "between" | "at-end">("no");
   const measure = useCallback(() => {
-    const content = contentRef.current;
-    if (!content) return;
+    const [title, content] = [titleRef.current, contentRef.current];
+    if (!title || !content) return;
+    setTitleScrolls(title.scrollHeight - title.clientHeight > 1);
     const left = content.scrollHeight - content.clientHeight - content.scrollTop;
     // Both can be a fraction off when the text is zoomed.
     const [above, below] = [content.scrollTop > 1, left > 1];
@@ -277,16 +290,16 @@ export function ExtensionDialog({
 
   useLayoutEffect(() => {
     // The next question takes this one's place, and has to be read from its own beginning.
-    contentRef.current?.scrollTo(0, 0);
+    for (const { current } of [titleRef, contentRef]) current?.scrollTo(0, 0);
     measure();
   }, [dialog.requestId, measure]);
 
   useEffect(() => {
-    const content = contentRef.current;
-    if (!content) return undefined;
+    const [title, content] = [titleRef.current, contentRef.current];
+    if (!title || !content) return undefined;
     const observer = new ResizeObserver(measure);
     // The text to edit can be made taller by hand, which leaves the box around it as it is.
-    for (const element of [content, ...content.children]) observer.observe(element);
+    for (const element of [title, content, ...content.children]) observer.observe(element);
     return () => observer.disconnect();
   }, [dialog.requestId, measure]);
 
@@ -321,7 +334,8 @@ export function ExtensionDialog({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Tab") {
       // A click in the text leaves the keyboard there, ahead of the first button.
-      if (event.shiftKey && document.activeElement === contentRef.current) {
+      const active = document.activeElement;
+      if (event.shiftKey && active === contentRef.current && !titleScrolls) {
         event.preventDefault();
         confirmButtonRef.current?.focus();
         return;
@@ -334,16 +348,18 @@ export function ExtensionDialog({
       respondWithCancel();
       return;
     }
-    const content = contentRef.current;
+    const title = titleRef.current;
     const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-    if (dialog.kind === "confirm" && scrolls !== "no" && content && !modified) {
-      // The keyboard stays on Cancel, so the text is moved from here.
-      const top = scrollTarget(event.key, content);
-      if (top !== undefined) {
-        event.preventDefault();
-        content.scrollTo(0, top);
-        return;
-      }
+    // The keyboard stays on Cancel, so the text is moved from here. A title that is too long is
+    // moved once the keyboard is on it.
+    const onTitle = titleScrolls && title !== null && document.activeElement === title;
+    const inText = dialog.kind === "confirm" && scrolls !== "no";
+    const scroller = onTitle ? title : inText ? contentRef.current : null;
+    const top = scroller && !modified ? scrollTarget(event.key, scroller) : undefined;
+    if (scroller && top !== undefined) {
+      event.preventDefault();
+      scroller.scrollTo(0, top);
+      return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       if (dialog.kind === "confirm" || dialog.kind === "input" || dialog.kind === "editor") {
@@ -365,7 +381,13 @@ export function ExtensionDialog({
         role="dialog"
         onKeyDown={handleKeyDown}
       >
-        <div className="extension-dialog__title" id={titleId}>
+        <div
+          className="extension-dialog__title"
+          data-scrolls={titleScrolls}
+          id={titleId}
+          ref={titleRef}
+          tabIndex={titleScrolls ? 0 : undefined}
+        >
           {dialog.title}
         </div>
         <div

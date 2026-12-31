@@ -234,6 +234,70 @@ test("a question shows the step exactly as it will run", async () => {
   });
 });
 
+/** Every word, number and sign of the shown text, from left to right as drawn, line by line. None of these lines is long enough to wrap. */
+const inDrawnOrder = () =>
+  body().evaluate((element) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const places: { node: Text; from: number }[] = [];
+    let text = "";
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      places.push({ node, from: text.length });
+      text += node.data;
+    }
+    const at = (index: number) => {
+      const place = places.filter(({ from }) => from <= index).at(-1)!;
+      return [place.node, index - place.from] as const;
+    };
+    const drawn: { word: string; line: number; left: number }[] = [];
+    for (const { 0: word, index } of text.matchAll(/[A-Za-z0-9]+|\p{Nd}+|[\p{L}\p{M}]+|[^\s]/gu)) {
+      const range = document.createRange();
+      range.setStart(...at(index));
+      const [node, last] = at(index + word.length - 1);
+      range.setEnd(node, last + 1);
+      const { left } = range.getBoundingClientRect();
+      drawn.push({ word, line: text.slice(0, index).split("\n").length, left });
+    }
+    return drawn
+      .map((one, order) => ({ ...one, order }))
+      .sort((a, b) => a.line - b.line || a.left - b.left || a.order - b.order)
+      .map(({ word }) => word)
+      .join(" ");
+  });
+
+const inWrittenOrder = (text: string) =>
+  [...text.matchAll(/[A-Za-z0-9]+|\p{Nd}+|[\p{L}\p{M}]+|[^\s]/gu)].map(([word]) => word).join(" ");
+
+test("words written from right to left stay in the order they have in the step", async () => {
+  await resize(1480, 980, 1);
+  const lines = [
+    "mv א ב",
+    "mv  א  ב",
+    "mv من إلى",
+    "click ١٠ ٢٠",
+    "cp א/ב/ג.txt ד-ה=ו",
+    'echo "א1b.txt" 12 > ב | ג; rm ד # ה',
+    'type "שלום עולם, מה שלומך? 3 או 4"',
+  ];
+  // The same few pieces in many orders, always the same ones.
+  let seed = 7;
+  const next = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below;
+  const pieces = [..."א ב١٢ש/.=>|;#\"'-,:()&12a", "שלום", "من", "a1", " ", "  ", "\t"];
+  pieces.push(RIGHT_TO_LEFT, "\u2067", "\u2069", "\u200f", "\u061c");
+  for (let line = 0; line < 80; line += 1)
+    lines.push(Array.from({ length: 14 }, () => pieces[next(pieces.length)]).join(""));
+  const step = lines.join("\n");
+  await ask({ kind: "confirm", title: "Allow this?", value: step });
+
+  expect(await inDrawnOrder()).toBe(inWrittenOrder(step));
+  const [from, to] = await drawn(["א ב", "ב\n"]);
+  expect(from!.left).toBeLessThan(to!.left);
+  const spaces = body().locator(".extension-dialog__spaces");
+  expect((await spaces.allTextContents()).slice(0, 2)).toEqual(["  ", "  "]);
+  expect(await body().evaluate((element) => element.textContent)).toBe(step);
+  await no().click();
+});
+
 test("a question is announced once, with its title, and without the drawn line ends", async () => {
   await ask({ kind: "confirm", title: "Allow this?", value: `one\n\ttwo${ZERO_WIDTH}three` });
   const accessibility = await window.context().newCDPSession(window);
@@ -315,6 +379,50 @@ test("the next question is read from its own beginning, and the keys answer as b
   await no().press("Enter");
   await expect(dialog()).toHaveCount(0);
   await expect(window.getByTestId("extension-notices")).toContainText("Answer: false");
+});
+
+test("a title that is too long can be read to its end from the keyboard", async () => {
+  await resize(560, 600, 1);
+  const name = `The first line. ${"It goes on and on. ".repeat(60)}The last line.`;
+  const title = () => dialog().locator(".extension-dialog__title");
+  const left = () => title().evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop);
+  for (const [question, first] of [
+    [{ kind: "confirm", title: name, value: LONG }, no()],
+    [{ kind: "input", title: name, value: "Name" }, dialog().getByPlaceholder("Name")],
+    [{ kind: "select", title: name, value: ["Alpha", "Beta"] }, dialog().getByText("Alpha")],
+  ] as const) {
+    await ask(question, question);
+    await expect(first).toBeFocused();
+    expect(await left()).toBeGreaterThan(100);
+    const content = dialog().locator(".extension-dialog__content");
+    const before = await content.evaluate((element) => element.scrollTop);
+    await window.keyboard.press("Shift+Tab");
+    await expect(title()).toBeFocused();
+    await window.keyboard.press("PageDown");
+    await window.keyboard.press("End");
+    await expect.poll(left).toBeLessThanOrEqual(1);
+    expect(await content.evaluate((element) => element.scrollTop)).toBe(before);
+    await window.keyboard.press("Tab");
+    await expect(first).toBeFocused();
+
+    // The next question takes its place, and is read from its own first line.
+    await window.keyboard.press("Escape");
+    await expect.poll(() => title().evaluate((element) => element.scrollTop)).toBe(0);
+    await expect(first).toBeFocused();
+    await window.keyboard.press("Escape");
+    await expect(dialog()).toHaveCount(0);
+  }
+});
+
+test("a title that fits is no stop for the keyboard", async () => {
+  await ask({ kind: "confirm", title: "Allow this?", value: "Go on?" });
+  await expect(no()).toBeFocused();
+  await window.keyboard.press("Shift+Tab");
+  await expect(yes()).toBeFocused();
+  await window.keyboard.press("Tab");
+  await expect(no()).toBeFocused();
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toHaveCount(0);
 });
 
 test("the other questions of an extension stay whole in a small window", async () => {
