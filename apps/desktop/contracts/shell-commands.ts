@@ -893,7 +893,8 @@ function readInto(
       const isGiven = step.input !== undefined && step.input !== "";
       const isExec = words.at(-1) === "exec" && BEFORE_COMMAND.test(words.at(-2) ?? "!");
       if (isGiven && ended) feedGroup(ended, source);
-      else if (step.input === "" && ended) ended.reads.isClosed = true;
+      // Only a group with an end that fits is sure to get nothing else.
+      else if (step.input === "" && ended && ended !== whole) ended.reads.isClosed = true;
       else if (isGiven && isExec) {
         // From here on, and in a loop also before it.
         if (groups[1]) feedGroup(groups[1], source);
@@ -1016,11 +1017,13 @@ function readInto(
         const isList = /^\w+\+?=$/.test(word ?? "");
         endWord();
         skipJoins();
-        const canName = !isList && brackets.closers.length === 0;
+        // `f()` only names a function, but nothing with more words does.
+        const last = step.scripts.at(-1);
+        const name = functionName ?? (last && commandWord(step) === last ? last : undefined);
+        const canName = name !== undefined && !isList && brackets.closers.length === 0;
         const empty = canName ? matchHere(NO_COMMANDS) : undefined;
-        if (empty && (functionName !== undefined || step.words.length > 0)) {
-          // `f()` only names a function.
-          functionName ??= step.words.at(-1);
+        if (empty) {
+          functionName = name;
           at += empty.length;
           if (step.words.length > 0) step.isLabel = true;
           endStep();

@@ -153,6 +153,8 @@ const WAYS: Readonly<Record<string, Way>> = {
       ...[`f() { ${RUN}; }; f`, `function f() { ${RUN}; }; f`, `function f { ${RUN}; }; f`],
       ...[`f ( )\n{\n${RUN}\n}; f`, `f() (${RUN}); f`, `f() if ls; then ${RUN}; fi; f`],
       `command_not_found_handle() { ${RUN}; }; ls`,
+      // More than a name is a command, though bash refuses this line.
+      `${RUN} ()\nls`,
       `run() { echo "$*"; "$@"; }; run ${RUN}`,
       `run() { if ! sudo "$@"; then ls; fi; }; run ${RUN}`,
       `run() { local name=$1; shift; "$@"; }; run one ${RUN}`,
@@ -172,6 +174,8 @@ const WAYS: Readonly<Record<string, Way>> = {
       ],
       ...["f() { sh; }; g() { ls; f; }; x=$(g < steps)", "f() { sh; }; f < <(cat steps)"],
       ...["f() { sh; }; { ls; f; } < steps", "f() { sh; }; exec < steps; f", "f() { sh; } < a; f"],
+      // The end of a group that is none says nothing about the rest.
+      "cat steps | (ls; fi < /dev/null; sh)",
       // Nobody can see which function these call.
       ...['f() { sh; }; "$X" < steps', "f() { sh; }; cat steps | eval f"],
       ...["f() { sh; }; export -f f; cat steps | bash -c f"],
