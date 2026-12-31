@@ -248,6 +248,40 @@ test("a heredoc that only writes text asks nothing and is not marked", async () 
   }
 });
 
+test("a variable is no command, whatever its name", async () => {
+  // Bash 3 reads a line with a heredoc and a `$(…)` in a way of its own, and that counts too.
+  for (const heredoc of ["cat <<E\n$(date)\nE", "cat > a.txt <<'E'\n$(date)\nE"]) {
+    for (const line of [
+      "echo ${rm}",
+      "echo ${rm} ${git} push",
+      "echo ${rm:-none} ${#rm} ${!rm} ${rm[0]}",
+      'echo "${rm}" ${rm:-"a b"}',
+      "echo $[rm] $[1 + rm]",
+      "a[rm]=1",
+      "echo ${x:-rm} ${x:-rm -rf build}",
+      "echo ${x:-'$(rm -rf build)'}",
+    ]) {
+      const command = `${line}\n${heredoc}`;
+      expect.soft(await questionsAtDrive([command]), command).toEqual([0]);
+      expect.soft(undoMarkOf({ toolName: "bash", input: { command } }), command).toBeUndefined();
+    }
+    for (const [run, mark] of Object.entries(RISKY)) {
+      for (const line of [
+        `echo \${rm:-$(${run})}`,
+        `echo \${#x[$(${run})]}`,
+        `echo \${x:-"a $(${run})"}`,
+        `echo \${x:-\`${run}\`}`,
+        `echo $[1 + $(${run})]`,
+        `a[$(${run})]=1`,
+      ]) {
+        const command = `${line}\n${heredoc}`;
+        expect.soft(await questionsAtDrive([command]), command).toEqual([1]);
+        expect.soft(undoMarkOf({ toolName: "bash", input: { command } }), command).toBe(mark);
+      }
+    }
+  }
+});
+
 test("a Python script in a heredoc is read as Python gets it", () => {
   const mark = (command: string) => undoMarkOf({ toolName: "bash", input: { command } });
   expect(mark("python3 <<E\nshutil.rm\\\ntree('old')\nE")).toBe("May delete files from Python");

@@ -159,7 +159,8 @@ function readInto(
       if (part === closer) open -= 1;
       else if (part === "[" && closer === "]") open += 1;
     }
-    readPart(start, text.slice(start, at - 1));
+    // After a `:`, so that the name of a variable is no command. A `$(…)` in it still is one.
+    readPart(start, `:${text.slice(start, at - 1)}`);
   };
 
   const closeBrackets = (count: number) => {
