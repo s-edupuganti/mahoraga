@@ -319,6 +319,7 @@ test("a new listener needs its own readiness check and can refresh immediately",
 for (const reply of ['{"value":{"mode":"drive"}}', '{"error":"busy"}']) {
   test(`a mode reply replaced before the companion resumes cannot keep Ready: ${reply}`, async () => {
     await listen(8765, (peer, n) => peer.end((n === 1 ? '{"value":[]}' : reply) + "\n"));
+    await writeReadiness({ version: 1, screen_recording: true, accessibility: true });
     const host = createFreefallHost({ home });
     const companion = new FreefallCompanion({
       ...host,
@@ -415,6 +416,23 @@ for (const initial of ["Stopped", "Ready"]) {
     });
   }
 }
+
+test("what Freefall wrote is the same object until it writes again", async () => {
+  const host = createFreefallHost({ home });
+  const said = { version: 1, screen_recording: true, accessibility: false };
+  await writeReadiness(said);
+  const first = host.readReadiness();
+  expect(first).toMatchObject({ accessibility: false });
+  expect(host.readReadiness()).toBe(first);
+  await writeReadiness(said);
+  const second = host.readReadiness();
+  expect(second).toEqual(first);
+  expect(second).not.toBe(first);
+  await writeReadiness("half");
+  expect(host.readReadiness()).toBeUndefined();
+  await writeReadiness(said);
+  expect(host.readReadiness()).toEqual(first);
+});
 
 test("the brain is asked over its control socket", async () => {
   const host = createFreefallHost({ home });

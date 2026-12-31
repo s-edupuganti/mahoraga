@@ -54,6 +54,10 @@ export interface FreefallHost {
   findApp(): string | undefined;
   /** The version in the bundle, or `undefined` when it cannot be read. */
   version(appPath: string): string | undefined;
+  /**
+   * What Freefall wrote about its permissions, as the same object until it writes again. `undefined`
+   * when that cannot be read, which says nothing about them.
+   */
   readReadiness(): FreefallReadiness | undefined;
   isRunning(appPath: string): Promise<boolean>;
   launch(appPath: string): Promise<void>;
@@ -160,6 +164,8 @@ export function createFreefallHost(
     if (failedAlternate?.replaced()) return selection({ kind: "replaced" });
     return selection(failure, failedAlternate);
   };
+  let written:
+    { readonly at: string | undefined; readonly readiness?: FreefallReadiness } | undefined;
   const isRunning = async (appPath: string) => {
     const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
     try {
@@ -172,7 +178,14 @@ export function createFreefallHost(
   return {
     findApp: () => appPaths.find((appPath) => existsSync(freefallPython(appPath))),
     version: readVersion,
-    readReadiness: () => readReadiness(readinessPath),
+    readReadiness: () => {
+      const at = stamp(readinessPath);
+      if (!written || written.at !== at) {
+        const readiness = readReadiness(readinessPath);
+        written = { at, ...(readiness ? { readiness } : {}) };
+      }
+      return written.readiness;
+    },
     isRunning,
     // -g keeps this app in front.
     launch: async (appPath) => {

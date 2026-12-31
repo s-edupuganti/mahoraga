@@ -1159,7 +1159,7 @@ test("an outdated frame can retire Drive without undoing a newer Ready", async (
   const old = companion.check();
   await settle();
   expect(mac.observed).toBe(2);
-  mac.readiness = undefined;
+  mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
   await companion.check();
   expect(companion.mode()).toBe("drive");
   release();
