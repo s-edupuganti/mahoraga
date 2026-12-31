@@ -234,7 +234,8 @@ test("a step stands in a box of its own below the words, exactly as it will run"
     expect(asStep.fontFamily).toContain("monospace");
     expect(asWords.fontFamily).not.toContain("monospace");
     expect(asBox.borderLeftWidth).toBe("1px");
-    expect(asBox.backgroundColor).not.toBe((await look(dialog())).backgroundColor);
+    const grounds = [(await look(dialog())).backgroundColor, asWords.backgroundColor];
+    expect(grounds).not.toContain(asBox.backgroundColor);
   });
 
   await test.step("with a mark for all that cannot be seen", async () => {
