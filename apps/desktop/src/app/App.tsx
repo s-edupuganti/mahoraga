@@ -1125,7 +1125,7 @@ export default function App() {
                 }}
                 onSelectMention={newThread.mentionMenu.insertMention}
                 onEnableMentionExtension={newThread.mentionMenu.enableMentionExtension}
-                onAddAttachments={newThread.addAttachments}
+                onPickAttachments={newThread.pickAttachments}
                 onRemoveAttachment={newThread.removeAttachment}
                 onSubmit={newThread.startThread}
               />

@@ -990,6 +990,104 @@ test("a picked folder that is ready late does not take a kept message along", as
   }
 });
 
+test("folders of one name, inside each other or by a link have a message each", async () => {
+  test.setTimeout(90_000);
+  const { folders, open, drafts } = await mac("same", "links");
+  const [outer, links] = folders as [string, string];
+  const inner = join(outer, "same");
+  const other = join(await makeWorkspace("elsewhere"), "same");
+  for (const folder of [inner, other]) await mkdir(folder);
+  // The app knows a folder by where it really is, so this is no fourth one.
+  await symlink(other, join(links, "same"));
+  const all = [outer, inner, other, join(links, "same")];
+  let harness = await open(all);
+  let window = await harness.firstWindow();
+  await openNewThread(window);
+  const ids = (await getDesktopState(window)).workspaces.map(({ id }) => id);
+  expect(ids).toHaveLength(3);
+  // The folders can be in another order each time.
+  const plus = (at: number) => window.getByRole("button", { name: "New thread in same" }).nth(at);
+  const chosen = () => window.locator(".new-thread__workspace").inputValue();
+  const place = () => window.locator(".new-thread__environment--active");
+  for (const at of ids.keys()) {
+    await plus(at).click();
+    await expect(fresh(window)).toHaveValue("");
+    await expect(place()).toHaveText("Local");
+    await fresh(window).fill(`Written for ${await chosen()}`);
+    if ((await chosen()) === ids[1])
+      await window.getByRole("button", { name: "Worktree", exact: true }).click();
+  }
+  await harness.close();
+  const kept = (await drafts()) as (Kept & { readonly rootWorkspaceId: string })[];
+  expect(kept.map(({ rootWorkspaceId }) => rootWorkspaceId).sort()).toEqual([...ids].sort());
+  for (const { prompt, rootWorkspaceId } of kept)
+    expect(prompt).toBe(`Written for ${rootWorkspaceId}`);
+
+  harness = await open(all);
+  window = await harness.firstWindow();
+  await openNewThread(window);
+  for (const at of ids.keys()) {
+    await plus(at).click();
+    await expect.poll(async () => fresh(window).inputValue()).toBe(`Written for ${await chosen()}`);
+    await expect(place()).toHaveText((await chosen()) === ids[1] ? "Worktree" : "Local");
+  }
+  await harness.close();
+});
+
+test("a picked file lands only on the message it was picked for", async () => {
+  const { folders, open } = await mac("first", "second");
+  const notes = join(folders[0]!, "notes.txt");
+  await writeFile(notes, "notes");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    const plus = (folder: string) =>
+      window.getByRole("button", { name: `New thread in ${folder}` });
+    const pick = async () => {
+      const asked = window.waitForEvent("filechooser");
+      await window.getByRole("button", { name: "Attach files" }).click();
+      return asked;
+    };
+    await openNewThread(window);
+    await plus("first").click();
+    await fresh(window).fill("Words for the first");
+    const chooser = await pick();
+    await plus("second").click();
+    await expect(fresh(window)).toHaveValue("");
+    await chooser.setFiles(notes);
+    await expect(window.locator(".new-thread")).toContainText("was not ready before");
+    await expect(attached(window)).toHaveCount(0);
+    await plus("first").click();
+    await expect(fresh(window)).toHaveValue("Words for the first");
+    await (await pick()).setFiles(notes);
+    await expect(attached(window)).toHaveCount(1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a message does not start without a picture that is still being read", async () => {
+  const { open } = await mac("reading");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    await openNewThread(window);
+    await fresh(window).fill("Look at this");
+    const goOn = await holdDecoding(window);
+    await pasteTinyPng(window, "shot.png", "new-thread-composer");
+    await window.getByRole("button", { name: "Start thread" }).click();
+    await expect(window.locator(".new-thread")).toContainText("still being read");
+    await goOn();
+    await expect(attached(window)).toHaveCount(1);
+    await expect(window.locator(".new-thread")).not.toContainText("still being read");
+    await window.getByRole("button", { name: "Start thread" }).click();
+    await expect(window.getByTestId("transcript")).toContainText("Look at this");
+    await expect(window.getByTestId("transcript").locator("img")).toHaveCount(1);
+  } finally {
+    await harness.close();
+  }
+});
+
 for (const how of [
   "another folder is removed",
   "a worktree is removed",

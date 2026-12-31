@@ -24,6 +24,12 @@ interface Draft {
 }
 const newDraft = (): Draft => ({ id: crypto.randomUUID(), kept: false });
 
+/** Which message is on the page, whatever is written in it. */
+export interface PageMessage {
+  /** How many times pictures or files for it are still being read. */
+  reading: number;
+}
+
 /** What a thread is being started with. */
 interface Started {
   readonly draft: Draft;
@@ -55,7 +61,7 @@ export function useNewThreadDraft(
   const draftRef = useRef<Draft | null>(null);
   draftRef.current ??= newDraft();
   /** Another object for each message on the page, for whatever takes a while to know its own. */
-  const messageRef = useRef({});
+  const messageRef = useRef<PageMessage>({ reading: 0 });
   const questionRef = useRef(0);
   const startedRef = useRef<Started | undefined>(undefined);
   /** The page as main has it. */
@@ -144,12 +150,12 @@ export function useNewThreadDraft(
   return useMemo(
     () => ({
       save,
-      /** Returns the id of what is on the page, with which a thread is being started. */
-      start: (): string => {
+      /** What is on the page is what a thread is being started with. */
+      start: () => {
         save();
         const draft = draftRef.current!;
         startedRef.current = { draft, page: pageRef.current, hasOther: false };
-        return draft.id;
+        return { draftId: draft.id, isKept: () => draft.kept };
       },
       /** Returns whether the page has another message by now, which is a draft of its own. */
       startIsOver: (): boolean => {
@@ -159,14 +165,14 @@ export function useNewThreadDraft(
         const page = pageRef.current;
         return !isBlank(page) && !(started && isSame(started.page, page));
       },
-      message: (): object => messageRef.current,
+      message: (): PageMessage => messageRef.current,
       /** What is on the page from now on is another message. */
       startAnother: () => {
         window.clearTimeout(timerRef.current);
         unsavedSinceRef.current = undefined;
         startedRef.current = undefined;
         draftRef.current = newDraft();
-        messageRef.current = {};
+        messageRef.current = { reading: 0 };
         questionRef.current += 1;
       },
       /** The person chose something on the blank page, so no kept message comes on top of it. */
@@ -185,7 +191,7 @@ export function useNewThreadDraft(
         const { draftId: id, prompt = "", attachments = [], problem, ...rest } = kept;
         // A save leaves out what is the same, so main keeps also those that did not come back.
         draftRef.current = { id, kept: true, attachments };
-        messageRef.current = {};
+        messageRef.current = { reading: 0 };
         show({ ...rest, prompt, attachments });
         savedRef.current = pageRef.current;
         if (problem) tell(problem);

@@ -80,7 +80,8 @@ interface NewThreadViewProps {
   readonly onEnableMentionExtension: (
     option: Extract<MentionOption, { kind: "extension" }>,
   ) => void;
-  readonly onAddAttachments: (files: File[]) => void;
+  /** Called when files are asked for. What it returns takes them once they are picked. */
+  readonly onPickAttachments: () => (files: File[]) => void;
   readonly onRemoveAttachment: (attachmentId: string) => void;
   readonly onSubmit: () => void;
 }
@@ -128,7 +129,7 @@ export function NewThreadView({
   onSelectSlashOption,
   onSelectMention,
   onEnableMentionExtension,
-  onAddAttachments,
+  onPickAttachments,
   onRemoveAttachment,
   onSubmit,
 }: NewThreadViewProps) {
@@ -261,7 +262,7 @@ export function NewThreadView({
                   onSetThinking={onSetThinking}
                   extensionFlags={extensionFlags}
                   onSetExtensionFlag={onSetExtensionFlag}
-                  onAddAttachments={onAddAttachments}
+                  onPickAttachments={onPickAttachments}
                   onSubmit={onSubmit}
                 />
               }
@@ -289,7 +290,7 @@ interface NewThreadComposerFooterProps {
   readonly onSetThinking: (level: string) => void;
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
-  readonly onAddAttachments: (files: File[]) => void;
+  readonly onPickAttachments: () => (files: File[]) => void;
   readonly onSubmit: () => void;
 }
 
@@ -309,9 +310,10 @@ function NewThreadComposerFooter({
   onSetThinking,
   extensionFlags,
   onSetExtensionFlag,
-  onAddAttachments,
+  onPickAttachments,
   onSubmit,
 }: NewThreadComposerFooterProps) {
+  const addPickedRef = useRef<((files: File[]) => void) | undefined>(undefined);
   return (
     <>
       <div className="composer__footer">
@@ -364,7 +366,7 @@ function NewThreadComposerFooter({
               onChange={(event) => {
                 const files = Array.from(event.target.files ?? []);
                 if (files.length > 0) {
-                  onAddAttachments(files);
+                  (addPickedRef.current ?? onPickAttachments())(files);
                 }
                 event.currentTarget.value = "";
               }}
@@ -373,7 +375,10 @@ function NewThreadComposerFooter({
               aria-label="Attach files"
               className="icon-button composer__attach"
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                addPickedRef.current = onPickAttachments();
+                fileInputRef.current?.click();
+              }}
             >
               <PlusIcon />
             </button>

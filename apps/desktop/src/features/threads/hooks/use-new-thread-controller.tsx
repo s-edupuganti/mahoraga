@@ -21,6 +21,7 @@ import {
 import { acceptComposerAttachments } from "../../../../contracts/composer-attachments";
 import { updateSnapshot } from "../../../app/desktop-app-state";
 import {
+  ADDED_TOO_LATE,
   extractFilesFromDataTransfer,
   extractImageFilesFromClipboardData,
   handleClipboardImageShortcut,
@@ -34,7 +35,12 @@ import type { SettingsSection } from "../../settings/settings-view";
 import { useMentionMenu } from "../../conversation/hooks/use-mention-menu";
 import { useSlashMenu } from "../../conversation/hooks/use-slash-menu";
 import { resolveRepoWorkspaceId } from "../../../../contracts/workspace-roots";
-import { isBlank, useNewThreadDraft, type NewThreadPage } from "./use-new-thread-draft";
+import {
+  isBlank,
+  useNewThreadDraft,
+  type NewThreadPage,
+  type PageMessage,
+} from "./use-new-thread-draft";
 
 /** All but the folder. Attachments of its own would make every blank page another one. */
 const BLANK: Omit<NewThreadPage, "rootWorkspaceId"> = {
@@ -77,7 +83,9 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
   } = params;
 
   /** A picked folder that the app does not have yet, and the message that it was picked for. */
-  const [pendingFolder, setPendingFolder] = useState<{ id: string; message: object } | undefined>();
+  const [pendingFolder, setPendingFolder] = useState<
+    { id: string; message: PageMessage } | undefined
+  >();
   const [page, setPageState] = useState<NewThreadPage>({ rootWorkspaceId: "", ...BLANK });
   /** What is on the page, also before React shows it. */
   const pageRef = useRef(page);
@@ -197,26 +205,34 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
   );
 
   const addAttachments = useCallback(
-    (files: File[]) => {
-      const message = draft.message();
+    (files: File[], message = draft.message()) => {
       const isStillHere = () => {
         if (draft.message() === message) return true;
-        setComposerError(
-          "What you added was not ready before you went to another message, so it is in neither. Add it again where you need it.",
-        );
+        setComposerError(ADDED_TOO_LATE);
         return false;
       };
+      message.reading += 1;
       void readComposerAttachmentsFromFiles(files, pageRef.current.attachments)
         .then((added) => {
-          if (added.length > 0 && isStillHere()) appendAttachments(added);
+          if (!isStillHere()) return;
+          if (added.length > 0) appendAttachments(added);
+          else setComposerError("What you added could not be read.");
         })
         .catch((error: unknown) => {
           if (isStillHere())
             setComposerError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          message.reading -= 1;
         });
     },
     [appendAttachments, draft],
   );
+  /** What is picked later is for the message that is on the page now. */
+  const pickAttachments = useCallback(() => {
+    const message = draft.message();
+    return (files: File[]) => addAttachments(files, message);
+  }, [addAttachments, draft]);
 
   const removeAttachment = useCallback(
     (attachmentId: string) =>
@@ -267,7 +283,11 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
         ? resolveRepoWorkspaceId(snapshot.workspaces, workspaceId)
         : workspaceId;
       const starting = startingGenerationRef.current === surfaceGenerationRef.current;
-      if (starting || isBlank(pageRef.current) || (onlyThere && folder !== rootWorkspaceId)) {
+      if (
+        starting ||
+        isBlank(pageRef.current) ||
+        (onlyThere && folder !== pageRef.current.rootWorkspaceId)
+      ) {
         resetSurface(workspaceId);
         bringBackDraft(folder, onlyThere);
       }
@@ -280,16 +300,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
         );
       }
     },
-    [
-      api,
-      bringBackDraft,
-      draft,
-      flushComposerDraft,
-      resetSurface,
-      rootWorkspaceId,
-      setSnapshot,
-      snapshot,
-    ],
+    [api, bringBackDraft, draft, flushComposerDraft, resetSurface, setSnapshot, snapshot],
   );
 
   const openPickedFolder = useCallback(
@@ -396,6 +407,10 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     if (modelOnboarding.requiresModelSelection) {
       return;
     }
+    if (draft.message().reading > 0) {
+      setComposerError("A picture or file is still being read. Start again once it is here.");
+      return;
+    }
     const treeCommand = parseTreeComposerCommand(prompt);
     if (treeCommand?.type === "error") {
       setComposerError(treeCommand.message);
@@ -405,6 +420,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       setComposerError("/tree is only available inside an existing session.");
       return;
     }
+    const { draftId, isKept } = draft.start();
     const input: StartThreadInput = {
       rootWorkspaceId,
       environment,
@@ -414,29 +430,26 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       modelId: resolvedModelId,
       thinkingLevel: resolvedThinkingLevel,
       ...(Object.keys(extensionFlags).length > 0 ? { extensionFlags } : {}),
-      draftId: draft.start(),
+      draftId,
     };
+    const isHere = () => surfaceGenerationRef.current === generation;
     const notStarted = (why = "The thread could not be started.") => {
-      const isOther = draft.startIsOver();
-      setComposerError(isOther ? `${why} ${FIRST_IS_KEPT}` : why);
+      const isOther = isHere() ? draft.startIsOver() : isKept();
+      if (isHere() || isOther) setComposerError(isOther ? `${why} ${FIRST_IS_KEPT}` : why);
     };
     startingGenerationRef.current = generation;
     void updateSnapshot(setSnapshot, () => api.startThread(input))
       .then((state) => {
-        if (surfaceGenerationRef.current !== generation) {
-          return;
-        }
         // Main reports a thread it could not start in the state, and stays on this page.
         if (state.activeView === "new-thread") {
           notStarted(state.lastError);
           return;
         }
-        if (draft.startIsOver()) return;
+        if (!isHere() || draft.startIsOver()) return;
         draft.startAnother();
         setPage(BLANK);
       })
       .catch((error: unknown) => {
-        if (surfaceGenerationRef.current !== generation) return;
         notStarted(error instanceof Error ? error.message : String(error));
       })
       .finally(() => {
@@ -602,7 +615,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       setModelId,
       setThinkingLevel,
       selectWorkspace,
-      addAttachments,
+      pickAttachments,
       removeAttachment,
       appendAttachment,
       handleComposerPaste,
@@ -631,7 +644,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       slashMenu,
       mentionMenu,
       selectWorkspace,
-      addAttachments,
+      pickAttachments,
       removeAttachment,
       appendAttachment,
       handleComposerPaste,
