@@ -2,10 +2,11 @@
 import { randomBytes } from "node:crypto";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
-import { controlFile, onAnswer, readToken, stamp } from "./host";
+import { controlFile, readToken, stamp } from "./host";
 
 /** For pinning as a whole, and for each request after it. */
 const LIMIT_MS = 5_000;
+const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
 
 /** Reads only. Input goes through Pi's tools, where the person's level is checked. */
 export type Look =
@@ -146,11 +147,22 @@ function exchange(
     });
     // The reason can hold a local path, so it goes no further.
     socket.on("error", fail);
-    onAnswer(socket, (bytes) => {
-      const reply = bytes && parse(bytes, token);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const answer = () => {
+      const reply = parse(Buffer.concat(chunks, size), token);
       if (!reply) return fail();
       finish(reply.error === "unauthorized" ? { kind: "refused" } : { kind: "answered", reply });
+    };
+    socket.on("data", (chunk: Buffer) => {
+      const end = chunk.indexOf(10);
+      const part = end < 0 ? chunk : chunk.subarray(0, end);
+      size += part.length;
+      if (size > MAX_ANSWER_BYTES) return fail();
+      chunks.push(part);
+      if (end >= 0) answer();
     });
+    socket.once("end", answer);
   });
 }
 

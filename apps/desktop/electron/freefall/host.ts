@@ -1,7 +1,7 @@
 /** What the companion can see and do outside this app: Freefall's bundle, file, process and socket. */
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -279,6 +279,8 @@ function askBrain(
   replaced: () => boolean,
 ): Promise<BrainReply> {
   return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
     let connected = false;
     const socket = createConnection(socketPath);
     const finish = (reply: BrainReply) => {
@@ -295,28 +297,21 @@ function askBrain(
       if (replaced()) return finish({ kind: "replaced" });
       socket.write(`${JSON.stringify({ op: request, token })}\n`);
     });
-    onAnswer(socket, (bytes) => finish(bytes ? parseReply(port, bytes) : unreadable()));
+    // One JSON line per connection. Older helpers can send just the JSON and close.
+    const answer = () => finish(parseReply(port, Buffer.concat(chunks, bytes)));
+    socket.on("data", (chunk: Buffer) => {
+      const newline = chunk.indexOf(10);
+      const part = newline < 0 ? chunk : chunk.subarray(0, newline);
+      bytes += part.length;
+      if (bytes > MAX_REPLY_BYTES) return finish(unreadable());
+      chunks.push(part);
+      if (newline >= 0) answer();
+    });
+    socket.once("end", answer);
     socket.on("error", (error) =>
       finish(connected ? { kind: "error", message: error.message } : { kind: "no-brain" }),
     );
   });
-}
-
-/** Hands over the first line, or nothing when it is too long. Only the first call counts. */
-export function onAnswer(socket: Socket, answered: (bytes: Buffer | undefined) => void): void {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  // One JSON line per connection. Older helpers can send just the JSON and close.
-  const answer = () => answered(Buffer.concat(chunks, bytes));
-  socket.on("data", (chunk: Buffer) => {
-    const newline = chunk.indexOf(10);
-    const part = newline < 0 ? chunk : chunk.subarray(0, newline);
-    bytes += part.length;
-    if (bytes > MAX_REPLY_BYTES) return answered(undefined);
-    chunks.push(part);
-    if (newline >= 0) answer();
-  });
-  socket.once("end", answer);
 }
 
 function parseReply(port: number, bytes: Buffer): BrainReply {

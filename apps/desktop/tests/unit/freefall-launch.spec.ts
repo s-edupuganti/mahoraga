@@ -256,6 +256,37 @@ test("a launch that does not clearly refuse a wrong secret is not bound, though 
   }
 });
 
+test("an answer ends with its line, also in pieces and while Freefall keeps its end open", async () => {
+  const pieces = async (request: Request, socket: Socket) => {
+    const line = Buffer.from(usual(request).replace("}", ', "label": "é"}'));
+    const middle = line.indexOf(0xc3) + 1; // Inside the last letter.
+    socket.write(line.subarray(0, middle));
+    // Time for the first piece to be read by itself.
+    for (let turn = 0; turn < 10; turn += 1) await tick();
+    socket.write(Buffer.concat([line.subarray(middle), Buffer.from("{")]));
+  };
+  await new Launch(true, (request, socket) =>
+    request.op === "tasks"
+      ? void socket.write(usual(request))
+      : void pieces(request, socket).catch(() => socket.destroy()),
+  ).start();
+  const pin = await pinned();
+  expect(await pin.look({ op: "observe" }, signal)).toMatchObject({
+    kind: "answered",
+    reply: { value: { label: "é" } },
+  });
+});
+
+test("an answer without an end is given up at 32 MB, before its time is up", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] }); // Time stands still, so only the size can end it.
+  await new Launch(true, (request, socket) => {
+    if (request.op === "tasks") socket.end(usual(request));
+    else for (let megabyte = 0; megabyte < 33; megabyte += 1) socket.write("a".repeat(1024 * 1024));
+  }).start();
+  const pin = await pinned();
+  expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "no-answer" });
+});
+
 test("nobody at the port, or only the file of one that crashed, is not bound", async () => {
   expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
   (await new Launch().start()).kill();
