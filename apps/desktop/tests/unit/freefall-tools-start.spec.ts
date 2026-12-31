@@ -8,6 +8,7 @@ import type { AgentSessionRuntime, ExtensionAPI } from "@earendil-works/pi-codin
 import { FreefallCompanion } from "../../electron/freefall/companion";
 import { createFreefallExtension } from "../../electron/freefall/extension";
 import type { BrainReply, FreefallHost } from "../../electron/freefall/host";
+import { StartReports } from "../../electron/freefall/start-reports";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { StoppedScreen } from "../../electron/mahoraga/stopped-screen";
 
@@ -43,11 +44,15 @@ test.afterEach(async () => {
   open = undefined;
 });
 
-/** `script` runs before the tools start. `ownServer` is the person's own `freefall` in mcp.json. */
+/** A server that fails to start once the test lets go. */
+const BROKEN = "broken";
+
+/** `script` runs before the tools start. `own` are the person's own servers in mcp.json. */
 async function start({
   script = "",
   held = false,
-  ownServer = undefined as object | undefined,
+  own = {} as Readonly<Record<string, object | typeof BROKEN>>,
+  switchedOff = false,
 } = {}) {
   const { getCurrentSystemMessage } = await import("@earendil-works/pi-ai");
   const { PiSdkDriver } = await import("@pi-gui/pi-sdk-driver");
@@ -76,6 +81,14 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
   if (held) await writeFile(join(markers, "hold"), "");
   const agentDirBefore = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
+  const broken = {
+    command: "/bin/sh",
+    args: ["-c", `while [ -e "${markers}/hold" ]; do sleep 0.02; done; exit 1`],
+  };
+  const servers = Object.entries(own).map(([name, server]): [string, object] => [
+    name,
+    server === BROKEN ? broken : server,
+  ]);
   const files = {
     "auth.json": {},
     "settings.json": { packages: [], compaction: { enabled: false }, cacheWarming: "off" },
@@ -89,7 +102,7 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
         },
       },
     },
-    ...(ownServer ? { "mcp.json": { mcpServers: { freefall: ownServer } } } : {}),
+    ...(servers.length ? { "mcp.json": { mcpServers: Object.fromEntries(servers) } } : {}),
   };
   for (const [name, value] of Object.entries(files)) {
     await writeFile(join(agentDir, name), JSON.stringify(value));
@@ -110,6 +123,8 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
   const companion = new FreefallCompanion(host);
   await companion.check();
 
+  const reports = new StartReports();
+  let hidden = 0;
   const notices: string[] = [];
   const received: string[] = [];
   const failed: string[] = [];
@@ -186,9 +201,10 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
       {
         name: "mahoraga-screen",
         displayName: "Screen control",
-        factory: createFreefallExtension(companion, () => "drive"),
+        factory: createFreefallExtension(companion, () => "drive", reports),
       },
     ],
+    isBuiltinExtensionEnabled: (name: string) => !(switchedOff && name === "mahoraga-screen"),
     createAgentSessionRuntimeImpl: async (options: object) => {
       runtime = await createAgentSessionRuntimeWithNpmFallback(options);
       runtime.session.agent.streamFunction = model as never;
@@ -204,10 +220,9 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
   driver.subscribe(ref, (event) => {
     if (event.type === "runFailed") failed.push(event.error.message);
     if (event.type !== "hostUiRequest" || event.request.kind !== "notify") return;
-    // Pi reports each start that failed by itself.
-    if (!event.request.message.startsWith("MCP servers need attention")) {
-      notices.push(event.request.message);
-    }
+    // As the app does.
+    if (reports.takes(ref.sessionId, event.request.message)) hidden += 1;
+    else notices.push(event.request.message);
   });
   const pids = async () =>
     existsSync(join(markers, "starts"))
@@ -220,6 +235,7 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
     requests,
     notices,
     received,
+    hidden: () => hidden,
     starts: async () => (await pids()).length,
     running: async () => (await pids()).filter(alive).length,
     stepsTaken: async () =>
@@ -298,6 +314,8 @@ test("screen tools that never start are told once, and no later message waits fo
   await all.say("And now?");
   expect(all.requests).toEqual(["Look: false", "And now?: false"]);
   expect(told()).toBe(1);
+  expect(all.notices.join("\n")).not.toContain("/mcp");
+  expect(all.hidden()).toBeGreaterThan(1);
   expect(await all.starts()).toBe(3);
 });
 
@@ -375,9 +393,44 @@ test("a chat that closes while a message waits sends nothing and leaves nothing 
 });
 
 test("a server of the person's own with this name is left alone", async () => {
-  const all = (open = await start({ ownServer: { command: "/usr/bin/false", enabled: false } }));
+  const all = (open = await start({ own: { freefall: { command: "false", enabled: false } } }));
   await all.say("Look");
   expect(all.requests).toEqual(["Look: false"]);
   expect(all.notices).toEqual([]);
   expect(await all.starts()).toBe(0);
+});
+
+const PI_SAYS = "MCP servers need attention:";
+
+test("Pi's report about the person's own server of this name stays", async () => {
+  for (const switchedOff of [false, true]) {
+    const all = (open = await start({ held: true, own: { freefall: BROKEN }, switchedOff }));
+    await all.letGo();
+    await until(() => all.notices.length > 0, "Pi's report");
+    expect(all.notices).toEqual([
+      `${PI_SAYS}\n  freefall: failed: MCP connection closed\nRun /mcp to fix.`,
+    ]);
+    expect(await all.starts()).toBe(0);
+    await all.end();
+  }
+});
+
+test("Pi's report stays when it names a second server", async () => {
+  const all = (open = await start({ held: true, own: { freefall: BROKEN, docs: BROKEN } }));
+  await all.letGo();
+  await until(() => all.notices.length > 0, "Pi's report");
+  expect(all.notices).toHaveLength(1);
+  expect(all.notices[0]).toMatch(/ {2}freefall: failed: .*\n {2}docs: failed: /);
+});
+
+test("another server that fails is still reported while the screen tools are tried again", async () => {
+  const script = `${HELD}\nexit 1`;
+  const all = (open = await start({ held: true, script, own: { docs: BROKEN } }));
+  await all.letGo();
+  await until(() => all.notices.length > 1, "both notices");
+  expect(all.notices).toEqual([
+    `${PI_SAYS}\n  docs: failed: MCP connection closed\nRun /mcp to fix.`,
+    expect.stringContaining("screen tools did not start"),
+  ]);
+  expect(all.hidden()).toBe(3);
 });

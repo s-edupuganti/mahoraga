@@ -12,6 +12,7 @@ import {
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import type { FreefallCompanion, FreefallState } from "./companion";
+import { StartReports } from "./start-reports";
 
 const PRACTISING =
   "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, go to Settings > General > Open setup and choose Turn on Drive.";
@@ -35,6 +36,7 @@ const NOT_STARTED =
 export function createFreefallExtension(
   companion: Pick<FreefallCompanion, "state" | "subscribe" | "runsTasks">,
   level: () => PermissionLevel,
+  reports = new StartReports(),
 ): ExtensionFactory {
   return (pi) => {
     let registeredPort: number | undefined;
@@ -61,6 +63,7 @@ export function createFreefallExtension(
     // Pi's event does not say which start has ended: earlier starts and other servers have events too.
     const starts = new AsyncLocalStorage<object>();
     let starting: { begun: boolean } | undefined;
+    let session = "";
     let failures = 0;
     let again: NodeJS.Timeout | undefined;
     /** Zero when no tools are on their way. */
@@ -69,6 +72,7 @@ export function createFreefallExtension(
     let endWait: ((send: boolean) => void) | undefined;
     const stopStarting = () => {
       clearTimeout(again);
+      if (starting?.begun) reports.cancel(session);
       starting = undefined;
       waitUntil = 0;
       endWait?.(true);
@@ -80,13 +84,18 @@ export function createFreefallExtension(
       starts.run(start, () => apply(state));
       if (state.status !== "ready") return stopStarting();
       if (registeredPort === before) return;
+      if (starting?.begun) reports.cancel(session);
       clearTimeout(again);
       if (!newTry) {
         failures = 0;
         waitUntil = Date.now() + START_WAIT_MS;
       }
       starting = start;
-      setImmediate(() => (start.begun = true));
+      setImmediate(() => {
+        if (starting !== start) return;
+        start.begun = true;
+        reports.expect(session);
+      });
     };
     // Pi's own handler runs first and returns once the start has ended, well or not.
     pi.on("mcp_servers_change", (_event, ctx) => {
@@ -97,6 +106,8 @@ export function createFreefallExtension(
         .some(({ name, exposure }) => screenToolName(name) !== undefined && exposure !== "hidden");
       // Pi answers at once when mcp.json has a server of this name, so it starts nothing.
       if (there || !start.begun) return stopStarting();
+      // Pi has just reported this one.
+      starting = undefined;
       const pause = START_AGAIN_MS[failures];
       if (pause === undefined) {
         stopStarting();
@@ -104,7 +115,6 @@ export function createFreefallExtension(
         return;
       }
       failures += 1;
-      starting = undefined;
       pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
       registeredPort = undefined;
       again = setTimeout(() => follow(companion.state(), true), pause);
@@ -132,7 +142,8 @@ export function createFreefallExtension(
     pi.on("before_agent_start", () => endWait?.(false));
     let unsubscribe: (() => void) | undefined;
     // Not while loading: Pi would start the server with the session and not say how that ended.
-    pi.on("session_start", () => {
+    pi.on("session_start", (_event, ctx) => {
+      session = ctx.sessionManager.getSessionId();
       unsubscribe?.();
       unsubscribe = companion.subscribe(follow);
       follow(companion.state());
@@ -213,6 +224,7 @@ export function createFreefallExtension(
       // A message for a chat that is closing would still go to the model.
       endWait?.(event.reason === "reload");
       stopStarting();
+      reports.forget(session);
     });
   };
 }

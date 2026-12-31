@@ -50,6 +50,7 @@ import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
 import { createFreefallExtension } from "./freefall/extension";
+import { StartReports } from "./freefall/start-reports";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
@@ -1073,6 +1074,7 @@ app
       automated: appTestMode !== undefined,
     });
     freefallCompanion = screenCompanion;
+    const startReports = new StartReports();
     const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
     screenCompanion.subscribe(activity.screen);
     const pushToWindows = (channel: string, value: unknown) => {
@@ -1127,7 +1129,11 @@ app
           name: "mahoraga-screen",
           displayName: "Screen control",
           description: "Gives the agent Freefall's screen tools while Freefall is open and allowed",
-          factory: createFreefallExtension(screenCompanion, () => store.permissionLevel()),
+          factory: createFreefallExtension(
+            screenCompanion,
+            () => store.permissionLevel(),
+            startReports,
+          ),
         },
         {
           name: "pi-gui-thread-orchestration",
@@ -1163,6 +1169,7 @@ app
           screenBar.sessionEvent(event);
         },
       },
+      takesNotice: ({ sessionId }, message) => startReports.takes(sessionId, message),
       driverOptions,
       generateThreadTitleOverride: async (workspace, options) =>
         generateThreadTitleOverride?.(workspace, options),

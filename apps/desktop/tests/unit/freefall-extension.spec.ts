@@ -5,6 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import type { FreefallState } from "../../electron/freefall/companion";
 import { createFreefallExtension } from "../../electron/freefall/extension";
+import { StartReports } from "../../electron/freefall/start-reports";
 
 const READY: FreefallState = {
   status: "ready",
@@ -23,7 +24,9 @@ async function load(initial: FreefallState) {
     hasUI: true,
     ui: { notify: (message: string) => notices.push(message) },
     isIdle: () => true,
+    sessionManager: { getSessionId: () => "chat" },
   };
+  const reports = new StartReports();
   const now = {
     level: "drive" as PermissionLevel,
     runsTasks: true as boolean | Promise<boolean>,
@@ -61,6 +64,7 @@ async function load(initial: FreefallState) {
       },
     },
     () => now.level,
+    reports,
   )(pi);
   return {
     now,
@@ -85,13 +89,16 @@ async function load(initial: FreefallState) {
     step: () => handlers.get("turn_end")?.(),
     moveInTree: () => handlers.get("session_tree")?.(),
     close: (reason: "quit" | "reload") => handlers.get("session_shutdown")?.({ reason }),
+    /** Whether Pi's report about the screen tools is not for the person. */
+    hidesReport: () => reports.takes("chat", REPORT),
     starts,
     /** Pi tells so once a start has ended, well or not. By default the newest one. */
     startEnds: async (start = starts.at(-1)) => {
       await turn();
       start?.(() => handlers.get("mcp_servers_change")?.({}, ctx));
     },
-    otherServerStarted: () => handlers.get("mcp_servers_change")?.({}, ctx),
+    /** Pi's word that some start has ended, without saying which. */
+    endStart: () => handlers.get("mcp_servers_change")?.({}, ctx),
     send: (streamingBehavior?: "steer") => handlers.get("input")?.({ streamingBehavior }, ctx),
     servers,
     listeners,
@@ -99,7 +106,7 @@ async function load(initial: FreefallState) {
       state = next;
       for (const listener of listeners) listener(next);
     },
-    startSession: () => handlers.get("session_start")?.(),
+    startSession: () => handlers.get("session_start")?.({}, ctx),
     endSession: () => handlers.get("session_shutdown")?.(),
     notices,
     finish: (tool: string, text: string, isError = false) =>
@@ -114,6 +121,7 @@ async function load(initial: FreefallState) {
   };
 }
 
+const REPORT = "MCP servers need attention:\n  freefall: failed: gone\nRun /mcp to fix.";
 const turn = () => new Promise<void>((done) => setImmediate(done));
 
 test("a session that starts with Freefall ready has its server, declared to the model", async () => {
@@ -453,6 +461,44 @@ test("screen tools that do not start get two more tries, each after a longer pau
     expect(session.starts).toHaveLength(5);
   }));
 
+test("each start that fails hides one report of Pi's, until the person is told instead", () =>
+  starting(async (session, pass) => {
+    expect(session.hidesReport()).toBe(false);
+    for (const pause of [1_000, 4_000, 60_000]) {
+      await session.startEnds();
+      expect(session.hidesReport()).toBe(true);
+      expect(session.hidesReport()).toBe(false);
+      await pass(pause);
+    }
+    expect(session.notices).toHaveLength(1);
+  }));
+
+test("a start that works, is given up or never happens hides nothing", async () => {
+  const ends: readonly ((session: Awaited<ReturnType<typeof load>>) => unknown)[] = [
+    (session) => {
+      session.connect([screen("observe")]);
+      return session.startEnds();
+    },
+    (session) => session.set({ status: "stopped" }),
+    (session) => session.set({ ...READY, port: 8766 }),
+    (session) => session.close("quit"),
+    (session) => session.close("reload"),
+  ];
+  for (const end of ends) {
+    await starting(async (session) => {
+      await turn();
+      await end(session);
+      expect(session.hidesReport()).toBe(false);
+    });
+  }
+  // Pi starts nothing when mcp.json has a server of this name, and answers at once.
+  await starting(async (session) => {
+    session.starts[0]?.(() => session.endStart());
+    await turn();
+    expect(session.hidesReport()).toBe(false);
+  });
+});
+
 test("Freefall on another port ends the tries on the old one", () =>
   starting(async (session, pass) => {
     await session.startEnds();
@@ -473,7 +519,7 @@ test("only the end of the newest start counts, not that of an earlier one or of 
     const [first] = session.starts;
     session.set({ ...READY, port: 8766 });
     const message = session.send();
-    session.otherServerStarted();
+    session.endStart();
     await session.startEnds(first);
     await pass(5_000);
     expect(session.starts).toHaveLength(2);

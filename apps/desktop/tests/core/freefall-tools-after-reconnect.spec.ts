@@ -9,6 +9,7 @@ import {
   makeWorkspace,
   seedAgentDir,
 } from "../helpers/electron-app";
+import { readOptionalLog } from "../helpers/notification-events";
 import { makeFreefall } from "../helpers/freefall";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
@@ -99,8 +100,10 @@ test("the first message after Reopen has the screen tools, and Stop ends its wai
       },
     }),
   );
+  const notificationLogPath = join(userDataDir, "notifications.jsonl");
   const harness = await launchDesktop(userDataDir, {
     agentDir,
+    notificationLogPath,
     initialWorkspaces: [workspace],
     scrubProviderEnv: true,
     testMode: "background",
@@ -178,9 +181,12 @@ test("the first message after Reopen has the screen tools, and Stop ends its wai
     await test.step("tools that never start are told in the thread, once", async () => {
       await writeFile(broken, "");
       await reconnect();
-      const notice = window.getByText(/screen tools did not start/);
-      await expect(notice).toHaveCount(1, { timeout: 20_000 });
+      const notices = window.getByTestId("extension-notice");
+      await expect(notices).toHaveText([/screen tools did not start/], { timeout: 20_000 });
       await window.screenshot({ path: join(ARTIFACTS, "not-started.png") });
+      const log = await readOptionalLog(notificationLogPath);
+      expect(log).toContain("screen tools did not start");
+      expect(log).not.toContain("/mcp");
       await send("Anything");
       await expect(transcript).toContainText("No screen for: Anything");
       expect(requestFor("Anything")).toEqual({ tools: false, guide: false });
@@ -191,3 +197,54 @@ test("the first message after Reopen has the screen tools, and Stop ends its wai
     await freefall.quit();
   }
 });
+
+for (const screenControl of ["on", "off"] as const) {
+  test(`with Screen control ${screenControl}, the person still hears that their own server failed`, async () => {
+    test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
+    const userDataDir = await makeUserDataDir();
+    const agentDir = join(userDataDir, "agent");
+    const home = await mkdtemp(join(tmpdir(), "ft-"));
+    const freefall = await makeFreefall(home);
+    await freefall.allow();
+    await seedAgentDir(agentDir);
+    const held = join(home, "held");
+    await writeFile(held, "");
+    const args = ["-c", `while [ -e "${held}" ]; do sleep 0.05; done; exit 1`];
+    await writeFile(
+      join(agentDir, "mcp.json"),
+      JSON.stringify({ mcpServers: { freefall: { command: "/bin/sh", args } } }),
+    );
+    if (screenControl === "off") {
+      await writeFile(
+        join(userDataDir, "ui-state.json"),
+        JSON.stringify({ version: 19, disabledBuiltinExtensions: ["mahoraga-screen"] }),
+      );
+    }
+    const notificationLogPath = join(userDataDir, "notifications.jsonl");
+    const harness = await launchDesktop(userDataDir, {
+      agentDir,
+      notificationLogPath,
+      initialWorkspaces: [await makeWorkspace("own-freefall-server")],
+      testMode: "background",
+      envOverrides: {
+        HOME: home,
+        MAHORAGA_FREEFALL_APP: freefall.appPath,
+        MAHORAGA_SETUP: "1",
+      },
+    });
+    try {
+      const window = await harness.firstWindow();
+      await expect
+        .poll(() => window.evaluate(() => globalThis.window.piApp?.getScreenSetup()))
+        .toMatchObject({ status: "ready" });
+      await createNamedThread(window, "Own server");
+      await rm(held);
+      await expect(window.getByTestId("extension-notice")).toHaveText([/freefall: failed/]);
+      await expect.poll(() => readOptionalLog(notificationLogPath)).toContain("freefall: failed");
+      expect(await freefall.toolPorts()).toEqual([]);
+    } finally {
+      await harness.close();
+      await freefall.quit();
+    }
+  });
+}

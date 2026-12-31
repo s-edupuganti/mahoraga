@@ -192,6 +192,8 @@ export interface DesktopAppStoreOptions {
   readonly getWindow?: () => BrowserWindow | null;
   readonly shouldKeepSessionDialogs?: (sessionRef: SessionRef) => boolean;
   readonly activity?: Pick<ActivityLog, "sessionEvent" | "questionAnswered">;
+  /** Asked once for each notice of an extension: whether the app itself looks after what it says. */
+  readonly takesNotice?: (sessionRef: SessionRef, message: string) => boolean;
   readonly driverOptions?: Pick<
     PiSdkDriverConfig,
     | "agentName"
@@ -289,6 +291,7 @@ export class DesktopAppStore {
   private readonly getWindow: () => BrowserWindow | null;
   private readonly shouldKeepSessionDialogs: (sessionRef: SessionRef) => boolean;
   private readonly activity: DesktopAppStoreOptions["activity"];
+  private readonly takesNotice: DesktopAppStoreOptions["takesNotice"];
   private composerDraftSyncTarget: SessionRef | undefined;
   private composerDraftProjectionNonce = 0;
   private persistUiStateTimer: NodeJS.Timeout | undefined;
@@ -342,6 +345,7 @@ export class DesktopAppStore {
     this.getWindow = options.getWindow ?? (() => null);
     this.shouldKeepSessionDialogs = options.shouldKeepSessionDialogs ?? (() => false);
     this.activity = options.activity;
+    this.takesNotice = options.takesNotice;
 
     this.conversationOwner = createConversationOwner({
       driver: this.driver,
@@ -3608,6 +3612,13 @@ export class DesktopAppStore {
     const key = sessionKey(event.sessionRef);
     if (subscriptionKey !== key) {
       this.migrateSessionSubscriptionKey(subscriptionKey, key);
+    }
+    if (
+      event.type === "hostUiRequest" &&
+      event.request.kind === "notify" &&
+      this.takesNotice?.(event.sessionRef, event.request.message)
+    ) {
+      return;
     }
     if (subscriptionKey === key && (await this.applyExtensionUiOnlyEvent(event))) {
       return;
