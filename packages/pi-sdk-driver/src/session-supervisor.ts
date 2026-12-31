@@ -409,7 +409,7 @@ export class SessionSupervisor {
         : {}),
       resourceLoaderOptions: {
         extensionFactories: [
-          // First, so that the ones behind it know a step by its final ID.
+          // Before the app's own, so that they know a step by its final ID. Those of the person come first.
           { name: "pi-gui-step-ids", hidden: true, factory: ownStepIdsExtension },
           { name: "pi-gui-unreported-steps", hidden: true, factory: unreportedStepsExtension },
           ...this.piAddons,

@@ -51,7 +51,8 @@ function savedSteps(branch: readonly SessionEntry[]): SavedSteps {
     const isNote = entry.type === "custom_message" && entry.customType === NOT_SAVED;
     if (message?.role === "assistant" || message?.role === "user" || isNote) open = [];
     if (message?.role === "assistant") {
-      for (const part of message.content) {
+      // An old or damaged thread can hold a reply without content.
+      for (const part of Array.isArray(message.content) ? message.content : []) {
         if (part.type !== "toolCall") continue;
         const steps = saved.get(stepOf(part.id, message)) ?? [];
         const at = steps.push(false) - 1;

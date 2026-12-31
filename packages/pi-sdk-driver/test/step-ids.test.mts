@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver";
 import { viewSession } from "../dist/session-history.js";
 import { transcriptFromMessages, transcriptFromSession } from "../dist/session-supervisor-utils.js";
 import { ownStepIdsExtension } from "../dist/step-ids.js";
+import { unreportedStepsExtension } from "../dist/unreported-steps.js";
 import { openDriver } from "./fixtures/unfinished-threads.mts";
 
 /**
@@ -198,6 +200,16 @@ async function idsFor(manager: SessionManager, ids: readonly string[]) {
   return answer?.message.content.slice(1).map(({ id }) => id);
 }
 
+/** What the model is asked with, once each step without a saved result has the words for it. */
+async function withResults(manager: SessionManager) {
+  type Told = { messages: { role: string }[] };
+  let ask: ((event: object, context: object) => Told) | undefined;
+  await unreportedStepsExtension({
+    on: (_: string, handler: typeof ask) => (ask = handler),
+  } as unknown as Parameters<typeof unreportedStepsExtension>[0]);
+  return ask!(manager.buildSessionContext(), { sessionManager: manager }).messages;
+}
+
 await test("only an ID that is missing or taken changes, and it keeps its form", async () => {
   const manager = SessionManager.inMemory();
   const base = { role: "assistant", api: "fixture", provider: "fixture", model: "fixture" };
@@ -223,6 +235,70 @@ await test("only an ID that is missing or taken changes, and it keeps its form",
   assert.equal(made[4], "new");
   for (const id of made.filter((_, at) => at !== 4)) assert.match(id, /^[a-z0-9]{9}$/);
 });
+
+/** Pi keeps `call|item` for the Responses API, which finds a step and its result by the call alone. */
+await test("of an ID in two parts, the first is the one that must be free", async () => {
+  const manager = SessionManager.inMemory();
+  const base = { role: "assistant", api: "fixture", provider: "fixture", model: "fixture" };
+  manager.appendMessage({ role: "user", content: "Go on", timestamp: 1 });
+  manager.appendMessage({
+    ...cutOff({ ...base, timestamp: 1 }),
+    content: [call("call_0|fc_0", "true")],
+  } as Parameters<SessionManager["appendMessage"]>[0]);
+
+  assert.equal(await idsFor(manager, ["call_7|fc_7", "call_8|fc_8"]), undefined);
+  assert.deepEqual(await idsFor(manager, ["call_0|fc_0"]), ["call_1|fc_1"], "in a later reply");
+  assert.deepEqual(
+    await idsFor(manager, ["call_5|fc_a", "call_5|fc_b", "call_0"]),
+    ["call_5|fc_a", "call_6|fc_b", "call_1"],
+    "in one reply",
+  );
+  const [made] = (await idsFor(manager, ["|fc_9"]))!;
+  assert.match(made!, /^[a-z0-9]{9}\|fc_9$/);
+
+  // As Pi sends them: each result with the call of its own step.
+  const ids = (await idsFor(manager, ["call_0|fc_0", "call_5|fc_a", "call_5|fc_b"]))!;
+  const model = { ...base, id: "fixture", api: "openai-responses", input: ["text"] };
+  const reply = { ...cutOff({ ...base, ...model, timestamp: 1 }), model: "fixture" };
+  const messages = [
+    ...manager.buildSessionContext().messages,
+    resultOf("call_0|fc_0", "first"),
+    { ...reply, content: ids.map((id) => call(id, "true")) },
+    ...ids.map((id) => resultOf(id, id)),
+  ];
+  const sent = convertResponsesMessages(
+    model as unknown as Parameters<typeof convertResponsesMessages>[0],
+    { messages } as Parameters<typeof convertResponsesMessages>[1],
+    new Set(["fixture"]),
+  ).flatMap((item) => ("call_id" in item && item.call_id ? [`${item.type} ${item.call_id}`] : []));
+  const steps = ["call_1", "call_5", "call_6"];
+  assert.deepEqual(sent, [
+    ...["function_call call_0", "function_call_output call_0"],
+    ...steps.map((step) => `function_call ${step}`),
+    ...steps.map((step) => `function_call_output ${step}`),
+  ]);
+});
+
+for (const [name, saved] of [
+  ["null", { content: null }],
+  ["missing", {}],
+] as const) {
+  await test(`a saved reply without content counts as one without steps: ${name}`, async () => {
+    const manager = SessionManager.inMemory();
+    const base = { role: "assistant", api: "fixture", provider: "fixture", model: "fixture" };
+    manager.appendMessage({ role: "user", content: "Go on", timestamp: 1 });
+    for (const content of [saved, { content: [call("call_0", "true")] }]) {
+      const reply = { ...base, stopReason: "toolUse", timestamp: 1, ...content };
+      manager.appendMessage(reply as Parameters<SessionManager["appendMessage"]>[0]);
+    }
+    assert.deepEqual(await idsFor(manager, ["call_0"]), ["call_1"]);
+    const told = await withResults(manager);
+    assert.deepEqual(
+      told.map(({ role }) => role),
+      ["user", "assistant", "assistant", "toolResult"],
+    );
+  });
+}
 
 await test("in an older thread, steps with one ID have rows of their own", () => {
   const rows = transcriptFromMessages([
