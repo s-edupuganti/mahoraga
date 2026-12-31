@@ -230,7 +230,8 @@ function passInputs({ steps, inherited }: Reading): void {
 
 /** Adds what only the other reading found. A step in both would make each script on it count twice. */
 function addNew(found: Reading, other: Reading): void {
-  const keyOf = ({ scripts, input, isChoice }: Step) => JSON.stringify([scripts, input, isChoice]);
+  const keyOf = ({ scripts, input, isChoice }: Step) =>
+    JSON.stringify({ scripts, input, isChoice });
   passInputs(found);
   passInputs(other);
   const steps = new Map<string, Step[]>();
@@ -338,6 +339,8 @@ function readInto(
   let commentless = 0;
   /** Whether bash 3 finds no end of a `$(…)`, and refuses the command it stands in. */
   let isRefused = false;
+  /** Whether a heredoc without an end was read. */
+  let isOpen = false;
   /** Whether the last `$(…)` or `(…)` that was read has its end. */
   let isClosed = false;
   /** The command that is read now. */
@@ -563,24 +566,31 @@ function readInto(
     return isBash3 ? [text.length, text.length] : almost;
   };
 
+  /** Reads what bash fills in in the text of a heredoc, for the command that gets the text. */
+  const readBody = (body: string, { isQuoted, step: { source, readsFrom } }: Heredoc) => {
+    const steps = out.steps.length;
+    if (!isQuoted) readPart(at, body, { reads: newInput(out, readsFrom), prints: source }, true);
+    out.stepsInTexts += out.steps.length - steps;
+  };
+
   /** Passes the texts of the heredocs that the line before this one started. */
   const readHeredocs = (heredocs: Heredoc[], isInSubstitution: boolean) => {
     for (const heredoc of heredocs.splice(0)) {
       const end = findEnd(heredoc, isInSubstitution);
-      if (!end) return doubt(at);
+      if (!end) {
+        // Bash takes all the rest for its text, with everything that seems to start further down.
+        if (!isOpen) readBody(text.slice(at), heredoc);
+        isOpen = true;
+        return doubt(at);
+      }
       const written = text.slice(at, end[0]);
       const body = heredoc.isQuoted
         ? written
         : written.replace(/\\[^]/g, (pair) => (pair === "\\\n" ? "" : pair));
       out.heredocs.push(body);
-      const { source, readsFrom } = heredoc.step;
-      source.from.push(body);
+      heredoc.step.source.from.push(body);
       if (heredoc.step.heredoc === heredoc) heredoc.step.input = body;
-      const steps = out.steps.length;
-      if (!heredoc.isQuoted) {
-        readPart(at, body, { reads: newInput(out, readsFrom), prints: source }, true);
-      }
-      out.stepsInTexts += out.steps.length - steps;
+      readBody(body, heredoc);
       at = end[1];
     }
   };

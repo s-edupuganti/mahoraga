@@ -93,6 +93,9 @@ const UNKNOWN_INPUT = [
   'bash <<< "$STEPS"',
   'bash <<< "$(cat steps)"',
   "bash <<EOF\n$(cat steps)\nEOF",
+  // Without an end, all the rest is its text, and bash fills it in.
+  "cat <<EOF\nit's $(cat steps | sh)\n# '",
+  "cat <<EOF\nit's $({ ls; sh; } < steps)\n",
   "bash <<EOF\n$STEPS\nEOF",
   "bash <<EOF\ncd app\n${STEPS}\nEOF",
   "bash <<EOF\n${STEPS:-ls a}\nEOF",
@@ -536,6 +539,8 @@ test("only what a group is given reaches the shells in it", () => {
     '{ echo "$(sh)"; } < steps',
     "for i in $(sh); do ls; done < steps",
     "time -p { sh; } < steps",
+    // Bash 3 ends the $(…) at the first ), so the second shell gets something.
+    "bash -l\nx=$(cat <<'E'\na) | bash -l\nE\n)",
     "if ls; then exec < steps; fi; sh",
     "while true; do sh; exec < steps; done",
     "{ exec < steps; }; ls; sh",
