@@ -32,6 +32,7 @@ const FAILED_CHECK_CONCLUSIONS = new Set([
 const CHECK_RUN_FIELDS = `
   __typename
   ... on CheckRun {
+    databaseId
     name
     status
     conclusion
@@ -52,6 +53,9 @@ const CHECK_RUN_FIELDS = `
         }
       }
       workflowRun {
+        databaseId
+        runNumber
+        runAttempt
         event
         file {
           path
@@ -186,17 +190,70 @@ function parseTimestamp(value, label) {
   return ms;
 }
 
-function completedCheckRank(run) {
-  const completed =
-    typeof run.completedAt === "string" && Number.isFinite(Date.parse(run.completedAt))
-      ? Date.parse(run.completedAt)
-      : Number.NEGATIVE_INFINITY;
-  const started =
-    typeof run.startedAt === "string" && Number.isFinite(Date.parse(run.startedAt))
-      ? Date.parse(run.startedAt)
-      : Number.NEGATIVE_INFINITY;
-  const isPassing = !FAILED_CHECK_CONCLUSIONS.has(run.conclusion);
-  return { completed, started, isPassing };
+function isPositiveSafeInteger(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function extractCheckRunOrder(run) {
+  const wf = run?.checkSuite?.workflowRun;
+  if (
+    !isPositiveSafeInteger(run?.databaseId) ||
+    !isPositiveSafeInteger(wf?.databaseId) ||
+    !isPositiveSafeInteger(wf?.runNumber) ||
+    !isPositiveSafeInteger(wf?.runAttempt)
+  ) {
+    return null;
+  }
+  return {
+    runNumber: wf.runNumber,
+    workflowRunId: wf.databaseId,
+    runAttempt: wf.runAttempt,
+    checkRunId: run.databaseId,
+  };
+}
+
+function hasConsistentRunOrdering(orderedRuns) {
+  for (let i = 0; i < orderedRuns.length; i += 1) {
+    const a = orderedRuns[i];
+    for (let j = i + 1; j < orderedRuns.length; j += 1) {
+      const b = orderedRuns[j];
+      if (a.order.runNumber === b.order.runNumber) {
+        if (a.order.workflowRunId !== b.order.workflowRunId) return false;
+        if (
+          a.order.runAttempt !== b.order.runAttempt &&
+          a.order.runAttempt < b.order.runAttempt !== a.order.checkRunId < b.order.checkRunId
+        ) {
+          return false;
+        }
+      } else {
+        if (a.order.workflowRunId === b.order.workflowRunId) return false;
+        const newerRunNumber = a.order.runNumber < b.order.runNumber;
+        if (
+          newerRunNumber !== a.order.workflowRunId < b.order.workflowRunId ||
+          newerRunNumber !== a.order.checkRunId < b.order.checkRunId
+        ) {
+          return false;
+        }
+      }
+      if (a.order.checkRunId === b.order.checkRunId) {
+        if (
+          a.order.workflowRunId !== b.order.workflowRunId ||
+          a.order.runAttempt !== b.order.runAttempt ||
+          a.run.status !== b.run.status ||
+          a.run.conclusion !== b.run.conclusion
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function isNewerRunOrder(candidate, current) {
+  if (candidate.runNumber !== current.runNumber) return candidate.runNumber > current.runNumber;
+  if (candidate.runAttempt !== current.runAttempt) return candidate.runAttempt > current.runAttempt;
+  return candidate.checkRunId > current.checkRunId;
 }
 
 function classifyCheckRunIdentity(run) {
@@ -305,24 +362,23 @@ function classifyCheckRuns(contexts, target) {
     if (association === "match") expectedRuns.push(run);
   }
   if (expectedRuns.length === 0) return "unrun";
+  const orderedRuns = [];
+  for (const run of expectedRuns) {
+    const order = extractCheckRunOrder(run);
+    if (!order) return "ambiguous";
+    orderedRuns.push({ run, order });
+  }
+  if (!hasConsistentRunOrdering(orderedRuns)) return "ambiguous";
   // Any non-completed run (queued, in progress, waiting, etc.) could still finish green.
-  if (expectedRuns.some((run) => run.status !== "COMPLETED")) return "pending";
+  if (orderedRuns.some(({ run }) => run.status !== "COMPLETED")) return "pending";
 
-  let latest = expectedRuns[0];
-  let latestRank = completedCheckRank(latest);
-  for (const run of expectedRuns.slice(1)) {
-    const rank = completedCheckRank(run);
-    const newer =
-      rank.completed > latestRank.completed ||
-      (rank.completed === latestRank.completed &&
-        (rank.started > latestRank.started ||
-          (rank.started === latestRank.started && rank.isPassing && !latestRank.isPassing)));
-    if (newer) {
-      latest = run;
-      latestRank = rank;
+  let latest = orderedRuns[0];
+  for (const entry of orderedRuns.slice(1)) {
+    if (isNewerRunOrder(entry.order, latest.order)) {
+      latest = entry;
     }
   }
-  return FAILED_CHECK_CONCLUSIONS.has(latest.conclusion) ? "failed" : "passed";
+  return FAILED_CHECK_CONCLUSIONS.has(latest.run.conclusion) ? "failed" : "passed";
 }
 
 function validateContextsConnection(contexts, prNumber) {

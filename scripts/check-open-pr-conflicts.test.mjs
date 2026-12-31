@@ -77,7 +77,10 @@ function makePull({
   };
 }
 
+let nextCheckRunSeq = 1;
+
 function makeCheckRun({
+  databaseId,
   name = "check",
   status = "COMPLETED",
   conclusion = "SUCCESS",
@@ -87,12 +90,19 @@ function makeCheckRun({
   workflowPath = ".github/workflows/check.yml",
   workflowName = "Check",
   workflowEvent = "pull_request",
+  workflowRunId,
+  runNumber,
+  runAttempt = 1,
   pullNumber = 20,
   branchName = `pr-${pullNumber}`,
   suiteBranch,
   matchingPullRequests,
   checkSuite,
 } = {}) {
+  const seq = nextCheckRunSeq++;
+  const resolvedCheckId = databaseId !== undefined ? databaseId : 100_000 + seq;
+  const resolvedRunId = workflowRunId !== undefined ? workflowRunId : 50_000 + seq;
+  const resolvedRunNumber = runNumber !== undefined ? runNumber : seq;
   const defaultMatching =
     matchingPullRequests !== undefined
       ? matchingPullRequests
@@ -108,6 +118,9 @@ function makeCheckRun({
           branch: defaultBranch,
           matchingPullRequests: defaultMatching,
           workflowRun: {
+            databaseId: resolvedRunId,
+            runNumber: resolvedRunNumber,
+            runAttempt,
             event: workflowEvent,
             file: { path: workflowPath },
             workflow: { name: workflowName },
@@ -121,6 +134,7 @@ function makeCheckRun({
         };
   return {
     __typename: "CheckRun",
+    databaseId: resolvedCheckId,
     name,
     status,
     conclusion,
@@ -2066,5 +2080,312 @@ process.stdout.write(readFileSync(${JSON.stringify(payloadFile)}, "utf8"));
     rmSync(clone, { recursive: true, force: true });
     rmSync(fixtureDir, { recursive: true, force: true });
     rmSync(emptyPathDir, { recursive: true, force: true });
+  }
+});
+
+test("check run ordering selects current execution/attempt by workflow ordering evidence rather than completion time, and fails closed when unavailable", () => {
+  const overlap = () => ["shared.txt"];
+  const earlierOwn = { own: 10, ownIsDraft: false, ownReadyAt: "2026-12-31T01:00:00Z" };
+
+  const parseSingle = (checksPage1, checksPage2 = null) =>
+    listOpenPullRequests(
+      () => ({
+        data: {
+          repository: {
+            pullRequests: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                makeGraphqlNode({
+                  number: 20,
+                  headRefName: "later-pr",
+                  headRefOid: SHA_B,
+                  isDraft: false,
+                  createdAt: "2026-12-31T02:00:00Z",
+                  checks: checksPage1,
+                  contextsPageInfo: checksPage2
+                    ? { hasPreviousPage: true, startCursor: "order-prev" }
+                    : { hasPreviousPage: false, startCursor: null },
+                }),
+              ],
+            },
+          },
+        },
+      }),
+      checksPage2
+        ? (oid) => ({
+            data: {
+              repository: {
+                object: {
+                  oid,
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasPreviousPage: false, startCursor: null },
+                      nodes: checksPage2,
+                    },
+                  },
+                },
+              },
+            },
+          })
+        : undefined,
+    );
+
+  // 1. Superseded earlier run finishes CANCELLED AFTER newer run already SUCCEEDED.
+  // Must select the newer execution (passed) and keep earlier-ready PR #10 blocked.
+  const olderCancelledLate = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5000,
+    runNumber: 100,
+    runAttempt: 1,
+    databaseId: 9000,
+    conclusion: "CANCELLED",
+    startedAt: "2026-12-31T02:00:00Z",
+    completedAt: "2026-12-31T02:10:00Z",
+  });
+  const newerSucceededEarly = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5001,
+    runNumber: 101,
+    runAttempt: 1,
+    databaseId: 9001,
+    conclusion: "SUCCESS",
+    startedAt: "2026-12-31T02:01:00Z",
+    completedAt: "2026-12-31T02:05:00Z",
+  });
+  for (const checks of [
+    [olderCancelledLate, newerSucceededEarly],
+    [newerSucceededEarly, olderCancelledLate],
+  ]) {
+    const pulls = parseSingle(checks);
+    assert.equal(pulls[0].conflictCheckState, "passed");
+    assert.equal(classifyConflicts(pulls, overlap, earlierOwn).errors.length, 1);
+  }
+
+  // 2. Reverse: older run finished SUCCESS AFTER newer run already FAILED.
+  // Must select the newer execution (failed), unblocking earlier-ready PR #10 with a warning.
+  const olderSucceededLate = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5000,
+    runNumber: 100,
+    runAttempt: 1,
+    databaseId: 9000,
+    conclusion: "SUCCESS",
+    startedAt: "2026-12-31T02:00:00Z",
+    completedAt: "2026-12-31T02:10:00Z",
+  });
+  const newerFailedEarly = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5001,
+    runNumber: 101,
+    runAttempt: 1,
+    databaseId: 9001,
+    conclusion: "FAILURE",
+    startedAt: "2026-12-31T02:01:00Z",
+    completedAt: "2026-12-31T02:05:00Z",
+  });
+  for (const checks of [
+    [olderSucceededLate, newerFailedEarly],
+    [newerFailedEarly, olderSucceededLate],
+  ]) {
+    const pulls = parseSingle(checks);
+    assert.equal(pulls[0].conflictCheckState, "failed");
+    const res = classifyConflicts(pulls, overlap, earlierOwn);
+    assert.deepEqual(res.errors, []);
+    assert.equal(res.warnings.length, 1);
+  }
+
+  // 3. Same WorkflowRun re-run attempts (both distinct runAttempt and GraphQL shared current runAttempt
+  // distinguished by checkRun.databaseId), in both success-over-late-cancel and reverse failure orders.
+  for (const attemptPair of [
+    [1, 2],
+    [2, 2],
+  ]) {
+    const [a1, a2] = attemptPair;
+    const attempt1CancelLate = makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
+      workflowRunId: 6000,
+      runNumber: 200,
+      runAttempt: a1,
+      databaseId: 10_001,
+      conclusion: "CANCELLED",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:10:00Z",
+    });
+    const attempt2SuccessEarly = makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
+      workflowRunId: 6000,
+      runNumber: 200,
+      runAttempt: a2,
+      databaseId: 10_002,
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:02:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    });
+    assert.equal(
+      parseSingle([attempt1CancelLate, attempt2SuccessEarly])[0].conflictCheckState,
+      "passed",
+    );
+
+    const attempt1SuccessLate = makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
+      workflowRunId: 6000,
+      runNumber: 200,
+      runAttempt: a1,
+      databaseId: 10_001,
+      conclusion: "SUCCESS",
+      startedAt: "2026-12-31T02:00:00Z",
+      completedAt: "2026-12-31T02:10:00Z",
+    });
+    const attempt2FailEarly = makeCheckRun({
+      pullNumber: 20,
+      branchName: "later-pr",
+      workflowRunId: 6000,
+      runNumber: 200,
+      runAttempt: a2,
+      databaseId: 10_002,
+      conclusion: "FAILURE",
+      startedAt: "2026-12-31T02:02:00Z",
+      completedAt: "2026-12-31T02:05:00Z",
+    });
+    assert.equal(
+      parseSingle([attempt1SuccessLate, attempt2FailEarly])[0].conflictCheckState,
+      "failed",
+    );
+  }
+
+  // 4. Across paginated contexts: late-cancelling older run on page 1, newer passing run on page 2
+  // (and reverse).
+  assert.equal(
+    parseSingle([olderCancelledLate], [newerSucceededEarly])[0].conflictCheckState,
+    "passed",
+  );
+  assert.equal(
+    parseSingle([olderSucceededLate], [newerFailedEarly])[0].conflictCheckState,
+    "failed",
+  );
+
+  // 5. Missing or contradictory ordering evidence stays ambiguous and keeps the conflict gate blocking.
+  const validFailed = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 7000,
+    runNumber: 300,
+    runAttempt: 1,
+    databaseId: 20_000,
+    conclusion: "FAILURE",
+  });
+  const ambiguousCases = [
+    [
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        conclusion: "FAILURE",
+        runNumber: null,
+      }),
+    ],
+    [
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        conclusion: "FAILURE",
+        runAttempt: null,
+      }),
+    ],
+    [
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        conclusion: "FAILURE",
+        workflowRunId: null,
+      }),
+    ],
+    [
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        conclusion: "FAILURE",
+        databaseId: null,
+      }),
+    ],
+    // Higher runNumber with lower workflowRun.databaseId -> contradictory ordering.
+    [
+      validFailed,
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        workflowRunId: 6999,
+        runNumber: 301,
+        runAttempt: 1,
+        databaseId: 20_001,
+        conclusion: "FAILURE",
+      }),
+    ],
+    // Same runNumber with different workflowRun.databaseId -> contradictory workflow identity.
+    [
+      validFailed,
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        workflowRunId: 7001,
+        runNumber: 300,
+        runAttempt: 1,
+        databaseId: 20_001,
+        conclusion: "FAILURE",
+      }),
+    ],
+    // Same checkRun.databaseId with conflicting conclusions -> ambiguous.
+    [
+      validFailed,
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        workflowRunId: 7000,
+        runNumber: 300,
+        runAttempt: 1,
+        databaseId: 20_000,
+        conclusion: "SUCCESS",
+      }),
+    ],
+    // Older workflow run manually re-run AFTER a newer workflow run (runNumber < newer, checkRunId > newer)
+    // -> ordering evidence conflicts, stay blocking.
+    [
+      validFailed,
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        workflowRunId: 6999,
+        runNumber: 299,
+        runAttempt: 2,
+        databaseId: 20_005,
+        conclusion: "SUCCESS",
+      }),
+    ],
+    // Higher runAttempt with lower checkRun.databaseId within the same workflow run -> contradictory.
+    [
+      validFailed,
+      makeCheckRun({
+        pullNumber: 20,
+        branchName: "later-pr",
+        workflowRunId: 7000,
+        runNumber: 300,
+        runAttempt: 2,
+        databaseId: 19_999,
+        conclusion: "FAILURE",
+      }),
+    ],
+  ];
+  for (const checks of ambiguousCases) {
+    const pulls = parseSingle(checks);
+    assert.equal(pulls[0].conflictCheckState, "ambiguous");
+    const res = classifyConflicts(pulls, overlap, earlierOwn);
+    assert.equal(res.errors.length, 1);
+    assert.match(res.errors[0], /identity/i);
   }
 });
