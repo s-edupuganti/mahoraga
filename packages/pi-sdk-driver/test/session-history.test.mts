@@ -504,6 +504,26 @@ await test("a message right behind a half one is shown, or a line says that it m
   }
 });
 
+await test("a message right behind a half one stays in its place once it is saved again", async () => {
+  const chat = holding(() => 1, "alone");
+  chat.manager.appendModelChange("fixture", "fixture");
+  const lostToo = chat.added().length;
+  const { id } = entryOf(chat.lines().at(-1)!);
+  const two = chat.manager.appendMessage(user("two"));
+  chat.manager.appendMessage(user("three"));
+  const next = { ...entryOf(chat.lines().at(-1)!), id: "next", parentId: "gone" };
+  const half = chat.whole.slice(0, chat.whole.indexOf('"message":') + 10);
+  const rest = `${chat.added().slice(lostToo)}${JSON.stringify(next)}\n`;
+  writeFileSync(chat.file, `${chat.before}${half}${rest}`);
+  const manager = await shows(chat.file, ["one", "one!", UNSURE, "two", "three", UNSURE, "three"]);
+  assert.equal(manager.getEntry(two)?.parentId, id);
+  keepUnsavedEntries(manager);
+  manager.branch(two);
+  manager.appendMessage(user("two, but better"));
+  const again = await shows(chat.file, ["one", "one!", UNSURE, "two", "two, but better"]);
+  assert.deepEqual(again.getEntries(), manager.getEntries());
+});
+
 await test("the message that follows a half one is always shown, also as the last", async () => {
   for (const place of ["alone", "last of a list", "data"] as const) {
     const chat = holding(() => LOOKALIKE, place);
