@@ -226,7 +226,8 @@ export class WindowOwner {
   }
 
   private showsSession(window: BrowserWindow, sessionRef: SessionRef): boolean {
-    if (!canPublishToWindow(window)) return false;
+    // One whose page crashed comes back to its thread, and to the question that is open there.
+    if (window.isDestroyed()) return false;
     const view = this.views.get(window.webContents.id);
     return (
       view?.activeView === "threads" &&

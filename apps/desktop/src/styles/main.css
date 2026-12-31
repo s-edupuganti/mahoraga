@@ -35,7 +35,16 @@
   grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
 
-.main--with-side-panel > .startup-diagnostics {
+.main:has(> .crash-notice) {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.main--with-startup-diagnostics:has(> .crash-notice) {
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+}
+
+.main--with-side-panel > .startup-diagnostics,
+.main--with-side-panel > .crash-notice {
   grid-column: 1;
 }
 
@@ -1028,6 +1037,10 @@
   border-left: 3px solid var(--warning);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+}
+
+.crash-notice {
+  margin: 0 14px 8px;
 }
 
 .schema-skew-notice__text {

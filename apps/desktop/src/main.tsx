@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { earlyModifierChords, getSidePanelTabCommand } from "../contracts/ipc";
 import App from "./app/App";
-import { RendererErrorBoundary } from "./app/desktop-recovery";
+import { DesktopStartupSurface, RendererErrorBoundary } from "./app/desktop-recovery";
 import { ScreenBarFrame } from "./app/screen-bar";
 import { SetupGate } from "./features/setup/setup-gate";
 import { WindowFrame } from "./app/window-titlebar";
@@ -37,6 +37,11 @@ window.addEventListener(
 
 applyLastTheme();
 
+// Main says in the address that the page before crashed. Taken out at once, so that a later reload
+// is an ordinary one.
+const crashed = new URLSearchParams(window.location.search).get("crashed");
+if (crashed) window.history.replaceState(null, "", window.location.pathname);
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <I18nProvider>
@@ -49,8 +54,17 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
               });
             }}
           >
-            <App />
-            <SetupGate api={window.piApp} />
+            {crashed === "again" ? (
+              <DesktopStartupSurface
+                state={{ kind: "keeps-crashing" }}
+                onRetry={() => window.location.reload()}
+              />
+            ) : (
+              <>
+                <App isBackFromCrash={crashed === "once"} />
+                <SetupGate api={window.piApp} />
+              </>
+            )}
           </RendererErrorBoundary>
         </WindowFrame>
       </ScreenBarFrame>

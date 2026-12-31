@@ -1,0 +1,291 @@
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import {
+  createNamedThread,
+  getDesktopState,
+  launchDesktop,
+  makeUserDataDir,
+  makeWorkspace,
+  pasteTinyPng,
+  seedAgentDir,
+  selectSidePanel,
+  type DesktopHarness,
+} from "../helpers/electron-app";
+import { startScriptedOpenAiServer, type ScriptedReply } from "../helpers/scripted-openai-server";
+
+const ASK = "Count this.";
+const COMMAND = "echo counted >> count.txt";
+const DRAFT = "Half a thought";
+
+async function openApp(name: string) {
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspace = await makeWorkspace(name);
+  const server = await startScriptedOpenAiServer((request): ScriptedReply => {
+    if (!request.toolNames.includes("bash")) return { text: "Thread title" };
+    return request.messages.at(-1)?.role === "tool"
+      ? { text: "All counted." }
+      : { tool: "bash", args: { command: COMMAND } };
+  });
+  await seedAgentDir(agentDir, {
+    withOpenAiAuth: false,
+    withDefaultModel: false,
+    enabledModels: ["scripted-test/scripted"],
+  });
+  await writeFile(
+    join(agentDir, "settings.json"),
+    JSON.stringify({
+      defaultProvider: "scripted-test",
+      defaultModel: "scripted",
+      enabledModels: ["scripted-test/scripted"],
+    }),
+  );
+  await writeFile(
+    join(agentDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "scripted-test": {
+          baseUrl: server.baseUrl,
+          api: "openai-completions",
+          apiKey: "unused",
+          models: [{ id: "scripted", input: ["text", "image"] }],
+        },
+      },
+    }),
+  );
+  const harness = await launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [workspace],
+    scrubProviderEnv: true,
+    testMode: "background",
+    envOverrides: { HOME: userDataDir, MAHORAGA_LEVEL: "look" },
+  });
+  return {
+    harness,
+    workspace,
+    /** What the model was asked by the thread itself, so without its title. */
+    asked: () => server.requests.filter(({ toolNames }) => toolNames.includes("bash")).length,
+    count: async () => {
+      const file = join(workspace, "count.txt");
+      return existsSync(file) ? (await readFile(file, "utf8")).trim().split("\n").length : 0;
+    },
+    log: async () => {
+      const folder = join(userDataDir, "logs");
+      const [file] = await readdir(folder);
+      return (await readFile(join(folder, file!), "utf8")).split("\n");
+    },
+    close: async () => {
+      await harness.close();
+      await server.close();
+    },
+  };
+}
+
+/** Playwright gives up on a page that crashed, so what comes after it is reached through main. */
+function windowOf(harness: DesktopHarness, id: number) {
+  const run = <T>(code: string): Promise<T | undefined> =>
+    harness.electronApp.evaluate(
+      async ({ BrowserWindow }, [windowId, script]) => {
+        const { webContents } = BrowserWindow.fromId(windowId)!;
+        if (webContents.isCrashed() || webContents.isLoadingMainFrame()) return undefined;
+        return webContents.executeJavaScript(script, true) as Promise<unknown>;
+      },
+      [id, code] as const,
+    ) as Promise<T | undefined>;
+  /** By its class, or else by its test id. */
+  const one = (name: string) =>
+    `document.querySelector('${name.startsWith(".") ? name : `[data-testid="${name}"]`}')`;
+  return {
+    run,
+    text: (name: string) => run<string>(`${one(name)}?.innerText ?? ""`),
+    value: (name: string) => run<string>(`${one(name)}?.value ?? ""`),
+    /** Waits for the page and for the button. */
+    click: (name: string) =>
+      expect
+        .poll(
+          () => run(`(() => { const it = ${one(name)}; it?.click(); return it !== null; })()`),
+          { timeout: 20_000 },
+        )
+        .toBe(true),
+    crash: () =>
+      harness.electronApp.evaluate(
+        ({ BrowserWindow }, windowId) =>
+          BrowserWindow.fromId(windowId)!.webContents.forcefullyCrashRenderer(),
+        id,
+      ),
+  };
+}
+
+test("a crashed window comes back by itself with everything, and nothing happens twice", async () => {
+  test.setTimeout(120_000);
+  const { harness, asked, count, log, close } = await openApp("crashed-window");
+  try {
+    const page = await harness.firstWindow();
+    const window = windowOf(harness, 1);
+    await createNamedThread(page, "Counting");
+    await selectSidePanel(page, "Terminal");
+    const terminal = page.getByTestId("integrated-terminal").locator(".xterm");
+    await terminal.locator("textarea").focus();
+    await page.keyboard.type("echo kept-$((40+2))\n");
+    await expect(terminal).toContainText("kept-42");
+    await page.getByTestId("composer").fill(ASK);
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("extension-dialog")).toContainText(COMMAND);
+    const question = await page.getByTestId("extension-dialog").innerText();
+    await page.getByTestId("composer").fill(DRAFT);
+    await pasteTinyPng(page);
+    await expect
+      .poll(async () => {
+        const { composerDraft, composerAttachments } = await getDesktopState(page);
+        return [composerDraft, composerAttachments.length];
+      })
+      .toEqual([DRAFT, 1]);
+    // The terminal has the keys when the page goes, and prints while it is away.
+    await terminal.locator("textarea").focus();
+    await page.keyboard.type("sleep 0.2; echo away-$((40+2))\n");
+
+    await test.step("the thread, its open question, the draft, its picture and the terminal are back", async () => {
+      await window.crash();
+      await expect.poll(() => window.text("extension-dialog"), { timeout: 20_000 }).toBe(question);
+      await expect.poll(() => window.text("transcript")).toContain(ASK);
+      await expect.poll(() => window.value("composer")).toBe(DRAFT);
+      expect(await window.run(`document.querySelectorAll(".composer-attachment").length`)).toBe(1);
+      await expect.poll(() => window.text("integrated-terminal")).toMatch(/kept-42[^]*away-42/);
+      expect([await count(), asked()]).toEqual([0, 1]);
+    });
+
+    await test.step("it says what may be missing until it is dismissed", async () => {
+      expect(await window.text("crash-notice")).toContain("may be missing");
+      await window.click("crash-notice-dismiss");
+      await expect.poll(() => window.text("crash-notice")).toBe("");
+    });
+
+    await test.step("a yes runs the command once, and the answer arrives", async () => {
+      await window.click("extension-dialog-confirm");
+      await expect.poll(() => window.text("transcript")).toContain("All counted.");
+      expect([await count(), asked()]).toEqual([1, 2]);
+    });
+
+    await test.step("the terminal no longer has the keys", async () => {
+      await window.run(`document.querySelector('[data-testid="composer"]').focus()`);
+      await harness.electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.fromId(1)!.webContents.sendInputEvent({
+          type: "keyDown",
+          keyCode: ",",
+          modifiers: [process.platform === "darwin" ? "meta" : "control"],
+        }),
+      );
+      await expect.poll(() => window.text(".secondary-surface")).toContain("Back to app");
+    });
+
+    await test.step("a second crash, while the page loads, ends in one sentence with one button", async () => {
+      await harness.electronApp.evaluate(({ BrowserWindow }) => {
+        const { webContents } = BrowserWindow.fromId(1)!;
+        webContents.once("dom-ready", () => webContents.forcefullyCrashRenderer());
+        webContents.reload();
+      });
+      await expect
+        .poll(() => window.text("shell-status-card"), { timeout: 20_000 })
+        .toContain("keeps crashing");
+      expect(
+        await window.run(`[...document.querySelectorAll("button")].map((b) => b.innerText)`),
+      ).toEqual(["Open it again"]);
+      await window.click("hydrate-retry");
+      await expect
+        .poll(() => window.text(".secondary-surface"), { timeout: 20_000 })
+        .toContain("Back to app");
+      expect(await window.text("crash-notice")).toBe("");
+      expect([await count(), asked()]).toEqual([1, 2]);
+    });
+
+    const lines = await log();
+    expect(lines.filter((line) => line.includes(" window.gone "))).toEqual([
+      expect.stringMatching(/ window\.gone reason=\S+ exitCode=\d+$/),
+      expect.stringMatching(/ window\.gone reason=\S+ exitCode=\d+$/),
+    ]);
+    expect(lines.filter((line) => line.includes(" app.error "))).toEqual([]);
+  } finally {
+    await close();
+  }
+});
+
+test("a crash neither closes a question nor loses an answer, and does not hold up quitting", async () => {
+  test.setTimeout(120_000);
+  const { harness, asked, count, log, close } = await openApp("crashed-question");
+  let closed = false;
+  try {
+    const page = await harness.firstWindow();
+    const window = windowOf(harness, 1);
+    await createNamedThread(page, "Counting");
+    await page.getByTestId("composer").fill(ASK);
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("extension-dialog")).toContainText(COMMAND);
+
+    await test.step("closing another window meanwhile does not answer for the crashed one", async () => {
+      const opened = harness.electronApp.waitForEvent("window");
+      await harness.electronApp.evaluate(({ BrowserWindow }) => {
+        const first = BrowserWindow.fromId(1)!;
+        first.webContents.sendInputEvent({
+          type: "keyDown",
+          keyCode: "n",
+          modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"],
+        });
+        // Background tests hide their windows, and nobody sees a question in a hidden one.
+        first.isVisible = () => true;
+        // The page stays away until the test lets it come back.
+        const { webContents } = first;
+        const loadURL = webContents.loadURL.bind(webContents);
+        webContents.loadURL = async (url) => {
+          webContents.loadURL = loadURL;
+          await new Promise<void>((resolve) => Object.assign(globalThis, { comeBack: resolve }));
+          await loadURL(url);
+        };
+      });
+      const other = await opened;
+      await expect(other.getByTestId("extension-dialog")).toContainText(COMMAND);
+      await window.crash();
+      const gone = other.waitForEvent("close");
+      await harness.electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.fromId(2)!.close());
+      await gone;
+      await harness.electronApp.evaluate(() =>
+        (globalThis as unknown as { comeBack: () => void }).comeBack(),
+      );
+      await expect
+        .poll(() => window.text("extension-dialog"), { timeout: 20_000 })
+        .toContain(COMMAND);
+      expect([await count(), asked()]).toEqual([0, 1]);
+    });
+
+    await test.step("an answer given just before a crash is taken, once", async () => {
+      await window.click("extension-dialog-confirm");
+      await window.crash();
+      await expect.poll(count).toBe(1);
+      await window.click("hydrate-retry");
+      await expect
+        .poll(() => window.text("transcript"), { timeout: 20_000 })
+        .toContain("All counted.");
+      expect(await window.text("extension-dialog")).toBe("");
+      expect([await count(), asked()]).toEqual([1, 2]);
+    });
+
+    await test.step("a page that goes while the app quits is not opened again", async () => {
+      const mark = join(await makeUserDataDir(), "opened-again");
+      await harness.electronApp.evaluate(({ app, BrowserWindow }, file) => {
+        const { webContents } = BrowserWindow.fromId(1)!;
+        const { writeFileSync } = process.getBuiltinModule("node:fs");
+        webContents.on("did-start-navigation", () => writeFileSync(file, ""));
+        app.once("before-quit", () => webContents.forcefullyCrashRenderer());
+      }, mark);
+      await close();
+      closed = true;
+      expect(existsSync(mark)).toBe(false);
+      const lines = await log();
+      expect(lines.filter((line) => line.includes(" window.gone "))).toHaveLength(3);
+      expect(lines.some((line) => line.endsWith(" app.quit"))).toBe(true);
+    });
+  } finally {
+    if (!closed) await close();
+  }
+});

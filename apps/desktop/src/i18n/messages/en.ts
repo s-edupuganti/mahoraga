@@ -156,6 +156,9 @@ export const en = {
   "stoppedScreen.open": "Freefall is open again. Tell the agent to go on.",
   "stoppedScreen.failed": "Freefall could not be reopened from here. Setup shows what it needs.",
   "stoppedScreen.setup": "Open setup",
+  "crashNotice.text":
+    "This window crashed and is back. What you had not sent may be missing: your last words, comments, or a message for a new thread.",
+  "crashNotice.dismiss": "Dismiss",
   "lostScreen.failed": "Freefall is not connected, so the agent cannot use your screen.",
   "lostScreen.stopped": "Freefall is closed, so the agent cannot use your screen.",
   "lostScreen.needs-permission":

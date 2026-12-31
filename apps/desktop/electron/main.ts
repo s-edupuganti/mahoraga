@@ -29,6 +29,7 @@ import { DesktopAppStore, PERMISSION_LEVELS_EXTENSION } from "./application/app-
 import { createLostScreen } from "./application/lost-screen";
 import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
+import { reopenCrashedPage } from "./windows/crashed-page";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
 import { createScreenBar } from "./windows/screen-bar";
@@ -702,12 +703,24 @@ function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
   const webContentsId = window.webContents.id;
   windowOwner.add(window, sourceView);
   themeManager.trackWindow(window);
+  reopenCrashedPage(window.webContents, {
+    url: appRendererUrl(),
+    isLeaving: () => quitFlush !== "idle",
+  });
 
-  window.once("closed", () => {
-    windowOwner.remove(window);
+  const forgetFocus = () => {
     terminalFocusedWebContentsIds.delete(webContentsId);
     sidePanelFocusedWebContentsIds.delete(webContentsId);
     surfaceCloseShortcutIds.delete(webContentsId);
+  };
+  // The page before cannot say any more that its terminal or side panel lost the focus.
+  window.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) forgetFocus();
+  });
+
+  window.once("closed", () => {
+    windowOwner.remove(window);
+    forgetFocus();
     terminalService?.disposeWebContents(webContentsId);
     void store
       .cancelPendingDialogsWithoutVisibleWindow((sessionRef) =>
