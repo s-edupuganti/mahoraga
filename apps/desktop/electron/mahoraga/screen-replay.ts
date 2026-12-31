@@ -492,10 +492,9 @@ export function replayGuard() {
   // Compare a retry's whole edit with the earlier edit or either end of it.
   // Bound the index, including for a large paste. Longer fragments compare
   // by their first or last 16 scalars. Never index individual characters.
-  function typing(value: string, retry: boolean, joined?: { first: string; last: string }) {
-    const text = folded(value);
-    const keys = whole(value, text);
-    if (!value) return keys;
+  type JoinEnds = { first: string; last: string };
+  function edges(text: string, retry: boolean, literal: boolean, joined?: JoinEnds) {
+    const keys: string[] = [];
     const limit = 16;
     // Two UTF-16 units per scalar, plus a neighbour to check a cut.
     const width = 2 * (limit + 1);
@@ -507,13 +506,36 @@ export function replayGuard() {
       // Exactly 16 scalars generated only a whole key on the individual
       // line. A longer retry crossing that boundary needs an end key too.
       if (!joined?.first.startsWith(start) || joined.first === start)
-        keys.push(digest("start:" + start));
-      if (!joined?.last.endsWith(end) || joined.last === end) keys.push(digest("end:" + end));
+        keys.push(digest((literal ? "exact-start:" : "start:") + start));
+      if (!joined?.last.endsWith(end) || joined.last === end)
+        keys.push(digest((literal ? "exact-end:" : "end:") + end));
     }
+    if (retry) return keys;
+    // Don't manufacture a plain field value by cutting off a literal
+    // quote in a longer payload or a format mark such as a leading BOM.
+    const cut = (chars: string[], i: number) =>
+      !/["'\p{Cf}]/u.test(chars.slice(i - 1, i + 1).join(""));
+    const fragment = literal ? exact : part;
+    for (let n = 2; n <= limit && n < head.length; n++) {
+      const start = head.slice(0, n).join("");
+      const end = tail.slice(-n).join("");
+      if (!joined?.first.startsWith(start) && cut(head, n)) keys.push(fragment(start));
+      if (!joined?.last.endsWith(end) && cut(tail, tail.length - n)) keys.push(fragment(end));
+    }
+    return keys;
+  }
+
+  function typing(value: string, retry: boolean, joined?: JoinEnds) {
+    const text = folded(value);
+    const keys = whole(value, text);
+    if (!value) return keys;
+    keys.push(...edges(text, retry, false, joined));
+    const multiple = /^.{2}/su.test(text);
     if (retry) {
-      if (head.length < 2) keys.push("edit:split");
-      if (!head.length) keys.push("edit:separator");
+      if (!multiple) keys.push("edit:split");
+      if (!text) keys.push("edit:separator");
       const glyph = value.normalize("NFC");
+      keys.push(...edges(glyph, true, true));
       if (/^.\p{M}*$/u.test(glyph)) {
         keys.push("edit:modified");
         if (/\P{ASCII}/u.test(glyph)) keys.push("edit:layout");
@@ -522,20 +544,10 @@ export function replayGuard() {
     }
     if (!joined) {
       keys.push("edit:printable");
-      if (head.length > 1) keys.push("edit:split");
+      if (multiple) keys.push("edit:split");
       // Folding can leave zero or one scalar. Protect a split-off punctuation or
       // whitespace fragment without treating every unrelated letter as a retry.
       else if (/^.{2}/su.test(value.normalize("NFC"))) keys.push("edit:separator");
-    }
-    // Don't manufacture a plain field value by cutting off a literal
-    // quote in a longer payload or a format mark such as a leading BOM.
-    const cut = (chars: string[], i: number) =>
-      !/["'\p{Cf}]/u.test(chars.slice(i - 1, i + 1).join(""));
-    for (let n = 2; n <= limit && n < head.length; n++) {
-      const start = head.slice(0, n).join("");
-      const end = tail.slice(-n).join("");
-      if (!joined?.first.startsWith(start) && cut(head, n)) keys.push(part(start));
-      if (!joined?.last.endsWith(end) && cut(tail, tail.length - n)) keys.push(part(end));
     }
     return keys;
   }
@@ -558,8 +570,12 @@ export function replayGuard() {
     // A joined edit adds only fragments crossing a line boundary. Do not
     // invent substrings inside a physical chord or broaden a retry's keys.
     function joined(value: string, first: string, last: string) {
-      // A guessed punctuation mark must never disappear in folding or a fragment.
-      if (reading === "us") return [exact(value)];
+      // Compare only literal fragments across a shifted punctuation boundary.
+      // Folding can turn A!B into AB even though the key between them was sent.
+      if (reading === "us") {
+        const seam = { first: first.normalize("NFC"), last: last.normalize("NFC") };
+        return [exact(value), ...edges(value.normalize("NFC"), false, true, seam)];
+      }
       return retry
         ? whole(value)
         : typing(value, false, { first: folded(first), last: folded(last) });

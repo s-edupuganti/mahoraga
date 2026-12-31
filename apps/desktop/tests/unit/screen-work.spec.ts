@@ -2687,6 +2687,8 @@ for (const route of ["direct", "delegated"]) {
     ["shifted space after edit", ['type "A B"'], ["press shift+a+space+b"]],
     ["edit after shifted punctuation", ["press shift+a+1+b"], ['type "A!B"']],
     ["edit after shifted slash", ["press shift+a+slash+b"], ['type "A?B"']],
+    ["shifted prefix", ["press plus", "press shift+2+3"], ['type "=@"']],
+    ["shifted suffix", ["press shift+1+2", "press plus"], ['type "@+"']],
     ["edit after release", ["hold a", "release a", "press b"], ['type "ab"']],
     ["combined edit", ['type "Dear "', 'write "Sam"'], ['type "Dear Sam"']],
     [

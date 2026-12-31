@@ -908,6 +908,49 @@ test("shifted punctuation protects the exact US edit without removing the symbol
   }
 });
 
+test("exact shifted fragments cross edit boundaries without losing punctuation", () => {
+  const long = "abcdefghijklmno0123456789pqrstuvwxyz";
+  for (const [keys, held, unrelated] of [
+    [
+      ["press plus", "press shift+2+3"],
+      ["=@", "+@"],
+      ["=2", "+2", "=#", "+#"],
+    ],
+    [
+      ["press shift+3+2", "press plus"],
+      ["@=", "@+"],
+      ["2=", "2+", "#=", "#+"],
+    ],
+    [["press shift+equals", "press shift+3+2"], ["+#"], ["=#", "+3", "+@"]],
+    [
+      ["press shift+a+1", "press shift+2+b"],
+      ["A!@", "!@B"],
+      ["AB", "A@B", "A!B"],
+    ],
+    [["press plus", "press shift+tab+2+3"], [], ["=@", "+@"]],
+    [["press shift+2+3", "press tab", "press plus"], [], ["#=", "#+"]],
+    [
+      ["press shift+1+2", 'type "' + long + '"'],
+      ["!@" + long.slice(0, 21)],
+      ["@" + long.slice(0, 21), "12" + long.slice(0, 21)],
+    ],
+    [
+      ['type "' + long + '"', "press shift+2+3"],
+      [long.slice(-21) + "@#"],
+      [long.slice(-21) + "@", long.slice(-21) + "23"],
+    ],
+  ] as const) {
+    const guard = replayGuard();
+    const lost = act(...keys);
+    const retry = (text: string) => guard.check(undefined, act('type "' + text + '"'), "drive");
+    guard.dispatched(lost, "drive");
+    for (const text of held) expect.soft(retry(text)?.reason ?? "", text).toContain("unknown");
+    for (const text of unrelated) expect.soft(retry(text)?.reason, text).toBeUndefined();
+    guard.received(result(lost, ...keys.map((line) => line + " (ok)")), "drive");
+    for (const text of held) expect.soft(retry(text)?.reason, text).toBeUndefined();
+  }
+});
+
 test("shifted punctuation is not an edit under a held shortcut modifier", () => {
   for (const key of ["command", "ctrl", "option", "fn"]) {
     const guard = replayGuard();
