@@ -80,7 +80,7 @@ import { ChatHeaderActions } from "../features/threads/chat-header-actions";
 import { useNewThreadController } from "../features/threads/hooks/use-new-thread-controller";
 import {
   buildExtensionDockModel,
-  ExtensionDialog,
+  ExtensionQuestions,
   hasExtensionDockContent,
   useDismissibleExtensionDock,
 } from "../features/extensions/extension-session-ui";
@@ -339,7 +339,6 @@ export default function App() {
     selectedExtensionDock,
   );
   const displayedSessionTitle = selectedExtensionUi?.title ?? selectedSession?.title ?? "";
-  const activeExtensionDialog = selectedExtensionUi?.pendingDialogs[0];
   const selectedExtensionUiInstance =
     snapshot?.sessionExtensionUiBySession[selectedSessionKey]?.instanceId;
   const isSelectedExtensionDockExpanded =
@@ -578,6 +577,7 @@ export default function App() {
   const {
     composerAttachments,
     submitComposerDraft,
+    stopTarget,
     stopCurrentRun,
     handlePickAttachments,
     handleRemoveAttachment,
@@ -734,8 +734,7 @@ export default function App() {
 
   useEffect(() => {
     const removeWorkspacePickedListener = window.piApp?.onWorkspacePicked?.((workspaceId) => {
-      newThread.setPendingWorkspaceId(workspaceId);
-      newThread.resetSurface();
+      newThread.openPickedFolder(workspaceId);
     });
     const removeClipboardImageListener = window.piApp?.onClipboardImagePasted?.(
       handlePastedClipboardImage,
@@ -839,13 +838,9 @@ export default function App() {
 
     void updateSnapshot(setSnapshot, () =>
       api.respondToHostUiRequest(selectedWorkspace.id, selectedSession.id, response),
-    )
-      .then(() => {
-        focusComposer();
-      })
-      .catch((error: unknown) => {
-        console.error("[renderer] updateSnapshot failed", error);
-      });
+    ).catch((error: unknown) => {
+      console.error("[renderer] updateSnapshot failed", error);
+    });
   };
 
   const handleToggleExtensionDock = () => {
@@ -995,6 +990,7 @@ export default function App() {
           onNewThread={sidebarDrawer.thenDismiss((workspaceId?: string) =>
             newThread.openSurface(
               workspaceId ?? selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id,
+              { onlyThere: workspaceId !== undefined },
             ),
           )}
           onSetActiveView={setActiveView}
@@ -1075,6 +1071,7 @@ export default function App() {
               <NewThreadView
                 workspaces={rootWorkspaceOptions}
                 selectedWorkspaceId={newThread.rootWorkspaceId || rootWorkspaceOptions[0]?.id || ""}
+                folderGone={newThread.folderGone}
                 runtime={newThread.runtime}
                 environment={newThread.environment}
                 prompt={newThread.prompt}
@@ -1124,7 +1121,7 @@ export default function App() {
                 }}
                 onSelectMention={newThread.mentionMenu.insertMention}
                 onEnableMentionExtension={newThread.mentionMenu.enableMentionExtension}
-                onAddAttachments={newThread.addAttachments}
+                onPickAttachments={newThread.pickAttachments}
                 onRemoveAttachment={newThread.removeAttachment}
                 onSubmit={newThread.startThread}
               />
@@ -1237,6 +1234,8 @@ export default function App() {
                 }
                 onSubmit={submitComposerDraft}
                 onStop={stopCurrentRun}
+                stopTarget={stopTarget}
+                onStopShown={api?.setShownStop}
                 selectedSession={selectedSession}
                 lastError={snapshot.lastError}
                 selectedSlashCommand={
@@ -1270,12 +1269,12 @@ export default function App() {
                 extensionNotices={selectedExtensionUi?.notices}
                 annotations={transcriptAnnotations}
               />
-              {activeExtensionDialog ? (
-                <ExtensionDialog
-                  dialog={activeExtensionDialog}
-                  onRespond={handleRespondToExtensionDialog}
-                />
-              ) : null}
+              <ExtensionQuestions
+                key={`questions:${selectedSessionKey}`}
+                ui={selectedExtensionUi}
+                onRespond={handleRespondToExtensionDialog}
+                onDone={focusComposer}
+              />
               {treeModalState.open ? (
                 <TreeModal
                   error={treeModalState.error}
@@ -1310,6 +1309,7 @@ export default function App() {
                     onClick={() =>
                       newThread.openSurface(
                         selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id,
+                        { onlyThere: true },
                       )
                     }
                   >

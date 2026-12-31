@@ -1,4 +1,4 @@
-import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import type { SessionRef } from "@pi-gui/session-driver";
 import type {
@@ -62,9 +62,11 @@ import {
   expectRemoveWorktreeInput,
   expectSendChildThreadFollowUpInput,
   expectSaveTaskWorkbenchTemplateInput,
+  expectRunTarget,
   expectSessionTarget,
   expectRecord,
   expectSetChildSupervisionLoopInput,
+  expectNewThreadDraft,
   expectStartThreadInput,
   expectCreateScheduledTaskInput,
   expectUpdateScheduledTaskInput,
@@ -119,6 +121,7 @@ type ConversationOwner = Pick<
   | "setSessionPinned"
   | "createSession"
   | "startThread"
+  | "newThreadDrafts"
   | "forkThread"
   | "cancelCurrentRun"
   | "addComposerAttachments"
@@ -215,7 +218,7 @@ export interface DesktopIpcCapabilities {
   readonly builtInPermissions: BuiltInPermissionsSource;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
-  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor">;
+  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor" | "stop" | "stopShown">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
@@ -823,7 +826,7 @@ export function registerDesktopIpc({
 
   ipcMain.handle(desktopIpc.getNotificationPermissionStatus, (event) => {
     windows.windowForSender(event.sender);
-    return capabilities.notificationPermission()?.getCurrentStatus() ?? Promise.resolve("unknown");
+    return capabilities.notificationPermission()?.refresh() ?? Promise.resolve("unknown");
   });
   ipcMain.handle(desktopIpc.requestNotificationPermission, (event) => {
     windows.windowForSender(event.sender);
@@ -842,7 +845,9 @@ export function registerDesktopIpc({
     if (input.attachments?.length) {
       assertComposerAttachmentPixels(input.attachments);
     }
-    return run(event, () => owners.conversation.startThread(input));
+    return owners.conversation.newThreadDrafts.whileStarting(input.draftId, () =>
+      run(event, () => owners.conversation.startThread(input)),
+    );
   });
   ipcMain.handle(desktopIpc.forkThread, (event, rawInput: unknown) =>
     run(event, () => owners.conversation.forkThread(expectForkThreadInput(rawInput))),
@@ -905,11 +910,14 @@ export function registerDesktopIpc({
     },
   );
 
-  ipcMain.handle(desktopIpc.cancelCurrentRun, (event) => {
-    const target = windows.targetForSender(event.sender);
+  ipcMain.handle(desktopIpc.cancelCurrentRun, (event, rawTarget: unknown) => {
+    // What the page showed when Stop was pressed: the window can be at another thread by now.
+    const { runId, ...target } = expectRunTarget(rawTarget);
     // A long slash command can still own the serialized action queue.
     // Stop must bypass that queue and cancel the captured target immediately.
-    return immediate(event, () => owners.conversation.cancelCurrentRun(target));
+    return immediate(event, () =>
+      owners.conversation.cancelCurrentRun(target, runId, "Not stopped. Press Stop again."),
+    );
   });
   ipcMain.handle(desktopIpc.pickComposerAttachments, (event) =>
     runCatchingLimits(event, async () => {
@@ -1008,6 +1016,23 @@ export function registerDesktopIpc({
         owners.conversation.updateComposerDraft(target, draft),
       );
     },
+  );
+  handleMainFrame(desktopIpc.saveNewThreadDraft, expectNewThreadDraft, (draft, { contents }) =>
+    owners.conversation.newThreadDrafts.save(draft, contents.id),
+  );
+  handleMainFrame(
+    desktopIpc.takeNewThreadDraft,
+    (raw) => {
+      const from = expectRecord(raw, "from");
+      return {
+        rootWorkspaceId: expectOptionalString(from.rootWorkspaceId, "from.rootWorkspaceId"),
+        onlyThere: expectBoolean(from.onlyThere, "from.onlyThere"),
+      };
+    },
+    (from, { contents }) =>
+      owners.conversation.newThreadDrafts.take(from, contents.id, (id) =>
+        windows.allWindows().some((open) => !open.isDestroyed() && open.webContents.id === id),
+      ),
   );
   handleMainFrame(
     desktopIpc.pendingComposerDraftFlushed,
@@ -1125,12 +1150,22 @@ export function registerDesktopIpc({
   ipcMain.on(desktopIpc.closeWindow, (event) => {
     senderWindow(windows, event).close();
   });
+  // A bar can be a window of its own, which is none of `windows`. The bar itself checks that the
+  // window still is the one the page shows.
   ipcMain.handle(desktopIpc.getScreenBar, (event) =>
-    capabilities.screenBar.stateFor(senderWindow(windows, event)),
+    capabilities.screenBar.stateFor(BrowserWindow.fromWebContents(event.sender)),
   );
-  ipcMain.on(desktopIpc.leaveScreenBar, (event) => {
-    const window = windows.windowForSender(event.sender);
-    if (capabilities.screenBar.stateFor(window)) capabilities.screenBar.leave();
+  ipcMain.on(desktopIpc.leaveScreenBar, (event, id: unknown) => {
+    capabilities.screenBar.leave(BrowserWindow.fromWebContents(event.sender), id);
+  });
+  ipcMain.handle(desktopIpc.stopScreenBar, (event, id: unknown) =>
+    capabilities.screenBar.stop(BrowserWindow.fromWebContents(event.sender), id),
+  );
+  ipcMain.on(desktopIpc.setShownStop, (event, rawRun: unknown) => {
+    capabilities.screenBar.stopShown(
+      BrowserWindow.fromWebContents(event.sender),
+      rawRun === null ? null : expectRunTarget(rawRun, "run"),
+    );
   });
   ipcMain.handle(desktopIpc.getStoppedScreenStep, (event) => {
     windows.windowForSender(event.sender);

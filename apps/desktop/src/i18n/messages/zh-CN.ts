@@ -216,6 +216,8 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.update": "获取 Freefall {wanted}",
   "setup.screen.unconfirmed":
     "Freefall 已连接，但尚未告知它处于哪种模式，因此你的对话可能无法使用屏幕。如果一直如此，请在下方选择一种模式。",
+  "setup.screen.unproven":
+    "Freefall 已连接，但尚未表明它可以使用你的屏幕。请检查是否已为它开启“屏幕录制”和“辅助功能”。",
   "setup.screen.mode": "Freefall 的模式",
   "setup.screen.mode.why":
     "Drive（推荐）会使用你真实的鼠标和键盘，连按两次 Esc 即可停止。Background（后台）不占用它们，但并非在所有应用中都有效。",
@@ -316,19 +318,27 @@ export const zhCN: Partial<Messages> = {
   "settings.notifications.access.turnedOff": "已关闭",
   "settings.notifications.access.notEnabled": "尚未启用",
   "settings.notifications.access.unavailable": "不可用",
+  "settings.notifications.access.notKnown": "未知",
   "settings.notifications.access.checking": "正在检查…",
   "settings.notifications.access.descriptionGranted":
     "macOS 将允许 Mahoraga 为后台会话更新显示桌面通知。",
   "settings.notifications.access.descriptionDenied":
     "Mahoraga 的 macOS 通知已关闭。请在系统设置中开启，以接收后台完成提醒。",
-  "settings.notifications.access.descriptionDefault": "Mahoraga 尚未向 macOS 申请桌面通知权限。",
+  "settings.notifications.access.descriptionDefault": "macOS 尚未收到你的答复。",
   "settings.notifications.access.descriptionUnsupported": "当前系统不支持桌面通知。",
+  "settings.notifications.access.descriptionUnknown":
+    "Mahoraga 无法从 macOS 得知自己是否可以显示通知。",
   "settings.notifications.access.descriptionChecking": "正在检查 Mahoraga 的 macOS 通知是否可用。",
   "settings.notifications.turnOn.title": "开启通知",
   "settings.notifications.turnOn.descriptionAsk":
-    "当进行中的工作首次转入后台时，Mahoraga 会向 macOS 申请权限；你也可以现在申请。",
+    "当工作首次在后台进行时，Mahoraga 会向 macOS 申请权限；你也可以现在申请。macOS 询问过之后，也可以在系统设置中答复。",
+  "settings.notifications.turnOn.descriptionAsked":
+    "Mahoraga 已向 macOS 申请，目前无法再次申请。如果询问已经消失，请在系统设置中开启通知。",
   "settings.notifications.turnOn.descriptionOpen":
     "Mahoraga 的 macOS 通知已被关闭。请打开系统设置重新开启。",
+  "settings.notifications.turnOn.descriptionUnknown":
+    "请再次检查，或在系统设置中查看通知是否已开启。",
+  "settings.notifications.turnOn.check": "再次检查",
   "settings.notifications.turnOn.ask": "向 macOS 申请",
   "settings.notifications.turnOn.openSettings": "打开系统设置",
   "settings.notifications.groupInApp": "应用内提醒",
@@ -386,9 +396,14 @@ export const zhCN: Partial<Messages> = {
   "settings.common.remove": "移除",
   "settings.common.edit": "编辑",
   "settings.common.cancel": "取消",
+  "composer.diskFull":
+    "磁盘空间已满，此会话的最后部分可能尚未保存。请先腾出空间，再发送下一条消息。",
+  "timeline.unreportedStep": "此步骤没有保存结果，因此不知道它是否已执行。再次执行前请先检查。",
+  "timeline.unanswered": "此消息没有保存回答。",
   "screenBar.working": "正在使用屏幕…",
   "screenBar.open": "显示 Mahoraga",
   "screenBar.stop": "停止",
+  "screenBar.missedStop": "尚未停止，请再按一次“停止”。",
   "stoppedScreen.why": "Freefall 没有执行步骤。很可能有人按了两次 Esc 或它的停止按钮。",
   "stoppedScreen.reopen": "重新打开 Freefall 以继续",
   "stoppedScreen.reopening": "正在重新打开 Freefall…",
@@ -398,5 +413,6 @@ export const zhCN: Partial<Messages> = {
   "lostScreen.failed": "Freefall 未连接，智能体无法使用你的屏幕。",
   "lostScreen.stopped": "Freefall 已关闭，智能体无法使用你的屏幕。",
   "lostScreen.needs-permission": "Freefall 正在等待 macOS 授权，智能体无法使用你的屏幕。",
+  "lostScreen.unproven": "Freefall 已连接，但尚未表明它可以使用你的屏幕，因此智能体无法使用屏幕。",
   "lostScreen.dismiss": "关闭提示",
 };

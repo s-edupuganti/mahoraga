@@ -14,6 +14,11 @@ export function shouldAdoptComposerSnapshot(
   return source !== "persist" && source !== "state" && source !== "command";
 }
 
+/** Saves 350 ms after the last key, but never later than a second after the first unsaved one. */
+export function draftSaveDelay(unsavedSince: number): number {
+  return Math.max(0, Math.min(350, unsavedSince + 1_000 - performance.now()));
+}
+
 interface UseComposerDraftSyncParams {
   readonly api: PiDesktopApi | undefined;
   readonly snapshot: DesktopAppState | null;
@@ -41,6 +46,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
   const [composerDraft, setComposerDraftState] = useState("");
   const composerDraftRef = useRef("");
   const hydratedComposerSessionKeyRef = useRef("");
+  const hydratedSessionRef = useRef(selectedSession);
   const handledComposerSyncNonceRef = useRef(0);
   const localEditGenerationRef = useRef(0);
   const acknowledgedLocalEditGenerationRef = useRef(0);
@@ -52,6 +58,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
   const flushComposerDraftRef = useRef<() => void>(() => {});
   const currentSessionKeyRef = useRef(selectedSessionKey);
   currentSessionKeyRef.current = selectedSessionKey;
+  const unsavedSinceRef = useRef(0);
   const selectedSessionRef = useRef(selectedSession);
   selectedSessionRef.current = selectedSession;
   const flushComposerDraftAsyncRef = useRef<(target: SessionRef) => Promise<void>>(async () => {});
@@ -75,6 +82,25 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
     }
 
     if (hydratedComposerSessionKeyRef.current !== selectedSessionKey) {
+      // Main can change the task too, for a notification or the small Stop bar. Then nothing has
+      // saved the last edit of the one before.
+      const left = {
+        draft: composerDraftRef.current,
+        generation: localEditGenerationRef.current,
+        sessionKey: hydratedComposerSessionKeyRef.current,
+        target: hydratedSessionRef.current,
+      };
+      const isOnItsWay = [...inFlightComposerDraftWritesRef.current.keys()].some(
+        ({ generation }) => generation === left.generation,
+      );
+      if (
+        left.target &&
+        left.generation > acknowledgedLocalEditGenerationRef.current &&
+        !isOnItsWay
+      ) {
+        persistComposerDraft({ ...left, target: left.target });
+      }
+      hydratedSessionRef.current = selectedSessionRef.current;
       hydratedComposerSessionKeyRef.current = selectedSessionKey;
       handledComposerSyncNonceRef.current = snapshot.composerDraftSyncNonce;
       acknowledgedLocalEditGenerationRef.current = localEditGenerationRef.current;
@@ -165,6 +191,9 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
       sessionKey: selectedSessionKey,
       target: selectedSession,
     } satisfies PendingComposerDraftWrite;
+    // Another task's edit, or one that a flush took, starts its own wait.
+    const unsaved = pendingComposerDraftRef.current;
+    if (unsaved?.sessionKey !== selectedSessionKey) unsavedSinceRef.current = performance.now();
     pendingComposerDraftRef.current = pendingWrite;
     const timeout = window.setTimeout(() => {
       composerDraftWriteTimerRef.current = null;
@@ -172,7 +201,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
         pendingComposerDraftRef.current = null;
       }
       persistComposerDraft(pendingWrite);
-    }, 350);
+    }, draftSaveDelay(unsavedSinceRef.current));
     composerDraftWriteTimerRef.current = timeout;
 
     // Only the timer is cancelled here (each keystroke reschedules it); the pending value stays in
@@ -208,6 +237,10 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
         // text for the open task, after that task's earlier writes.
         const target = selectedSessionRef.current;
         if (target && localEditGenerationRef.current > acknowledgedLocalEditGenerationRef.current) {
+          // At once too: the earlier writes can be waiting for a command that takes longer than this.
+          void api
+            .persistComposerDraft({ target, draft: composerDraftRef.current })
+            .catch(() => undefined);
           await flushComposerDraftAsyncRef.current(target).catch((error: unknown) => {
             console.error("[renderer] saving the draft before shutdown failed", error);
           });

@@ -146,9 +146,15 @@ export const en = {
   "windowControls.minimize": "Minimize window",
   "windowControls.maximize": "Maximize or restore window",
   "windowControls.close": "Close window",
+  "composer.diskFull":
+    "There is no room left on the disk, so the end of this chat may not be saved yet. Make some room, then send your next message.",
+  "timeline.unreportedStep":
+    "No result was saved for this step, so it is not known whether it ran. Check before doing it again.",
+  "timeline.unanswered": "No answer was saved for this message.",
   "screenBar.working": "Using the screen…",
   "screenBar.open": "Show Mahoraga",
   "screenBar.stop": "Stop",
+  "screenBar.missedStop": "Not stopped. Press Stop again.",
   "stoppedScreen.why":
     "Freefall is not taking steps. Most likely someone stopped it, with Esc twice or its Stop button.",
   "stoppedScreen.reopen": "Reopen Freefall to continue",
@@ -160,6 +166,8 @@ export const en = {
   "lostScreen.stopped": "Freefall is closed, so the agent cannot use your screen.",
   "lostScreen.needs-permission":
     "Freefall is waiting for a permission from macOS, so the agent cannot use your screen.",
+  "lostScreen.unproven":
+    "Freefall is connected, but has not shown yet that it may use your screen, so the agent cannot use it.",
   "lostScreen.dismiss": "Dismiss",
   "secondarySurface.backToApp": "Back to app",
   "secondarySurface.sectionsLabel": "{title} sections",
@@ -251,22 +259,29 @@ export const en = {
   "settings.notifications.access.turnedOff": "Turned off",
   "settings.notifications.access.notEnabled": "Not enabled yet",
   "settings.notifications.access.unavailable": "Unavailable",
+  "settings.notifications.access.notKnown": "Not known",
   "settings.notifications.access.checking": "Checking…",
   "settings.notifications.access.descriptionGranted":
     "macOS will allow Mahoraga to show desktop notifications for background thread updates.",
   "settings.notifications.access.descriptionDenied":
     "macOS notifications are turned off for Mahoraga. Enable them in System Settings to receive background completion alerts.",
-  "settings.notifications.access.descriptionDefault":
-    "Mahoraga has not asked macOS for desktop notification access yet.",
+  "settings.notifications.access.descriptionDefault": "macOS has no answer from you yet.",
   "settings.notifications.access.descriptionUnsupported":
     "Desktop notifications are unavailable on this system.",
+  "settings.notifications.access.descriptionUnknown":
+    "Mahoraga could not find out from macOS whether it may show notifications.",
   "settings.notifications.access.descriptionChecking":
     "Checking whether macOS notifications are available for Mahoraga.",
   "settings.notifications.turnOn.title": "Turn on notifications",
   "settings.notifications.turnOn.descriptionAsk":
-    "Mahoraga asks macOS when active work first moves into the background. You can also ask now.",
+    "Mahoraga asks when work first goes on in the background. You can also ask now, and then answer in System Settings too.",
+  "settings.notifications.turnOn.descriptionAsked":
+    "Mahoraga has asked macOS and cannot ask again right now. If the question is gone, turn notifications on in System Settings.",
   "settings.notifications.turnOn.descriptionOpen":
     "macOS notifications are already turned off for Mahoraga. Open System Settings to enable them again.",
+  "settings.notifications.turnOn.descriptionUnknown":
+    "Check again, or see in System Settings whether they are on.",
+  "settings.notifications.turnOn.check": "Check again",
   "settings.notifications.turnOn.ask": "Ask macOS",
   "settings.notifications.turnOn.openSettings": "Open System Settings",
   "settings.notifications.groupInApp": "In-app alerts",
@@ -391,6 +406,8 @@ export const en = {
     "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, pick a mode below.",
   "setup.screen.unconfirmed":
     "Freefall is connected, but has not said which mode it is in, so your chats may not be able to use the screen. If this stays, pick a mode below.",
+  "setup.screen.unproven":
+    "Freefall is connected, but has not shown yet that it may use your screen. Check that it is on for Screen Recording and Accessibility.",
   "setup.screen.mode": "Freefall’s mode",
   "setup.screen.mode.why":
     "Drive (recommended) uses your real mouse and keyboard; Esc twice stops it. Background leaves them to you, but does not work in every app.",

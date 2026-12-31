@@ -32,6 +32,7 @@ import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
 import { createScreenBar } from "./windows/screen-bar";
+import { onPageEnded, openScreenBarWindow } from "./windows/screen-bar-window";
 import { StoppedScreen } from "./mahoraga/stopped-screen";
 import { SignInWindow } from "./windows/sign-in-window";
 import { windowChromeArguments, windowChromeOptions } from "./windows/window-chrome";
@@ -505,7 +506,7 @@ function refreshWindowBackgrounds(): void {
   }
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(takesFocus = true): BrowserWindow {
   const backgroundTestMode = windowTestMode === "background";
   const enableTransparency = store ? store.snapshot().enableTransparency : false;
   const window = new BrowserWindow({
@@ -594,9 +595,9 @@ function createWindow(): BrowserWindow {
       });
   });
   window.once("ready-to-show", () => {
-    if (!backgroundTestMode) {
-      window.show();
-    }
+    if (backgroundTestMode) return;
+    if (takesFocus) window.show();
+    else window.showInactive();
   });
   window.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") {
@@ -713,8 +714,8 @@ function createWindow(): BrowserWindow {
   return window;
 }
 
-function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
-  const window = createWindow();
+function createAppWindow(sourceView?: DesktopAppViewState, takesFocus = true): BrowserWindow {
+  const window = createWindow(takesFocus);
   const webContentsId = window.webContents.id;
   windowOwner.add(window, sourceView);
   themeManager.trackWindow(window);
@@ -1115,8 +1116,34 @@ app
     builtInScreen?.start();
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
-      workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
+      // Background tests keep every window off the screen.
+      isVisible: (window) =>
+        !window.isMinimized() && (windowTestMode === "background" || window.isVisible()),
+      workAreaOf: (bounds = windowOwner.active()?.getBounds()) =>
+        (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea,
+      openOwn: (bounds) =>
+        openScreenBarWindow(bounds, {
+          appUrl: appRendererUrl(),
+          hidden: windowTestMode === "background",
+        }),
+      openFull: ({ workspaceId, sessionId }) =>
+        createAppWindow(
+          {
+            selectedWorkspaceId: workspaceId,
+            selectedSessionId: sessionId,
+            activeView: "threads",
+          },
+          false,
+        ),
+      openThread: async (sessionRef) => notificationManager?.openSession(sessionRef),
+      stopThread: (sessionRef, runId) => store.cancelCurrentRun(sessionRef, runId),
+      tellThread: (sessionRef, message) => store.tellThread(sessionRef, message),
+      log: (error) => writeLog("app.error", { from: "screen-bar", error }),
     });
+    app.once("before-quit", screenBar.end);
+    app.on("web-contents-created", (_event, contents) =>
+      onPageEnded(contents, screenBar.pageEnded),
+    );
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
     const builtInPermissions = builtInPermissionsFor({
       env: process.env,
@@ -1451,7 +1478,7 @@ app
     });
 
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (windowOwner.size() === 0) {
         createAppWindow();
         if (notificationPermissionService) {
           void notificationPermissionService.getCurrentStatus().catch((error: unknown) => {

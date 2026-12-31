@@ -5,6 +5,7 @@ import type {
   CreateSessionOptions,
   ExtensionFlagValues,
   SessionConfig,
+  SessionMessageInput,
   SessionRef,
   SessionRunOutcome,
   SessionSnapshot,
@@ -52,6 +53,11 @@ type WorkspaceDriver = Pick<
 
 export interface WorkspaceOwnerHost {
   readonly driver: WorkspaceDriver;
+  readonly markNewThreadSent: (
+    draftId: string,
+    thread: SessionRef,
+    message: SessionMessageInput,
+  ) => () => void;
   readonly catalogStore: JsonCatalogStore;
   readonly worktreeManager: GitWorktreeManager;
   readonly worktreeRoot: string;
@@ -163,7 +169,6 @@ function fallbackSelectionAfterWorkspaceRemoval(
   return {
     selectedWorkspaceId: nextWorkspace?.id,
     selectedSessionId: nextWorkspace?.sessions[0]?.id,
-    composerDraft: "",
     clearLastError: true,
   };
 }
@@ -201,7 +206,6 @@ async function addWorkspace(store: WorkspaceOwnerHost, path: string): Promise<De
     return store.refreshState({
       selectedWorkspaceId: synced.workspace.workspaceId,
       selectedSessionId: firstSession?.sessionRef.sessionId ?? "",
-      composerDraft: "",
       clearLastError: true,
       refreshWorktrees: true,
     });

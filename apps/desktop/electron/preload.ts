@@ -36,6 +36,7 @@ import {
   type TerminalPanelSnapshot,
   type TerminalSize,
   type LostScreen,
+  type RunTarget,
   type ScreenBarState,
 } from "../contracts/ipc";
 import type { ExtensionActionEffect, ExtensionActionRequest } from "../contracts/extension-actions";
@@ -301,8 +302,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.deleteScheduledTask, id) as Promise<DesktopAppState>,
   beginScheduledTaskInterview: () =>
     ipcRenderer.invoke(desktopIpc.beginScheduledTaskInterview) as Promise<DesktopAppState>,
-  cancelCurrentRun: () =>
-    ipcRenderer.invoke(desktopIpc.cancelCurrentRun) as Promise<DesktopAppState>,
+  cancelCurrentRun: (target: RunTarget) =>
+    ipcRenderer.invoke(desktopIpc.cancelCurrentRun, target) as Promise<DesktopAppState>,
   setActiveView: (view: AppView) =>
     ipcRenderer.invoke(desktopIpc.setActiveView, view) as Promise<DesktopAppState>,
   setSidebarCollapsed: (collapsed: boolean) =>
@@ -618,6 +619,12 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   persistComposerDraft: (input: { readonly target: SessionRef; readonly draft: string }) =>
     ipcRenderer.invoke(desktopIpc.persistComposerDraft, input) as Promise<void>,
+  saveNewThreadDraft: (draft: StartThreadInput) =>
+    ipcRenderer.invoke(desktopIpc.saveNewThreadDraft, draft) as Promise<string | undefined>,
+  takeNewThreadDraft: (from: { readonly rootWorkspaceId?: string; readonly onlyThere: boolean }) =>
+    ipcRenderer.invoke(desktopIpc.takeNewThreadDraft, from) as ReturnType<
+      PiDesktopApi["takeNewThreadDraft"]
+    >,
   updateComposerDraft: (composerDraft: string, target: SessionRef) =>
     ipcRenderer.invoke(
       desktopIpc.updateComposerDraft,
@@ -678,7 +685,9 @@ contextBridge.exposeInMainWorld("piApp", {
   getScreenBar: () => ipcRenderer.invoke(desktopIpc.getScreenBar) as Promise<ScreenBarState | null>,
   onScreenBarChanged: (listener: (state: ScreenBarState | null) => void) =>
     subscribeIpc(desktopIpc.screenBarChanged, listener),
-  leaveScreenBar: () => ipcRenderer.send(desktopIpc.leaveScreenBar),
+  leaveScreenBar: (id: number) => ipcRenderer.send(desktopIpc.leaveScreenBar, id),
+  stopScreenBar: (id: number) => ipcRenderer.invoke(desktopIpc.stopScreenBar, id) as Promise<void>,
+  setShownStop: (run: RunTarget | null) => ipcRenderer.send(desktopIpc.setShownStop, run),
   getStoppedScreenStep: () =>
     ipcRenderer.invoke(desktopIpc.getStoppedScreenStep) as Promise<string | null>,
   onStoppedScreenStepChanged: (listener: (callId: string | null) => void) =>

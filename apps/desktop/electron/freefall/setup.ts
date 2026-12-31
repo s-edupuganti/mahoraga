@@ -54,6 +54,10 @@ export function createScreenSetup(options: {
       return {
         status: state.status,
         ...(state.status === "failed" ? { message: state.message } : {}),
+        // Without it, Freefall itself said which one is missing.
+        ...(state.status === "needs-permission" && state.missing.length === 0
+          ? { message: "Freefall has not shown which permissions it has." }
+          : {}),
         allowed: companion.allowed(),
         ...(mode === undefined ? {} : { mode }),
         needsChoice: companion.needsChoice(),

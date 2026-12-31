@@ -16,7 +16,12 @@ export interface ScriptedChatRequest {
 /** One model reply: plain text, or a single tool call that pi runs before asking again. */
 export type ScriptedReply =
   | { readonly text: string }
-  | { readonly tool: string; readonly args: Readonly<Record<string, unknown>> };
+  | {
+      readonly tool: string;
+      readonly args: Readonly<Record<string, unknown>>;
+      /** `scripted-call-<number>` when omitted. */
+      readonly id?: string;
+    };
 
 export interface ScriptedOpenAiServer {
   readonly baseUrl: string;
@@ -84,7 +89,7 @@ export async function startScriptedOpenAiServer(
             tool_calls: [
               {
                 index: 0,
-                id: `scripted-call-${calls}`,
+                id: next.id ?? `scripted-call-${calls}`,
                 type: "function",
                 function: { name: next.tool, arguments: JSON.stringify(next.args) },
               },

@@ -1,23 +1,29 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import type { BrowserWindow, WebContents } from "electron";
+import { desktopIpc } from "../../contracts/ipc";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
+import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
 import {
   clickSession,
   createNamedThread,
+  fireDueScheduledTasks,
   getDesktopState,
+  installIpcInvokeControl,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
   selectSession,
+  writeProjectExtension,
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { makeFreefall } from "../helpers/freefall";
 import { startScriptedOpenAiServer, type ScriptedReply } from "../helpers/scripted-openai-server";
 
-const SCREENSHOT = resolve(__dirname, "../../../../.artifacts/mahoraga/screen-bar.png");
+const picture = (name: string) => resolve(__dirname, `../../../../.artifacts/mahoraga/${name}.png`);
 const FULL = { x: 60, y: 70, width: 1180, height: 760 };
 const DONE = "The run is over.";
 const screen = (tool: string) => `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_${tool}`;
@@ -30,10 +36,14 @@ const commandUntil = (name: string) => ({
   args: { command: `for i in $(seq 600); do [ -e ${name} ] && break; sleep 0.05; done` },
 });
 
+/** Of the window with this id, or of the app's one full window. */
 const placeOf = ({ electronApp }: DesktopHarness, id?: number) =>
   electronApp.evaluate(({ BrowserWindow, screen: displays }, windowId) => {
-    const window =
-      windowId === undefined ? BrowserWindow.getAllWindows()[0]! : BrowserWindow.fromId(windowId)!;
+    const window = BrowserWindow.getAllWindows().find((candidate) =>
+      windowId === undefined
+        ? !candidate.webContents.getURL().includes("screen-bar.html")
+        : candidate.id === windowId,
+    )!;
     const bounds = window.getBounds();
     const area = displays.getDisplayMatching(bounds).workArea;
     return {
@@ -47,6 +57,50 @@ const placeOf = ({ electronApp }: DesktopHarness, id?: number) =>
         bounds.y + bounds.height <= area.y + area.height,
     };
   }, id);
+
+/** The small windows of threads that no window shows. */
+const ownBars = ({ electronApp }: DesktopHarness) =>
+  electronApp.windows().filter((page) => page.url().includes("screen-bar.html"));
+
+async function ownBar(harness: DesktopHarness, thread: string) {
+  await expect.poll(() => ownBars(harness).length).toBe(1);
+  const page = ownBars(harness)[0]!;
+  await expect(page.getByTestId("screen-bar")).toContainText(thread);
+  const id = await harness.electronApp.evaluate(
+    ({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find((window) =>
+        window.webContents.getURL().includes("screen-bar.html"),
+      )!.id,
+  );
+  return { page, id };
+}
+
+/**
+ * Presses the Stop of this thread in whichever window has it now, as a bar or in full. It asks the
+ * windows themselves, as a page that ended stays a page for the test. False while none has it.
+ */
+const pressStopOf = ({ electronApp }: DesktopHarness, thread: string) =>
+  electronApp.evaluate(async ({ BrowserWindow }, title) => {
+    const press = `(() => {
+      const bar = document.querySelector(".screen-bar");
+      const [name, stop] = bar
+        ? [bar.querySelector(".screen-bar__thread"), bar.querySelector(".screen-bar__stop")]
+        : [document.querySelector(".chat-header__title"), document.querySelector("[data-testid=send]")];
+      if (!stop || name?.textContent !== ${JSON.stringify(title)}) return false;
+      stop.click();
+      return true;
+    })()`;
+    for (const { webContents } of BrowserWindow.getAllWindows()) {
+      if (webContents.isCrashed() || webContents.isLoadingMainFrame()) continue;
+      if (await webContents.executeJavaScript(press).catch(() => false)) return true;
+    }
+    return false;
+  }, thread);
+
+const statusOf = async (page: Page, thread: string) =>
+  (await getDesktopState(page)).workspaces
+    .flatMap(({ sessions }) => sessions)
+    .find(({ title }) => title === thread)?.status;
 
 async function openSecondWindow({ electronApp }: DesktopHarness) {
   const ids = () =>
@@ -68,10 +122,16 @@ async function openSecondWindow({ electronApp }: DesktopHarness) {
 }
 
 /** `held` is the number of a model reply that waits for `letReply`. */
-async function start(level: string, steps: readonly ScriptedReply[], held?: number) {
+async function start(
+  level: string,
+  steps: readonly ScriptedReply[],
+  held?: number,
+  extension?: string,
+) {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("screen-bar");
+  if (extension) await writeProjectExtension(workspace, "test.ts", extension);
   const home = await mkdtemp(join(tmpdir(), "sb-"));
   const freefall = await makeFreefall(home, { mcp: ["record-tools"] });
   await freefall.allow();
@@ -155,6 +215,11 @@ async function start(level: string, steps: readonly ScriptedReply[], held?: numb
     },
     launch,
     letReply,
+    log: async () => {
+      const logs = join(userDataDir, "logs");
+      const names = await readdir(logs);
+      return (await Promise.all(names.map((name) => readFile(join(logs, name), "utf8")))).join("");
+    },
     /** The run got as far as the held reply. */
     replyHeld: () => expect.poll(() => replyWaits).toBe(true),
     finishCommand: (name: string) => writeFile(join(workspace, name), ""),
@@ -171,6 +236,10 @@ async function start(level: string, steps: readonly ScriptedReply[], held?: numb
         .toContain("freefall_act"),
     hold: () => writeFile(hold, ""),
     release: () => rm(hold),
+    actions: async () =>
+      (await readFile(join(freefall.markerDir, "tools.txt"), "utf8"))
+        .split("\n")
+        .filter((tool) => tool === "freefall_act").length,
     expectBar: async () => {
       await expect
         .poll(() => placeOf(harness))
@@ -190,6 +259,8 @@ async function start(level: string, steps: readonly ScriptedReply[], held?: numb
   };
 }
 
+type ActingApp = Awaited<ReturnType<typeof start>>;
+
 test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
 
 test("the window makes room while the agent acts and comes back after the run", async () => {
@@ -202,7 +273,7 @@ test("the window makes room while the agent acts and comes back after the run", 
     await expect(app.bar.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     await expect(app.bar.locator("svg.loading-wheel")).toBeVisible();
     await expect(app.page.getByTestId("composer")).toBeHidden();
-    await app.page.screenshot({ path: SCREENSHOT });
+    await app.page.screenshot({ path: picture("screen-bar") });
     await app.release();
     await app.expectBack();
     await expect(app.page.getByTestId("transcript")).toContainText(DONE);
@@ -332,9 +403,11 @@ test("only the window that shows the thread is a bar, and the bar follows the th
     await isFull(firstId, app.before);
     await isFull(secondId, secondBefore);
     await expect(app.bar).toHaveCount(0);
+    await ownBar(app.harness, "Acting thread");
 
     await clickSession(page, "Acting thread");
     await isBar(secondId);
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
     await isFull(firstId, app.before);
     await app.release();
     await isFull(secondId, secondBefore);
@@ -366,6 +439,691 @@ test("a run whose thread is not open never shrinks the window", async () => {
     expect((await app.sizes()).filter(({ width, onTop }) => width < 560 || onTop)).toEqual([]);
     await selectSession(app.page, "Acting thread");
     await expect(app.page.getByTestId("transcript")).toContainText(DONE);
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+/** A run whose thread no window shows: the one window went to "Screen thread" before it acted. */
+async function startHidden(steps: readonly ScriptedReply[]) {
+  const app = await start("drive", steps, 2);
+  await createNamedThread(app.page, "Hidden thread");
+  await app.send("Open Calculator.");
+  await app.replyHeld();
+  await selectSession(app.page, "Screen thread");
+  app.letReply();
+  await app.actionArrived();
+  return app;
+}
+
+test("a thread that no window shows has a small bar of its own, and each Stop stops one thread", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT, ACT]);
+  try {
+    const own = await ownBar(app.harness, "Hidden thread");
+    await expect(own.page.getByTestId("screen-bar")).toContainText("Screen step: open Calculator");
+    const ownPlace = await placeOf(app.harness, own.id);
+    expect(ownPlace).toMatchObject({
+      bounds: { width: 420, height: 64 },
+      ...{ onTop: true, inside: true, focused: false },
+    });
+    await own.page.screenshot({ path: picture("screen-bar-own") });
+    expect(await placeOf(app.harness)).toEqual(app.before);
+    await expect(app.bar).toHaveCount(0);
+
+    // A second thread acts, in the window. Both have a bar and neither covers the other.
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await expect(app.bar).toContainText("Screen thread");
+    const windowBar = (await placeOf(app.harness)).bounds;
+    expect(windowBar.y).toBeGreaterThanOrEqual(ownPlace.bounds.y + ownPlace.bounds.height);
+    expect(await placeOf(app.harness, own.id)).toEqual(ownPlace);
+
+    await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
+    await app.expectBack();
+    await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("idle");
+    expect(await statusOf(app.page, "Hidden thread")).toBe("running");
+    expect(await placeOf(app.harness, own.id)).toEqual(ownPlace);
+
+    // Pressed twice, it still stops that thread only.
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await own.page
+      .getByRole("button", { name: "Stop", exact: true })
+      .evaluate((button: HTMLElement) => {
+        button.click();
+        button.click();
+      });
+    await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    expect(await statusOf(app.page, "Screen thread")).toBe("running");
+    await app.expectBar();
+    await app.release();
+    await app.expectBack();
+    await expect(app.page.getByTestId("transcript")).toContainText(DONE);
+    // One of the stopped hidden thread, one of the stopped run and two of the finished one.
+    expect(await app.actions()).toBe(4);
+    await selectSession(app.page, "Hidden thread");
+    await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("Stop from a page that still shows an earlier bar stops no other thread, and says so", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT]);
+  const { electronApp } = app.harness;
+  try {
+    await ownBar(app.harness, "Hidden thread");
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await expect(app.bar).toContainText("Screen thread");
+    // The window goes to the other thread, and its page hears of the new bar only later.
+    const windowId = await electronApp.evaluate(({ BrowserWindow }, channel) => {
+      const window = BrowserWindow.getAllWindows().find(
+        ({ webContents }) => !webContents.getURL().includes("screen-bar.html"),
+      )!;
+      const { webContents } = window;
+      const send = webContents.send.bind(webContents);
+      const late: [string, ...unknown[]][] = [];
+      webContents.send = (...message) => {
+        if (message[0] === channel) late.push(message as [string, ...unknown[]]);
+        else send(...message);
+      };
+      Object.assign(globalThis, {
+        __sendLateBars: () => {
+          webContents.send = send;
+          for (const message of late) send(...message);
+        },
+      });
+      return window.id;
+    }, desktopIpc.screenBarChanged);
+    const hidden = (await getDesktopState(app.page)).workspaces
+      .flatMap(({ id, sessions }) => sessions.map((session) => ({ ...session, workspaceId: id })))
+      .find(({ title }) => title === "Hidden thread")!;
+    await app.page.evaluate((target) => globalThis.window.piApp?.selectSession(target), {
+      workspaceId: hidden.workspaceId,
+      sessionId: hidden.id,
+    });
+    // Now the window is the hidden thread's bar, and the first thread has one of its own.
+    const own = await ownBar(app.harness, "Screen thread");
+    await expect(app.bar).toContainText("Screen thread");
+
+    await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
+    const missed = own.page.getByRole("alert");
+    await expect(missed).toHaveText("Not stopped. Press Stop again.");
+    expect(await statusOf(app.page, "Hidden thread")).toBe("running");
+    expect(await statusOf(app.page, "Screen thread")).toBe("running");
+    await own.page.screenshot({ path: picture("screen-bar-not-stopped") });
+
+    // A late click on the name does not open the other thread's bar either.
+    await app.bar.locator(".screen-bar__open").click();
+    // Nor does a press that began on the old bar and ends on the new one.
+    await app.bar.getByRole("button", { name: "Stop", exact: true }).hover();
+    await app.page.mouse.down();
+    await electronApp.evaluate(() =>
+      (globalThis as unknown as { __sendLateBars: () => void }).__sendLateBars(),
+    );
+    await expect(app.bar).toContainText("Hidden thread");
+    await app.page.mouse.up();
+    expect(await placeOf(app.harness, windowId)).toMatchObject({ onTop: true });
+
+    // Each Stop that shows the bar it belongs to works at once.
+    await own.page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("idle");
+    expect(await statusOf(app.page, "Hidden thread")).toBe("running");
+    await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+    await app.expectBack();
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+/** Makes the pages that open from now on fail, and counts the small windows that were tried. */
+async function breakPages(
+  { electronApp }: DesktopHarness,
+  broken: { readonly how: "crash" | "do not load"; readonly pages: "bars" | "all" },
+) {
+  await electronApp.evaluate(({ app }, { how, pages }) => {
+    const tried = { bars: 0 };
+    Object.assign(globalThis, { __triedPages: tried });
+    app.on("web-contents-created", (_event, contents) => {
+      contents.on("did-start-navigation", ({ url, isMainFrame, isSameDocument }) => {
+        if (!isMainFrame || isSameDocument) return;
+        const isBar = url.includes("screen-bar.html");
+        if (isBar) tried.bars += 1;
+        if (!isBar && pages === "bars") return;
+        if (how === "crash") contents.once("dom-ready", () => contents.forcefullyCrashRenderer());
+        else setImmediate(() => contents.stop());
+      });
+    });
+  }, broken);
+  return () =>
+    electronApp.evaluate(
+      () => (globalThis as unknown as { __triedPages: { bars: number } }).__triedPages.bars,
+    );
+}
+
+test("a bar of its own comes back after one crash, and its Stop works", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT]);
+  try {
+    const { id } = await ownBar(app.harness, "Hidden thread");
+    await app.harness.electronApp.evaluate(
+      ({ BrowserWindow }, window) =>
+        BrowserWindow.fromId(window)!.webContents.forcefullyCrashRenderer(),
+      id,
+    );
+    await expect
+      .poll(() =>
+        app.harness.electronApp.evaluate(({ BrowserWindow }, old) => {
+          return BrowserWindow.getAllWindows().some((window) => window.id === old);
+        }, id),
+      )
+      .toBe(false);
+    const { page } = await ownBar(app.harness, "Hidden thread");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+for (const how of ["crash", "do not load"] as const) {
+  test(`when bars of its own ${how}, a thread gets a full window with its Stop`, async () => {
+    test.setTimeout(120_000);
+    const app = await start("drive", [LOOK, LIVE, ACT], 2);
+    const { electronApp } = app.harness;
+    try {
+      const tried = await breakPages(app.harness, { how, pages: "bars" });
+      await createNamedThread(app.page, "Hidden thread");
+      await app.send("Open Calculator.");
+      await app.replyHeld();
+      await selectSession(app.page, "Screen thread");
+      app.letReply();
+      await app.actionArrived();
+
+      const others = () =>
+        electronApp
+          .windows()
+          .filter((page) => page !== app.page && page.url().includes("index.html"));
+      await expect.poll(() => others().length, { timeout: 20_000 }).toBe(1);
+      const full = others()[0]!;
+      await expect(full.locator(".chat-header__title")).toHaveText("Hidden thread");
+      expect(await tried()).toBe(3);
+      // The window someone reads in is left alone.
+      await expect(app.page.locator(".chat-header__title")).toHaveText("Screen thread");
+      await full.getByTestId("send").click();
+      await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+      expect(await tried()).toBe(3);
+      expect(others()).toHaveLength(1);
+    } finally {
+      app.letReply();
+      await app.close();
+    }
+  });
+}
+
+for (const how of ["crash", "do not load"] as const) {
+  test(`when all pages ${how}, a thread whose Stop cannot be shown is stopped, and says why`, async () => {
+    test.setTimeout(120_000);
+    const app = await start("drive", [LOOK, LIVE, ACT], 2);
+    try {
+      const tried = await breakPages(app.harness, { how, pages: "all" });
+      await createNamedThread(app.page, "Hidden thread");
+      await app.send("Open Calculator.");
+      await app.replyHeld();
+      await selectSession(app.page, "Screen thread");
+      app.letReply();
+      await app.actionArrived();
+      await expect
+        .poll(() => statusOf(app.page, "Hidden thread"), { timeout: 60_000 })
+        .toBe("idle");
+      expect(await tried()).toBe(3);
+      await expect.poll(() => app.harness.electronApp.windows()).toEqual([app.page]);
+      // One line for each window that failed, with the reason, and one for the stop. None was only
+      // waited for until its time was up.
+      const log = await app.log();
+      const failures = (what: string) =>
+        log.match(
+          new RegExp(
+            ` app\\.error from=screen-bar error="A ${what} .*its page (ended|did not load)`,
+            "g",
+          ),
+        );
+      expect(failures("bar")).toHaveLength(3);
+      expect(failures("full window")).toHaveLength(2);
+      expect(log.match(/ app\.error from=screen-bar .*the thread is stopped/g)).toHaveLength(1);
+      await selectSession(app.page, "Hidden thread");
+      const why = app.page
+        .getByTestId("transcript")
+        .getByText(
+          "Mahoraga could not keep a Stop button for this thread in sight while it used your screen, so it stopped the thread.",
+        );
+      await expect(why).toHaveCount(1);
+      await expect(app.page.getByTestId("transcript")).not.toContainText("could not stop");
+    } finally {
+      app.letReply();
+      await app.close();
+    }
+  });
+}
+
+/** Keeps a run that was told to stop from ending until `let-go` is in its folder, or for 90 s. */
+const HOLDS_ON = String.raw`
+import { existsSync } from "node:fs";
+export default function holdsOn(pi) {
+  pi.on("tool_result", async ({ toolName }, { cwd }) => {
+    if (!toolName.endsWith("freefall_act")) return;
+    for (let i = 0; i < 1800 && !existsSync(cwd + "/let-go"); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  });
+}
+`;
+
+test("a run that does not stop is told of, and said to be stopped only once it has ended", async () => {
+  test.setTimeout(150_000);
+  const app = await start("drive", [LOOK, LIVE, ACT], 2, HOLDS_ON);
+  try {
+    await breakPages(app.harness, { how: "crash", pages: "all" });
+    await createNamedThread(app.page, "Hidden thread");
+    await app.send("Open Calculator.");
+    await app.replyHeld();
+    await selectSession(app.page, "Screen thread");
+    app.letReply();
+    await app.actionArrived();
+    await expect.poll(app.log, { timeout: 60_000 }).toContain("is asked again until it does");
+    expect(await statusOf(app.page, "Hidden thread")).toBe("running");
+    await selectSession(app.page, "Hidden thread");
+    const transcript = app.page.getByTestId("transcript");
+    const notStopped = transcript.getByText("could not stop the thread. It keeps trying.");
+    const stopped = transcript.getByText("so it stopped the thread.");
+    await expect(notStopped).toHaveCount(1);
+    await expect(stopped).toHaveCount(0);
+
+    await app.finishCommand("let-go");
+    await expect(stopped).toHaveCount(1, { timeout: 30_000 });
+    await expect(notStopped).toHaveCount(1);
+    expect(await statusOf(app.page, "Hidden thread")).toBe("idle");
+    await expect(transcript).not.toContainText(DONE);
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("a full window whose page ends after a good start gives way to a Stop, though nothing else happens", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT], 2);
+  const { electronApp } = app.harness;
+  try {
+    await breakPages(app.harness, { how: "crash", pages: "bars" });
+    await createNamedThread(app.page, "Hidden thread");
+    await app.send("Open Calculator.");
+    await app.replyHeld();
+    await selectSession(app.page, "Screen thread");
+    app.letReply();
+    // From here on the action is held, so the thread itself gives no more news.
+    await app.actionArrived();
+    const others = () =>
+      electronApp
+        .windows()
+        .filter((page) => page !== app.page && page.url().includes("index.html"));
+    await expect.poll(() => others().length, { timeout: 20_000 }).toBe(1);
+    const full = others()[0]!;
+    await expect(full.locator(".chat-header__title")).toHaveText("Hidden thread");
+    await expect(full.getByTestId("send")).toBeVisible();
+    await (
+      await electronApp.browserWindow(full)
+    ).evaluate((window: BrowserWindow) => window.webContents.forcefullyCrashRenderer());
+    await expect
+      .poll(() => pressStopOf(app.harness, "Hidden thread"), { timeout: 20_000 })
+      .toBe(true);
+    await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+    expect(await statusOf(app.page, "Screen thread")).toBe("idle");
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("a window that is a bar and whose page ends gives way to a Stop, though nothing else happens", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  try {
+    await createNamedThread(app.page, "Acting thread");
+    const { page, firstId } = await openSecondWindow(app.harness);
+    await selectSession(page, "Screen thread");
+    await app.send("Open Calculator.");
+    await expect
+      .poll(() => placeOf(app.harness, firstId))
+      .toMatchObject({ bounds: { width: 420, height: 64 }, onTop: true });
+    await app.actionArrived();
+    await app.harness.electronApp.evaluate(
+      ({ BrowserWindow }, id) => BrowserWindow.fromId(id)!.webContents.forcefullyCrashRenderer(),
+      firstId,
+    );
+    await expect
+      .poll(() => pressStopOf(app.harness, "Acting thread"), { timeout: 20_000 })
+      .toBe(true);
+    await expect.poll(() => statusOf(page, "Acting thread")).toBe("idle");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test("clicking a bar of its own opens its thread in the full window for the rest of the run", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT, ACT]);
+  try {
+    const { page } = await ownBar(app.harness, "Hidden thread");
+    await page.getByRole("button", { name: /Screen step: open Calculator/ }).click();
+    await expect(app.page.locator(".chat-header__title")).toHaveText("Hidden thread");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    await app.release();
+    await expect(app.page.getByTestId("transcript")).toContainText(DONE);
+    expect((await app.sizes()).filter(({ width, onTop }) => width < 560 || onTop)).toEqual([]);
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("with every window closed the bar stays, and opening Mahoraga again brings a window", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  const { electronApp } = app.harness;
+  try {
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    await expect.poll(() => app.page.isClosed()).toBe(true);
+    const own = await ownBar(app.harness, "Screen thread");
+    expect(electronApp.windows()).toEqual([own.page]);
+
+    // As a click on the Dock icon does.
+    await electronApp.evaluate(({ app: electron }) => electron.emit("activate"));
+    await expect.poll(() => electronApp.windows().some((page) => page !== own.page)).toBe(true);
+    const page = electronApp.windows().find((candidate) => candidate !== own.page)!;
+    await expect(page.getByTestId("composer")).toBeVisible();
+    await expect(page.locator(".chat-header__title")).toHaveText("Screen thread");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    await app.release();
+    await expect(page.getByTestId("transcript")).toContainText(DONE);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a window that opens the thread but never loads leaves the thread its bar", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  const { electronApp } = app.harness;
+  try {
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    const own = await ownBar(app.harness, "Screen thread");
+    await breakPages(app.harness, { how: "do not load", pages: "all" });
+    const windows = () =>
+      electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map(({ webContents }) => webContents.isLoadingMainFrame()),
+      );
+    await electronApp.evaluate(({ app: electron }) => electron.emit("activate"));
+    await expect.poll(windows).toEqual([false, false]);
+    await own.page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    expect(await app.log()).not.toContain("from=screen-bar");
+  } finally {
+    await app.close();
+  }
+});
+
+/** No page is told the state of the app, asked for or not, until the returned function is called. */
+async function holdBackState(harness: DesktopHarness) {
+  const { electronApp } = harness;
+  await installIpcInvokeControl(harness, desktopIpc.stateRequest, { mode: "reject" });
+  await electronApp.evaluate(({ app, BrowserWindow }, channel) => {
+    const held = { back: true };
+    const hold = (contents: WebContents) => {
+      const send = contents.send.bind(contents);
+      contents.send = (...message) => {
+        if (!held.back || message[0] !== channel) send(...message);
+      };
+    };
+    for (const { webContents } of BrowserWindow.getAllWindows()) hold(webContents);
+    app.on("web-contents-created", (_event, contents) => hold(contents));
+    Object.assign(globalThis, { __heldState: held });
+  }, desktopIpc.stateChanged);
+  return async () => {
+    await electronApp.evaluate(() => {
+      (globalThis as unknown as { __heldState: { back: boolean } }).__heldState.back = false;
+    });
+    await installIpcInvokeControl(harness, desktopIpc.stateRequest, { mode: "passthrough" });
+  };
+}
+
+test("a window whose app does not come up leaves the thread its bar", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  const { electronApp } = app.harness;
+  try {
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    const own = await ownBar(app.harness, "Screen thread");
+    const letStateGo = await holdBackState(app.harness);
+    await electronApp.evaluate(({ app: electron }) => electron.emit("activate"));
+    await expect.poll(() => electronApp.windows().length).toBe(2);
+    const page = electronApp.windows().find((candidate) => candidate !== own.page)!;
+    await expect(page.getByTestId("shell-status-card")).toHaveAttribute("data-status", "failed");
+    // It has asked what bar it is long since, and still has no Stop.
+    expect(ownBars(app.harness)).toEqual([own.page]);
+
+    await letStateGo();
+    await page.getByTestId("hydrate-retry").click();
+    await expect(page.getByRole("button", { name: "Stop run", exact: true })).toBeVisible();
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The bar was clicked, so the thread is open in the full window while it goes on. */
+async function startInFull() {
+  const app = await start("drive", [LOOK, LIVE, ACT, ACT]);
+  await app.send("Open Calculator.");
+  await app.expectBar();
+  await app.bar.getByRole("button", { name: /Screen step: open Calculator/ }).click();
+  await app.expectBack();
+  await expect(app.page.getByRole("button", { name: "Stop run", exact: true })).toBeVisible();
+  await expect.poll(() => ownBars(app.harness).length).toBe(0);
+  return app;
+}
+
+test("while the message box has text and so no Stop, the thread has a bar beside its window", async () => {
+  test.setTimeout(120_000);
+  const app = await startInFull();
+  try {
+    await app.page.getByTestId("composer").fill("Use the other one.");
+    await expect(app.page.getByTestId("send")).toHaveAttribute("aria-label", "Send message");
+    await ownBar(app.harness, "Screen thread");
+    expect(await placeOf(app.harness)).toEqual(app.before);
+    await app.page.getByTestId("composer").fill("");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    await app.page.getByTestId("composer").fill("Use the other one.");
+    const { page } = await ownBar(app.harness, "Screen thread");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("idle");
+    await expect(app.page.getByTestId("composer")).toHaveValue("Use the other one.");
+  } finally {
+    await app.close();
+  }
+});
+
+const LOST_APPS: readonly (readonly [string, (app: ActingApp) => Promise<void>])[] = [
+  [
+    "whose app breaks down",
+    async ({ harness, page }) => {
+      await harness.electronApp.evaluate(({ BrowserWindow }, channel) => {
+        const { webContents } = BrowserWindow.getAllWindows()[0]!;
+        webContents.send(channel, { revision: Number.MAX_SAFE_INTEGER, workspaces: null });
+      }, desktopIpc.stateChanged);
+      await expect(page.getByTestId("shell-status-card")).toHaveAttribute("data-status", "crashed");
+    },
+  ],
+  [
+    "that is loaded again and does not come up",
+    async ({ harness, page }) => {
+      await holdBackState(harness);
+      await page.reload();
+      await expect(page.getByTestId("shell-status-card")).toHaveAttribute("data-status", "failed");
+    },
+  ],
+  [
+    "whose page gives way to an error",
+    ({ harness }) =>
+      harness.electronApp.evaluate(async ({ BrowserWindow }) => {
+        const { webContents } = BrowserWindow.getAllWindows()[0]!;
+        await webContents.loadURL(`${webContents.getURL()}.missing`).catch(() => undefined);
+      }),
+  ],
+];
+for (const [what, lose] of LOST_APPS) {
+  test(`a window ${what} gives way to a bar`, async () => {
+    test.setTimeout(120_000);
+    const app = await startInFull();
+    try {
+      await lose(app);
+      const { page } = await ownBar(app.harness, "Screen thread");
+      await page.getByRole("button", { name: "Stop", exact: true }).click();
+      await expect.poll(() => ownBars(app.harness).length).toBe(0);
+      expect(await app.log()).not.toContain("from=screen-bar");
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test("opening a thread from its bar keeps what was just typed in the one before", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT]);
+  try {
+    const { page } = await ownBar(app.harness, "Hidden thread");
+    // The timer that saves a draft stands still, so only the way out of the thread can save it.
+    await app.page.clock.install();
+    await app.page.clock.pauseAt(Date.now() + 1_000);
+    await app.page.getByTestId("composer").pressSequentially("Not sent yet");
+    expect((await getDesktopState(app.page)).composerDraft).toBe("");
+    await page.getByRole("button", { name: /Screen step: open Calculator/ }).click();
+    await expect(app.page.locator(".chat-header__title")).toHaveText("Hidden thread");
+    await expect(app.page.getByTestId("composer")).toHaveValue("");
+    await selectSession(app.page, "Screen thread");
+    await expect(app.page.getByTestId("composer")).toHaveValue("Not sent yet");
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("a thread keeps its bar when it is archived while it acts, and Stop still ends it", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT]);
+  try {
+    const { page } = await ownBar(app.harness, "Hidden thread");
+    const row = app.page.locator(".session-row", { hasText: "Hidden thread" });
+    await row.hover();
+    await row.getByLabel("Archive Hidden thread").click();
+    await expect
+      .poll(async () =>
+        (await getDesktopState(app.page)).workspaces
+          .flatMap(({ sessions }) => sessions)
+          .some(({ title, archivedAt }) => title === "Hidden thread" && archivedAt),
+      )
+      .toBe(true);
+    await expect(page.getByTestId("screen-bar")).toContainText("Hidden thread");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("a scheduled run that uses the screen has a bar of its own", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  try {
+    const { selectedWorkspaceId: workspaceId } = await getDesktopState(app.page);
+    await app.page.evaluate(
+      (target) =>
+        globalThis.window.piApp?.createScheduledTask({
+          title: "Nightly sums",
+          instruction: "Open Calculator.",
+          schedule: { kind: "interval", everyMs: 60_000 },
+          target,
+        }),
+      { kind: "new-thread", workspaceId } as const,
+    );
+    fireDueScheduledTasks(app.harness, new Date(Date.now() + 120_000).toISOString()).catch(
+      () => undefined,
+    );
+    const { page } = await ownBar(app.harness, "Nightly sums");
+    expect(await placeOf(app.harness)).toEqual(app.before);
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    await expect.poll(() => statusOf(app.page, "Nightly sums")).toBe("idle");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a bar of its own follows the language and the theme, and keeps a long name readable", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT]);
+  try {
+    const { page } = await ownBar(app.harness, "Hidden thread");
+    const bar = page.getByTestId("screen-bar");
+    const colours = () =>
+      bar.evaluate((element) => {
+        const { backgroundColor, color } = getComputedStyle(element);
+        return { backgroundColor, color };
+      });
+    const dark = await colours();
+    await app.page.evaluate(() => globalThis.window.piApp?.setThemeMode("light"));
+    await expect.poll(async () => (await colours()).backgroundColor).not.toBe(dark.backgroundColor);
+    expect((await colours()).color).not.toBe(dark.color);
+
+    await app.page.evaluate((key) => localStorage.setItem(key, "zh-CN"), LOCALE_STORAGE_KEY);
+    const stop = bar.getByRole("button", { name: "停止", exact: true });
+    await expect(stop).toBeVisible();
+
+    const { workspaces } = await getDesktopState(app.page);
+    const hidden = workspaces
+      .flatMap(({ id, sessions }) => sessions.map((session) => ({ ...session, workspaceId: id })))
+      .find(({ title }) => title === "Hidden thread")!;
+    const longName = "افتح الآلة الحاسبة واجمع كل أرقام الفواتير من الشهر الماضي ثم اكتب المجموع";
+    await app.page.evaluate(
+      ([target, title]) => globalThis.window.piApp?.renameSession(target, title),
+      [{ workspaceId: hidden.workspaceId, sessionId: hidden.id }, longName] as const,
+    );
+    await expect(bar).toContainText(longName);
+    await expect(stop).toHaveAccessibleDescription(longName);
+    await expect(stop).toBeInViewport({ ratio: 1 });
+    // The start of a right-to-left name is on its right, so that is the end that stays.
+    await expect(bar.getByText(longName)).toHaveCSS("direction", "rtl");
+    await expect(page).toHaveTitle(longName);
+    await page.screenshot({ path: picture("screen-bar-own-zh-light") });
   } finally {
     app.letReply();
     await app.close();

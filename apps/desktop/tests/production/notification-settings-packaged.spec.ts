@@ -45,7 +45,7 @@ test("shows not enabled yet in the packaged app and enables after Ask macOS upda
     await expect(window.getByRole("button", { name: "Ask macOS", exact: true })).toHaveCount(1);
     await expect(
       window.getByRole("button", { name: "Open System Settings", exact: true }),
-    ).toHaveCount(0);
+    ).toHaveCount(1);
 
     await window.getByRole("button", { name: "Ask macOS", exact: true }).click();
 
@@ -94,7 +94,36 @@ test("keeps showing not enabled yet when Ask macOS does not change packaged macO
     await expect(window.getByRole("button", { name: "Ask macOS", exact: true })).toHaveCount(1);
     await expect(
       window.getByRole("button", { name: "Open System Settings", exact: true }),
-    ).toHaveCount(0);
+    ).toHaveCount(1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("shows what can be done once the first look failed and a later one does not, though nobody comes back to the app", async () => {
+  const userDataDir = await makeUserDataDir();
+  const helperStatusFilePath = join(userDataDir, "notification-settings-packaged-failed.txt");
+  const requestLogPath = join(userDataDir, "notification-settings-packaged-failed.log");
+  await writeFile(helperStatusFilePath, "unknown\n", "utf8");
+  const harness = await launchPackagedDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("notification-settings-packaged-failed-workspace")],
+    testMode: "background",
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_HELPER_STATUS_FILE: helperStatusFilePath,
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "granted",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
+  });
+  try {
+    const window = await harness.firstWindow();
+    await openNotificationSettings(window);
+    await expect(window.getByRole("button", { name: "Check again", exact: true })).toBeEnabled();
+    await expect(
+      window.getByRole("button", { name: "Open System Settings", exact: true }),
+    ).toBeEnabled();
+    await writeFile(helperStatusFilePath, "default\n", "utf8");
+    await expect(window.getByRole("button", { name: "Ask macOS", exact: true })).toBeEnabled();
+    expect(await readSettingsLog(requestLogPath), "nothing was asked for").toBe("");
   } finally {
     await harness.close();
   }

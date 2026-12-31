@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const PRIVATE_PI_HOOKS = new Set([
+  "_buildIndex",
   "_rewriteFile",
+  "fileEntries",
   "flushed",
   "globalSettings",
   "markModified",

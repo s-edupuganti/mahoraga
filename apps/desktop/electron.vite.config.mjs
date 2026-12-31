@@ -64,7 +64,10 @@ export default defineConfig(({ command }) => {
         outDir: "out/renderer",
         emptyOutDir: true,
         rollupOptions: {
-          input: path.resolve(projectRoot, "index.html"),
+          input: {
+            index: path.resolve(projectRoot, "index.html"),
+            "screen-bar": path.resolve(projectRoot, "screen-bar.html"),
+          },
         },
       },
     },

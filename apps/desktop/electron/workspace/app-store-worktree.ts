@@ -12,6 +12,7 @@ import type {
 } from "../../contracts/desktop-state";
 import type { CreateWorktreeOptions } from "../platform/worktrees/worktree-manager";
 import type { WorkspaceOwnerHost } from "./app-store-workspace";
+import { toSessionAttachments } from "../application/app-store-utils";
 import { NEW_THREAD_PLACEHOLDER_TITLE } from "../conversation/thread-title-constants";
 
 /* ── Public methods ─────────────────────────────────────── */
@@ -87,7 +88,6 @@ export async function removeWorktree(
     return store.refreshState({
       selectedWorkspaceId,
       selectedSessionId,
-      composerDraft: "",
       clearLastError: true,
       refreshWorktrees: false,
     });
@@ -191,10 +191,17 @@ export async function startThread(
     // Fire message in background — assistantDelta events flow through
     // handleSessionEvent → emit() and update React while on the thread view
     if (prompt || attachments.length > 0) {
+      const sendIsOver = input.draftId
+        ? store.markNewThreadSent(input.draftId, session.ref, {
+            text: prompt,
+            attachments: toSessionAttachments(attachments),
+          })
+        : undefined;
       void store
         .sendMessageToSession(session.ref, prompt, attachments, {
           rollbackOptimisticMessageOnError: false,
         })
+        .finally(sendIsOver)
         .catch((error) => {
           void store.withError(error).catch((error: unknown) => {
             console.error("[app-store-worktree] withError failed", error);
