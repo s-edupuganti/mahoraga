@@ -252,7 +252,13 @@ for (const [name, answer] of [
 
 test("a launch that does not clearly refuse a wrong secret is not bound, though ours works", async () => {
   const launch = await new Launch().start();
-  for (const refusal of ['{"error": "control request failed"}\n', "not json\n", ""]) {
+  for (const refusal of [
+    '{"error": "control request failed"}\n',
+    '{"offline": false}\n',
+    '{"error": 5}\n',
+    "not json\n",
+    "",
+  ]) {
     launch.refusal = refusal;
     expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
   }
