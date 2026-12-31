@@ -191,6 +191,18 @@ function mapPage(picture, report, series = false) {
   if (!fits || !(scaleX > 0 && scaleY > 0) || Math.abs(scaleX / scaleY - 1) > 0.03) {
     throw new LabError("The page in Freefall's picture does not have the shape the page reports.");
   }
+  // Noise can hide clipping even when the fitted viewport is wholly inside.
+  // Check each axis separately. If both margins absorb the maximum marker
+  // error and rounding extrapolated from the fitted centres, no snap is needed.
+  const pageAxisFits = (axis, size, pixels, start, end) => {
+    const first = marks[0][axis];
+    const last = marks[axis === "x" ? 1 : 2][axis];
+    const margin = (distance) => (MAX_ERROR_PX + 0.5) * (1 + (2 * distance) / (last - first));
+    return (
+      (start >= margin(first) && pixels - end >= margin(page[size] - last)) ||
+      canSnapInside(report.marks, found, axis, size, page[size], pixels)
+    );
+  };
   const project = (box, columns = 1, rows = 1) => {
     if (!validRect(box) || box.x + box.width > page.width || box.y + box.height > page.height)
       throw new LabError("The rectangle is invalid or outside the page.");
@@ -199,10 +211,10 @@ function mapPage(picture, report, series = false) {
     // The half-pixel rounding bound applies at the observed marks. Extrapolation
     // can magnify it at the viewport edges. Never relax a target or probe.
     const inside =
-      (left >= 0 && right <= width && top >= 0 && bottom <= height) ||
-      (box === page &&
-        canSnapInside(report.marks, found, "x", "width", page.width, width) &&
-        canSnapInside(report.marks, found, "y", "height", page.height, height));
+      box === page
+        ? pageAxisFits("x", "width", width, left, right) &&
+          pageAxisFits("y", "height", height, top, bottom)
+        : left >= 0 && right <= width && top >= 0 && bottom <= height;
     // Each row and column of probes needs at least one picture pixel.
     if (!inside || !(right - left >= columns && bottom - top >= rows))
       throw new LabError("The rectangle is clipped or missing from Freefall's picture.");

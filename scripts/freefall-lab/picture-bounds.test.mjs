@@ -88,6 +88,72 @@ test("rounded marks can extrapolate just outside the picture without clipping th
   assert.ok(picture.showsNewestClick(image, report));
 });
 
+test("rounded horizontal edges tolerate a noisy mark with ample vertical clearance", () => {
+  const { image, report, paint } = scene({ ...scaled, height: 600, top: 30 });
+  paint(rect(857, 563, 36, 1), magenta);
+  const fit = picture.measureField(image, report);
+  assert.ok(fit.viewport.left < 0 && fit.viewport.right > image.width);
+  assert.equal(fit.residuals[3].y, 0.5);
+  assert.deepEqual(picture.aimAt(image, report, "input"), { x: 171, y: 180 });
+  report.input.x = 0;
+  assert.throws(() => picture.measureField(image, report), /clipped/);
+});
+
+test("rounded vertical edges tolerate a noisy mark with ample horizontal clearance", () => {
+  const { image, report, paint } = scene({ ...scaled, width: 960, left: 30 });
+  paint(rect(923, 497, 1, 36), magenta);
+  const fit = picture.measureField(image, report);
+  assert.ok(fit.viewport.top < 0 && fit.viewport.bottom > image.height);
+  assert.equal(fit.residuals[3].x, 0.5);
+  assert.deepEqual(picture.aimAt(image, report, "input"), { x: 201, y: 150 });
+  report.input.y = 0;
+  assert.throws(() => picture.measureField(image, report), /clipped/);
+});
+
+test("steady marks at 90% zoom keep the field aim even with only one pixel of padding", () => {
+  for (const compact of [false, true]) {
+    for (const pad of [0, 1]) {
+      const { image, report } = scene({
+        ...scaled,
+        compact,
+        left: pad,
+        top: pad,
+        width: scaled.width + 2 * pad,
+        height: scaled.height + 2 * pad,
+      });
+      const view = picture.seriesView(image, {
+        ...report,
+        stamp: rect(60, 8, 275, 16),
+        targets: { fieldA: report.input },
+      });
+      assert.deepEqual(view.aim("fieldA"), { x: 171 + pad, y: (compact ? 151 : 150) + pad });
+    }
+  }
+});
+
+// Shift one fitted corner inward by two pixels. The fourth mark still
+// meets the residual limit, and the fitted edge appears inside the picture.
+// Padding the opposite axis puts the entire fitted viewport inside too.
+for (const pad of [0, 8]) {
+  const grey = [128, 128, 128];
+  const vertical = { ...scaled, height: 569, width: scaled.width + 2 * pad, left: pad };
+  const horizontal = { ...scaled, width: 929, height: scaled.height + 2 * pad, top: pad };
+  const cases = {
+    bottom: [{ ...vertical, top: 30 }, rect(7 + pad, 525, 36, 2), rect(7 + pad, 561, 36, 2)],
+    right: [{ ...horizontal, left: 30 }, rect(885, 7 + pad, 2, 36), rect(921, 7 + pad, 2, 36)],
+    top: [{ ...vertical, top: -1 }, rect(7 + pad, 42, 36, 2), rect(7 + pad, 6, 36, 2)],
+    left: [{ ...horizontal, left: -1 }, rect(42, 7 + pad, 2, 36), rect(6, 7 + pad, 2, 36)],
+  };
+  for (const [side, [size, add, remove]] of Object.entries(cases)) {
+    test(`corner noise cannot hide a pixel cropped at the ${side} with ${pad}px cross-axis padding`, () => {
+      const { image, report, paint } = scene(size);
+      paint(add, magenta);
+      paint(remove, grey);
+      assert.throws(() => picture.measureField(image, report), /clipped/);
+    });
+  }
+}
+
 test("half a pixel of marker rounding can extrapolate farther at the page edges", () => {
   const { image, report } = scene(outward);
   const fit = picture.measureField(image, report);
