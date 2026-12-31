@@ -442,9 +442,9 @@ test("a request that does more than read is not sent, whatever its type says", a
   expect(launch.heard).toHaveLength(before);
 });
 
-/** The same text with its first character written as an escape. */
+/** The same text with each character written as an escape. */
 const escaped = (text: string) =>
-  `\\u${text.charCodeAt(0).toString(16).padStart(4, "0")}${text.slice(1)}`;
+  text.replace(/./g, (letter) => `\\u${letter.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 for (const [where, answer] of [
   ["a value", (secret: string) => `{"value": {"tasks": [{"text": "a ${secret} b"}]}}`],
@@ -458,12 +458,23 @@ for (const [where, answer] of [
         socket.end(request.op === "observe" ? `${answer(secret)}\n` : usual(request));
       }).start();
       const pin = await pinned();
+      expect(answer(escaped(launch.secret))).not.toContain(launch.secret);
       expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "no-answer" });
-      // The same answer with another word in its place is fine.
-      expect(JSON.parse(answer(escaped("another")))).toEqual(JSON.parse(answer("another")));
     });
   }
 }
+
+test("an answer with escapes and anything but the secret comes through", async () => {
+  const text = `{"value": {"${escaped("name")}": "${escaped('a "b": c')}"}}`;
+  await new Launch(true, (request, socket) =>
+    socket.end(request.op === "observe" ? `${text}\n` : usual(request)),
+  ).start();
+  const pin = await pinned();
+  expect(await pin.look({ op: "observe" }, signal)).toEqual({
+    kind: "answered",
+    reply: { value: { name: 'a "b": c' } },
+  });
+});
 
 test("an answer with a secret of digits as a number is dropped", async () => {
   const launch = new Launch(true, (request, socket) =>
