@@ -373,14 +373,30 @@ test("after a disconnect nothing is sent, as another app may have the port", asy
   expect(did).toEqual(["invalidate disconnected"]);
 });
 
-for (const port of [undefined, 0, 65_536, 1.5]) {
-  test(`a call without a usable port (${port}) is retired, and nothing is sent`, async () => {
-    const binding = Object.freeze({ ...pin(), target: Object.freeze({ ...target, port }) });
-    const { did, stop, now } = fixture(binding as ScreenBinding);
-    expect((await stop(binding as ScreenBinding, "stop", now())).state).toBe("unknown");
-    expect(did).toEqual(["invalidate stop"]);
-  });
+for (const port of [undefined, 0, -1, 65_536, 1.5, Number.NaN]) {
+  for (const where of ["the call", "the call and its connection"] as const) {
+    test(`with the port ${port} on ${where}, the call is retired and nothing is sent`, async () => {
+      const binding = Object.freeze({
+        ...pin(),
+        target: Object.freeze({ ...target, port }),
+      }) as ScreenBinding;
+      const { did, stop, now } = fixture(binding, where === "the call" ? {} : { port });
+      // With no time left nobody waits, and a stop that may go out still would.
+      expect((await stop(binding, "stop", now())).state).toBe("unknown");
+      expect(did).toEqual(["invalidate stop"]);
+    });
+  }
 }
+
+test("the first and the last port are fine", async () => {
+  for (const port of [1, 65_535]) {
+    const binding = Object.freeze({ ...pin(), target: Object.freeze({ ...target, port }) });
+    const { sent, stop, now } = fixture(binding, { port });
+    const receipt = stop(binding, "stop", now() + 500);
+    sent[0]?.answer();
+    expect((await receipt).state).toBe("released");
+  }
+});
 
 test("nothing in the app can keep a stop from going out", async () => {
   const sent: string[] = [];

@@ -61,6 +61,9 @@ function allUp({ complete, inputs }: StopReport): boolean {
 function isTheirs({ target }: ScreenBinding, { controller }: StopConnection): boolean {
   const { port, build, session, generation } = controller;
   return (
+    Number.isInteger(port) &&
+    port >= 1 &&
+    port <= 65_535 &&
     build.trim() !== "" &&
     session.trim() !== "" &&
     port === target.port &&
