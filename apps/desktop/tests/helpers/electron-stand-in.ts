@@ -11,6 +11,9 @@ export const connections: ("isSupported" | "notification")[] = [];
 /** The notifications on the screen, by what they say. */
 export const onScreen: string[] = [];
 
+/** Every notification that was shown, the last one last, so that a test can click on it. */
+export const shown: EventEmitter[] = [];
+
 class Notification extends EventEmitter {
   static isSupported(): boolean {
     connections.push("isSupported");
@@ -22,9 +25,12 @@ class Notification extends EventEmitter {
   }
   show(): void {
     onScreen.push(this.options.body);
+    shown.push(this);
   }
   close(): void {
-    onScreen.splice(onScreen.indexOf(this.options.body), 1);
+    const place = onScreen.indexOf(this.options.body);
+    if (place < 0) return;
+    onScreen.splice(place, 1);
     // Electron says so later, when another one can have taken its place.
     setImmediate(() => this.emit("close"));
   }

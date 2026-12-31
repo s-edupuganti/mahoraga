@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  emitTestSessionEvent,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
@@ -229,6 +230,47 @@ test("logs an attention-needed notification and blue dot for a focused different
     await expect(
       window.locator(".session-row", { hasText: "Attention Session A" }),
     ).toHaveAttribute("data-sidebar-indicator", "running");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a removed thread notifies nobody, and one that was only unloaded still does", async () => {
+  const userDataDir = await makeUserDataDir();
+  const notificationLogPath = join(userDataDir, "notifications.jsonl");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [
+      await makeWorkspace("notifications-removed-workspace"),
+      await makeWorkspace("notifications-kept-workspace"),
+    ],
+    notificationLogPath,
+    testMode: "background",
+    envOverrides: { PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "granted" },
+  });
+
+  try {
+    const window = await harness.firstWindow();
+    const removed = await createThread(window, "Removed Session");
+    const { workspaceId } = removed.sessionRef;
+    const kept = (await getDesktopState(window)).workspaces.find(({ id }) => id !== workspaceId);
+    await window.evaluate((id) => globalThis.window.piApp.selectWorkspace(id), kept!.id);
+    const unloaded = await createThread(window, "Unloaded Session");
+    await createThread(window, "Other Session");
+    expect(unloaded.sessionRef.workspaceId).toBe(kept!.id);
+
+    await window.evaluate((id) => globalThis.window.piApp.removeWorkspace(id), workspaceId);
+    expect((await getDesktopState(window)).workspaces.map(({ id }) => id)).toEqual([kept!.id]);
+    await emitCompletedEvent(harness, removed, "Removed");
+    await emitTestSessionEvent(harness, {
+      type: "sessionClosed",
+      sessionRef: unloaded.sessionRef,
+      timestamp: new Date().toISOString(),
+      reason: "manual",
+    });
+    await emitCompletedEvent(harness, unloaded, "Unloaded");
+
+    await expect.poll(() => readOptionalLog(notificationLogPath)).toContain("Unloaded Session");
+    expect(await readOptionalLog(notificationLogPath)).not.toContain("Removed Session");
   } finally {
     await harness.close();
   }

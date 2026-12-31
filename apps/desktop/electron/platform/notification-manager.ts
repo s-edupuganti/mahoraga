@@ -19,9 +19,16 @@ const REPEATED_NOTICE_WINDOW_MS = 30_000;
  */
 const canNotify = () => process.platform === "darwin" || Notification.isSupported();
 
+/** One notification, while it waits for macOS and then while it is on the screen. */
+interface Delivery {
+  readonly event: SessionDriverEvent;
+  shown?: Electron.Notification;
+}
+
 export class NotificationManager {
   private readonly completedRunKeys = new Set<string>();
-  private readonly activeBySession = new Map<string, Electron.Notification>();
+  /** The oldest first. One that is over is not in here any more, whatever ended it. */
+  private readonly deliveries = new Set<Delivery>();
   private readonly lastNoticeBySession = new Map<string, { notice: string; at: number }>();
   private latestState: DesktopAppState | undefined;
   private trackedWindow: BrowserWindow | null = null;
@@ -30,9 +37,6 @@ export class NotificationManager {
   private backgroundCandidateSessions: SessionRef[] = [];
   private permissionRequestPending = false;
   private stopped = false;
-  private deliveries = 0;
-  /** The last delivery of each thread that is over: it was shown, or the person saw the thread. */
-  private readonly settled = new Map<string, number>();
 
   constructor(
     private readonly store: DesktopAppStore,
@@ -44,23 +48,8 @@ export class NotificationManager {
   start(): () => void {
     const stopState = this.store.subscribe((state) => {
       this.latestState = state;
-      const selectedSession = getSelectedSession(state);
-      const window = this.getWindow();
-      if (
-        selectedSession &&
-        isSessionActivelyViewed(
-          state,
-          {
-            workspaceId: state.selectedWorkspaceId,
-            sessionId: state.selectedSessionId,
-          },
-          window,
-        )
-      ) {
-        this.dismissForSession({
-          workspaceId: state.selectedWorkspaceId,
-          sessionId: state.selectedSessionId,
-        });
+      for (const delivery of this.deliveries) {
+        if (!this.store.hasSession(delivery.event.sessionRef)) this.end(delivery);
       }
       void this.reevaluateOnboardingState().catch((error: unknown) => {
         console.error("[notification-manager] reevaluateOnboardingState failed", error);
@@ -77,6 +66,7 @@ export class NotificationManager {
     });
     return () => {
       this.stopped = true;
+      this.deliveries.clear();
       stopState();
       stopEvents();
       this.trackWindow(null);
@@ -196,8 +186,10 @@ export class NotificationManager {
     }
     const now = Date.now();
     const notice = `${event.request.level ?? "info"}:${event.request.message}`;
-    const last = this.lastNoticeBySession.get(key);
-    if (last?.notice === notice && now - last.at < REPEATED_NOTICE_WINDOW_MS) {
+    for (const [other, { at }] of this.lastNoticeBySession) {
+      if (now - at >= REPEATED_NOTICE_WINDOW_MS) this.lastNoticeBySession.delete(other);
+    }
+    if (this.lastNoticeBySession.get(key)?.notice === notice) {
       return false;
     }
     this.lastNoticeBySession.set(key, { notice, at: now });
@@ -210,6 +202,9 @@ export class NotificationManager {
       event.type !== "runFailed" &&
       event.type !== "hostUiRequest"
     ) {
+      return false;
+    }
+    if (!this.store.hasSession(event.sessionRef)) {
       return false;
     }
 
@@ -261,7 +256,11 @@ export class NotificationManager {
       this.enqueueBackgroundCandidate(previousActivelyViewedSession);
     }
     if (nextActivelyViewedSession) {
-      this.settled.set(sessionKey(nextActivelyViewedSession), this.deliveries);
+      for (const delivery of this.deliveries) {
+        if (sameSessionRef(delivery.event.sessionRef, nextActivelyViewedSession)) {
+          this.end(delivery);
+        }
+      }
       this.backgroundCandidateSessions = this.backgroundCandidateSessions.filter(
         (candidateSessionRef) => !sameSessionRef(candidateSessionRef, nextActivelyViewedSession),
       );
@@ -304,6 +303,7 @@ export class NotificationManager {
       await this.notificationPermissionService.ensurePermission(
         () =>
           !this.stopped &&
+          this.store.hasSession(nextRunnableCandidate) &&
           this.latestState !== undefined &&
           this.notificationPreferencesEnabled(this.latestState),
       );
@@ -329,49 +329,56 @@ export class NotificationManager {
     title: string,
     body: string,
   ): Promise<void> {
-    const { sessionRef } = event;
-    const key = sessionKey(sessionRef);
-    const delivery = ++this.deliveries;
-    if (process.platform === "darwin") {
-      const wasOpen = this.isOpenQuestion(event);
-      // Everything that can change while macOS is asking.
-      const wanted = () =>
-        !this.stopped &&
-        delivery > (this.settled.get(key) ?? 0) &&
-        (!wasOpen || this.isOpenQuestion(event)) &&
-        this.shouldNotify(event);
-      await this.notificationPermissionService
-        .askBeforeNotifying(wanted)
-        .catch((error: unknown) => {
-          console.error("[notification-manager] askBeforeNotifying failed", error);
-        });
-      if (!wanted()) return;
+    const delivery: Delivery = { event };
+    this.deliveries.add(delivery);
+    try {
+      if (process.platform === "darwin") {
+        const wasOpen = this.isOpenQuestion(event);
+        // Everything that can change while macOS is asking.
+        const wanted = () =>
+          this.deliveries.has(delivery) &&
+          (!wasOpen || this.isOpenQuestion(event)) &&
+          this.shouldNotify(event);
+        await this.notificationPermissionService
+          .askBeforeNotifying(wanted)
+          .catch((error: unknown) => {
+            console.error("[notification-manager] askBeforeNotifying failed", error);
+          });
+        if (!wanted()) return;
+      }
+      // Nothing is waited for from here until it is on the screen.
+      for (const older of this.deliveries) {
+        if (older === delivery) break;
+        if (sameSessionRef(older.event.sessionRef, event.sessionRef)) this.end(older);
+      }
+      if (!process.env.PI_APP_TEST_MODE) this.present(delivery, title, body);
+    } finally {
+      if (!delivery.shown) this.end(delivery);
     }
-    // Nothing is waited for from here until it is on the screen.
-    this.settled.set(key, delivery);
-    this.dismissForSession(sessionRef);
-    if (!process.env.PI_APP_TEST_MODE) this.present(sessionRef, title, body);
-    await this.logNotification(sessionRef, title, body);
+    await this.logNotification(event.sessionRef, title, body);
   }
 
-  private present(sessionRef: SessionRef, title: string, body: string): void {
-    const key = sessionKey(sessionRef);
+  private present(delivery: Delivery, title: string, body: string): void {
     const notification = new Notification({
       title,
       body,
       silent: false,
     });
     notification.on("click", () => {
-      void this.openSession(sessionRef).catch((error: unknown) => {
+      void this.openSession(delivery).catch((error: unknown) => {
         console.error("[notification-manager] openSession failed", error);
       });
     });
     notification.on("close", () => {
-      // One that was replaced says so late.
-      if (this.activeBySession.get(key) === notification) this.activeBySession.delete(key);
+      this.deliveries.delete(delivery);
     });
-    this.activeBySession.set(key, notification);
+    delivery.shown = notification;
     notification.show();
+  }
+
+  private end(delivery: Delivery): void {
+    this.deliveries.delete(delivery);
+    delivery.shown?.close();
   }
 
   private isOpenQuestion(event: SessionDriverEvent): boolean {
@@ -399,11 +406,16 @@ export class NotificationManager {
     );
   }
 
-  private async openSession(sessionRef: SessionRef): Promise<void> {
-    if (this.selectSessionInWindow) {
-      await this.selectSessionInWindow(sessionRef);
-    } else {
-      await this.store.selectSession(sessionRef);
+  private async openSession(delivery: Delivery): Promise<void> {
+    const { sessionRef } = delivery.event;
+    // A click can come late. The store would open another thread in place of a removed one.
+    if (this.store.hasSession(sessionRef)) {
+      if (this.selectSessionInWindow) {
+        await this.selectSessionInWindow(sessionRef);
+      } else {
+        await this.store.selectSession(sessionRef);
+      }
+      this.end(delivery);
     }
     const window = this.getWindow();
     if (!window || window.isDestroyed()) {
@@ -414,14 +426,6 @@ export class NotificationManager {
     }
     window.show();
     window.focus();
-    this.dismissForSession(sessionRef);
-  }
-
-  private dismissForSession(sessionRef: SessionRef): void {
-    const key = sessionKey(sessionRef);
-    const existing = this.activeBySession.get(key);
-    existing?.close();
-    this.activeBySession.delete(key);
   }
 
   private sessionFromLatestState(sessionRef: SessionRef) {

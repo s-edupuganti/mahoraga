@@ -935,6 +935,17 @@ export class DesktopAppStore {
     return this.state.workspaces.find((w) => w.id === workspaceId)?.path;
   }
 
+  /**
+   * Whether a thread was not removed. A new one can send events before the state has it. One that
+   * was only unloaded, or whose window is closed, is still in the state.
+   */
+  hasSession(sessionRef: SessionRef): boolean {
+    return (
+      this.sessionFromState(sessionRef) !== undefined ||
+      this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef))
+    );
+  }
+
   /** The current folders and their threads, for checks that must not wait on a state copy. */
   getWorkspaceRecords(): readonly WorkspaceRecord[] {
     return this.state.workspaces;
