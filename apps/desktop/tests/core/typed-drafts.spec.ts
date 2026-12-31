@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
@@ -24,6 +24,7 @@ import { startScriptedOpenAiServer, type ScriptedReply } from "../helpers/script
 
 const fresh = (window: Page) => window.getByTestId("new-thread-composer");
 const folderOf = (window: Page) => window.locator(".new-thread__workspace option:checked");
+const attached = (window: Page) => window.locator(".composer-attachment");
 const badge = (window: Page, index: number) =>
   window.locator(".new-thread__hint .model-selector__badge").nth(index);
 
@@ -766,11 +767,11 @@ for (const [how, steps, stay] of [
       // Until then the first one can still be sent, or the app can end.
       expect(await prompts()).toContain(OLDER);
       await fail();
-      if (!how.endsWith("left")) {
-        const error = window.locator(".new-thread .composer__error");
+      const error = window.locator(".new-thread .composer__error");
+      if (now === NEWER) await expect(error).toContainText("The message it was for is kept");
+      else if (how !== "cleared and left") {
         await expect(error).toBeVisible();
-        if (now === NEWER) await expect(error).toContainText("The message it was for is kept");
-        else await expect(error).not.toContainText("is kept");
+        await expect(error).not.toContainText("is kept");
       }
       await expect.poll(prompts).toEqual(stay);
       await expect(fresh(window)).toHaveValue(now);
@@ -988,3 +989,52 @@ test("a picked folder that is ready late does not take a kept message along", as
     await harness.close();
   }
 });
+
+for (const how of [
+  "another folder is removed",
+  "a worktree is removed",
+  "its folder is opened once more by a link",
+] as const)
+  test(`what is typed in a thread stays when ${how}`, async () => {
+    const { folders, open } = await mac("first", "second");
+    await writeFile(join(folders[1]!, "a.txt"), "a");
+    await initGitRepo(folders[1]!);
+    await commitAllInGitRepo(folders[1]!, "a");
+    const harness = await open();
+    try {
+      const window = await harness.firstWindow();
+      const { workspaces } = await getDesktopState(window);
+      const [own, other] = ["first", "second"].map((name) =>
+        workspaces.find((folder) => folder.name === name)!,
+      );
+      await createNamedThread(window, "Drafted", { workspaceName: "first" });
+      const composer = window.getByTestId("composer");
+      await composer.fill("Not sent yet");
+      const draft = async () => (await getDesktopState(window)).composerDraft;
+      await expect.poll(draft).toBe("Not sent yet");
+      if (how === "another folder is removed")
+        await window.evaluate((id) => globalThis.window.piApp!.removeWorkspace(id), other!.id);
+      else if (how === "a worktree is removed") {
+        await window.evaluate(
+          (workspaceId) => globalThis.window.piApp!.createWorktree({ workspaceId }),
+          other!.id,
+        );
+        await selectSession(window, "Drafted");
+        const [worktree] = (await getDesktopState(window)).worktreesByWorkspace[other!.id]!;
+        await window.evaluate((input) => globalThis.window.piApp!.removeWorktree(input), {
+          workspaceId: other!.id,
+          worktreeId: worktree!.id,
+        });
+      } else {
+        const link = join(await makeWorkspace("links"), "link");
+        await symlink(own!.path, link);
+        await window.evaluate((path) => globalThis.window.piApp!.addWorkspacePath(path), link);
+      }
+      await createNamedThread(window, "Another", { workspaceName: "first" });
+      await expect(composer).toHaveValue("");
+      await selectSession(window, "Drafted");
+      await expect(composer).toHaveValue("Not sent yet");
+    } finally {
+      await harness.close();
+    }
+  });

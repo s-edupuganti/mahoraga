@@ -88,7 +88,6 @@ export async function removeWorktree(
     return store.refreshState({
       selectedWorkspaceId,
       selectedSessionId,
-      composerDraft: "",
       clearLastError: true,
       refreshWorktrees: false,
     });
