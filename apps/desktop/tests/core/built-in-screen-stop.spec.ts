@@ -68,7 +68,7 @@ test("Stop ends a batch of the built-in driver, and the thread says that it may 
 
     await send("Go on");
     await expect(transcript).toContainText("Looked again.");
-    await expect(transcript).toContainText("list windows");
+    await expect(transcript).toContainText("Listed the open windows");
     expect(driversStarted(folder)).toHaveLength(2);
   } finally {
     await app.close();
