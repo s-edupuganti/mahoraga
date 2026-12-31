@@ -50,12 +50,18 @@ import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
 import { createFreefallExtension } from "./freefall/extension";
+import { createBuiltInScreenExtension } from "./screen-driver/extension";
+import {
+  builtInScreenHelperPath,
+  createBuiltInScreenDriver,
+  type BuiltInScreenDriver,
+} from "./screen-driver/host";
+import { createHelperPermissions } from "./screen-driver/permissions";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
 import {
   builtInPermissionsFor,
-  notConnected,
   usesBuiltInScreenDriver,
 } from "./application/built-in-screen-driver";
 import {
@@ -137,6 +143,7 @@ let notificationManager: NotificationManager | undefined;
 let notificationPermissionService: NotificationPermissionService | undefined;
 let terminalService: TerminalService | undefined;
 let freefallCompanion: FreefallCompanion | undefined;
+let builtInScreenDriver: BuiltInScreenDriver | undefined;
 let integratedTerminalShell = "";
 let applicationRelaunchRequested = false;
 
@@ -1090,10 +1097,22 @@ app
     const stoppedScreen = new StoppedScreen(screenCompanion, (callId) =>
       pushToWindows(desktopIpc.stoppedScreenStepChanged, callId),
     );
-    const lostScreen = createLostScreen(screenCompanion, (lost) =>
-      pushToWindows(desktopIpc.lostScreenChanged, lost),
-    );
-    screenCompanion.start();
+    const usesBuiltInScreen = usesBuiltInScreenDriver(process.env);
+    const lostScreen = usesBuiltInScreen
+      ? { current: () => null }
+      : createLostScreen(screenCompanion, (lost) =>
+          pushToWindows(desktopIpc.lostScreenChanged, lost),
+        );
+    if (!usesBuiltInScreen) screenCompanion.start();
+    const helperPath = builtInScreenHelperPath({
+      packaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      env: process.env,
+    });
+    const builtInScreen = usesBuiltInScreen ? createBuiltInScreenDriver({ helperPath }) : undefined;
+    builtInScreenDriver = builtInScreen;
+    builtInScreen?.subscribe((state) => writeLog("screen-driver.state", { status: state.status }));
+    builtInScreen?.start();
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
       workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
@@ -1102,7 +1121,11 @@ app
     const builtInPermissions = builtInPermissionsFor({
       env: process.env,
       debugged: app.commandLine.hasSwitch("remote-debugging-port"),
-      helper: notConnected,
+      helper: createHelperPermissions({
+        helperPath,
+        openExternal: (url) => shell.openExternal(url),
+        onProblem: (message) => writeLog("screen-driver.permissions", { problem: message }),
+      }),
     });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
@@ -1137,12 +1160,20 @@ app
             screenModel: { choice: () => store.screenModel(), start: startSideSession },
           }),
         },
-        {
-          name: "mahoraga-screen",
-          displayName: "Screen control",
-          description: "Gives the agent Freefall's screen tools while Freefall is open and allowed",
-          factory: createFreefallExtension(screenCompanion, () => store.permissionLevel()),
-        },
+        builtInScreen
+          ? {
+              name: "mahoraga-screen",
+              displayName: "Screen control",
+              description: "Gives the agent the screen tools of the driver inside Mahoraga",
+              factory: createBuiltInScreenExtension(builtInScreen),
+            }
+          : {
+              name: "mahoraga-screen",
+              displayName: "Screen control",
+              description:
+                "Gives the agent Freefall's screen tools while Freefall is open and allowed",
+              factory: createFreefallExtension(screenCompanion, () => store.permissionLevel()),
+            },
         {
           name: "pi-gui-thread-orchestration",
           displayName: "Thread orchestration",
@@ -1460,6 +1491,7 @@ app.on("will-quit", () => writeLog("app.quit"));
 
 app.on("before-quit", (event) => {
   freefallCompanion?.stop();
+  builtInScreenDriver?.stop();
   stopNotifications?.();
   stopNotifications = undefined;
   notificationManager = undefined;
