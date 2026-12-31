@@ -39,12 +39,18 @@ export function planSeries(seed) {
   ];
 }
 
-function ready(report) {
+function ready(report, fixture) {
   if (!report) throw new LabError("The fixture stopped reporting.");
   if (report.escaped || !report.visible || !report.focused)
     throw new LabError("The fixture lost focus or visibility.");
+  if (report.page !== fixture.page || report.salt !== fixture.salt)
+    throw new LabError("The fixture changed.");
   return report;
 }
+
+// The dialog can change the layout between trials. Within one trial, every
+// rectangle used to map a pixel or read a receipt must stay put until dispatch.
+const layout = ({ marks, stamp, targets }) => JSON.stringify([marks, stamp, targets]);
 
 function command(view, step) {
   const { x, y } = view.aim(step.target);
@@ -82,14 +88,26 @@ function rejection(line, reply) {
     return "Freefall blocked the command before input.";
 }
 
-export async function runSeries({ home, openPage, seed, onRow = () => {}, timeoutMs = 30_000 }) {
+export function runSeries(settings) {
+  return runSeriesWith(settings, async (home) => {
+    const options = { redact: true };
+    const port = await findFreefall(home, options);
+    const send = (request, ms) => ask(home, port, request, ms, options);
+    const page = await startPage({ series: true });
+    return { send, page };
+  });
+}
+
+// The recording tests supply both endpoints together, with no fallback to a real controller.
+export async function runSeriesWith(
+  { home, openPage, seed, onRow = () => {}, timeoutMs = 30_000 },
+  connect,
+) {
   const plan = planSeries(seed);
-  const options = { redact: true };
-  const port = await findFreefall(home, options);
-  const send = (request, ms) => ask(home, port, request, ms, options);
-  const page = await startPage({ series: true });
+  const { send, page } = await connect(home);
   const start = performance.now();
   const rows = [];
+  let fixture;
   let highestSeq = -1;
   const observe = async (until) => {
     const remaining = Math.ceil(until - performance.now());
@@ -108,20 +126,23 @@ export async function runSeries({ home, openPage, seed, onRow = () => {}, timeou
     return { ...frame, received };
   };
 
+  function beforeInput(report, index, expectedLayout) {
+    ready(report, fixture);
+    if (report.count !== index || report.hit !== (plan[index - 1]?.target ?? null))
+      throw new LabError("Unexpected fixture activity.");
+    if (expectedLayout && layout(report) !== expectedLayout)
+      throw new LabError("The layout changed.");
+    return report;
+  }
+
   // Acquire two independent views before every action. This preparation is outside
   // the measured interval. Abort if the page advances without the runner's command.
   async function prepare(row, index) {
-    const check = (report) => {
-      ready(report);
-      if (report.count !== index || report.hit !== (plan[index - 1]?.target ?? null))
-        throw new LabError("Unexpected fixture activity.");
-      return report;
-    };
     const until = performance.now() + Math.min(6000, timeoutMs);
     let last;
     while (performance.now() < until) {
       const frame = await observe(until);
-      const report = check(page.latest());
+      const report = beforeInput(page.latest(), index, last?.layout);
       if (last && frame.seq === last.seq) {
         await delay(40);
         continue;
@@ -140,21 +161,21 @@ export async function runSeries({ home, openPage, seed, onRow = () => {}, timeou
       }
       if (last) {
         if (last.line !== line) throw new LabError("The target moved.");
-        const now = check(await page.next(1500));
-        if (JSON.stringify(now.targets) !== JSON.stringify(report.targets))
-          throw new LabError("The layout changed.");
+        const now = beforeInput(await page.next(1500), index, last.layout);
+        if (now.n <= report.n) throw new LabError("Missing a newer fixture report.");
         row.beforeSeq = frame.seq;
-        return line;
+        return { line, layout: last.layout, n: now.n };
       }
-      last = { seq: frame.seq, line };
+      last = { seq: frame.seq, line, layout: layout(report) };
       await delay(40);
     }
     throw new LabError("Could not confirm two fresh pictures of the fixture.");
   }
 
   async function trial(row, index) {
-    const line = await prepare(row, index);
-    const before = ready(page.latest());
+    const { line, layout: expectedLayout, n } = await prepare(row, index);
+    const before = beforeInput(page.latest(), index, expectedLayout);
+    if (before.n < n) throw new LabError("The fixture report regressed.");
     const sent = performance.now();
     row.dispatchMs = sent - start;
     const elapsed = () => performance.now() - sent;
@@ -176,7 +197,7 @@ export async function runSeries({ home, openPage, seed, onRow = () => {}, timeou
     const evidence = async () => {
       const deadline = sent + timeoutMs;
       const check = () => {
-        const report = ready(page.latest());
+        const report = ready(page.latest(), fixture);
         if (report.count === index) return;
         row.hit = report.hit;
         row.eventMs = report.receivedMs - sent;
@@ -225,14 +246,16 @@ export async function runSeries({ home, openPage, seed, onRow = () => {}, timeou
     const [ack, visible] = await Promise.allSettled([acknowledge(), evidence()]);
     if (ack.status === "rejected") throw ack.reason;
     if (visible.status === "rejected") throw visible.reason;
-    const final = ready(await page.next(1500));
+    const final = ready(await page.next(1500), fixture);
     if (final.count !== index + 1 || final.hit !== row.target)
       throw new LabError("The fixture changed again.");
   }
 
   try {
     await openPage(page.url);
-    if (!(await page.waitFor(() => true, 15000))) throw new LabError("The fixture did not open.");
+    const first = await page.waitFor(() => true, 15000);
+    if (!first) throw new LabError("The fixture did not open.");
+    fixture = { page: first.page, salt: first.salt };
     let passed = true;
     for (const [index, step] of plan.entries()) {
       const row = {
