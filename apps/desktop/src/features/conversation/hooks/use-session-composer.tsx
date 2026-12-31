@@ -5,6 +5,7 @@ import {
   type KeyboardEvent,
   type MutableRefObject,
   type SetStateAction,
+  useRef,
   useState,
 } from "react";
 import {
@@ -93,6 +94,9 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     });
   };
 
+  // The waiting message whose change was just sent. What is sent before the answer is a new one.
+  const changedMessageIdRef = useRef<string | undefined>(undefined);
+
   const submitComposerDraft = (options: { readonly deliverAs?: "steer" | "followUp" } = {}) => {
     if (!api || !selectedSession) {
       return;
@@ -149,10 +153,17 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     if (submittedIds.size > 0) {
       setSubmittedAttachmentIds(submittedIds);
     }
+    const shownEdit = snapshot?.editingQueuedMessageId;
+    const editing = shownEdit === changedMessageIdRef.current ? undefined : shownEdit;
+    if (editing) changedMessageIdRef.current = editing;
+    const answered = () => {
+      if (editing) changedMessageIdRef.current = undefined;
+      clearSubmittedAttachmentIds(submittedIds);
+    };
     void (async () => {
       const { notSent, draftBefore, selectedSessionId } = await updateSnapshot(setSnapshot, () =>
         api.submitComposer(text, {
-          editing: snapshot?.editingQueuedMessageId,
+          editing,
           ...(selectedSession.status === "running"
             ? { deliverAs: options.deliverAs ?? "followUp" }
             : {}),
@@ -163,13 +174,13 @@ export function useSessionComposer(params: UseSessionComposerParams) {
         if (notSent) returnToBox();
         if (draftBefore) setComposerDraft((since) => withReturnedText(draftBefore, since));
       }
-      clearSubmittedAttachmentIds(submittedIds);
+      answered();
     })().catch(() => {
       if (composerDraftRef.current === "") {
         setComposerDraft(previousDraft);
       }
       sentAnnotations?.undo();
-      clearSubmittedAttachmentIds(submittedIds);
+      answered();
     });
   };
 

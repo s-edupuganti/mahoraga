@@ -3,6 +3,7 @@ import {
   COMPOSER_IMAGE_MAX_BYTES_TOTAL,
   totalComposerImageBytes,
 } from "../../contracts/composer-attachments";
+import { desktopIpc } from "../../contracts/ipc";
 import {
   createNamedThread,
   getDesktopState,
@@ -441,7 +442,7 @@ test("what was cleared since does not come back with a message that was not sent
     await expect(thread.box()).toHaveValue("");
     await thread.box().fill("Later");
     await thread.boxIsSaved("Later");
-    const letDraftsThrough = await thread.holdDrafts();
+    const letDraftsThrough = await thread.holdBack(desktopIpc.updateComposerDraft);
     await thread.box().fill("");
     await thread.goOn();
     await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
@@ -479,7 +480,7 @@ test("what was cleared while the model worked does not come back with the answer
     await expect.poll(thread.asked).toBe(2);
     await thread.box().fill("Later");
     await thread.boxIsSaved("Later");
-    const letDraftsThrough = await thread.holdDrafts();
+    const letDraftsThrough = await thread.holdBack(desktopIpc.updateComposerDraft);
     await thread.box().fill("");
     answer();
     await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");

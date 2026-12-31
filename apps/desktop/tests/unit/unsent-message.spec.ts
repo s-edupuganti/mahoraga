@@ -32,8 +32,9 @@ const ids = (attachments: readonly { readonly id: string }[]) => attachments.map
 /** A thread's box in the main process. Each `on` runs while the app waits for that. */
 function box(on: {
   readonly opening?: () => void;
-  readonly sending?: () => void;
-  readonly queueing?: () => void;
+  readonly sending?: () => void | Promise<void>;
+  readonly queueing?: () => void | Promise<void>;
+  readonly holding?: () => void | Promise<void>;
   readonly saving?: () => void;
   readonly telling?: () => void;
   readonly status?: "idle" | "running";
@@ -67,17 +68,17 @@ function box(on: {
     driver: {
       sendUserMessage: async () => on.sending?.(),
       holdQueuedMessage: async (_ref: unknown, messageId: string, held: boolean) => {
-        const found = waiting.some(({ id }) => id === messageId);
+        if (on.holding) await on.holding();
         waiting = waiting.map(({ held: before, ...message }) =>
           (message.id === messageId ? held : before) ? { ...message, held: true } : message,
         );
-        return found;
+        return waiting.find(({ id }) => id === messageId);
       },
       changeQueuedMessages: async (
         _ref: unknown,
         change: (all: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
       ) => {
-        on.queueing?.();
+        if (on.queueing) await on.queueing();
         waiting = change(waiting);
       },
     },
@@ -319,7 +320,10 @@ test("a page that did not know of the change yet sends its own text, and changes
 test("a page that did not know yet that a change was given up sends nothing", async () => {
   const thread = await changing();
   await thread.owner.cancelQueuedComposerEdit(sessionRef);
-  await thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" });
+  // The page has the text again, and the person can send it or not.
+  expect(
+    await thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" }),
+  ).toMatchObject({ notSent: true });
   expect(thread.waiting()).toEqual(["Mine", "Other"]);
   expect(thread.drafts.get(key)).toBe("Draft");
 });
@@ -332,3 +336,62 @@ test("a message that is just being sent is not changed, and the person is told",
   expect(thread.waiting()).toEqual(["Mine"]);
   expect(thread.editing()).toBeUndefined();
 });
+
+test("a message is changed as it is by now, also if the app was not told of that yet", async () => {
+  const thread = await changing();
+  const answer = thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" });
+  await thread.owner.editQueuedComposerMessage(sessionRef, "Mine");
+  await answer;
+  expect(thread.waiting()).toEqual(["Changed*", "Other"]);
+  expect(thread.drafts.get(key)).toBe("Changed");
+});
+
+test("a message that comes back is not mixed with a waiting one that is being changed by then", async () => {
+  let fails: () => void = () => undefined;
+  const thread = box({
+    waiting: ["Mine"],
+    sending: () => new Promise((_resolve, reject) => (fails = () => reject(new Error("no room")))),
+  });
+  thread.drafts.set(key, "Second");
+  thread.attachments.set(key, [picture("a")]);
+  const answer = thread.owner.submitComposer(sessionRef, "Second");
+  await expect.poll(() => thread.saved.length).toBe(1);
+  thread.drafts.set(key, "Draft");
+  await thread.owner.editQueuedComposerMessage(sessionRef, "Mine");
+  fails();
+  // The page must not put it into its box either.
+  expect(await answer).not.toHaveProperty("notSent");
+  expect(thread.drafts.get(key)).toBe("Mine");
+  expect(thread.attachments.get(key)).toEqual([]);
+  await thread.owner.cancelQueuedComposerEdit(sessionRef);
+  expect(thread.drafts.get(key)).toBe("Second\n\nDraft");
+  expect(ids(thread.attachments.get(key)!)).toEqual(["a"]);
+});
+
+for (const when of ["before", "after"] as const)
+  test(`a change that is not taken is not lost ${when} the next one begins`, async () => {
+    let [queueing, holding] = [async () => {}, async () => {}];
+    const thread = await changing({ queueing: () => queueing(), holding: () => holding() });
+    let fails: () => void = () => undefined;
+    queueing = () =>
+      new Promise((_resolve, reject) => (fails = () => reject(new Error("no room"))));
+    const answer = thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" });
+    await expect.poll(() => thread.drafts.has(key)).toBe(false);
+    if (when === "before") {
+      holding = async () => {
+        holding = async () => {};
+        fails();
+        await answer;
+      };
+    }
+    await thread.owner.editQueuedComposerMessage(sessionRef, "Other");
+    fails();
+    const goesOn = when === "before";
+    expect((await answer).notSent).toBe(goesOn || undefined);
+    expect(thread.waiting()).toEqual(goesOn ? ["Mine*", "Other"] : ["Mine", "Other*"]);
+    expect(thread.drafts.get(key)).toBe(goesOn ? "Changed" : "Other");
+    await thread.owner.cancelQueuedComposerEdit(sessionRef);
+    expect(thread.waiting()).toEqual(["Mine", "Other"]);
+    expect(thread.drafts.get(key)).toBe(goesOn ? "Draft" : "Changed\n\nDraft");
+    expect(ids(thread.attachments.get(key)!)).toEqual(["a"]);
+  });

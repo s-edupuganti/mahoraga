@@ -28,12 +28,13 @@ async function working(t: TestContext, extension?: ExtensionFactory) {
 }
 
 /** A thread whose turn is over, though not for the app, until `settling` is released. */
-async function settling(t: TestContext) {
+async function settling(t: TestContext, extension?: ExtensionFactory) {
   const [settling, starting] = [pause(t), pause(t)];
   let hold = false;
   const thread = await setUp(t, (pi) => {
     pi.on("agent_settled", () => (hold ? settling.here() : undefined));
     pi.on("before_agent_start", ({ prompt }) => (prompt === "A" ? starting.here() : undefined));
+    return extension?.(pi);
   });
   assert.equal(await thread.send("First"), "sent");
   hold = true;
@@ -78,7 +79,7 @@ await test("a message is not sent while a person changes it, and then once, as i
   const { queue, hold, end, idle, asked, waiting } = await working(t);
   await queue("A", { id: "a" });
   await queue("B", { id: "b" });
-  assert.equal(await hold("a"), true);
+  assert.equal((await hold("a"))?.text, "A");
   await end();
   // The others go on.
   assert.deepEqual(asked.at(-1), ["First", "Second", "B"]);
@@ -95,7 +96,7 @@ await test("a message that is not changed after all is sent as it was, in its pl
   await queue("A", { id: "a" });
   await queue("B", { id: "b" });
   await hold("a");
-  assert.equal(await letGo("a"), true);
+  assert.equal((await letGo("a"))?.text, "A");
   await end();
   assert.deepEqual(asked.at(-1), ["First", "Second", "A", "B"]);
 });
@@ -107,7 +108,7 @@ await test("a message cannot be changed or removed any more while it is being se
   thread.settling.release();
   await starting.arrived;
   assert.deepEqual(thread.waiting(), ["A"]);
-  assert.equal(await hold("a"), false);
+  assert.equal(await hold("a"), undefined);
   assert.equal(await remove("a"), false);
   starting.release();
   assert.equal(await second, "sent");
@@ -128,7 +129,7 @@ await test("a message cannot be changed or removed any more once Pi took it", as
   answer.release();
   await taking.arrived;
   assert.deepEqual(waiting(), ["A"]);
-  assert.equal(await hold("a"), false);
+  assert.equal(await hold("a"), undefined);
   assert.equal(await remove("a"), false);
   await queue("B", { id: "b" });
   taking.release();
@@ -227,7 +228,7 @@ await test("a Stop leaves the message that a person is changing, and does not se
   answer.release();
   await Promise.all([stopped, second]);
   assert.deepEqual(waiting(), ["A"]);
-  assert.equal(await letGo("a"), true);
+  assert.equal((await letGo("a"))?.text, "A");
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(asked.length, 2);
   await queue("A, changed", { id: "a" });
@@ -235,4 +236,44 @@ await test("a Stop leaves the message that a person is changing, and does not se
   await idle();
   assert.deepEqual(asked.at(-1), ["First", "Second", "A, changed"]);
   assert.deepEqual(waiting(), []);
+});
+
+await test("a waiting message is not sent to another thread that an extension opens instead", async (t) => {
+  const thread = await settling(t, (pi) => {
+    pi.registerCommand("fresh", {
+      handler: async (_args, ctx) => {
+        await ctx.newSession();
+      },
+    });
+  });
+  const { queue, refuseNextMessage, returned, waiting, errors, started } = thread;
+  await queue("A", { id: "a" });
+  refuseNextMessage();
+  thread.starting.release();
+  thread.settling.release();
+  await until(() => returned.length > 0);
+  const before = errors.length;
+  assert.equal(await thread.send("/fresh"), "sent");
+  assert.equal((await thread.listed()).length, 2);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  // It is there to be sent or removed, as the person likes.
+  assert.deepEqual(waiting(), ["A"]);
+  assert.deepEqual(started, ["A"]);
+  assert.equal(errors.length, before);
+});
+
+await test("a message that an extension takes for itself waits no more, nor does it stop the next", async (t) => {
+  const thread = await settling(t, (pi) => {
+    pi.on("input", ({ text }) => (text === "Taken" ? { action: "handled" } : undefined));
+  });
+  await thread.queue("Taken", { id: "taken" });
+  await thread.queue("B", { id: "b" });
+  thread.settling.release();
+  assert.equal(await thread.second, "sent");
+  const idle = () => thread.snapshot()?.status === "idle" && thread.waiting().length === 0;
+  await until(() => thread.asked.length === 3 && idle());
+  assert.deepEqual(thread.asked.at(-1), ["First", "Second", "B"]);
+  assert.deepEqual(thread.started, ["B"]);
+  await thread.queue("Taken", { id: "taken" });
+  await until(idle);
 });

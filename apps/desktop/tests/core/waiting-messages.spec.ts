@@ -5,7 +5,8 @@ import {
   runOrchestrationRuntimeTool,
   selectSession,
 } from "../helpers/electron-app";
-import { idle, LONG, openThread, THREAD } from "../helpers/small-disk-thread";
+import { desktopIpc } from "../../contracts/ipc";
+import { holds, idle, LONG, openThread, THREAD } from "../helpers/small-disk-thread";
 
 test.skip(process.platform !== "darwin", "Uses a small disk image");
 test.setTimeout(90_000);
@@ -261,6 +262,63 @@ test("a Stop and a restart keep the message that is being changed, and the draft
     await expect(thread.attached()).toHaveCount(2);
   } finally {
     thread.answer();
+    await thread.close();
+  }
+});
+
+test("what is sent right after a changed message is a message of its own", async () => {
+  const thread = await working();
+  try {
+    await thread.add("Third");
+    await thread.edit("Third");
+    const letThrough = await thread.holdBack(desktopIpc.submitComposer);
+    await thread.box().fill("Third, changed");
+    await thread.box().press("Enter");
+    await expect(thread.box()).toHaveValue("");
+    await thread.box().fill("Fourth");
+    await thread.box().press("Enter");
+    await letThrough();
+    await expect(thread.waiting()).toHaveText([/^Third, changed/, /^Fourth/]);
+    await expect(thread.box()).toHaveValue("");
+    thread.answer();
+    await thread.settle(4);
+    expect(thread.told()).toEqual(["First", "Second", "Third, changed", "Fourth"]);
+  } finally {
+    thread.answer();
+    await thread.close();
+  }
+});
+
+test("a message that was not sent is not mixed with the waiting one that is changed by then", async () => {
+  const thread = await openThread({ extension: holds("before_agent_start") });
+  const waiting = thread.window().getByTestId("queued-composer-message");
+  try {
+    await thread.askFirst();
+    await thread.allowMessages(false);
+    await thread.hold();
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByRole("button", { name: "Stop" })).toBeVisible();
+    await thread.box().fill("Third");
+    await thread.box().press("Enter");
+    await expect(waiting).toHaveText([/^Third/]);
+    await thread.box().fill("Draft");
+    await thread.boxIsSaved("Draft");
+    await waiting.getByRole("button", { name: "Edit" }).click();
+    await expect(thread.box()).toHaveValue("Third");
+    await thread.goOn();
+    await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expect(thread.box()).toHaveValue("Third");
+
+    await thread.allowMessages(true);
+    await thread.box().fill("Third, changed");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    expect(thread.told()).toEqual(["First", "Third, changed"]);
+    await expect(thread.box()).toHaveValue("Second\n\nDraft");
+    await expect(waiting).toHaveCount(0);
+    await expect(thread.rows()).toHaveText([/First$/, /Third, changed$/]);
+  } finally {
     await thread.close();
   }
 });

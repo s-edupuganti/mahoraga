@@ -34,6 +34,7 @@ import {
 import {
   cloneComposerAttachments,
   makeActivityItem,
+  mergeQueuedComposerMessages,
   previewFromTranscript,
   toSessionAttachments,
   toTranscriptAttachments,
@@ -351,14 +352,19 @@ async function editQueuedComposerMessage(
     return store.emit();
   }
 
-  const message = store
-    .getQueuedComposerMessages(sessionRef)
-    .find((entry) => entry.id === messageId);
+  // As the driver has it: a change that was just made may not have been told here yet.
+  const held = await store.driver.holdQueuedMessage(sessionRef, messageId, true);
+  const [message] = mergeQueuedComposerMessages(
+    store.getQueuedComposerMessages(sessionRef),
+    held && [held],
+  );
   if (!message) {
-    return store.emit();
-  }
-  if (!(await store.driver.holdQueuedMessage(sessionRef, messageId, true))) {
     return store.withSessionError(sessionRef, BEING_SENT);
+  }
+  if (store.getQueuedComposerEditState(sessionRef)) {
+    // The change before this one was not taken, and goes on.
+    await store.driver.holdQueuedMessage(sessionRef, messageId, false);
+    return store.emit();
   }
 
   const key = sessionKey(sessionRef);
@@ -509,38 +515,56 @@ async function saveWhenPossible(store: ComposerStore, key: string): Promise<void
   });
 }
 
-/** Puts back what the box had, in front of what came there since. Doing it again changes nothing. */
+/**
+ * Puts back what the box had, in front of what came there since. Doing it again changes nothing.
+ * While the box has another waiting message to be changed, it is kept for after that instead, and
+ * the answer is false.
+ */
 function putInFront(
   store: ComposerStore,
-  key: string,
+  sessionRef: SessionRef,
   text: string,
   attachments: readonly ComposerAttachment[],
-): void {
+  editing?: string,
+): boolean {
+  const key = sessionKey(sessionRef);
   const { composerAttachmentsBySession: boxes, composerDraftsBySession: drafts } =
     store.conversationState;
+  const inFrontOf = (others: readonly ComposerAttachment[]) => [
+    ...cloneComposerAttachments(attachments),
+    ...others.filter(({ id }) => !attachments.some((each) => each.id === id)),
+  ];
+  const editState = store.getQueuedComposerEditState(sessionRef);
+  if (editState && editState.messageId !== editing) {
+    store.setQueuedComposerEditState(sessionRef, {
+      ...editState,
+      restoreDraft: withReturnedText(text, editState.restoreDraft),
+      restoreAttachments: inFrontOf(editState.restoreAttachments),
+    });
+    return false;
+  }
   const draft = withReturnedText(text, drafts.get(key) ?? "");
   if (draft) drafts.set(key, draft);
-  if (attachments.length === 0) return;
-  takeAttachments(store, key, attachments);
-  boxes.set(key, [...cloneComposerAttachments(attachments), ...(boxes.get(key) ?? [])]);
+  if (attachments.length > 0) boxes.set(key, inFrontOf(boxes.get(key) ?? []));
+  return true;
 }
 
-/** Puts a message that nobody has back into its thread's box. */
+/** Puts a message that nobody has back into its thread's box, to be changed on if it waited. */
 async function returnToBox(
   store: ComposerStore,
   sessionRef: SessionRef,
   text: string,
   attachments: readonly ComposerAttachment[],
   error: unknown,
+  editing?: string,
 ): Promise<SubmittedState> {
-  const key = sessionKey(sessionRef);
-  putInFront(store, key, text, attachments);
-  if (attachments.length > 0) await saveWhenPossible(store, key);
+  putInFront(store, sessionRef, text, attachments, editing);
+  if (attachments.length > 0) await saveWhenPossible(store, sessionKey(sessionRef));
   const state = await store.withSessionError(sessionRef, error);
   // Meanwhile a window that did not know of it yet can have saved its box without it.
-  putInFront(store, key, text, []);
+  const inBox = putInFront(store, sessionRef, text, [], editing);
   store.schedulePersistUiState();
-  return { ...state, notSent: true };
+  return inBox ? { ...state, notSent: true } : state;
 }
 
 async function submitComposerToSession(
@@ -574,7 +598,7 @@ async function submitComposerToSession(
 
   if (slashCommand?.source !== "extension" && options.editing !== editingState?.messageId) {
     // Sent from a page that did not know yet that a change had ended, or begun.
-    if (!editingState) return store.emit();
+    if (!editingState) return { ...store.emit(), notSent: true };
     attachments = editingState.restoreAttachments;
     store.setQueuedComposerEditState(sessionRef, undefined);
     store.setComposerDraftForSession(sessionRef, "", "queued-message-edit");
@@ -591,9 +615,8 @@ async function submitComposerToSession(
   let sent = false;
   let draftBefore = "";
   const answer = (state: DesktopAppState): SubmittedState => {
-    if (!draftBefore) return state;
-    // Meanwhile the page can have saved its box without it.
-    putInFront(store, key, draftBefore, []);
+    // Again, as meanwhile the page can have saved its box without it.
+    if (!draftBefore || !putInFront(store, sessionRef, draftBefore, [])) return state;
     store.schedulePersistUiState();
     return { ...state, draftBefore };
   };
@@ -637,7 +660,7 @@ async function submitComposerToSession(
       }
       if (editingState) {
         draftBefore = editingState.restoreDraft;
-        putInFront(store, key, draftBefore, editingState.restoreAttachments);
+        putInFront(store, sessionRef, draftBefore, editingState.restoreAttachments);
       }
       if (!options.leaveBox) await saveAttachments(store, key);
       return answer(
@@ -684,13 +707,18 @@ async function submitComposerToSession(
         "command",
       );
     }
-    if (editingState) {
-      store.setQueuedComposerEditState(sessionRef, editingState);
-    }
     if (options.leaveBox) {
       return { ...(await store.withSessionError(sessionRef, error)), notSent: true };
     }
-    return returnToBox(store, sessionRef, textInput, attachments, error);
+    if (editingState && !store.getQueuedComposerEditState(sessionRef)) {
+      store.setQueuedComposerEditState(sessionRef, editingState);
+    } else if (editingState) {
+      // Another one is being changed by now. This one waits as it was, and its new text is kept.
+      const { messageId, restoreDraft, restoreAttachments } = editingState;
+      putInFront(store, sessionRef, restoreDraft, restoreAttachments);
+      await store.driver.holdQueuedMessage(sessionRef, messageId, false).catch(() => undefined);
+    }
+    return returnToBox(store, sessionRef, textInput, attachments, error, editingState?.messageId);
   }
 }
 

@@ -5,7 +5,6 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
-import { desktopIpc } from "../../contracts/ipc";
 import {
   createNamedThread,
   getDesktopState,
@@ -167,25 +166,28 @@ export async function openThread({
       await stubNextOpenDialog(app, files);
       await window.getByRole("button", { name: "Attach files" }).click();
     },
-    /** From now on the app is told of no change in the box, until the returned function is called. */
-    holdDrafts: async () => {
+    /**
+     * From now on the app is told nothing of this kind by the page, until the returned function is
+     * called.
+     */
+    holdBack: async (channel: string) => {
       await app.electronApp.evaluate(({ ipcMain }, channel) => {
         type Handler = (...args: unknown[]) => unknown;
         const handlers = (ipcMain as typeof ipcMain & { _invokeHandlers?: Map<string, Handler> })
           ._invokeHandlers;
         const original = handlers?.get(channel);
         if (!original) throw new Error(`Nobody handles ${channel}`);
-        const hooks = globalThis as { __letDraftsThrough?: () => void };
-        const released = new Promise<void>((resolve) => (hooks.__letDraftsThrough = resolve));
+        const hooks = globalThis as { __letThrough?: () => void };
+        const released = new Promise<void>((resolve) => (hooks.__letThrough = resolve));
         ipcMain.removeHandler(channel);
         ipcMain.handle(channel, async (...args) => {
           await released;
           return original(...args);
         });
-      }, desktopIpc.updateComposerDraft);
+      }, channel);
       return () =>
         app.electronApp.evaluate(() => {
-          (globalThis as { __letDraftsThrough?: () => void }).__letDraftsThrough?.();
+          (globalThis as { __letThrough?: () => void }).__letThrough?.();
         });
     },
     /** The box once it is on the disk, so that a full one does not lose what was typed. */

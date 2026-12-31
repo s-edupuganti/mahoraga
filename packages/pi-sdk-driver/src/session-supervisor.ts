@@ -1219,6 +1219,7 @@ export class SessionSupervisor {
       } else {
         // One that waited, joined this turn and could not be saved.
         let lost: SessionQueuedMessage | undefined;
+        let began = false;
         // Begun a moment later, so that `prompt` is there also if pi starts the turn at once.
         const prompt = Promise.resolve().then(() =>
           sendOnce(
@@ -1226,6 +1227,7 @@ export class SessionSupervisor {
             promptText,
             { ...(images && images.length > 0 ? { images } : {}), source: "interactive" },
             () => {
+              began = true;
               record.startedPrompt = prompt;
             },
             (message) => {
@@ -1235,6 +1237,11 @@ export class SessionSupervisor {
         );
         try {
           await prompt;
+          if (!began) {
+            // An extension took the message for itself, and there is no turn that ends.
+            record.runningRunId = undefined;
+            record.status = "idle";
+          }
         } finally {
           record.startedPrompt = undefined;
           record.promptStarting = false;
@@ -1246,6 +1253,10 @@ export class SessionSupervisor {
           // pi's agent_settled arrives inside prompt(), while the send still counted as busy.
           this.whenIdle(record);
           if (lost) await this.returnQueuedMessage(record, lost);
+        }
+        if (!began) {
+          await this.tryPersistSnapshot(record);
+          await this.emit(record, sessionUpdatedEvent(record));
         }
       }
 
@@ -1337,15 +1348,15 @@ export class SessionSupervisor {
     sessionRef: SessionRef,
     messageId: string,
     held: boolean,
-  ): Promise<boolean> {
+  ): Promise<SessionQueuedMessage | undefined> {
     const record = await this.ensureRecord(sessionRef);
-    let found = false;
+    let found: SessionQueuedMessage | undefined;
     await this.changeQueue(record, (waiting) =>
       waiting.map((message) => {
         if (message.id !== messageId) return message;
-        found = true;
         const { held: _held, ...free } = message;
-        return held ? { ...free, held } : free;
+        found = held ? { ...free, held } : free;
+        return found;
       }),
     );
     if (!held) this.startQueuedMessageWhenIdle(record);
@@ -1496,8 +1507,11 @@ export class SessionSupervisor {
           throw error;
         } finally {
           if (record.startingQueuedMessage === starting) record.startingQueuedMessage = undefined;
-          // An extension can take a message, and then pi starts none.
-          record.queuedMessages = record.queuedMessages.filter((message) => message !== starting);
+          if (record.queuedMessages.includes(starting)) {
+            // An extension took it for itself, so pi never started it.
+            record.queuedMessages = record.queuedMessages.filter((message) => message !== starting);
+            await this.emit(record, sessionUpdatedEvent(record));
+          }
         }
       })
       .catch((error: unknown) => {
@@ -2192,6 +2206,8 @@ export class SessionSupervisor {
       this.records.delete(previousKey);
       record.ref = nextRef;
       record.stoppedReplyId = targetStoppedReplyId;
+      // What waits was written for the thread that was left, so it is not sent here by itself.
+      record.queuedStartFailed = true;
       this.records.set(nextKey, record);
     }
 

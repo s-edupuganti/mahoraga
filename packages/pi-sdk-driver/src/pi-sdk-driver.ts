@@ -90,7 +90,11 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.sendUserMessage(sessionRef, input);
   }
 
-  holdQueuedMessage(sessionRef: SessionRef, messageId: string, held: boolean): Promise<boolean> {
+  holdQueuedMessage(
+    sessionRef: SessionRef,
+    messageId: string,
+    held: boolean,
+  ): Promise<SessionQueuedMessage | undefined> {
     return this.supervisor.holdQueuedMessage(sessionRef, messageId, held);
   }
 
