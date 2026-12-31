@@ -169,6 +169,7 @@ async function start(mcp = "", halfWay = () => {}) {
   const refuse = () => Promise.reject(new Error("Nothing here opens or closes Freefall"));
   const companion = new FreefallCompanion({
     ...createFreefallHost({ home: root, appPath }),
+    readReadiness: () => ({ screenRecording: true, accessibility: true, microphone: false }),
     isRunning: () => Promise.resolve(mac.running),
     launch: refuse,
     quit: refuse,
