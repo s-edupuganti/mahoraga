@@ -26,6 +26,7 @@ import {
 const ACT = `mcp__${SCREEN_MCP_SERVER_NAME}__freefall_act`;
 const RECEIVER = join(__dirname, "lost-action-receiver.mjs");
 const THREAD = "Lost action";
+const OTHER_THREAD = "Another thread";
 const DRAFT = "Not sent yet";
 const WAITING = ", stopped while it waits";
 const TOLD = ", stopped once the model was told";
@@ -305,7 +306,7 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
 
         await createNamedThread(window, THREAD);
         // Its connection is newer than the one that takes the actions.
-        await createNamedThread(window, "Another thread");
+        await createNamedThread(window, OTHER_THREAD);
         await selectSession(window, THREAD);
         await screenIs(true);
         await watchRows(window);
@@ -383,12 +384,17 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
           expect(await actions()).toEqual(sent.map(actionIn));
           expect(lost).not.toContain(await connectionOf(action));
         });
+        // The app opens with the last thread. This one's rows must wait until they are watched.
+        await selectSession(window, OTHER_THREAD);
+        await expect(rowsIn(window)).toHaveCount(0);
       } finally {
         await first.close();
       }
       const second = await launch();
       try {
         const window = await second.firstWindow();
+        await expect(window.locator(".chat-header__title")).toHaveText(OTHER_THREAD);
+        await expect(rowsIn(window)).toHaveCount(0);
         await watchRows(window);
         await selectSession(window, THREAD);
         const half = Math.ceil(rows.length / 2);
@@ -399,7 +405,8 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
           pane.scrollTop = 0;
         });
         await expectRows(window, "first", half);
-        const before = sent.slice(0, -1).map(actionIn);
+        const [good, ...before] = sent.map(actionIn).reverse();
+        expect(await everDone(window, good ?? "")).not.toEqual([]);
         expect(await everDone(window, "codemode", ...before)).toEqual([]);
       } finally {
         await second.close();
