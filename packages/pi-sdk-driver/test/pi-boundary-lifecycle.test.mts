@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, SessionManager } from "@earendil-works/pi-coding-agent";
 import type {
   AgentSessionEvent,
   AgentSessionRuntime,
@@ -1913,6 +1913,80 @@ for (const change of ["close", "delete", "redirect"]) {
   );
 }
 
+for (const phase of ["authentication", "provisional repair", "model hook", "missing token"]) {
+  await test(
+    "a retired model choice rejects a lease takeover during " + phase,
+    { timeout: 15000 },
+    async (t) => {
+      const entered = gate(),
+        resume = gate();
+      const pause = async () => {
+        entered.release();
+        await resume.promise;
+      };
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        (pi) => {
+          pi.on("model_select", async (event) => {
+            if (event.source === "set" && (phase === "model hook" || phase === "missing token"))
+              await pause();
+          });
+        },
+        (catalog) => (storage = catalog),
+      );
+      const file = h.currentSession().sessionManager.getSessionFile()!;
+      await retire(h);
+      await h.driver.unarchiveSession(h.ref);
+      if (phase === "authentication") {
+        const auth = ModelRegistry.prototype.getApiKeyAndHeaders;
+        t.mock.method(
+          ModelRegistry.prototype,
+          "getApiKeyAndHeaders",
+          async function (this: ModelRegistry, ...args: Parameters<typeof auth>) {
+            const result = await auth.apply(this, args);
+            await pause();
+            return result;
+          },
+        );
+      } else if (phase === "provisional repair") {
+        const get = storage.sessions.getSession;
+        t.mock.method(storage.sessions, "getSession", async (...args: Parameters<typeof get>) => {
+          const row = await get(...args);
+          if (
+            args[1]?.fresh &&
+            SessionManager.open(file).buildSessionContext().model?.modelId === "other"
+          )
+            await pause();
+          return row;
+        });
+      }
+      const changing = h.driver.setSessionModel(h.ref, {
+        provider: "boundary-test",
+        modelId: "other",
+      });
+      try {
+        await Promise.race([entered.promise, changing.then(() => assert.fail("did not pause"))]);
+        const path = file + ".lease";
+        const owner = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+        const foreign = JSON.stringify({
+          ...owner,
+          token: phase === "missing token" ? undefined : "another writer",
+        });
+        await writeFile(path, foreign);
+        const before = await readFile(file, "utf8");
+        resume.release();
+        await assert.rejects(changing, /lease|changed/);
+        assert.equal(await readFile(file, "utf8"), before, "no commit or repair after takeover");
+        assert.equal(await readFile(path, "utf8"), foreign, "the new writer keeps its lease");
+      } finally {
+        resume.release();
+      }
+    },
+  );
+}
+
 await test(
   "a retired model choice cannot commit into a replaced file",
   { timeout: 15000 },
@@ -2102,14 +2176,15 @@ await test(
   },
 );
 
-for (const phase of ["retire", "reopen", "during completion", "switch"]) {
+for (const phase of ["retire", "reopen", "during completion", "switch", "switch failure"]) {
   await test(
     `slow event subscriber preserves current session state (${phase})`,
     { timeout: 15_000 },
     async (t) => {
       const h = await fixture(
         t,
-        (model) => response(model, "First reply"),
+        (model) =>
+          response(model, "First reply", phase === "switch failure" ? "Failed reply" : undefined),
         (pi) => {
           pi.registerCommand("fresh-thread", {
             description: "Start a fresh session",
@@ -2125,7 +2200,12 @@ for (const phase of ["retire", "reopen", "during completion", "switch"]) {
       const record = [...supervisor.records.values()][0]!;
       const entered = gate(),
         release = gate();
-      const waitFor = phase === "during completion" ? "runCompleted" : "assistantDelta";
+      const waitFor =
+        phase === "switch failure"
+          ? "runFailed"
+          : phase === "during completion"
+            ? "runCompleted"
+            : "assistantDelta";
       const stop = h.driver.subscribe(h.ref, async (event) => {
         if (event.type === waitFor) {
           entered.release();
@@ -2136,15 +2216,29 @@ for (const phase of ["retire", "reopen", "during completion", "switch"]) {
       const unsubscribe = h.driver.subscribe(h.ref, (event) => {
         seen.push(event);
       });
+      const switched = phase.startsWith("switch");
+      const late: SessionDriverEvent[] = [];
+      const listener = (event: SessionDriverEvent) => {
+        late.push(event);
+      };
+      const disconnect = h.driver.subscribe(h.ref, listener);
       try {
         await h.driver.sendUserMessage(h.ref, { text: "Original" });
         await entered.promise;
         const queued = record.eventQueue;
-        if (phase === "switch") {
+        if (switched) {
           await h.driver.sendUserMessage(h.ref, { text: "/fresh-thread" });
           const next = { ...h.ref, sessionId: h.currentSession().sessionId };
           assert.notEqual(next.sessionId, h.ref.sessionId);
           t.after(() => h.driver.closeSession(next));
+          disconnect();
+          t.after(h.driver.subscribe(next, listener));
+          t.after(
+            h.driver.subscribe(next, (event) => {
+              late.push(event);
+            }),
+          );
+          late.length = 0;
         } else if (phase === "retire") {
           await retire(h);
         } else {
@@ -2156,8 +2250,22 @@ for (const phase of ["retire", "reopen", "during completion", "switch"]) {
         seen.length = 0;
         release.release();
         await queued;
-        if (phase === "switch") {
-          assert.ok(!seen.some((event) => event.sessionRef.sessionId === h.ref.sessionId));
+        if (switched) {
+          assert.ok(!late.some((event) => event.sessionRef.sessionId === h.ref.sessionId));
+          const run = seen.filter((event) => event.sessionRef.sessionId === h.ref.sessionId);
+          // The old run must finish in order. It cannot refresh the destination's UI.
+          assert.deepEqual(
+            run.map((event) => event.type),
+            phase === "switch failure"
+              ? ["runFailed"]
+              : [
+                  "assistantDelta",
+                  "assistantMessageEnded",
+                  "assistantMessagePersisted",
+                  "runCompleted",
+                ],
+          );
+          for (const event of run) assert.equal(event.runId, h.initialRunId());
           return;
         }
         const snapshots = seen.filter(
@@ -2172,6 +2280,7 @@ for (const phase of ["retire", "reopen", "during completion", "switch"]) {
         }
       } finally {
         release.release();
+        disconnect();
         stop();
         unsubscribe();
         await record.eventQueue;

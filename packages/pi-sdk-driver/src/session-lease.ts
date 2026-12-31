@@ -332,7 +332,13 @@ export async function refreshLeaseFile(
 export async function releaseLeaseFile(leasePath: string, self: LeaseIdentity): Promise<void> {
   await withTakeoverGuard(leasePath, async () => {
     const snapshot = await readLeaseSnapshot(leasePath);
-    if (snapshot && isSameHolder(snapshot.info, self)) {
+    // Acquisition writes our token even when adopting an older lease. Once
+    // tokened, never remove a replacement on PID and hostname alone.
+    if (
+      snapshot &&
+      (!self.token || snapshot.info.token === self.token) &&
+      isSameHolder(snapshot.info, self)
+    ) {
       await removeLeaseFile(leasePath);
     }
   });

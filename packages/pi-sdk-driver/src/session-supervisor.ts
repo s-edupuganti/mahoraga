@@ -2011,7 +2011,10 @@ export class SessionSupervisor {
       throw new Error(`Unknown session ${sessionKey(sessionRef)}.`);
     }
 
-    record.listeners.add(listener);
+    // A callback can be subscribed again on a new thread. Keep each
+    // subscription distinct from queued work belonging to the old one.
+    const subscribed: SessionEventListener = (event) => listener(event);
+    record.listeners.add(subscribed);
     void Promise.resolve(listener(sessionUpdatedEvent(record))).catch(() => {});
     this.replayExtensionUiState(record, listener);
     for (const request of record.undeliveredLoadNotices.splice(0)) {
@@ -2021,8 +2024,9 @@ export class SessionSupervisor {
     }
 
     return () => {
+      record.listeners.delete(subscribed);
       for (const currentRecord of this.records.values()) {
-        currentRecord.listeners.delete(listener);
+        currentRecord.listeners.delete(subscribed);
       }
     };
   }
@@ -2144,6 +2148,7 @@ export class SessionSupervisor {
       const current = await this.catalogs.sessions.getSession(sessionRef, { fresh: true });
       const id = await readSessionFileId(sessionFile);
       const file = await stat(sessionFile);
+      await this.checkWriterLease(leasePath);
       if (
         !original ||
         original.dev !== file.dev ||
@@ -2157,8 +2162,7 @@ export class SessionSupervisor {
         // A manual close cancels the choice, but not the repair of Pi's
         // provisional seed while this opener still owns the same file.
         (existing.manualClose !== manualClose && purpose !== "restore") ||
-        existing.retiredSelection !== selection ||
-        !this.heldLeasePaths.has(leasePath)
+        existing.retiredSelection !== selection
       )
         throw new Error("The thread changed while selecting a model.");
     };
@@ -2409,6 +2413,20 @@ export class SessionSupervisor {
 
   private getLeaseIdentity(): Promise<LeaseIdentity> {
     return (this.leaseIdentity ??= this.readMachineId().then(currentLeaseIdentity));
+  }
+
+  // The heartbeat can lag a takeover during authentication or a model hook.
+  // A lease we just acquired must still carry our token, even on the same host.
+  private async checkWriterLease(path: string) {
+    const self = await this.getLeaseIdentity();
+    const owner = await readLeaseSnapshot(path);
+    if (
+      !this.heldLeasePaths.has(path) ||
+      !owner ||
+      owner.info.token !== self.token ||
+      !isSameHolder(owner.info, self)
+    )
+      throw new Error("The archived thread lost its writer lease.");
   }
 
   private async leaseStaleness(): Promise<LeaseStalenessOptions> {
@@ -2799,17 +2817,13 @@ export class SessionSupervisor {
   ) {
     const current = await this.catalogs.sessions.getSession(target.ref, { fresh: true });
     await verifyRetiredFile(target.ref, file);
-    const lease = sessionLeasePath(file);
-    const owner = await readLeaseSnapshot(lease);
-    if (!owner || !isSameHolder(owner.info, await this.getLeaseIdentity()))
-      throw new Error("The archived thread lost its writer lease.");
+    await this.checkWriterLease(sessionLeasePath(file));
     this.checkSwitchOwner(target);
     if (
       !target.closed ||
       !target.retiredSelection ||
       target.sessionFile !== file ||
       current?.sessionFilePath !== file ||
-      !this.heldLeasePaths.has(lease) ||
       (manager && manager.getSessionFile() !== file)
     )
       throw new Error("The archived thread changed during the switch.");
@@ -3378,6 +3392,7 @@ export class SessionSupervisor {
     // reopen of the same record. Deliver events in order, but only the
     // runtime that queued them may persist a snapshot.
     const { session, sessionFile, ref } = record;
+    const listeners = [...record.listeners];
     record.eventQueue = chainRecoveringEventQueue(
       record.eventQueue,
       async () => {
@@ -3397,7 +3412,7 @@ export class SessionSupervisor {
           }
         }
         for (const event of events) {
-          await this.emit(record, event, { session, sessionFile });
+          await this.emit(record, event, { session, sessionFile, listeners });
         }
       },
       (error) => {
@@ -3767,7 +3782,9 @@ export class SessionSupervisor {
   private async emit(
     record: ManagedSessionRecord,
     event: SessionDriverEvent,
-    queued?: Pick<ManagedSessionRecord, "session" | "sessionFile">,
+    queued?: Pick<ManagedSessionRecord, "session" | "sessionFile"> & {
+      listeners: readonly SessionEventListener[];
+    },
   ): Promise<void> {
     const notify = async (listener: SessionEventListener) => {
       try {
@@ -3775,11 +3792,18 @@ export class SessionSupervisor {
         // A replacement owns persistence, but the original subscribers still
         // need the run's events. Refresh only from the same conversation.
         if (queued) {
+          if (!record.listeners.has(listener)) return;
           const key = sessionKey(event.sessionRef);
           const current = this.records.get(key);
+          if (sessionKey(record.ref) !== key) {
+            // A switch moves the record and attaches the destination's listeners.
+            // Finish the original run, never replay old UI or refresh its new thread.
+            if (event.runId && (!current || current.sessionFile === queued.sessionFile))
+              await listener(event);
+            return;
+          }
           if (
             !current ||
-            sessionKey(record.ref) !== key ||
             sessionKey(current.ref) !== key ||
             current.sessionFile !== queued.sessionFile ||
             record.sessionFile !== queued.sessionFile
@@ -3819,7 +3843,7 @@ export class SessionSupervisor {
         );
       }
     };
-    const listeners = [...record.listeners];
+    const listeners = queued?.listeners ?? [...record.listeners];
     if (event.type === "sessionUpdated") {
       // Offer the snapshot to every subscriber before yielding. Waiting between
       // subscribers lets an older update overtake a newer send or reentrant Stop.
