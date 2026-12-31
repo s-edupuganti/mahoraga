@@ -17,6 +17,8 @@ import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
 const THREAD = "Full disk";
 const NOT_SAVED = "Something here could not be saved";
+/** More than the room left in a full disk's last block. Markdown shows nothing of it. */
+const UNSEEN = `\n\n[unseen]: https://example.com/${"a".repeat(6_000)}`;
 
 /** A disk of its own that can really be full. It is not shown in Finder. */
 async function smallDisk() {
@@ -54,9 +56,7 @@ async function setUp(userDataDir: string, onAsked: (message: string) => void = (
     if (!toolNames.includes("bash")) return { text: "Thread title" };
     const message = messages.at(-1)?.content ?? "";
     onAsked(message);
-    return {
-      text: `Answer to ${message}. ${message === "Third" ? "And more. ".repeat(1500) : ""}`,
-    };
+    return { text: `Answer to ${message}.${message === "Third" ? UNSEEN : ""}` };
   });
   await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
   await writeFile(
@@ -95,7 +95,7 @@ async function setUp(userDataDir: string, onAsked: (message: string) => void = (
     told: () =>
       (server.requests.filter(({ toolNames }) => toolNames.includes("bash")).at(-1)?.messages ?? [])
         .filter(({ role }) => role === "user" || role === "assistant")
-        .map(({ content }) => content.replace(/(\S)( And more\.)+ *$/, "$1").trim()),
+        .map(({ content }) => content.replace(UNSEEN, "")),
   };
 }
 
@@ -151,10 +151,9 @@ test("a thread that lost a message to a full disk opens with all the rest, and s
       await window.screenshot({ path: test.info().outputPath("one-line.png") });
       expect(readFileSync(file, "utf8")).toBe(damaged);
       await ask(window, "Fourth");
-      const told = app.told();
-      expect(told[3]).toContain(NOT_SAVED);
-      expect(told.toSpliced(3, 1)).toEqual([
+      expect(app.told()).toEqual([
         ...["First", "Answer to First.", "Second"],
+        expect.stringContaining(NOT_SAVED),
         ...["Third", "Answer to Third.", "Fourth"],
       ]);
       expect(readFileSync(file, "utf8").startsWith(damaged)).toBe(true);
