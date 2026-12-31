@@ -315,17 +315,10 @@ export async function runLines(
 
   // Keep the actual replies once. The extra line records that the effect is unclear, including
   // when the delegated model says "Done". Both observations remain in the thread as child steps.
-  const unverified = () =>
-    withLook(
-      acted,
-      [
-        ...content,
-        textPart(
-          "The change on screen is unverified. Do not repeat the input or act on an earlier picture.",
-        ),
-      ],
-      undefined,
-    );
+  const warning = textPart(
+    "The change on screen is unverified. Do not repeat the input or act on an earlier picture.",
+  );
+  const unverified = () => withLook(acted, [...content, warning], undefined);
   // A truncated batch may read as "partly" even when New Document was
   // delivered. Do not expose the cached frame or hide a missing receipt
   // behind a successful automatic wait.
@@ -337,6 +330,13 @@ export async function runLines(
       (outcome !== "stopped" && outcome !== "partly")
     )
       return unverified();
+    if (outcome === "partly") {
+      // A later refusal cannot undo New or the clicks that already ran. Keep
+      // the warning outside the receipt count so the partial result survives.
+      const partial = withLook(acted, content, undefined);
+      partial.content.push(warning);
+      return partial;
+    }
     return withLook(acted, content, first);
   }
   if (!first) return unverified();

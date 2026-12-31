@@ -93,6 +93,40 @@ test("only a single acknowledged task can be settled by a later matching poll", 
   }
 });
 
+test("equivalent JSON escapes settle the same task at start and status", () => {
+  const title = 'Inspect "café" / 📝';
+  const encode = (body: object) =>
+    JSON.stringify({ ...body, title }, null, 2)
+      .replace("task_id", "task_\\u0069d")
+      .replace("é", "\\u00e9")
+      .replace("/", "\\/")
+      .replace("📝", "\\uD83D\\uDCDD")
+      .replace("Finished", "F\\u0069nished");
+  for (const phase of ["start", "status", "both"]) {
+    const g = pending();
+    const job = call("run_task", { text: title });
+    const read = poll();
+    g.dispatched(job);
+    g.received(
+      result(job, phase === "status" ? JSON.stringify({ ...start, title }) : encode(start)),
+    );
+    expect(g.held()).toBe(true);
+    g.dispatched(read);
+    g.received(result(read, phase === "start" ? JSON.stringify({ ...done, title }) : encode(done)));
+    expect.soft(g.held(), phase).toBe(false);
+  }
+});
+
+test("an escaped lone surrogate is not the replacement character in a task title", () => {
+  const title = "Inspect \uFFFD";
+  const g = pending();
+  g.issue(call("run_task", { text: title }), { ...start, title });
+  const read = poll();
+  g.dispatched(read);
+  g.received(result(read, JSON.stringify({ ...done, title }).replace("\uFFFD", "\\uD800")));
+  expect(g.held()).toBe(true);
+});
+
 test("mismatched or ambiguous raw start and poll receipts never release input", () => {
   for (const first of [true, false]) {
     const json = JSON.stringify(first ? start : done);
@@ -106,6 +140,12 @@ test("mismatched or ambiguous raw start and poll receipts never release input", 
       id: { ...valid, toolCallId: "other" },
       extra: { ...valid, content: [...valid.content, ...valid.content] },
       duplicate: result(step, '{"task_id":2,' + json.slice(1)),
+      escapedDuplicate: result(step, '{"task_\\u0069d":1,' + json.slice(1)),
+      escapedLast: result(step, json.slice(0, -1) + ',"tit\\u006ce":"Click Apply"}'),
+      escapedWrongTitle: result(step, json.replace("Apply", "App\\u006Cy!")),
+      invalidEscape: result(step, json.replace("Apply", "\\uZZZZ")),
+      decimal: result(step, json.replace(":1,", ":1.0,")),
+      exponent: result(step, json.replace(":1,", ":1e0,")),
       conflict: { ...valid, structuredContent: { content: [] } },
       missing: { ...valid, structuredContent: undefined },
       changed: valid,

@@ -341,6 +341,7 @@ test("a fractional click needs the exact receipt before another look", async () 
     const done = await harness.run("screen_do", { lines });
     expect(harness.steps).toEqual(["act", "observe"]);
     expect(done.outcome).toBe(outcome);
+    expect(done.pictures).toBe(0);
     expect(done.texts).toContain(reply);
   }
 });

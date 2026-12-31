@@ -230,11 +230,12 @@ function taskReceipt(event: ToolResultEvent, tool: "run_task" | "task_status") {
     return;
   try {
     const value: unknown = JSON.parse(part.text);
-    // JSON.parse alone silently drops duplicate keys. Accept compact and pretty
-    // printed receipts but reject ambiguous key or numeric representations.
-    const compact = part.text.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (token) =>
-      token.startsWith('"') ? token : "",
-    );
+    // Canonicalize individual strings, including escaped keys. Rebuilding the
+    // whole object would drop duplicate keys and normalize ambiguous numbers.
+    const compact = part.text.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (token) => {
+      if (!token.startsWith('"')) return "";
+      return token.includes("\\") ? JSON.stringify(JSON.parse(token)) : token;
+    });
     if (
       JSON.stringify(value) !== compact ||
       !value ||
@@ -251,6 +252,8 @@ function taskReceipt(event: ToolResultEvent, tool: "run_task" | "task_status") {
       id <= 0 ||
       typeof title !== "string" ||
       !title.trim() ||
+      // UTF-8 would substitute U+FFFD and could match a different job.
+      /\p{Cs}/u.test(title) ||
       !Array.isArray(notes) ||
       !notes.every((note) => typeof note === "string")
     )

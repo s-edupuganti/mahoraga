@@ -2289,6 +2289,36 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 
+  for (const lines of [
+    ["press cmd+n", "click 30 40"],
+    ["click 10 20", "click 60 20", "click 90 20"],
+  ]) {
+    test(`${route} Pi withholds the cached picture after partial ${lines[0]} without replay`, async () => {
+      const receipts = lines.map(
+        (line, i) => line + (i === lines.length - 1 ? " (denied: no)" : " (ok)"),
+      );
+      const steps = [look, act(...lines), act(...lines)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        freefall: () => receipts,
+        answer: async () => false,
+      });
+      try {
+        await pi.session.prompt("Check the partial step.");
+        const requests = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+        expect(pi.steps).toEqual(["look", lines.join("; "), "look"]);
+        expect(requests[2]?.images).toEqual([Buffer.from("picture 1")]);
+        for (const receipt of receipts) expect(requests[2]?.text.split(receipt)).toHaveLength(2);
+        expect(requests[2]?.text).toMatch(/unverified.*do not repeat/i);
+        expect(pi.asked).toEqual([expect.stringContaining("repeat")]);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   for (const receipt of ["complete", "contradictory", "truncated"]) {
     const valid = receipt === "complete";
     test(`${route} Pi rechecks mixed New after typing only with a complete receipt, ${receipt}`, async () => {
