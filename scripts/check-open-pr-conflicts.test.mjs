@@ -2353,8 +2353,7 @@ test("check run ordering selects current execution/attempt by workflow ordering 
         conclusion: "SUCCESS",
       }),
     ],
-    // Older workflow run manually re-run AFTER a newer workflow run (runNumber < newer, checkRunId > newer)
-    // -> ordering evidence conflicts, stay blocking.
+    // Same checkRun.databaseId appearing across different workflow runs -> contradictory identity.
     [
       validFailed,
       makeCheckRun({
@@ -2362,9 +2361,9 @@ test("check run ordering selects current execution/attempt by workflow ordering 
         branchName: "later-pr",
         workflowRunId: 6999,
         runNumber: 299,
-        runAttempt: 2,
-        databaseId: 20_005,
-        conclusion: "SUCCESS",
+        runAttempt: 1,
+        databaseId: 20_000,
+        conclusion: "FAILURE",
       }),
     ],
     // Higher runAttempt with lower checkRun.databaseId within the same workflow run -> contradictory.
@@ -2388,13 +2387,98 @@ test("check run ordering selects current execution/attempt by workflow ordering 
     assert.equal(res.errors.length, 1);
     assert.match(res.errors[0], /identity/i);
   }
+
+  // 6. Older workflow rerun allocating a higher checkRun.databaseId than a newer workflow run
+  // (e.g., run 21 attempt 2 check 53 vs run 22 attempt 1 check 52): compare workflow order across
+  // executions and check IDs within the same execution, in both input orders.
+  const olderRerunFailed = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5021,
+    runNumber: 21,
+    runAttempt: 2,
+    databaseId: 53,
+    conclusion: "FAILURE",
+    startedAt: "2026-12-31T02:10:00Z",
+    completedAt: "2026-12-31T02:12:00Z",
+  });
+  const newerRunFailed = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5022,
+    runNumber: 22,
+    runAttempt: 1,
+    databaseId: 52,
+    conclusion: "FAILURE",
+    startedAt: "2026-12-31T02:02:00Z",
+    completedAt: "2026-12-31T02:04:00Z",
+  });
+  for (const runs of [
+    [olderRerunFailed, newerRunFailed],
+    [newerRunFailed, olderRerunFailed],
+  ]) {
+    const pulls = parseSingle(runs);
+    assert.equal(pulls[0].conflictCheckState, "failed");
+    const res = classifyConflicts(pulls, overlap, earlierOwn);
+    assert.deepEqual(res.errors, []);
+    assert.equal(res.warnings.length, 1);
+  }
+
+  // Older rerun failed (check 53) beside a passing current execution (run 22 check 52) stays
+  // blocking in both input orders.
+  const newerRunPassed = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5022,
+    runNumber: 22,
+    runAttempt: 1,
+    databaseId: 52,
+    conclusion: "SUCCESS",
+    startedAt: "2026-12-31T02:02:00Z",
+    completedAt: "2026-12-31T02:04:00Z",
+  });
+  for (const runs of [
+    [olderRerunFailed, newerRunPassed],
+    [newerRunPassed, olderRerunFailed],
+  ]) {
+    const pulls = parseSingle(runs);
+    assert.equal(pulls[0].conflictCheckState, "passed");
+    const res = classifyConflicts(pulls, overlap, earlierOwn);
+    assert.equal(res.errors.length, 1);
+  }
+
+  // Pending older rerun (check 53) beside a failed newer execution (run 22 check 52) stays
+  // pending and blocking in both input orders.
+  const olderRerunPending = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5021,
+    runNumber: 21,
+    runAttempt: 2,
+    databaseId: 53,
+    status: "IN_PROGRESS",
+    conclusion: null,
+    startedAt: "2026-12-31T02:10:00Z",
+    completedAt: null,
+  });
+  for (const runs of [
+    [olderRerunPending, newerRunFailed],
+    [newerRunFailed, olderRerunPending],
+  ]) {
+    const pulls = parseSingle(runs);
+    assert.equal(pulls[0].conflictCheckState, "pending");
+    const res = classifyConflicts(pulls, overlap, earlierOwn);
+    assert.equal(res.errors.length, 1);
+  }
 });
 
 test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons without local paths or env details", () => {
   // 1. Real git merge-tree failures: exit 1 without conflict output (invalid object) and exit 128
   // (unrelated histories) both fail closed with their diagnostic reason and preserved cause.
+  // Force C locale (including LANGUAGE) so git messages do not depend on the developer's locale.
   withRepoBranches((cwd) => {
-    const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    const cLocaleEnv = { ...process.env, LC_ALL: "C", LANG: "C", LANGUAGE: "C" };
+    const git = (...args) => execFileSync("git", args, { cwd, env: cLocaleEnv, encoding: "utf8" });
     git("checkout", "--quiet", "--orphan", "unrelated");
     writeFileSync(join(cwd, "orphan.txt"), "separate\n");
     git("add", "orphan.txt");
@@ -2402,7 +2486,9 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
 
     let missingError;
     try {
-      conflictedFiles("first", "1111111111111111111111111111111111111111", cwd);
+      conflictedFiles("first", "1111111111111111111111111111111111111111", cwd, {
+        env: cLocaleEnv,
+      });
     } catch (error) {
       missingError = error;
     }
@@ -2415,7 +2501,7 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
 
     let unrelatedError;
     try {
-      conflictedFiles("first", "unrelated", cwd);
+      conflictedFiles("first", "unrelated", cwd, { env: cLocaleEnv });
     } catch (error) {
       unrelatedError = error;
     }
@@ -2427,8 +2513,9 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
     assert.match(String(unrelatedError.cause?.stderr ?? ""), /unrelated histories/i);
   });
 
-  // 2. Synthetic git double with raw local paths, env vars, credentials, ANSI codes, and huge stderr.
-  const dir = mkdtempSync(join(tmpdir(), "pr-conflicts-diag-"));
+  // 2. Synthetic git double with raw local paths (including unquoted working directory with spaces),
+  // env vars, credentials, ANSI codes, and huge stderr.
+  const dir = mkdtempSync(join(tmpdir(), "pr-conflicts spaced dir-"));
   try {
     const fakeGitScript = join(dir, "fake-git.mjs");
     writeFileSync(
@@ -2438,11 +2525,18 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
         'if (mode === "noisy") {',
         "  process.stderr.write(",
         "    \"\\x1b[31mfatal:\\x1b[0m dubious ownership at '/Users/alice/My Secret Repo/.git' \" +",
-        '    "cwd=" + process.cwd() + " win=C:\\\\Users\\\\alice\\\\secret\\\\repo " +',
+        '    "cwd=" + process.cwd() + "/.git/HEAD win=C:\\\\Users\\\\alice\\\\secret\\\\repo " +',
         '    "home=~/private/token url=file:///private/var/tmp/repo " +',
         '    "remote=https://user:superpass@github.com/org/repo.git " +',
         '    "GITHUB_TOKEN=ghs_supersecret123456 GIT_DIR=/tmp/secret/.git " +',
         '    "Bearer topsecretbearer " + "detail ".repeat(80) + "\\n",',
+        "  );",
+        "  process.exit(128);",
+        "}",
+        'if (mode === "spaced-cwd") {',
+        "  process.stderr.write(",
+        '    "fatal: cannot access " + process.cwd() + "/.git/objects " +',
+        '    "and config " + process.env.HOME + "/.gitconfig\\n",',
         "  );",
         "  process.exit(128);",
         "}",
@@ -2473,6 +2567,7 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
     assert.match(noisyError.message, /\.\.\.$/);
     for (const forbidden of [
       dir,
+      "spaced dir",
       fakeGitScript,
       "/Users/alice",
       "My Secret Repo",
@@ -2494,6 +2589,38 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
     }
     assert.equal(noisyError.cause?.status, 128);
     assert.match(String(noisyError.cause?.stderr ?? ""), /dubious ownership/);
+
+    // 2b. Unquoted working directory and HOME containing spaces are redacted in full without
+    // leaking trailing folder words.
+    let spacedError;
+    try {
+      conflictedFiles(SHA_A, SHA_B, dir, {
+        git: { file: process.execPath, prefixArgs: [fakeGitScript] },
+        env: { ...process.env, FAKE_GIT_MODE: "spaced-cwd", HOME: "/Users/Alice Smith" },
+      });
+    } catch (error) {
+      spacedError = error;
+    }
+    assert.ok(spacedError instanceof Error);
+    assert.equal(
+      spacedError.message,
+      "git merge-tree failed (exit 128): fatal: cannot access <path> and config <path>",
+    );
+    for (const forbidden of [
+      dir,
+      "spaced",
+      "dir-",
+      "Alice",
+      "Smith",
+      ".gitconfig",
+      ".git/objects",
+    ]) {
+      assert.equal(
+        spacedError.message.includes(forbidden),
+        false,
+        `spaced-path diagnostic leaked "${forbidden}": ${spacedError.message}`,
+      );
+    }
 
     // 3. Empty stderr still gives bounded safe exit status without raw command line.
     let emptyError;

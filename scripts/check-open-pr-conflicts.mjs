@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -163,19 +163,27 @@ function stripAnsiAndControlChars(raw) {
   return out;
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
   let text = stripAnsiAndControlChars(raw)
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1<redacted>@")
-    .replace(/\bfile:\/\/[^\s'"`),;:]+/gi, "<path>")
     .replace(/\b[A-Z][A-Z0-9_]{2,}=\S+/g, "<env>")
     .replace(/\bBearer\s+\S+/gi, "Bearer <redacted>")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, "<redacted>")
-    .replace(/(['"`])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^'"`]+\1/g, "$1<path>$1")
-    .replace(/(^|[\s(=:,])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^\s'"`),;:]+/g, "$1<path>");
+    .replace(/(['"`])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^'"`]+\1/g, "$1<path>$1");
   const sensitivePaths = new Set();
   if (typeof cwd === "string" && cwd.length >= 3) {
     sensitivePaths.add(cwd);
-    sensitivePaths.add(resolve(cwd));
+    const resolvedCwd = resolve(cwd);
+    sensitivePaths.add(resolvedCwd);
+    try {
+      sensitivePaths.add(realpathSync(resolvedCwd));
+    } catch {
+      // Directory may not exist (for example synthetic unit test paths).
+    }
   }
   for (const key of ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"]) {
     const value = env?.[key];
@@ -184,9 +192,14 @@ function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
     }
   }
   for (const sensitive of [...sensitivePaths].sort((a, b) => b.length - a.length)) {
-    text = text.replaceAll(sensitive, "<path>");
+    const pattern = new RegExp(`${escapeRegExp(sensitive)}(?:[\\\\/][^\\s'"\`),;:]*)?`, "g");
+    text = text.replace(pattern, "<path>");
   }
-  text = text.replace(/\s+/g, " ").trim();
+  text = text
+    .replace(/\bfile:\/\/[^\s'"`),;:]+/gi, "<path>")
+    .replace(/(^|[\s(=:,])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^\s'"`),;:]+/g, "$1<path>")
+    .replace(/\s+/g, " ")
+    .trim();
   if (text.length > MAX_DIAGNOSTIC_LENGTH) {
     return `${text.slice(0, MAX_DIAGNOSTIC_LENGTH - 3).trimEnd()}...`;
   }
@@ -299,10 +312,7 @@ function hasConsistentRunOrdering(orderedRuns) {
       } else {
         if (a.order.workflowRunId === b.order.workflowRunId) return false;
         const newerRunNumber = a.order.runNumber < b.order.runNumber;
-        if (
-          newerRunNumber !== a.order.workflowRunId < b.order.workflowRunId ||
-          newerRunNumber !== a.order.checkRunId < b.order.checkRunId
-        ) {
+        if (newerRunNumber !== a.order.workflowRunId < b.order.workflowRunId) {
           return false;
         }
       }
