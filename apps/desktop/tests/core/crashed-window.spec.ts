@@ -730,16 +730,24 @@ test("what the agent does between two pages is told, and the next page goes on w
       // Background tests hide their windows. This one counts as the one in front.
       Object.assign(BrowserWindow.fromId(1)!, { isVisible: () => true, isFocused: () => true });
     });
+    const isUnread = () =>
+      window.read<boolean>(
+        `window.piApp.getState().then(({ workspaces }) => workspaces
+          .flatMap(({ sessions }) => sessions)
+          .find(({ id }) => id === ${JSON.stringify(session.sessionRef.sessionId)}).hasUnseenUpdate)`,
+      );
     for (const how of ["reload", "crash"] as const) {
       await test.step(`after a ${how}`, async () => {
         const told = (await bodies()).length;
-        const at = { sessionRef: session.sessionRef, timestamp: new Date().toISOString() };
+        // Later than anything a person has seen so far.
+        const timestamp = new Date(Date.now() + 1_000).toISOString();
+        const at = { sessionRef: session.sessionRef, timestamp };
         const snapshot = {
           ref: session.sessionRef,
           workspace: session.workspace,
           title: session.title,
           status: "idle",
-          updatedAt: at.timestamp,
+          updatedAt: timestamp,
         } as const;
         const question = `Go on after the ${how}?`;
         const events: SessionDriverEvent[] = [
@@ -781,6 +789,8 @@ test("what the agent does between two pages is told, and the next page goes on w
         await expect
           .poll(() => window.text("extension-dialog"), { timeout: 20_000 })
           .toContain(question);
+        // A person sees the answer now, so it does not stay unread.
+        await expect.poll(isUnread).toBe(false);
         await emitTestSessionEvent(harness, {
           ...at,
           type: "assistantDelta",
@@ -789,8 +799,6 @@ test("what the agent does between two pages is told, and the next page goes on w
         await expect
           .poll(() => window.text("transcript"))
           .toContain(`Still here after the ${how}.`);
-        // A person sees it now, so it does not stay unread.
-        await expect.poll(() => window.text(".session-row__status--unseen")).toBe("");
         expect(await window.text("extension-dialog")).toContain(question);
         await window.click("extension-dialog-confirm");
         await expect.poll(() => window.text("extension-dialog")).toBe("");
