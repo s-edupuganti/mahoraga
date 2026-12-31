@@ -387,6 +387,10 @@ test("a new no ends what a picture taken for the mode has shown", async () => {
   await check({ written: undefined });
   expect(await check()).toEqual(UNKNOWN);
   expect(companion.allowed()).toEqual(NONE);
+  // Nor with a new yes, once that is lost too.
+  expect(await check({ written: allows(true) })).toMatchObject({ status: "ready" });
+  await check({ written: undefined });
+  expect(await check()).toEqual(UNKNOWN);
 });
 
 for (const [name, late] of [
@@ -433,21 +437,42 @@ for (const [name, changes, counts] of [
   });
 }
 
-test("a refused look does not outweigh a picture that came while it was waiting", async () => {
-  const { mac, companion, seen, check } = standIn();
+test("a late picture taken for the mode does not count for the Freefall that is ready since", async () => {
+  const { mac, companion, check } = standIn();
   await check({ written: allows(true) });
-  let refuse = () => {};
-  Object.assign(mac, { written: allows(false), sees: false });
-  mac.held = new Promise((done) => (refuse = done));
-  const refused = companion.check();
-  await expect.poll(() => mac.looks).toBe(1);
-  Object.assign(mac, { held: undefined, sees: true });
-  await companion.refreshMode();
-  refuse();
-  await refused;
-  expect(companion.state()).toMatchObject({ status: "ready" });
-  expect(seen).toEqual(["ready"]);
+  let answer = () => {};
+  mac.held = new Promise((done) => (answer = done));
+  const late = companion.refreshMode();
+  mac.held = undefined;
+  expect(await check({ port: 8766 })).toMatchObject({ status: "ready", port: 8766 });
+  answer();
+  await late;
+  await check({ written: undefined, sees: false });
+  expect(await check()).toEqual(UNKNOWN);
 });
+
+for (const [name, written] of [
+  ["says no", allows(false)],
+  ["cannot be read", undefined],
+] as const) {
+  test(`when its file ${name}, a refused look does not outweigh a picture that came meanwhile`, async () => {
+    const { mac, companion, seen, check } = standIn();
+    await check({ written: allows(true) });
+    // Two seconds without a word have passed, so a refused look alone would end it.
+    await check({ written: undefined, sees: false });
+    let refuse = () => {};
+    mac.written = written;
+    mac.held = new Promise((done) => (refuse = done));
+    const refused = companion.check();
+    await expect.poll(() => mac.looks).toBe(2);
+    Object.assign(mac, { held: undefined, sees: true });
+    await companion.refreshMode();
+    refuse();
+    await refused;
+    expect(companion.state()).toMatchObject({ status: "ready" });
+    expect(seen).toEqual(["ready"]);
+  });
+}
 
 for (const [name, changes] of [
   ["on another port", { port: 8766 }],
@@ -457,6 +482,22 @@ for (const [name, changes] of [
     const { check } = standIn();
     expect(await check({ written: undefined, sees: false })).toEqual({ status: "starting" });
     expect(await check(changes)).toEqual({ status: "starting" });
+    expect(await check()).toEqual(UNKNOWN);
+  });
+}
+
+for (const [name, restart] of [
+  ["opened again", (companion) => companion.open()],
+  ["restarted in another mode", (companion) => companion.use("drive")],
+] as const satisfies readonly (readonly [string, (companion: FreefallCompanion) => unknown])[]) {
+  test(`a Freefall that is ${name} gets its two seconds anew`, async () => {
+    const { mac, companion, check } = standIn();
+    await check({ written: undefined, sees: false });
+    expect(await check()).toEqual(UNKNOWN);
+    mac.now += 3_000;
+    await restart(companion);
+    mac.now += 125;
+    expect(await check()).toEqual({ status: "starting" });
     expect(await check()).toEqual(UNKNOWN);
   });
 }

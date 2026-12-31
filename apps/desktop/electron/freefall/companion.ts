@@ -172,6 +172,7 @@ export class FreefallCompanion implements ScreenCompanion {
     this.startDelays = [];
     this.restarting += 1;
     this.checkedThrough = this.checksStarted;
+    this.silence = undefined;
     try {
       await restart();
     } finally {
