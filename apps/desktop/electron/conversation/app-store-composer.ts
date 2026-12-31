@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sessionKey } from "@pi-gui/session-driver";
+import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import type { SessionConfig, SessionQueuedMessage, SessionRef } from "@pi-gui/session-driver";
 import type { PiSdkDriver } from "@pi-gui/pi-sdk-driver";
 import type { RuntimeCommandRecord, RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
@@ -517,6 +517,8 @@ async function submitComposerToSession(
   const isRunning = selectedSession?.status === "running";
   const editingState = store.getQueuedComposerEditState(sessionRef);
   let optimisticSteerMessage: SessionQueuedMessage | undefined;
+  // From then on a failure is about something else, such as saving, and the box stays empty.
+  let sent = false;
   try {
     if (resolvedRuntimeSlashCommand) {
       const learnedCompatibility = store.getLearnedRuntimeCommandCompatibility(
@@ -560,7 +562,8 @@ async function submitComposerToSession(
         : [...store.getQueuedComposerMessages(sessionRef), nextMessage];
 
       store.conversationState.composerDraftsBySession.delete(key);
-      store.conversationState.composerAttachmentsBySession.delete(key);
+      // Not deleted: without an entry the saved ones are read again.
+      store.conversationState.composerAttachmentsBySession.set(key, []);
       store.setQueuedComposerEditState(sessionRef, undefined);
       const nextSessionQueuedMessages = toSessionQueuedMessages(nextQueuedMessages);
       optimisticSteerMessage =
@@ -579,8 +582,9 @@ async function submitComposerToSession(
       // Hand the message to the driver before any await: the session may settle meanwhile, and
       // the driver must see the queued send before an agent archive can (see archiveSessionIfIdle).
       await store.driver.replaceQueuedMessages(sessionRef, nextSessionQueuedMessages);
+      sent = true;
       await store.persistComposerAttachments(key, []);
-      return store.refreshState({
+      return await store.refreshState({
         clearLastError: true,
         markSelectedSessionViewed: false,
       });
@@ -594,19 +598,23 @@ async function submitComposerToSession(
     } else {
       await sendMessageToSession(store, sessionRef, text, attachments);
     }
+    sent = true;
     const runtimeCommandOutcome = resolvedRuntimeSlashCommand
       ? store.finishRuntimeCommandExecution(sessionRef)
       : undefined;
     if (runtimeSlashCommand) {
       await store.refreshSessionCommandsFor(sessionRef);
     }
-    return store.refreshState({
+    return await store.refreshState({
       clearLastError: !runtimeCommandOutcome?.blockedMessage,
       markSelectedSessionViewed: false,
     });
   } catch (error) {
     if (resolvedRuntimeSlashCommand) {
       store.finishRuntimeCommandExecution(sessionRef);
+    }
+    if (sent || isMessageSent(error)) {
+      return store.withSessionError(sessionRef, error);
     }
     if (resolvedRuntimeSlashCommand?.source === "extension") {
       // The command path cleared the shown draft before sending, so hand the text back there too.
@@ -619,7 +627,9 @@ async function submitComposerToSession(
         key,
         cloneComposerAttachments(attachments),
       );
-      await store.persistComposerAttachments(key, attachments);
+      await store.persistComposerAttachments(key, attachments).catch((failure: unknown) => {
+        console.error("[composer] saving the attachments in the box failed", failure);
+      });
     }
     if (editingState) {
       store.setQueuedComposerEditState(sessionRef, editingState);
@@ -826,6 +836,8 @@ async function deliverBackgroundInstruction(
     // A caller that reports the failure and may retry must not leave an undelivered row.
     // A scheduled run keeps it, labelled with the run's error.
     if (!options.rollbackOnError) throw error;
+    // It must not retry this one. The thread it went to shows what went wrong.
+    if (isMessageSent(error)) return optimisticMessageId;
     const transcript = store.conversationState.transcriptCache.get(key) ?? [];
     store.conversationState.transcriptCache.set(
       key,
@@ -865,18 +877,19 @@ async function sendMessageToSession(
   store.publishSelectedTranscriptFor(sessionRef);
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
-  if (!options.keepDraft) {
-    store.conversationState.composerDraftsBySession.delete(key);
-    store.conversationState.composerAttachmentsBySession.delete(key);
-    await store.persistComposerAttachments(key, []);
-  }
   try {
+    if (!options.keepDraft) {
+      store.conversationState.composerDraftsBySession.delete(key);
+      store.conversationState.composerAttachmentsBySession.delete(key);
+      // Saved before the model has the message, so that it never comes back into the box.
+      await store.persistComposerAttachments(key, []);
+    }
     await store.driver.sendUserMessage(sessionRef, {
       text,
       attachments: toSessionAttachments(attachments),
     });
   } catch (error) {
-    if (rollbackOptimisticMessageOnError) {
+    if (rollbackOptimisticMessageOnError && !isMessageSent(error)) {
       const transcript = store.conversationState.transcriptCache.get(key) ?? [];
       store.conversationState.transcriptCache.set(
         key,

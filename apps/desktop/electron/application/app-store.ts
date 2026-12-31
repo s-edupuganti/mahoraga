@@ -273,6 +273,8 @@ export class DesktopAppStore {
   private readonly scheduledTasksFilePath: string;
   private scheduledTasksWritable = false;
   private readonly attachmentStore: AttachmentStore;
+  /** Threads whose box holds other attachments than the disk, because saving them failed. */
+  private readonly unsavedAttachments = new Set<string>();
   private readonly sessionState = new SessionStateMap();
   private readonly taskWorkbenchTemplatesBySession = new Map<string, TaskWorkbenchTemplate>();
   private readonly runtimeByWorkspace = new Map<string, RuntimeSnapshot>();
@@ -799,6 +801,11 @@ export class DesktopAppStore {
 
     await this.persistUiState();
     await this.persistScheduledTasks();
+    for (const key of [...this.unsavedAttachments])
+      await this.persistComposerAttachments(
+        key,
+        this.sessionState.composerAttachmentsBySession.get(key) ?? [],
+      );
   }
 
   releaseSessionLeases(): Promise<void> {
@@ -4279,7 +4286,10 @@ export class DesktopAppStore {
       selectedWorkspaceId: this.state.selectedWorkspaceId || undefined,
       selectedSessionId: this.state.selectedSessionId || undefined,
       activeView: this.state.activeView,
-      composerDraft: this.state.composerDraft || undefined,
+      // The state still has a message that was just sent, and it would be back in the box.
+      composerDraft:
+        this.resolveComposerDraft(this.state.selectedWorkspaceId, this.state.selectedSessionId) ||
+        undefined,
       composerDraftsBySession: mapToRecord(this.sessionState.composerDraftsBySession),
       extensionCommandCompatibilityByWorkspace: serializeCompatibilityByWorkspace(
         this.extensionCommandCompatibilityByWorkspace,
@@ -4325,7 +4335,13 @@ export class DesktopAppStore {
     key: string,
     attachments: readonly ComposerAttachment[],
   ): Promise<void> {
-    await this.attachmentStore.write(key, cloneComposerAttachments(attachments));
+    try {
+      await this.attachmentStore.write(key, cloneComposerAttachments(attachments));
+      this.unsavedAttachments.delete(key);
+    } catch (error) {
+      this.unsavedAttachments.add(key);
+      throw error;
+    }
     await this.persistUiState();
   }
 
@@ -4507,7 +4523,10 @@ export class DesktopAppStore {
       lastError: this.isSelectedSession(sessionRef) ? message : this.state.lastError,
       revision: this.state.revision + 1,
     };
-    await this.persistUiState();
+    // The person has to see this also while nothing can be saved.
+    await this.persistUiState().catch((failure: unknown) => {
+      console.error("[app-store] persistUiState failed", failure);
+    });
     return this.emit();
   }
 
