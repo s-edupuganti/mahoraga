@@ -37,6 +37,7 @@ const mainFrameChannels = [
   "takeNewThreadDraft",
   "pendingComposerDraftFlushed",
   "runExtensionAction",
+  "takeBackRequest",
 ];
 
 function ipcViolations(filePath, source) {
