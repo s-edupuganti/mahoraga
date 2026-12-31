@@ -37,6 +37,8 @@ import { ExtensionFlagsSelector } from "./extension-flags-selector";
 interface NewThreadViewProps {
   readonly workspaces: readonly WorkspaceRecord[];
   readonly selectedWorkspaceId: string;
+  /** The folder this was written for is not open any more, and no other was picked yet. */
+  readonly folderGone: boolean;
   readonly runtime?: RuntimeSnapshot;
   readonly environment: NewThreadEnvironment;
   readonly prompt: string;
@@ -86,6 +88,7 @@ interface NewThreadViewProps {
 export function NewThreadView({
   workspaces,
   selectedWorkspaceId,
+  folderGone,
   runtime,
   environment,
   prompt,
@@ -146,7 +149,7 @@ export function NewThreadView({
     composer.style.height = `${Math.min(composer.scrollHeight, 260)}px`;
   }, [composerRef, prompt]);
 
-  if (!workspace) {
+  if (!workspace && !folderGone) {
     return (
       <section className="canvas canvas--empty">
         <div className="empty-panel">
@@ -171,9 +174,14 @@ export function NewThreadView({
             <span className="sr-only">Workspace</span>
             <select
               className="new-thread__workspace"
-              value={workspace.id}
+              value={workspace?.id ?? ""}
               onChange={(event) => onSelectWorkspace(event.target.value)}
             >
+              {folderGone ? (
+                <option value="" disabled>
+                  Choose a folder
+                </option>
+              ) : null}
               {workspaces.map((entry) => (
                 <option key={entry.id} value={entry.id}>
                   {entry.name}
@@ -186,7 +194,11 @@ export function NewThreadView({
         <div className="new-thread__composer composer">
           <div className="conversation conversation--composer">
             <ComposerSurface
-              lastError={lastError}
+              lastError={
+                folderGone
+                  ? "The folder this was written for is no longer open here. Choose a folder to start the thread in."
+                  : lastError
+              }
               activeSlashCommand={activeSlashCommand}
               activeSlashCommandMeta={activeSlashCommandMeta}
               topNotice={
@@ -237,7 +249,7 @@ export function NewThreadView({
                   modelOnboarding={modelOnboarding}
                   levelState={levelState}
                   onOpenLevel={() => onOpenSettings("general")}
-                  hasContent={Boolean(prompt.trim() || attachments.length > 0)}
+                  hasContent={!folderGone && Boolean(prompt.trim() || attachments.length > 0)}
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
                   onSetModel={onSetModel}

@@ -77,6 +77,11 @@ export function useNewThreadDraft(
   return useMemo(
     () => ({
       save,
+      /** Keeps what is on the page now, whether or not it changed since the last save. */
+      saveAll: () => {
+        unsavedSinceRef.current ??= performance.now();
+        save();
+      },
       id: () => draftRef.current!.id,
       isBlank: () => isBlank(latestRef.current()),
       /** What is on the page from now on is another message. */
@@ -88,15 +93,16 @@ export function useNewThreadDraft(
       /** A kept message that no window shows. `show` puts it on the page. */
       bringBack: async (
         from: Parameters<PiDesktopApi["takeNewThreadDraft"]>[0],
-        show: (kept: NewThreadPage) => void,
+        show: (kept: NewThreadPage, attachmentsUnread: boolean) => void,
       ): Promise<void> => {
         const before = draftRef.current;
         const kept = await api?.takeNewThreadDraft(from);
         // Something was typed or opened meanwhile. The next save gives the other one back.
         if (!kept?.draftId || draftRef.current !== before || !isBlank(latestRef.current())) return;
         const { draftId: id, prompt = "", attachments = [], ...rest } = kept;
+        // Also when none could be read: a save leaves out what is the same, so main keeps them.
         draftRef.current = { id, kept: true, attachments };
-        show({ ...rest, prompt, attachments });
+        show({ ...rest, prompt, attachments }, kept.attachments === undefined);
       },
     }),
     [api, save],

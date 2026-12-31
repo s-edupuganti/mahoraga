@@ -1,4 +1,4 @@
-import { readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -10,10 +10,13 @@ import {
   makeUserDataDir,
   makeWorkspace,
   openNewThread,
+  pasteTinyPng,
+  seedAgentDir,
   selectSession,
   TINY_PNG_BASE64,
   type DesktopHarness,
 } from "../helpers/electron-app";
+import { startScriptedOpenAiServer, type ScriptedReply } from "../helpers/scripted-openai-server";
 
 const fresh = (window: Page) => window.getByTestId("new-thread-composer");
 const folderOf = (window: Page) => window.locator(".new-thread__workspace option:checked");
@@ -24,14 +27,61 @@ const badge = (window: Page, index: number) =>
 async function mac(...names: readonly string[]) {
   const userDataDir = await makeUserDataDir();
   const folders = await Promise.all(names.map((name) => makeWorkspace(name)));
+  let launch = {};
   return {
     folders,
+    /** A model that answers as the test says, and an extension of the person's own. */
+    answers: async (reply: ScriptedReply, extension = "export default () => {};") => {
+      const server = await startScriptedOpenAiServer(({ toolNames }) =>
+        toolNames.includes("bash") ? reply : { text: "Title" },
+      );
+      const agentDir = join(userDataDir, "agent");
+      const model = "scripted-test/scripted";
+      await seedAgentDir(agentDir, {
+        withOpenAiAuth: false,
+        withDefaultModel: false,
+        enabledModels: [model],
+      });
+      const files = {
+        "settings.json": JSON.stringify({
+          defaultProvider: "scripted-test",
+          defaultModel: "scripted",
+          enabledModels: [model],
+        }),
+        "models.json": JSON.stringify({
+          providers: {
+            "scripted-test": {
+              baseUrl: server.baseUrl,
+              api: "openai-completions",
+              apiKey: "unused",
+              models: [{ id: "scripted", input: ["text", "image"] }],
+            },
+          },
+        }),
+        "extensions/own.ts": extension,
+      };
+      await mkdir(join(agentDir, "extensions"), { recursive: true });
+      for (const [name, text] of Object.entries(files)) await writeFile(join(agentDir, name), text);
+      launch = {
+        agentDir,
+        scrubProviderEnv: true,
+        envOverrides: { MAHORAGA_LEVEL: "drive" },
+      };
+      return server;
+    },
     open: (initialWorkspaces: readonly string[] = folders) =>
-      launchDesktop(userDataDir, { initialWorkspaces, testMode: "background" }),
+      launchDesktop(userDataDir, { ...launch, initialWorkspaces, testMode: "background" }),
     saved: () => readFile(join(userDataDir, "ui-state.json"), "utf8"),
     /** Everything kept of new threads that were not started. */
     kept: () =>
       readdir(join(userDataDir, "new-thread-drafts"), { recursive: true }).catch(() => []),
+    drafts: async () => {
+      const root = join(userDataDir, "new-thread-drafts");
+      const texts = (await readdir(root)).map((id) =>
+        readFile(join(root, id, "draft.json"), "utf8"),
+      );
+      return (await Promise.all(texts)).map((text) => JSON.parse(text) as { savedAt: number });
+    },
   };
 }
 
@@ -288,16 +338,18 @@ test("two windows keep a first message each", async () => {
   await harness.close();
 });
 
-test("a first message whose folder is gone is kept, and says so", async () => {
-  test.setTimeout(90_000);
-  const { folders, open } = await mac("stays", "goes");
+test("a first message whose folder is gone waits for a person to choose another", async () => {
+  test.setTimeout(120_000);
+  const { folders, open, drafts } = await mac("stays", "goes");
+  const text = "Written for a folder that goes";
   let harness = await open();
   let window = await harness.firstWindow();
   await openNewThread(window);
   await window.locator(".new-thread__workspace").selectOption({ label: "goes" });
   await pick(window, 1, "Low");
   const level = await badge(window, 1).innerText();
-  await fresh(window).fill("Written for a folder that goes");
+  await pasteTinyPng(window, "shot.png", "new-thread-composer");
+  await fresh(window).fill(text);
   await window.evaluate(async () => {
     const app = globalThis.window.piApp!;
     const goes = (await app.getState()).workspaces.find(({ name }) => name === "goes")!;
@@ -305,13 +357,126 @@ test("a first message whose folder is gone is kept, and says so", async () => {
   });
   await harness.close();
   await rm(folders[1]!, { recursive: true, force: true });
+  const [before] = await drafts();
+  expect(before).toMatchObject({ prompt: text });
+
+  // Twice, because the first time could already have moved it to the other folder.
+  for (let time = 1; time <= 2; time += 1) {
+    harness = await open([folders[0]!]);
+    window = await harness.firstWindow();
+    await openNewThread(window);
+    await expect(fresh(window)).toHaveValue(text);
+    await expect(folderOf(window)).toHaveText("Choose a folder");
+    await expect(window.locator(".new-thread")).toContainText("folder this was written for");
+    await expect(window.getByRole("button", { name: "Start thread" })).toBeDisabled();
+    await fresh(window).press("Enter");
+    await harness.close();
+    const [now] = await drafts();
+    expect(now).toEqual({ ...before, savedAt: now!.savedAt });
+  }
 
   harness = await open([folders[0]!]);
   window = await harness.firstWindow();
   await openNewThread(window);
-  await expect(fresh(window)).toHaveValue("Written for a folder that goes");
-  await expect(folderOf(window)).toHaveText("stays");
+  await window.locator(".new-thread__workspace").selectOption({ label: "stays" });
+  await expect(window.locator(".new-thread")).not.toContainText("folder this was written for");
+  await expect(fresh(window)).toHaveValue(text);
   await expect(badge(window, 1)).toHaveText(level);
-  await expect(window.locator(".new-thread")).toContainText("folder this was written for");
+  await expect(window.locator(".composer-attachment")).toHaveCount(1);
+  await window.getByRole("button", { name: "Start thread" }).click();
+  await expect(window.getByTestId("composer")).toBeVisible();
   await harness.close();
+});
+
+test("a first message that never arrived is not taken for a later one that did", async () => {
+  test.setTimeout(90_000);
+  const { answers, open, kept } = await mac("swallowed");
+  // The person's own extension answers the first message itself, so Pi never saves it.
+  const server = await answers(
+    { text: "Answered." },
+    `export default (pi) => pi.on("input", ({ text }) =>
+      text.includes("swallowed") ? { action: "handled" } : undefined);`,
+  );
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    await openNewThread(window);
+    await pasteTinyPng(window, "shot.png", "new-thread-composer");
+    await fresh(window).fill("This one is swallowed");
+    await window.getByRole("button", { name: "Start thread" }).click();
+    const composer = window.getByTestId("composer");
+    const stop = window.getByRole("button", { name: "Stop run", exact: true });
+    await expect(composer).toBeVisible();
+    // The app waits for an answer that this extension never lets Pi begin.
+    await stop.click();
+    await expect(stop).toHaveCount(0);
+    await composer.fill("A different one gets through");
+    await composer.press("Enter");
+    await expect(window.getByTestId("transcript")).toContainText("Answered.");
+    await expect(stop).toHaveCount(0);
+    expect(await kept()).not.toEqual([]);
+    await harness.close();
+    expect(await kept()).not.toEqual([]);
+
+    harness = await open();
+    window = await harness.firstWindow();
+    await openNewThread(window);
+    await expect(fresh(window)).toHaveValue("This one is swallowed");
+    await expect(window.locator(".composer-attachment")).toHaveCount(1);
+  } finally {
+    await harness.close();
+    await server.close();
+  }
+});
+
+test("a first message is only in its thread after the app is killed while it answers", async () => {
+  test.setTimeout(90_000);
+  const { answers, open, kept } = await mac("killed");
+  const server = await answers({ tool: "bash", args: { command: "sleep 60" } });
+  const text = "Answer this slowly";
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    await openNewThread(window);
+    await pasteTinyPng(window, "shot.png", "new-thread-composer");
+    await fresh(window).fill(text);
+    await window.getByRole("button", { name: "Start thread" }).click();
+    await expect(window.getByTestId("transcript")).toContainText("sleep 60");
+    // The turn has not ended, so nobody has looked for the message yet.
+    expect(await kept()).not.toEqual([]);
+    await kill(harness);
+
+    harness = await open();
+    window = await harness.firstWindow();
+    await expect.poll(kept).toEqual([]);
+    await expect(window.getByTestId("transcript")).toContainText(text);
+    await openNewThread(window);
+    await expect(fresh(window)).toHaveValue("");
+  } finally {
+    await harness.close();
+    await server.close();
+  }
+});
+
+test("what is written while a thread is starting is not cleared with it", async () => {
+  const { open } = await mac("written-on");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    await openNewThread(window);
+    await fresh(window).fill("Start with this");
+    await fresh(window).evaluate((box: HTMLTextAreaElement) => {
+      document.querySelector<HTMLButtonElement>('[aria-label="Start thread"]')!.click();
+      // Before main can have answered.
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      set.call(box, "Start with this, and one thing more");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await expect(window.getByTestId("composer")).toBeVisible();
+    await expect(window.getByTestId("transcript")).toContainText("Start with this");
+    await openNewThread(window);
+    await expect(fresh(window)).toHaveValue("Start with this, and one thing more");
+  } finally {
+    await harness.close();
+  }
 });

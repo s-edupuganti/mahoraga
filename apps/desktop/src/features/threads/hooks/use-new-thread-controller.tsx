@@ -86,6 +86,11 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
 
   const workspace =
     rootWorkspaceOptions.find((entry) => entry.id === rootWorkspaceId) ?? rootWorkspaceOptions[0];
+  // Only a person may give what was written for it to another folder.
+  const folderGone =
+    rootWorkspaceId !== "" &&
+    rootWorkspaceOptions.length > 0 &&
+    !rootWorkspaceOptions.some((entry) => entry.id === rootWorkspaceId);
   const runtime = snapshot ? getEffectiveModelRuntime(snapshot, workspace) : undefined;
   const defaultEnabled = buildModelOptions(runtime).some(
     (m) =>
@@ -148,6 +153,8 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       extensionFlagEdits,
     ],
   );
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const draft = useNewThreadDraft(api, page, () => ({ ...page, prompt: promptRef.current }));
 
   const addAttachments = useCallback(
@@ -221,20 +228,17 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     [draft, rootWorkspace?.id, rootWorkspaceOptions, setPrompt, snapshot, visibleWorkspaces],
   );
 
-  const rootWorkspaceOptionsRef = useRef(rootWorkspaceOptions);
-  rootWorkspaceOptionsRef.current = rootWorkspaceOptions;
   /** Puts a kept first message on the page, which is blank until then. */
   const bringBackDraft = useCallback(
     (folder: string | undefined, onlyThere: boolean) => {
       draft
-        .bringBack({ rootWorkspaceId: folder, onlyThere }, (kept) => {
-          if (rootWorkspaceOptionsRef.current.some(({ id }) => id === kept.rootWorkspaceId)) {
-            setRootWorkspaceId(kept.rootWorkspaceId);
-          } else {
+        .bringBack({ rootWorkspaceId: folder, onlyThere }, (kept, attachmentsUnread) => {
+          if (attachmentsUnread) {
             setComposerError(
-              "The folder this was written for is no longer open here. Check the folder before you start the thread.",
+              "The pictures and files that were here could not be read. They are still on this Mac.",
             );
           }
+          setRootWorkspaceId(kept.rootWorkspaceId);
           setEnvironment(kept.environment);
           setPrompt(kept.prompt);
           setAttachments(kept.attachments);
@@ -294,16 +298,20 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     [resetSurface],
   );
 
-  const selectWorkspace = useCallback((workspaceId: string) => {
-    setPendingWorkspaceId("");
-    setRootWorkspaceId(workspaceId);
-    setAttachments([]);
-    setProvider(undefined);
-    setModelId(undefined);
-    setThinkingLevel(undefined);
-    setExtensionFlagEdits({});
-    setComposerError(undefined);
-  }, []);
+  const selectWorkspace = useCallback(
+    (workspaceId: string) => {
+      setPendingWorkspaceId("");
+      setRootWorkspaceId(workspaceId);
+      setComposerError(undefined);
+      // The person moves all of it to a folder that is there.
+      if (folderGone) return;
+      setProvider(undefined);
+      setModelId(undefined);
+      setThinkingLevel(undefined);
+      setExtensionFlagEdits({});
+    },
+    [folderGone],
+  );
 
   const slashMenu = useSlashMenu({
     composerDraft: prompt,
@@ -379,7 +387,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     if (!api || startingGenerationRef.current === generation) {
       return;
     }
-    if (!rootWorkspaceId || (!prompt.trim() && attachments.length === 0)) {
+    if (!rootWorkspaceId || folderGone || (!prompt.trim() && attachments.length === 0)) {
       return;
     }
     if (modelOnboarding.requiresModelSelection) {
@@ -418,6 +426,11 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
           return;
         }
         draft.startAnother();
+        if (promptRef.current !== prompt || pageRef.current.attachments !== attachments) {
+          // Written on while the thread was starting, so it is not all in there.
+          draft.saveAll();
+          return;
+        }
         setPrompt("");
         setAttachments([]);
         setProvider(undefined);
@@ -440,6 +453,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     draft,
     environment,
     extensionFlags,
+    folderGone,
     modelOnboarding.requiresModelSelection,
     prompt,
     resolvedModelId,
@@ -521,7 +535,10 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     ],
   );
 
+  const blank = !prompt.trim() && attachments.length === 0;
   useEffect(() => {
+    // What is written stays with its folder, also when that one is gone.
+    if (!blank) return;
     if (rootWorkspaceOptions.length === 0) {
       setPendingWorkspaceId("");
       setRootWorkspaceId("");
@@ -532,9 +549,9 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     setRootWorkspaceId((current) =>
       rootWorkspaceOptions.some((w) => w.id === current)
         ? current
-        : current || rootWorkspaceOptions[0]?.id || "",
+        : (rootWorkspaceOptions[0]?.id ?? ""),
     );
-  }, [rootWorkspaceOptions]);
+  }, [blank, rootWorkspaceOptions]);
 
   useEffect(() => {
     if (!snapshot || !pendingWorkspaceId) {
@@ -577,6 +594,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       workspace,
       runtime,
       rootWorkspaceId,
+      folderGone,
       environment,
       prompt,
       attachments,
@@ -610,6 +628,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       workspace,
       runtime,
       rootWorkspaceId,
+      folderGone,
       environment,
       prompt,
       attachments,
