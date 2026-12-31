@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
@@ -16,12 +16,17 @@ import { askedParts, inPieces } from "../../src/features/extensions/extension-se
 
 /** `/ask` and its tool open all questions in ask.json at once, as any extension can. */
 const askingExtension = String.raw`
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 async function ask(_args, { cwd, ui }) {
   const questions = JSON.parse(readFileSync(join(cwd, "ask.json"), "utf8"));
-  await new Promise((done) => setTimeout(done, questions[0].wait ?? 0));
+  if (questions[0].isHeld) {
+    // The test takes this file away when the question may come.
+    const held = join(cwd, "held.txt");
+    writeFileSync(held, "");
+    while (existsSync(held)) await new Promise((done) => setTimeout(done, 20));
+  }
   const answers = questions.map(({ kind, title, value }) => ui[kind](title, value));
   for (const answer of answers) ui.notify("Answer: " + JSON.stringify(await answer), "info");
 }
@@ -228,8 +233,8 @@ interface Question {
   readonly kind: "confirm" | "select" | "input" | "editor";
   readonly title: string;
   readonly value: unknown;
-  /** How long the extension takes until it asks, in milliseconds. */
-  readonly wait?: number;
+  /** Whether the extension asks only once the test says so. */
+  readonly isHeld?: boolean;
 }
 
 async function ask(...questions: readonly Question[]) {
@@ -1271,10 +1276,20 @@ test("the other questions of an extension wait in the same way", async () => {
   }
 });
 
-/** The question with this title is asked while somebody goes on with something else. */
+/**
+ * The extension has this question, and asks it once the test calls what this returns. Until then
+ * somebody goes on with something else, for as long as that takes.
+ */
 async function askLater(question: Question) {
-  await writeFile(join(workspace, "ask.json"), JSON.stringify([{ ...question, wait: 700 }]));
+  const held = join(workspace, "held.txt");
+  await writeFile(join(workspace, "ask.json"), JSON.stringify([{ ...question, isHeld: true }]));
   await send("/ask ");
+  await expect.poll(() => existsSync(held)).toBe(true);
+  await expect(window.getByTestId("composer")).toHaveValue("");
+  return async () => {
+    expect(await dialog().count()).toBe(0);
+    await rm(held);
+  };
 }
 
 test("a word that is being typed when a question comes says nothing to it", async () => {
@@ -1288,8 +1303,13 @@ test("a word that is being typed when a question comes says nothing to it", asyn
     ["editor", "", ["ControlOrMeta+Enter"], '"'],
   ] as const)
     await test.step(kind, async () => {
-      await askLater({ kind, title: "Dangerous command. Allow?", value });
+      const comes = await askLater({ kind, title: "Dangerous command. Allow?", value });
       const type = (key: string) => window.keyboard.press(key === " " ? "Space" : key);
+      const composer = window.getByTestId("composer");
+      await expect(composer).toBeFocused();
+      for (const key of "the old ") await type(key);
+      await expect(composer).toHaveValue("the old ");
+      await comes();
       while (!(await dialog().count())) for (const key of "the old ") await type(key);
       for (const key of "a new place") await expectToWaitAgain(() => type(key));
       for (const key of ["Space", "Enter", "ControlOrMeta+Enter"])
@@ -1306,7 +1326,7 @@ test("a word that is being typed when a question comes says nothing to it", asyn
       for (const key of keys) await window.keyboard.press(key);
       await expect(dialog()).toHaveCount(0);
       await expect(window.getByTestId("extension-notices")).toContainText(`Answer: ${answer}`);
-      await window.getByTestId("composer").fill("");
+      await composer.fill("");
     });
 });
 
@@ -1322,12 +1342,14 @@ test("a question under another window of the app waits until it is in front", as
   ] as const)
     for (const first of ["the command window", "the question"])
       await test.step(`${kind}, after ${first}`, async () => {
-        if (first === "the question") {
+        const comes = first === "the question" ? undefined : await askLater({ kind, title, value });
+        if (!comes) {
           await ask({ kind, title, value });
           await ready(true);
-        } else await askLater({ kind, title, value });
+        }
         await window.keyboard.press("ControlOrMeta+K");
         await expect(palette).toBeFocused();
+        await comes?.();
         await expect(dialog()).toBeVisible();
         await expectNotCounting();
         await expect(palette).toBeFocused();
