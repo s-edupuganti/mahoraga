@@ -333,6 +333,9 @@ test("the words of a sum and of a list are no commands, but a $(…) in them is 
     "files=(rm mail)",
     "declare -a files=(rm git push)",
     "files+=(rm)",
+    "[[ $a =~ ^(git|rm)$ ]] && ls",
+    "if [[ -n $a && ( $b == rm ||\n rm ) ]]; then ls; fi",
+    "ls | [[ $a =~ (bash|sh) ]]",
   ]) {
     expect(mark(command), command).toBeUndefined();
   }
@@ -340,6 +343,9 @@ test("the words of a sum and of a list are no commands, but a $(…) in them is 
     "echo $(( $(rm a) + 1 ))",
     "(( x = $(rm a) ))",
     "files=(a $(rm a))",
+    "[[ $a =~ (b|$(rm a)) ]]",
+    "[[ ( $a == b ) ]] && (rm a)",
+    "if [[ ( $a == b ) ]]; then rm a; fi",
     "files=(a); rm a",
     "x= (rm a)",
     "((rm a) && ls)",

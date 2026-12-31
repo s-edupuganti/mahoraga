@@ -323,6 +323,8 @@ function readInto(
     start: 0,
     heredoc: Infinity,
     isList: false,
+    /** Whether a `(…)` in a test is read: `[[ $x =~ (a|b) ]]` holds no commands either. */
+    isTest: false,
     /** How many `((…` are open, and the steps in them, which are none if these are sums. */
     sums: 0,
     held: [] as Step[],
@@ -362,7 +364,7 @@ function readInto(
   };
 
   const addStep = (added: Step) => {
-    if (isRefused || brackets.isList) return;
+    if (isRefused || brackets.isList || brackets.isTest) return;
     (brackets.sums > 0 ? brackets.held : out.steps).push(added);
   };
 
@@ -861,6 +863,7 @@ function readInto(
         const isList = /^\w+\+?=$/.test(word ?? "");
         endStep();
         if (isList) brackets = { ...noBrackets(), isList };
+        else if (brackets.closers.at(-1) === "]]") brackets = { ...brackets, isTest: true };
         skipJoins();
         const start = at;
         const inner = openGroup();
