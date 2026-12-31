@@ -462,54 +462,54 @@ test("a first message whose folder is gone waits for a person to choose another"
   await harness.close();
 });
 
-test("a first message that never arrived is not taken for a later one that did", async () => {
-  test.setTimeout(90_000);
-  const { answers, folders, open, kept } = await mac("swallowed");
-  const notes = join(folders[0]!, "notes.txt");
-  await writeFile(notes, "notes");
-  // The person's own extension answers the first message itself, so Pi never saves it.
-  const server = await answers(
-    { text: "Answered." },
-    `export default (pi) => pi.on("input", ({ text }) =>
-      text.endsWith("This one is swallowed") && !text.includes("through")
-        ? { action: "handled" }
-        : undefined);`,
-  );
-  let harness = await open();
-  try {
-    let window = await harness.firstWindow();
-    await openNewThread(window);
-    await dropFilesOnComposer(window, [notes], "new-thread-composer-surface");
-    await expect(window.locator(".composer-attachment")).toHaveCount(1);
-    await fresh(window).fill("This one is swallowed");
-    await window.getByRole("button", { name: "Start thread" }).click();
-    const composer = window.getByTestId("composer");
-    const stop = window.getByRole("button", { name: "Stop run", exact: true });
-    await expect(composer).toBeVisible();
-    // The app waits for an answer that this extension never lets Pi begin.
-    await stop.click();
-    await expect(stop).toHaveCount(0);
-    // The same file, and words that end in the same way.
-    await dropFilesOnComposer(window, [notes], "composer-surface");
-    await expect(window.locator(".composer-attachment")).toHaveCount(1);
-    await composer.fill("Another one gets through: This one is swallowed");
-    await composer.press("Enter");
-    await expect(window.getByTestId("transcript")).toContainText("Answered.");
-    await expect(stop).toHaveCount(0);
-    expect(await kept()).not.toEqual([]);
-    await harness.close();
-    expect(await kept()).not.toEqual([]);
+for (const later of ["Another one: This one is swallowed", "This one is swallowed"])
+  test(`a first message that never arrived is not taken for a later one: ${later}`, async () => {
+    test.setTimeout(90_000);
+    const { answers, folders, open, kept } = await mac("swallowed");
+    const notes = join(folders[0]!, "notes.txt");
+    await writeFile(notes, "notes");
+    // The person's own extension answers the first message itself, so Pi never saves it.
+    const server = await answers(
+      { text: "Answered." },
+      `let asked = 0;
+    export default (pi) => pi.on("input", ({ text }) =>
+      text.endsWith("This one is swallowed") && asked++ === 0 ? { action: "handled" } : undefined);`,
+    );
+    let harness = await open();
+    try {
+      let window = await harness.firstWindow();
+      await openNewThread(window);
+      await dropFilesOnComposer(window, [notes], "new-thread-composer-surface");
+      await expect(window.locator(".composer-attachment")).toHaveCount(1);
+      await fresh(window).fill("This one is swallowed");
+      await window.getByRole("button", { name: "Start thread" }).click();
+      const composer = window.getByTestId("composer");
+      const stop = window.getByRole("button", { name: "Stop run", exact: true });
+      await expect(composer).toBeVisible();
+      // The app waits for an answer that this extension never lets Pi begin.
+      await stop.click();
+      await expect(stop).toHaveCount(0);
+      // The same file, and words that end in the same way or are the same.
+      await dropFilesOnComposer(window, [notes], "composer-surface");
+      await expect(window.locator(".composer-attachment")).toHaveCount(1);
+      await composer.fill(later);
+      await composer.press("Enter");
+      await expect(window.getByTestId("transcript")).toContainText("Answered.");
+      await expect(stop).toHaveCount(0);
+      expect(await kept()).not.toEqual([]);
+      await harness.close();
+      expect(await kept()).not.toEqual([]);
 
-    harness = await open();
-    window = await harness.firstWindow();
-    await openNewThread(window);
-    await expect(fresh(window)).toHaveValue("This one is swallowed");
-    await expect(window.locator(".composer-attachment")).toHaveCount(1);
-  } finally {
-    await harness.close();
-    await server.close();
-  }
-});
+      harness = await open();
+      window = await harness.firstWindow();
+      await openNewThread(window);
+      await expect(fresh(window)).toHaveValue("This one is swallowed");
+      await expect(window.locator(".composer-attachment")).toHaveCount(1);
+    } finally {
+      await harness.close();
+      await server.close();
+    }
+  });
 
 test("a first message is only in its thread after the app is killed while it answers", async () => {
   test.setTimeout(90_000);
