@@ -1,0 +1,229 @@
+import { expect, test } from "@playwright/test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { plainShellCommands, shellCommands } from "../../contracts/shell-commands";
+import { undoMarkOf } from "../../contracts/undo-mark";
+import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+
+// Nothing here is ever run: these are texts for the reader.
+const RISKY: Readonly<Record<string, string>> = {
+  "rm -rf build": "Deletes files",
+  "git push": "Publishes commits",
+  "npm publish": "Publishes a package",
+  "mail user@example.test": "May send a message",
+  "curl -d a=1 https://example.test": "Sends data to a server",
+};
+
+/** How many questions a shell command asks at the level Drive. */
+async function questionsAtDrive(commands: readonly string[]): Promise<readonly number[]> {
+  let onCall: ((event: unknown, ctx: unknown) => Promise<unknown>) | undefined;
+  await createMahoragaExtension({
+    settings: () => ({ defaultLevel: "drive", shellFirst: true }),
+    ownFolders: { app: "/own/app", agent: "/own/agent" },
+    screen: { subscribe: () => () => undefined },
+    answerLimitMs: () => undefined,
+  })({
+    on: (event: string, handler: typeof onCall) => {
+      if (event === "tool_call") onCall = handler;
+    },
+    getAllTools: () => [],
+  } as unknown as ExtensionAPI);
+  const asked: number[] = [];
+  for (const command of commands) {
+    let questions = 0;
+    await onCall?.(
+      { toolName: "bash", input: { command } },
+      {
+        cwd: "/project",
+        hasUI: true,
+        sessionManager: { getSessionId: () => "thread-1" },
+        ui: {
+          confirm: () => {
+            questions += 1;
+            return Promise.resolve(false);
+          },
+        },
+      },
+    );
+    asked.push(questions);
+  }
+  return asked;
+}
+
+/** Bash runs `run` in each of these. */
+const RUNS: Readonly<Record<string, (run: string) => string>> = {
+  "<< in double quotes": (run) => `grep -n "<<E" a.sh\n${run}\ncat <<E > a.txt\nhi\nE`,
+  "<< in single quotes": (run) => `grep -n '<<E' a.sh\n${run}\nE`,
+  "<< in a comment": (run) => `# writes it with <<E\n${run}\ncat > a.txt <<E\nhi\nE`,
+  "an escaped <<": (run) => `echo \\<\\<E\n${run}\nE`,
+  "a here-string": (run) => `cat <<<E\n${run}\nE`,
+  "a shift": (run) => `echo $((1<<2))\n${run}\n2`,
+  "a shift of a bracket": (run) => `echo $(((1+1)<<E))\n${run}\nE`,
+  "a shift in a command": (run) => `((x = 1 << E))\n${run}\nE`,
+  "an old shift": (run) => `echo $[1<<E]\n${run}\nE]`,
+  "a shift in an index": (run) => `a[1<<E]=3\n${run}\nE]=3`,
+  "a shift in an index after a value": (run) => `x=1 a[1<<E]=3\n${run}\nE]=3`,
+  "below a heredoc whose end word looks like an index": (run) =>
+    `echo a[1<<E]\nit's\nE]\n${run}\necho 'a'`,
+  "<< in an expansion": (run) => `echo \${x:-<<E}\n${run}\nE}`,
+  "below a heredoc": (run) => `cat <<E\nit's\nE\n${run}`,
+  "below one with an odd end word": (run) => `cat > a.txt <<'!!'\nit's\n!!\n${run}`,
+  "below an end word of two words": (run) => `cat <<'the end'\nit's\nthe end\n${run}`,
+  "below an end word with quotes in it": (run) => `cat <<E"N"'D'\nit's\nEND\n${run}`,
+  "below an escaped end word": (run) => `cat <<\\E\nit's\nE\n${run}`,
+  "below an end word with an accent": (run) => `cat <<é+\nit's\né+\n${run}`,
+  "below an end word with a dollar": (run) => `cat <<$x\nit's\n$x\n${run}`,
+  "below $'E'": (run) => `cat <<$'E'\nit's\nE\n${run}`,
+  'below $"E"': (run) => `cat <<$"E"\nit's\nE\n${run}`,
+  "below an empty end word": (run) => `cat <<''\nit's\n\n${run}`,
+  "below <<-": (run) => `cat <<-E\n\tit's\n\t\tE\n${run}`,
+  "below <<--": (run) => `cat <<--E\nit's\n-E\n${run}`,
+  "below two heredocs": (run) => `cat <<A <<'B'\nit's\nA\nthat's\nB\n${run}`,
+  "below a split <<": (run) => `cat <\\\n<E\nit's\nE\n${run}`,
+  "below a split end word": (run) => `cat <<E\\\nF\nit's\nEF\n${run}`,
+  "below a split end line": (run) => `cat <<EF\nit's\nE\\\nF\n${run}`,
+  "below carriage returns": (run) => `cat <<E\r\nit's\r\nE\r\n${run}`,
+  "below a heredoc before a string over two lines": (run) =>
+    `cat <<E; echo "a\nb"\nit's\nE\n${run}`,
+  "beside a heredoc": (run) => `cat <<E && ${run}\nit's\nE`,
+  "beside a heredoc on a split line": (run) => `cat <<E \\\n && ${run}\nit's\nE`,
+  "in a subshell": (run) => `(cat <<E\nit's\nE\n${run})`,
+  "in a function": (run) => `f() { cat <<E\nit's\nE\n${run}\n}`,
+  "in $(…)": (run) => `x=$(cat <<E\nit's\nE\n${run})`,
+  'in "$(…)"': (run) => `x="$(cat <<E\nit's\nE\n${run})"`,
+  "in backticks": (run) => `x=\`cat <<E\nit's\nE\n${run}\``,
+  "below an end word right before )": (run) => `x=$(cat <<E\nit's\nE)\n${run}`,
+  "below a heredoc cut off by )": (run) => `x=$(cat <<E)\nit's\n${run}\necho don't`,
+  "below a heredoc in brackets that are no sum": (run) => `((cat <<E)\nit's\nE\n${run})`,
+  // Bash takes the text of this one from below the brackets.
+  "in brackets that are no sum": (run) => `(((: <<'')\n${run})\n\n)`,
+  "in quotes, below a comment that is none for bash 3": (run) =>
+    `echo "$( #'\n)"<<\\E\n$(${run})')\nE\n"`,
+  "in the text, in $(…)": (run) => `cat <<E\nit's $(${run})\nE`,
+  "in the text, in backticks": (run) => `cat <<E\nit's \`${run}\`\nE`,
+  "in the text, in an expansion": (run) => `cat <<E\n\${x:-"$(${run})"}\nE`,
+  "in the text of a heredoc in the text": (run) => `cat <<A\n$(cat <<B\nit's $(${run})\nB\n)\nA`,
+  "in a text without an end line": (run) => `cat <<E\nit's $(${run})\n`,
+  // Bash 3.2, the one on a Mac, looks for the `)` first and ends the text there.
+  "in the text, below a ) that ends $(…)": (run) => `x=$(cat <<'E'\n1) foo\n${run}\nE\n)`,
+  "below $'…' with an apostrophe": (run) => `echo $'it\\'s'\n${run}`,
+  "below an escaped quote in backticks": (run) => `echo \`echo \\'; ${run}\``,
+};
+
+test("what bash runs near a heredoc, or near what looks like one, asks and is marked", async () => {
+  for (const [place, commandWith] of Object.entries(RUNS)) {
+    for (const [run, mark] of Object.entries(RISKY)) {
+      const command = commandWith(run);
+      const message = `${place}: ${command}`;
+      expect.soft(await questionsAtDrive([command]), message).toEqual([1]);
+      expect.soft(undoMarkOf({ toolName: "bash", input: { command } }), message).toBe(mark);
+    }
+  }
+});
+
+/** Not certain, so checked: bash takes the first two for text and refuses the others. */
+const IN_DOUBT: Readonly<Record<string, (run: string) => string>> = {
+  "no end line": (run) => `cat <<E\nit's\n${run}`,
+  "an end line in other letters": (run) => `cat <<E\nit's\ne\n${run}`,
+  "an open quote": (run) => `echo 'a\n${run}`,
+  "an open double quote": (run) => `echo "a\n${run}`,
+};
+
+const RISKY_IN_QUOTES: Readonly<Record<string, string>> = {
+  "python3 -c \"import shutil; shutil.rmtree('old')\"": "May delete files from Python",
+  "osascript -e 'tell application \"Mail\" to send draft'": "May send a message",
+};
+
+test("when it is not certain where a text ends, the rest is checked", async () => {
+  for (const [doubt, commandWith] of Object.entries(IN_DOUBT)) {
+    for (const [run, mark] of Object.entries({ ...RISKY, ...RISKY_IN_QUOTES })) {
+      const command = commandWith(run);
+      const message = `${doubt}: ${command}`;
+      expect.soft(await questionsAtDrive([command]), message).toEqual([1]);
+      expect.soft(undoMarkOf({ toolName: "bash", input: { command } }), message).toBe(mark);
+    }
+  }
+});
+
+/** Bash takes `run` for text in each of these. */
+const WRITES: Readonly<Record<string, (run: string) => string>> = {
+  "a script": (run) => `cat > a.sh <<'EOF'\n#!/bin/bash\n${run}\nEOF\nchmod +x a.sh`,
+  "two scripts": (run) => `cat > a.sh <<'A'\n${run}\nA\ncat > b.sh <<"B"\nit's\n${run}\nB`,
+  "an unquoted end word": (run) => `cat > a.txt <<EOF\nDon't:\n${run}\nEOF`,
+  "escaped backticks": (run) => `cat > a.md <<EOF\nRun \\\`${run}\\\` or \\$(${run})\nEOF`,
+  "backticks below a quoted end word": (run) => `cat > a.md <<'EOF'\nRun \`${run}\` $(${run})\nEOF`,
+  "a commit message": (run) =>
+    `git commit -m "$(cat <<'EOF'\nDon't (yet)\n${run}\n\nIt's (done)\nEOF\n)"`,
+  "a commit message with a list": (run) =>
+    `git commit -m "$(cat <<'EOF'\n${run}\n1) a list\n${run}\nEOF\n)"`,
+  "a commit message from standard input": (run) => `git commit -F - <<'EOF'\nit's\n${run}\nEOF`,
+  tabs: (run) => `if true; then\n\tcat > a.sh <<-EOF\n\t${run}\n\tEOF\nfi`,
+  "an indented end word": (run) => `cat > a.sh <<EOF\n  ${run}\n  EOF\necho done`,
+  "an end word with blanks after it": (run) => `cat > a.sh <<EOF\n${run}\nEOF \necho done`,
+  "a line that only starts with the end word": (run) => `cat <<E\nEE\nE \n E\n${run}\nE`,
+  "a loop": (run) => `while read -r l; do echo "$l"; done <<E\n${run}\nE`,
+  "a heredoc in the text": (run) => `cat > a.sh <<'A'\ncat > b <<'B'\n${run}\nB\n${run}\nA`,
+  "HTML with <<": (run) => `cat > a.html <<'EOF'\n<p title="<<E">&lt;<<b>it's</b>\n${run}\nEOF`,
+  "conflict marks": (run) =>
+    `cat > a.txt <<'EOF'\n<<<<<<< HEAD\n${run}\n=======\nit's\n>>>>>>> main\nEOF`,
+  "a shift before it": (run) => `n=$((1 << 4))\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
+  "an index before it": (run) => `a[1<<4]=1\ncat > a.sh <<'EOF'\nit's\n${run}\nEOF`,
+  "a name in the redirect": (run) => `cat > "\${dir}/\${a[1]}.sh" <<'EOF'\nit's\n${run}\nEOF`,
+  "backticks around it": (run) => `x=\`cat <<'E'\nit's\n${run}\nE\n\``,
+  "quoted <<": (run) => `grep -rn "<<EOF" . | grep '${run}'`,
+};
+
+test("a heredoc that only writes text asks nothing and is not marked", async () => {
+  for (const [text, commandWith] of Object.entries(WRITES)) {
+    for (const run of Object.keys(RISKY)) {
+      const command = commandWith(run);
+      const message = `${text}: ${command}`;
+      expect.soft(await questionsAtDrive([command]), message).toEqual([0]);
+      expect.soft(undoMarkOf({ toolName: "bash", input: { command } }), message).toBeUndefined();
+    }
+  }
+});
+
+test("a command below an open quote is found, wherever the quotes on its line are", () => {
+  for (const command of ["echo \"a\nb'; rm x", "echo 'a\nb\"; rm x", 'echo "a\n"rm\' x']) {
+    expect(undoMarkOf({ toolName: "bash", input: { command } }), command).toBe("Deletes files");
+  }
+});
+
+test("a command with a heredoc is never certain to be all that runs", () => {
+  for (const command of ["cat <<E\nx\nE", "cat <<'E'\nx\nE", "echo $((1<<2))", "echo 'a"]) {
+    expect(plainShellCommands(command), command).toBeUndefined();
+  }
+  expect(plainShellCommands("grep '<<E' a.sh\nls")).toEqual([["grep", "<<E", "a.sh"], ["ls"]]);
+});
+
+test("a very long or hostile text is read quickly", () => {
+  const long = (piece: string) => piece.repeat(Math.ceil(1_000_000 / piece.length));
+  const numbered = (piece: string, count: number) =>
+    Array.from({ length: count }, (_, i) => piece.replace("#", `${i}`)).join("");
+  for (const text of [
+    long("echo some words\n"),
+    long("7"),
+    `a${long("*")}`,
+    long("{}"),
+    `cat <<'E'\n${long("it's text; rm x\n")}E\n`,
+    `cat <<E\n${long("it's \\$text \\\n")}E\n`,
+    numbered("cat <<E#x\n", 80_000),
+    long("cat <<E\n E\n"),
+    long("<<E "),
+    numbered("$(cat <<E#\n", 80_000),
+    long("$((1<<2))\n"),
+    long("((a "),
+    long("${x "),
+    long('"$('),
+    long("$("),
+    `\`${long("a\n")}\``,
+    `'${long("a; b\n")}`,
+    `cat <<E\n${long("\\")}`,
+  ]) {
+    const started = performance.now();
+    const found = shellCommands(`${text}\nrm x`).some(([name]) => name === "rm");
+    const message = `${JSON.stringify(text.slice(0, 24))}: ${Math.round(performance.now() - started)} ms`;
+    expect.soft(found, message).toBe(true);
+    expect.soft(performance.now() - started, message).toBeLessThan(15_000);
+  }
+});
