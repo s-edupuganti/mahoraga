@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from "react";
 
-const APP_WINDOW = "[aria-modal='true']";
+export const APP_WINDOW = "[aria-modal='true']";
 /** The windows of the app that a question waits under, such as the command window: see `useWaits`. */
 export const COVERING_WINDOW = `${APP_WINDOW}:not([data-waits='true'])`;
 

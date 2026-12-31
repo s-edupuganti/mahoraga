@@ -16,8 +16,9 @@ import {
 } from "../helpers/electron-app";
 
 /**
- * `/work` goes on until the test takes its file away, and `/ask` asks after that. Two other files
- * make it ask before each change of the branch, and hold up the start of each new thread.
+ * `/work` goes on until the test takes its file away. `/ask` asks after that, and can have more to
+ * do then. Two other files make it ask before each change of the branch, and hold up the start of
+ * each new thread.
  */
 const busyExtension = String.raw`
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
@@ -42,6 +43,7 @@ export default function busy(pi) {
     handler: async (_args, ctx) => {
       await work(ctx);
       await ask(ctx, "Command. Go on?");
+      await untilGone(join(ctx.cwd, "more-work.txt"));
     },
   });
   pi.on("session_before_tree", async (_event, ctx) => {
@@ -168,6 +170,27 @@ test("a question about the change of the branch comes in front of the history wi
   await expect(window.getByTestId("composer")).toHaveValue("Third fork question");
 });
 
+test("after the answer the window goes on waiting, and a stray key does not close it", async () => {
+  await writeFile(file("more-work.txt"), "");
+  await start("/ask");
+  await fork();
+  await finish();
+  await expect(question()).toHaveAttribute("data-ready", "true");
+  await window.keyboard.press("Tab");
+  await window.keyboard.press("Tab");
+  await window.keyboard.press("Enter");
+  await expect.poll(answers).toEqual([["Command. Go on?", true]]);
+  await expect(question()).toHaveCount(0);
+
+  await expect(forkWindow()).toBeFocused();
+  await window.keyboard.press("Enter");
+  await window.keyboard.press("Space");
+  await expect(forkWindow()).toContainText("Forking…");
+  await rm(file("more-work.txt"));
+  await expect(forkWindow()).toHaveCount(0);
+  await expect.poll(threads).toBe(2);
+});
+
 for (const [way, close] of [
   ["Escape", () => window.keyboard.press("Escape")],
   ["Cancel", () => forkWindow().getByRole("button", { name: "Cancel" }).click()],
@@ -184,11 +207,11 @@ for (const [way, close] of [
     await expect(window.getByTestId("composer")).toBeFocused();
 
     await finish();
-    // The next one goes through, and is the only one.
+    // The next one goes through, and is the only one. What was said of the first one is gone.
     await fork();
+    expect(await notice().count()).toBe(0);
     await expect(forkWindow()).toHaveCount(0);
     await expect.poll(threads).toBe(2);
-    await expect(notice()).toHaveCount(0);
   });
 
 test("closing the history window while it waits changes nothing and says so", async () => {
@@ -205,6 +228,7 @@ test("closing the history window while it waits changes nothing and says so", as
   await finish();
   await expect(window.getByTestId("transcript")).toContainText("Third fork answer");
   await expect(window.getByTestId("composer")).toHaveValue("");
+  await expect(notice()).toHaveCount(0, { timeout: 15_000 });
 });
 
 test("a fork that has begun is not taken back, and the window says so", async () => {

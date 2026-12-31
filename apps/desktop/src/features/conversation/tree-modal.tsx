@@ -13,7 +13,7 @@ import type {
   SessionTreeSnapshot,
 } from "@pi-gui/session-driver/types";
 import { useTranslation } from "../../i18n";
-import { trapDialogFocus } from "../../ui/dialog-focus";
+import { APP_WINDOW, trapDialogFocus } from "../../ui/dialog-focus";
 import { ChevronDownIcon, ChevronRightIcon } from "../../ui/icons";
 import { useWaits } from "../../ui/waiting-window";
 
@@ -116,14 +116,14 @@ export function TreeModal({
   }, [loading, step, summaryMode, tree]);
 
   useLayoutEffect(() => {
-    // The question that it waits under needs the keyboard.
-    if (waits) return undefined;
     const handleFocusIn = (event: FocusEvent) => {
       const dialog = dialogRef.current;
       const target = event.target;
       if (!dialog || !(target instanceof Node) || dialog.contains(target)) {
         return;
       }
+      // The question that this window waits under.
+      if (waits && target instanceof Element && target.closest(APP_WINDOW)) return;
 
       // Tab handling keeps keyboard navigation inside; this also contains delayed programmatic focus.
       if (step === "select" && !loading && tree && searchRef.current) {
