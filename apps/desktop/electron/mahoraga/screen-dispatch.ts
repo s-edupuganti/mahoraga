@@ -11,6 +11,10 @@ type Owner = ReturnType<typeof createScreenCallOwner>;
 type Line = ScreenStepReceipt["lines"][number];
 type Reason = ScreenStepReceipt["reason"];
 interface Hooks {
+  /** Per-call, one-way invalidation. The owner must synchronously abort this
+   * signal on any policy, observation or target revocation, even a transient
+   * one. An unrevoked signal is never sufficient to authorize dispatch. */
+  readonly revoked: AbortSignal;
   now(): number;
   /** Read live policy and required references synchronously, without waiting or changing state. */
   allowed(step: ScreenStep): boolean;
@@ -58,14 +62,14 @@ function claim(binding: ScreenBinding, input: ScreenStep) {
 export function createScreenDispatch(
   owner: Owner,
   { binding, signal: lifetime }: NonNullable<ReturnType<Owner["begin"]>>,
-  { now, allowed, approve, dispatch }: Hooks,
+  { now, allowed, approve, dispatch, revoked }: Hooks,
 ): ScreenDriver<never>["actAndObserve"] {
   return async (input, signal) => {
     signal.throwIfAborted();
     let deadlineMs: number;
     let known: Line[] = [];
     const timeout = new AbortController();
-    const until = AbortSignal.any([signal, lifetime, timeout.signal]);
+    const until = AbortSignal.any([signal, lifetime, timeout.signal, revoked]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let interrupt!: () => void;
     const interrupted = new Promise<undefined>((resolve) => {
@@ -90,6 +94,7 @@ export function createScreenDispatch(
       if (lifetime.aborted || current.binding !== binding) return "stale";
       if (!sent && current.unresolvedAction !== undefined) return "unknown";
       if (timeout.signal.aborted) return "timeout";
+      if (until.aborted) return "stale";
     };
     const invalid = (): Reason => {
       if (clockFailure) return clockFailure;
@@ -198,12 +203,13 @@ export function createScreenDispatch(
         }
         if (!conflict) known[next++] = outcome;
       };
-      // The clock can revoke permission too. No injected callback between this
-      // final live policy read, local lifecycle checks and input reservation.
+      // Policy evaluation can cross the deadline before the timer can fire.
+      // The final clock read may itself revoke authorization. invalid() checks
+      // the latched signal after that read, with no further injected callbacks.
       const late = invalid();
       if (late) return finish(late);
       if (allowed(step) !== true) return finish("denied");
-      const changed = retired();
+      const changed = invalid();
       if (changed || !owner.beginInput(binding)) return finish(changed ?? "stale");
       sent = true;
       const end = await Promise.race([dispatch(step, until, report), interrupted]);

@@ -49,10 +49,12 @@ function fixture(route: "direct" | "delegated") {
   const sent: ScreenStep[] = [];
   const entered = gate();
   const state = { time: 10, allowed: true };
+  const revoke = new AbortController();
   const capture = { freshness: "newer", frameId: "next", capturedAtMs: 12 } as const;
   const make = (overrides: Partial<Hooks> = {}, active = call) =>
     createScreenDispatch(owner, active, {
       now: () => state.time,
+      revoked: revoke.signal,
       allowed: () => state.allowed,
       approve: async () => true,
       ...overrides,
@@ -65,7 +67,20 @@ function fixture(route: "direct" | "delegated") {
         return { binding: input.binding, capture };
       },
     });
-  return { owner, call, identity, binding, step, caller, sent, entered, state, capture, make };
+  return {
+    owner,
+    call,
+    identity,
+    binding,
+    step,
+    caller,
+    sent,
+    entered,
+    state,
+    capture,
+    revoke,
+    make,
+  };
 }
 
 for (const route of ["direct", "delegated"] as const) {
@@ -884,4 +899,87 @@ test("a failed binding read consumes the reservation without dispatch or retry",
   const retry = await f.make()(f.step, f.caller.signal);
   expect(retry.receipt).toMatchObject({ dispatch: "not-sent", reason: "stale" });
   expect(f.sent).toHaveLength(0);
+});
+
+for (const route of ["direct", "delegated"] as const) {
+  test(`${route} a deadline crossed during the final policy read prevents input before the timer fires`, async () => {
+    const f = fixture(route);
+    let checks = 0;
+    const send = f.make({
+      allowed: () => {
+        if (++checks === 3) f.state.time = f.step.deadlineMs;
+        return true;
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(f.sent).toEqual([]);
+    expect(receipt).toMatchObject({ dispatch: "not-sent", reason: "timeout" });
+    expect(f.owner.current().unresolvedAction).toBeUndefined();
+  });
+
+  test(`${route} revocation during the very last clock read cannot be undone`, async () => {
+    const f = fixture(route);
+    let checks = 0;
+    const send = f.make({
+      allowed: () => {
+        checks++;
+        return f.state.allowed;
+      },
+      now: () => {
+        if (checks === 3) {
+          f.state.allowed = false;
+          f.revoke.abort();
+          f.state.allowed = true;
+        }
+        return f.state.time;
+      },
+    });
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(f.sent).toEqual([]);
+    expect(receipt).toMatchObject({ dispatch: "not-sent", reason: "stale" });
+    expect(f.owner.current().unresolvedAction).toBeUndefined();
+  });
+}
+
+test("revocation before or during approval never grants a retry", async () => {
+  for (const prior of [true, false]) {
+    const f = fixture("direct");
+    let approvals = 0;
+    const send = f.make({
+      approve: async () => {
+        approvals++;
+        f.revoke.abort();
+        return new Promise<never>(() => {});
+      },
+    });
+    if (prior) f.revoke.abort();
+    const { receipt } = await send(f.step, f.caller.signal);
+    expect(receipt).toMatchObject({ dispatch: "not-sent", reason: "stale" });
+    expect(approvals).toBe(prior ? 0 : 1);
+    expect(f.sent).toEqual([]);
+  }
+});
+
+test("revocation after dispatch aborts the transport without losing the hold or line evidence", async () => {
+  const f = fixture("delegated");
+  let transport: AbortSignal | undefined;
+  const send = f.make({
+    dispatch: async ({ binding }, signal, report) => {
+      transport = signal;
+      report(binding, 0, "acknowledged");
+      f.revoke.abort();
+      report(binding, 1, "acknowledged");
+      return new Promise<never>(() => {});
+    },
+  });
+  const { receipt } = await send(f.step, f.caller.signal);
+  expect(transport?.aborted).toBe(true);
+  expect(f.sent).toHaveLength(1);
+  expect(receipt).toMatchObject({
+    dispatch: "partial",
+    lines: ["acknowledged", "unknown"],
+    effect: "unverified",
+    reason: "stale",
+  });
+  expect(f.owner.current().unresolvedAction).toBe(true);
 });
