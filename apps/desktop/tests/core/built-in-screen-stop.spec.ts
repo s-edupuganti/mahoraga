@@ -1,4 +1,4 @@
-import { mkdtemp, realpath } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -76,4 +76,5 @@ test("Stop ends a batch of the built-in driver, and the thread says that it may 
     endAll(folder);
   }
   expect(stillRunning(folder)).toEqual([]);
+  await rm(folder, { recursive: true });
 });

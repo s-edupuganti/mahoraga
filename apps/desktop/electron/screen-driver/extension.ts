@@ -72,7 +72,6 @@ export function createBuiltInScreenExtension(
       } else if (registered !== undefined) {
         registered = undefined;
         pi.unregisterMcpServer(BUILT_IN_SCREEN_SERVER_NAME);
-        settled?.();
       }
     };
     const hasDriverTools = () =>
