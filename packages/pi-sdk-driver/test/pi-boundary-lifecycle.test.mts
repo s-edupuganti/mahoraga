@@ -4418,6 +4418,117 @@ for (const kind of ["guarded", "explicit", "restored"]) {
   });
 }
 
+for (const state of ["both queues", "abort during write", "SDK only", "mirror only"]) {
+  await test(`pending Stop keeps old messages out of a fresh prompt (${state})`, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (s) => (storage = s),
+    );
+    const session = h.currentSession();
+    if (state === "SDK only") await session.followUp("Old");
+    else {
+      const stream = t.mock.getter(session, "isStreaming", () => true);
+      try {
+        await h.driver.sendUserMessage(h.ref, { text: "Old", deliverAs: "followUp" });
+      } finally {
+        stream.mock.restore();
+      }
+      if (state === "mirror only") session.clearQueue();
+    }
+    const finish = gate();
+    t.mock.method(session, "abort", async () => finish.promise, { times: 1 });
+    const stopping = h.driver.cancelCurrentRun(h.ref);
+    const write = t.mock.method(
+      storage.sessions,
+      "setArchivedAtForFile",
+      async () => {
+        if (state === "abort during write") {
+          finish.release();
+          await stopping;
+        }
+        throw new Error("first write failed");
+      },
+      { times: 1 },
+    );
+    const send = h.driver.sendUserMessage(h.ref, { text: "New" });
+    const [result] = await Promise.allSettled([send]);
+    finish.release();
+    await stopping;
+    await nextEventLoopTurn();
+    assert.deepEqual(session.getFollowUpMessages(), []);
+    assert.equal((await h.driver.openSession(h.ref)).queuedMessages, undefined);
+    assert.equal(write.mock.callCount(), 0);
+    assert.ok(result.status === "rejected" && result.reason instanceof Error);
+    assert.match(result.reason.message, /stopping/);
+  });
+}
+
+await test("pending Stop protects an unfinished queue write after both queues clear", async (t) => {
+  const h = await fixture(t, (m) => response(m, "unused"));
+  const session = h.currentSession();
+  const entered = gate(),
+    finish = gate();
+  const follow = session.followUp.bind(session);
+  t.mock.method(session, "followUp", async (text: string) => {
+    entered.release();
+    await finish.promise;
+    await follow(text);
+  });
+  const stream = t.mock.getter(session, "isStreaming", () => true);
+  const queued = h.driver.sendUserMessage(h.ref, { text: "Old", deliverAs: "followUp" });
+  await entered.promise;
+  stream.mock.restore();
+  await h.driver.cancelCurrentRun(h.ref);
+  try {
+    assert.deepEqual(session.getFollowUpMessages(), []);
+    assert.equal((await h.driver.openSession(h.ref)).queuedMessages, undefined);
+    await assert.rejects(h.driver.sendUserMessage(h.ref, { text: "New" }), /stopping/);
+  } finally {
+    finish.release();
+    await queued;
+  }
+  await nextEventLoopTurn();
+  assert.deepEqual(session.getFollowUpMessages(), []);
+  assert.equal((await h.driver.openSession(h.ref)).queuedMessages, undefined);
+});
+
+await test("pending Stop and a failed fresh prompt still release a deferred reload", async (t) => {
+  let storage!: JsonCatalogStore;
+  const h = await fixture(
+    t,
+    (m) => response(m, "unused"),
+    undefined,
+    (s) => (storage = s),
+  );
+  const session = h.currentSession();
+  const finish = gate();
+  t.mock.method(session, "abort", async () => finish.promise, { times: 1 });
+  const stopping = h.driver.cancelCurrentRun(h.ref);
+  const reload = t.mock.method(session, "reload", async () => undefined);
+  t.mock.method(
+    storage.sessions,
+    "setArchivedAtForFile",
+    async () => {
+      assert.equal(await h.driver.reloadSessionWhenIdle(h.ref), "deferred");
+      finish.release();
+      await stopping;
+      throw new Error("first write failed");
+    },
+    { times: 1 },
+  );
+  try {
+    await assert.rejects(h.driver.sendUserMessage(h.ref, { text: "New" }), /first write failed/);
+    await nextEventLoopTurn();
+    assert.equal(reload.mock.callCount(), 1);
+  } finally {
+    finish.release();
+    await stopping;
+  }
+});
+
 await test(
   "pending Stop cannot clear the queue of a later settled turn",
   { timeout: 15000 },

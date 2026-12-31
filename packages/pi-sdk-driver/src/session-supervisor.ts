@@ -1465,8 +1465,13 @@ export class SessionSupervisor {
     };
     if (!isQueuedMessage && !isExtensionCommand) {
       // A new turn can start and settle before an old abort returns.
-      // Keep counting the abort but retire its right to clear this turn.
-      if (stop?.pending.size) record.queueStop = { pending: stop.pending };
+      // Never supersede the cleanup of old input, even if Pi's queue
+      // is briefly empty while a queue write is still in flight.
+      if (stop?.pending.size) {
+        if (record.queueStepsPending || record.queuedMessages.length || session.pendingMessageCount)
+          throw new Error("The thread is stopping.");
+        record.queueStop = { pending: stop.pending };
+      }
       record.cancellationRequested = false;
       record.abortOnRunStart = false;
       // Stop can arrive from here on, before Pi has a run to abort.
@@ -1491,8 +1496,12 @@ export class SessionSupervisor {
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
       record.promptStarting = false;
-      if (runId && record.runningRunId === runId && record.session === session)
+      if (runId && record.runningRunId === runId && record.session === session) {
         Object.assign(record, before);
+        // A deferred reload cannot rely on a superseded Stop or a turn
+        // that failed before Pi could send its settled event.
+        this.runPendingReload(record);
+      }
       throw error;
     }
 
