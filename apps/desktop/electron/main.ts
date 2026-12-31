@@ -1212,7 +1212,7 @@ app
               name: "mahoraga-screen",
               displayName: "Screen control",
               description: "Gives the agent the screen tools of the driver inside Mahoraga",
-              factory: createBuiltInScreenExtension(builtInScreen),
+              factory: createBuiltInScreenExtension(builtInScreen, () => store.permissionLevel()),
             }
           : {
               name: "mahoraga-screen",
