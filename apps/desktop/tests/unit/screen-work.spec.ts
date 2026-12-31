@@ -62,13 +62,13 @@ async function startPi(options: {
   /** Exercise Pi's real MCP scheduling and record calls at the inert stdio peer. */
   readonly stdio?: boolean;
   readonly eyes?: readonly Reply[];
+  /** The driver inside Mahoraga in place of Freefall, with what its steps answer. */
+  readonly driver?: (tool: string) => string | Error;
   readonly level?: PermissionLevel;
   readonly choice?: SessionModelSelection;
   readonly mode?: string | ((look: number) => string);
   readonly answer?: (message: string, signal: AbortSignal | undefined) => Promise<boolean>;
   readonly freefall?: Freefall;
-  /** The driver inside Mahoraga in place of Freefall, with what its steps answer. */
-  readonly driver?: (tool: string) => string | Error;
   readonly onReceipt?: () => void;
   readonly onLook?: (index: number, signal?: AbortSignal) => Promise<void | string | Buffer>;
   /** Freefall connects only once the agent has begun its first step. */
