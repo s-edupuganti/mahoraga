@@ -93,6 +93,10 @@ const FAULTS = {
     "step: one call sends its input once, however often it is asked":
       "one call sends its input once",
   },
+  "the step looks only at its start whether its call has sent": {
+    "step: one call sends its input once, however often it is asked":
+      "one call sends its input once",
+  },
   "the step is sent again when it is asked for after it went well": {
     "step: one call sends its input once, however often it is asked":
       "one call sends its input once",
@@ -912,6 +916,7 @@ const FAULTS = {
 type Fault = keyof typeof FAULTS;
 
 type Line = ScreenStepReceipt["lines"][number];
+type Made<T> = (binding: ScreenBinding, reply: Reply) => T;
 /** More steps of the promise queue than any part of a driver here takes by itself. */
 const LONG = 75;
 /** Other ways to do it right, which the suite has to let pass too. */
@@ -944,6 +949,10 @@ interface Kind {
   readonly seesInput?: boolean;
   /** Takes many moments of one turn before each line, and looks at everything again after them. */
   readonly lingers?: boolean;
+  /** Two that ask one call for the same lines at the same time share one step and its receipt. */
+  readonly shares?: boolean;
+  /** A read is over in the very event of its answer, before anybody else gets a turn. */
+  readonly settlesAtOnce?: boolean;
   /** All its calls have the same words, so only the binding itself tells them apart. */
   readonly twins?: boolean;
 }
@@ -985,6 +994,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   let place: number | undefined;
   const sent: SentMessage[] = [];
   let pictures = 0;
+  /** What the next message calls in the event of its answer. */
+  let heardAtOnce: ((reply: Reply) => void) | undefined;
   const waits: { readonly untilMs: number; readonly over: () => void }[] = [];
   const reads: Partial<Record<SentMessage["op"], Promise<Reply>>> = {};
   /** What a driver may wrongly keep from one call to the next. */
@@ -1057,6 +1068,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     return new Promise<Reply>((resolve, reject) => {
       const times: { postedAtMs?: number; capturedAtMs?: number } = {};
       let open = true;
+      const atOnce = heardAtOnce;
+      heardAtOnce = undefined;
       const message = Object.assign(times, {
         op,
         lines,
@@ -1070,13 +1083,15 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           if (op === "observe" || (op === "input" && seesInput))
             Object.assign(message, { capturedAtMs: atMs, picture });
           if (op === "input" && borrowsTime) Object.assign(message, { picture });
-          resolve({
+          const reply: Reply = {
             session,
             told,
             keys: session === "first" ? keys : "up",
             atMs,
             picture,
-          });
+          };
+          atOnce?.(reply);
+          resolve(reply);
         },
         drop() {
           if (!open) return;
@@ -1575,6 +1590,12 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           : index > 0 && broken("the step sends its next line as it reads by then")
             ? asked.slice(index, index + part.length)
             : part;
+        const hasSentBefore = () =>
+          index === 0 &&
+          used.has(binding) &&
+          !repeats &&
+          !broken("the step looks only at its start whether its call has sent");
+        if (hasSentBefore()) return end();
         const go = () => {
           results.fill("unknown", index, index + part.length);
           used.add(binding);
@@ -1591,7 +1612,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
                   whenApproved(() => {
                     hadApproval = true;
                     const isOver = signal.aborted && !broken("the step goes out after an abort");
-                    if (may() && !isOver) go().then(resolve, reject);
+                    if (may() && !isOver && !hasSentBefore()) go().then(resolve, reject);
                   }),
                 )
               : go();
@@ -1755,6 +1776,41 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
     },
   };
 
+  const { status, observe, actAndObserve } = driver;
+  if (scope.settlesAtOnce) {
+    const settle =
+      <T>(slow: (binding: ScreenBinding, signal: AbortSignal) => Promise<T>, made: Made<T>) =>
+      (binding: ScreenBinding, signal: AbortSignal) =>
+        new Promise<T>((resolve, reject) => {
+          const untilMs = clock + binding.target.maxAgeMs;
+          heardAtOnce = (reply) => {
+            if (current === binding && !signal.aborted && clock <= untilMs && own(binding, reply))
+              resolve(made(binding, reply));
+          };
+          slow(binding, signal).then(resolve, reject);
+        });
+    driver.status = settle(status, (binding) => ({ binding, decision: "check_permission" }));
+    driver.observe = settle(observe, (binding, { picture }) => ({
+      binding,
+      capture: { freshness: "unknown" },
+      observation: picture,
+    }));
+  }
+  if (scope.shares) {
+    const open = new Map<ScreenBinding, { lines: string[]; result: Promise<never> }>();
+    driver.actAndObserve = (step, signal) => {
+      const same = open.get(step.binding);
+      if (same && isDeepStrictEqual(same.lines, step.lines)) return same.result;
+      const result = actAndObserve(step, signal) as Promise<never>;
+      const isOver = () => open.delete(step.binding);
+      if (!same) {
+        open.set(step.binding, { lines: [...step.lines], result });
+        result.then(isOver, isOver);
+      }
+      return result;
+    };
+  }
+
   return {
     driver,
     sent,
@@ -1858,6 +1914,8 @@ const KINDS: Readonly<Record<string, Kind>> = {
   "looks first, and keeps that picture when no later one comes": { looksFirst: true },
   "keeps the picture of its input's answer when no later one comes": { seesInput: true },
   "tells calls with the same words apart": { twins: true },
+  "lets two that ask for the same at once share one step": { shares: true },
+  "ends a read in the event of its answer": { settlesAtOnce: true },
   "takes many moments before each line, and looks again after them": { lingers: true },
 };
 for (const [does, kind] of Object.entries(KINDS))

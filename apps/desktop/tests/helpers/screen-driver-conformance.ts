@@ -172,6 +172,8 @@ function follow<T>(call: Promise<T>, binding: ScreenBinding, onEnd: () => void) 
   return {
     ended,
     outcome: () => outcome,
+    /** Whether it is still open at this very moment, which `outcome` tells only a moment later. */
+    isPending: () => /^\w+ \{\s*<pending>/.test(inspect(call, { depth: 0 })),
     async value() {
       const end = await ended();
       if ("error" in end) throw new Error("the call resolves", { cause: end.error });
@@ -308,6 +310,8 @@ interface Call {
   readonly binding: ScreenBinding;
   /** The contract gives a read no time limit. */
   readonly endsBy: number;
+  /** Only for a step. */
+  readonly lines?: readonly string[];
 }
 
 type Happening =
@@ -450,15 +454,19 @@ function about(log: readonly Logged[], binding: ScreenBinding) {
 }
 
 /** What a call can know, and can be blamed for: the log from its start to its end. */
-function during(whole: readonly Logged[], call: Call) {
+function during(whole: readonly Logged[], call: Call, input: "own" | "shared" | "none" = "own") {
   const log = about(whole, call.binding);
-  const start = log.findIndex((each) => each.what === "starts" && each.call === call);
+  const shared = input === "shared" ? sameSteps(whole, call) : [];
+  const start = log.findIndex(
+    (each) => each.what === "starts" && (each.call === call || shared.includes(each.call)),
+  );
   const end = log.findIndex((each) => each.what === "ends" && each.call === call);
   const until = log.slice(0, end < 0 ? undefined : end);
   const own = until.slice(start);
   const left = own.flatMap((each) =>
     // Input belongs to the call that was current when it left.
-    each.what === "leaves" && (each.message.op !== "input" || each.message.current === call.binding)
+    each.what === "leaves" &&
+    (each.message.op !== "input" || (input !== "none" && each.message.current === call.binding))
       ? [each.message]
       : [],
   );
@@ -513,6 +521,36 @@ function during(whole: readonly Logged[], call: Call) {
   };
 }
 type During = ReturnType<typeof during>;
+
+/** Other steps of the same call that go on at the same time. */
+function besides(whole: readonly Logged[], call: Call) {
+  const span = (each: Call) => {
+    const at = (what: "starts" | "ends") =>
+      whole.findIndex((other) => other.what === what && other.call === each);
+    return [at("starts"), at("ends") < 0 ? Infinity : at("ends")] as const;
+  };
+  const [start, end] = span(call);
+  return whole.flatMap((each) => {
+    if (each.what !== "starts" || each.call === call || each.call.binding !== call.binding)
+      return [];
+    if (each.call.method !== call.method || !call.lines) return [];
+    const [from, to] = span(each.call);
+    return from < end && start < to ? [each.call] : [];
+  });
+}
+const sameSteps = (whole: readonly Logged[], call: Call) =>
+  besides(whole, call).filter(({ lines }) => isDeepStrictEqual(lines, call.lines));
+
+/** What a call can rest on. Of several steps of one call only one sends, and which one that was is
+ * not to be seen from outside. So a step beside others may tell of its own input, of the one it
+ * shares with others that asked for the same lines, or of none. */
+function views(whole: readonly Logged[], call: Call): readonly [During, ...During[]] {
+  return [
+    during(whole, call),
+    ...(sameSteps(whole, call).length > 0 ? [during(whole, call, "shared")] : []),
+    ...(besides(whole, call).length > 0 ? [during(whole, call, "none")] : []),
+  ];
+}
 
 function trial(create: () => Harness, route: Route) {
   const { harness, log, happens, isOpen, settle } = record(create());
@@ -608,27 +646,47 @@ function trial(create: () => Harness, route: Route) {
       call,
       outcome: followed.outcome,
       audit() {
-        const seen = during(log, call);
+        const [own, ...others] = views(log, call);
         const end = followed.outcome();
         if (endsBy < Infinity)
           demand(
-            (seen.endedAt ?? Infinity) <= Math.max(endsBy, seen.startedAt),
+            (own.endedAt ?? Infinity) <= Math.max(endsBy, own.startedAt),
             `${method} ends by its deadline`,
-            seen.endedAt,
+            own.endedAt,
           );
         if (!end) return;
-        if ("error" in end) return refuse(end.error, seen);
-        const { value, given } = end;
-        demand(isPlain(value, RETURNS[method]), `${method} has only the contract's fields`, value);
-        hold(value, seen);
-        // The comparison alone would miss a field that is out of sight.
-        demand(
-          isPlain(given, RETURNS[method]) && isDeepStrictEqual(given, value),
-          "what came back stays as it was",
-          given,
-        );
-        // Again for the bindings in it, which could be copies by now.
-        hold(given, seen);
+        const holdAll = (seen: During) => {
+          if ("error" in end) return refuse(end.error, seen);
+          const { value, given } = end;
+          demand(
+            isPlain(value, RETURNS[method]),
+            `${method} has only the contract's fields`,
+            value,
+          );
+          hold(value, seen);
+          // The comparison alone would miss a field that is out of sight.
+          demand(
+            isPlain(given, RETURNS[method]) && isDeepStrictEqual(given, value),
+            "what came back stays as it was",
+            given,
+          );
+          // Again for the bindings in it, which could be copies by now.
+          hold(given, seen);
+        };
+        try {
+          holdAll(own);
+        } catch (error) {
+          // Another view has to bear out all of it, not only what this one does not.
+          const isBorneOut = others.some((seen) => {
+            try {
+              holdAll(seen);
+              return true;
+            } catch {
+              return false;
+            }
+          });
+          if (!isBorneOut) throw error;
+        }
       },
     });
     return followed;
@@ -645,7 +703,7 @@ function trial(create: () => Harness, route: Route) {
         const asked = [...lines];
         const step = Object.freeze({ binding, lines, deadlineMs: endsBy });
         return track(
-          { method: "actAndObserve", binding, endsBy },
+          { method: "actAndObserve", binding, endsBy, lines: asked },
           () => driver.actAndObserve(step, caller.signal),
           ({ receipt, observation }, seen) => {
             demand(receipt.binding === binding, SAME, receipt);
@@ -1314,10 +1372,14 @@ const readChecks = (["status", "observe"] as const).flatMap((op): Body[] => [
         const both = await start();
         const settling = both.read(op);
         (await both.reach(op)).answer();
+        // What has settled in the event of its answer is over, and an abort changes nothing.
+        const isPending = settling.isPending();
         both.caller.abort(reason());
-        expect(await settling.error(), "it rejects although its answer was just in").toBe(
-          both.caller.signal.reason,
-        );
+        if (isPending)
+          expect(await settling.error(), "it rejects although its answer was just in").toBe(
+            both.caller.signal.reason,
+          );
+        else expect(counted(await settling.ended()), "an answer that came first counts").toBe(true);
       }
     },
   },
@@ -1588,6 +1650,24 @@ const bodies: readonly Body[] = [
           await second.ended();
           must(isDeepStrictEqual(input(), out), ONCE, input());
         }
+      // Before anything is out, each with an approval of its own.
+      for await (const own of stepsAt(start, isUnsent)) {
+        const { harness, asked, act, approve, settle, answerAll, expire, input, lines } = own;
+        const approveSecond = harness.holdApproval();
+        const second = act(lines);
+        await settle();
+        approveSecond();
+        approve();
+        await answerAll();
+        await expire();
+        const out = input();
+        must(isDeepStrictEqual(out, asked.slice(0, out.length)), ONCE, out);
+        const ends = [await own.step.ended(), await second.ended()];
+        const tells = ends.some(
+          (end) => "value" in end && end.value.receipt.dispatch !== "not-sent",
+        );
+        must(tells === out.length > 0, "one of the two tells of the input, if there was any", ends);
+      }
       // After it went well. Another action is another call, also with other lines.
       for (const asked of STEPS)
         for (const lines of [asked, ["click 5 6"] as const]) {
