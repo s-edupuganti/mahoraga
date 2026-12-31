@@ -161,6 +161,9 @@ test("renders extension dialogs in the Electron surface and routes responses bac
     await expect(window.getByRole("dialog", { name: "Confirm change?" })).toBeVisible();
     await expect(dialog).toContainText("Confirm change?");
     await expect(dialog).toContainText("Approve this change.");
+    // On no button, so that a word being typed elsewhere presses none.
+    await expect(dialog).toBeFocused();
+    await dialog.press("Tab");
     await expect(dialog.getByTestId("extension-dialog-cancel")).toBeFocused();
     await dialog.getByTestId("extension-dialog-cancel").press("Shift+Tab");
     await expect(dialog.getByTestId("extension-dialog-confirm")).toBeFocused();
@@ -181,6 +184,8 @@ test("renders extension dialogs in the Electron surface and routes responses bac
     await composer.fill("/dialog-select ");
     await composer.press("Enter");
     await expect(dialog).toContainText("Pick an option");
+    await expect(dialog).toBeFocused();
+    await dialog.press("ArrowDown");
     await expect(dialog.getByRole("button", { name: "Alpha", exact: true })).toBeFocused();
     await dialog.getByRole("button", { name: "Alpha", exact: true }).press("Tab");
     await expect(dialog.getByRole("button", { name: "Beta", exact: true })).toBeFocused();

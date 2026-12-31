@@ -303,24 +303,35 @@ const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonl
   });
 });
 
+/** A question has a title, and a message or choices, which are numbered from 0. */
+type TextName = "title" | number;
+
+/** The texts of one question that are on the page to their end. */
+interface DrawnTexts {
+  readonly requestId?: string;
+  readonly names: ReadonlySet<TextName>;
+}
+
 /**
  * A text exactly as it was asked. A very long one is drawn piece by piece, so that the app goes on
  * meanwhile, and only once: news from elsewhere does not draw it again. Give each text its own key.
  */
 const AskedText = memo(function AskedText({
   text,
+  name,
   onDrawn,
 }: {
   readonly text: string;
-  /** Called once all of it is there. */
-  readonly onDrawn: () => void;
+  readonly name: TextName;
+  /** Called with its name once all of it is there. */
+  readonly onDrawn: (name: TextName) => void;
 }) {
   const pieces = useMemo(() => inPieces(askedParts(text)), [text]);
   const [count, setCount] = useState(1);
   const isDrawn = count >= pieces.length;
   useLayoutEffect(() => {
-    if (isDrawn) onDrawn();
-  }, [isDrawn, onDrawn]);
+    if (isDrawn) onDrawn(name);
+  }, [isDrawn, name, onDrawn]);
   useEffect(() => {
     if (isDrawn) return undefined;
     const timer = window.setTimeout(() => setCount(count + 1));
@@ -378,30 +389,75 @@ function scrollTarget(key: string, { scrollTop, clientHeight, scrollHeight }: HT
   }
 }
 
-/**
- * How long a question has been on the screen before it can get a yes. A Mac takes two clicks up to
- * half a second apart as a double-click. The rest is for the picture to reach the person's eye.
- */
-const SETTLE_MS = 600;
+const OTHER_WINDOW = "[aria-modal='true']";
+
+/** Whether another window of the app, such as the command window, lies over this one. */
+const isCovered = (dialog: HTMLElement | null) =>
+  Array.from(document.querySelectorAll(OTHER_WINDOW)).some((other) => other !== dialog);
+
+function useIsInFront(dialogRef: RefObject<HTMLElement | null>): boolean {
+  // Known from the start, so that it never takes the keyboard from a window over it.
+  const [isInFront, setIsInFront] = useState(() => !isCovered(null));
+  useLayoutEffect(() => {
+    const look = () => setIsInFront(!isCovered(dialogRef.current));
+    const holdsWindow = (node: Node) =>
+      node instanceof Element && (node.matches(OTHER_WINDOW) || node.querySelector(OTHER_WINDOW));
+    look();
+    // The whole page is looked through only when a window comes or goes. It can be a long one.
+    const observer = new MutationObserver((changes) => {
+      if (
+        changes.some((change) => [...change.addedNodes, ...change.removedNodes].some(holdsWindow))
+      )
+        look();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [dialogRef]);
+  return isInFront;
+}
+
+/** Whether the question lies over this part of the app, which then cannot be of any use. */
+function isBehind(element: Element, dialog: HTMLElement): boolean {
+  const { left, top, width, height } = element.getBoundingClientRect();
+  const seen = document.elementFromPoint(left + width / 2, top + height / 2);
+  return seen === null || dialog.parentElement?.contains(seen) === true;
+}
 
 /**
- * Tells a yes to this question from a press that was already under way when it came: the second
- * click of a double-click, a key held down, or a click made while the app was too busy to show it.
+ * How long a question has to be there to read, with nothing being pressed, before it can get a yes.
+ * A Mac takes two clicks up to half a second apart as a double-click. The rest is for the picture
+ * to reach the person's eye.
+ */
+const SETTLE_MS = 600;
+/** These go along with another key, and are no press of their own. */
+const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"]);
+
+/**
+ * Tells an answer to this question from a press that was meant for something else: the second click
+ * of a double-click, a word being typed, a key held down, or a click made while the app was too
+ * busy to show the question. Every such press starts the wait again.
  */
 function useOwnPresses(
   requestId: string,
   /** Whether all of the question is on the page. A very long one takes a while. */
   isThere: boolean,
-  dialogRef: RefObject<HTMLElement | null>,
+  isInFront: boolean,
 ) {
   /** The question that can get a yes, and since when. */
   const [settled, setSettled] = useState<{ readonly id: string; readonly since: number }>();
   const [round, setRound] = useState(0);
-  const mousePress = useRef<{ readonly at: number; readonly carriedOver: boolean }>(undefined);
+  const mousePress = useRef<{ readonly at: number; readonly isOwn: boolean }>(undefined);
   const keyPressAt = useRef<number>(undefined);
-  /** The question that got the first click of the run of clicks that is going on, if one did. */
-  const runBeganAt = useRef<string>(undefined);
+  /** The question that the run of clicks going on belongs to, and the last one it did not. */
+  const clicksOf = useRef<string>(undefined);
+  const clicksNotOf = useRef<string>(undefined);
   const ready = settled?.id === requestId;
+  const since = ready ? settled.since : Infinity;
+  const canBeRead = isThere && isInFront;
+  const waitAgain = useCallback(() => {
+    setSettled(undefined);
+    setRound((current) => current + 1);
+  }, []);
 
   useEffect(() => {
     let frame = 0;
@@ -414,7 +470,7 @@ function useOwnPresses(
       stop();
       setSettled(undefined);
       // Nobody reads a hidden window, so it starts again when the window is back.
-      if (!isThere || document.visibilityState !== "visible") return;
+      if (!canBeRead || document.visibilityState !== "visible") return;
       // By the second frame the first one, with the question in it, has been drawn.
       frame = requestAnimationFrame(() => {
         frame = requestAnimationFrame(() => {
@@ -431,50 +487,62 @@ function useOwnPresses(
       stop();
       document.removeEventListener("visibilitychange", start);
     };
-  }, [requestId, isThere, round]);
+  }, [requestId, canBeRead, round]);
 
-  useEffect(() => {
-    // The key that answered the question before has nothing to do with this one.
+  useLayoutEffect(() => {
+    // The press that answered the question before has nothing to do with this one.
+    mousePress.current = undefined;
     keyPressAt.current = undefined;
-    const noteMouseDown = ({ detail, target, timeStamp }: globalThis.MouseEvent) => {
+  }, [requestId]);
+
+  useLayoutEffect(() => {
+    const noteMouseDown = ({ detail, timeStamp }: globalThis.MouseEvent) => {
+      const inTime = timeStamp >= since;
       // The Mac counts the clicks of a run, by the double-click speed the person has set.
-      if (detail <= 1) {
-        const here = target instanceof Node && dialogRef.current?.contains(target);
-        runBeganAt.current = here ? requestId : undefined;
+      if (detail <= 1) clicksOf.current = isInFront ? requestId : undefined;
+      else if (clicksOf.current !== requestId) {
+        // It goes on from somewhere else, and is an answer here only once it has paused here.
+        if (inTime && clicksNotOf.current === requestId) clicksOf.current = requestId;
+        clicksNotOf.current = requestId;
       }
-      mousePress.current = { at: timeStamp, carriedOver: runBeganAt.current !== requestId };
+      const isOwn = clicksOf.current === requestId;
+      mousePress.current = { at: timeStamp, isOwn };
+      if (!inTime || !isOwn) waitAgain();
+    };
+    const noteKeyDown = (event: globalThis.KeyboardEvent) => {
+      const { key, repeat, metaKey, ctrlKey, target, timeStamp } = event;
+      if (MODIFIER_KEYS.has(key)) return;
+      if (timeStamp < since) waitAgain();
+      const clicks = (key === "Enter" || key === " ") && !metaKey && !ctrlKey;
+      if (clicks && !repeat && target instanceof HTMLButtonElement) keyPressAt.current = timeStamp;
     };
     window.addEventListener("mousedown", noteMouseDown, true);
-    return () => window.removeEventListener("mousedown", noteMouseDown, true);
-  }, [requestId, dialogRef]);
-
-  /** Whether a press that began then may say yes. The app can hear of it much later. */
-  const beganInTime = (at: number) => ready && at >= settled.since;
+    window.addEventListener("keydown", noteKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", noteMouseDown, true);
+      window.removeEventListener("keydown", noteKeyDown, true);
+    };
+  }, [requestId, isInFront, since, waitAgain]);
 
   return {
     ready,
-    beganInTime,
-    noteKeyDown: ({ key, repeat, metaKey, ctrlKey, target, timeStamp }: KeyboardEvent) => {
-      const clicks = key === "Enter" || key === " ";
-      if (clicks && !repeat && !metaKey && !ctrlKey && target instanceof HTMLButtonElement)
-        keyPressAt.current = timeStamp;
-    },
+    /** Whether a press that began then may say yes. The app can hear of it much later. */
+    beganInTime: (at: number) => at >= since,
     /** Whether the press that ends in this click may say yes. */
     answers: ({ detail, timeStamp }: MouseEvent): boolean => {
-      if (detail === 0) {
-        // From the keyboard, or from VoiceOver, which clicks without any press before it.
-        const at = keyPressAt.current ?? timeStamp;
-        keyPressAt.current = undefined;
-        return beganInTime(at);
-      }
-      const press = mousePress.current;
-      if (!press || !beganInTime(press.at)) return false;
-      if (!press.carriedOver) return true;
-      // With a slow double-click this can be a real answer too. So the wait starts again, once.
-      runBeganAt.current = requestId;
-      setRound((current) => current + 1);
+      // Without a mouse it comes from a key, or from VoiceOver, which clicks without any press.
+      const press =
+        detail === 0
+          ? { at: keyPressAt.current ?? timeStamp, isOwn: true }
+          : (mousePress.current ?? { at: 0, isOwn: false });
+      keyPressAt.current = undefined;
+      if (press.isOwn && press.at >= since) return true;
+      waitAgain();
       return false;
     },
+    /** Whether it may say no. That needs no wait, but it has to be a press of its own. */
+    cancels: ({ detail }: MouseEvent): boolean =>
+      detail === 0 || mousePress.current?.isOwn === true,
   };
 }
 
@@ -490,34 +558,35 @@ export function ExtensionDialog({
   const bodyId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
-  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
-  const firstOptionButtonRef = useRef<HTMLButtonElement | null>(null);
+  const buttonsRef = useRef<HTMLDivElement | null>(null);
   const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const titleRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [titleScrolls, setTitleScrolls] = useState<Scrolls>("no");
   const [scrolls, setScrolls] = useState<Scrolls>("no");
-  /** The questions whose title and whose text are on the page to their end. */
-  const drawn = useRef<{ title?: string; text?: string }>({});
-  const [there, setThere] = useState(drawn.current);
   const { requestId } = dialog;
   const isText = dialog.kind === "confirm";
+  /** How many texts it has beside its title. */
+  const textCount = isText ? 1 : dialog.kind === "select" ? dialog.options.length : 0;
+  const drawn = useRef<DrawnTexts>({ names: new Set() });
+  const [there, setThere] = useState(drawn.current);
   const measure = useCallback(() => {
     const [title, content] = [titleRef.current, contentRef.current];
     if (!title || !content) return;
-    setTitleScrolls(scrollsOf(title, drawn.current.title === requestId));
-    setScrolls(scrollsOf(content, !isText || drawn.current.text === requestId));
-  }, [requestId, isText]);
-  const noteTitleDrawn = useCallback(() => {
-    drawn.current = { ...drawn.current, title: requestId };
-    setThere(drawn.current);
-    measure();
-  }, [requestId, measure]);
-  const noteTextDrawn = useCallback(() => {
-    drawn.current = { ...drawn.current, text: requestId };
-    setThere(drawn.current);
-    measure();
-  }, [requestId, measure]);
+    const names = drawn.current.requestId === requestId ? drawn.current.names : new Set();
+    const hasTitle = names.has("title");
+    setTitleScrolls(scrollsOf(title, hasTitle));
+    setScrolls(scrollsOf(content, names.size - Number(hasTitle) >= textCount));
+  }, [requestId, textCount]);
+  const noteDrawn = useCallback(
+    (name: TextName) => {
+      const names = drawn.current.requestId === requestId ? drawn.current.names : [];
+      drawn.current = { requestId, names: new Set([...names, name]) };
+      setThere(drawn.current);
+      measure();
+    },
+    [requestId, measure],
+  );
 
   const endFrame = useRef(0);
   /** A piece of a long text gets its real height only once it is in view, which moves the end. */
@@ -553,28 +622,35 @@ export function ExtensionDialog({
         : "";
   const setDraft = (text: string) => setTyped({ id: dialog.requestId, text });
 
-  useEffect(() => {
-    // Wherever the keyboard was in the question before, such as on its title.
-    const first = {
-      confirm: cancelButtonRef,
-      select: firstOptionButtonRef,
-      input: fieldRef,
-      editor: fieldRef,
-    }[dialog.kind];
-    first.current?.focus();
-    fieldRef.current?.setSelectionRange(0, 0);
-  }, [dialog.requestId, dialog.kind]);
+  const isInFront = useIsInFront(dialogRef);
+  /**
+   * The keyboard starts on the question itself, and on no button. A space or Enter that belongs to
+   * a word being typed elsewhere would press that one. A text to fill in has no such button.
+   */
+  const takeKeyboard = () =>
+    (fieldRef.current ?? dialogRef.current)?.focus({ preventScroll: true });
+  useLayoutEffect(() => {
+    if (isInFront) takeKeyboard();
+  }, [requestId, isInFront]);
+  useLayoutEffect(() => fieldRef.current?.setSelectionRange(0, 0), [requestId]);
+
+  const blurFrame = useRef(0);
+  const handleBlur = () => {
+    cancelAnimationFrame(blurFrame.current);
+    // Known once the click or the key that moved the keyboard is through.
+    blurFrame.current = requestAnimationFrame(() => {
+      const [question, active] = [dialogRef.current, document.activeElement];
+      if (!question || question.contains(active) || isCovered(question)) return;
+      const isLost = active === null || active === document.body || isBehind(active, question);
+      if (isLost) takeKeyboard();
+    });
+  };
 
   const saysMore = scrolls !== "no";
-  useEffect(() => {
-    // With very large text the line for more can push the button that has the keyboard out of view.
-    const active = document.activeElement;
-    if (saysMore && dialogRef.current?.contains(active))
-      active?.scrollIntoView({ block: "nearest" });
-  }, [dialog.requestId, saysMore]);
 
-  const isThere = there.title === requestId && (!isText || there.text === requestId);
-  const own = useOwnPresses(requestId, isThere, dialogRef);
+  // A yes, or a choice, is one to all that was asked. So all of it has to be on the page.
+  const isThere = there.requestId === requestId && there.names.size > textCount;
+  const own = useOwnPresses(requestId, isThere, isInFront);
   const respondWithCancel = () => onRespond({ requestId: dialog.requestId, cancelled: true });
   const respondWithSubmit = () => {
     if (dialog.kind === "confirm") {
@@ -586,7 +662,8 @@ export function ExtensionDialog({
     }
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    own.noteKeyDown(event);
+    // Escape and Enter belong to the word that is being put together, as in Chinese or Japanese.
+    if (event.nativeEvent.isComposing) return;
     const submits = (event.metaKey || event.ctrlKey) && event.key === "Enter";
     const answers =
       submits ||
@@ -598,11 +675,13 @@ export function ExtensionDialog({
       return;
     }
     if (event.key === "Tab") {
-      // A click in the text leaves the keyboard there, ahead of the first button.
+      // The question itself, or its text after a click there, comes before all that Tab reaches.
       const active = document.activeElement;
-      if (event.shiftKey && active === contentRef.current && titleScrolls === "no") {
+      const isFirst =
+        active === dialogRef.current || (active === contentRef.current && titleScrolls === "no");
+      if (event.shiftKey && isFirst) {
         event.preventDefault();
-        confirmButtonRef.current?.focus();
+        buttonsRef.current?.querySelector<HTMLElement>(":scope > :last-child")?.focus();
         return;
       }
       trapDialogFocus(event, dialogRef.current);
@@ -615,10 +694,11 @@ export function ExtensionDialog({
     }
     const title = titleRef.current;
     const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-    // The keyboard stays on Cancel, so the text is moved from here. A title that is too long is
-    // moved once the keyboard is on it.
+    const isArrow = event.key.startsWith("Arrow");
+    // The text is moved from anywhere in the question. A title that is too long is moved once the
+    // keyboard is on it. In a list the arrows go from choice to choice.
     const onTitle = titleScrolls !== "no" && title !== null && document.activeElement === title;
-    const inText = isText && saysMore;
+    const inText = saysMore && (isText || (dialog.kind === "select" && !isArrow));
     const scroller = onTitle ? title : inText ? contentRef.current : null;
     const top = scroller && !modified ? scrollTarget(event.key, scroller) : undefined;
     if (scroller && top !== undefined) {
@@ -626,6 +706,18 @@ export function ExtensionDialog({
       cancelAnimationFrame(endFrame.current);
       if (event.key === "End") scrollToEnd(scroller);
       else scroller.scrollTo(0, top);
+      return;
+    }
+    if (isArrow && !modified && !fieldRef.current) {
+      event.preventDefault();
+      const choices = Array.from(
+        dialogRef.current?.querySelectorAll<HTMLElement>(".extension-dialog__option") ?? [],
+      );
+      const at = choices.findIndex((choice) => choice === document.activeElement);
+      const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
+      if (at >= 0) choices[at + step]?.focus();
+      else if (!(document.activeElement instanceof HTMLButtonElement))
+        (choices[0] ?? cancelButtonRef.current)?.focus();
       return;
     }
     if (submits && dialog.kind !== "select") {
@@ -645,6 +737,8 @@ export function ExtensionDialog({
         data-testid="extension-dialog"
         ref={dialogRef}
         role="dialog"
+        tabIndex={-1}
+        onBlur={handleBlur}
         onKeyDown={handleKeyDown}
       >
         <div
@@ -655,7 +749,7 @@ export function ExtensionDialog({
           tabIndex={titleScrolls === "no" ? undefined : 0}
           onScroll={measure}
         >
-          <AskedText key={dialog.requestId} text={dialog.title} onDrawn={noteTitleDrawn} />
+          <AskedText key={dialog.requestId} text={dialog.title} name="title" onDrawn={noteDrawn} />
         </div>
         <MoreSign scrolls={titleScrolls} words="The title goes on" />
         <div
@@ -667,7 +761,12 @@ export function ExtensionDialog({
         >
           {dialog.kind === "confirm" ? (
             <p className="extension-dialog__body extension-dialog__asked" id={bodyId}>
-              <AskedText key={dialog.requestId} text={dialog.message} onDrawn={noteTextDrawn} />
+              <AskedText
+                key={dialog.requestId}
+                text={dialog.message}
+                name={0}
+                onDrawn={noteDrawn}
+              />
             </p>
           ) : null}
 
@@ -677,14 +776,13 @@ export function ExtensionDialog({
                 <button
                   className="extension-dialog__option extension-dialog__asked"
                   key={option}
-                  ref={index === 0 ? firstOptionButtonRef : undefined}
                   type="button"
                   onClick={(event) => {
                     if (own.answers(event))
                       onRespond({ requestId: dialog.requestId, value: option });
                   }}
                 >
-                  <AskedText text={option} onDrawn={measure} />
+                  <AskedText text={option} name={index} onDrawn={noteDrawn} />
                 </button>
               ))}
             </div>
@@ -712,19 +810,20 @@ export function ExtensionDialog({
 
         <div className="extension-dialog__actions">
           <MoreSign scrolls={scrolls} words="More below" />
-          <div className="extension-dialog__buttons">
+          <div className="extension-dialog__buttons" ref={buttonsRef}>
             <button
               ref={cancelButtonRef}
               className="button button--secondary"
               data-testid="extension-dialog-cancel"
               type="button"
-              onClick={respondWithCancel}
+              onClick={(event) => {
+                if (own.cancels(event)) respondWithCancel();
+              }}
             >
               Cancel
             </button>
             {dialog.kind === "confirm" ? (
               <button
-                ref={confirmButtonRef}
                 className="button button--primary"
                 data-testid="extension-dialog-confirm"
                 type="button"

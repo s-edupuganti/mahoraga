@@ -2996,6 +2996,11 @@
   overflow: auto;
 }
 
+/* The keyboard starts on the question itself, which is all there is to see and needs no ring. */
+.extension-dialog--bounded:focus-visible {
+  box-shadow: var(--shadow-xl);
+}
+
 .extension-dialog--bounded > .extension-dialog__title {
   flex: none;
   max-height: 30vh;

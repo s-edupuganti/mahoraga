@@ -12,6 +12,7 @@ import {
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+import { askedParts, inPieces } from "../../src/features/extensions/extension-session-ui";
 
 /** `/ask` and its tool open all questions in ask.json at once, as any extension can. */
 const askingExtension = String.raw`
@@ -20,6 +21,7 @@ import { join } from "node:path";
 
 async function ask(_args, { cwd, ui }) {
   const questions = JSON.parse(readFileSync(join(cwd, "ask.json"), "utf8"));
+  await new Promise((done) => setTimeout(done, questions[0].wait ?? 0));
   const answers = questions.map(({ kind, title, value }) => ui[kind](title, value));
   for (const answer of answers) ui.notify("Answer: " + JSON.stringify(await answer), "info");
 }
@@ -147,6 +149,8 @@ interface Question {
   readonly kind: "confirm" | "select" | "input" | "editor";
   readonly title: string;
   readonly value: unknown;
+  /** How long the extension takes until it asks, in milliseconds. */
+  readonly wait?: number;
 }
 
 async function ask(...questions: readonly Question[]) {
@@ -325,73 +329,195 @@ test("a long gap is a number, not an empty page", async () => {
   await no().click();
 });
 
-test("a very long step appears at once, and is drawn to its end without a pause", async () => {
-  test.setTimeout(120_000);
+/** The window asks for the next piece of a long text without a time. A test can hold it back. */
+interface PieceGate {
+  readonly held: (() => void)[];
+  readonly timer: typeof globalThis.setTimeout;
+}
+const holdPieces = () =>
+  window.evaluate(() => {
+    const gate: PieceGate = { held: [], timer: globalThis.setTimeout.bind(globalThis) };
+    const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
+      // Playwright has timers of its own on this page.
+      const isOurs = new Error().stack?.includes("/renderer/assets/");
+      return isOurs && !ms ? -gate.held.push(then) : gate.timer(then, ms, ...rest);
+    };
+    Object.assign(globalThis, { pieceGate: gate, setTimeout: later });
+  });
+const drawNextPiece = () =>
+  window.evaluate(() => {
+    const { held } = (globalThis as unknown as { pieceGate: PieceGate }).pieceGate;
+    for (const draw of held.splice(0)) draw();
+  });
+const drawAllPieces = () =>
+  window.evaluate(() => {
+    const { held, timer } = (globalThis as unknown as { pieceGate: PieceGate }).pieceGate;
+    globalThis.setTimeout = timer;
+    for (const draw of held.splice(0)) draw();
+  });
+
+/** React gives an element new properties each time it draws it. The same ones: it was left alone. */
+const propertiesOf = (part: Locator) =>
+  part.evaluateHandle((element) => {
+    const entry = Object.entries(element).find(([name]) => name.startsWith("__reactProps$"));
+    if (!entry) throw new Error("React keeps its properties elsewhere now.");
+    return entry[1] as unknown;
+  });
+
+/** Nothing said yes: the same question is there, and it still cannot get one. */
+async function expectStillPending() {
+  // Longer than a question has to be there before it can get a yes, and than an answer takes.
+  await window.waitForTimeout(900);
+  await expect(dialog()).toContainText("Held");
+  await ready(false);
+}
+
+test("a very long step is drawn piece by piece, and the window goes on meanwhile", async () => {
   await resize(1000, 800, 1);
-  const lines = Array.from({ length: 30_000 }, (_, n) => `echo ${n}\t# ${n}`);
-  const step = [`a${ZERO_WIDTH}`.repeat(5_000), ...lines, "the end"].join("\n");
+  const lines = Array.from({ length: 3_000 }, (_, n) => `echo ${n}\t# ${n}`);
+  const step = ["echo first", "a word 👩‍💻 ".repeat(5_000), ...lines, "the end"].join("\n");
+  const pieces = inPieces(askedParts(step)).map((piece) => piece.map(({ text }) => text).join(""));
+  expect(pieces.length).toBeGreaterThan(8);
   await writeFile(
     join(workspace, "ask.json"),
-    JSON.stringify([{ kind: "confirm", title: "A very long one", value: step }]),
+    JSON.stringify([{ kind: "confirm", title: "Held", value: step }]),
   );
+  await holdPieces();
   // Asked by the agent, because news waits while a command of an extension asks.
   await send("Ask me.");
   await yes().click();
-  await expect(dialog()).toContainText("A very long one");
-  const length = () => body().evaluate((element) => element.textContent?.length ?? 0);
-  expect(await length()).toBeLessThan(step.length);
-  // There is more, also at the end of what is there already.
-  const drawing = window.evaluate(async (whole) => {
-    const find = (part: string) => document.querySelector(`.extension-dialog__${part}`);
-    let signGone = false;
-    let readyEarly = false;
-    let before = performance.now();
-    let longest = 0;
-    const start = before;
-    while ((find("body")?.textContent?.length ?? 0) < whole) {
-      signGone ||= find("more")?.getAttribute("data-shown") !== "true";
-      readyEarly ||= document.querySelector("[data-ready=true]") !== null;
-      await new Promise((done) => setTimeout(done));
-      longest = Math.max(longest, performance.now() - before);
-      before = performance.now();
-    }
-    return { all: before - start, longest, signGone, readyEarly };
-  }, step.length);
-  await window.keyboard.press("End");
-  const { all, longest, signGone, readyEarly } = await drawing;
-  // It cannot get a yes either before all of it can be read.
-  expect({ signGone, readyEarly }).toEqual({ signGone: false, readyEarly: false });
-  expect(await length()).toBe(step.length);
-  // Below two seconds on a Mac, and above a minute when each piece draws those before it again.
-  expect(all).toBeLessThan(20_000);
-  expect(longest).toBeLessThan(all / 3);
+  await expect(dialog()).toContainText("Held");
+  const shows = (count: number) =>
+    expect
+      .poll(async () => (await body().textContent()) === pieces.slice(0, count).join(""))
+      .toBe(true);
+  const mark = body().locator("[data-mark]").first();
+  const drawnOnce = await propertiesOf(mark);
+  const wasLeftAlone = async () =>
+    window.evaluate(([one, other]) => one === other, [drawnOnce, await propertiesOf(mark)]);
 
+  for (let count = 1; count < pieces.length; count += 1) {
+    await shows(count);
+    await expect(more()).toBeVisible();
+    await ready(false);
+    if (count < pieces.length - 1) await drawNextPiece();
+  }
+
+  await test.step("the window reacts while the last piece is still to come", async () => {
+    await window.keyboard.press("End");
+    const left = () =>
+      dialog()
+        .locator(".extension-dialog__content")
+        .evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop);
+    await expect.poll(left).toBeLessThanOrEqual(1);
+    // This is the end of what is there, and not of the step.
+    await expect(more()).toBeVisible();
+    for (const theme of ["dark", "light"] as const) {
+      await window.evaluate((next) => globalThis.window.piApp?.setThemeMode(next), theme);
+      await expect(window.locator("html")).toHaveCSS("color-scheme", theme);
+    }
+    expect(await wasLeftAlone()).toBe(true);
+    await expectStillPending();
+    await shows(pieces.length - 1);
+  });
+
+  await drawAllPieces();
+  await shows(pieces.length);
+  await ready(true);
+  expect(await wasLeftAlone()).toBe(true);
   await window.keyboard.press("End");
   await expect(more()).toBeHidden();
   const [last] = await drawn(["the end"]);
   expect(last!.top).toBeLessThan((await no().boundingBox())!.y);
   const copied = await body().evaluate((element) => {
     getSelection()?.selectAllChildren(element);
-    return [element.textContent, getSelection()?.toString()];
+    return getSelection()?.toString();
   });
-  expect(copied.map((text) => text === step)).toEqual([true, true]);
+  expect(copied === step).toBe(true);
   await no().click();
   await expect(dialog()).toHaveCount(0);
+});
 
-  await test.step("a title just as long says all the while that it goes on", async () => {
-    await ask({ kind: "select", title: step, value: ["Yes", "No"] });
-    const title = dialog().locator(".extension-dialog__title");
-    const goesOn = dialog().getByText("The title goes on");
-    await expect(goesOn).toBeVisible();
-    await window.keyboard.press("Shift+Tab");
-    await window.keyboard.press("End");
-    await expect(goesOn).toBeVisible();
-    await expect.poll(() => title.evaluate((e) => e.textContent?.length)).toBe(step.length);
-    await window.keyboard.press("End");
-    await expect(goesOn).toBeHidden();
-    await window.keyboard.press("Escape");
-    await expect(dialog()).toHaveCount(0);
-  });
+test("nothing says yes before all of the question is there, and then one press does", async () => {
+  test.setTimeout(90_000);
+  await resize(1000, 800, 1);
+  const long = `Held ${"and more ".repeat(5_000)}`;
+  const next: Question = { kind: "confirm", title: "Next", value: "Go on?" };
+  const submit = () => window.getByTestId("extension-dialog-submit");
+  const choices = () => dialog().locator(".extension-dialog__option");
+  const cases: readonly (readonly [Question, () => Locator, answer: string])[] = [
+    [{ kind: "confirm", title: "Allow this?", value: long }, yes, "true"],
+    [{ kind: "confirm", title: long, value: "Go on?" }, yes, "true"],
+    [{ kind: "input", title: long, value: "Name" }, submit, '""'],
+    [{ kind: "editor", title: long, value: "Text" }, submit, '"Text"'],
+    [
+      { kind: "select", title: "Which?", value: [long, "Short"] },
+      () => choices().first(),
+      JSON.stringify(long),
+    ],
+    [
+      { kind: "select", title: "Which?", value: ["Short", long] },
+      () => choices().first(),
+      '"Short"',
+    ],
+  ];
+  for (const [question, button, answer] of cases)
+    await test.step(`${question.kind}, ${String(question.value).slice(0, 12)}`, async () => {
+      await holdPieces();
+      // The same one twice: what was there of the first says nothing about the second.
+      await ask(question, { ...question }, next);
+      await drawNextPiece();
+      await expectStillPending();
+      const box = (await button().boundingBox())!;
+      // A choice of many lines goes on far below the window.
+      const place = [box.x + box.width / 2, box.y + Math.min(box.height, 30) / 2] as const;
+      await clickAt(place);
+      await button().press("Enter");
+      await button().press("Space");
+      await button().evaluate((element: HTMLElement) => element.click());
+      if (question.kind !== "select")
+        for (const key of ["Meta+Enter", "Control+Enter"]) await window.keyboard.press(key);
+      await expectStillPending();
+
+      await drawAllPieces();
+      await ready(true);
+      await holdPieces();
+      await button().press("Enter");
+      await expect(window.getByTestId("extension-notices")).toContainText(
+        `Answer: ${answer}`.slice(0, 40),
+      );
+      if (question.kind !== "select") {
+        // The next one starts from nothing, and can get a no at once.
+        await ready(false);
+        await expectStillPending();
+      }
+      await window.keyboard.press("Escape");
+      await expect(dialog()).toContainText("Next");
+      await drawAllPieces();
+      await expectNoAnswer("Next");
+      await window.keyboard.press("Escape");
+      await expect(dialog()).toHaveCount(0);
+    });
+});
+
+test("a title that is still being drawn says all the while that it goes on", async () => {
+  await resize(1000, 800, 1);
+  await holdPieces();
+  await ask({ kind: "select", title: `Held ${"on and on ".repeat(5_000)}`, value: ["Yes", "No"] });
+  const title = dialog().locator(".extension-dialog__title");
+  const left = () => title.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop);
+  const goesOn = dialog().getByText("The title goes on");
+  await window.keyboard.press("Tab");
+  await expect(title).toBeFocused();
+  await window.keyboard.press("End");
+  await expect.poll(left).toBeLessThanOrEqual(1);
+  await expect(goesOn).toBeVisible();
+  await drawAllPieces();
+  await ready(true);
+  await window.keyboard.press("End");
+  await expect(goesOn).toBeHidden();
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toHaveCount(0);
 });
 
 test("words written from right to left stay in the order they have in the step", async () => {
@@ -448,7 +574,7 @@ for (const [name, width, height, zoom] of [
     await ask({ kind: "confirm", title: "Allow this shell step?", value: LONG });
     const inView = async () => {
       await expectReachable(dialog().getByText("Allow this shell step?"), no(), yes());
-      await expect(no()).toBeFocused();
+      await expect(dialog()).toBeFocused();
     };
     const endShown = async () => {
       const [end] = await drawn(["line 119 of"]);
@@ -491,7 +617,7 @@ test("the next question is read from its own beginning, and the keys answer as b
   await expect(window.getByRole("dialog", { name: "The second" })).toBeVisible();
   await expect(window.getByTestId("extension-notices")).toContainText("Answer: true");
   await expect(more()).toBeVisible();
-  await expect(no()).toBeFocused();
+  await expect(dialog()).toBeFocused();
 
   await test.step("also after a click in the text", async () => {
     await body().click({ position: { x: 20, y: 20 } });
@@ -513,19 +639,23 @@ test("a title that is too long can be read to its end from the keyboard", async 
   const name = `The first line. ${"It goes on and on. ".repeat(60)}The last line.`;
   const title = () => dialog().locator(".extension-dialog__title");
   const left = () => title().evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop);
-  for (const [question, first] of [
-    [{ kind: "confirm", title: name, value: LONG }, no()],
-    [{ kind: "input", title: name, value: "Name" }, dialog().getByPlaceholder("Name")],
-    [{ kind: "select", title: name, value: ["Alpha", "Beta"] }, dialog().getByText("Alpha")],
+  const field = dialog().getByPlaceholder("Name");
+  for (const [question, start, keyToTitle, next] of [
+    [{ kind: "confirm", title: name, value: LONG }, dialog(), "Tab", no()],
+    [{ kind: "input", title: name, value: "Name" }, field, "Shift+Tab", field],
+    [
+      { kind: "select", title: name, value: ["Alpha", "Beta"] },
+      ...([dialog(), "Tab", dialog().getByText("Alpha")] as const),
+    ],
   ] as const) {
     await ask(question, question);
-    await expect(first).toBeFocused();
+    await expect(start).toBeFocused();
     expect(await left()).toBeGreaterThan(100);
     const goesOn = dialog().getByText("The title goes on");
     await expect(goesOn).toBeVisible();
     const content = dialog().locator(".extension-dialog__content");
     const before = await content.evaluate((element) => element.scrollTop);
-    await window.keyboard.press("Shift+Tab");
+    await window.keyboard.press(keyToTitle);
     await expect(title()).toBeFocused();
     await window.keyboard.press("PageDown");
     await window.keyboard.press("End");
@@ -533,12 +663,12 @@ test("a title that is too long can be read to its end from the keyboard", async 
     await expect(goesOn).toBeHidden();
     expect(await content.evaluate((element) => element.scrollTop)).toBe(before);
     await window.keyboard.press("Tab");
-    await expect(first).toBeFocused();
+    await expect(next).toBeFocused();
 
     // The next question takes its place, and is read from its own first line.
     await window.keyboard.press("Escape");
     await expect.poll(() => title().evaluate((element) => element.scrollTop)).toBe(0);
-    await expect(first).toBeFocused();
+    await expect(start).toBeFocused();
     await window.keyboard.press("Escape");
     await expect(dialog()).toHaveCount(0);
   }
@@ -552,12 +682,14 @@ test("the next question gets the keyboard, wherever it was in the one before", a
   const text = body();
   const submit = window.getByTestId("extension-dialog-submit");
   const option = (text: string) => dialog().getByRole("button", { name: text });
+  // Beside the question, where nothing can have the keyboard.
+  const dark = async () => window.mouse.click(8, (await no().boundingBox())!.y);
   // The same kind of question again keeps its parts on the page, and with them the keyboard.
   for (const [kind, value, first, others] of [
-    ["confirm", LONG, no(), [title, text, yes()]],
+    ["confirm", LONG, dialog(), [title, text, no(), yes()]],
     ["input", "Name", field, [title, submit, no()]],
     ["editor", "Text", field, [title, submit, no()]],
-    ["select", ["Alpha", "Beta"], option("Alpha"), [title, option("Beta"), no()]],
+    ["select", ["Alpha", "Beta"], dialog(), [title, option("Alpha"), option("Beta"), no()]],
   ] as const) {
     const places = [first, ...others, undefined];
     await ask(...[...places, first].map((_, n) => ({ kind, title: `${n} ${name}`, value })));
@@ -568,11 +700,9 @@ test("the next question gets the keyboard, wherever it was in the one before", a
         await expect(field).toHaveValue(kind === "editor" ? "Text" : "");
         await field.pressSequentially("mine");
       }
-      if (place === title) await window.keyboard.press("Shift+Tab");
-      else if (place === text) await text.click({ position: { x: 20, y: 20 } });
+      if (place === text) await text.click({ position: { x: 20, y: 20 } });
       else if (place) await place.focus();
-      // Not on anything, as after a click beside the question.
-      else await first.blur();
+      else await dark();
       if (place && place !== text) await expect(place).toBeFocused();
       if (place && n % 2) await window.keyboard.press("Escape");
       else await no().evaluate((button: HTMLElement) => button.click());
@@ -586,13 +716,12 @@ test("the next question gets the keyboard, wherever it was in the one before", a
   await test.step("and also after a question of another kind", async () => {
     const values = { confirm: LONG, input: "Name", editor: "Text", select: ["Alpha"] };
     const kinds = ["confirm", "input", "confirm", "editor", "input", "select", "editor"] as const;
-    const first = { confirm: no(), input: field, editor: field, select: option("Alpha") };
+    const first = { confirm: dialog(), input: field, editor: field, select: dialog() };
     await ask(...kinds.map((kind, n) => ({ kind, title: `${n} ${name}`, value: values[kind] })));
     for (const [n, kind] of kinds.entries()) {
       await expect(dialog().getByText(`${n} The first line.`)).toBeVisible();
       await expect(first[kind]).toBeFocused();
-      await window.keyboard.press("Shift+Tab");
-      await expect(title).toBeFocused();
+      await title.focus();
       await window.keyboard.press("Escape");
     }
     await expect(dialog()).toHaveCount(0);
@@ -619,7 +748,6 @@ test("the buttons and the sign for more have room at every size of the text", as
     await ask(question);
     for (const part of parts) await expectBetweenTheSides(part);
     await expectReachable(...parts);
-    await expect(no()).toBeFocused();
     await no().click();
     await expect(dialog()).toHaveCount(0);
   }
@@ -628,9 +756,11 @@ test("the buttons and the sign for more have room at every size of the text", as
     await resize(560, 600, 4);
     await ask(question);
     for (const part of parts) await expectBetweenTheSides(part);
-    await expectReachable(no());
-    await window.keyboard.press("Tab");
-    await expectReachable(yes());
+    for (const button of [no(), yes()]) {
+      await window.keyboard.press("Tab");
+      await expect(button).toBeFocused();
+      await expectReachable(button);
+    }
     for (const part of parts) {
       await part.scrollIntoViewIfNeeded();
       await expectReachable(part);
@@ -655,13 +785,36 @@ test("the buttons and the sign for more have room at every size of the text", as
   });
 });
 
-test("a title that fits is no stop for the keyboard", async () => {
-  await ask({ kind: "confirm", title: "Allow this?", value: "Go on?" });
-  await expect(no()).toBeFocused();
-  await window.keyboard.press("Shift+Tab");
-  await expect(yes()).toBeFocused();
-  await window.keyboard.press("Tab");
-  await expect(no()).toBeFocused();
+test("Tab and the arrow keys go from the question to its buttons and choices", async () => {
+  const goes = async (...steps: readonly (readonly [string, Locator])[]) => {
+    for (const [key, to] of steps) {
+      await window.keyboard.press(key);
+      await expect(to).toBeFocused();
+    }
+  };
+  // A title that fits is no stop.
+  const question = { kind: "confirm", title: "Allow this?", value: "Go on?" } as const;
+  await ask(question, question, question);
+  await goes(
+    ["Tab", no()],
+    ["Tab", yes()],
+    ["Tab", no()],
+    ["Shift+Tab", yes()],
+    ["ArrowUp", yes()],
+  );
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toBeFocused();
+  await goes(["Shift+Tab", yes()]);
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toBeFocused();
+  await goes(["ArrowRight", no()]);
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toHaveCount(0);
+
+  await ask({ kind: "select", title: "Which?", value: ["Alpha", "Beta"] });
+  const [alpha, beta] = [dialog().getByText("Alpha"), dialog().getByText("Beta")];
+  await goes(["ArrowUp", alpha], ["ArrowDown", beta], ["ArrowDown", beta], ["ArrowUp", alpha]);
+  await goes(["ArrowUp", alpha], ["Tab", beta], ["Tab", no()], ["Tab", alpha]);
   await window.keyboard.press("Escape");
   await expect(dialog()).toHaveCount(0);
 });
@@ -671,7 +824,7 @@ test("the other questions of an extension stay whole in a small window", async (
   await test.step("a choice of many", async () => {
     const options = Array.from({ length: 40 }, (_, n) => `Option ${n + 1}`);
     await ask({ kind: "select", title: "Pick one", value: options });
-    await expect(dialog().getByRole("button", { name: "Option 1", exact: true })).toBeFocused();
+    await expect(dialog()).toBeFocused();
     await expectReachable(dialog().getByText("Pick one"), no());
     await expect(more()).toBeVisible();
     await no().press("Shift+Tab");
@@ -923,6 +1076,180 @@ test("the other questions of an extension wait in the same way", async () => {
     await window.keyboard.press("ControlOrMeta+Enter");
     await expectNoAnswer("Two");
     await no().click();
+    await expect(dialog()).toHaveCount(0);
+  }
+});
+
+/** The question with this title is asked while somebody goes on with something else. */
+async function askLater(question: Question) {
+  await writeFile(join(workspace, "ask.json"), JSON.stringify([{ ...question, wait: 700 }]));
+  await send("/ask ");
+}
+
+test("a word that is being typed when a question comes says nothing to it", async () => {
+  test.setTimeout(90_000);
+  await resize(1000, 800, 1);
+  const field = dialog().locator("input, textarea");
+  for (const [kind, value, keys, answer] of [
+    ["confirm", "rm -r old", ["Tab", "Tab", "Enter"], "true"],
+    ["select", ["Yes", "No"], ["ArrowDown", "Enter"], '"Yes"'],
+    ["input", "Name", ["ControlOrMeta+Enter"], '"'],
+    ["editor", "", ["ControlOrMeta+Enter"], '"'],
+  ] as const)
+    await test.step(kind, async () => {
+      await askLater({ kind, title: "Dangerous command. Allow?", value });
+      for (const key of "move all of the old files to a new place ") {
+        await window.keyboard.press(key === " " ? "Space" : key);
+        await window.waitForTimeout(60);
+      }
+      await ready(false);
+      await window.keyboard.press("Enter");
+      await window.keyboard.press("ControlOrMeta+Enter");
+      await expectNoAnswer("Dangerous command. Allow?");
+      if (kind === "confirm" || kind === "select") {
+        await expect(dialog()).toBeFocused();
+        // Not after a pause either, as long as the keyboard is on no button.
+        await window.keyboard.press("Space");
+        await window.keyboard.press("Enter");
+        await expectNoAnswer("Dangerous command. Allow?");
+      } else await expect(field).toHaveValue(/new place/);
+
+      for (const key of keys) await window.keyboard.press(key);
+      await expect(dialog()).toHaveCount(0);
+      await expect(window.getByTestId("extension-notices")).toContainText(`Answer: ${answer}`);
+      await window.getByTestId("composer").fill("");
+    });
+});
+
+test("a question under another window of the app waits until it is in front", async () => {
+  test.setTimeout(90_000);
+  await resize(1000, 800, 1);
+  const title = "Dangerous command. Allow?";
+  const palette = window.getByTestId("command-palette-input");
+  for (const [kind, value] of [
+    ["confirm", "rm -r old"],
+    ["select", ["Yes", "No"]],
+    ["input", "Name"],
+  ] as const)
+    for (const first of ["the command window", "the question"])
+      await test.step(`${kind}, after ${first}`, async () => {
+        if (first === "the question") {
+          await ask({ kind, title, value });
+          await ready(true);
+        } else await askLater({ kind, title, value });
+        await window.keyboard.press("ControlOrMeta+K");
+        await expect(palette).toBeFocused();
+        await expect(dialog()).toBeVisible();
+        await window.waitForTimeout(900);
+        await ready(false);
+        await expect(palette).toBeFocused();
+        await window.keyboard.type("no such command");
+        await window.keyboard.press("Enter");
+        await expect(palette).toHaveValue("no such command");
+
+        await window.keyboard.press("Escape");
+        await expect(palette).toHaveCount(0);
+        await window.keyboard.press("ControlOrMeta+Enter");
+        await expectNoAnswer(title);
+        await expect(kind === "input" ? dialog().locator("input") : dialog()).toBeFocused();
+        await window.keyboard.press("Escape");
+        await expect(dialog()).toHaveCount(0);
+      });
+});
+
+test("the question takes the keyboard back when a click or the app takes it away", async () => {
+  await resize(1000, 800, 1);
+  const { x, y } = await ask({ kind: "confirm", title: "Allow this?", value: "ls" }).then(
+    async () => (await dialog().boundingBox())!,
+  );
+  await window.keyboard.press("Escape");
+  const title = dialog().locator(".extension-dialog__title");
+  const field = dialog().locator("input");
+  for (const [way, take, inText] of [
+    ["a click on the title", () => title.click(), dialog()],
+    ["a click on its edge", () => window.mouse.click(x + 4, y + 40), dialog()],
+    ["a click on the dark", () => window.mouse.click(x - 40, y + 40), field],
+    ["the message box takes it", () => window.getByTestId("composer").focus(), field],
+  ] as const)
+    await test.step(way, async () => {
+      const question = { kind: "confirm", title: "Allow this?", value: "ls" } as const;
+      await ask(question, question, { kind: "input", title: "Name?", value: "Name" });
+      await take();
+      await expect(dialog()).toBeFocused();
+      await window.keyboard.press("Escape");
+      await ready(true);
+      await take();
+      await expect(dialog()).toBeFocused();
+      await ready(true);
+      await window.keyboard.press("ControlOrMeta+Enter");
+      await expect(window.getByRole("dialog", { name: "Name?" })).toBeVisible();
+      await take();
+      await expect(inText).toBeFocused();
+      await window.keyboard.press("Escape");
+      await expect(dialog()).toHaveCount(0);
+    });
+});
+
+test("Escape while a word is put together, as in Japanese, belongs to that word", async () => {
+  await ask({ kind: "input", title: "Name?", value: "Name" });
+  const field = dialog().locator("input");
+  await field.pressSequentially("Report ");
+  await ready(true);
+  const input = await window.context().newCDPSession(window);
+  const compose = { text: "ni hao", selectionStart: 6, selectionEnd: 6 };
+  await input.send("Input.imeSetComposition", compose);
+  for (const key of ["Escape", "ControlOrMeta+Enter"]) await window.keyboard.press(key);
+  await expectNoAnswer("Name?");
+  await expect(field).toHaveValue(/^Report /);
+  await input.detach();
+  await window.getByTestId("extension-dialog-cancel").click();
+  await expect(dialog()).toHaveCount(0);
+});
+
+test("a no pressed twice is one no, and a no of its own needs no wait", async () => {
+  await resize(1000, 800, 1);
+  const question = { kind: "confirm", value: "Go on?" } as const;
+  await ask(...["One", "Two", "Three", "Four", "Five"].map((title) => ({ ...question, title })));
+  const place = await middleOf(no());
+  await clickAt(place);
+  await shown("Two");
+  await clickAt(place, 2);
+  await expectNoAnswer("Two");
+  await clickAt(place);
+  await shown("Three");
+  await clickAt(place);
+  await shown("Four");
+  await no().focus();
+  await window.keyboard.press("Enter");
+  await shown("Five");
+  await window.keyboard.press("Enter");
+  await window.keyboard.press("Space");
+  await expectNoAnswer("Five");
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toHaveCount(0);
+});
+
+test("clicking on and on, as at an app that seems stuck, says nothing more until a pause", async () => {
+  await resize(1000, 800, 1);
+  const question = { kind: "confirm", value: "Go on?" } as const;
+  for (const [every, isRun] of [
+    [120, true],
+    [400, false],
+  ] as const) {
+    await ask({ ...question, title: "One" }, { ...question, title: "Two" });
+    await ready(true);
+    const place = await middleOf(yes());
+    const until = Date.now() + 2_500;
+    let clicks = 0;
+    while (Date.now() < until) {
+      clicks += 1;
+      // The Mac counts on when they come quickly.
+      await clickAt(place, isRun ? clicks : 1);
+      await window.waitForTimeout(every);
+    }
+    await ready(false);
+    await expectNoAnswer("Two");
+    await clickAt(place, isRun ? clicks + 1 : 1);
     await expect(dialog()).toHaveCount(0);
   }
 });
