@@ -305,7 +305,10 @@ export type HostUiRequest =
       readonly kind: "confirm";
       readonly requestId: string;
       readonly title: string;
+      /** The asker's own words. With a `step`, nothing of that is in here. */
       readonly message: string;
+      /** Exactly what a yes lets run, for a place of its own. Empty is a step with nothing in it. */
+      readonly step?: string;
       readonly defaultValue?: boolean;
       readonly timeoutMs?: number;
     }

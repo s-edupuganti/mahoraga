@@ -1,3 +1,4 @@
+import type { ExtensionUIDialogOptions } from "@earendil-works/pi-coding-agent";
 import type { HostUiRequest } from "@pi-gui/session-driver";
 
 export interface ExtensionUiWidgetState {
@@ -17,6 +18,18 @@ export type ExtensionUiDialogRequest = Extract<
   HostUiRequest,
   { readonly kind: "confirm" | "select" | "input" | "editor" }
 >;
+
+/**
+ * What `ctx.ui.confirm` takes in this app. Give the options this type before the call, since
+ * TypeScript refuses a field that Pi does not know in an object written into the call itself.
+ */
+export interface ConfirmDialogOptions extends ExtensionUIDialogOptions {
+  /**
+   * Exactly what a yes lets run. The window shows it in a place of its own, so that nothing in it
+   * passes for the `message`, which should not repeat it. Pi's own terminal does not show it.
+   */
+  readonly step?: string;
+}
 
 export function createEmptyExtensionUiState(): ExtensionUiState {
   return {
