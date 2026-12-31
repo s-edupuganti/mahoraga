@@ -42,8 +42,8 @@ proof_dir="${3:-$release_dir/linux-package-proof}"
 mkdir -p "$proof_dir"
 proof_dir="$(cd "$proof_dir" && pwd)"
 
-appimage="$release_dir/pi-gui-$version-x86_64.AppImage"
-deb="$release_dir/pi-gui_${version}_amd64.deb"
+appimage="$release_dir/Mahoraga-$version-x86_64.AppImage"
+deb="$release_dir/Mahoraga_${version}_amd64.deb"
 debian_version="$(normalize_debian_version "$version")"
 required_dependencies=(
   "libgtk-3-0 | libgtk-3-0t64"
@@ -72,7 +72,7 @@ smoke_session=""
 # Prints the smoke session's live processes, plus any installed-app process that left it.
 smoke_processes() {
   ps -e -o pid=,sid=,stat=,args= | awk -v session="$smoke_session" '
-    $3 !~ /^Z/ && ($2 == session || $4 ~ /^\/(opt\/pi-gui\/|usr\/bin\/pi-gui$)/) { print $1 }
+    $3 !~ /^Z/ && ($2 == session || $4 ~ /^\/(opt\/Mahoraga\/|usr\/bin\/pi-gui$)/) { print $1 }
   '
 }
 
@@ -200,15 +200,15 @@ verify_deb_archive() {
   done
 
   local contents="$proof_dir/dpkg-contents.txt"
-  assert_contents "$contents" '\./opt/pi-gui/pi-gui$' "application executable"
-  assert_contents "$contents" '\./opt/pi-gui/chrome-sandbox$' "Chrome sandbox"
-  assert_contents "$contents" '\./opt/pi-gui/resources/app\.asar$' "app.asar"
-  assert_contents "$contents" '\./opt/pi-gui/resources/apparmor-profile$' "AppArmor profile"
+  assert_contents "$contents" '\./opt/Mahoraga/pi-gui$' "application executable"
+  assert_contents "$contents" '\./opt/Mahoraga/chrome-sandbox$' "Chrome sandbox"
+  assert_contents "$contents" '\./opt/Mahoraga/resources/app\.asar$' "app.asar"
+  assert_contents "$contents" '\./opt/Mahoraga/resources/apparmor-profile$' "AppArmor profile"
   assert_contents "$contents" '\./usr/share/applications/pi-gui\.desktop$' "desktop entry"
   assert_contents "$contents" '\./usr/share/icons/hicolor/[0-9]+x[0-9]+/apps/pi-gui\.png$' "desktop icon"
   assert_contents \
     "$contents" \
-    '\./opt/pi-gui/resources/app\.asar\.unpacked/node_modules/(\.pnpm/[^/]+/node_modules/)?node-pty/(build/Release|prebuilds/linux-x64)/pty\.node$' \
+    '\./opt/Mahoraga/resources/app\.asar\.unpacked/node_modules/(\.pnpm/[^/]+/node_modules/)?node-pty/(build/Release|prebuilds/linux-x64)/pty\.node$' \
     "native node-pty module"
 
   local control_dir="$temporary_root/control"
@@ -225,11 +225,11 @@ verify_deb_archive() {
       exit 1
     fi
   done
-  grep -F "update-alternatives --install '/usr/bin/pi-gui' 'pi-gui' '/opt/pi-gui/pi-gui' 100" "$postinst"
-  grep -F "chmod 4755 '/opt/pi-gui/chrome-sandbox'" "$postinst"
-  grep -F "chmod 0755 '/opt/pi-gui/chrome-sandbox'" "$postinst"
+  grep -F "update-alternatives --install '/usr/bin/pi-gui' 'pi-gui' '/opt/Mahoraga/pi-gui' 100" "$postinst"
+  grep -F "chmod 4755 '/opt/Mahoraga/chrome-sandbox'" "$postinst"
+  grep -F "chmod 0755 '/opt/Mahoraga/chrome-sandbox'" "$postinst"
   grep -F "APPARMOR_PROFILE_TARGET='/etc/apparmor.d/pi-gui'" "$postinst"
-  grep -F "update-alternatives --remove 'pi-gui' '/opt/pi-gui/pi-gui'" "$postrm"
+  grep -F "update-alternatives --remove 'pi-gui' '/opt/Mahoraga/pi-gui'" "$postrm"
   if grep -F "update-alternatives --remove 'pi-gui' '/usr/bin/pi-gui'" "$postrm"; then
     echo "Debian postrm uses the alternatives link instead of the registered target." >&2
     exit 1
@@ -237,11 +237,11 @@ verify_deb_archive() {
 
   local extracted="$temporary_root/deb-root"
   dpkg-deb --extract "$deb" "$extracted"
-  readelf -h "$extracted/opt/pi-gui/pi-gui" | tee "$proof_dir/deb-app-elf-header.txt"
+  readelf -h "$extracted/opt/Mahoraga/pi-gui" | tee "$proof_dir/deb-app-elf-header.txt"
   grep -F "Advanced Micro Devices X86-64" "$proof_dir/deb-app-elf-header.txt"
 
   mapfile -t native_modules < <(
-    find -L "$extracted/opt/pi-gui/resources/app.asar.unpacked/node_modules" \
+    find -L "$extracted/opt/Mahoraga/resources/app.asar.unpacked/node_modules" \
       -type f \
       \( \
         -path '*/node-pty/build/Release/pty.node' -o \
@@ -290,9 +290,9 @@ verify_install_upgrade_launch_remove() {
     2>&1 | tee "$proof_dir/desktop-file-validation.txt"
 
   for installed_path in \
-    /opt/pi-gui/pi-gui \
-    /opt/pi-gui/chrome-sandbox \
-    /opt/pi-gui/resources/app.asar \
+    /opt/Mahoraga/pi-gui \
+    /opt/Mahoraga/chrome-sandbox \
+    /opt/Mahoraga/resources/app.asar \
     /usr/share/applications/pi-gui.desktop; do
     if [[ ! -e "$installed_path" ]]; then
       echo "Installed Debian package is missing: $installed_path" >&2
@@ -303,13 +303,13 @@ verify_install_upgrade_launch_remove() {
     echo "Installed Debian package is missing its desktop icon." >&2
     exit 1
   fi
-  if [[ "$(readlink -f /usr/bin/pi-gui)" != "/opt/pi-gui/pi-gui" ]]; then
+  if [[ "$(readlink -f /usr/bin/pi-gui)" != "/opt/Mahoraga/pi-gui" ]]; then
     echo "/usr/bin/pi-gui does not resolve to the installed executable." >&2
     exit 1
   fi
 
   local sandbox_owner_mode
-  sandbox_owner_mode="$(stat -c '%u:%g %a' /opt/pi-gui/chrome-sandbox)"
+  sandbox_owner_mode="$(stat -c '%u:%g %a' /opt/Mahoraga/chrome-sandbox)"
   printf '%s\n' "$sandbox_owner_mode" | tee "$proof_dir/chrome-sandbox-owner-mode.txt"
   case "$sandbox_owner_mode" in
     "0:0 755" | "0:0 4755") ;;
@@ -321,7 +321,7 @@ verify_install_upgrade_launch_remove() {
 
   local installed_node_pty
   installed_node_pty="$(
-    find -L /opt/pi-gui/resources/app.asar.unpacked/node_modules \
+    find -L /opt/Mahoraga/resources/app.asar.unpacked/node_modules \
       -type d -path '*/node-pty' -print -quit
   )"
   if [[ -z "$installed_node_pty" ]]; then
@@ -369,7 +369,7 @@ verify_install_upgrade_launch_remove() {
   package_installed=false
 
   for removed_path in \
-    /opt/pi-gui \
+    /opt/Mahoraga \
     /usr/bin/pi-gui \
     /etc/alternatives/pi-gui \
     /usr/share/applications/pi-gui.desktop \
