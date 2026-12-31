@@ -331,6 +331,94 @@ test("an answer after five seconds is late, whatever the caller would wait and t
   expect(await answerAt(5_001)).toBe("unknown");
 });
 
+test("a call that disconnects behind a newer one is never sent a stop, and the newer one goes on", async () => {
+  const { did, stop, state, now } = fixture(pin("newer"));
+  const older = pin("older");
+  const newer = state.binding;
+  await stop(older, "disconnected", now());
+  expect(did, "the newer call is left alone").toEqual([]);
+  expect(state.binding).toBe(newer);
+  state.binding = undefined;
+  for (const reason of ["stop", "cancelled", "superseded"] as const)
+    expect((await stop(older, reason, now())).state).toBe("unknown");
+  expect(did).not.toContain("stop");
+});
+
+test("a stop asked for again from inside the connection shares the one request", async () => {
+  const binding = pin();
+  let requests = 0;
+  let inner: ReturnType<typeof stop> | undefined;
+  const stop: ReturnType<typeof createDriveStop> = createDriveStop({
+    current: () => ({ binding }),
+    invalidate: () => undefined,
+    request: (_, { stopId }) => {
+      requests += 1;
+      if (requests === 1) inner = stop(binding, "cancelled", 400);
+      return Promise.resolve({
+        ...identity,
+        reply: { stopId, acknowledged: true, complete: true, inputs: UP },
+      });
+    },
+    now: () => 0,
+  });
+  expect((await stop(binding, "stop", 500)).state).toBe("released");
+  expect((await inner)?.state).toBe("released");
+  expect(requests).toBe(1);
+});
+
+/** What the clock says at each look at it; a missing entry throws. */
+async function onClock(...readings: readonly (number | undefined)[]) {
+  const binding = pin();
+  const unhandled: unknown[] = [];
+  const note = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", note);
+  let look = 0;
+  let requests = 0;
+  const stop = createDriveStop({
+    current: () => ({ binding }),
+    invalidate: () => undefined,
+    request: (_, { stopId }) => {
+      requests += 1;
+      return Promise.resolve({
+        ...identity,
+        reply: { stopId, acknowledged: true, complete: true, inputs: UP },
+      });
+    },
+    now: () => {
+      const reading = readings[Math.min(look++, readings.length - 1)];
+      if (reading === undefined) throw new Error("no clock");
+      return reading;
+    },
+  });
+  try {
+    const { state } = await stop(binding, "stop", 1_500);
+    await new Promise((resolve) => setImmediate(resolve));
+    return { state, requests, unhandled };
+  } finally {
+    process.off("unhandledRejection", note);
+  }
+}
+
+for (const [what, readings] of [
+  ["throws from the start", [undefined]],
+  ["throws later", [1_000, undefined]],
+  ["throws at the very end", [1_000, 1_000, 1_000, undefined]],
+  ["runs backwards", [1_000, 1_000, 999]],
+  ["runs backwards at the very end", [1_000, 1_000, 1_000, 999]],
+  ["is not a number", [Number.NaN]],
+  ["stops being a number", [1_000, 1_000, Number.NaN]],
+  ["is endless", [Number.POSITIVE_INFINITY]],
+] as const) {
+  test(`with a clock that ${what} the stop still goes out, and nothing is claimed`, async () => {
+    expect(await onClock(...readings)).toEqual({ state: "unknown", requests: 1, unhandled: [] });
+  });
+}
+
+test("a clock that stands still or moves on is fine", async () => {
+  expect((await onClock(1_000)).state).toBe("released");
+  expect((await onClock(1_000, 1_001, 1_002, 1_003)).state).toBe("released");
+});
+
 /** The stop with the owner of the screen's calls, on one clock. */
 function owned() {
   const owner = createScreenCallOwner();

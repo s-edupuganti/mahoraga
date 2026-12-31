@@ -67,6 +67,21 @@ function judge(target: ScreenBinding["target"], stopId: string, answer: Answer):
   return allUp(reply) ? "released" : "requested";
 }
 
+/** The clock for one wait. After a reading that fails, is no number or goes back it gives only NaN,
+ * which is never in time for anything. */
+function steady(now: () => number): () => number {
+  let last = Number.NEGATIVE_INFINITY;
+  return () => {
+    try {
+      const reading = now();
+      last = Number.isFinite(reading) && reading >= last ? reading : Number.NaN;
+    } catch {
+      last = Number.NaN;
+    }
+    return last;
+  };
+}
+
 /** Dormant, like `status.ts` and `observe.ts`. It says "released" only when shown, and never
  * settles whether the stopped action took effect. */
 export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stopInput"] {
@@ -78,7 +93,8 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
   /** Not withdrawn when a caller stops waiting: a late stop is better than none. */
   async function exchange(binding: ScreenBinding, port: number): Promise<StopState> {
     const { target } = binding;
-    const started = now();
+    const clock = steady(now);
+    const started = clock();
     const controller = new AbortController();
     const stopId = randomUUID();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -90,8 +106,6 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     });
     try {
       const request = Object.freeze({ op: "stop", stopId } as const);
-      // Sent before the first wait. In here even a throw counts as an answer that comes later, so
-      // this cannot be over before `send` has registered it.
       const answered = new Promise<Answer>((resolve) =>
         resolve(source.request(port, request, controller.signal)),
       );
@@ -99,7 +113,7 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
         ceiling,
         // The timer can be late too, so the clock has the last word.
         answered.then((answer) =>
-          now() - started < CEILING_MS ? judge(target, stopId, answer) : "unknown",
+          clock() - started < CEILING_MS ? judge(target, stopId, answer) : "unknown",
         ),
       ]);
     } catch {
@@ -112,8 +126,11 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
   }
 
   function send(binding: ScreenBinding, port: number): Promise<StopState> {
-    const sent = exchange(binding, port);
+    let settle: (state: StopState) => void = () => undefined;
+    // Kept before anything is sent, because the connection can ask for the same stop again at once.
+    const sent = new Promise<StopState>((resolve) => (settle = resolve));
     onItsWay.set(binding, sent);
+    exchange(binding, port).then(settle, () => settle("unknown"));
     return sent;
   }
 
@@ -129,8 +146,8 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
 
   /** Whether the stop may still go out once the call is retired. */
   function retire(binding: ScreenBinding, reason: Reason): boolean {
-    if (isTaken(binding)) return false;
     if (reason === "disconnected") disconnected.add(binding);
+    if (isTaken(binding)) return false;
     try {
       source.invalidate(binding, reason);
     } catch {
@@ -148,7 +165,8 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
       return receipt("unknown");
 
     const sent = onItsWay.get(binding) ?? send(binding, port);
-    const left = deadlineMs - now();
+    const clock = steady(now);
+    const left = deadlineMs - clock();
     if (!(left > 0)) return receipt("unknown");
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<StopState>((resolve) => {
@@ -156,6 +174,6 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     });
     const state = await Promise.race([sent, late]);
     clearTimeout(timer);
-    return receipt(now() < deadlineMs ? state : "unknown");
+    return receipt(clock() < deadlineMs ? state : "unknown");
   };
 }
