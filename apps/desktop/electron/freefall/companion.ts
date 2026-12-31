@@ -483,24 +483,6 @@ export class FreefallCompanion implements ScreenCompanion {
     return this.current.status === "failed" ? this.current : { status: "stopped" };
   }
 
-  /** Which copy of Freefall is installed now. */
-  private copy(): string | undefined {
-    const appPath = this.host.findApp();
-    return appPath && `${appPath} ${this.host.version(appPath)}`;
-  }
-
-  /** The port, for one missed answer of the very Freefall that was ready and missed none lately. */
-  private letsPass(brain: BrainReply): number | undefined {
-    const port = this.host.missedAt?.(brain);
-    const pass =
-      this.current.status === "ready" &&
-      this.current.port === port &&
-      this.answersOwed === 0 &&
-      this.copy() === this.readyCopy &&
-      !this.readyReplaced?.();
-    return pass ? port : undefined;
-  }
-
   private missingPermissions(): ScreenPermission[] {
     const readiness = this.host.readReadiness();
     if (!readiness) return [];
@@ -520,6 +502,24 @@ export class FreefallCompanion implements ScreenCompanion {
       return { status: "failed", message: failure };
     }
     return { status: "starting" };
+  }
+
+  /** Which copy of Freefall is installed now. */
+  private copy(): string | undefined {
+    const appPath = this.host.findApp();
+    return appPath && `${appPath} ${this.host.version(appPath)}`;
+  }
+
+  /** The port, for one missed answer of the very Freefall that was ready and missed none lately. */
+  private letsPass(brain: BrainReply): number | undefined {
+    const port = this.host.missedAt?.(brain);
+    const pass =
+      this.current.status === "ready" &&
+      this.current.port === port &&
+      this.answersOwed === 0 &&
+      this.copy() === this.readyCopy &&
+      !this.readyReplaced?.();
+    return pass ? port : undefined;
   }
 }
 
