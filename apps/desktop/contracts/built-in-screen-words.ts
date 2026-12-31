@@ -213,7 +213,7 @@ const ACTIONS: Readonly<Record<string, Action>> = {
   launch_app: {
     covers: ["name", "bundle_id", "urls"],
     words: ({ name, bundle_id: bundleId, urls }, { app, quote }) => {
-      const asked = name ?? bundleId;
+      const asked = bundleId ?? name;
       const opened = app || (given(asked) ? `the app ${quote(asked)}` : "");
       if (!given(urls)) return ["Open", "Opened", opened || "an app the call does not name"];
       const files = quote(Array.isArray(urls) ? urls.map(plain).join(", ") : urls);
@@ -348,9 +348,39 @@ function askedStep(tool: string, input: Input, names: ScreenNames, limit: number
   return `${now} ${rest}${where}${pictureWords(input, aim.quote, false)}${others}`;
 }
 
-function stepInBatch(input: Input, { pid, window_id: windowId }: Input): Input {
-  const ownTarget = [input.pid, input.window_id, input.target].some(given) || takesDesktop(input);
-  return ownTarget ? input : { ...input, pid, window_id: windowId };
+interface BatchWindow {
+  readonly pid: unknown;
+  readonly windowId: unknown;
+}
+
+/**
+ * A step of a batch as the driver runs it, and the window the next steps inherit. A step that names
+ * no window runs in the last one a step named with its own `pid`, else in the batch's, else in the
+ * one its element was read from.
+ */
+function stepInBatch(
+  input: Input,
+  inherited: BatchWindow | undefined,
+  names: ScreenNames,
+): readonly [step: Input, inherited: BatchWindow | undefined] {
+  if (given(input.pid)) return [input, { pid: input.pid, windowId: input.window_id }];
+  if (isRecord(input.target)) {
+    const { kind, pid, window_id: windowId } = input.target;
+    const own = kind === "window" && given(pid) ? { pid, windowId } : undefined;
+    return [input, inherited ?? own];
+  }
+  const token = input.element_token;
+  if (takesDesktop(input) && !given(input.window_id) && !given(token)) return [input, inherited];
+  const read = typeof token === "string" ? names.element(token) : undefined;
+  const window = given(inherited?.windowId)
+    ? inherited
+    : read
+      ? { pid: read.pid, windowId: read.windowId }
+      : given(token)
+        ? undefined
+        : inherited;
+  if (!window) return [input, undefined];
+  return [{ ...input, pid: window.pid, window_id: input.window_id ?? window.windowId }, window];
 }
 
 function countWords(count: number): string {
@@ -364,11 +394,17 @@ function askedBatch(input: Input, names: ScreenNames): string {
   }
   const listed: string[] = [];
   let length = 0;
+  let window: BatchWindow | undefined = given(input.pid)
+    ? { pid: input.pid, windowId: input.window_id }
+    : undefined;
   for (const [index, step] of steps.entries()) {
     const read = batchStep(step);
-    const words = read
-      ? askedStep(read[0], stepInBatch(read[1], input), names, BATCH_TEXT_LIMIT)
-      : `A step Mahoraga cannot read: ${quoted(JSON.stringify(step), BATCH_TEXT_LIMIT)}`;
+    const [bound, next] = read ? stepInBatch(read[1], window, names) : [undefined, window];
+    window = next;
+    const words =
+      read && bound
+        ? askedStep(read[0], bound, names, BATCH_TEXT_LIMIT)
+        : `A step Mahoraga cannot read: ${quoted(JSON.stringify(step), BATCH_TEXT_LIMIT)}`;
     length += words.length;
     if (index > 0 && length > BATCH_LIMIT) break;
     listed.push(`${index + 1}. ${words}`);
@@ -471,8 +507,8 @@ function finishedBatch({ steps }: Input, text: string): string | undefined {
     const read = batchStep(step);
     if (!read) return undefined;
     const start = `${index + 1}. ${read[0]} ok: `;
-    const line = lines.find((candidate) => candidate.startsWith(start));
-    const done = line && rowStep(...read, line.slice(start.length), true);
+    const said = lines.find((candidate) => candidate.startsWith(start))?.slice(start.length);
+    const done = said !== undefined && DELIVERED.test(said) && rowStep(...read, said, true);
     if (!done) return undefined;
     words.push(index === 0 ? done : lowerFirst(done));
   }

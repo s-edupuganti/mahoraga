@@ -331,7 +331,7 @@ test("a batch row reads as done only when the driver says every step asked went 
   const two = { steps: [step, { tool: "press_key", args: { key: "return" } }], observe: {} };
   const bothDone = BATCH_DONE.replace("1/1", "2/2").replace(
     "\nobservation:",
-    "\n2. press_key ok: Sent, effect not verified.\nobservation:",
+    "\n2. press_key ok: Sent, effect not verified: pressed return in window 240 of pid 1663, in the background.\nobservation:",
   );
   expect(row("run_steps", two, bothDone)).toBe("Clicked the button “Count up”; pressed “return”");
   const notDone = "Screen steps: click an element; press “return”";
@@ -344,6 +344,25 @@ test("a batch row reads as done only when the driver says every step asked went 
     expect(row("run_steps", two, text), text).toBe(notDone);
   }
   expect(row("run_steps", two, bothDone, "error")).toMatch(/^Failed: /);
+  for (const unsure of ["Sent, but probably had no effect:", "Partly done:", "Refused:"]) {
+    expect(
+      row(
+        "run_steps",
+        two,
+        bothDone.replace("y ok: Sent, effect not verified:", `y ok: ${unsure}`),
+      ),
+      unsure,
+    ).toBe(notDone);
+    expect(
+      row(
+        "run_steps",
+        { steps: [step], observe: {} },
+        BATCH_DONE.replace("Sent, effect not verified:", unsure),
+      ),
+      unsure,
+    ).toBe("Screen steps: click an element");
+  }
+  expect(row("run_steps", two, bothDone.replace(/(2\. press_key ok): [^\n]*/, "$1"))).toBe(notDone);
 });
 
 test("a name from the screen cannot end its own quotation in a row", () => {

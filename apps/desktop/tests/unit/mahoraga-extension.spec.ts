@@ -412,7 +412,7 @@ test("the question about a built-in step says what is clicked, typed or chosen, 
     [
       "set_value",
       { pid: 1754, element_token: "s00000004:3", value: "mahoraga-host-1" },
-      "Change the text field “Save As:” to “mahoraga-host-1” in “Save” (TextEdit).",
+      "Change the text field “Save As:” to “mahoraga-host-1” in “save” (TextEdit).",
     ],
     [
       "invoke_menu",
@@ -427,6 +427,11 @@ test("the question about a built-in step says what is clicked, typed or chosen, 
     ],
     ["scroll", { ...CHROME, direction: "down", amount: 3 }, "Scroll down by 3 in “Freefall lab”"],
     ["launch_app", { bundle_id: "com.apple.TextEdit" }, "Open the app “com.apple.TextEdit”."],
+    [
+      "launch_app",
+      { name: "TextEdit", bundle_id: "com.apple.Safari" },
+      "Open the app “com.apple.Safari”.",
+    ],
     [
       "launch_app",
       { urls: ["https://example.org/"] },
@@ -585,9 +590,18 @@ test("a name from the screen cannot end its own quotation", async () => {
   expect(
     await questionFor("click", click, [
       ["list_windows", {}, CHROME_WINDOWS.replace("Freefall lab", tricky)],
-      ["get_window_state", CHROME, CHROME_READ.replace("Count up", tricky)],
+      [
+        "get_window_state",
+        CHROME,
+        CHROME_READ.replace("Count up", tricky).replace("Freefall lab", tricky),
+      ],
     ]),
   ).toContain(`Click the button “${plain}” in “${plain}” (Google Chrome). This needs`);
+  expect(
+    await questionFor("click", { ...CHROME, x: 1, y: 2 }, [
+      ["list_windows", {}, CHROME_WINDOWS.replace("Freefall lab", tricky)],
+    ]),
+  ).toContain(`Click the point 1, 2 in “${plain}” (Google Chrome). This needs`);
   const launched = TEXTEDIT_OPENED.replace("TextEdit", "A” b");
   expect(await questionFor("kill_app", { pid: 1754 }, [["launch_app", {}, launched]])).toContain(
     'End the app A" b.',
@@ -652,6 +666,76 @@ test("the question about a batch lists its steps", async () => {
   expect(long).toContain("Do 64 steps: 1. Type");
   expect(long).toMatch(/and \d+ more steps that do not fit here\./);
   expect(long.length).toBeLessThan(1_800);
+});
+
+test("a step of a batch that names no window is in the last window a step named", async () => {
+  const batch = {
+    ...DOCUMENT,
+    steps: [
+      { tool: "click", args: { ...CHROME, element_token: "s00000001:11" } },
+      { tool: "type_text", args: { text: "Hello" } },
+      { tool: "press_key", args: { pid: 1754, key: "return" } },
+      { tool: "type_text", args: { text: "again" } },
+      { tool: "click", args: { target: { kind: "window", ...CHROME }, x: 1, y: 2 } },
+      { tool: "type_text", args: { text: "last" } },
+    ],
+  };
+  const chrome = "in “Freefall lab” (Google Chrome)";
+  expect(await questionFor("run_steps", batch, SEEN)).toContain(
+    `1. Click the button “Count up” ${chrome}; 2. Type “Hello” ${chrome}; 3. Press “return” in TextEdit; 4. Type “again” in TextEdit; 5. Click the point 1, 2 ${chrome}; 6. Type “last” in TextEdit.`,
+  );
+  const byToken = (token: string, batchWindow: Record<string, unknown> = {}) => ({
+    ...batchWindow,
+    steps: [
+      { tool: "click", args: { element_token: token } },
+      { tool: "press_key", args: { key: "return" } },
+    ],
+  });
+  expect(await questionFor("run_steps", byToken("s00000001:11"), SEEN)).toContain(
+    `1. Click the button “Count up” ${chrome}; 2. Press “return” ${chrome}.`,
+  );
+  const unnamed = "in a window the call does not name";
+  expect(await questionFor("run_steps", byToken("s00000009:1", { pid: 1754 }), SEEN)).toContain(
+    `1. Click an element Mahoraga cannot name ${unnamed}; 2. Press “return” ${unnamed}.`,
+  );
+});
+
+test("a window is called by the title of its newest read, or by its app alone", async () => {
+  const click = { ...CHROME, x: 1, y: 2 };
+  const windows = ["list_windows", {}, CHROME_WINDOWS] as const;
+  const full = ["get_window_state", CHROME, CHROME_READ] as const;
+  const root = '- [0] AXWindow "Freefall lab - Google Chrome" [actions=[raise]]\n';
+  const elsewhere = [
+    "get_window_state",
+    CHROME,
+    CHROME_READ.replace("Freefall lab - Google Chrome", "Example Domain - Google Chrome"),
+  ] as const;
+  expect(await questionFor("click", click, [windows, elsewhere])).toContain(
+    "in “Example Domain” (Google Chrome).",
+  );
+  expect(await questionFor("click", click, [windows, elsewhere, windows])).toContain(
+    "in “Freefall lab” (Google Chrome).",
+  );
+  const batch = { steps: [{ tool: "click", args: { ...CHROME, element_token: "s00000001:11" } }] };
+  const retitled = BATCH_DONE.replace(
+    "\nsince s00000001: 0 added, 1 changed",
+    "\nsince s00000001: 0 added, 2 changed",
+  ).replace("~ [10]", '~ [0] AXWindow "Example Domain - Google Chrome"\n~ [10]');
+  expect(
+    await questionFor("click", click, [windows, full, ["run_steps", batch, retitled]]),
+  ).toContain("in “Example Domain” (Google Chrome).");
+  const app = "in a window of Google Chrome that Mahoraga cannot name.";
+  for (const unread of [
+    ["get_window_state", { ...CHROME, query: "Count" }, CHROME_READ.replace(root, "")],
+    ["get_window_state", CHROME, CHROME_READ.replace(root, `${root}${root}`)],
+    ["run_steps", batch, BATCH_DONE],
+  ] as const) {
+    expect(await questionFor("click", click, [windows, unread]), unread[2]).toContain(app);
+  }
+  const untitled = CHROME_READ.replace(root, "- [0] AXWindow [actions=[raise]]\n");
+  expect(
+    await questionFor("click", click, [windows, ["get_window_state", CHROME, untitled]]),
+  ).toContain("in a window of Google Chrome with no title.");
 });
 
 test("long text is shown exactly up to a limit, and the question says how long it is", async () => {

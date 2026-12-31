@@ -73,6 +73,12 @@ function changedRows(body: string, id: string, base: Snapshot): Snapshot["rows"]
   return rows.size > MAX_ROWS ? undefined : rows;
 }
 
+/** A window's own title: the one its first row gives, without the app's name at its end. */
+function titleOf({ name }: ScreenElement, app: string): string | undefined {
+  const tail = ` - ${app}`;
+  return (name?.endsWith(tail) ? name.slice(0, -tail.length) : name) || undefined;
+}
+
 function observedText(tool: string, text: string): string | undefined {
   if (tool === "get_window_state") return text;
   if (tool !== BUILT_IN_SCREEN_BATCH_TOOL) return undefined;
@@ -108,6 +114,16 @@ export function createScreenNames(): ScreenNames & {
         ? elementRows(body)
         : undefined;
     if (rows) keep(snapshots, Number(windowId), { id, pid: Number(pid), rows }, MAX_SNAPSHOTS);
+    // The title may have changed since the window was listed. A read that does not show it leaves
+    // it unknown.
+    const listed = windows.get(Number(windowId));
+    if (!listed) return;
+    const root = listed.pid === Number(pid) ? rows?.get(0) : undefined;
+    if (root) {
+      keep(windows, listed.id, { ...listed, title: titleOf(root, listed.app) }, MAX_WINDOWS);
+    } else {
+      windows.delete(listed.id);
+    }
   };
 
   const read = (tool: string, input: ToolResult["input"], text: string) => {
