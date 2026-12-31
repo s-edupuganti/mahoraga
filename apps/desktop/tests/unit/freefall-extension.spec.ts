@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { PermissionLevel } from "../../contracts/mahoraga";
@@ -10,12 +12,20 @@ const READY: FreefallState = {
   port: 8765,
 };
 
+const turn = () => new Promise<void>((done) => setImmediate(done));
+
 async function load(initial: FreefallState) {
   let state = initial;
   const listeners = new Set<(state: FreefallState) => void>();
-  const handlers = new Map<string, (event?: unknown, ctx?: unknown) => void>();
+  const handlers = new Map<string, (event?: unknown, ctx?: unknown) => unknown>();
   const notices: string[] = [];
   const servers = new Map<string, unknown>();
+  const starts: ReturnType<typeof AsyncLocalStorage.snapshot>[] = [];
+  const ctx = {
+    hasUI: true,
+    ui: { notify: (message: string) => notices.push(message) },
+    isIdle: () => true,
+  };
   const now = {
     level: "drive" as PermissionLevel,
     runsTasks: true as boolean | Promise<boolean>,
@@ -30,11 +40,14 @@ async function load(initial: FreefallState) {
     setActiveTools: (names: string[]) => {
       active = names;
     },
-    on: (event: string, handler: (event?: unknown, ctx?: unknown) => void) => {
+    on: (event: string, handler: (event?: unknown, ctx?: unknown) => unknown) => {
       handlers.set(event, handler);
       return () => undefined;
     },
-    registerMcpServer: (name: string, config: unknown) => servers.set(name, config),
+    registerMcpServer: (name: string, config: unknown) => {
+      servers.set(name, config);
+      starts.push(AsyncLocalStorage.snapshot());
+    },
     unregisterMcpServer: (name: string) => servers.delete(name),
   } as unknown as ExtensionAPI;
   await createFreefallExtension(
@@ -80,7 +93,15 @@ async function load(initial: FreefallState) {
       for (const listener of listeners) listener(next);
     },
     startSession: () => handlers.get("session_start")?.(),
-    endSession: () => handlers.get("session_shutdown")?.(),
+    endSession: (reason = "quit") => handlers.get("session_shutdown")?.({ reason }),
+    starts,
+    /** Pi tells so once a start has ended, well or not. By default the newest one. */
+    startEnds: async (start = starts.at(-1)) => {
+      await turn();
+      start?.(() => handlers.get("mcp_servers_change")?.({}, ctx));
+    },
+    otherServerStarted: () => handlers.get("mcp_servers_change")?.({}, ctx),
+    send: (streamingBehavior?: "steer") => handlers.get("input")?.({ streamingBehavior }, ctx),
     notices,
     finish: (tool: string, text: string, isError = false) =>
       handlers.get("tool_result")?.(
@@ -89,13 +110,14 @@ async function load(initial: FreefallState) {
           content: [{ type: "text", text }],
           isError,
         },
-        { hasUI: true, ui: { notify: (message: string) => notices.push(message) } },
+        ctx,
       ),
   };
 }
 
 test("a session that starts with Freefall ready has its server, declared to the model", async () => {
   const session = await load(READY);
+  session.startSession();
   expect([...session.servers]).toEqual([
     [
       "freefall",
@@ -343,4 +365,158 @@ test("practice mode sends people to Mahoraga's setup, never to Freefall", async 
   expect(session.notices[0]).toContain("Settings > General > Open setup");
   expect(session.notices[0]).toContain("Turn on Drive");
   expect(session.notices[0]).not.toContain("in Freefall");
+});
+
+/** The host clock stands still, except for `pass`. No wait here depends on it. */
+async function starting(
+  run: (
+    session: Awaited<ReturnType<typeof load>>,
+    pass: (ms: number) => Promise<void>,
+    waits: (message: unknown) => Promise<boolean>,
+  ) => Promise<void>,
+) {
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const session = await load(READY);
+  try {
+    session.startSession();
+    await run(
+      session,
+      async (ms) => {
+        mock.timers.tick(ms);
+        await turn();
+      },
+      async (message) => {
+        let waiting = true;
+        Promise.resolve(message)
+          .finally(() => (waiting = false))
+          .catch(() => undefined);
+        await turn();
+        return waiting;
+      },
+    );
+  } finally {
+    session.endSession();
+    mock.timers.reset();
+  }
+}
+
+test("a message waits ten seconds at most for screen tools that are starting, and it is said once", () =>
+  starting(async (session, pass, waits) => {
+    await pass(3_000);
+    const message = session.send();
+    await pass(6_999);
+    expect(await waits(message)).toBe(true);
+    expect(session.notices).toEqual([]);
+    await pass(1);
+    expect(await waits(message)).toBe(false);
+    expect(await message).toBeUndefined();
+    expect(await waits(session.send())).toBe(false);
+    expect(session.notices).toEqual([
+      "Freefall's screen tools are still starting, so the agent cannot use your screen yet.",
+    ]);
+    // Freefall that comes back later gives the next message a wait of its own.
+    session.set({ status: "stopped" });
+    session.set(READY);
+    expect(await waits(session.send())).toBe(true);
+  }));
+
+test("screen tools that do not start get two more tries, each after a longer pause", () =>
+  starting(async (session, pass, waits) => {
+    const message = session.send();
+    await session.startEnds();
+    expect(session.servers.size).toBe(0);
+    await pass(999);
+    expect(session.starts).toHaveLength(1);
+    await pass(1);
+    expect(session.starts).toHaveLength(2);
+    expect(session.servers.get("freefall")).toMatchObject({ env: { FREEFALL_PORT: "8765" } });
+    await session.startEnds();
+    await pass(3_999);
+    expect(session.starts).toHaveLength(2);
+    await pass(1);
+    expect(session.starts).toHaveLength(3);
+    expect(await waits(message)).toBe(true);
+    expect(session.notices).toEqual([]);
+    await session.startEnds();
+    expect(await waits(message)).toBe(false);
+    await pass(600_000);
+    expect(session.starts).toHaveLength(3);
+    expect(session.notices).toEqual([
+      "Freefall's screen tools did not start, so the agent cannot use your screen. Start a new thread to try again, or reopen Mahoraga.",
+    ]);
+    // Freefall that comes back gets its own tries.
+    session.set({ status: "stopped" });
+    session.set(READY);
+    await session.startEnds();
+    await pass(1_000);
+    expect(session.starts).toHaveLength(5);
+  }));
+
+test("Freefall on another port is not started again on the old one", () =>
+  starting(async (session, pass) => {
+    await session.startEnds();
+    session.set({ ...READY, port: 8766 });
+    await pass(60_000);
+    expect(session.starts).toHaveLength(2);
+    expect(session.servers.get("freefall")).toMatchObject({ env: { FREEFALL_PORT: "8766" } });
+  }));
+
+test("only the end of the newest start counts, not that of an earlier one or of another server", () =>
+  starting(async (session, pass, waits) => {
+    const [first] = session.starts;
+    session.set({ ...READY, port: 8766 });
+    const message = session.send();
+    session.otherServerStarted();
+    await session.startEnds(first);
+    await pass(5_000);
+    expect(session.starts).toHaveLength(2);
+    expect(await waits(message)).toBe(true);
+    session.connect([screen("observe")], "codemode");
+    await session.startEnds();
+    expect(await waits(message)).toBe(false);
+    await pass(60_000);
+    expect(session.starts).toHaveLength(2);
+    expect(session.notices).toEqual([]);
+  }));
+
+for (const [what, happen] of [
+  ["Freefall is lost", (session) => session.set({ status: "stopped" })],
+  ["the chat closes", (session) => session.endSession()],
+] as const satisfies readonly (readonly [
+  string,
+  (session: Awaited<ReturnType<typeof load>>) => unknown,
+])[]) {
+  test(`the screen tools are not tried again once ${what}`, () =>
+    starting(async (session, pass) => {
+      await session.startEnds();
+      happen(session);
+      await pass(60_000);
+      expect(session.starts).toHaveLength(1);
+      expect(session.servers.size).toBe(0);
+      expect(session.notices).toEqual([]);
+    }));
+}
+
+test("without Freefall, at Talk and in a running turn a message waits for nothing", () =>
+  starting(async (session, _pass, waits) => {
+    expect(await waits(session.send("steer"))).toBe(false);
+    session.now.level = "talk";
+    expect(await waits(session.send())).toBe(false);
+    session.now.level = "look";
+    session.set({ status: "stopped" });
+    expect(await waits(session.send())).toBe(false);
+    expect(session.notices).toEqual([]);
+  }));
+
+test("a message that waits goes on in a chat that reloads, and not in one that closes", async () => {
+  for (const [reason, result] of [
+    ["reload", undefined],
+    ["quit", { action: "handled" }],
+  ] as const) {
+    await starting(async (session) => {
+      const message = session.send();
+      session.endSession(reason);
+      expect(await message).toEqual(result);
+    });
+  }
 });
