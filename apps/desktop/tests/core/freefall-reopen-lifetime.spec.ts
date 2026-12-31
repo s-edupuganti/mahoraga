@@ -222,6 +222,7 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
     await rm(hold);
 
     await expect(newest).toBeVisible();
+    await expect(newest).toBeEnabled();
     if (!delayed || delayed.destroyed)
       throw new Error("Reopen did not wait for the second refusal");
     delayed.end(JSON.stringify(answer) + "\n");
@@ -232,6 +233,7 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
       mode: "drive",
     });
     await expect(newest).toBeVisible();
+    await expect(newest).toBeEnabled();
     await expect(page.getByTestId("stopped-screen")).toHaveCount(1);
     const previous = await row.elementHandle();
     await selectSession(page, OTHER);
@@ -243,6 +245,7 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
     await expect(row.locator(".timeline-tool__label")).toHaveText("Not done: " + FIRST);
     await expect(second.locator(".timeline-tool__label")).toHaveText("Not done: " + SECOND);
     await expect(newest).toBeVisible();
+    await expect(newest).toBeEnabled();
     await expect(second.getByRole("status")).toContainText("Freefall is not taking steps.");
     await expect(page.getByTestId("stopped-screen")).toHaveCount(1);
     await expect(page.getByText(OPEN)).toHaveCount(0);
