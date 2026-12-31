@@ -713,7 +713,8 @@ function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
     sidePanelFocusedWebContentsIds.delete(webContentsId);
     surfaceCloseShortcutIds.delete(webContentsId);
   };
-  // The page before cannot say any more that its terminal or side panel lost the focus.
+  // A new page starts without the focus, and only tells of a change. Without this, Close would go
+  // to a side panel that no longer has it.
   window.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) forgetFocus();
   });

@@ -2,6 +2,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { desktopCommands, desktopIpc } from "../../contracts/ipc";
 import {
   crashWindow,
   createNamedThread,
@@ -134,9 +135,10 @@ test("a crashed window comes back by itself with everything, and nothing happens
         return [composerDraft, composerAttachments.length];
       })
       .toEqual([DRAFT, 1]);
-    // The terminal has the keys when the page goes, and prints while it is away.
+    // The terminal prints while the page is away, and the side panel has the keys when it goes.
     await terminal.locator("textarea").focus();
     await page.keyboard.type("sleep 0.2; echo away-$((40+2))\n");
+    await page.getByTestId("workbench").getByRole("tab", { name: "Terminal", exact: true }).focus();
 
     await test.step("the thread, its open question, the draft, its picture and the terminal are back", async () => {
       await window.crash();
@@ -160,16 +162,31 @@ test("a crashed window comes back by itself with everything, and nothing happens
       expect([await count(), asked()]).toEqual([1, 2]);
     });
 
-    await test.step("the terminal no longer has the keys", async () => {
+    await test.step("the side panel no longer has the keys, so Close is not sent to it", async () => {
+      const modifier = process.platform === "darwin" ? "meta" : "control";
       await window.run(`document.querySelector('[data-testid="composer"]').focus()`);
-      await harness.electronApp.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.fromId(1)!.webContents.sendInputEvent({
-          type: "keyDown",
-          keyCode: ",",
-          modifiers: [process.platform === "darwin" ? "meta" : "control"],
-        }),
+      await harness.electronApp.evaluate(
+        ({ BrowserWindow }, [channel, held]) => {
+          const { webContents } = BrowserWindow.fromId(1)!;
+          const commands: unknown[] = [];
+          const send = webContents.send.bind(webContents);
+          webContents.send = (to, ...values: unknown[]) => {
+            if (to === channel) commands.push(...values);
+            send(to, ...values);
+          };
+          Object.assign(globalThis, { commands });
+          for (const keyCode of ["w", "b"])
+            webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers: [held] });
+        },
+        [desktopIpc.appCommand, modifier] as const,
       );
-      await expect.poll(() => window.text(".secondary-surface")).toContain("Back to app");
+      await expect
+        .poll(() =>
+          harness.electronApp.evaluate(
+            () => (globalThis as unknown as { commands: unknown[] }).commands,
+          ),
+        )
+        .toEqual([desktopCommands.toggleSidebar]);
     });
 
     await test.step("a second crash, while the page loads, ends in one sentence with one button", async () => {
@@ -186,8 +203,8 @@ test("a crashed window comes back by itself with everything, and nothing happens
       ).toEqual(["Open it again"]);
       await window.click("hydrate-retry");
       await expect
-        .poll(() => window.text(".secondary-surface"), { timeout: 20_000 })
-        .toContain("Back to app");
+        .poll(() => window.text("transcript"), { timeout: 20_000 })
+        .toContain("All counted.");
       expect(await window.text("crash-notice")).toBe("");
       expect([await count(), asked()]).toEqual([1, 2]);
     });
