@@ -14,6 +14,7 @@ import type {
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
 import { foundFreefallStopped, screenOutcomeOf } from "../../../contracts/screen-outcome";
+import { stoppedStep } from "../../../contracts/held-step";
 import { screenRefusalWords, screenRowWords } from "../../../contracts/screen-words";
 import { extensionToolRowLabel } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
@@ -299,9 +300,10 @@ function TimelineToolCallItem({
   const screenWords = screenRowWords(item);
   const screenOutcome = screenOutcomeOf(item);
   const status = screenOutcome === "failed" ? "error" : item.status;
+  const stopped = item.status === "error" ? stoppedStep(item) : undefined;
   const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
   const screenStatus =
-    screenOutcome === "unclear" ? "unclear" : stoppedShort ? "stopped" : undefined;
+    screenOutcome === "unclear" ? "unclear" : stoppedShort || stopped ? "stopped" : undefined;
   const compactLabel =
     screenWords ??
     (extensionLabel === undefined
@@ -312,7 +314,9 @@ function TimelineToolCallItem({
   const practised = screenOutcome === "practised";
   const inlineDetail =
     status === "error"
-      ? (screenRefusalWords(item) ?? (item.status === "error" ? item.detail : undefined))
+      ? stopped
+        ? STOPPED_WORDS[stopped]
+        : (screenRefusalWords(item) ?? (item.status === "error" ? item.detail : undefined))
       : undefined;
   const images = toolOutputImages(item.output);
   const surface = surfaceOf(item.toolName);
@@ -443,6 +447,11 @@ function TimelineToolCallItem({
     </article>
   );
 }
+
+const STOPPED_WORDS = {
+  "not-run": "Stopped before it ran",
+  unknown: "Stopped, and it is not known whether it ran",
+} as const;
 
 function toolGlyph(toolName: string) {
   if (isWriteTool(toolName)) {

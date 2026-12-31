@@ -2,7 +2,7 @@ import { isCardEntryItem, sessionKey } from "@pi-gui/session-driver";
 import type { SessionTranscriptItem, SessionTranscriptPin } from "@pi-gui/session-driver";
 import type { SessionDriverEvent, SessionQueuedMessage, SessionRef } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/desktop-state";
-import { wasHeldBack } from "../../contracts/held-step";
+import { stoppedStep, wasHeldBack } from "../../contracts/held-step";
 import { isFastScreenTool, SCREEN_TASK, screenToolName } from "../../contracts/screen-tools";
 import type { TimelineToolCall } from "../../contracts/timeline-types";
 import {
@@ -74,7 +74,11 @@ export function timelineFromDriverTranscript(
         item.toolName,
         item.status,
         extensionLabel === undefined
-          ? toolLabel(item.toolName, item.input, !wasHeldBack(item.output))
+          ? toolLabel(
+              item.toolName,
+              item.input,
+              !wasHeldBack(item.output) && stoppedStep(item) === undefined,
+            )
           : extensionToolRowLabel(extensionLabel, item.input),
         {
           ...(item.parentCallId !== undefined ? { parentCallId: item.parentCallId } : {}),

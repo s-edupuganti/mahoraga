@@ -9,7 +9,7 @@ import type {
   SessionTokenCounts,
 } from "@pi-gui/session-driver";
 import type { DesktopAppState } from "../../contracts/desktop-state";
-import { wasHeldBack } from "../../contracts/held-step";
+import { heldReasonOf, wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
 import { freefallStepOf, screenOutcomeOf, screenReplyWords } from "../../contracts/screen-outcome";
 import {
@@ -343,17 +343,21 @@ function finishedStep({ toolName, input }: RunningStep, success: boolean, output
   const mode = asScreenMode(screenModeOf(output) ?? seen.mode);
   const { surface, kind } = classifyToolCall(toolName, input, mode);
   const held = !success && wasHeldBack(output);
+  const heldReason = heldReasonOf(output);
   const acted = success && (screenTool === "act" || screenTool === "point");
   const refusedMode = screenTool === "set_mode" && !success && !held;
   return {
     tool: toolName,
     surface,
     kind,
+    // Without a reason nobody decided: the run was stopped first.
     decision: !held
       ? "allowed"
-      : texts.some((text) => text.startsWith("The user said no"))
-        ? "refused"
-        : "blocked",
+      : heldReason === undefined
+        ? "not-started"
+        : heldReason.startsWith("The user said no")
+          ? "refused"
+          : "blocked",
     ok: success,
     mode,
     label:
