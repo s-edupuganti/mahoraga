@@ -93,6 +93,48 @@ const resultsOf = ({ messages }: ScriptedChatRequest) =>
 
 const actionIn = (message: string) => /click \d+ 20/.exec(message)?.[0] ?? "";
 
+/**
+ * Lets the page itself note everything its rows ever say, so words that are corrected at once still
+ * count. The old words of a change are noted too: they can be gone before anyone could look.
+ */
+const watchRows = (window: Page) =>
+  window.evaluate(() => {
+    const said = new Set<string>();
+    const note = (row: Element | null | undefined, words: string | null) => {
+      if (row && words) said.add(JSON.stringify([row.textContent, words]));
+    };
+    const noteAll = (part: ParentNode) => {
+      for (const row of part.querySelectorAll(".timeline-tool")) note(row, row.textContent);
+    };
+    new MutationObserver((changes) => {
+      for (const { target, oldValue, removedNodes } of changes) {
+        const row = (target instanceof Element ? target : target.parentElement)?.closest(
+          ".timeline-tool",
+        );
+        note(row, oldValue);
+        for (const node of removedNodes) {
+          note(row, node.textContent);
+          if (!(node instanceof Element)) continue;
+          if (node.matches(".timeline-tool")) note(node, node.textContent);
+          noteAll(node);
+        }
+      }
+      noteAll(document);
+    }).observe(document, { childList: true, subtree: true, characterDataOldValue: true });
+    noteAll(document);
+    Object.assign(globalThis, { rowsSaid: said });
+  });
+const DONE = /done$|^(?:Clicked|Acted|Did on screen|Worked on the screen)/;
+/** The rows with any of these words that ever said they were done, and what they said. */
+const everDone = async (window: Page, ...words: readonly string[]) => {
+  const said = await window.evaluate(() => [
+    ...(globalThis as unknown as { rowsSaid: Set<string> }).rowsSaid,
+  ]);
+  return said
+    .map((each) => JSON.parse(each) as readonly [row: string, words: string])
+    .filter(([row, claim]) => DONE.test(claim) && words.some((part) => row.includes(part)));
+};
+
 async function letAnotherModelWorkTheScreen(window: Page) {
   await window.keyboard.press(desktopShortcut(","));
   const settings = window.getByTestId("settings-surface");
@@ -266,6 +308,7 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
         await createNamedThread(window, "Another thread");
         await selectSession(window, THREAD);
         await screenIs(true);
+        await watchRows(window);
         const lost = new Set<number>();
         const loseOne = (route: Route, how = "") => {
           const action = `click ${10 + sent.length} 20`;
@@ -312,6 +355,8 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
             expect(told(message)).toHaveLength(how === WAITING ? 0 : 1);
             await expect(composer).toHaveValue(how ? "" : DRAFT);
             await expectRows(window, "last", 2);
+            // A script's own row does not name the action. Every script here lost its one.
+            expect(await everDone(window, "codemode", ...sent.map(actionIn))).toEqual([]);
           });
         };
         await loseOne("Direct");
@@ -329,8 +374,11 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
           await expect(window.getByTestId("transcript")).toContainText(
             `Finished: Delegated ${action}`,
           );
+          const before = sent.slice(0, -1).map(actionIn);
           rows.push(...doneRows(action));
           await expectRows(window, "last", 3);
+          expect(await everDone(window, action)).not.toEqual([]);
+          expect(await everDone(window, "codemode", ...before)).toEqual([]);
           expect(asked()).toEqual(sent);
           expect(await actions()).toEqual(sent.map(actionIn));
           expect(lost).not.toContain(await connectionOf(action));
@@ -341,6 +389,7 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
       const second = await launch();
       try {
         const window = await second.firstWindow();
+        await watchRows(window);
         await selectSession(window, THREAD);
         const half = Math.ceil(rows.length / 2);
         await expectRows(window, "last", half);
@@ -350,6 +399,8 @@ for (const [loss, stoppedWaiting, stoppedTold] of [
           pane.scrollTop = 0;
         });
         await expectRows(window, "first", half);
+        const before = sent.slice(0, -1).map(actionIn);
+        expect(await everDone(window, "codemode", ...before)).toEqual([]);
       } finally {
         await second.close();
       }
