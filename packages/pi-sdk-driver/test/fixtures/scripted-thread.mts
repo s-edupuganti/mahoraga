@@ -151,13 +151,15 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
       return runtime;
     },
   });
+  let quits = false;
   const { ref } = await driver.createSession(
     { workspaceId: "sent-workspace", path: cwd },
     { initialModel: { provider: "sent-test", modelId: "scripted" } },
   );
   t.after(() => {
     for (const release of releases.get(t) ?? []) release();
-    return driver.closeSession(ref);
+    // The app closes no thread when it quits either.
+    return quits ? undefined : driver.closeSession(ref);
   });
   const send = (text: string) =>
     driver.sendUserMessage(ref, { text }).then(
@@ -223,6 +225,11 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
     },
     stop: () => driver.cancelCurrentRun(ref),
     close: () => driver.closeSession(ref),
+    /** As when the app quits. Answers how many threads have what was sent to them. */
+    stopSending: () => {
+      quits = true;
+      return driver.stopSending().size;
+    },
     compact: () => driver.compactSession(ref),
     session: () => session,
     file: async () => (await driver.getSessionFilePath(ref))!,

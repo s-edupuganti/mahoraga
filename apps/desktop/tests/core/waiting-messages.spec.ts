@@ -322,3 +322,67 @@ test("a message that was not sent is not mixed with the waiting one that is chan
     await thread.close();
   }
 });
+
+test("two windows of a thread both show what came back into the box, and nothing that was sent", async () => {
+  const thread = await working();
+  try {
+    await thread.add("Third");
+    await thread.box().fill("Draft");
+    await thread.boxIsSaved("Draft");
+    const other = await thread.openOther();
+    const otherBox = other.getByTestId("composer");
+    await expect(otherBox).toHaveValue("Draft");
+    await thread.edit("Third");
+    await expect(otherBox).toHaveValue("Third");
+    await thread.box().fill("Third, changed");
+    await expect(otherBox).toHaveValue("Third, changed");
+    await thread.box().press("Enter");
+    await expect(thread.waiting()).toHaveText([/^Third, changed/]);
+    await expect(thread.box()).toHaveValue("Draft");
+    await expect(otherBox).toHaveValue("Draft");
+    await expect(other.getByTestId("queued-composer-editing")).toHaveCount(0);
+    // Time for what a window saves later.
+    await other.waitForTimeout(800);
+    await expect(thread.box()).toHaveValue("Draft");
+    await expect(otherBox).toHaveValue("Draft");
+    expect((await getDesktopState(other)).composerDraft).toBe("Draft");
+    thread.answer();
+    await thread.settle(3);
+  } finally {
+    thread.answer();
+    await thread.close();
+  }
+});
+
+for (const closes of [false, true])
+  test(`a message that was not sent is in the other window of its thread${closes ? " when its own was closed" : " too"}`, async () => {
+    const thread = await openThread({ extension: holds("before_agent_start") });
+    try {
+      await thread.askFirst();
+      const other = await thread.openOther();
+      const otherBox = other.getByTestId("composer");
+      await thread.allowMessages(false);
+      await thread.hold();
+      await thread.box().fill("Second");
+      await thread.box().press("Enter");
+      await expect(thread.box()).toHaveValue("");
+      await expect(other.getByRole("button", { name: "Stop" })).toBeVisible();
+      await otherBox.fill("Draft");
+      if (closes) await thread.window().close();
+      await thread.goOn();
+      await expect(otherBox).toHaveValue("Second\n\nDraft");
+      if (!closes) await expect(thread.box()).toHaveValue("Second\n\nDraft");
+      await other.waitForTimeout(800);
+      await expect(otherBox).toHaveValue("Second\n\nDraft");
+      expect((await getDesktopState(other)).composerDraft).toBe("Second\n\nDraft");
+
+      await thread.allowMessages(true);
+      await otherBox.press("Enter");
+      await expect(other.getByTestId("transcript")).toContainText("Answer 2.");
+      await expect(otherBox).toHaveValue("");
+      if (!closes) await expect(thread.box()).toHaveValue("");
+      expect(thread.asked()).toBe(2);
+    } finally {
+      await thread.close();
+    }
+  });

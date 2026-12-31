@@ -512,6 +512,13 @@ export function expectComposerAttachments(
   return assertComposerAttachmentsAccepted([], attachments);
 }
 
+export function expectOptionalNonce(value: unknown, name: string): number | undefined {
+  if (value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0)) {
+    return value === undefined ? undefined : Number(value);
+  }
+  throw new TypeError(`${name} must be a whole number`);
+}
+
 export function expectSubmitOptions(value: unknown): SubmitOptions {
   const { deliverAs, editing } = value === undefined ? {} : expectRecord(value, "options");
   if (deliverAs !== undefined && deliverAs !== "steer" && deliverAs !== "followUp") {

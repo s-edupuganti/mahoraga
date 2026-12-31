@@ -356,6 +356,8 @@ export class DesktopAppStore {
         activeAssistantMessageBySession: this.sessionState.activeAssistantMessageBySession,
         composerAttachmentsBySession: this.sessionState.composerAttachmentsBySession,
         composerDraftsBySession: this.sessionState.composerDraftsBySession,
+        boxChangesBySession: this.sessionState.boxChangesBySession,
+        messagesOnTheirWay: this.sessionState.messagesOnTheirWay,
         loadedTranscriptKeys: this.sessionState.loadedTranscriptKeys,
         sessionCommandsBySession: this.sessionState.sessionCommandsBySession,
         sessionConfigBySession: this.sessionState.sessionConfigBySession,
@@ -762,6 +764,9 @@ export class DesktopAppStore {
       activeView,
       sidebarCollapsed,
       composerDraft: this.resolveComposerDraft(selectedWorkspaceId, selectedSessionId),
+      boxChanges: this.sessionState.boxChangesBySession.get(
+        sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }),
+      ),
       composerDraftSyncSource: selectionChanged
         ? "selection"
         : syncTargetsProjectedSession ||
@@ -797,6 +802,11 @@ export class DesktopAppStore {
         this.resolveSelectedSessionError(selectedWorkspaceId, selectedSessionId, false) ??
         (selectedSessionId ? undefined : state.lastError),
     };
+  }
+
+  /** For quitting: what is on its way either reached its thread by now or is in its box again. */
+  stopSending(): Promise<void> {
+    return this.conversationOwner.stopSending();
   }
 
   async flushPersistence(): Promise<void> {
@@ -1163,8 +1173,9 @@ export class DesktopAppStore {
   async updateComposerDraft(
     sessionRef: SessionRef | undefined,
     composerDraft: string,
+    seen?: number,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.updateComposerDraft(sessionRef, composerDraft);
+    return this.conversationOwner.updateComposerDraft(sessionRef, composerDraft, seen);
   }
 
   async addComposerAttachments(

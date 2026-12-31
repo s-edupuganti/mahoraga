@@ -14,7 +14,6 @@ import {
   type SessionRecord,
 } from "../../../../contracts/desktop-state";
 import type { ClipboardImageRead } from "../../../../contracts/composer-attachments";
-import { withReturnedText } from "../../../../contracts/composer-commands";
 import { updateSnapshot } from "../../../app/desktop-app-state";
 import {
   extractFilesFromDataTransfer,
@@ -35,6 +34,8 @@ interface UseSessionComposerParams {
   readonly composerDraft: string;
   readonly setComposerDraft: Dispatch<SetStateAction<string>>;
   readonly composerDraftRef: MutableRefObject<string>;
+  /** What to show in the box, by the text that was sent, if that comes back. */
+  readonly sentAsRef: MutableRefObject<Map<string, () => string>>;
   /** Sends a debounced draft write now, so it cannot land after a host action that replaces the draft. */
   readonly flushComposerDraft: () => void;
   readonly composerRef: MutableRefObject<HTMLTextAreaElement | null>;
@@ -59,6 +60,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     composerDraft,
     setComposerDraft,
     composerDraftRef,
+    sentAsRef,
     flushComposerDraft,
     composerRef,
     requiresModelSelection,
@@ -142,13 +144,13 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       ? formatAnnotatedPrompt(sentAnnotations.taken, previousDraft)
       : previousDraft;
     setComposerDraft("");
-    // What the box shows now is newer than what the app knows of it, also when it was cleared.
-    const returnToBox = () => {
-      const since = composerDraftRef.current;
-      if (text && withReturnedText(text, since) === since) return;
-      sentAnnotations?.undo();
-      setComposerDraft(withReturnedText(previousDraft, since));
-    };
+    if (text !== previousDraft) {
+      // If it comes back, its annotations do so as such, and not as a part of the text.
+      sentAsRef.current.set(text, () => {
+        sentAnnotations?.undo();
+        return previousDraft;
+      });
+    }
     const submittedIds = new Set(composerAttachments.map((attachment) => attachment.id));
     if (submittedIds.size > 0) {
       setSubmittedAttachmentIds(submittedIds);
@@ -161,7 +163,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       clearSubmittedAttachmentIds(submittedIds);
     };
     void (async () => {
-      const { notSent, draftBefore, selectedSessionId } = await updateSnapshot(setSnapshot, () =>
+      const { notSent } = await updateSnapshot(setSnapshot, () =>
         api.submitComposer(text, {
           editing,
           ...(selectedSession.status === "running"
@@ -169,11 +171,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
             : {}),
         }),
       );
-      // In another thread's box it has no place. Its own has it when that thread is opened again.
-      if (selectedSessionId === selectedSession.id) {
-        if (notSent) returnToBox();
-        if (draftBefore) setComposerDraft((since) => withReturnedText(draftBefore, since));
-      }
+      if (!notSent) sentAsRef.current.delete(text);
       answered();
     })().catch(() => {
       if (composerDraftRef.current === "") {

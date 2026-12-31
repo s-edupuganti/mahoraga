@@ -348,6 +348,7 @@ export class SessionSupervisor {
   private readonly heldLeasePaths = new Set<string>();
   private readonly leaseWork = new Set<Promise<unknown>>();
   private leasesClosed = false;
+  private sendsNoMore = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
   private readonly isPidAlive = defaultIsPidAlive;
   private leaseHeartbeat: ReturnType<typeof setInterval> | undefined;
@@ -1089,6 +1090,15 @@ export class SessionSupervisor {
     return sending;
   }
 
+  /**
+   * For quitting: no message reaches pi from now on, also not one that is on its way. Answers with
+   * the sessions that have theirs, which all others never get.
+   */
+  stopSending(): ReadonlySet<string> {
+    this.sendsNoMore = true;
+    return new Set([...this.records].flatMap(([key, record]) => (record.startedPrompt ? key : [])));
+  }
+
   /** Synchronous until the session counts as busy (promptStarting, or a command running). */
   private async sendReadyMessage(record: ManagedSessionRecord, input: SendInput): Promise<void> {
     const session = this.requireSession(record);
@@ -1227,6 +1237,8 @@ export class SessionSupervisor {
             promptText,
             { ...(images && images.length > 0 ? { images } : {}), source: "interactive" },
             () => {
+              // pi does not get the message then. It stays busy, which nobody sees any more.
+              if (this.sendsNoMore) throw new Error("Mahoraga is quitting, so this was not sent.");
               began = true;
               record.startedPrompt = prompt;
             },
@@ -1592,7 +1604,8 @@ export class SessionSupervisor {
 
     record.runningRunId = undefined;
     record.status = "idle";
-    await this.persistSnapshot(record);
+    // It has ended, so a failure to save that is not a Stop that failed.
+    await this.tryPersistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
     this.whenIdle(record);
   }

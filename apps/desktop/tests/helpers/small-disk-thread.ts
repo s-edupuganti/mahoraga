@@ -190,6 +190,20 @@ export async function openThread({
           (globalThis as { __letThrough?: () => void }).__letThrough?.();
         });
     },
+    /** Another window with the same thread. */
+    openOther: async () => {
+      const opened = app.electronApp.waitForEvent("window");
+      await app.electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]!.webContents.sendInputEvent({
+          type: "keyDown",
+          keyCode: "n",
+          modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"],
+        }),
+      );
+      const other = await opened;
+      await expect(other.getByTestId("composer")).toBeVisible();
+      return other;
+    },
     /** The box once it is on the disk, so that a full one does not lose what was typed. */
     boxIsSaved: async (text: string) => {
       await expect

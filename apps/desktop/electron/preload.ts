@@ -605,13 +605,17 @@ contextBridge.exposeInMainWorld("piApp", {
       desktopIpc.steerQueuedComposerMessage,
       messageId,
     ) as Promise<DesktopAppState>,
-  persistComposerDraft: (input: { readonly target: SessionRef; readonly draft: string }) =>
-    ipcRenderer.invoke(desktopIpc.persistComposerDraft, input) as Promise<void>,
-  updateComposerDraft: (composerDraft: string, target: SessionRef) =>
+  persistComposerDraft: (input: {
+    readonly target: SessionRef;
+    readonly draft: string;
+    readonly seen?: number;
+  }) => ipcRenderer.invoke(desktopIpc.persistComposerDraft, input) as Promise<void>,
+  updateComposerDraft: (composerDraft: string, target: SessionRef, seen?: number) =>
     ipcRenderer.invoke(
       desktopIpc.updateComposerDraft,
       composerDraft,
       target,
+      seen,
     ) as Promise<DesktopAppState>,
   onPendingComposerDraftFlush: (handler: () => Promise<void>) => {
     pendingDraftFlushHandlers.add(handler);

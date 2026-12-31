@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { pause, setUp, until } from "./fixtures/scripted-thread.mts";
+import { noRoom, pause, setUp, until } from "./fixtures/scripted-thread.mts";
 
 /** A thread whose model works on "Second" until `answer` is released. */
 async function working(t: TestContext, extension?: ExtensionFactory) {
@@ -276,4 +276,30 @@ await test("a message that an extension takes for itself waits no more, nor does
   assert.deepEqual(thread.started, ["B"]);
   await thread.queue("Taken", { id: "taken" });
   await until(idle);
+});
+
+await test("a Stop works, and tells what waits no longer, also while nothing can be saved", async (t) => {
+  const { queue, waiting, stop, answer, second, whenSaved, snapshot } = await working(t);
+  await queue("A", { id: "a" });
+  whenSaved(noRoom);
+  const stopping = stop();
+  answer.release();
+  await Promise.all([stopping, second]);
+  await until(() => snapshot()?.status === "idle" && waiting().length === 0);
+  whenSaved(async () => undefined);
+});
+
+await test("a waiting message that could not be sent is not lost when a Stop comes in that moment", async (t) => {
+  const thread = await settling(t);
+  await thread.queue("A", { id: "a" });
+  thread.settling.release();
+  await thread.starting.arrived;
+  thread.refuseNextMessage();
+  const stopping = thread.stop();
+  thread.starting.release();
+  await stopping;
+  await until(() => thread.returned.length > 0 && thread.waiting().length > 0);
+  assert.deepEqual(thread.waiting(), ["A"]);
+  assert.equal(thread.asked.length, 2);
+  assert.deepEqual(thread.said(), ["First", "Answer 1", "Second", "Answer 2"]);
 });

@@ -40,10 +40,10 @@ export async function sendOnce(
       ...options,
       preflightResult: (disposition) => {
         if (disposition !== "started") return;
+        onStarted();
         // Pi has the turn for this message alone from here on. What was seen before is not about it.
         asked.delete(sessionManager);
         started = { after: sessionManager.getLeafId() };
-        onStarted();
       },
     });
   } catch (error) {

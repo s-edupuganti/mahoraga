@@ -495,6 +495,8 @@ export interface DesktopAppState {
   readonly composerDraft: string;
   readonly composerDraftSyncSource: ComposerDraftSyncSource;
   readonly composerDraftSyncNonce: number;
+  /** The last time that something was taken out of this thread's box, and what came back since. */
+  readonly boxChanges?: readonly BoxChange[];
   readonly composerAttachments: readonly ComposerAttachment[];
   /** Pictures of this thread that find no room beside those. They join when there is some. */
   readonly waitingAttachments?: readonly Pick<ComposerAttachment, "id" | "name">[];
@@ -554,11 +556,18 @@ export interface SubmitOptions {
 
 /** What a submit answers. */
 export type SubmittedState = DesktopAppState & {
-  /** Nobody has the message, so it belongs in the box again. */
+  /** Nobody has the message. If it was in the box of its thread, it is there again. */
   readonly notSent?: true;
-  /** What the box had before the waiting message that was just changed. It belongs there again. */
-  readonly draftBefore?: string;
 };
+
+/** What main did with a box. Each page of the thread does it to what its own box shows by then. */
+export interface BoxChange {
+  /** It came back into the box, such as a message that was not sent, or was taken out to be sent. */
+  readonly text: string;
+  readonly taken?: true;
+  /** Rises with each one, so that a page can tell which of them it has done. */
+  readonly nonce: number;
+}
 
 export interface CreateSessionInput {
   readonly workspaceId: string;

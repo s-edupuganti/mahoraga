@@ -5,8 +5,8 @@ import {
   attachmentsWithRoom,
   COMPOSER_IMAGE_MAX_BYTES,
 } from "../../contracts/composer-attachments";
-import { withReturnedText } from "../../contracts/composer-commands";
-import type { ComposerAttachment } from "../../contracts/desktop-state";
+import { withBoxChange, withReturnedText } from "../../contracts/composer-commands";
+import type { BoxChange, ComposerAttachment } from "../../contracts/desktop-state";
 import { createConversationOwner } from "../../electron/conversation/app-store-composer";
 import type { QueuedComposerEditState } from "../../electron/conversation/session-state-map";
 
@@ -35,14 +35,17 @@ function box(on: {
   readonly sending?: () => void | Promise<void>;
   readonly queueing?: () => void | Promise<void>;
   readonly holding?: () => void | Promise<void>;
-  readonly saving?: () => void;
-  readonly telling?: () => void;
+  /** Pi has the message that is on its way. */
+  readonly begun?: boolean;
+  readonly saving?: () => void | Promise<void>;
+  readonly telling?: () => void | Promise<void>;
   readonly status?: "idle" | "running";
   /** The texts of the messages that wait. Each is also the name of its message. */
   readonly waiting?: readonly string[];
 }) {
   const drafts = new Map<string, string>();
   const attachments = new Map<string, ComposerAttachment[]>();
+  const changes = new Map<string, readonly BoxChange[]>();
   const saved: string[][] = [];
   let waiting: readonly SessionQueuedMessage[] = (on.waiting ?? []).map((text) => ({
     id: text,
@@ -60,12 +63,15 @@ function box(on: {
       composerAttachmentsBySession: attachments,
       composerDraftsBySession: drafts,
       loadedTranscriptKeys: new Set(),
+      boxChangesBySession: changes,
+      messagesOnTheirWay: new Set(),
       sessionCommandsBySession: new Map([[key, [{ name: "terminal", source: "extension" }]]]),
       sessionConfigBySession: new Map(),
       sessionErrorsBySession: new Map(),
       transcriptCache: new Map(),
     },
     driver: {
+      stopSending: () => new Set(on.begun ? [key] : []),
       sendUserMessage: async () => on.sending?.(),
       holdQueuedMessage: async (_ref: unknown, messageId: string, held: boolean) => {
         if (on.holding) await on.holding();
@@ -87,10 +93,10 @@ function box(on: {
     ensureSessionReady: async () => on.opening?.(),
     persistComposerAttachments: async (_key: string, all: readonly ComposerAttachment[]) => {
       saved.push(ids(all));
-      on.saving?.();
+      await on.saving?.();
     },
     withSessionError: async () => {
-      on.telling?.();
+      await on.telling?.();
       return {};
     },
     getLearnedRuntimeCommandCompatibility: () => ({ status: "terminal-only", message: "No" }),
@@ -118,6 +124,8 @@ function box(on: {
     drafts,
     attachments,
     saved,
+    /** What every page of the thread puts in front of what its box shows. */
+    returned: () => (changes.get(key) ?? []).flatMap(({ text, taken }) => (taken ? [] : [text])),
     /** What waits, and a star for one that is not sent before the person is done with it. */
     waiting: () => waiting.map(({ text, held }) => (held ? `${text}*` : text)),
     /** What a page was told to show in its box instead of what it shows. */
@@ -139,6 +147,13 @@ test("a message that comes back goes before what was written since, once", () =>
   expect(withReturnedText("", "Later")).toBe("Later");
 });
 
+test("a sent message is taken out of a box that shows it, and out of no other", () => {
+  const taken = { text: "Second", taken: true, nonce: 1 } as const;
+  expect(withBoxChange("Second", taken)).toBe("");
+  expect(withBoxChange("Second thoughts", taken)).toBe("Second thoughts");
+  expect(withBoxChange("Later", { text: "Second", nonce: 2 })).toBe("Second\n\nLater");
+});
+
 test("pictures that are too much together wait, and files always fit", () => {
   const big = ["a", "b", "c", "d"].map((id) => picture(id, COMPOSER_IMAGE_MAX_BYTES));
   const all = [...big, note, picture("small")];
@@ -158,8 +173,9 @@ for (const moment of ["saving", "telling"] as const)
         failed = true;
         fail();
       },
-      [moment]: () => {
-        if (failed) thread.drafts.set(key, "Later");
+      [moment]: async () => {
+        // From a page that has not seen anything come back.
+        if (failed) await thread.owner.updateComposerDraft(sessionRef, "Later", 0);
       },
     });
     thread.attachments.set(key, [picture("a")]);
@@ -168,6 +184,10 @@ for (const moment of ["saving", "telling"] as const)
     });
     expect(thread.drafts.get(key)).toBe("Second\n\nLater");
     expect(ids(thread.attachments.get(key)!)).toEqual(["a"]);
+    expect(thread.returned()).toEqual(["Second"]);
+    // And from one that has: it can remove the text again.
+    await thread.owner.updateComposerDraft(sessionRef, "Later, changed", Infinity);
+    expect(thread.drafts.get(key)).toBe("Later, changed");
   });
 
 test("what is written and attached while the thread is still opening stays in the box", async () => {
@@ -267,7 +287,8 @@ test("what was in the box before a waiting message was changed is there again", 
   const answer = thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" });
   await Promise.resolve();
   thread.drafts.set(key, "Later");
-  expect(await answer).toMatchObject({ draftBefore: "Draft" });
+  await answer;
+  expect(thread.returned()).toEqual(["Draft"]);
   expect(thread.waiting()).toEqual(["Changed", "Other"]);
   expect(thread.editing()).toBeUndefined();
   expect(thread.drafts.get(key)).toBe("Draft\n\nLater");
@@ -309,7 +330,8 @@ test("only one waiting message is changed at a time, and it is not sent as it wa
 
 test("a page that did not know of the change yet sends its own text, and changes nothing", async () => {
   const thread = await changing();
-  expect(await thread.owner.submitComposer(sessionRef, "Draft")).not.toHaveProperty("draftBefore");
+  expect(await thread.owner.submitComposer(sessionRef, "Draft")).not.toHaveProperty("notSent");
+  expect(thread.returned()).toEqual([]);
   expect(thread.waiting()).toEqual(["Mine", "Other", "Draft"]);
   expect(thread.editing()).toBeUndefined();
   // It shows the waiting message by now, which is not in its box any more.
@@ -325,7 +347,8 @@ test("a page that did not know yet that a change was given up sends nothing", as
     await thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" }),
   ).toMatchObject({ notSent: true });
   expect(thread.waiting()).toEqual(["Mine", "Other"]);
-  expect(thread.drafts.get(key)).toBe("Draft");
+  expect(thread.drafts.get(key)).toBe("Changed\n\nDraft");
+  expect(thread.returned()).toEqual(["Changed"]);
 });
 
 test("a message that is just being sent is not changed, and the person is told", async () => {
@@ -359,8 +382,9 @@ test("a message that comes back is not mixed with a waiting one that is being ch
   thread.drafts.set(key, "Draft");
   await thread.owner.editQueuedComposerMessage(sessionRef, "Mine");
   fails();
-  // The page must not put it into its box either.
-  expect(await answer).not.toHaveProperty("notSent");
+  expect(await answer).toMatchObject({ notSent: true });
+  // No page may put it into its box either.
+  expect(thread.returned()).toEqual([]);
   expect(thread.drafts.get(key)).toBe("Mine");
   expect(thread.attachments.get(key)).toEqual([]);
   await thread.owner.cancelQueuedComposerEdit(sessionRef);
@@ -387,11 +411,25 @@ for (const when of ["before", "after"] as const)
     await thread.owner.editQueuedComposerMessage(sessionRef, "Other");
     fails();
     const goesOn = when === "before";
-    expect((await answer).notSent).toBe(goesOn || undefined);
+    expect(await answer).toMatchObject({ notSent: true });
+    expect(thread.returned()).toEqual(goesOn ? ["Changed"] : []);
     expect(thread.waiting()).toEqual(goesOn ? ["Mine*", "Other"] : ["Mine", "Other*"]);
     expect(thread.drafts.get(key)).toBe(goesOn ? "Changed" : "Other");
     await thread.owner.cancelQueuedComposerEdit(sessionRef);
     expect(thread.waiting()).toEqual(["Mine", "Other"]);
     expect(thread.drafts.get(key)).toBe(goesOn ? "Draft" : "Changed\n\nDraft");
     expect(ids(thread.attachments.get(key)!)).toEqual(["a"]);
+  });
+
+for (const begun of [false, true])
+  test(`a message on its way ${begun ? "is not back in the box" : "is in the box again"} when the app quits`, async () => {
+    const thread = box({ begun, sending: () => new Promise(() => undefined) });
+    thread.drafts.set(key, "Second");
+    thread.attachments.set(key, [picture("a")]);
+    void thread.owner.submitComposer(sessionRef, "Second");
+    await expect.poll(() => thread.saved.length).toBe(1);
+    thread.drafts.set(key, "Later");
+    await thread.owner.stopSending();
+    expect(thread.drafts.get(key)).toBe(begun ? "Later" : "Second\n\nLater");
+    expect(thread.saved.at(-1)).toEqual(begun ? [] : ["a"]);
   });

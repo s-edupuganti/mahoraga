@@ -90,6 +90,10 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.sendUserMessage(sessionRef, input);
   }
 
+  stopSending(): ReadonlySet<string> {
+    return this.supervisor.stopSending();
+  }
+
   holdQueuedMessage(
     sessionRef: SessionRef,
     messageId: string,

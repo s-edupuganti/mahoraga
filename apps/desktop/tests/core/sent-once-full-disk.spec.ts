@@ -288,7 +288,8 @@ test("a waiting message that could not be saved is shown only where it waits, un
     expect(thread.asked()).toBe(2);
     // Also when it should go before the others: there is no turn for it to steer.
     await waiting().getByRole("button", { name: "Steer" }).click();
-    await expect(thread.rows()).toHaveText([/First$/, /Second$/, /Third$/]);
+    // Told a second time, so the second try is over. Its row can be gone too soon to be seen.
+    await expect(thread.window().getByText("SEND_FAILED")).toHaveCount(2);
     await expect(waiting()).toContainText("Third");
     await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
     expect(thread.asked()).toBe(2);
@@ -553,6 +554,31 @@ test("pictures that do not all fit in one message are kept, named, and join when
     await thread.quit();
     await thread.start();
     await names("d.png");
+  } finally {
+    await thread.close();
+  }
+});
+
+test("a message that is on its way when the app quits is in the box again, and is sent once", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread({ extension: holds("before_agent_start") });
+  try {
+    await thread.askFirst();
+    await thread.attach();
+    await thread.hold();
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
+    await thread.box().fill("Later");
+    await thread.quit();
+    await thread.goOn();
+    await thread.start();
+    await thread.expectInBox("Second\n\nLater", ["First"]);
+    expect(thread.asked()).toBe(1);
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    await expect(thread.box()).toHaveValue("");
+    expect(thread.asked()).toBe(2);
   } finally {
     await thread.close();
   }

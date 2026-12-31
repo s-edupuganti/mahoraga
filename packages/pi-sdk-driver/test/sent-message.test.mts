@@ -412,3 +412,33 @@ await test("a waiting message that should go first waits like any other when it 
   // No turn is running that it could steer.
   assert.equal(returned[0]?.mode, "followUp");
 });
+
+await test("no message reaches Pi after the app began to quit, also not one that is on its way", async (t) => {
+  const starting = pause(t);
+  let hold = false;
+  const { send, stopSending, asked, said, saved } = await setUp(t, (pi) => {
+    pi.on("before_agent_start", () => (hold ? starting.here() : undefined));
+  });
+  assert.equal(await send("First"), "sent");
+  hold = true;
+  const second = send("Second");
+  await starting.arrived;
+  assert.equal(stopSending(), 0);
+  starting.release();
+  assert.equal(await second, "not sent");
+  assert.equal(await send("Third"), "not sent");
+  assert.equal(asked.length, 1);
+  assert.deepEqual(said(), ["First", "Answer 1"]);
+  assert.deepEqual(await saved(), said());
+});
+
+await test("a message that Pi has when the app begins to quit is known to be there", async (t) => {
+  const { send, stopSending, whenAsked } = await setUp(t);
+  const answer = pause(t);
+  whenAsked(answer.here);
+  const first = send("First");
+  await answer.arrived;
+  assert.equal(stopSending(), 1);
+  answer.release();
+  assert.equal(await first, "sent");
+});

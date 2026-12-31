@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   ExtensionFlagValues,
   SessionConfig,
+  SessionRef,
   SessionRunOutcome,
   SessionUsageSnapshot,
 } from "@pi-gui/session-driver";
@@ -11,6 +12,7 @@ import {
 } from "@pi-gui/pi-sdk-driver";
 import type { RuntimeCommandRecord } from "@pi-gui/session-driver/runtime-types";
 import type {
+  BoxChange,
   ComposerAttachment,
   QueuedComposerMessage,
   SessionExtensionDialogRecord,
@@ -31,6 +33,12 @@ export interface PendingAutoTitle {
   readonly cancel: () => void;
 }
 
+export interface MessageOnItsWay {
+  readonly sessionRef: SessionRef;
+  readonly text: string;
+  readonly attachments: readonly ComposerAttachment[];
+}
+
 export interface QueuedComposerEditState {
   readonly messageId: string;
   readonly restoreDraft: string;
@@ -46,6 +54,9 @@ export interface QueuedComposerEditState {
 export class SessionStateMap {
   readonly transcriptCache = new Map<string, readonly TranscriptMessage[]>();
   readonly composerDraftsBySession = new Map<string, string>();
+  /** What was sent from a box and is not known yet to be in its thread. */
+  readonly messagesOnTheirWay = new Set<MessageOnItsWay>();
+  readonly boxChangesBySession = new Map<string, readonly BoxChange[]>();
   readonly composerAttachmentsBySession = new Map<string, ComposerAttachment[]>();
   readonly queuedComposerMessagesBySession = new Map<string, QueuedComposerMessage[]>();
   readonly queuedComposerEditsBySession = new Map<string, QueuedComposerEditState>();
@@ -95,6 +106,7 @@ export class SessionStateMap {
     const maps: ReadonlyArray<ReadonlyMap<string, unknown>> = [
       this.transcriptCache,
       this.composerDraftsBySession,
+      this.boxChangesBySession,
       this.composerAttachmentsBySession,
       this.queuedComposerMessagesBySession,
       this.queuedComposerEditsBySession,
@@ -163,6 +175,7 @@ export class SessionStateMap {
     this.runningSinceBySession.delete(key);
     this.runMetricsBySession.delete(key);
     this.composerDraftsBySession.delete(key);
+    this.boxChangesBySession.delete(key);
     this.composerAttachmentsBySession.delete(key);
     this.queuedComposerMessagesBySession.delete(key);
     this.queuedComposerEditsBySession.delete(key);

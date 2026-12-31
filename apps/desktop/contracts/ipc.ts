@@ -950,9 +950,15 @@ export interface PiDesktopApi {
   persistComposerDraft(input: {
     readonly target: SessionRef;
     readonly draft: string;
+    readonly seen?: number;
   }): Promise<void>;
   /** Saves the draft typed in `target`, even if another task is selected by the time it lands. */
-  updateComposerDraft(composerDraft: string, target: SessionRef): Promise<DesktopAppState>;
+  updateComposerDraft(
+    composerDraft: string,
+    target: SessionRef,
+    /** The newest change of the box by main that this draft takes into account. */
+    seen?: number,
+  ): Promise<DesktopAppState>;
   /**
    * Runs `handler` when the window is about to close or the app to quit; it should resolve
    * once the debounced draft has been saved. Main waits a bounded time for it.
