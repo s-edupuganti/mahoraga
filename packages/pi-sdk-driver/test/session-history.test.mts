@@ -385,6 +385,7 @@ const LOOKALIKES: readonly (readonly [string, (chat: Chat) => unknown])[] = [
   ["an entry", () => LOOKALIKE],
   ["a first entry", () => ({ ...LOOKALIKE, parentId: null })],
   ["a message without an ID", () => ({ type: "message", role: "user", content: "Not said" })],
+  ["an entry of version 1", () => ({ ...LOOKALIKE, id: undefined, parentId: undefined })],
   ["the start of a thread", () => ({ type: "session", version: 3, id: "other", cwd: "/" })],
   ["the first entry of this thread", (chat) => entryOf(chat.lines()[1]!)],
 ];

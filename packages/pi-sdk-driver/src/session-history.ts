@@ -375,7 +375,7 @@ function historyOf(found: readonly Piece[]): History {
  * note takes its place.
  */
 function sortOut(pieces: readonly Piece[]): Piece[] {
-  const known = new Map<string | undefined, SessionEntry>();
+  const known = new Map<string, SessionEntry>();
   const followedAt = new Map<string, number>();
   for (const [index, piece] of pieces.entries()) {
     if ("lost" in piece || piece.within || piece.entry.type === "session") continue;
@@ -390,7 +390,6 @@ function sortOut(pieces: readonly Piece[]): Piece[] {
     const { id, parentId, timestamp } = entry;
     // In version 1 no entry has an ID, so nobody can name it.
     const isNamed = typeof id === "string" && (typeof parentId === "string" || parentId === null);
-    if (!isNamed && !known.has(undefined)) return [];
     // One with that ID can have a line of its own. Before this, it is what the half one holds a copy
     // of, and of two only the first counts. After this, it was saved again for this one, or is its
     // note. Then this stays what it was at that time.
