@@ -12,10 +12,10 @@ import {
   makeWorkspace,
   seedAgentDir,
   selectSession,
+  stubNextOpenDialog,
   writeTinyPng,
   type DesktopHarness,
 } from "../helpers/electron-app";
-import { stubNextOpenDialog } from "../helpers/native-input";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
 const THREAD = "Full disk";
