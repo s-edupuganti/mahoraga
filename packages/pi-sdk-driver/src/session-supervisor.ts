@@ -122,7 +122,6 @@ import {
 import { forcePersistPiSession } from "./compat/pi-session-persistence.js";
 import { createTurnCaptureExtension } from "./turn-capture.js";
 import { createTranscriptIdentityExtension } from "./transcript-identity.js";
-import { sendOnce, sentMessageExtension } from "./sent-message.js";
 import { createPlanLimitsExtension, readSessionUsage } from "./session-usage.js";
 import {
   createDesktopExtensionBridge,
@@ -133,6 +132,7 @@ import {
   type PiCreateAgentSessionOptions,
   type PiModelInfo,
 } from "./npm-package-fallback.js";
+import { sendOnce, sentMessageExtension } from "./sent-message.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 

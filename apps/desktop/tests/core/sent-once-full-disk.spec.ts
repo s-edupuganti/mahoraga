@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { rmSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,10 +32,27 @@ async function smallDisk() {
   hdiutil("create", "-quiet", "-size", "80m", "-fs", "HFS+", "-volname", "small", image);
   hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
   const filler = join(at, "filler");
+  let keepingFull: NodeJS.Timeout | undefined;
+  /** The app writes a new file before it drops the old one, so room comes back after a fill. */
+  const keepFull = () => {
+    const { bavail, bsize } = statfsSync(at);
+    if (bavail === 0) return;
+    try {
+      appendFileSync(filler, Buffer.alloc(bavail * bsize));
+    } catch {
+      // The app took it first.
+    }
+  };
+  const free = () => {
+    clearInterval(keepingFull);
+    rmSync(filler, { force: true });
+  };
   return {
     at,
-    /** Leaves room for so many bytes. */
+    /** Leaves room for so many bytes. With none left, it stays like that. */
     fill: (left = 0) => {
+      clearInterval(keepingFull);
+      if (left === 0) keepingFull = setInterval(keepFull, 10);
       const { bavail, bsize } = statfsSync(at);
       for (let size = bavail * bsize; size > 0; size -= bsize) {
         try {
@@ -47,8 +64,9 @@ async function smallDisk() {
         }
       }
     },
-    free: () => rmSync(filler, { force: true }),
+    free,
     close: () => {
+      free();
       hdiutil("detach", "-quiet", "-force", at);
       rmSync(image, { force: true });
     },
@@ -112,9 +130,6 @@ async function openThread() {
       whenAsked = then;
     },
     start: async () => {
-      // With a long draft, what the app saves does not fit where a small file was deleted.
-      await createNamedThread(window, "Other");
-      await box().fill(unseen(40_000));
       await createNamedThread(window, THREAD);
       await box().fill("First");
       await box().press("Enter");
@@ -292,6 +307,7 @@ test("a message that waits in the queue is sent once when the queue cannot be sa
     await expect.poll(thread.asked).toBe(2);
     await thread.attach();
     await thread.box().fill("Third");
+    await thread.boxIsSaved("Third");
     thread.disk.fill();
     await thread.box().press("Enter");
     const waiting = thread.window().getByTestId("queued-composer-message");
