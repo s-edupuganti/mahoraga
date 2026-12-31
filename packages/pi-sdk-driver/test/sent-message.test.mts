@@ -178,17 +178,15 @@ await test("a saved message stays in the thread when Pi fails before it asks the
   assert.deepEqual(said().slice(0, 3), ["First", "Answer 1", "Second"]);
 });
 
-await test("the first message of a thread that cannot be saved is sent, not lost", async (t) => {
-  const { asked, send, session, whenAsked, said } = await setUp(t);
-  // Pi writes a new thread's file only with the first answer.
-  whenAsked(async () => {
-    session().sessionManager._persist = () => {
-      throw new Error("no room");
-    };
-  });
-  assert.equal(await send("First"), "sent, with an error");
-  assert.deepEqual(asked, [["First"]]);
-  assert.equal(said()[0], "First");
+await test("a message counts as sent once the model was asked, also when its thread cannot be read", async (t) => {
+  const { asked, send, file, whenAsked, said } = await setUp(t);
+  assert.equal(await send("First"), "sent");
+  const path = await file();
+  whenAsked(() => chmod(path, 0o000));
+  assert.equal(await send("Second"), "sent, with an error");
+  assert.equal(asked.length, 2);
+  assert.deepEqual(said().slice(0, 3), ["First", "Answer 1", "Second"]);
+  await chmod(path, 0o644);
 });
 
 await test("a message that never reaches Pi is not sent, and leaves the thread alone", async (t) => {
