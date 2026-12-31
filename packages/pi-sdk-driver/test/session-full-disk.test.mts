@@ -166,6 +166,36 @@ await test("a run on a full disk fails in plain words, and is all saved with the
   await next.closeSession(ref);
 });
 
+await test("the last that is told of a turn that could not be saved is that it failed, however slow the disk is", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const { driver, ref } = await fixture(t);
+  const told: string[] = [];
+  driver.subscribe(ref, (event) => {
+    if (event.type === "sessionUpdated") told.push(event.snapshot.status);
+    if (event.type === "runFailed") told.push(event.type);
+  });
+  const { supervisor } = driver as unknown as {
+    readonly supervisor: { readonly catalogs: JsonCatalogStore };
+  };
+  // The list of threads is saved before each part of the turn is told.
+  let goOn = () => {};
+  const held = new Promise<void>((resolve) => (goOn = resolve));
+  const list = t.mock.method(supervisor.catalogs.sessions, "upsertSession", () => held);
+  list.mock.mockImplementationOnce(() => Promise.resolve(), 0);
+  fullDisk(t, 420);
+  const sent = assert.rejects(say(driver, ref, "one"), /^Error: There is no room left/);
+  /** Whatever does not wait for the list is done after that. */
+  const settle = async () => {
+    for (let turn = 0; turn < 50; turn += 1) await setImmediate();
+  };
+  await settle();
+  assert.equal(told.at(-1), "running", "Pi is through with the turn, and its end is not told yet");
+  goOn();
+  await sent;
+  await settle();
+  assert.deepEqual(told.slice(-2), ["runFailed", "failed"]);
+});
+
 await test(
   "a message that cannot be sent leaves the row of its thread as it was",
   { timeout: 60_000 },

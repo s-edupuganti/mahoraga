@@ -1327,6 +1327,8 @@ export class SessionSupervisor {
     record.updatedAt = nowIso();
     // A prompt that failed before a run started has no turn end to run the reload.
     this.whenIdle(record);
+    // What pi told before is still on its way, and says that the thread is running or idle.
+    await record.eventQueue;
     await this.tryPersistSnapshot(record);
     if (ended)
       await this.emit(record, {
