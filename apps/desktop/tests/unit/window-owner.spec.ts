@@ -359,12 +359,16 @@ test("a draft is asked for only where the app is, and not waited for once its pa
 async function follow(choose: (count: number) => number, length: number): Promise<void> {
   const { store, windows, add } = open();
   const page = add(1);
+  page.is.focused = true;
   await load(page);
   await endReads(store);
   const told: string[] = [];
+  /** When an answer came that nobody saw. */
+  let unseenSince: number | undefined;
   const goOn = () => {
     // Without a window that counts, the person gets a notification instead.
     const isSeen = windows.viewed() !== null;
+    if (!isSeen) unseenSince = store.activations();
     store.goOn();
     if (isSeen && !(page.runsApp() && page.app.revision === store.state().revision))
       page.app.wrong.push("an answer counted as seen, and the app did not get it");
@@ -391,6 +395,7 @@ async function follow(choose: (count: number) => number, length: number): Promis
     const has = page.app.transcript?.transcript.length;
     if (has !== store.record().transcript.length) wrong.push(`the app has ${has} rows`);
     if (page.app.revision !== store.state().revision) wrong.push("the app has an old state");
+    if (unseenSince === store.activations()) wrong.push("a person sees it, and it stays unread");
   }
   if (wrong.length > 0) throw new Error(`${wrong.join("; ")}: ${told.join(", ")}`);
 }

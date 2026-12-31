@@ -143,8 +143,8 @@ export class WindowOwner {
 
   /**
    * The app's page in a window, if there is one. Whatever sends to a window sends to this page, and
-   * takes it before it waits for something, unless what it sends is for any page of the window. It
-   * may not be ready yet: a page can ask before main hears that, and what it misses it reads itself.
+   * takes it before it waits for something, unless what it sends is for any page of the window. The
+   * page may not be ready yet. It can still be answered, since it can ask before main hears of it.
    */
   pageOf(contents: WebContents): AppPage | undefined {
     return this.pages.get(contents)?.app();
@@ -152,7 +152,7 @@ export class WindowOwner {
 
   /**
    * The same page, but only once it is ready. Whatever counts something as seen, sent or typed there
-   * asks for this one, so that a window between two pages counts for none of them.
+   * asks for this one. So nothing is missed while a window is between two pages.
    */
   readyPageOf(window: BrowserWindow): AppPage | undefined {
     return window.isDestroyed() ? undefined : this.pages.get(window.webContents)?.ready();

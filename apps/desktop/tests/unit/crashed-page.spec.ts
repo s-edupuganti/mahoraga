@@ -459,12 +459,13 @@ async function follow(choose: (count: number) => number, length: number): Promis
       if (change === "nothing")
         check("nothing too early", page.shows() === "nothing" && !page.isLoading());
     }
-    // At every moment, and not only in the end: the app counts exactly while it runs.
-    if (!page.is.closed)
-      check(
-        `${page.now()} while the app ${page.runsApp() ? "runs" : "does not run"}`,
-        (page.now() === "app") === page.runsApp(),
-      );
+    // At every moment, and not only in the end: the app counts exactly while it runs, and a window
+    // counts as empty only while nothing is on its way.
+    if (!page.is.closed) {
+      const what = `${page.now()} while the app ${page.runsApp() ? "runs" : "does not run"}`;
+      check(what, (page.now() === "app") === page.runsApp());
+      check("nothing while a page is on its way", page.now() !== "nothing" || !page.isLoading());
+    }
     if (page.is.closed) closedAt ??= page.changes.length;
     onlyTheNewestIsThere();
   }
