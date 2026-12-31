@@ -59,6 +59,7 @@ function scene({
 
 const full = { pageWidth: 1000, pageHeight: 600, width: 1000, height: 600 };
 const scaled = { ...full, zoom: 0.9, width: 900, height: 540 };
+const outward = { pageWidth: 385, pageHeight: 385, width: 405, height: 405, zoom: 405 / 385 };
 
 test("a fractional CSS layout keeps the measured mark centres", () => {
   const { image, report } = scene(full);
@@ -87,9 +88,21 @@ test("rounded marks can extrapolate just outside the picture without clipping th
   assert.ok(picture.showsNewestClick(image, report));
 });
 
+test("half a pixel of marker rounding can extrapolate farther at the page edges", () => {
+  const { image, report } = scene(outward);
+  const fit = picture.measureField(image, report);
+  assert.equal(fit.scaleX, 347 / 329);
+  assert.equal(fit.scaleY, 347 / 329);
+  assert.ok(fit.viewport.left < -0.5 && fit.viewport.top < -0.5);
+  assert.ok(fit.viewport.right > 405.5 && fit.viewport.bottom > 405.5);
+  assert.deepEqual(picture.aimAt(image, report, "input"), { x: 200, y: 176 });
+  const input = { ...report.input, x: 0 };
+  assert.throws(() => picture.measureField(image, { ...report, input }), /clipped/);
+});
+
 test("viewport uncertainty does not excuse clipping a pixel or any part of a target", () => {
   // Marks round outwards at 90% and inwards at 110%.
-  for (const size of [scaled, { ...full, zoom: 1.1, width: 1100, height: 660 }]) {
+  for (const size of [scaled, outward, { ...full, zoom: 1.1, width: 1100, height: 660 }]) {
     for (const change of [
       { left: -1 },
       { top: -1 },
@@ -140,6 +153,24 @@ test("fractional compact layout remains series-only", () => {
   assert.ok(view.matches(0, null));
   assert.deepEqual(view.aim("fieldA"), { x: 190, y: 167 });
   assert.throws(() => picture.measureField(image, report), LabError);
+});
+
+test("an alternate compact fit cannot excuse a full pixel of clipping", () => {
+  const size = {
+    compact: true,
+    pageWidth: 336,
+    pageHeight: 336,
+    width: 212,
+    height: 212,
+    zoom: 212 / 336,
+  };
+  function view(change) {
+    const { image, report } = scene({ ...size, ...change });
+    return picture.seriesView(image, { ...report, stamp: rect(56, 64, 200, 18) });
+  }
+  assert.doesNotThrow(() => view({}));
+  for (const change of [{ left: -1 }, { top: -1 }, { width: 211 }, { height: 211 }])
+    assert.throws(() => view(change), /clipped/);
 });
 
 test("an input sample at image width cannot borrow a yellow pixel from the following row", () => {
