@@ -114,6 +114,7 @@ import {
   customMessageTranscriptItem,
   isHiddenCustomMessage,
   lastRunOutcome,
+  sessionRunOutcome,
   newestReplyEntryId,
   truncate,
   workspaceToRef,
@@ -203,6 +204,11 @@ export interface SyncWorkspaceResult {
 /** A send as the supervisor runs it; only a direct send revives an archived thread. */
 type SendInput = SessionMessageInput & { readonly revivesArchived?: boolean };
 
+interface ArchiveIntent {
+  readonly workspaceId: WorkspaceId;
+  readonly archivedAt: string | undefined;
+}
+
 interface ManagedSessionRecord {
   ref: SessionRef;
   workspace: WorkspaceRef;
@@ -259,7 +265,18 @@ interface ManagedSessionRecord {
   /** Starting a queued message failed; it waits for the person's next send or queue change. */
   queuedStartFailed: boolean;
   closed: boolean;
+  manualClose?: number;
+  metadataOnly?: boolean;
   archiveShutdown?: Promise<void>;
+  retiredOutcome?: SessionRunOutcome | undefined;
+  retiredSelection?: {
+    model?: { provider: string; id: string };
+    thinkingLevel: AgentSession["thinkingLevel"];
+    tools: ReadonlySet<string>;
+    branch?: string | null;
+  };
+  runtimeMutations: number;
+  retireAfterMutation?: string;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
   unsubscribeAgent: (() => void) | undefined;
@@ -344,8 +361,18 @@ export class SessionSupervisor {
   /** Latest plan limits a provider reported, shared by every session on that provider. */
   private readonly planLimitsByProvider = new Map<string, SessionPlanLimits>();
   private readonly workspaceRuntimeWork = new Map<WorkspaceId, Set<Promise<void>>>();
+  // A shutdown hook may outlive the record's presence in the catalog.
+  // Keep the original file locked until the actual runtime has finished.
+  private readonly retiring = new Set<ManagedSessionRecord>();
+  // The catalog commit is shorter than removal. During its reversible drain
+  // a new question still belongs to the user and can prevent removal.
+  private readonly deletingWorkspaces = new Map<WorkspaceId, Promise<void>>();
   private readonly workspaceRemovals = new Map<WorkspaceId, Promise<void>>();
   private readonly resolvingWorkspacePaths = new Set<Set<WorkspaceId>>();
+  /** An explicit restore (undefined) also overrides a stale catalog read. */
+  private readonly openingArchiveStates = new Map<string, ArchiveIntent | undefined>();
+  /** A value copied into memory on cold open is not yet a committed write. */
+  private readonly coldArchiveWrites = new Map<string, ArchiveIntent>();
   private readonly ensureRecordInFlight = new Map<string, Promise<ManagedSessionRecord>>();
   /** Preserve invocation order so stale touches cannot undo a later rename or removal. */
   private readonly workspaceMutationQueues = new Map<WorkspaceId, Promise<void>>();
@@ -690,22 +717,44 @@ export class SessionSupervisor {
       for (const removals of this.resolvingWorkspacePaths) removals.add(workspaceId);
       // A load can still need the workspace queue to register or touch the folder.
       // Drain outside that queue, with new loads barred, including uncatalogued creates.
-      for (const record of this.records.values()) {
-        if (record.ref.workspaceId === workspaceId) this.cancelPendingHostUiRequests(record);
-      }
+      const checkQuestions = () => {
+        for (const record of this.records.values()) {
+          if (record.ref.workspaceId === workspaceId && record.pendingHostUiRequests.size > 0)
+            throw new Error("Finish the open question before removing this folder.");
+        }
+      };
+      checkQuestions();
       const loads = this.workspaceRuntimeWork.get(workspaceId);
-      if (loads) await Promise.all(loads);
+      // Only bound the wait before committing. A timed-out removal must never
+      // later delete a workspace, or untrack the original startup operation.
+      if (loads)
+        await waitForShutdown(Promise.all(loads), "The folder is still busy. Try again shortly.");
       await this.runWorkspaceMutation(workspaceId, async () => {
-        await this.catalogs.workspaces.deleteWorkspace(workspaceId);
+        checkQuestions();
+        const deleting = Promise.resolve().then(() =>
+          this.catalogs.workspaces.deleteWorkspace(workspaceId),
+        );
+        this.deletingWorkspaces.set(workspaceId, deleting);
+        try {
+          await deleting;
+        } finally {
+          this.deletingWorkspaces.delete(workspaceId);
+        }
+        // Only a committed deletion can supersede a pending archive or restore.
+        for (const [key, intent] of this.coldArchiveWrites) {
+          if (intent.workspaceId === workspaceId) this.coldArchiveWrites.delete(key);
+        }
+        const removed: ManagedSessionRecord[] = [];
         for (const [key, record] of this.records) {
           if (record.ref.workspaceId !== workspaceId) continue;
           record.closed = true;
           record.unsubscribeAgent?.();
           record.unsubscribeAgent = undefined;
           record.listeners.clear();
-          await this.disposeRecordRuntimeSafely(record);
           this.records.delete(key);
+          removed.push(record);
         }
+        await Promise.all(removed.map((record) => this.disposeRecordRuntimeSafely(record)));
       });
     });
   }
@@ -752,7 +801,16 @@ export class SessionSupervisor {
     }
 
     const sessionManager = SessionManager.open(sessionFile);
+    this.restoreBranch(sessionRef, sessionManager);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
+  }
+
+  // Pi opens at the last appended entry. Merely navigating to an earlier
+  // branch doesn't append anything, so restore that pointer before building context.
+  private restoreBranch(ref: SessionRef, manager: SessionManager): void {
+    const branch = this.records.get(sessionKey(ref))?.retiredSelection?.branch;
+    if (branch === null) manager.resetLeaf();
+    else if (branch !== undefined) manager.branch(branch);
   }
 
   private async resolveSessionFilePath(
@@ -1026,37 +1084,37 @@ export class SessionSupervisor {
     readonly branch: readonly SessionBranchEntry[];
     readonly selectedEntry: SessionMessageBranchEntry;
   }> {
-    const sourceRecord = await this.ensureRecord(sourceRef);
-    const sourceSession = this.requireSession(sourceRecord);
-    const sourceManager = sourceSession.sessionManager;
-    const sourceFile = sourceRecord.sessionFile ?? sourceManager.getSessionFile();
-    if (!sourceFile) {
-      throw new Error(
-        `Session ${sessionKey(sourceRef)} cannot be forked because no session file is tracked.`,
+    return this.withSessionMetadata(sourceRef, (sourceRecord, sourceManager) => {
+      const sourceFile = sourceRecord.sessionFile ?? sourceManager.getSessionFile();
+      if (!sourceFile) {
+        throw new Error(
+          `Session ${sessionKey(sourceRef)} cannot be forked because no session file is tracked.`,
+        );
+      }
+
+      const branch = sourceManager.getBranch();
+      const selectedEntry = resolveForkSourceEntry(
+        branch,
+        displayMessagesFromSession(sourceManager),
+        options,
       );
-    }
+      if (!selectedEntry) {
+        const selector =
+          options.sourceMessageId !== undefined
+            ? `message ${options.sourceMessageId}`
+            : options.sourceMessageIndex !== undefined
+              ? `rendered message index ${options.sourceMessageIndex}`
+              : `user message index ${options.userMessageIndex}`;
+        throw new Error(`Cannot fork session ${sessionKey(sourceRef)}: no ${selector}.`);
+      }
 
-    const branch = sourceManager.getBranch();
-    const selectedEntry = resolveForkSourceEntry(
-      branch,
-      displayMessagesFromSession(sourceManager),
-      options,
-    );
-    if (!selectedEntry) {
-      const selector =
-        options.sourceMessageId !== undefined
-          ? `message ${options.sourceMessageId}`
-          : options.sourceMessageIndex !== undefined
-            ? `rendered message index ${options.sourceMessageIndex}`
-            : `user message index ${options.userMessageIndex}`;
-      throw new Error(`Cannot fork session ${sessionKey(sourceRef)}: no ${selector}.`);
-    }
-
-    return { sourceRecord, sourceFile, branch, selectedEntry };
+      return { sourceRecord, sourceFile, branch, selectedEntry };
+    });
   }
 
   async openSession(sessionRef: SessionRef): Promise<SessionSnapshot> {
     const record = await this.ensureRecord(sessionRef);
+    delete record.metadataOnly;
     await this.touchWorkspace(record.workspace.workspaceId);
     return this.emitOpened(record);
   }
@@ -1090,7 +1148,7 @@ export class SessionSupervisor {
     // fail) before the checks below; nothing awaits between the last one and the checks.
     for (let write; (write = this.stopMarkWrites.get(sessionKey(record.ref)));) await write;
     const session = this.requireSession(record);
-    if (hasArchiveWork(record, session)) {
+    if (record.runtimeMutations > 0 || hasArchiveWork(record, session)) {
       throw new Error(
         "The thread is running, waiting, or has queued messages; it was not archived.",
       );
@@ -1134,13 +1192,34 @@ export class SessionSupervisor {
   }
 
   async sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void> {
+    const key = sessionKey(sessionRef);
+    const manualClose = this.records.get(key)?.manualClose;
     const record = await this.ensureRecord(sessionRef);
+    const checkOwner = () => {
+      this.assertWorkspaceAvailable(sessionRef.workspaceId);
+      if (
+        this.records.get(key) !== record ||
+        sessionKey(record.ref) !== key ||
+        record.manualClose !== manualClose
+      ) {
+        throw new Error("The thread was closed or changed before sending.");
+      }
+    };
+    checkOwner();
+    // An idle archive can detach the very record that ensureRecord just
+    // returned. Reacquire once, before reserving or dispatching any input.
+    if (record.closed && record.retiredSelection) {
+      await this.ensureRecord(sessionRef);
+      checkOwner();
+    }
+    if (record.closed) throw new Error("The thread was closed before sending.");
     // Counted until the send marks the session busy, so an idle-only archive cannot
     // slip in while it waits for reloads to settle.
     record.sendsSettling += 1;
     let sending: Promise<void>;
     try {
       await this.settleReloadsBeforeSend(record);
+      checkOwner();
       record.queuedStartFailed = false;
       sending = this.sendReadyMessage(record, { ...input, revivesArchived: true });
     } finally {
@@ -1558,40 +1637,66 @@ export class SessionSupervisor {
     this.whenIdle(record);
   }
 
+  // Pi can await auth or extension hooks before it marks itself busy. Keep its
+  // runtime and lease through the write, but never wait for listeners here.
+  private async mutateRuntime<T>(
+    record: ManagedSessionRecord,
+    change: (session: AgentSession, check: () => void) => Promise<T>,
+  ): Promise<T> {
+    const session = this.requireSession(record);
+    const check = () => {
+      if (record.closed || session !== record.session) {
+        throw new Error("The thread changed during the operation.");
+      }
+    };
+    check();
+    record.runtimeMutations++;
+    try {
+      return await this.trackRuntimeWork(record.ref.workspaceId, () => change(session, check));
+    } finally {
+      record.runtimeMutations--;
+      if (!record.runtimeMutations && record.retireAfterMutation !== undefined) {
+        const archivedAt = record.retireAfterMutation;
+        delete record.retireAfterMutation;
+        await this.retireArchivedRuntime(record, session, archivedAt);
+      }
+    }
+  }
+
   async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
     const record = await this.ensureRecord(sessionRef);
-    const session = record.session;
-    if (!session) {
-      throw new Error(`Session ${sessionKey(record.ref)} is not active.`);
-    }
+    await this.mutateRuntime(record, async (session, check) => {
+      // The session's own runtime, not a shared one: it holds this workspace's
+      // extension providers, so the endpoint and credentials resolved here are the
+      // ones this workspace registered even if another workspace claims the id.
+      const model = await requireSessionModel(
+        session.modelRuntime,
+        selection.provider,
+        selection.modelId,
+      );
+      check();
+      const registry = new ModelRegistry(session.modelRuntime);
+      const auth = await registry.getApiKeyAndHeaders(model);
+      if (!auth.ok) {
+        throw new Error(auth.error);
+      }
 
-    // The session's own runtime, not a shared one: it holds this workspace's
-    // extension providers, so the endpoint and credentials resolved here are the
-    // ones this workspace registered even if another workspace claims the id.
-    const model = await requireSessionModel(
-      session.modelRuntime,
-      selection.provider,
-      selection.modelId,
-    );
-    const registry = new ModelRegistry(session.modelRuntime);
-    const auth = await registry.getApiKeyAndHeaders(model);
-    if (!auth.ok) {
-      throw new Error(auth.error);
-    }
+      check();
+      const previousModel = session.model;
+      const previousThinkingLevel = session.supportsThinking()
+        ? session.thinkingLevel
+        : (session.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_SESSION_THINKING_LEVEL);
 
-    const previousModel = session.model;
-    const previousThinkingLevel = session.supportsThinking()
-      ? session.thinkingLevel
-      : (session.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_SESSION_THINKING_LEVEL);
-
-    session.agent.state.model = model;
-    session.sessionManager.appendModelChange(model.provider, model.id);
-    this.applySessionThinkingLevel(session, previousThinkingLevel);
-    await this.emitModelSelection(session, model, previousModel);
-    forcePersistPiSession(session.sessionManager);
-    record.config = deriveSessionConfig(session.sessionManager);
-    this.refreshUsage(record);
-    await this.persistSnapshot(record);
+      session.agent.state.model = model;
+      session.sessionManager.appendModelChange(model.provider, model.id);
+      this.applySessionThinkingLevel(session, previousThinkingLevel);
+      await this.emitModelSelection(session, model, previousModel);
+      check();
+      forcePersistPiSession(session.sessionManager);
+      record.config = deriveSessionConfig(session.sessionManager);
+      this.refreshUsage(record);
+      await this.persistSnapshot(record);
+    });
     await this.emit(record, sessionUpdatedEvent(record));
   }
 
@@ -1605,34 +1710,48 @@ export class SessionSupervisor {
     await this.emit(record, sessionUpdatedEvent(record));
   }
 
-  async renameSession(sessionRef: SessionRef, title: string): Promise<void> {
-    const record = await this.ensureRecord(sessionRef);
-    const nextTitle = title.trim();
-    if (!nextTitle) {
-      throw new Error("Session title cannot be empty.");
+  // Metadata may need Pi's live manager and writer lease. Retire only a
+  // runtime borrowed for that purpose, never one the user explicitly opened.
+  private async withSessionMetadata<T>(
+    ref: SessionRef,
+    use: (record: ManagedSessionRecord, manager: SessionManager) => T | Promise<T>,
+  ): Promise<T> {
+    const record = await this.ensureRecord(ref, true);
+    const session = this.requireSession(record);
+    try {
+      return await this.mutateRuntime(record, async () => use(record, session.sessionManager));
+    } finally {
+      if (record.metadataOnly && record.archivedAt) {
+        await this.retireArchivedRuntime(record, session, record.archivedAt);
+      }
     }
+  }
 
-    const sessionManager = this.getWritableSessionManager(record);
-    sessionManager.appendSessionInfo(nextTitle);
-    forcePersistPiSession(sessionManager);
-    record.title = nextTitle;
-    await this.persistSnapshot(record);
+  async renameSession(sessionRef: SessionRef, title: string): Promise<void> {
+    const nextTitle = title.trim();
+    if (!nextTitle) throw new Error("Session title cannot be empty.");
+    const record = await this.withSessionMetadata(sessionRef, async (source, manager) => {
+      manager.appendSessionInfo(nextTitle);
+      forcePersistPiSession(manager);
+      source.title = nextTitle;
+      await this.persistSnapshot(source);
+      return source;
+    });
     await this.emit(record, sessionUpdatedEvent(record));
   }
 
   async compactSession(sessionRef: SessionRef, customInstructions?: string): Promise<void> {
     const record = await this.ensureRecord(sessionRef);
-    if (!record.session) {
-      throw new Error(`Session ${sessionKey(sessionRef)} is not active.`);
-    }
-
-    await record.session.compact(customInstructions);
-    record.runningRunId = undefined;
-    record.status = "idle";
-    record.config = deriveSessionConfig(record.session.sessionManager);
-    record.preview = extractPreview(record.session.messages) ?? record.preview;
-    this.refreshUsage(record);
-    await this.persistSnapshot(record);
+    await this.mutateRuntime(record, async (session, check) => {
+      await session.compact(customInstructions);
+      check();
+      record.runningRunId = undefined;
+      record.status = "idle";
+      record.config = deriveSessionConfig(session.sessionManager);
+      record.preview = extractPreview(session.messages) ?? record.preview;
+      this.refreshUsage(record);
+      await this.persistSnapshot(record);
+    });
     await this.emit(record, sessionUpdatedEvent(record));
     this.whenIdle(record);
   }
@@ -1706,12 +1825,10 @@ export class SessionSupervisor {
   }
 
   async getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
-    const record = await this.ensureRecord(sessionRef);
-    const session = this.requireSession(record);
-    return {
-      nodes: toSessionTreeNodeSnapshots(session.sessionManager.getTree()),
-      leafId: session.sessionManager.getLeafId(),
-    };
+    return this.withSessionMetadata(sessionRef, (_record, manager) => ({
+      nodes: toSessionTreeNodeSnapshots(manager.getTree()),
+      leafId: manager.getLeafId(),
+    }));
   }
 
   async navigateSessionTree(
@@ -1720,8 +1837,15 @@ export class SessionSupervisor {
     options: NavigateSessionTreeOptions = {},
   ): Promise<NavigateSessionTreeResult> {
     const record = await this.ensureRecord(sessionRef);
-    const session = this.requireSession(record);
-    const result = await session.navigateTree(targetId, options);
+    const result = await this.mutateRuntime(record, async (session, check) => {
+      const navigation = await session.navigateTree(targetId, options);
+      check();
+      if (!navigation.cancelled && !navigation.aborted) {
+        record.updatedAt = nowIso();
+        await this.syncRecordAfterSessionMutation(record);
+      }
+      return navigation;
+    });
     if (result.cancelled || result.aborted) {
       return {
         cancelled: result.cancelled,
@@ -1731,8 +1855,7 @@ export class SessionSupervisor {
       };
     }
 
-    record.updatedAt = nowIso();
-    await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
+    await this.emit(record, sessionUpdatedEvent(record));
     return {
       cancelled: false,
       ...(result.editorText ? { editorText: result.editorText } : {}),
@@ -1768,6 +1891,7 @@ export class SessionSupervisor {
       return;
     }
 
+    record.manualClose = (record.manualClose ?? 0) + 1;
     record.closed = true;
     record.runningRunId = undefined;
     record.status = "idle";
@@ -1796,7 +1920,10 @@ export class SessionSupervisor {
     });
   }
 
-  private async ensureRecord(sessionRef: SessionRef): Promise<ManagedSessionRecord> {
+  private async ensureRecord(
+    sessionRef: SessionRef,
+    metadataOnly = false,
+  ): Promise<ManagedSessionRecord> {
     this.assertWorkspaceAvailable(sessionRef.workspaceId);
     const key = sessionKey(sessionRef);
     const existing = this.records.get(key);
@@ -1808,23 +1935,35 @@ export class SessionSupervisor {
     // callers both pass the guard above, both build a runtime across the awaits
     // below, and the second overwrites (and leaks) the first.
     return singleFlight(this.ensureRecordInFlight, key, () =>
-      this.trackRuntimeWork(sessionRef.workspaceId, () =>
-        this.createOrReopenRecord(sessionRef, key),
-      ),
+      this.trackRuntimeWork(sessionRef.workspaceId, async () => {
+        this.openingArchiveStates.set(key, this.coldArchiveWrites.get(key));
+        try {
+          return await this.createOrReopenRecord(sessionRef, key, metadataOnly);
+        } finally {
+          this.openingArchiveStates.delete(key);
+        }
+      }),
     );
   }
 
   private async createOrReopenRecord(
     sessionRef: SessionRef,
     key: string,
+    metadataOnly: boolean,
   ): Promise<ManagedSessionRecord> {
     const existing = this.records.get(key);
     if (existing && existing.session && !existing.closed) {
       return existing;
     }
 
+    const manualClose = existing?.manualClose;
     // Don't reacquire a lease while its previous owner is releasing it.
-    if (existing?.archiveShutdown) await existing.archiveShutdown;
+    if (existing?.archiveShutdown) {
+      await waitForShutdown(
+        existing.archiveShutdown,
+        "The archived thread is still closing. Try again shortly.",
+      );
+    }
     const sessionEntry = await this.catalogs.sessions.getSession(sessionRef);
     if (!sessionEntry) {
       throw new Error(`Session ${key} is not in the catalog.`);
@@ -1849,18 +1988,45 @@ export class SessionSupervisor {
     // processes never write the same file.
     const leasePath = await this.claimSessionLease(sessionFile);
 
+    const selection = existing?.retiredSelection;
     let runtime: AgentSessionRuntime;
     try {
-      runtime = await this.createAgentSessionRuntimeImpl(
-        this.baseCreateOptions(
+      if (existing?.manualClose !== manualClose)
+        throw new Error("The thread was closed while reopening.");
+      const manager = SessionManager.open(sessionFile);
+      this.restoreBranch(sessionRef, manager);
+      // Pi treats a thread with no messages as new. Resolve the selection
+      // in the new workspace registry, never through a default provider.
+      const model = selection?.model;
+      runtime = await this.createAgentSessionRuntimeImpl({
+        ...this.baseCreateOptions(
           workspace,
-          SessionManager.open(sessionFile),
+          manager,
           this.extensionFlagValuesForSession?.(sessionRef),
         ),
-      );
+        ...(selection && model
+          ? {
+              resolveInitialModel: (registry: ModelRuntime) => {
+                const resolved = requireModel(registry, model.provider, model.id);
+                if (!registry.hasConfiguredAuth(model.provider))
+                  throw new Error("The selected model requires authentication.");
+                return resolved;
+              },
+              thinkingLevel: selection.thinkingLevel,
+            }
+          : {}),
+      });
     } catch (error) {
       await this.releaseLeasePath(leasePath);
       throw error;
+    }
+    if (existing?.manualClose !== manualClose) {
+      try {
+        await runtime.dispose();
+      } finally {
+        await this.releaseLeasePath(leasePath);
+      }
+      throw new Error("The thread was closed while reopening.");
     }
     const session = runtime.session;
 
@@ -1872,7 +2038,11 @@ export class SessionSupervisor {
     record.title = sessionEntry.title;
     record.status = sessionEntry.status;
     record.updatedAt = sessionEntry.updatedAt;
-    record.archivedAt = sessionEntry.archivedAt;
+    // Archive changes can arrive during catalog, lease or runtime I/O, even
+    // before a cold open publishes a record.
+    const change = this.openingArchiveStates.get(key);
+    record.archivedAt = change ? change.archivedAt : sessionEntry.archivedAt;
+    record.metadataOnly = metadataOnly && Boolean(record.archivedAt);
     record.stoppedReplyId = sessionEntry.stoppedReplyId;
     record.preview = sessionEntry.previewSnippet ?? undefined;
     record.config = deriveSessionConfig(session.sessionManager);
@@ -1882,6 +2052,8 @@ export class SessionSupervisor {
     this.records.set(key, record);
     this.syncLeaseHeartbeat();
     await this.bindSessionRuntimeOrDispose(record);
+    delete record.retiredOutcome;
+    delete record.retiredSelection;
     this.reportLoadDiagnostics(record, runtime);
     return record;
   }
@@ -1928,6 +2100,7 @@ export class SessionSupervisor {
       acceptedQueuedMessageIds: new Set(),
       queuedStartFailed: false,
       closed: false,
+      runtimeMutations: 0,
       listeners: new Set<SessionEventListener>(),
       eventQueue: Promise.resolve(),
       unsubscribeAgent: undefined,
@@ -1945,14 +2118,6 @@ export class SessionSupervisor {
       extensionCommandsRunning: 0,
     };
     return record;
-  }
-
-  private getWritableSessionManager(record: ManagedSessionRecord): SessionManager {
-    const sessionManager = record.session?.sessionManager;
-    if (!sessionManager) {
-      throw new Error(`Session ${sessionKey(record.ref)} is not active.`);
-    }
-    return sessionManager;
   }
 
   private requireSession(record: ManagedSessionRecord): AgentSession {
@@ -1975,6 +2140,7 @@ export class SessionSupervisor {
     record.runtime = undefined;
     record.session = undefined;
     record.sessionCommands = [];
+    if (this.retiring.has(record)) return; // The archived runtime owns its lease.
     // Release the lease before disposing so another writer can take
     // over promptly. Runs on every teardown path (close/remove/sync/rebind).
     await this.releaseSessionLease(record);
@@ -2022,6 +2188,10 @@ export class SessionSupervisor {
     }
     return this.trackLeaseWork(async () => {
       const leasePath = sessionLeasePath(sessionFile);
+      for (const record of this.retiring) {
+        if (record.sessionFile && sessionLeasePath(record.sessionFile) === leasePath)
+          throw new Error("The archived thread is still closing. Try again shortly.");
+      }
       const staleness = await this.leaseStaleness();
       const result = await acquireLeaseFile(leasePath, staleness);
       if (result.status === "held") {
@@ -2104,7 +2274,9 @@ export class SessionSupervisor {
 
   /** Run the heartbeat only while this process holds at least one lease. */
   private syncLeaseHeartbeat(): void {
-    const holdsLease = [...this.records.values()].some((record) => record.leasePath);
+    const holdsLease = [...this.records.values(), ...this.retiring].some(
+      (record) => record.leasePath,
+    );
     if (holdsLease && !this.leaseHeartbeat) {
       this.leaseHeartbeat = setInterval(() => {
         this.refreshHeldLeases().catch((error: unknown) => {
@@ -2120,7 +2292,7 @@ export class SessionSupervisor {
   }
 
   private async refreshHeldLeases(): Promise<void> {
-    for (const record of this.records.values()) {
+    for (const record of new Set([...this.records.values(), ...this.retiring])) {
       const leasePath = record.leasePath;
       if (!leasePath) {
         continue;
@@ -2137,7 +2309,7 @@ export class SessionSupervisor {
           );
           record.leasePath = undefined;
           this.heldLeasePaths.delete(leasePath);
-          await this.closeSession(record.ref);
+          if (!this.retiring.has(record)) await this.closeSession(record.ref);
         }
       } catch (error) {
         console.warn(
@@ -2189,8 +2361,18 @@ export class SessionSupervisor {
     record.unsubscribeAgent = session.subscribe((event) => {
       this.handleAgentEvent(record, event);
     });
+    // A restored session may only narrow the new loadout. In particular a
+    // session_start hook can disable additional tools during the bind.
+    const restrictTools = () => {
+      const allowed = record.retiredSelection?.tools;
+      if (!allowed) return;
+      const active = session.getActiveToolNames();
+      const retained = active.filter((name) => allowed.has(name));
+      if (retained.length !== active.length) session.setActiveToolsByName(retained);
+    };
     record.bindingExtensions = true;
     try {
+      restrictTools();
       await session.bindExtensions({
         uiContext: this.createExtensionUiContext(record),
         // Tells extensions a host UI is attached (terminal pi says "tui"; the default is "print").
@@ -2215,6 +2397,7 @@ export class SessionSupervisor {
           this.emitExtensionError(record, error.extensionPath, error.event, error.error);
         },
       });
+      restrictTools();
     } finally {
       record.bindingExtensions = false;
     }
@@ -2228,6 +2411,9 @@ export class SessionSupervisor {
    */
   private async bindSessionRuntimeOrDispose(record: ManagedSessionRecord): Promise<void> {
     try {
+      // Pi seeds fresh defaults on an empty branch during construction.
+      if (record.retiredSelection)
+        this.restoreBranch(record.ref, this.requireSession(record).sessionManager);
       await this.bindSessionRuntime(record);
     } catch (error) {
       await this.disposeRecordRuntimeSafely(record);
@@ -2326,13 +2512,17 @@ export class SessionSupervisor {
       parseResponse: (response: HostUiResponse) => T,
     ): Promise<T> => {
       // Shutdown hooks must not wait for a reply after this runtime retires.
-      if (
-        record.closed ||
-        !record.session ||
-        opts?.signal?.aborted ||
-        this.workspaceRemovals.has(record.ref.workspaceId)
-      ) {
+      if (record.closed || !record.session || opts?.signal?.aborted) {
         return Promise.resolve(defaultValue);
+      }
+      const deleting = this.deletingWorkspaces.get(record.ref.workspaceId);
+      if (deleting) {
+        // On failure keep the original question. On success the record has
+        // been closed, so the extension gets its normal shutdown response.
+        return deleting.then(
+          () => defaultValue,
+          () => createDialogPromise(opts, defaultValue, createRequest, parseResponse),
+        );
       }
       if (record.bindingExtensions && opts?.timeout === undefined) {
         return Promise.resolve(defaultValue);
@@ -3386,25 +3576,67 @@ export class SessionSupervisor {
       !record.sessionFile ||
       record.archivedAt !== archivedAt ||
       this.workspaceRemovals.has(record.ref.workspaceId) ||
-      record.closed ||
-      record.bindingExtensions ||
-      record.reloadPending ||
-      record.reloadInFlight ||
-      hasArchiveWork(record, session)
+      record.closed
     ) {
       return;
     }
+    if (record.runtimeMutations > 0) {
+      // The last writer rechecks the same runtime and archive, even on failure.
+      record.retireAfterMutation = archivedAt;
+      return;
+    }
+    if (
+      record.bindingExtensions ||
+      record.reloadPending ||
+      record.reloadInFlight ||
+      hasArchiveWork(record, session, true)
+    )
+      return;
+    // Keep only identifiers and display state, never the model object,
+    // provider credentials, tool definitions, or the retiring runtime.
+    const leaf = session.sessionManager.getLeafId();
+    const tip = session.sessionManager.getEntries().at(-1)?.id ?? null;
+    // Pi uses an unknown/unknown placeholder when no model has been set.
+    const model = session.model;
+    record.retiredSelection = {
+      ...(model &&
+      !(model.provider === "unknown" && model.id === "unknown" && model.api === "unknown")
+        ? { model: { provider: model.provider, id: model.id } }
+        : {}),
+      thinkingLevel: session.thinkingLevel,
+      tools: new Set(session.getActiveToolNames()),
+      ...(leaf !== tip ? { branch: leaf } : {}),
+    };
+    record.retiredOutcome = sessionRunOutcome({ session, stoppedReplyId: record.stoppedReplyId });
     record.closed = true;
     record.unsubscribeAgent?.();
     record.unsubscribeAgent = undefined;
+    const runtime = record.runtime;
+    record.runtime = undefined;
+    record.session = undefined;
+    record.sessionCommands = [];
+    this.retiring.add(record);
+    // The whole window shares one command queue. Detach here and let only
+    // reopening this thread or removing its folder wait for its extensions.
     record.archiveShutdown = this.trackRuntimeWork(record.ref.workspaceId, async () => {
-      await this.disposeRecordRuntimeSafely(record);
-      // Shutdown hooks can write UI too. Clear their final state and notify
-      // retained subscribers before a reopened runtime can publish new UI.
-      this.resetExtensionUi(record);
+      await Promise.resolve(); // Install the fence before any re-entrant hook.
+      try {
+        await runtime.dispose();
+      } catch {
+        console.warn("[pi-sdk-driver] Could not finish shutting down an archived thread.");
+      } finally {
+        await this.releaseSessionLease(record);
+        this.retiring.delete(record);
+        // Shutdown hooks can write UI too. Clear their final state before reopening.
+        try {
+          this.resetExtensionUi(record);
+        } finally {
+          delete record.archiveShutdown;
+        }
+      }
+    }).catch(() => {
+      console.warn("[pi-sdk-driver] Could not finish clearing an archived thread.");
     });
-    await record.archiveShutdown;
-    delete record.archiveShutdown;
   }
 
   private async updateArchivedState(
@@ -3412,33 +3644,46 @@ export class SessionSupervisor {
     archivedAt: string | undefined,
   ): Promise<void> {
     const key = sessionKey(sessionRef);
-    const record = this.records.get(key);
+    this.assertWorkspaceAvailable(sessionRef.workspaceId);
+    const intent = { workspaceId: sessionRef.workspaceId, archivedAt };
+    if (this.openingArchiveStates.has(key)) this.openingArchiveStates.set(key, intent);
+    const superseded = this.coldArchiveWrites.delete(key);
+    let record = this.records.get(key);
     if (record) {
-      if (record.archivedAt === archivedAt) {
-        return;
+      if (!superseded && record.archivedAt === archivedAt) return;
+    } else {
+      this.coldArchiveWrites.set(key, intent);
+      try {
+        const entry = await this.catalogs.sessions.getSession(sessionRef);
+        // Wait only for a delete already committing, never for a startup or
+        // shutdown that may itself be waiting for this read.
+        const deleting = this.deletingWorkspaces.get(sessionRef.workspaceId);
+        if (deleting) await deleting.catch(() => undefined);
+        // Only the latest caller owns this write, even when timestamps match.
+        if (this.coldArchiveWrites.get(key) !== intent) return;
+        record = this.records.get(key);
+        if (!record) {
+          if (!entry) throw new Error(`Session ${key} is not in the catalog.`);
+          if (entry.archivedAt === archivedAt) return;
+          const next = { ...entry };
+          if (archivedAt === undefined) delete next.archivedAt;
+          else next.archivedAt = archivedAt;
+          await this.catalogs.sessions.upsertSession(next);
+          return;
+        }
+        // Open already copied this request. Persist the live snapshot unless
+        // a later action (e.g. sending a message) changed the archive state.
+        if (record.archivedAt !== archivedAt) return;
+      } finally {
+        if (this.coldArchiveWrites.get(key) === intent) this.coldArchiveWrites.delete(key);
       }
-      const session = record.session;
-      record.archivedAt = archivedAt;
-      await this.persistSnapshot(record);
-      await this.emit(record, sessionUpdatedEvent(record));
-      if (archivedAt) await this.retireArchivedRuntime(record, session, archivedAt);
-      return;
     }
 
-    const sessionEntry = await this.catalogs.sessions.getSession(sessionRef);
-    if (!sessionEntry) {
-      throw new Error(`Session ${key} is not in the catalog.`);
-    }
-    if (sessionEntry.archivedAt === archivedAt) {
-      return;
-    }
-
-    // Unarchiving drops only archivedAt; every other field the entry holds stays.
-    const nextEntry: SessionCatalogSnapshot["sessions"][number] = { ...sessionEntry };
-    if (archivedAt === undefined) delete nextEntry.archivedAt;
-    else nextEntry.archivedAt = archivedAt;
-
-    await this.catalogs.sessions.upsertSession(nextEntry);
+    const session = record.session;
+    record.archivedAt = archivedAt;
+    await this.persistSnapshot(record);
+    await this.emit(record, sessionUpdatedEvent(record));
+    if (archivedAt) await this.retireArchivedRuntime(record, session, archivedAt);
   }
 }
 
@@ -4080,11 +4325,15 @@ function findCustomMessageEntryId(
 }
 
 function sessionUpdatedEvent(record: ManagedSessionRecord): SessionDriverEvent {
+  const snapshot = buildSnapshot(record);
   return {
     type: "sessionUpdated",
     sessionRef: record.ref,
     timestamp: record.updatedAt,
-    snapshot: buildSnapshot(record),
+    snapshot:
+      !record.session && record.retiredOutcome
+        ? { ...snapshot, lastRunOutcome: record.retiredOutcome }
+        : snapshot,
   };
 }
 
@@ -4098,11 +4347,27 @@ function toDriverEvents(
   return [event, sessionUpdatedEvent(record)];
 }
 
-function hasArchiveWork(record: ManagedSessionRecord, session: AgentSession): boolean {
+async function waitForShutdown(pending: Promise<unknown>, message: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), 5_000);
+  });
+  try {
+    await Promise.race([pending, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function hasArchiveWork(
+  record: ManagedSessionRecord,
+  session: AgentSession,
+  allowFailed = false,
+): boolean {
   return (
     isRecordBusy(record) ||
     record.runAwaitingSettle ||
-    record.status !== "idle" ||
+    (record.status !== "idle" && !(allowFailed && record.status === "failed")) ||
     record.queuedMessages.length > 0 ||
     record.queuedStartScheduled ||
     record.sendsSettling > 0 ||

@@ -64,6 +64,7 @@ async function fixture(
   streamFunction: StreamFunction,
   extension?: ExtensionFactory,
   wrapCatalog?: (catalog: JsonCatalogStore) => SessionFileCatalogStorage,
+  tools: string[] = [],
 ) {
   const root = await mkdtemp(join(tmpdir(), "pi-gui-boundary-lifecycle-"));
   const agentDir = join(root, "agent");
@@ -100,7 +101,26 @@ async function fixture(
           baseUrl: "http://127.0.0.1:9/never-contact",
           apiKey: "LOCAL_TEST_CANARY",
           api: "openai-completions",
-          models: [{ id: "scripted", input: ["text"], contextWindow: 128000, maxTokens: 4096 }],
+          models: ["scripted", "other"].map((id) => ({
+            id,
+            input: ["text"],
+            contextWindow: 128000,
+            maxTokens: 4096,
+          })),
+        },
+        "z-selected": {
+          baseUrl: "http://127.0.0.1:9/never-contact",
+          apiKey: "LOCAL_TEST_CANARY",
+          api: "openai-completions",
+          models: [
+            {
+              id: "chosen",
+              reasoning: true,
+              input: ["text"],
+              contextWindow: 128000,
+              maxTokens: 4096,
+            },
+          ],
         },
       },
     }),
@@ -117,7 +137,7 @@ async function fixture(
     createAgentSessionRuntimeImpl: async (options) => {
       runtime = await createAgentSessionRuntimeWithNpmFallback({
         ...options,
-        tools: [],
+        tools,
         resourceLoaderOptions: {
           ...options?.resourceLoaderOptions,
           extensionFactories: [
@@ -164,10 +184,12 @@ async function fixture(
     root,
     workspacePath: cwd,
     runtime,
+    currentSession: () => runtime.session,
     /** A second driver on the same catalog and agent dir, as after an app restart. */
-    restartedDriver: () => {
+    restartedDriver: (catalogStorage?: SessionFileCatalogStorage) => {
       const restarted = new PiSdkDriver({
         agentDir,
+        ...(catalogStorage ? { catalogStorage } : {}),
         catalogFilePath: join(root, "catalogs.json"),
         createAgentSessionRuntimeImpl: async (options) => {
           const reopened = await createAgentSessionRuntimeWithNpmFallback({
@@ -520,6 +542,12 @@ await test(
     );
     assert.equal((await h.driver.openSession(h.ref)).archivedAt, undefined);
 
+    await h.driver.archiveSession(h.ref);
+    await h.driver.unarchiveSession(h.ref);
+    const restored = h.events.at(-1);
+    assert.ok(restored?.type === "sessionUpdated");
+    assert.equal(restored.snapshot.lastRunOutcome, "stopped");
+
     // pi's session file holds only the normal reply; after a restart the Stop must still count.
     await h.driver.closeSession(h.ref);
     assert.match(
@@ -700,6 +728,7 @@ await test(
     const entered = gate();
     const finish = gate();
     let shutdowns = 0;
+    const stopped = gate();
     const h = await fixture(
       t,
       async (model) => {
@@ -710,6 +739,7 @@ await test(
       (pi) => {
         pi.on("session_shutdown", () => {
           shutdowns++;
+          stopped.release();
         });
       },
     );
@@ -728,9 +758,14 @@ await test(
     assert.equal(transcript.length, 2);
     await h.driver.unarchiveSession(h.ref);
     await h.driver.archiveSessionIfIdle(h.ref, { lastRunOutcome: "completed" });
+    await stopped.promise;
     assert.equal(shutdowns, 1);
     assert.deepEqual(await h.driver.getTranscript(h.ref), transcript);
     await h.driver.unarchiveSession(h.ref);
+    const restored = h.events.at(-1);
+    assert.ok(restored?.type === "sessionUpdated");
+    assert.equal(restored.snapshot.lastRunOutcome, "completed");
+    assert.equal(shutdowns, 1);
     const opened = await h.driver.openSession(h.ref);
     assert.equal(opened.lastRunOutcome, "completed");
     assert.deepEqual(await h.driver.getTranscript(h.ref), transcript);
@@ -941,6 +976,7 @@ await test(
   async (t) => {
     const fallback = new AbortController();
     let confirmed: boolean | undefined;
+    const answered = gate();
     const h = await fixture(
       t,
       (model) => response(model, "unused"),
@@ -949,6 +985,7 @@ await test(
           confirmed = await ctx.ui.confirm("Shutting down", "Proceed?", {
             signal: fallback.signal,
           });
+          answered.release();
         });
       },
     );
@@ -960,6 +997,7 @@ await test(
       }),
     );
     await h.driver.archiveSession(h.ref);
+    await answered.promise;
     assert.equal(confirmed, false);
     assert.equal(fallback.signal.aborted, false, "retiring tools must not ask the host");
   },
@@ -1149,4 +1187,720 @@ for (const timing of ["before removal", "during shutdown"]) {
       assert.equal(retry.workspace.workspaceId, h.ref.workspaceId);
     },
   );
+}
+
+for (const phase of [
+  "credentials",
+  "failed credentials",
+  "model selection",
+  "compaction",
+  "tree navigation",
+]) {
+  await test(
+    `archive keeps the same runtime during pending ${phase}`,
+    { timeout: 15_000 },
+    async (t) => {
+      const entered = gate();
+      const finish = gate();
+      let shutdowns = 0;
+      let starts = 0;
+      const pause = async () => {
+        entered.release();
+        await finish.promise;
+      };
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        (pi) => {
+          pi.on("session_start", () => {
+            starts++;
+          });
+          pi.on("session_shutdown", () => {
+            shutdowns++;
+          });
+          if (phase === "model selection") pi.on("model_select", pause);
+        },
+      );
+      // Pi restores model changes only for existing conversations (a branch with messages).
+      await h.driver.sendUserMessage(h.ref, { text: "Start the synthetic conversation" });
+      await h.until(() => h.completions().length === 1);
+      const session = h.runtime.session;
+      const whileCompacting = async () => {
+        // Pi marks both a manual compaction and a tree summary as compacting.
+        const busy = t.mock.getter(session, "isCompacting", () => true);
+        try {
+          await pause();
+        } finally {
+          busy.mock.restore();
+        }
+      };
+      let mutation: Promise<unknown>;
+      if (phase === "compaction") {
+        t.mock.method(session, "compact", whileCompacting);
+        mutation = h.driver.compactSession(h.ref);
+      } else if (phase === "tree navigation") {
+        t.mock.method(session, "navigateTree", async () => {
+          await whileCompacting();
+          return { cancelled: false };
+        });
+        mutation = h.driver.navigateSessionTree(h.ref, "synthetic");
+      } else {
+        if (phase.endsWith("credentials")) {
+          const auth = session.modelRuntime.getAuth.bind(session.modelRuntime);
+          t.mock.method(
+            session.modelRuntime,
+            "getAuth",
+            async (...args: Parameters<typeof auth>) => {
+              await pause();
+              if (phase === "failed credentials") throw new Error("synthetic failure");
+              return auth(...args);
+            },
+          );
+        }
+        mutation = h.driver.setSessionModel(h.ref, { provider: "boundary-test", modelId: "other" });
+      }
+      await entered.promise;
+      try {
+        await h.driver.archiveSession(h.ref);
+        assert.equal(shutdowns, 0);
+        assert.ok((await h.driver.openSession(h.ref)).archivedAt);
+        assert.equal(starts, 1);
+        await assert.rejects(h.driver.archiveSessionIfIdle(h.ref), /not archived/);
+      } finally {
+        finish.release();
+        if (phase === "failed credentials") await assert.rejects(mutation, /synthetic failure/);
+        else await mutation;
+      }
+      assert.equal(shutdowns, 1, "deferred retirement runs after the mutation settles");
+      await h.driver.unarchiveSession(h.ref);
+      const reopened = await h.driver.openSession(h.ref);
+      assert.equal(starts, 2);
+      if (phase === "credentials" || phase === "model selection")
+        assert.equal(reopened.config?.modelId, "other");
+    },
+  );
+}
+
+for (const phase of ["restore", "archive", "cold restore", "cold archive", "second restore"]) {
+  const archive = phase.endsWith("archive");
+  await test(
+    `a newer ${phase} wins over a stale catalog read during reopen`,
+    { timeout: 15_000 },
+    async (t) => {
+      const read = gate();
+      const resume = gate();
+      let hold = false;
+      let beforeRead: (() => Promise<void>) | undefined;
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        undefined,
+        (catalog) => {
+          storage = catalog;
+          const get = catalog.sessions.getSession;
+          t.mock.method(catalog.sessions, "getSession", async (ref: Parameters<typeof get>[0]) => {
+            if (!hold) return get(ref);
+            hold = false;
+            await beforeRead?.();
+            const entry = await get(ref);
+            read.release();
+            await resume.promise;
+            return entry;
+          });
+          return catalog;
+        },
+      );
+      await h.driver.archiveSession(h.ref);
+      if (archive || phase === "second restore") await h.driver.unarchiveSession(h.ref);
+      if (phase === "second restore") beforeRead = () => h.driver.archiveSession(h.ref);
+      const driver = phase.startsWith("cold") ? h.restartedDriver(storage) : h.driver;
+      hold = true;
+      const opening = driver.openSession(h.ref);
+      await read.promise;
+      try {
+        if (archive) await driver.archiveSession(h.ref);
+        else await driver.unarchiveSession(h.ref);
+      } finally {
+        resume.release();
+      }
+      assert.equal(Boolean((await opening).archivedAt), archive);
+      assert.equal(
+        Boolean((await driver.listSessions(h.ref.workspaceId)).sessions[0]?.archivedAt),
+        archive,
+      );
+      await driver.renameSession(h.ref, "Trigger a fresh snapshot");
+      const list = await driver.listSessions(h.ref.workspaceId);
+      assert.equal(Boolean(list.sessions[0]?.archivedAt), archive);
+    },
+  );
+}
+
+await test(
+  "failed selection releases the archive guard and a selection listener can remove its workspace",
+  { timeout: 15_000 },
+  async (t) => {
+    const h = await fixture(t, (model) => response(model, "unused"));
+    await assert.rejects(
+      h.driver.setSessionModel(h.ref, { provider: "boundary-test", modelId: "missing" }),
+      /Unknown model/,
+    );
+    await h.driver.archiveSessionIfIdle(h.ref);
+    await h.driver.openSession(h.ref);
+    let removal: Promise<void> | undefined;
+    t.after(
+      h.driver.subscribe(h.ref, async (event) => {
+        if (event.type === "sessionUpdated" && event.snapshot.config?.modelId === "other") {
+          removal = h.driver.removeWorkspace(h.ref.workspaceId);
+          await removal;
+        }
+      }),
+    );
+    await h.driver.setSessionModel(h.ref, { provider: "boundary-test", modelId: "other" });
+    assert.ok(removal);
+    await removal;
+    assert.deepEqual((await h.driver.listWorkspaces()).workspaces, []);
+  },
+);
+
+for (const intent of [
+  "archive",
+  "restore",
+  "superseded archive",
+  "superseded restore",
+  "restore after removal",
+]) {
+  await test(
+    `cold open persists a delayed ${intent} only if still current`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        undefined,
+        (catalog) => {
+          storage = catalog;
+          return catalog;
+        },
+      );
+      const archive = intent.endsWith("archive");
+      await h.driver.archiveSession(h.ref);
+      if (archive) await h.driver.unarchiveSession(h.ref);
+      const driver = h.restartedDriver(storage);
+      const opening = gate();
+      const writing = gate();
+      const publish = gate();
+      const commit = gate();
+      const get = storage.sessions.getSession;
+      let read = 0;
+      t.mock.method(storage.sessions, "getSession", async (ref: Parameters<typeof get>[0]) => {
+        const entry = await get(ref);
+        if (++read === 1) {
+          opening.release();
+          await publish.promise;
+        } else if (read === 2) {
+          writing.release();
+          await commit.promise;
+        }
+        return entry;
+      });
+      const set = (hide: boolean) =>
+        hide ? driver.archiveSession(h.ref) : driver.unarchiveSession(h.ref);
+      const open = driver.openSession(h.ref);
+      await opening.promise;
+      const pending = set(archive);
+      await writing.promise;
+      publish.release();
+      assert.equal(Boolean((await open).archivedAt), archive);
+      const writes = t.mock.method(storage.sessions, "upsertSession");
+      const superseded = intent.startsWith("superseded");
+      if (superseded) await set(!archive);
+      if (intent === "restore after removal") await driver.removeWorkspace(h.ref.workspaceId);
+      commit.release();
+      await pending;
+      const list = await driver.listSessions(h.ref.workspaceId);
+      if (intent === "restore after removal") {
+        assert.equal(list.sessions.length, 0);
+        assert.equal(writes.mock.callCount(), 0);
+        return;
+      }
+      assert.equal(Boolean(list.sessions[0]?.archivedAt), superseded ? !archive : archive);
+      assert.equal(writes.mock.callCount(), 1, "only the latest intent persists");
+    },
+  );
+}
+
+for (const unavailable of ["", "provider", "credentials"]) {
+  await test(
+    `an archived blank thread retains the exact model and thinking level${unavailable ? ` without ${unavailable}` : ""}`,
+    { timeout: 15000 },
+    async (t) => {
+      const calls: string[] = [];
+      const h = await fixture(t, (model) => {
+        calls.push(model.provider + "/" + model.id);
+        return response(model, "ok");
+      });
+      await h.driver.setSessionModel(h.ref, { provider: "z-selected", modelId: "chosen" });
+      await h.driver.setSessionThinkingLevel(h.ref, "high");
+      assert.equal(h.currentSession().thinkingLevel, "high");
+      await h.driver.archiveSession(h.ref);
+      await h.driver.unarchiveSession(h.ref);
+      if (unavailable) {
+        const path = join(h.root, "agent", "models.json");
+        const saved = await readFile(path, "utf8");
+        const config = JSON.parse(saved) as { providers: Record<string, { apiKey?: string }> };
+        const selected = config.providers["z-selected"];
+        assert.ok(selected);
+        if (unavailable === "provider") delete config.providers["z-selected"];
+        else delete selected.apiKey;
+        await writeFile(path, JSON.stringify(config));
+        await assert.rejects(h.driver.openSession(h.ref), /Unknown model|requires authentication/);
+        assert.deepEqual(calls, []);
+        await writeFile(path, saved);
+      }
+      await h.driver.openSession(h.ref);
+      await h.driver.sendUserMessage(h.ref, { text: "first" });
+      await h.until(() => h.completions().length === 1);
+      assert.deepEqual(calls, ["z-selected/chosen"]);
+      assert.equal(h.currentSession().thinkingLevel, "high");
+    },
+  );
+}
+
+await test(
+  "archive retains tool restrictions without enabling newly disabled tools",
+  { timeout: 15000 },
+  async (t) => {
+    // Only inspect the registry. The scripted responder never requests a tool.
+    let starts = 0;
+    const h = await fixture(
+      t,
+      (model) => response(model, "ok"),
+      (pi) => {
+        pi.on("session_start", async () => {
+          pi.setActiveTools(++starts === 1 ? ["read", "edit"] : ["read", "write"]);
+        });
+      },
+      undefined,
+      ["read", "edit", "write"],
+    );
+    assert.deepEqual(h.currentSession().getActiveToolNames().sort(), ["edit", "read"]);
+    await h.driver.archiveSession(h.ref);
+    await h.driver.unarchiveSession(h.ref);
+    await h.driver.openSession(h.ref);
+    assert.deepEqual(h.currentSession().getActiveToolNames(), ["read"]);
+  },
+);
+
+for (const empty of [false, true]) {
+  await test(
+    `archive preserves a non-tip ${empty ? "empty" : "populated"} branch in history and the reopened runtime`,
+    { timeout: 15000 },
+    async (t) => {
+      const h = await fixture(t, (model) => response(model, "ok"));
+      if (!empty) {
+        await h.driver.sendUserMessage(h.ref, { text: "first" });
+        await h.until(() => h.completions().length === 1);
+      }
+      const before = await h.driver.getTranscript(h.ref);
+      const leaf = h.currentSession().sessionManager.getLeafId();
+      assert.ok(leaf);
+      await h.driver.sendUserMessage(h.ref, { text: "second" });
+      await h.until(() => h.completions().length === (empty ? 1 : 2));
+      await h.driver.navigateSessionTree(h.ref, leaf);
+      assert.equal(h.currentSession().sessionManager.getLeafId(), leaf);
+      await h.driver.archiveSession(h.ref);
+      assert.deepEqual(await h.driver.getTranscript(h.ref), before);
+      await h.driver.unarchiveSession(h.ref);
+      await h.driver.openSession(h.ref);
+      assert.equal(h.currentSession().sessionManager.getLeafId(), leaf);
+      assert.deepEqual(await h.driver.getTranscript(h.ref), before);
+    },
+  );
+}
+
+await test(
+  "archive returns while a shutdown hook waits and retains the writer lease",
+  { timeout: 15000 },
+  async (t) => {
+    const entered = gate(),
+      finish = gate();
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      (pi) => {
+        pi.on("session_shutdown", async () => {
+          entered.release();
+          await finish.promise;
+        });
+      },
+    );
+    const file = h.runtime.session.sessionManager.getSessionFile();
+    assert.ok(file);
+    let returned = false;
+    const archive = h.driver.archiveSession(h.ref).then(() => {
+      returned = true;
+    });
+    try {
+      await entered.promise;
+      await nextEventLoopTurn();
+      assert.equal(returned, true, "archive held the action queue");
+      await files.access(file + ".lease");
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const opening = h.driver.openSession(h.ref);
+      const rejected = assert.rejects(opening, /still closing/i);
+      await nextEventLoopTurn();
+      t.mock.timers.tick(10000);
+      await nextEventLoopTurn();
+      await rejected;
+      await files.access(file + ".lease");
+    } finally {
+      t.mock.timers.reset();
+      finish.release();
+      await archive;
+    }
+    assert.ok((await h.driver.openSession(h.ref)).archivedAt);
+  },
+);
+
+await test(
+  "a removal blocked by startup leaves the workspace available and never commits late",
+  { timeout: 15000 },
+  async (t) => {
+    const entered = gate(),
+      finish = gate();
+    let starts = 0;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      (pi) => {
+        pi.on("session_start", async () => {
+          if (++starts === 2) {
+            entered.release();
+            await finish.promise;
+          }
+        });
+      },
+    );
+    const reload = h.driver.reloadSession(h.ref);
+    await entered.promise;
+
+    try {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const removing = h.driver.removeWorkspace(h.ref.workspaceId);
+      const result = removing.then(
+        () => "deleted",
+        () => "refused",
+      );
+      await nextEventLoopTurn();
+      t.mock.timers.tick(10000);
+      await nextEventLoopTurn();
+      assert.equal(
+        await Promise.race([result, Promise.resolve("blocked")]),
+        "refused",
+        "removal must fail before deleting a workspace it cannot drain",
+      );
+      await h.driver.openSession(h.ref);
+    } finally {
+      t.mock.timers.reset();
+      finish.release();
+      await reload;
+    }
+    assert.equal((await h.driver.listWorkspaces()).workspaces.length, 1);
+    await h.driver.removeWorkspace(h.ref.workspaceId);
+    assert.equal((await h.driver.listWorkspaces()).workspaces.length, 0);
+  },
+);
+
+await test(
+  "removal refuses to answer a live extension question on the user's behalf",
+  { timeout: 15000 },
+  async (t) => {
+    let answer: string | undefined;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      (pi) => {
+        pi.registerCommand("ask-first", {
+          description: "Wait for a reply",
+          handler: async (_, ctx) => {
+            answer = await ctx.ui.input("Choose");
+          },
+        });
+      },
+    );
+    const entered = gate();
+    let requestId = "";
+    t.after(
+      h.driver.subscribe(h.ref, (event) => {
+        if (event.type === "hostUiRequest" && event.request.kind === "input") {
+          requestId = event.request.requestId;
+          entered.release();
+        }
+      }),
+    );
+    const asking = h.driver.sendUserMessage(h.ref, {
+      text: "/ask-first",
+      extensionCommandOnly: true,
+    });
+    await entered.promise;
+    try {
+      await assert.rejects(h.driver.removeWorkspace(h.ref.workspaceId), /question/i);
+      assert.equal((await h.driver.listWorkspaces()).workspaces.length, 1);
+    } finally {
+      await h.driver.respondToHostUiRequest(h.ref, { requestId, value: "manual" });
+      await asking;
+    }
+    assert.equal(answer, "manual");
+  },
+);
+
+await test(
+  "archive releases tools after a failed turn settles and preserves its outcome",
+  { timeout: 15000 },
+  async (t) => {
+    const closing = gate();
+    const h = await fixture(
+      t,
+      (m) => response(m, "", "synthetic failure"),
+      (pi) => {
+        pi.on("session_shutdown", () => closing.release());
+      },
+    );
+    await h.driver.sendUserMessage(h.ref, { text: "Simulate failure" });
+    await h.until(() => h.failures().length > 0);
+    await nextEventLoopTurn();
+    await h.driver.archiveSession(h.ref);
+    const shutdown = closing.promise.then(() => true);
+    await nextEventLoopTurn();
+    assert.equal(await Promise.race([shutdown, Promise.resolve(false)]), true);
+    await h.driver.unarchiveSession(h.ref);
+    assert.equal((await h.driver.openSession(h.ref)).lastRunOutcome, "failed");
+  },
+);
+
+for (const race of ["archive", "close", "archive then close", "archive then remove"]) {
+  await test(
+    `a send paused before reservation across ${race} only resumes from archive`,
+    { timeout: 15000 },
+    async (t) => {
+      const calls: string[] = [];
+      let starts = 0;
+      const h = await fixture(
+        t,
+        (model) => {
+          calls.push(model.id);
+          return response(model, "done");
+        },
+        (pi) => {
+          pi.on("session_start", () => {
+            starts++;
+          });
+        },
+      );
+      const acquired = gate(),
+        release = gate();
+      const { supervisor } = h.driver as unknown as {
+        supervisor: { ensureRecord: (ref: typeof h.ref) => Promise<unknown> };
+      };
+      const original = supervisor.ensureRecord.bind(supervisor);
+      t.mock.method(
+        supervisor,
+        "ensureRecord",
+        async (ref: typeof h.ref) => {
+          const record = await original(ref);
+          acquired.release();
+          await release.promise;
+          return record;
+        },
+        { times: 1 },
+      );
+      const sending = h.driver.sendUserMessage(h.ref, { text: "once" });
+      await acquired.promise;
+      try {
+        if (race.startsWith("archive")) await h.driver.archiveSession(h.ref);
+        if (race.endsWith("close")) await h.driver.closeSession(h.ref);
+        if (race.endsWith("remove")) await h.driver.removeWorkspace(h.ref.workspaceId);
+      } finally {
+        release.release();
+      }
+      if (race === "archive") {
+        await sending;
+        await h.until(() => h.completions().length === 1);
+        assert.deepEqual(calls, ["scripted"]);
+        assert.equal((await h.driver.openSession(h.ref)).archivedAt, undefined);
+      } else {
+        await assert.rejects(sending, /not active|closed|changed|removed/i);
+        assert.deepEqual(calls, []);
+        assert.equal(starts, 1, "no stale reopen");
+      }
+    },
+  );
+}
+
+for (const operation of ["rename", "tree", "validate", "fork", "invalid fork", "explicit open"]) {
+  await test(`archived source tools after ${operation}`, { timeout: 15000 }, async (t) => {
+    let starts = 0;
+    const live = new Set<string>();
+    const stopped = gate();
+    const h = await fixture(
+      t,
+      (m) => response(m, "sent"),
+      (pi) => {
+        pi.on("session_start", (_event, ctx) => {
+          live.add(ctx.sessionManager.getSessionId());
+          starts++;
+        });
+        pi.on("session_shutdown", (_event, ctx) => {
+          live.delete(ctx.sessionManager.getSessionId());
+          stopped.release();
+        });
+      },
+    );
+    await h.driver.sendUserMessage(h.ref, { text: "source" });
+    await h.until(() => h.completions().length === 1);
+    const tree = await h.driver.getSessionTree(h.ref);
+    const workspace = (await h.driver.listWorkspaces()).workspaces[0];
+    assert.ok(workspace);
+    const options = { targetWorkspace: workspace, userMessageIndex: 0 };
+    await h.driver.archiveSession(h.ref);
+    await stopped.promise;
+    assert.equal(live.size, 0);
+    if (operation === "explicit open") await h.driver.openSession(h.ref);
+    if (operation === "rename" || operation === "explicit open")
+      await h.driver.renameSession(h.ref, "New name");
+    else if (operation === "tree") assert.deepEqual(await h.driver.getSessionTree(h.ref), tree);
+    else if (operation === "validate") await h.driver.validateForkSession(h.ref, options);
+    else if (operation === "invalid fork")
+      await assert.rejects(
+        h.driver.validateForkSession(h.ref, { ...options, userMessageIndex: 100 }),
+        /Cannot fork/,
+      );
+    else {
+      const fork = await h.driver.forkSession(h.ref, options);
+      t.after(() => h.driver.closeSession(fork.snapshot.ref));
+      assert.ok(live.has(fork.snapshot.ref.sessionId));
+    }
+    const entry = (await h.driver.listSessions(h.ref.workspaceId)).sessions.find(
+      (item) => item.sessionRef.sessionId === h.ref.sessionId,
+    );
+    assert.ok(entry?.archivedAt);
+    if (operation === "rename") assert.equal(entry.title, "New name");
+    assert.equal(
+      live.has(h.ref.sessionId),
+      operation === "explicit open",
+      "metadata cannot retain a revived tool process",
+    );
+    if (operation === "explicit open") assert.equal(starts, 2);
+  });
+}
+for (const phase of ["startup drain", "failed delete", "refused removal"]) {
+  await test("a question and delayed archive survive a " + phase, { timeout: 15000 }, async (t) => {
+    const started = gate(),
+      ask = gate(),
+      finished = gate(),
+      reading = gate(),
+      allowRead = gate(),
+      entered = gate();
+    let storage!: JsonCatalogStore;
+    let answer: string | undefined;
+    let launches = 0;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      (pi) => {
+        pi.on("session_start", async () => {
+          if (++launches === 2) {
+            entered.release();
+            await finished.promise;
+          }
+        });
+        pi.registerCommand("pause-question", {
+          description: "ask after a gate",
+          handler: async (_, ctx) => {
+            started.release();
+            await ask.promise;
+            answer = await ctx.ui.input("Continue?");
+          },
+        });
+      },
+      (c) => {
+        storage = c;
+        return c;
+      },
+    );
+    const id = h.ref.workspaceId;
+    const cold = { workspaceId: id, sessionId: "closed-thread" };
+    const entry = await storage.sessions.getSession(h.ref);
+    assert.ok(entry);
+    await storage.sessions.upsertSession({ ...entry, sessionRef: cold });
+    const get = storage.sessions.getSession;
+    t.mock.method(storage.sessions, "getSession", async (ref: typeof cold) => {
+      const result = await get(ref);
+      if (ref.sessionId === cold.sessionId) {
+        reading.release();
+        await allowRead.promise;
+      }
+      return result;
+    });
+    const archive = h.driver.archiveSession(cold);
+    await reading.promise;
+    let requestId = "";
+    t.after(
+      h.driver.subscribe(h.ref, (e) => {
+        if (e.type === "hostUiRequest" && e.request.kind === "input")
+          requestId = e.request.requestId;
+      }),
+    );
+    const asking = h.driver.sendUserMessage(h.ref, {
+      text: "/pause-question",
+      extensionCommandOnly: true,
+    });
+    await started.promise;
+    const startup =
+      phase === "startup drain"
+        ? h.driver.createSession({ workspaceId: id, path: h.workspacePath })
+        : undefined;
+    if (startup) await entered.promise;
+    if (phase === "failed delete")
+      t.mock.method(storage.workspaces, "deleteWorkspace", async () => {
+        entered.release();
+        await finished.promise;
+        throw Error("failed delete");
+      });
+    if (phase === "refused removal") {
+      ask.release();
+      await nextEventLoopTurn();
+      assert.ok(requestId);
+    }
+    const removal = assert.rejects(
+      h.driver.removeWorkspace(id),
+      phase === "failed delete" ? /failed delete/ : /question/,
+    );
+    try {
+      if (phase === "failed delete") await entered.promise;
+      ask.release();
+      await nextEventLoopTurn();
+      if (phase === "failed delete") {
+        allowRead.release();
+        await nextEventLoopTurn();
+      }
+      finished.release();
+      await removal;
+      await nextEventLoopTurn();
+      assert.ok(requestId, "removal answered an extension without asking");
+      allowRead.release();
+      await archive;
+      assert.ok((await get(cold))?.archivedAt, "failed removal lost a pending archive");
+    } finally {
+      ask.release();
+      finished.release();
+      allowRead.release();
+      if (requestId) await h.driver.respondToHostUiRequest(h.ref, { requestId, value: "manual" });
+      if (startup) await h.driver.closeSession((await startup).ref);
+      await Promise.allSettled([asking, archive, removal]);
+    }
+    assert.equal(answer, "manual");
+  });
 }
