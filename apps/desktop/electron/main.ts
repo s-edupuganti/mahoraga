@@ -1087,25 +1087,25 @@ app
     const lostScreen = createLostScreen(screenCompanion, (lost) =>
       pushToWindows(desktopIpc.lostScreenChanged, lost),
     );
-    screenCompanion.start();
-    const builtInScreen =
-      process.env.MAHORAGA_SCREEN_DRIVER === "builtin"
-        ? createBuiltInScreenDriver({
-            helperPath:
-              process.env.MAHORAGA_SCREEN_HELPER_PATH?.trim() ||
-              (app.isPackaged
-                ? path.join(
-                    process.resourcesPath,
-                    "..",
-                    "Helpers",
-                    "Mahoraga Screen.app",
-                    "Contents",
-                    "MacOS",
-                    "mahoraga-screen",
-                  )
-                : undefined),
-          })
-        : undefined;
+    const usesBuiltInScreen = process.env.MAHORAGA_SCREEN_DRIVER === "builtin";
+    if (!usesBuiltInScreen) screenCompanion.start();
+    const builtInScreen = usesBuiltInScreen
+      ? createBuiltInScreenDriver({
+          helperPath:
+            process.env.MAHORAGA_SCREEN_HELPER_PATH?.trim() ||
+            (app.isPackaged
+              ? path.join(
+                  process.resourcesPath,
+                  "..",
+                  "Helpers",
+                  "Mahoraga Screen.app",
+                  "Contents",
+                  "MacOS",
+                  "mahoraga-screen",
+                )
+              : undefined),
+        })
+      : undefined;
     builtInScreenDriver = builtInScreen;
     builtInScreen?.subscribe((state) => writeLog("screen-driver.state", { status: state.status }));
     builtInScreen?.start();

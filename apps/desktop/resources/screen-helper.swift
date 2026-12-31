@@ -118,11 +118,15 @@ func start(_ path: String, _ arguments: [String], setApart: Bool) -> (error: Int
     return (error, pid)
 }
 
-func runDriver(_ own: String, _ identity: String, _ extra: [String]) -> Never {
+func runDriver(_ own: String, _ identity: String) -> Never {
     let driver = URL(fileURLWithPath: own).deletingLastPathComponent()
         .appendingPathComponent("cua-driver").path
+    for name in ProcessInfo.processInfo.environment.keys where name.hasPrefix("CUA_") {
+        unsetenv(name)
+    }
     setenv("CUA_DRIVER_EMBEDDED", "1", 1)
     setenv("CUA_DRIVER_HOST_BUNDLE_ID", identity, 1)
+    setenv("CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT", "1", 1)
     setenv("DO_NOT_TRACK", "1", 1)
     setenv("CUA_TELEMETRY", "0", 1)
     for number in [SIGTERM, SIGINT, SIGHUP] {
@@ -132,7 +136,7 @@ func runDriver(_ own: String, _ identity: String, _ extra: [String]) -> Never {
     }
     let started = start(
         driver,
-        ["cua-driver", "mcp", "--embedded", "--direct", "--host-bundle-id", identity] + extra,
+        ["cua-driver", "mcp", "--embedded", "--direct", "--host-bundle-id", identity],
         setApart: false
     )
     if started.error != 0 {
@@ -165,14 +169,13 @@ if let reason = refusal(owner: String(identity[..<dot])) {
     fail("refused, because \(reason)", 77)
 }
 
-let arguments = Array(CommandLine.arguments.dropFirst())
-switch (arguments.first, arguments.dropFirst().first) {
-case ("mcp", _):
-    runDriver(own, identity, Array(arguments.dropFirst()))
-case ("request", "control"):
+switch Array(CommandLine.arguments.dropFirst()) {
+case ["mcp"]:
+    runDriver(own, identity)
+case ["request", "control"]:
     let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
     _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
-case ("request", "screen"):
+case ["request", "screen"]:
     _ = CGRequestScreenCaptureAccess()
 default:
     fail("usage: mahoraga-screen mcp | request control | request screen", 64)
