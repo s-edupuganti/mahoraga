@@ -892,7 +892,10 @@ async function sendMessageToThreadToolResult(
     await store.persistUiState();
   }
 
-  const queuedMessages = store.getQueuedComposerMessages(target.sessionRef);
+  // What only a person sends says nothing about this one.
+  const queuedMessages = store
+    .getQueuedComposerMessages(target.sessionRef)
+    .filter(({ leftOver }) => !leftOver);
   const status = queuedMessages.length > 0 ? "queued" : "sent";
   const details: SendMessageToThreadToolDetails = {
     action: sendMessageToThreadAction,

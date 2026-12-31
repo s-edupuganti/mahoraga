@@ -42,7 +42,11 @@ import {
 } from "../application/app-store-utils";
 import type { RefreshStateOptions } from "../application/refresh-state-options";
 import type { PendingRuntimeCommandExecution } from "./extension-command-compatibility";
-import type { QueuedComposerEditState, SessionStateMap } from "./session-state-map";
+import type {
+  MessageOnItsWay,
+  QueuedComposerEditState,
+  SessionStateMap,
+} from "./session-state-map";
 
 type ConversationMutableState = Pick<
   SessionStateMap,
@@ -470,18 +474,26 @@ async function steerQueuedComposerMessage(
     return store.emit();
   }
 
-  let steered: SessionQueuedMessage | undefined;
+  let changed: SessionQueuedMessage | undefined;
   try {
     await store.driver.changeQueuedMessages(sessionRef, (waiting) =>
       waiting.map((message) => {
         if (message.id !== messageId) return message;
-        steered = { ...message, mode: "steer", updatedAt: new Date().toISOString() };
-        return steered;
+        const { leftOver, ...free } = message;
+        // One that only a person sends is sent now, or waits like the others while a turn goes on.
+        changed = {
+          ...free,
+          mode: leftOver ? "followUp" : "steer",
+          updatedAt: new Date().toISOString(),
+        };
+        return changed;
       }),
     );
-    if (!steered) throw new Error(BEING_SENT);
-    appendQueuedUserMessage(store.conversationState.transcriptCache, sessionRef, steered);
-    store.publishSelectedTranscriptFor(sessionRef);
+    if (!changed) throw new Error(BEING_SENT);
+    if (changed.mode === "steer") {
+      appendQueuedUserMessage(store.conversationState.transcriptCache, sessionRef, changed);
+      store.publishSelectedTranscriptFor(sessionRef);
+    } else store.recordUserMessageRecency(sessionRef);
     return await store.refreshState({
       clearLastError: true,
       markSelectedSessionViewed: false,
@@ -608,11 +620,19 @@ async function returnToBox(
 
 async function stopSending(store: ComposerStore): Promise<void> {
   const begun = store.driver.stopSending();
-  for (const { sessionRef, text, attachments } of store.conversationState.messagesOnTheirWay) {
-    const key = sessionKey(sessionRef);
-    if (begun.has(key)) continue;
+  const unsent = [...store.conversationState.messagesOnTheirWay].filter(
+    ({ sessionRef }) => !begun.has(sessionKey(sessionRef)),
+  );
+  for (const { sessionRef, text, attachments } of unsent)
     putInFront(store, sessionRef, text, attachments);
-    if (attachments.length > 0) await saveWhenPossible(store, key);
+  for (const { sessionRef, forget } of unsent) {
+    try {
+      await saveAttachments(store, sessionKey(sessionRef));
+      // Until the box is saved with it, it is kept beside its thread.
+      forget?.();
+    } catch (error) {
+      console.error("[composer] saving a message that was not sent failed", error);
+    }
   }
 }
 
@@ -734,14 +754,15 @@ async function submitComposerToSession(
       await sendExtensionCommand(store, sessionRef, text);
     } else {
       const { messagesOnTheirWay } = store.conversationState;
-      const message = { sessionRef, text: textInput, attachments };
-      if (!options.leaveBox) messagesOnTheirWay.add(message);
+      const onItsWay = options.leaveBox ? undefined : { sessionRef, text: textInput, attachments };
+      if (onItsWay) messagesOnTheirWay.add(onItsWay);
       try {
         await sendMessageToSession(store, sessionRef, text, attachments, {
           keepDraft: options.leaveBox,
+          onItsWay,
         });
       } finally {
-        messagesOnTheirWay.delete(message);
+        if (onItsWay) messagesOnTheirWay.delete(onItsWay);
       }
     }
     sent = true;
@@ -1000,7 +1021,11 @@ async function sendMessageToSession(
   sessionRef: SessionRef,
   text: string,
   attachments: readonly ComposerAttachment[],
-  options: { readonly keepDraft?: boolean } = {},
+  options: {
+    readonly keepDraft?: boolean | undefined;
+    /** It comes from the box, and is kept beside its thread until that has it. */
+    readonly onItsWay?: MessageOnItsWay | undefined;
+  } = {},
 ): Promise<void> {
   const key = sessionKey(sessionRef);
   const draftBefore = store.conversationState.composerDraftsBySession.get(key);
@@ -1026,12 +1051,21 @@ async function sendMessageToSession(
       if (store.conversationState.composerDraftsBySession.get(key) === draftBefore)
         takeDraft(store, key);
       takeAttachments(store, key, attachments);
-      // Saved before the model has the message, so that it never comes back into the box.
-      await saveAttachments(store, key);
     }
+    const { keepDraft, onItsWay } = options;
+    // Saved before the model has the message, so that it never comes back into the box.
+    if (!keepDraft && !onItsWay) await saveAttachments(store, key);
     await store.driver.sendUserMessage(sessionRef, {
       text,
       attachments: toSessionAttachments(attachments),
+      ...(onItsWay
+        ? {
+            onKept: (forget) => {
+              onItsWay.forget = forget;
+              return saveAttachments(store, key);
+            },
+          }
+        : {}),
     });
   } catch (error) {
     if (!isMessageSent(error)) {

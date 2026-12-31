@@ -422,6 +422,7 @@ export function mergeQueuedComposerMessages(
       ),
       createdAt: message.createdAt,
       updatedAt: message.updatedAt,
+      ...(message.leftOver ? { leftOver: message.leftOver } : {}),
     };
   });
 }

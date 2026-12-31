@@ -4388,6 +4388,12 @@ export class DesktopAppStore {
       return;
     }
     const composerDraftsBySession = mapToRecord(this.sessionState.composerDraftsBySession);
+    // Nothing else has these yet, as while their thread is still being opened.
+    for (const { sessionRef, text, forget } of this.sessionState.messagesOnTheirWay) {
+      const key = sessionKey(sessionRef);
+      if (!forget)
+        composerDraftsBySession[key] = withReturnedText(text, composerDraftsBySession[key] ?? "");
+    }
     // Nothing else of a change to a waiting message is there after a restart.
     for (const [key, { restoreDraft }] of this.sessionState.queuedComposerEditsBySession)
       composerDraftsBySession[key] = withReturnedText(

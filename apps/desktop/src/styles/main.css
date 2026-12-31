@@ -1221,6 +1221,13 @@
   overflow-y: auto;
 }
 
+.queued-composer-message__left-over {
+  margin: 0;
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .queued-composer-message__attachments {
   display: flex;
   flex-wrap: wrap;
