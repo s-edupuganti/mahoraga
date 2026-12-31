@@ -27,10 +27,6 @@ const NOT_KNOWN = step3(
   "Turn on Drive",
   "Use Background",
 );
-/** Mahoraga asks an open Freefall for its mode every 15 seconds. */
-const NEXT_LOOK = { timeout: 25_000 };
-/** Two seconds less, as a busy Mac can deliver one look later than the next. */
-const SHORTEST_GAP_MS = 13_000;
 
 /** Opens setup with a connected Freefall that says it is in Drive. */
 async function openInDrive() {
@@ -43,12 +39,12 @@ async function openInDrive() {
   // The normal stand-in does not count looks, so this answers in its place.
   let answer: object = { value: { mode: "drive" } };
   const asked = new Set<string>();
-  const looks: number[] = [];
+  let looks = 0;
   const brain = createServer((socket) => {
     socket.once("data", (data: Buffer) => {
       const { op } = JSON.parse(data.toString()) as { op: string };
       asked.add(op);
-      if (op === "observe") looks.push(performance.now());
+      if (op === "observe") looks += 1;
       socket.end(`${JSON.stringify(op === "observe" ? answer : { value: [] })}\n`);
     });
   });
@@ -68,7 +64,9 @@ async function openInDrive() {
       ipcMain as typeof ipcMain & { _invokeHandlers: Map<string, Handler> }
     )._invokeHandlers.get(channel);
     if (!original) throw new Error("missing setup handler");
-    const seen = { reads: 0, links: [] as string[] };
+    const seen = { reads: 0, links: [] as string[], now: Date.now() };
+    // The app's clock stands still, so a test decides when the next look is due.
+    Date.now = () => seen.now;
     ipcMain.removeHandler(channel);
     ipcMain.handle(channel, (...args) => {
       seen.reads++;
@@ -78,6 +76,12 @@ async function openInDrive() {
     return seen;
   }, desktopIpc.getScreenSetup);
   const reads = () => main.evaluate((seen) => seen.reads);
+  const forward = (ms: number) => main.evaluate((seen, ms) => void (seen.now += ms), ms);
+  /** Setup reads again only after it showed the read before. */
+  const settle = async () => {
+    const read = await reads();
+    await expect.poll(reads).toBeGreaterThanOrEqual(read + 2);
+  };
   // Every change is noted, so a state that is gone again before a test looks counts too.
   const noted = await setup.evaluateHandle((dialog) => {
     const states: string[] = [];
@@ -105,25 +109,31 @@ async function openInDrive() {
   return {
     shown,
     use: (name: string) => setup.getByTestId("setup-drive").getByRole("button", { name }),
-    confirmDrive: () => expect.poll(shown, { timeout: 20_000 }).toEqual([DRIVE]),
+    confirmDrive: async () => {
+      await expect.poll(shown, { timeout: 20_000 }).toEqual([DRIVE]);
+      // The first look can be from before the clock stood still. The next ones count from this one.
+      const before = looks;
+      await forward(15_000);
+      await expect.poll(() => looks).toBe(before + 1);
+    },
     /** Answers every look with this from now on. Setup must show the first, and do no more. */
     answerNextLook: async (next: object) => {
       answer = next;
-      const before = looks.length;
-      await expect.poll(() => looks.length, NEXT_LOOK).toBeGreaterThan(before);
-      // Setup reads again only after it showed the read before.
-      const read = await reads();
-      await expect.poll(reads).toBeGreaterThanOrEqual(read + 2);
+      const before = looks;
+      // Freefall takes a picture for each look, so a lost mode must bring no more and no earlier ones.
+      await forward(14_999);
+      await settle();
+      expect(looks).toBe(before);
+      await forward(1);
+      await expect.poll(() => looks).toBeGreaterThan(before);
+      await settle();
+      expect(looks).toBe(before + 1);
       // Nobody clicked, so nothing was opened, restarted, saved, asked for or done on the screen.
       expect(existsSync(freefall.opened)).toBe(false);
       expect(await freefall.settings()).toEqual({});
       expect(await main.evaluate((seen) => seen.links)).toEqual([]);
       expect(await freefall.toolPorts()).toEqual([]);
       expect([...asked].sort()).toEqual(["observe", "tasks"]);
-      // Freefall takes a picture for each look, so a lost mode must bring no more and no earlier ones.
-      expect(looks).toHaveLength(before + 1);
-      const gaps = looks.slice(1).map((at, index) => at - looks[index]!);
-      expect(Math.min(...gaps)).toBeGreaterThan(SHORTEST_GAP_MS);
     },
     close: async () => {
       await harness.close();
@@ -133,25 +143,30 @@ async function openInDrive() {
 }
 
 for (const [what, lost] of [
-  ["refuses a look", { error: "held" }],
+  ["refuses looks", { error: "held" }],
   ["no longer says its mode", { value: {} }],
 ] as const) {
-  test(`when a Freefall in Drive ${what}, setup guesses nothing and shows the next mode it says`, async () => {
+  test(`when a Freefall in Drive ${what}, setup lets one pass, then says the mode is not known`, async () => {
     test.skip(process.platform !== "darwin", "Uses a temporary macOS bundle and preferences");
     const app = await openInDrive();
-    // Whether setup keeps saying Drive or says it does not know is open (#382). All else is made up.
-    const madeUp = async () =>
-      (await app.shown()).filter((state) => state !== DRIVE && state !== NOT_KNOWN);
     try {
       await app.confirmDrive();
-      await app.answerNextLook(lost);
-      expect(await madeUp()).toEqual([]);
+      // Freefall can be busy for one look, also more than once.
+      for (const answer of [lost, { value: { mode: "drive" } }, lost]) {
+        await app.answerNextLook(answer);
+        expect(await app.shown()).toEqual([DRIVE]);
+      }
+      // Twice, as not knowing the mode must not bring more looks either.
+      for (let i = 0; i < 2; i++) {
+        await app.answerNextLook(lost);
+        expect(await app.shown()).toEqual([DRIVE, NOT_KNOWN]);
+      }
+      await expect(app.use("Turn on Drive")).toBeEnabled();
       await expect(app.use("Use Background")).toBeEnabled();
 
       // Another mode than before, so these words can only come from the new look.
       await app.answerNextLook({ value: { mode: "background" } });
-      expect(await madeUp()).toEqual([BACKGROUND]);
-      expect((await app.shown()).at(-1)).toBe(BACKGROUND);
+      expect(await app.shown()).toEqual([DRIVE, NOT_KNOWN, BACKGROUND]);
       await expect(app.use("Turn on Drive")).toBeEnabled();
     } finally {
       await app.close();
