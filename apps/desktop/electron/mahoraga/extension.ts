@@ -36,7 +36,13 @@ import { everyTimeReason } from "./every-time";
 import { innerStepOutput, takeNestedOutputs } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
-import { inputBatchRefusal, RETURN_UNCONFIRMED, returnGuard, screenReply } from "./return-guard";
+import {
+  inputBatchRefusal,
+  needsOwnReply,
+  RETURN_UNCONFIRMED,
+  returnGuard,
+  screenReply,
+} from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
@@ -167,12 +173,13 @@ export function createMahoragaExtension(options: {
     /** Offers the screen tools for whoever works the screen now, and says who that is. */
     const offerTools = (ctx: ExtensionContext) => {
       const reachable = pi.getAllTools().filter(({ exposure }) => exposure !== "hidden");
-      const hasScreen = reachable.some(({ name }) => screenToolName(name) !== undefined);
-      const otherModel = hasScreen ? screenWork?.other(ctx) : undefined;
-      fast.offer(hasScreen && otherModel === undefined);
+      const hasFreefall = reachable.some(({ name }) => screenToolName(name) !== undefined);
+      const hasBuiltIn = reachable.some(({ name }) => builtInScreenTool(name) !== undefined);
+      const otherModel = hasFreefall || hasBuiltIn ? screenWork?.other(ctx) : undefined;
+      fast.offer(hasFreefall && otherModel === undefined);
       screenWork?.offer(otherModel !== undefined);
       offeredFor = otherModel;
-      return { names: reachable.map(({ name }) => name), otherModel };
+      return { names: reachable.map(({ name }) => name), hasBuiltIn, otherModel };
     };
     // The level each yes was for. One for the screen covers its lesser steps too. Elsewhere it covers
     // its own kind only: a yes to a command that clicks says nothing about changing files.
@@ -287,11 +294,11 @@ export function createMahoragaExtension(options: {
         : undefined;
     });
     pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
-      const { names, otherModel } = offerTools(ctx);
+      const { names, hasBuiltIn, otherModel } = offerTools(ctx);
       const level = options.settings().defaultLevel;
       const guide =
         otherModel !== undefined && level !== "talk"
-          ? handOverGuide(otherModel)
+          ? handOverGuide(otherModel, hasBuiltIn)
           : screenGuide(level, names);
       if (guide) systemPromptOptions.sections.screen = guide;
     });
@@ -380,10 +387,7 @@ export function createMahoragaExtension(options: {
         ) {
           return {
             block: true,
-            reason: notRunReason(
-              "screen",
-              `this ${builtInScreenTool(event.toolName) === undefined ? "Freefall" : "screen"} action needs its own reply. Other steps may have run. Do not replay them. Take a fresh look and follow the latest request with one tool call at a time.`,
-            ),
+            reason: needsOwnReply(event.toolName),
           };
         }
       }

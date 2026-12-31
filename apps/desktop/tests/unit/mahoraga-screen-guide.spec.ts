@@ -217,3 +217,21 @@ test("with the driver inside Mahoraga it names those tools, says the level and k
     "The screen is off: the person's Mahoraga permission level is talk.",
   );
 });
+
+test("a hand-over with the driver inside Mahoraga speaks of its tools, never of Freefall", () => {
+  expect(handOverGuide("Eyes", true)).toContain("call screen_work with the whole job");
+  expect(handOverGuide("Eyes", true)).not.toMatch(/freefall/i);
+  for (const level of PERMISSION_LEVELS.filter((name) => name !== "talk")) {
+    const prompt = screenWorkerPrompt(level, true);
+    for (const part of [
+      `Your permission level is ${level}.`,
+      "mcp__mahoraga_screen__*",
+      "element_token",
+      "You cannot talk with the person",
+      'Start with exactly one of "Done:", "Partly done:" or "Not done:"',
+    ]) {
+      expect(prompt, level).toContain(part);
+    }
+    expect(prompt, level).not.toMatch(/freefall|screen_do/i);
+  }
+});
