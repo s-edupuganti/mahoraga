@@ -9,7 +9,8 @@ type Observation = NonNullable<
 >;
 type Ended = "disconnected" | "replaced" | "mode-changed";
 
-/** What the pieces ask for, with one owner of calls and one connection for each call. */
+/** What the pieces ask for, with one owner of calls and one connection for each call, which closes
+ * with its controller. Freefall offers none yet (#424), and the driver cannot tell by itself. */
 type DriverSource = Parameters<typeof createFreefallLifecycle>[0] &
   Parameters<typeof createDriveStatus>[0] &
   Parameters<typeof createDriveObserve>[0] &
