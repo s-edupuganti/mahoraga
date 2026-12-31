@@ -3590,6 +3590,7 @@ for (const change of [
   "redirected",
   "rename after redirect",
   "replaced after commit",
+  "index only after commit",
 ]) {
   await test(
     `idle archive checks an index-only session (${change})`,
@@ -3634,7 +3635,7 @@ for (const change of [
           storage.sessions,
           "archiveSessionUnlessStopped",
           async (...args: Parameters<typeof archive>) => {
-            if (change !== "replaced after commit") {
+            if (change !== "replaced after commit" && change !== "index only after commit") {
               await storage.setSessionFile(h.ref, other);
               if (change === "rename after redirect") {
                 await writer.renameSession(h.ref, "Old owner").catch((error) => {
@@ -3645,7 +3646,7 @@ for (const change of [
             }
             const result = await archive(...args);
             await storage.sessions.upsertSession(replacement);
-            await storage.setSessionFile(h.ref, other);
+            if (change !== "index only after commit") await storage.setSessionFile(h.ref, other);
             return result;
           },
         );
@@ -3654,7 +3655,10 @@ for (const change of [
           assert.match(String(renameError), /catalog|changed/);
         await assert.rejects(writer.closeSession(h.ref), /catalog|changed/);
         assert.deepEqual(await storage.sessions.getSession(h.ref), replacement);
-        assert.equal(await storage.getSessionFile(h.ref), other);
+        assert.equal(
+          await storage.getSessionFile(h.ref),
+          change === "index only after commit" ? sessionFilePath : other,
+        );
       } finally {
         await storage.sessions.upsertSession(entry);
         await storage.setSessionFile(h.ref, sessionFilePath);

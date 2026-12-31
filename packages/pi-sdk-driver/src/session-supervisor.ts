@@ -1311,10 +1311,10 @@ export class SessionSupervisor {
       if (record.archivedAt === archivedAt) record.archivedAt = previous;
       throw changed;
     }
-    // Index-only rows now own this file too. Never follow a guarded archive
-    // with an unguarded upsert on a store supporting conditional snapshots.
+    // A successful archive promoted the old index to a file on the row.
+    // Do not let a replacement row inherit ownership through that index.
     if (sessionFile && this.catalogs.sessions.updateSessionKeepingArchive)
-      record.catalogBinding ??= { file: sessionFile };
+      record.catalogBinding = { file: sessionFile };
     if (sessionFile || !this.catalogs.sessions.updateSessionKeepingArchive)
       await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
