@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { sessionKey } from "@pi-gui/session-driver";
 import { SessionSupervisor } from "../dist/session-supervisor.js";
 
 /**
@@ -29,7 +30,7 @@ function makeRecord() {
     workspace: { workspaceId: "ws-1", path: "/tmp/ws-1", displayName: "ws-1" },
     title: "persist probe",
     runtime: undefined,
-    session: undefined,
+    session: { messages: [] },
     sessionFile: undefined,
     status: "running",
     updatedAt: new Date().toISOString(),
@@ -56,15 +57,19 @@ function makeRecord() {
   return { record, emitted };
 }
 
-async function drive(event: unknown) {
+async function drive(event: unknown, replace = false) {
   const catalog = makeCountingCatalog();
   const supervisor = new SessionSupervisor({
     catalogStorage: catalog as never,
   }) as unknown as {
+    records: Map<string, unknown>;
     handleAgentEvent: (record: unknown, event: unknown) => void;
   };
   const { record, emitted } = makeRecord();
+  const key = sessionKey(record.ref);
+  supervisor.records.set(key, record);
   supervisor.handleAgentEvent(record, event);
+  if (replace) supervisor.records.set(key, makeRecord().record);
   await record.eventQueue;
   return { catalogWrites: catalog.calls.length, emitted };
 }
@@ -97,4 +102,16 @@ await test("a discrete agent event still writes the catalog", async () => {
 
   assert.ok(emitted.length > 0, "expected the discrete event to emit");
   assert.equal(catalogWrites, 1);
+});
+
+await test("a replaced record still delivers the event but loses the queued catalog write", async () => {
+  const { catalogWrites, emitted } = await drive(
+    {
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+    },
+    true,
+  );
+  assert.ok(emitted.length > 0);
+  assert.equal(catalogWrites, 0);
 });

@@ -1555,6 +1555,99 @@ async function openOtherWriter(h: Awaited<ReturnType<typeof fixture>>) {
   return writer;
 }
 
+for (const phase of ["listener", "reopened", "writing"]) {
+  await test(
+    `archive fences queued event writes during ${phase}`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "Original reply"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      const { supervisor } = h.driver as unknown as {
+        supervisor: {
+          records: Map<string, { eventQueue: Promise<void>; archiveShutdown?: Promise<void> }>;
+          releaseSessionLease(): Promise<void>;
+        };
+      };
+      const record = [...supervisor.records.values()][0]!;
+      const listening = gate(),
+        resume = gate(),
+        finish = gate();
+      const events: string[] = [];
+      const unsubscribe = h.driver.subscribe(h.ref, async (event) => {
+        if (event.type === "assistantDelta") {
+          listening.release();
+          await resume.promise;
+        }
+        if (event.type === "assistantMessageEnded" || event.type === "runCompleted")
+          events.push(event.type);
+      });
+      try {
+        await h.driver.sendUserMessage(h.ref, { text: "First question" });
+        await listening.promise;
+        assert.ok(h.rawEvents.some((event) => event.type === "agent_settled"));
+        const queued = record.eventQueue;
+        if (phase === "writing") {
+          // Let the next queued snapshot start, but hold the second storage operation.
+          const writing = gate(),
+            disposed = gate();
+          const save = storage.setSessionFile.bind(storage);
+          t.mock.method(
+            storage,
+            "setSessionFile",
+            async (ref: typeof h.ref, path: string) => {
+              writing.release();
+              await finish.promise;
+              await save(ref, path);
+            },
+            { times: 1 },
+          );
+          const dispose = h.runtime.dispose.bind(h.runtime);
+          t.mock.method(h.runtime, "dispose", async () => {
+            await dispose();
+            disposed.release();
+          });
+          const release = t.mock.method(supervisor, "releaseSessionLease");
+          resume.release();
+          await writing.promise;
+          await h.driver.archiveSession(h.ref);
+          await disposed.promise;
+          await nextEventLoopTurn();
+          const early = release.mock.callCount();
+          finish.release();
+          await record.archiveShutdown;
+          assert.equal(early, 0, "lease released before the snapshot finished");
+          assert.equal(release.mock.callCount(), 1);
+        } else {
+          // Another driver can reopen while the listener is still waiting.
+          const writer = await openOtherWriter(h);
+          await writer.renameSession(h.ref, "New owner's title");
+          await writer.closeSession(h.ref);
+          const latest = await storage.sessions.getSession(h.ref);
+          assert.equal(latest?.title, "New owner's title");
+          if (phase === "reopened") await h.driver.openSession(h.ref);
+          const writes = t.mock.method(storage.sessions, "upsertSession");
+          resume.release();
+          await queued;
+          assert.deepEqual(await storage.sessions.getSession(h.ref), latest);
+          assert.equal(writes.mock.callCount(), 0, "old events wrote through another runtime");
+        }
+        await queued;
+        assert.deepEqual(events, ["assistantMessageEnded", "runCompleted"]);
+      } finally {
+        resume.release();
+        finish.release();
+        unsubscribe();
+        await record.eventQueue;
+      }
+    },
+  );
+}
+
 for (const unavailable of ["provider", "credentials"]) {
   await test(
     `another writer's selected model cannot fall back without its ${unavailable}`,
@@ -1638,6 +1731,136 @@ for (const change of ["model", "thinking", "blank model", "title"]) {
       const switched = change === "model" || blank;
       assert.equal(h.currentSession().model?.id, switched ? "other" : "chosen");
       assert.equal(h.currentSession().thinkingLevel, switched ? "off" : "low");
+    },
+  );
+}
+
+for (const phase of ["archive", "restore", "pending", "create"]) {
+  await test(`archive during extension startup with ${phase}`, { timeout: 15_000 }, async (t) => {
+    const entered = gate(),
+      resume = gate();
+    let starts = 0,
+      shutdowns = 0;
+    let id = "";
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_start", async (_, ctx) => {
+          if (++starts !== 2) return;
+          id = ctx.sessionManager.getSessionId();
+          entered.release();
+          await resume.promise;
+        });
+        pi.on("session_shutdown", () => {
+          shutdowns++;
+        });
+      },
+    );
+    const fresh = phase === "create";
+    if (!fresh) {
+      await h.driver.archiveSession(h.ref);
+      await h.driver.unarchiveSession(h.ref);
+    }
+    const opening = fresh
+      ? h.driver.createSession({ workspaceId: h.ref.workspaceId, path: h.workspacePath })
+      : h.driver.openSession(h.ref);
+    await entered.promise;
+    const ref = { ...h.ref, sessionId: id };
+    if (fresh) t.after(() => h.driver.closeSession(ref));
+    const before = fresh ? 0 : 1;
+    try {
+      await h.driver.archiveSession(ref);
+      if (phase === "restore") await h.driver.unarchiveSession(ref);
+      if (phase === "pending") await h.currentSession().followUp("Keep this queued");
+      assert.equal(shutdowns, before);
+    } finally {
+      resume.release();
+    }
+    if (phase === "archive") await assert.rejects(opening, /closed while reopening/);
+    else await opening;
+    const retired = fresh || phase === "archive";
+    if (retired) await h.driver.unarchiveSession(ref);
+    const opened = await h.driver.openSession(ref);
+    assert.equal(shutdowns, before + Number(retired));
+    assert.equal(starts, retired ? 3 : 2);
+    assert.equal(Boolean(opened.archivedAt), phase === "pending");
+    if (phase === "pending")
+      assert.deepEqual(h.currentSession().getFollowUpMessages(), ["Keep this queued"]);
+  });
+}
+
+for (const change of ["new failure", "stop", "rename"]) {
+  await test(
+    `archived outcome after another writer's ${change}`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      let first = true;
+      const h = await fixture(
+        t,
+        (model) => (first ? response(model, "Done") : response(model, "", "Later failure")),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      await h.driver.sendUserMessage(h.ref, { text: "First" });
+      await h.until(() => h.completions().length === 1);
+      first = false;
+      const reply = h.currentSession().sessionManager.getLeafId();
+      assert.ok(reply);
+      const writer = await openOtherWriter(h);
+      if (change === "new failure") {
+        const failed = gate();
+        const unsubscribe = writer.subscribe(h.ref, (event) => {
+          if (event.type === "runFailed") failed.release();
+        });
+        await writer.sendUserMessage(h.ref, { text: "Another question" });
+        await failed.promise;
+        unsubscribe();
+      } else if (change === "stop") {
+        await storage.sessions.setStoppedReplyId(h.ref, reply);
+      } else await writer.renameSession(h.ref, "Renamed");
+      await writer.closeSession(h.ref);
+      await h.driver.unarchiveSession(h.ref);
+      const update = h.events.at(-1);
+      assert.ok(update?.type === "sessionUpdated");
+      assert.equal(update.snapshot.lastRunOutcome, change === "rename" ? "completed" : undefined);
+      const opened = await h.driver.openSession(h.ref);
+      assert.equal(
+        opened.lastRunOutcome,
+        change === "new failure" ? "failed" : change === "stop" ? "stopped" : "completed",
+      );
+    },
+  );
+}
+
+for (const branch of ["root", "non-tip"]) {
+  await test(
+    `retired ${branch} selection cannot move to a replacement file`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "Saved"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      const manager = h.currentSession().sessionManager;
+      const earlier = manager.getLeafId();
+      assert.ok(earlier);
+      await h.driver.sendUserMessage(h.ref, { text: "Question" });
+      await h.until(() => h.completions().length === 1);
+      if (branch === "root") manager.resetLeaf();
+      else manager.branch(earlier);
+      await h.driver.archiveSession(h.ref);
+      const entry = await storage.sessions.getSession(h.ref);
+      assert.ok(entry?.sessionFilePath);
+      // Matching entry IDs alone cannot authorize reusing the old branch.
+      const replacement = join(h.root, "replacement.jsonl");
+      await writeFile(replacement, await readFile(entry.sessionFilePath));
+      await storage.sessions.upsertSession({ ...entry, sessionFilePath: replacement });
+      await assert.rejects(h.driver.getTranscript(h.ref), /changed in the catalog/);
     },
   );
 }

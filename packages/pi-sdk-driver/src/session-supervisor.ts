@@ -279,6 +279,7 @@ interface ManagedSessionRecord {
   runtimeMutations: number;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
+  eventSnapshotWrite?: Promise<void>;
   unsubscribeAgent: (() => void) | undefined;
   pendingHostUiRequests: Map<
     string,
@@ -798,15 +799,19 @@ export class SessionSupervisor {
   private async readTranscriptFromDisk(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
     // Opening can consume the retired selection during either lookup. Pin
     // only an explicit branch, leaving ordinary live disk-tail reads alone.
-    const branch = this.records.get(sessionKey(sessionRef))?.retiredSelection?.branch;
+    const record = this.records.get(sessionKey(sessionRef));
+    const branch = record?.retiredSelection?.branch;
+    const retainedFile = record?.sessionFile;
     const sessionEntry = await this.catalogs.sessions.getSession(sessionRef);
     const sessionFile = await this.resolveSessionFilePath(sessionRef, sessionEntry);
     if (!sessionFile) {
       throw new Error(`Session ${sessionKey(sessionRef)} has no tracked session file.`);
     }
 
+    if (branch !== undefined && sessionFile !== retainedFile)
+      throw new Error("The archived thread changed in the catalog.");
     const sessionManager = SessionManager.open(sessionFile);
-    this.restoreBranch(sessionRef, sessionManager, branch);
+    if (branch !== undefined) this.restoreBranch(sessionRef, sessionManager, branch);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
@@ -941,9 +946,7 @@ export class SessionSupervisor {
     }
 
     this.records.set(sessionKey(record.ref), record);
-    await this.bindSessionRuntimeOrDispose(record);
-    this.reportLoadDiagnostics(record, runtime);
-    await this.persistSnapshot(record);
+    await this.bindSessionRuntimeOrDispose(record, { initialSnapshot: true });
     return record;
   }
 
@@ -1077,9 +1080,7 @@ export class SessionSupervisor {
     }
 
     this.records.set(sessionKey(record.ref), record);
-    await this.bindSessionRuntimeOrDispose(record);
-    this.reportLoadDiagnostics(record, runtime);
-    await this.persistSnapshot(record);
+    await this.bindSessionRuntimeOrDispose(record, { initialSnapshot: true });
     return { record, selectedText };
   }
 
@@ -2436,30 +2437,44 @@ export class SessionSupervisor {
    * Bind a freshly opened runtime; if binding fails, dispose it (releasing its
    * lease) so a half-bound record never keeps holding the session.
    */
-  private async bindSessionRuntimeOrDispose(record: ManagedSessionRecord): Promise<void> {
+  private async bindSessionRuntimeOrDispose(
+    record: ManagedSessionRecord,
+    options?: { initialSnapshot: boolean },
+  ): Promise<void> {
+    const runtime = this.requireRuntime(record);
+    // An archive during session_start must wait for the lease, disk baseline
+    // and (for new threads) initial snapshot before it can detach the tools.
+    const bind = async (session: AgentSession, initialSnapshot = false) => {
+      record.runtimeMutations++;
+      try {
+        await this.rebindRuntimeSession(record, session);
+        if (record.closed || record.session !== session)
+          throw new Error("The thread changed during startup.");
+        await this.refreshLeaseAndTranscriptBaseline(record);
+        if (initialSnapshot) {
+          this.reportLoadDiagnostics(record, runtime);
+          await this.persistSnapshot(record);
+        }
+      } finally {
+        record.runtimeMutations--;
+      }
+      // A failed bind must take the disposal path, never cache partial choices.
+      await this.finishDeferredRetirement(record, session);
+    };
     try {
       // Pi seeds fresh defaults on an empty branch during construction.
       if (record.retiredSelection)
         this.restoreBranch(record.ref, this.requireSession(record).sessionManager);
-      await this.bindSessionRuntime(record);
+      runtime.setRebindSession(async (session) => {
+        this.clearExtensionUiState(record);
+        this.cancelPendingHostUiRequests(record);
+        await bind(session);
+      });
+      await bind(runtime.session, options?.initialSnapshot);
     } catch (error) {
-      await this.disposeRecordRuntimeSafely(record);
+      if (record.runtime === runtime) await this.disposeRecordRuntimeSafely(record);
       throw error;
     }
-  }
-
-  private async bindSessionRuntime(record: ManagedSessionRecord): Promise<void> {
-    const runtime = this.requireRuntime(record);
-    runtime.setRebindSession(async (session) => {
-      this.clearExtensionUiState(record);
-      this.cancelPendingHostUiRequests(record);
-      await this.rebindRuntimeSession(record, session);
-      // A rebind (fork/newSession/switch) can point at a different JSONL, so
-      // move the lease and reset the disk-tail baseline to the new file.
-      await this.refreshLeaseAndTranscriptBaseline(record);
-    });
-    await this.rebindRuntimeSession(record, runtime.session);
-    await this.refreshLeaseAndTranscriptBaseline(record);
   }
 
   /** Claim the lease and capture the disk-tail baseline for the record's current file. */
@@ -3030,11 +3045,27 @@ export class SessionSupervisor {
       return;
     }
 
+    // A slow subscriber can hold this queue across retirement and even a
+    // reopen of the same record. Deliver events in order, but only the
+    // runtime that queued them may persist a snapshot.
+    const { session, sessionFile, ref } = record;
     record.eventQueue = chainRecoveringEventQueue(
       record.eventQueue,
       async () => {
-        if (options?.persistSnapshot !== false) {
-          await this.persistSnapshot(record);
+        if (
+          options?.persistSnapshot !== false &&
+          session &&
+          record.session === session &&
+          !record.closed &&
+          record.sessionFile === sessionFile &&
+          this.records.get(sessionKey(ref)) === record
+        ) {
+          record.eventSnapshotWrite = this.persistSnapshot(record);
+          try {
+            await record.eventSnapshotWrite;
+          } finally {
+            delete record.eventSnapshotWrite;
+          }
         }
         for (const event of events) {
           await this.emit(record, event);
@@ -3668,6 +3699,9 @@ export class SessionSupervisor {
       } catch {
         console.warn("[pi-sdk-driver] Could not finish shutting down an archived thread.");
       } finally {
+        // Only one queued write can be in progress. Its queue handles errors.
+        // Never wait for the listeners themselves: they can await a reopen.
+        await record.eventSnapshotWrite?.catch(() => undefined);
         await this.releaseSessionLease(record);
         this.retiring.delete(record);
         // Shutdown hooks can write UI too. Clear their final state before reopening.
@@ -3738,6 +3772,15 @@ export class SessionSupervisor {
           if (!record) return;
           if (record.closed) {
             if (record.retiredSelection !== retired) return;
+            // The catalog can carry another writer's reply or Stop, but it
+            // cannot tell us that reply's outcome. Let Pi supply it on open.
+            if (
+              record.updatedAt !== current.updatedAt ||
+              record.status !== current.status ||
+              record.preview !== current.previewSnippet ||
+              record.stoppedReplyId !== current.stoppedReplyId
+            )
+              delete record.retiredOutcome;
             applyCatalogFields(record, current);
             record.archivedAt = archivedAt;
           }
