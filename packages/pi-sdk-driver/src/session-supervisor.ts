@@ -213,6 +213,8 @@ interface ArchiveIntent {
   readonly archivedAt: string | undefined;
   // An open can publish the requested state before the catalog answers.
   adopted?: {
+    // A replacement needs rollback too, but never inherits the old shutdown.
+    replacement: boolean;
     session: AgentSession;
     sessionFile: string;
     previous: string | undefined;
@@ -381,7 +383,10 @@ export class SessionSupervisor {
   // Keep the original file locked until the actual runtime has finished.
   private readonly retiring = new Set<ManagedSessionRecord>();
   // Only the runtime which saw this archive may retire after the last write.
-  private readonly deferredRetirements = new WeakMap<AgentSession, string>();
+  private readonly deferredRetirements = new WeakMap<
+    AgentSession,
+    { archivedAt: string; reason: "archive" | "metadata" }
+  >();
   // The catalog commit is shorter than removal. During its reversible drain
   // a new question still belongs to the user and can prevent removal.
   private readonly deletingWorkspaces = new Map<WorkspaceId, Promise<void>>();
@@ -1769,7 +1774,7 @@ export class SessionSupervisor {
       return await this.mutateRuntime(record, async () => use(record, session.sessionManager));
     } finally {
       if (record.metadataOnly && record.archivedAt) {
-        await this.retireArchivedRuntime(record, session, record.archivedAt);
+        await this.retireArchivedRuntime(record, session, record.archivedAt, "metadata");
       }
     }
   }
@@ -2172,7 +2177,13 @@ export class SessionSupervisor {
     // before a cold open publishes a record.
     const change = this.openingArchiveStates.get(key);
     if (change && this.coldArchiveWrites.get(key) === change)
-      change.adopted = { session, sessionFile, previous: sessionEntry.archivedAt, metadataOnly };
+      change.adopted = {
+        replacement: Boolean(change.adopted),
+        session,
+        sessionFile,
+        previous: sessionEntry.archivedAt,
+        metadataOnly,
+      };
     record.archivedAt = change ? change.archivedAt : sessionEntry.archivedAt;
     record.metadataOnly = metadataOnly && Boolean(record.archivedAt);
     record.config = deriveSessionConfig(session.sessionManager);
@@ -3616,8 +3627,21 @@ export class SessionSupervisor {
             record.sessionFile !== queued.sessionFile
           )
             return;
+          if (event.type === "runCompleted") {
+            // A later turn owns the current usage, preview and outcome. Keep
+            // this run intact, even if a listener reopened the thread.
+            const snapshot = {
+              ...event.snapshot,
+              workspace: { ...current.workspace },
+              title: current.title.trim() || deriveWorkspaceTitle(current.workspace),
+            };
+            if (current.archivedAt === undefined) delete snapshot.archivedAt;
+            else snapshot.archivedAt = current.archivedAt;
+            await listener({ ...event, snapshot });
+            return;
+          }
           if (
-            (event.type === "sessionUpdated" || event.type === "runCompleted") &&
+            event.type === "sessionUpdated" &&
             (current !== record ||
               current.closed ||
               current.session !== queued.session ||
@@ -3826,16 +3850,11 @@ export class SessionSupervisor {
   }
 
   private finishDeferredRetirement(record: ManagedSessionRecord, session: AgentSession) {
-    const archivedAt = this.deferredRetirements.get(session);
-    if (
-      archivedAt === undefined ||
-      record.runtimeMutations ||
-      record.reloadPending ||
-      record.reloadInFlight
-    )
+    const pending = this.deferredRetirements.get(session);
+    if (!pending || record.runtimeMutations || record.reloadPending || record.reloadInFlight)
       return;
     this.deferredRetirements.delete(session);
-    return this.retireArchivedRuntime(record, session, archivedAt);
+    return this.retireArchivedRuntime(record, session, pending.archivedAt, pending.reason);
   }
 
   // Archiving working threads still only hides them. In particular, never abort a
@@ -3845,9 +3864,11 @@ export class SessionSupervisor {
     record: ManagedSessionRecord,
     session: AgentSession | undefined,
     archivedAt: string,
+    reason: "archive" | "metadata" = "archive",
   ): Promise<void> {
     if (
       !session ||
+      (reason === "metadata" && !record.metadataOnly) ||
       record.session !== session ||
       !record.runtime ||
       !record.sessionFile ||
@@ -3857,8 +3878,9 @@ export class SessionSupervisor {
       return;
     }
     if (record.runtimeMutations > 0 || record.reloadPending || record.reloadInFlight) {
-      // The last writer rechecks the same runtime and archive, even on failure.
-      this.deferredRetirements.set(session, archivedAt);
+      // An explicit open cancels a metadata borrow, never an actual archive.
+      if (reason === "archive" || !this.deferredRetirements.has(session))
+        this.deferredRetirements.set(session, { archivedAt, reason });
       return;
     }
     if (record.bindingExtensions || hasArchiveWork(record, session, true)) return;
@@ -3867,7 +3889,7 @@ export class SessionSupervisor {
       // Removal drains runtime work. Never make that work wait on removal.
       // A successful removal owns disposal. On failure recheck the same archive.
       void removing
-        .catch(() => this.retireArchivedRuntime(record, session, archivedAt))
+        .catch(() => this.retireArchivedRuntime(record, session, archivedAt, reason))
         .catch(() => console.warn("[pi-sdk-driver] Could not retire an archived thread."));
       return;
     }
@@ -3959,16 +3981,6 @@ export class SessionSupervisor {
         // catalog. Merge only the archive flag into the current entry.
         if (!record || retired) {
           if (!entry) throw new Error(`Session ${key} is not in the catalog.`);
-          // A never-opened catalog entry may have no file or use a legacy
-          // store. A retired runtime must never fall back to a stale upsert.
-          if (!retired && !this.catalogs.sessions.setArchivedAtForFile) {
-            if (entry.archivedAt === archivedAt) return;
-            const next = { ...entry };
-            if (archivedAt === undefined) delete next.archivedAt;
-            else next.archivedAt = archivedAt;
-            await this.catalogs.sessions.upsertSession(next);
-            return;
-          }
           if (retired && (!entry.sessionFilePath || record?.sessionFile !== entry.sessionFilePath))
             throw new Error("The archived thread changed in the catalog.");
           if (
@@ -3976,17 +3988,29 @@ export class SessionSupervisor {
             (record.closed ? record.retiredSelection !== retired : record.archivedAt !== archivedAt)
           )
             return;
-          const current = await this.catalogs.sessions.setArchivedAtForFile?.(
-            sessionRef,
-            entry.sessionFilePath,
-            archivedAt,
-          );
+          // A never-opened catalog entry may have no file or use a legacy
+          // store. A retired runtime must never fall back to a stale upsert.
+          let current;
+          if (!retired && !this.catalogs.sessions.setArchivedAtForFile) {
+            if (entry.archivedAt === archivedAt) return;
+            current = { ...entry };
+            if (archivedAt === undefined) delete current.archivedAt;
+            else current.archivedAt = archivedAt;
+            await this.catalogs.sessions.upsertSession(current);
+          } else {
+            current = await this.catalogs.sessions.setArchivedAtForFile?.(
+              sessionRef,
+              entry.sessionFilePath,
+              archivedAt,
+            );
+          }
           if (this.coldArchiveWrites.get(key) !== intent) return;
           if (!current)
             throw new Error("The catalog could not update this archived thread safely.");
+          record = this.records.get(key);
           if (!record) return;
           if (record.closed) {
-            if (record.retiredSelection !== retired) return;
+            if (!retired || record.retiredSelection !== retired) return;
             // The catalog can carry another writer's reply or Stop, but it
             // cannot tell us that reply's outcome. Let Pi supply it on open.
             if (
@@ -3998,6 +4022,18 @@ export class SessionSupervisor {
               delete record.retiredOutcome;
             applyCatalogFields(record, current);
             record.archivedAt = archivedAt;
+          } else {
+            // A cold open can adopt this request during the catalog write.
+            // Retire only that runtime, never a replacement under the same key.
+            const adopted = intent.adopted;
+            if (
+              !adopted ||
+              adopted.replacement ||
+              record.session !== adopted.session ||
+              record.sessionFile !== adopted.sessionFile ||
+              record.sessionFile !== current.sessionFilePath
+            )
+              return;
           }
           if (record.archivedAt === archivedAt) {
             const session = record.session;
@@ -4040,7 +4076,8 @@ export class SessionSupervisor {
     record.archivedAt = archivedAt;
     await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
-    if (archivedAt) await this.retireArchivedRuntime(record, session, archivedAt);
+    if (archivedAt && !intent.adopted?.replacement)
+      await this.retireArchivedRuntime(record, session, archivedAt);
   }
 }
 

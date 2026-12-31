@@ -1509,6 +1509,75 @@ for (const intent of [
   );
 }
 
+for (const phase of ["commit", "legacy commit", "restore", "replace"]) {
+  await test(
+    `cold archive retires only the original adopted runtime (${phase})`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      await retire(h);
+      await h.driver.unarchiveSession(h.ref);
+      const driver = h.restartedDriver(storage);
+      const writing = gate(),
+        resume = gate();
+      const pause = async <T,>(write: Promise<T>) => {
+        const result = await write;
+        writing.release();
+        await resume.promise;
+        return result;
+      };
+      if (phase === "legacy commit") {
+        Object.defineProperty(storage.sessions, "setArchivedAtForFile", { value: undefined });
+        const upsert = storage.sessions.upsertSession;
+        t.mock.method(
+          storage.sessions,
+          "upsertSession",
+          (entry: Parameters<typeof upsert>[0]) => pause(upsert(entry)),
+          { times: 1 },
+        );
+      } else {
+        const set = storage.sessions.setArchivedAtForFile;
+        t.mock.method(
+          storage.sessions,
+          "setArchivedAtForFile",
+          (...args: Parameters<typeof set>) => pause(set(...args)),
+          { times: 1 },
+        );
+      }
+      const restore = phase === "restore";
+      const archiving = driver.archiveSession(h.ref);
+      try {
+        await writing.promise;
+        assert.ok((await driver.openSession(h.ref)).archivedAt);
+        if (restore) await driver.unarchiveSession(h.ref);
+        if (phase === "replace") {
+          await driver.closeSession(h.ref);
+          assert.ok((await driver.openSession(h.ref)).archivedAt);
+        }
+      } finally {
+        resume.release();
+        await archiving;
+      }
+      const { supervisor } = driver as unknown as {
+        supervisor: { records: Map<string, { archiveShutdown?: Promise<void> }> };
+      };
+      await [...supervisor.records.values()][0]?.archiveShutdown;
+      const entry = await storage.sessions.getSession(h.ref);
+      assert.equal(Boolean(entry?.archivedAt), !restore);
+      assert.ok(entry?.sessionFilePath);
+      const lease = entry.sessionFilePath + ".lease";
+      if (restore || phase === "replace") await files.access(lease);
+      else await assert.rejects(files.access(lease), { code: "ENOENT" });
+    },
+  );
+}
+
 for (const unavailable of ["", "provider", "credentials"]) {
   await test(
     `an archived blank thread retains the exact model and thinking level${unavailable ? ` without ${unavailable}` : ""}`,
@@ -1977,6 +2046,61 @@ for (const phase of ["replacement", "changed file"]) {
     },
   );
 }
+
+await test(
+  "delayed completion keeps original run facts after a newer failed run",
+  { timeout: 15_000 },
+  async (t) => {
+    let first = true;
+    const h = await fixture(t, (model) =>
+      first ? response(model, "First reply") : response(model, "", "Later failure"),
+    );
+    const entered = gate(),
+      resume = gate();
+    t.after(
+      h.driver.subscribe(h.ref, async (event) => {
+        if (event.type === "runCompleted") {
+          entered.release();
+          await resume.promise;
+        }
+      }),
+    );
+    const seen: SessionDriverEvent[] = [];
+    t.after(
+      h.driver.subscribe(h.ref, (event) => {
+        seen.push(event);
+      }),
+    );
+    try {
+      await h.driver.sendUserMessage(h.ref, { text: "First" });
+      await entered.promise;
+      await retire(h);
+      await h.driver.openSession(h.ref);
+      await h.driver.renameSession(h.ref, "Current title");
+      first = false;
+      await h.driver.sendUserMessage(h.ref, { text: "Second" });
+      await retire(h);
+    } finally {
+      resume.release();
+    }
+    await h.until(() => h.failures().length === 1);
+    const original = h.completions()[0]!;
+    assert.ok(original.snapshot.usage?.totals);
+    const late = seen.find((event) => event.type === "runCompleted");
+    const { sessions } = await h.driver.listSessions(h.ref.workspaceId);
+    const current = sessions.find((item) => item.sessionRef.sessionId === h.ref.sessionId);
+    assert.ok(current?.archivedAt);
+    assert.equal(current.status, "failed");
+    assert.deepEqual(late, {
+      ...original,
+      snapshot: {
+        ...original.snapshot,
+        title: "Current title",
+        archivedAt: current.archivedAt,
+      },
+    });
+  },
+);
 
 for (const phase of ["retire", "reopen", "during completion", "switch"]) {
   await test(
@@ -2924,6 +3048,53 @@ for (const race of ["archive", "close", "archive then close", "archive then remo
         assert.deepEqual(calls, []);
         assert.equal(starts, 1, "no stale reopen");
       }
+    },
+  );
+}
+
+for (const action of ["none", "open", "archive then open"]) {
+  await test(
+    `overlapping metadata borrows retire only as requested after ${action}`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      let shutdowns = 0;
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        (pi) =>
+          pi.on("session_shutdown", () => {
+            shutdowns++;
+          }),
+        (catalog) => (storage = catalog),
+      );
+      await retire(h);
+      const writing = gate(),
+        resume = gate();
+      const save = storage.setSessionFile.bind(storage);
+      t.mock.method(
+        storage,
+        "setSessionFile",
+        async (...args: Parameters<typeof save>) => {
+          await save(...args);
+          writing.release();
+          await resume.promise;
+        },
+        { times: 1 },
+      );
+      const rename = h.driver.renameSession(h.ref, "Overlapping rename");
+      try {
+        await writing.promise;
+        if (action === "archive then open") await h.driver.archiveSession(h.ref);
+        await h.driver.getSessionTree(h.ref);
+        if (action !== "none") assert.ok((await h.driver.openSession(h.ref)).archivedAt);
+        assert.equal(shutdowns, 1);
+      } finally {
+        resume.release();
+        await rename;
+      }
+      await h.driver.openSession(h.ref);
+      assert.equal(shutdowns, action === "open" ? 1 : 2);
     },
   );
 }
