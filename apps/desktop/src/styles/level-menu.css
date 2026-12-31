@@ -140,7 +140,8 @@
   cursor: default;
 }
 
-.level-menu__name {
+.level-menu__name,
+.drive-step__title {
   color: var(--text-strong);
   font-size: 13px;
   font-weight: var(--font-medium);
@@ -150,13 +151,18 @@
   color: var(--muted);
 }
 
-.level-menu__step {
+/* The step before Drive, in the menu and under the levels in Settings and Setup. */
+.drive-step {
   display: grid;
   gap: 8px;
   padding: 8px 10px;
 }
 
-.level-menu__answers {
+.drive-step p {
+  margin: 0;
+}
+
+.drive-step__answers {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;

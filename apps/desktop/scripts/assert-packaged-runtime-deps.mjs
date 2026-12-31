@@ -7,8 +7,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
-import { requireScreenHelper } from "./build-screen-helper.mjs";
+import { driverArchive } from "./build-screen-helper.mjs";
 import { assertFuses } from "./electron-fuses.mjs";
+import { assertPackedScreenHelper } from "./packed-screen-helper.mjs";
 
 const requiredPackages = [
   // Keep packaging-sensitive runtime transitive deps explicit; electron-builder
@@ -181,7 +182,7 @@ if (notificationHelperPath && !existsSync(notificationHelperPath)) {
 }
 
 if (packagePlatform === "darwin") {
-  requireScreenHelper(
+  await assertPackedScreenHelper(
     path.join(
       releaseDir,
       "mac-arm64",
@@ -190,6 +191,7 @@ if (packagePlatform === "darwin") {
       "Helpers",
       "Mahoraga Screen.app",
     ),
+    await driverArchive(),
   );
 }
 await assertFuses(resolveAppPath(asarPath, packagePlatform), packagePlatform);

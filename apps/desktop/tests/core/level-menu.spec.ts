@@ -323,6 +323,7 @@ test("no key or click meant for something else picks a level", async () => {
       await window.keyboard.press("Tab");
       await expect(menu.keep("Look")).toBeFocused();
       await window.keyboard.press("Shift+Tab");
+      await expect(menu.confirm).toBeEnabled();
       await window.keyboard.press("Enter");
       await expect(menu.button).toHaveText("Drive: acts on its own");
       await expect(menu.root).toHaveCount(0);

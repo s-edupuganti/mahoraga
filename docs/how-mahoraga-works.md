@@ -69,6 +69,12 @@ So the packed helper refuses a run from source. `node apps/desktop/scripts/build
 
 `apps/desktop/tests/core/mahoraga-mvp-walkthrough.spec.ts` walks through the whole product in one thread, with a stand-in model and a stand-in Freefall. It is the best place to see the parts working together.
 
+## The screen helper in the package
+
+The helper is `Contents/Helpers/Mahoraga Screen.app` in the packed app, with the pinned driver inside. It is built for macOS 15.4 and later, and `resources/screen-helper.Info.plist` is the only place with that number. macOS does not stop Mahoraga from starting it on an older one, but the helper's check of who started it gets no answer there.
+
+The builds we install are signed without a certificate, so macOS can tell an app only by its exact contents. It files Screen Recording under Mahoraga, which changes with every update, so expect to allow that again each time. App control is filed under the helper, which stays the same until the helper or its driver changes. We have not tried this yet. Builds signed with one certificate kept both permissions when a newer one took the place of the older.
+
 ## Bringing in pi-gui's changes
 
 Our history contains pi-gui's, so its later commits can be merged. `AGENTS.md` has the steps. This is why pi-gui's package names, folders and docs stay where they are: renaming them would make every import a conflict.

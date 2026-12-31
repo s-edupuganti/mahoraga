@@ -10,6 +10,7 @@ import {
   makeWorkspace,
   seedAgentDir,
 } from "../helpers/electron-app";
+import { levelsIn } from "../helpers/levels";
 import { filesAskedFor, scriptedApp } from "../helpers/scripted-app";
 import type { ScriptedChatRequest, ScriptedReply } from "../helpers/scripted-openai-server";
 
@@ -217,6 +218,9 @@ test("first-launch setup shows the level and saves a new choice", async () => {
     const setup = window.getByTestId("setup");
     const inSetup = setup.getByRole("radiogroup", { name: "Permission level" });
     await expect(inSetup.getByRole("radio", { name: "Drive" })).toBeChecked();
+    // A first start begins there, and does not ask about it once more.
+    const { step } = levelsIn(setup);
+    await expect(step).toHaveCount(0);
     const note = setup.getByTestId("setup-level-note");
     await expect(note).toContainText("checks commands and tool names");
     await expect(note).toContainText("can miss actions inside scripts");
@@ -228,6 +232,10 @@ test("first-launch setup shows the level and saves a new choice", async () => {
     await window.screenshot({ path: test.info().outputPath("setup-start.png") });
     await inSetup.getByRole("radio", { name: "Point" }).click();
     await expect(inSetup.getByRole("radio", { name: "Point" })).toBeChecked();
+    await expect(note).toHaveCount(0);
+    await expect(start).toContainText("starts at “Point: asks before any change”");
+    await inSetup.getByRole("radio", { name: "Drive" }).click();
+    await expect(step).toBeVisible();
     await expect(note).toHaveCount(0);
     await expect(start).toContainText("starts at “Point: asks before any change”");
     await setup.getByRole("button", { name: "Skip for now" }).click();
