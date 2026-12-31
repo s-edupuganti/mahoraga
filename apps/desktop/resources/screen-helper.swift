@@ -24,7 +24,7 @@ struct ProcessIdentifiers {
 
 let processIdentifiersFlavor = Int32(17)
 let setApartMarker = "MAHORAGA_SCREEN_SET_APART"
-var driverPid = pid_t(0)
+var mahoragaWatch: DispatchSourceProcess?
 
 func fail(_ message: String, _ code: Int32) -> Never {
     FileHandle.standardError.write(Data("mahoraga-screen: \(message)\n".utf8))
@@ -79,10 +79,11 @@ func place(of code: SecStaticCode?) -> URL? {
 
 /// What must be true for a command to be taken. Every other case ends in `refuse`, also the one in
 /// which macOS gives no answer.
-func requireMahoraga(at connection: Int32, _ own: String, _ identity: String) {
+func requireMahoraga(at connection: Int32, _ own: String, _ identity: String) -> pid_t {
     let other = otherEnd(of: connection)
     requireStarter(other)
     requireMainProgram(of: mahoraga(of: own, identity), other)
+    return audit_token_to_pid(other)
 }
 
 /// Whoever is at the other end is the one who sends the commands. Only a local socket, which is
@@ -217,7 +218,13 @@ func mahoraga(of own: String, _ identity: String) -> Mahoraga {
 }
 #endif
 
-func start(_ path: String, _ arguments: [String], setApart: Bool) -> (error: Int32, pid: pid_t) {
+func start(
+    _ path: String, _ arguments: [String], setApart: Bool, input: Int32 = STDIN_FILENO
+) -> (error: Int32, pid: pid_t) {
+    var files: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&files)
+    defer { posix_spawn_file_actions_destroy(&files) }
+    posix_spawn_file_actions_adddup2(&files, input, STDIN_FILENO)
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)
     defer { posix_spawnattr_destroy(&attributes) }
@@ -229,11 +236,41 @@ func start(_ path: String, _ arguments: [String], setApart: Bool) -> (error: Int
     var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
     defer { argv.forEach { free($0) } }
     var pid = pid_t(0)
-    let error = posix_spawn(&pid, path, nil, &attributes, &argv, environ)
+    let error = posix_spawn(&pid, path, &files, &attributes, &argv, environ)
     return (error, pid)
 }
 
-func runDriver(_ own: String, _ identity: String) -> Never {
+/// The helper and the driver are a process group of their own.
+func endBoth() -> Never {
+    kill(0, SIGKILL)
+    _exit(137)
+}
+
+func isCancel(_ line: String) -> Bool {
+    let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+    return message?["method"] as? String == "notifications/cancelled"
+}
+
+/// The driver reads nothing while it works, so it cannot hear that a step was cancelled or that
+/// Mahoraga is gone. The helper hears it, and ends both.
+func passOn(from mahoraga: pid_t, to driver: FileHandle) {
+    let watch = DispatchSource.makeProcessSource(
+        identifier: mahoraga, eventMask: .exit, queue: .global())
+    watch.setEventHandler { endBoth() }
+    watch.activate()
+    mahoragaWatch = watch
+    // Writing waits while the driver works and the pipe is full. Reading may not.
+    let writing = DispatchQueue(label: "commands")
+    Thread.detachNewThread {
+        while let line = readLine(strippingNewline: false) {
+            if isCancel(line) { endBoth() }
+            writing.async { try? driver.write(contentsOf: Data(line.utf8)) }
+        }
+        writing.async { try? driver.close() }
+    }
+}
+
+func runDriver(_ own: String, _ identity: String, for mahoraga: pid_t) -> Never {
     let driver = URL(fileURLWithPath: own).deletingLastPathComponent()
         .appendingPathComponent("cua-driver").path
     for name in ProcessInfo.processInfo.environment.keys where name.hasPrefix("CUA_") {
@@ -244,20 +281,27 @@ func runDriver(_ own: String, _ identity: String) -> Never {
     setenv("CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT", "1", 1)
     setenv("DO_NOT_TRACK", "1", 1)
     setenv("CUA_TELEMETRY", "0", 1)
-    for number in [SIGTERM, SIGINT, SIGHUP] {
-        signal(number) { received in
-            if driverPid > 0 { kill(driverPid, received) } else { _exit(128 + received) }
-        }
+    // Pi starts the helper as the first of a group. Setup starts it inside Mahoraga's own.
+    guard setpgid(0, 0) == 0 || getpgrp() == getpid() else {
+        fail("could not get a process group of its own", 71)
     }
+    for number in [SIGTERM, SIGINT, SIGHUP] { signal(number) { _ in endBoth() } }
+    var commands: [Int32] = [0, 0]
+    guard pipe(&commands) == 0 else {
+        fail("could not make a way to the driver: \(String(cString: strerror(errno)))", 71)
+    }
+    for end in commands { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
     let started = start(
         driver,
         ["cua-driver", "mcp", "--embedded", "--direct", "--host-bundle-id", identity],
-        setApart: false
+        setApart: false, input: commands[0]
     )
     if started.error != 0 {
         fail("could not start the driver: \(String(cString: strerror(started.error)))", 71)
     }
-    driverPid = started.pid
+    close(commands[0])
+    signal(SIGPIPE, SIG_IGN)
+    passOn(from: mahoraga, to: FileHandle(fileDescriptor: commands[1]))
     var status = Int32(0)
     while waitpid(started.pid, &status, 0) == -1 {
         if errno != EINTR { fail("lost the driver", 71) }
@@ -278,7 +322,7 @@ if responsibility_get_pid_responsible_for_pid(getpid()) != getpid() {
 unsetenv(setApartMarker)
 
 guard let identity = Bundle.main.bundleIdentifier else { fail("is not inside its app", 78) }
-requireMahoraga(at: STDIN_FILENO, own, identity)
+let mahoraga = requireMahoraga(at: STDIN_FILENO, own, identity)
 
 func usage() -> Never {
     fail("usage: mahoraga-screen mcp | request, and then control or screen on its connection", 64)
@@ -286,8 +330,8 @@ func usage() -> Never {
 
 switch Array(CommandLine.arguments.dropFirst()) {
 case ["mcp"]:
-    // The driver reads its commands from the connection that was just checked.
-    runDriver(own, identity)
+    // The commands come from the connection that was just checked, and only from there.
+    runDriver(own, identity, for: mahoraga)
 case ["request"]:
     switch readLine() {
     case "control":
