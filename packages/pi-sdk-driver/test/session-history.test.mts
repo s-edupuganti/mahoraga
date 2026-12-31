@@ -324,6 +324,8 @@ for (const version of [1, 2] as const) {
       const chat = older(version);
       if (damaged) chat.damage("two!", (line) => line.slice(0, line.indexOf('"message":') + 30));
       const original = readFileSync(chat.file);
+      // What a kill in the middle of an earlier try leaves behind.
+      writeFileSync(`${chat.file}.new`, '{"type":"sess');
       const viewed = await viewSession(chat.file);
       const manager = await openSession(chat.file);
       const shown = forPerson(manager);

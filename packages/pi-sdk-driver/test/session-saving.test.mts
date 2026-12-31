@@ -85,10 +85,13 @@ await test("while the disk stays full every entry waits, and none is written twi
   manager.appendMessage(user("one"));
   const length = readFileSync(file, "utf8").trim().split("\n").at(-1)!.length;
   const words = ["two", "three", "four", "five", "six"];
-  for (const word of words) {
+  for (const [index, word] of words.entries()) {
     // Each try has room for one of those that wait and half of the next one.
     disk.room = word === "two" ? length / 2 : length * 1.5;
     assert.throws(() => manager.appendMessage(user(word)), noRoom);
+    // If the app were killed now, the file would hold the start of the thread without a gap.
+    disk.room = Infinity;
+    assert.deepEqual(inFile(file).texts, ["one", ...words].slice(0, index + 1));
   }
   disk.room = Infinity;
   manager.appendMessage(user("seven"));
