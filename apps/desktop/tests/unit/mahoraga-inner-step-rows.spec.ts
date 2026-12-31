@@ -71,7 +71,7 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
       input,
     };
     const gate = await emit("tool_call", step);
-    if (tool === "act") expect(gate).toBeUndefined();
+    if (tool === "act" || tool === "point") expect(gate).toBeUndefined();
     const result = {
       content: reply.map((text) => ({ type: "text", text })),
       details: { server: "freefall" },
@@ -121,10 +121,14 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
 test("a screen step a script ran reads the same after the thread is reopened", async () => {
   const denied = "click 90 90 (denied: risk 1.00 (not confirmed))";
   const { live, reopened } = await runScript([
-    act(["click 1 1"]),
+    act(["click 1 1"], ["click 1 1 (ok)"]),
     look("guide"),
     act(["point 10 20"]),
-    { tool: "point", input: { instruction: "Show Export" }, reply: ["point 1 2 (ok)"] },
+    {
+      tool: "point",
+      input: { instruction: "Show Export" },
+      reply: ['point "Show Export" (refused: guide mode never acts)'],
+    },
     look("drive"),
     act(["click 10 20"]),
     act(['type "hi"'], ['type "hi" (ok)']),
@@ -141,7 +145,7 @@ test("a screen step a script ran reads the same after the thread is reopened", a
     ["Screen step: click 1 1", MAYBE],
     ["Looked at the screen", undefined],
     ["Screen step: point 10 20", undefined],
-    ["Pointed: Show Export", undefined],
+    ["Not done: Show Export", undefined],
     ["Looked at the screen", undefined],
     ["Clicked: click 10 20", ACTS],
     ['Acted: type "hi"', ACTS],
@@ -150,6 +154,18 @@ test("a screen step a script ran reads the same after the thread is reopened", a
     ["Screen step: click 5 5", ACTS],
     // Freefall may be back in another mode by now.
     ["Started a screen task: Export the chart", MAYBE],
+  ]);
+  expect(reopened).toEqual(live);
+});
+
+test("a legacy pointing row keeps its Guide wording without authorizing another action", async () => {
+  const { live, reopened } = await runScript([
+    look("guide"),
+    { tool: "point", input: { instruction: "Show Export" }, reply: ["point 1 2 (ok)"] },
+  ]);
+  expect(live).toEqual([
+    ["Looked at the screen", undefined],
+    ["Pointed: Show Export", undefined],
   ]);
   expect(reopened).toEqual(live);
 });

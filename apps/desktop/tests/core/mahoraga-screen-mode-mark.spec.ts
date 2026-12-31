@@ -156,6 +156,13 @@ test("a screen step is worded and marked by the mode it ran in and what Freefall
       const composer = window.getByTestId("composer");
       await composer.fill("Show me, then do it.");
       await composer.press("Enter");
+      // The last batch repeats the target of a denied click. This scripted
+      // reply did not establish delivery. Only that batch should ask again.
+      const question = window.getByTestId("extension-dialog");
+      await expect(question).toContainText("may repeat");
+      await expect(question).toContainText("click 10 20; click 90 90; click 30 40");
+      await expect(question).toContainText("this one step");
+      await question.getByTestId("extension-dialog-confirm").click();
       await expectMarks(window);
     } finally {
       await firstRun.close();
