@@ -2248,25 +2248,66 @@ export async function crashWindow(harness: DesktopHarness, windowId = 1): Promis
 }
 
 /**
- * Runs a script in a window through main, because Playwright gives up on a page that crashed.
- * Undefined while there is no page, and when the page went before it could answer.
+ * Runs a script in a window once, through main, because Playwright gives up on a page that crashed.
+ * Says "no page" without running it, and "lost" if the page went before it answered. It has no
+ * time limit: a script that is only late can still do its work.
  */
-export function runInWindow<T>(
+async function evaluateInWindow<T>(
+  harness: DesktopHarness,
+  script: string,
+  windowId: number,
+): Promise<{ readonly answer: T } | "no page" | "lost"> {
+  return harness.electronApp.evaluate(
+    async ({ BrowserWindow }, [id, code]) => {
+      const { webContents } = BrowserWindow.fromId(id)!;
+      if (webContents.isCrashed() || webContents.isLoadingMainFrame()) return "no page";
+      return new Promise<{ readonly answer: unknown } | "lost">((resolve, reject) => {
+        const lost = () => {
+          watch("off");
+          resolve("lost");
+        };
+        // Until `did-navigate` tells of another page, this one can still answer.
+        const watch = (how: "on" | "off") => {
+          webContents[how]("render-process-gone", lost);
+          webContents[how]("did-navigate", lost);
+          webContents[how]("destroyed", lost);
+        };
+        watch("on");
+        webContents
+          .executeJavaScript(code, true)
+          .then((answer: unknown) => resolve({ answer }), reject)
+          .finally(() => watch("off"));
+      });
+    },
+    [windowId, script] as const,
+  ) as Promise<{ readonly answer: T } | "no page" | "lost">;
+}
+
+/**
+ * What a script reads in a window, or undefined while there is no page to ask. Tests ask again and
+ * again, so it must not change anything: use `actInWindow` for that.
+ */
+export async function readInWindow<T>(
   harness: DesktopHarness,
   script: string,
   windowId = 1,
 ): Promise<T | undefined> {
-  return harness.electronApp.evaluate(
-    async ({ BrowserWindow }, [id, code]) => {
-      const { webContents } = BrowserWindow.fromId(id)!;
-      if (webContents.isCrashed() || webContents.isLoadingMainFrame()) return undefined;
-      return Promise.race([
-        webContents.executeJavaScript(code, true) as Promise<unknown>,
-        new Promise((resolve) => setTimeout(resolve, 2_000)),
-      ]);
-    },
-    [windowId, script] as const,
-  ) as Promise<T | undefined>;
+  const result = await evaluateInWindow<T>(harness, script, windowId);
+  return typeof result === "string" ? undefined : result.answer;
+}
+
+/**
+ * Lets a script do something in a window, such as a click. Never call it again for the same thing:
+ * after "uncertain" the page went before it answered, so the script may have done its work.
+ */
+export async function actInWindow(
+  harness: DesktopHarness,
+  script: string,
+  windowId = 1,
+): Promise<"done" | "uncertain"> {
+  const result = await evaluateInWindow(harness, `void (${script})`, windowId);
+  if (result === "no page") throw new Error("The window has no page, so nothing was done");
+  return result === "lost" ? "uncertain" : "done";
 }
 
 export async function reloadDesktopRenderer(window: Page): Promise<void> {

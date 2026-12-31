@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { desktopCommands, desktopIpc } from "../../contracts/ipc";
 import {
+  actInWindow,
   crashWindow,
   createNamedThread,
   getDesktopState,
@@ -11,7 +12,7 @@ import {
   makeUserDataDir,
   makeWorkspace,
   pasteTinyPng,
-  runInWindow,
+  readInWindow,
   seedAgentDir,
   selectSidePanel,
   type DesktopHarness,
@@ -91,22 +92,19 @@ function windowOf(harness: DesktopHarness) {
   /** By its class, or else by its test id. */
   const one = (name: string) =>
     `document.querySelector('${name.startsWith(".") ? name : `[data-testid="${name}"]`}')`;
+  /** Asks for nothing but to read. */
+  const read = <T>(script: string) => readInWindow<T>(harness, script);
+  const act = async (script: string) => expect(await actInWindow(harness, script)).toBe("done");
   return {
-    run: (script: string) => runInWindow(harness, script),
-    text: (name: string) => runInWindow<string>(harness, `${one(name)}?.innerText ?? ""`),
-    value: (name: string) => runInWindow<string>(harness, `${one(name)}?.value ?? ""`),
-    /** Waits for the page and for the button. */
-    click: (name: string) =>
-      expect
-        .poll(
-          () =>
-            runInWindow(
-              harness,
-              `(() => { const it = ${one(name)}; it?.click(); return it !== null; })()`,
-            ),
-          { timeout: 20_000 },
-        )
-        .toBe(true),
+    read,
+    act,
+    text: (name: string) => read<string>(`${one(name)}?.innerText ?? ""`),
+    value: (name: string) => read<string>(`${one(name)}?.value ?? ""`),
+    /** Waits for the page and for the button, then clicks it once. */
+    click: async (name: string) => {
+      await expect.poll(() => read(`${one(name)} !== null`), { timeout: 20_000 }).toBe(true);
+      await act(`${one(name)}.click()`);
+    },
     crash: () => crashWindow(harness),
   };
 }
@@ -145,7 +143,7 @@ test("a crashed window comes back by itself with everything, and nothing happens
       await expect.poll(() => window.text("extension-dialog"), { timeout: 20_000 }).toBe(question);
       await expect.poll(() => window.text("transcript")).toContain(ASK);
       await expect.poll(() => window.value("composer")).toBe(DRAFT);
-      expect(await window.run(`document.querySelectorAll(".composer-attachment").length`)).toBe(1);
+      expect(await window.read(`document.querySelectorAll(".composer-attachment").length`)).toBe(1);
       await expect.poll(() => window.text("integrated-terminal")).toMatch(/kept-42[^]*away-42/);
       expect([await count(), asked()]).toEqual([0, 1]);
     });
@@ -164,7 +162,7 @@ test("a crashed window comes back by itself with everything, and nothing happens
 
     await test.step("the side panel no longer has the keys, so Close is not sent to it", async () => {
       const modifier = process.platform === "darwin" ? "meta" : "control";
-      await window.run(`document.querySelector('[data-testid="composer"]').focus()`);
+      await window.act(`document.querySelector('[data-testid="composer"]').focus()`);
       await harness.electronApp.evaluate(
         ({ BrowserWindow }, [channel, held]) => {
           const { webContents } = BrowserWindow.fromId(1)!;
@@ -198,8 +196,11 @@ test("a crashed window comes back by itself with everything, and nothing happens
       await expect
         .poll(() => window.text("shell-status-card"), { timeout: 20_000 })
         .toContain("keeps crashing");
+      // Only the card's: on Linux the window draws buttons of its own.
       expect(
-        await window.run(`[...document.querySelectorAll("button")].map((b) => b.innerText)`),
+        await window.read(
+          `[...document.querySelectorAll('[data-testid="shell-status-card"] button')].map((b) => b.innerText)`,
+        ),
       ).toEqual(["Open it again"]);
       await window.click("hydrate-retry");
       await expect
@@ -296,5 +297,57 @@ test("a crash neither closes a question nor loses an answer, and does not hold u
     });
   } finally {
     if (!closed) await close();
+  }
+});
+
+test("a click in a window is made once, also if its answer is late or never comes", async () => {
+  const { harness, close } = await openApp("one-click");
+  try {
+    await harness.firstWindow();
+    const window = windowOf(harness);
+    // Every page gets the button, also the one that comes back after the crash.
+    await harness.electronApp.evaluate(async ({ BrowserWindow }) => {
+      const { webContents } = BrowserWindow.fromId(1)!;
+      const state = { clicks: 0, crashes: false };
+      Object.assign(globalThis, { state });
+      const addButton = () =>
+        webContents.executeJavaScript(`(() => {
+          const button = document.createElement("button");
+          button.dataset.testid = "slow";
+          button.onclick = () => {
+            console.log("slow button clicked");
+            for (const end = performance.now() + 3_000; performance.now() < end; );
+          };
+          document.body.append(button);
+        })()`);
+      webContents.on("console-message", ({ message }) => {
+        if (message !== "slow button clicked") return;
+        state.clicks += 1;
+        if (state.crashes) webContents.forcefullyCrashRenderer();
+      });
+      webContents.on("did-finish-load", () => {
+        addButton().catch(console.error);
+      });
+      await addButton();
+    });
+    const state = () =>
+      harness.electronApp.evaluate(
+        () => (globalThis as unknown as { state: { clicks: number; crashes: boolean } }).state,
+      );
+
+    await window.click("slow");
+    expect((await state()).clicks).toBe(1);
+
+    await harness.electronApp.evaluate(() => {
+      (globalThis as unknown as { state: { crashes: boolean } }).state.crashes = true;
+    });
+    await expect(window.click("slow")).rejects.toThrow("uncertain");
+    await expect.poll(() => window.text("crash-notice"), { timeout: 20_000 }).not.toBe("");
+    await expect
+      .poll(() => window.read(`document.querySelector('[data-testid="slow"]') !== null`))
+      .toBe(true);
+    expect((await state()).clicks).toBe(2);
+  } finally {
+    await close();
   }
 });

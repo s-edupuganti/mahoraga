@@ -10,7 +10,7 @@ import {
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
-  runInWindow,
+  readInWindow,
   waitForWorkspaceByPath,
 } from "../helpers/electron-app";
 
@@ -154,7 +154,7 @@ test("reopens persisted folders and thread state while a saved running session k
     await expect
       .poll(
         () =>
-          runInWindow<string>(
+          readInWindow<string>(
             secondRun,
             `document.querySelector('[data-testid="transcript"]')?.innerText ?? ""`,
           ),
