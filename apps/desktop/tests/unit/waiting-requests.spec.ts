@@ -9,7 +9,7 @@ function behindSomething() {
   const done: string[] = [];
   let finish = () => {};
   const isOver = new Promise<void>((resolve) => (finish = resolve));
-  void queue.run(() => isOver);
+  queue.run(() => isOver).catch(() => undefined);
   const ask = (page: number, name: string, action = () => Promise.resolve(name)) =>
     waiting.add(page, (begin) =>
       queue.run(() => {
