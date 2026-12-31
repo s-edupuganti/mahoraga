@@ -168,7 +168,7 @@ await test(
         await driver.cancelCurrentRun(ref);
       }
       await sent;
-      await until(() => calls.every(([id]) => live.has(id) || id === "fine"));
+      await until(() => calls.every(([id]) => live.has(id) || id === "fine" || id === "after"));
     };
     const push = { command: "echo pushed", ask: "wait" };
     await run([["question", "bash", push]], true);
@@ -178,6 +178,14 @@ await test(
       [
         ["ahead", "slow", { id: "ahead" }],
         ["second", "bash", push],
+      ],
+      true,
+    );
+    // Pi never comes to the second of these, so it has no result at all.
+    await run(
+      [
+        ["first", "bash", push],
+        ["after", "bash", push],
       ],
       true,
     );
@@ -197,6 +205,7 @@ await test(
       running: true,
       ahead: false,
       second: false,
+      first: false,
       refused: false,
       invalid: false,
       missing: false,
@@ -213,7 +222,9 @@ await test(
       // Pi saves of a nested call only its words and a time that includes the question.
       assert.equal(words.get(id)?.started, id === "script/1" ? undefined : started, id);
     }
-    for (const id of ["question", "running", "ahead", "second", "script/1"])
+    assert.ok(words.has("after"));
+    assert.equal(words.get("after")?.started, undefined);
+    for (const id of ["question", "running", "ahead", "second", "first", "script/1"])
       assert.equal(words.get(id)?.text, STOPPED, id);
     assert.equal(
       saved.some(

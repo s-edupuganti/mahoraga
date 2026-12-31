@@ -25,6 +25,7 @@ const failed = (text: string, started?: boolean) => ({
 const STEPS = [
   ["a push", "bash", { command: "git push" }, "Publishes commits"],
   ["a delete", "bash", { command: "rm -rf build" }, "Deletes files"],
+  ["a new file", "write", { path: "a.txt", content: "a" }, undefined],
   ["a click", screen("act"), { lines: ["click 1 2"] }, "May have acted in a live app"],
   ["a whole task", screen("run_task"), { text: "Pay" }, "May have acted in a live app"],
   ["a combined step", "screen_do", { lines: ["click 1 2"] }, "May have acted in a live app"],
