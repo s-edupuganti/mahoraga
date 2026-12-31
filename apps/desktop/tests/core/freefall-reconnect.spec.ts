@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -20,6 +20,8 @@ import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/freefall-reconnect");
 const SCREEN_TOOL = "mcp__freefall__write_marker";
 const WITHOUT = "I have no screen tools.";
+const PORTS = [8765, 8766, 8767] as const;
+type Port = (typeof PORTS)[number];
 /** Shows the test which tools the chat would offer next, so it never has to ask the model. */
 const SHOW_TOOLS = `export default (pi) => {
   pi.on("session_start", () => {
@@ -41,6 +43,17 @@ test("an open chat follows Freefall to another port and through a restart, and s
     mcp: ["record-tools"],
     port: 8766,
   });
+  // Each connection answers only once the test lets it, and leaves its marks under its own port.
+  const marks = (port: Port | "$FREEFALL_PORT") => `${freefall.markerDir}-${port}`;
+  const held = (port: Port | "$FREEFALL_PORT") => `${marks(port)}-held`;
+  const tools = join(freefall.appPath, "Contents/Resources/brain/python/bin/python3");
+  const start = `while [ -e "${held("$FREEFALL_PORT")}" ]; do sleep 0.02; done\nexec`;
+  const script = await readFile(tools, "utf8");
+  await writeFile(
+    tools,
+    script.replace(freefall.markerDir, marks("$FREEFALL_PORT")).replace("exec", start),
+  );
+  for (const port of PORTS) await writeFile(held(port), "");
   await freefall.allow();
   await freefall.leaveStale(8765);
   const app = freefall.keepRunning();
@@ -106,31 +119,37 @@ test("an open chat follows Freefall to another port and through a restart, and s
       harness.electronApp.evaluate(
         () => (globalThis as { chatTools?: () => string[] }).chatTools?.() ?? [],
       );
-    const screenIsOn = async (port: number) => {
-      await expect
-        .poll(async () => (await freefall.toolPorts()).at(-1), { timeout: 20_000 })
-        .toBe(String(port));
-      await expect.poll(chatTools, { timeout: 20_000 }).toContain(SCREEN_TOOL);
-    };
     // A request that ends with a tool's result goes on with the same turn.
     const requestsAfter = (role: "user" | "tool") =>
       server.requests.filter(
         ({ toolNames, messages }) => toolNames.includes("bash") && messages.at(-1)?.role === role,
       );
     const sent: string[] = [];
-    /** Every message sent so far was one turn, and the screen was used this often. */
-    const expectOnce = async (uses: number) => {
+    /** Every message sent so far was one turn, and these connections used the screen, once each. */
+    const expectOnce = async (...ports: readonly Port[]) => {
       expect(requestsAfter("user").map(({ messages }) => messages.at(-1)?.content)).toEqual(sent);
-      const calls = await readFile(join(freefall.markerDir, "tools.txt"), "utf8").catch(() => "");
-      expect(calls).toBe("write_marker\n".repeat(uses));
+      for (const port of PORTS) {
+        const calls = await readFile(join(marks(port), "tools.txt"), "utf8").catch(() => "");
+        expect(calls, `port ${port}`).toBe(ports.includes(port) ? "write_marker\n" : "");
+      }
     };
-    const sendDraft = async (draft: string, usesBefore: number) => {
+    /** Until this connection answers the chat has no screen, so the screen it gets is from there. */
+    const connect = async (port: Port, ...usedBefore: readonly Port[]) => {
+      await expect
+        .poll(async () => (await freefall.toolPorts()).at(-1), { timeout: 20_000 })
+        .toBe(String(port));
+      expect(await chatTools()).not.toContain(SCREEN_TOOL);
+      await expectOnce(...usedBefore);
+      await rm(held(port));
+      await expect.poll(chatTools, { timeout: 20_000 }).toContain(SCREEN_TOOL);
+    };
+    const sendDraft = async (draft: string, ...usedBefore: readonly Port[]) => {
       await expect(composer).toHaveValue(draft);
-      await expectOnce(usesBefore);
+      await expectOnce(...usedBefore);
       await composer.press("Enter");
       sent.push(draft);
     };
-    const answered = async (text: string, uses: number) => {
+    const answered = async (text: string, ...used: readonly Port[]) => {
       await expect(transcript).toContainText(text);
       // A message sent twice waits in the queue of the first one's run.
       await expect
@@ -143,28 +162,28 @@ test("an open chat follows Freefall to another port and through a restart, and s
           ];
         })
         .toEqual(["idle", 0]);
-      await expectOnce(uses);
+      await expectOnce(...used);
     };
 
     await test.step("a Freefall that is not on its usual port is found, past a dead socket", async () => {
-      await screenIsOn(8766);
+      await connect(8766);
       expect(await freefall.toolPorts()).not.toContain("8765");
       await composer.fill("First message");
-      await sendDraft("First message", 0);
+      await sendDraft("First message");
       await expect.poll(() => requestsAfter("tool").length).toBe(1);
-      await expectOnce(1);
+      await expectOnce(8766);
     });
 
     await test.step("the same chat follows it to a new port, while a reply is late", async () => {
       await composer.fill("On the new port");
       await freefall.moveTo(8767);
-      await screenIsOn(8767);
+      await connect(8767, 8766);
       await expect(transcript).not.toContainText("Screen said");
-      await expectOnce(1);
+      await expectOnce(8766);
       letReply();
-      await answered("Screen said: wrote First message", 1);
-      await sendDraft("On the new port", 1);
-      await answered("Screen said: wrote On the new port", 2);
+      await answered("Screen said: wrote First message", 8766);
+      await sendDraft("On the new port", 8766);
+      await answered("Screen said: wrote On the new port", 8766, 8767);
     });
 
     const setup = window.getByTestId("setup");
@@ -174,10 +193,10 @@ test("an open chat follows Freefall to another port and through a restart, and s
       await composer.fill("Without a screen");
       await freefall.quit();
       await expect.poll(chatTools, { timeout: 20_000 }).not.toContain(SCREEN_TOOL);
-      await sendDraft("Without a screen", 2);
-      await answered(WITHOUT, 2);
-      const tools = requestsAfter("user").at(-1)?.toolNames;
-      expect(tools?.filter((name) => surfaceOf(name) === "screen")).toEqual([]);
+      await sendDraft("Without a screen", 8766, 8767);
+      await answered(WITHOUT, 8766, 8767);
+      const offered = requestsAfter("user").at(-1)?.toolNames;
+      expect(offered?.filter((name) => surfaceOf(name) === "screen")).toEqual([]);
       await composer.fill("After the restart");
       await window.keyboard.press(desktopShortcut(","));
       const settings = window.getByTestId("settings-surface");
@@ -218,9 +237,9 @@ test("an open chat follows Freefall to another port and through a restart, and s
         .click();
       await expect(setup).toHaveCount(0);
       await window.getByText("Screen thread").first().click();
-      await screenIsOn(8765);
-      await sendDraft("After the restart", 2);
-      await answered("Screen said: wrote After the restart", 3);
+      await connect(8765, 8766, 8767);
+      await sendDraft("After the restart", 8766, 8767);
+      await answered("Screen said: wrote After the restart", ...PORTS);
       const thread = server.requests.at(-1)?.messages.filter(({ role }) => role === "user");
       expect(thread?.map(({ content }) => content)).toEqual(sent);
       expect(await readFile(freefall.opened, "utf8")).toBe("opened\n");
