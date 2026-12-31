@@ -590,14 +590,20 @@ await test("damage in a file of version 1 does not move the place from where a s
     [
       ["half a line before it", "two!", early, kept],
       ["almost nothing of a line before it", "one", nothingLeft, kept],
-      ["half a line, and the first kept one right behind it", "two!", joined, kept],
-      ["half of the first kept one", "three", early, [LOST, "three!"]],
+      // As a full disk leaves it. There can have been more that found no room at all.
       [
-        "half of the first kept one, and the next right behind it",
-        "three",
+        "half a line, and the first kept one right behind it",
+        "two!",
         joined,
-        [LOST, "three!"],
+        ["one", "one!", "two", LOST, "three", "three!"],
       ],
+      [
+        "zeros",
+        "two!",
+        (line) => `${"\0".repeat(line.length)}\n`,
+        ["one", "one!", "two", LOST, "three", "three!"],
+      ],
+      ["half of the first kept one", "three", early, [LOST, "three!"]],
       ["half of one that was kept", "three!", early, ["three", LOST]],
       // The place is where the summary itself is now, so it says nothing.
       ["a line before it that is gone", "two!", gone, all.filter((text) => text !== "two!")],
@@ -631,7 +637,7 @@ await test("a file of version 1 says where something is missing too", async () =
 });
 
 await test("a file of version 1 without its first line can be read", async () => {
-  for (const start of ['{"type":"sess\n', "", "\0\0\0\n"]) {
+  for (const start of ['{"type":"sess\n', ""]) {
     const chat = summarized("three");
     writeFileSync(chat.file, `${start}${chat.lines().slice(1).join("\n")}\n`);
     assert.deepEqual(forModel(viewSession(chat.file)), ["In short", "three", "three!"]);

@@ -54,12 +54,14 @@ const NOBODY = "unknown";
 interface Lost {
   readonly id?: string;
   readonly parentId: string | null;
+  /** It had a line of its own, so it is exactly one. Else others can be gone with it. */
+  readonly isOne?: true;
 }
 type Piece =
   | {
       readonly entry: FileEntry;
       /** Behind a half entry, where Pi does not find it. */ readonly hidden?: true;
-      /** It can as well be the last part of that half entry. */ readonly unsure?: true;
+      /** The half entry that this can as well be the last part of. */ readonly within?: Lost;
     }
   | { readonly lost: Lost };
 
@@ -238,8 +240,10 @@ function historyOf(found: readonly Piece[]): History {
     return null;
   };
 
+  let isCounted = true;
   for (const [index, piece] of pieces.entries()) {
     const own = "entry" in piece ? piece.entry : piece.lost;
+    isCounted &&= "lost" in piece ? piece.lost.isOne === true : !piece.hidden;
     if ("type" in own && own.type === "session") continue;
     const isNamed = typeof own.id === "string";
     // What is lost before the first line, or in its place, is no entry.
@@ -261,10 +265,11 @@ function historyOf(found: readonly Piece[]): History {
       if (!isReadable) unreadable.set(id, entry);
     } else if (isReadable) unreadable.delete(id);
     if ("firstKeptEntryIndex" in entry && entry.type === "compaction") {
-      // It counts from the first line, also when that is gone. What is lost has its place as well.
+      // It counts from the first line, also when that is gone. What is lost has its place as well,
+      // but nobody can count what is gone without a trace beside something that is damaged.
       const isGone = start === -1 && !(pieces[0] && "lost" in pieces[0]);
       const at = Number(entry.firstKeptEntryIndex) + (isGone ? -1 : Math.max(start, 0));
-      const kept = at < index ? pieces[at] : undefined;
+      const kept = isCounted && at < index ? pieces[at] : undefined;
       entry.firstKeptEntryId = (kept && ("entry" in kept ? kept.entry : kept.lost).id) ?? NOBODY;
       delete entry.firstKeptEntryIndex;
     }
@@ -365,26 +370,23 @@ function historyOf(found: readonly Piece[]): History {
  * note takes its place.
  */
 function sortOut(pieces: readonly Piece[]): Piece[] {
-  const known = new Set<string>();
+  const known = new Set<string | undefined>();
   const followedAt = new Map<string, number>();
   for (const [index, piece] of pieces.entries()) {
-    if ("lost" in piece || piece.unsure || piece.entry.type === "session") continue;
+    if ("lost" in piece || piece.within || piece.entry.type === "session") continue;
     known.add(piece.entry.id);
     if (piece.entry.parentId) followedAt.set(piece.entry.parentId, index);
   }
   return pieces.flatMap((piece, index): Piece[] => {
-    if ("lost" in piece || !piece.unsure) return [piece];
+    if ("lost" in piece || !piece.within) return [piece];
     const { entry } = piece;
-    // An entry of version 1 has no ID, so nobody can name it.
-    if (entry.type === "session" || typeof entry.id !== "string")
-      return [{ lost: { parentId: null } }];
+    if (entry.type === "session" || typeof entry.timestamp !== "string") return [];
     const { id, parentId, timestamp } = entry;
-    if (known.has(id) || typeof timestamp !== "string") return [];
-    if (typeof parentId !== "string" && parentId !== null) return [];
-    const half = pieces[index - 1];
-    const before = (half && "lost" in half && half.lost.id) || NOBODY;
-    const isEntry = parentId === before || (followedAt.get(id) ?? -1) > index;
-    return [{ entry: isEntry ? entry : noteFor(id, before, false, timestamp), hidden: true }];
+    // In version 1 no entry has an ID, so nobody can name it.
+    const isNamed = typeof id === "string" && (typeof parentId === "string" || parentId === null);
+    if (isNamed ? known.has(id) : !known.has(undefined)) return [];
+    const isEntry = isNamed && (parentId === piece.within.id || (followedAt.get(id) ?? -1) > index);
+    return [{ entry: isEntry ? entry : noteFor(id, NOBODY, false, timestamp), hidden: true }];
   });
 }
 
@@ -520,25 +522,26 @@ function piecesOfDamagedLine(line: string): Piece[] {
       parts.push(start - from);
       continue;
     }
-    pieces.push(...piecesOfOne(withoutZeros(line.slice(from, start)), parts));
+    if (start > from) pieces.push(...piecesOfOne(withoutZeros(line.slice(from, start)), parts));
     from = at = start;
     parts = [];
     open = [];
     inText = false;
   }
-  return pieces;
+  const [only, more] = pieces;
+  if (!only || !("lost" in only) || more || garbled) return pieces;
+  return [{ lost: { ...only.lost, isOne: true } }];
 }
 
 /** One entry, whole or half. `parts` says where in it something begins that looks like an entry. */
 function piecesOfOne(text: string, parts: readonly number[]): Piece[] {
-  if (!text) return [];
   const whole = entryIn(text);
   if (whole) return [{ entry: whole, hidden: true }];
   const [, id, parentId = null] = ENTRY_PLACE.exec(text) ?? [];
-  const lost: Piece = { lost: { ...(id ? { id } : {}), parentId } };
+  const lost: Lost = { ...(id ? { id } : {}), parentId };
   // With one that is whole and ends here, the half one was cut either behind it or before it.
   const last = parts.map((part) => entryIn(text.slice(part))).find((entry) => entry);
-  return last ? [lost, { entry: last, hidden: true, unsure: true }] : [lost];
+  return last ? [{ lost }, { entry: last, hidden: true, within: lost }] : [{ lost }];
 }
 
 /** A power cut can leave any number of zeros behind an entry. */
