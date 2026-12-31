@@ -1,8 +1,10 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { notRunReason } from "../../contracts/held-step";
 import { type PermissionLevel, SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import {
   freefallToolName,
   SCREEN_ACT_TOOLS,
+  SCREEN_LOOK_TOOLS,
   SCREEN_TASK,
   SCREEN_WORK,
   screenModeFromResult,
@@ -10,12 +12,16 @@ import {
   type ScreenMode,
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
-import type { FreefallCompanion, FreefallState } from "./companion";
+import { missedOn, type FreefallCompanion, type FreefallState } from "./companion";
 
 const PRACTISING =
   "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, go to Settings > General > Open setup and choose Turn on Drive.";
 /** Freefall's own words when its app offers it no such mode, as with its Demo model. */
 const MODE_REFUSED = "mode unavailable on this client";
+const NOT_ANSWERING = notRunReason(
+  "screen",
+  "Freefall did not answer its last check. No input was sent. Take a new look, then decide on the next step.",
+);
 const WHOLE_TASKS: ReadonlySet<string> = new Set([freefallToolName("run_task"), SCREEN_TASK]);
 
 /**
@@ -44,7 +50,12 @@ export function createFreefallExtension(
           toolExposure: { freefall_point: "hidden" },
         });
         registeredPort = state.port;
-      } else if (state.status !== "ready" && registeredPort !== undefined) {
+      } else if (
+        state.status !== "ready" &&
+        registeredPort !== undefined &&
+        // A step may be running there, and Stop has to reach it. The next answer decides.
+        missedOn(state) !== registeredPort
+      ) {
         pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
         registeredPort = undefined;
       }
@@ -107,6 +118,15 @@ export function createFreefallExtension(
     };
     pi.on("before_agent_start", offer);
     pi.on("turn_end", offer);
+    // Every step counts on the last answer. While that one is missing, only looks, status and Stop go
+    // through: input could wait there and land on a screen that has changed.
+    pi.on("tool_call", ({ toolName }) => {
+      const tool = screenToolName(toolName);
+      const input = tool !== undefined && !SCREEN_LOOK_TOOLS.has(tool);
+      return input && missedOn(companion.state()) !== undefined
+        ? { block: true, reason: NOT_ANSWERING }
+        : undefined;
+    });
     pi.on("session_tree", () => {
       taken = undefined;
     });

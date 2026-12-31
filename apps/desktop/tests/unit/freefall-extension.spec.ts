@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { wasHeldBack } from "../../contracts/held-step";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import type { FreefallState } from "../../electron/freefall/companion";
 import { createFreefallExtension } from "../../electron/freefall/extension";
@@ -9,6 +10,8 @@ const READY: FreefallState = {
   mcp: { command: "/ff/python3", args: ["-m", "freefall", "mcp"] },
   port: 8765,
 };
+/** It was ready until its last answer did not come. */
+const MISSED: FreefallState = { status: "starting", missedOn: 8765 };
 
 async function load(initial: FreefallState) {
   let state = initial;
@@ -81,6 +84,9 @@ async function load(initial: FreefallState) {
     },
     startSession: () => handlers.get("session_start")?.(),
     endSession: () => handlers.get("session_shutdown")?.(),
+    call: (toolName: string) =>
+      handlers.get("tool_call")?.({ toolName, input: {} }) as unknown as
+        { block: boolean; reason: string } | undefined,
     notices,
     finish: (tool: string, text: string, isError = false) =>
       handlers.get("tool_result")?.(
@@ -129,6 +135,51 @@ test("an open session follows Freefall to another port", async () => {
   expect(session.servers.size).toBe(0);
   session.set({ ...READY, port: 8767 });
   expect(session.servers.get("freefall")).toMatchObject({ env: { FREEFALL_PORT: "8767" } });
+});
+
+test("one missed answer leaves an open session its server, and gives a new one none", async () => {
+  const session = await load(READY);
+  session.startSession();
+  const server = session.servers.get("freefall");
+  session.set(MISSED);
+  expect(session.servers.get("freefall")).toBe(server);
+  session.set(READY);
+  expect(session.servers.get("freefall")).toBe(server);
+  session.set(MISSED);
+  session.set({ status: "starting" });
+  expect(session.servers.size).toBe(0);
+
+  const fresh = await load(MISSED);
+  fresh.startSession();
+  expect(fresh.servers.size).toBe(0);
+  fresh.set(READY);
+  expect(fresh.servers.has("freefall")).toBe(true);
+});
+
+test("a server for another port does not stay when an answer is missed", async () => {
+  const session = await load(READY);
+  // Freefall moved after this loaded, and missed an answer there before the session began.
+  session.set({ status: "starting", missedOn: 8766 });
+  session.startSession();
+  expect(session.servers.size).toBe(0);
+});
+
+test("while an answer is missing only looks, status and Stop go through", async () => {
+  const session = await load(READY);
+  session.startSession();
+  const held = (tool: string) => session.call(`mcp__freefall__freefall_${tool}`);
+  const input = ["act", "point", "run_task", "set_mode", "something_new"];
+  for (const tool of input) expect(held(tool)).toBeUndefined();
+  session.set(MISSED);
+  for (const tool of input) {
+    expect(held(tool)).toMatchObject({ block: true });
+    expect(wasHeldBack({ content: [{ type: "text", text: held(tool)?.reason }] })).toBe(true);
+  }
+  for (const tool of ["observe", "decide", "task_status", "tasks", "stop"])
+    expect(held(tool)).toBeUndefined();
+  expect(session.call("bash")).toBeUndefined();
+  session.set(READY);
+  for (const tool of input) expect(held(tool)).toBeUndefined();
 });
 
 test("Freefall becoming ready between load and session start is not missed", async () => {

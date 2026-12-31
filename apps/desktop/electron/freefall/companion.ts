@@ -12,6 +12,10 @@ const MODE_INTERVAL_MS = 15_000;
 const RUNS_TASKS_TTL_MS = 20_000;
 /** Freefall allows its own brain 25 seconds to start. */
 const START_GRACE_MS = 40_000;
+/** The next check after a missed answer comes this soon, so nobody is left guessing for long. */
+const RECHECK_MS = 250;
+/** Good answers a Freefall owes after a missed one, about a minute of them, before one is let pass. */
+const ANSWERS_OWED = 30;
 
 interface PendingProbe {
   readonly checksAtStart: number;
@@ -21,11 +25,20 @@ interface PendingProbe {
   answered?: boolean;
   /** A retired listener cannot prove readiness or failure. */
   replaced?: () => boolean;
+  /** Freefall took the question, and no whole answer came. */
+  missed?: boolean;
 }
 
-/** The state, and for a ready Freefall the port its screen tools have to use. */
+/**
+ * The state, and for a ready Freefall the port its screen tools have to use.
+ *
+ * `missedOn` is the port of a Freefall that was ready until its last answer did not come. It is not
+ * ready: nobody may start anything on it, or take a permission or a mode from it. Only tools that
+ * already work there may stay until the next answer.
+ */
 export type FreefallState =
-  | Exclude<ScreenCompanionState, { readonly status: "ready" }>
+  | Exclude<ScreenCompanionState, { readonly status: "ready" | "starting" }>
+  | { readonly status: "starting"; readonly missedOn?: number }
   | (Extract<ScreenCompanionState, { readonly status: "ready" }> & { readonly port: number });
 
 /**
@@ -37,6 +50,9 @@ export type FreefallState =
 export class FreefallCompanion implements ScreenCompanion {
   private current: FreefallState = { status: "stopped" };
   private readyReplaced: (() => boolean) | undefined;
+  /** The copy of Freefall that became ready. */
+  private readyCopy: string | undefined;
+  private answersOwed = 0;
   private readonly listeners = new Set<(state: FreefallState) => void>();
   private timer: NodeJS.Timeout | undefined;
   private watching = false;
@@ -172,6 +188,8 @@ export class FreefallCompanion implements ScreenCompanion {
    */
   async runsTasks(): Promise<boolean> {
     const connection = this.current;
+    // Its tools can still be offered, but nobody knows now what it can do.
+    if (missedOn(connection) !== undefined) return false;
     if (connection.status !== "ready") return true;
     const now = this.host.now();
     if (!this.tasksAsked || now - this.tasksAsked.at >= RUNS_TASKS_TTL_MS) {
@@ -294,6 +312,19 @@ export class FreefallCompanion implements ScreenCompanion {
       const reconnected = next.status === "ready" && this.readyReplaced?.();
       if (probe.replaced?.()) next = this.replacementState();
       else if (probe.answered) this.choicesMade = true;
+      const waitedFor = missedOn(this.current);
+      if (next.status === "ready") {
+        this.answersOwed = Math.max(0, this.answersOwed - 1);
+        const back = !reconnected && next.port === waitedFor && this.copy() === this.readyCopy;
+        if (waitedFor !== undefined && !back) {
+          // Another one answers. End what the old one had before anything starts on this one.
+          next = { status: "starting" };
+          this.startDelays = [RECHECK_MS];
+        }
+      } else if (probe.missed && this.current.status === "ready") {
+        this.answersOwed = ANSWERS_OWED;
+        if (missedOn(next) !== undefined) this.startDelays = [RECHECK_MS];
+      }
       // Starting a later check must not starve a slow one. Only a completed check supersedes
       // earlier ones, even if its result agrees with the state we are already showing.
       this.checkedThrough = check;
@@ -316,9 +347,12 @@ export class FreefallCompanion implements ScreenCompanion {
   }
 
   private set(next: FreefallState, replaced?: () => boolean, reconnected = false): void {
-    this.readyReplaced = next.status === "ready" ? replaced : undefined;
+    // Whether the one that missed an answer is still there decides what happens next.
+    if (missedOn(next) === undefined)
+      this.readyReplaced = next.status === "ready" ? replaced : undefined;
     const same = isDeepStrictEqual(next, this.current);
     if (same && !reconnected) return;
+    if (next.status === "ready") this.readyCopy = this.copy();
     this.tasksAsked = undefined;
     this.forgetMode();
     // Reopen binds to this object, even if subscribers see the same port and status.
@@ -361,6 +395,7 @@ export class FreefallCompanion implements ScreenCompanion {
       !!this.host.replacedSince?.(brain) || (!!frame && !!this.host.replacedSince?.(frame));
     if (brain.kind === "replaced" || probe.replaced()) return replaced();
     if (outdated()) return undefined;
+    probe.missed = this.host.missedAt?.(brain) !== undefined;
     if (brain.kind === "value") {
       // During startup the listener can still belong to the previous copy.
       // Wait for any required frame check before counting it as running.
@@ -401,11 +436,15 @@ export class FreefallCompanion implements ScreenCompanion {
       this.seenRunning = true;
       const missing = this.missingPermissions();
       if (missing.length > 0) return { status: "needs-permission", missing };
-      return this.startingUntil(
+      const state = this.startingUntil(
         brain.kind === "error"
           ? `Freefall is open but not answering: ${brain.message}`
           : "Freefall is open but not connected. Restart it to use the screen.",
       );
+      const port = this.letsPass(brain);
+      return state.status === "starting" && port !== undefined
+        ? { status: "starting", missedOn: port }
+        : state;
     }
 
     if (this.seenRunning) return { status: "stopped" };
@@ -444,6 +483,24 @@ export class FreefallCompanion implements ScreenCompanion {
     return this.current.status === "failed" ? this.current : { status: "stopped" };
   }
 
+  /** Which copy of Freefall is installed now. */
+  private copy(): string | undefined {
+    const appPath = this.host.findApp();
+    return appPath && `${appPath} ${this.host.version(appPath)}`;
+  }
+
+  /** The port, for one missed answer of the very Freefall that was ready and missed none lately. */
+  private letsPass(brain: BrainReply): number | undefined {
+    const port = this.host.missedAt?.(brain);
+    const pass =
+      this.current.status === "ready" &&
+      this.current.port === port &&
+      this.answersOwed === 0 &&
+      this.copy() === this.readyCopy &&
+      !this.readyReplaced?.();
+    return pass ? port : undefined;
+  }
+
   private missingPermissions(): ScreenPermission[] {
     const readiness = this.host.readReadiness();
     if (!readiness) return [];
@@ -464,6 +521,10 @@ export class FreefallCompanion implements ScreenCompanion {
     }
     return { status: "starting" };
   }
+}
+
+export function missedOn(state: FreefallState): number | undefined {
+  return state.status === "starting" ? state.missedOn : undefined;
 }
 
 /**
