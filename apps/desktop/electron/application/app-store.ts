@@ -77,6 +77,7 @@ import {
   type CreateScheduledTaskInput,
   type ScheduledTaskRecord,
   type UpdateScheduledTaskInput,
+  type SubmitOptions,
   type SubmittedState,
 } from "../../contracts/desktop-state";
 import type { PermissionLevel } from "../../contracts/mahoraga";
@@ -116,7 +117,6 @@ import {
   mergeQueuedComposerMessages,
   mapToRecord,
   previewFromTranscript,
-  toSessionQueuedMessages,
   toSessionRef,
   transcriptForWindow,
   transcriptImageResponse,
@@ -134,6 +134,7 @@ import {
   attachmentsWithRoom,
   composerImageSavedSkipMessage,
 } from "../../contracts/composer-attachments";
+import { withReturnedText } from "../../contracts/composer-commands";
 import { extensionToolLabels } from "../../contracts/tool-labels";
 import { quarantinePersistedComposerAttachments } from "../ipc/composer-attachment-pixels";
 import { SessionStateMap, type QueuedComposerEditState } from "../conversation/session-state-map";
@@ -1183,7 +1184,7 @@ export class DesktopAppStore {
   async submitComposer(
     sessionRef: SessionRef | undefined,
     textInput: string,
-    options?: { readonly deliverAs?: "steer" | "followUp" },
+    options?: SubmitOptions,
   ): Promise<SubmittedState> {
     return this.conversationOwner.submitComposer(sessionRef, textInput, options);
   }
@@ -1215,9 +1216,8 @@ export class DesktopAppStore {
   async editQueuedComposerMessage(
     sessionRef: SessionRef | undefined,
     messageId: string,
-    currentDraft?: string,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.editQueuedComposerMessage(sessionRef, messageId, currentDraft);
+    return this.conversationOwner.editQueuedComposerMessage(sessionRef, messageId);
   }
 
   async cancelQueuedComposerEdit(sessionRef: SessionRef | undefined): Promise<DesktopAppState> {
@@ -3707,8 +3707,7 @@ export class DesktopAppStore {
           this.sessionState.extensionUiBySession.delete(key);
           this.sessionState.sessionCommandsBySession.delete(key);
           this.sessionState.sessionUsageBySession.delete(key);
-          this.sessionState.queuedComposerMessagesBySession.delete(key);
-          this.sessionState.queuedComposerEditsBySession.delete(key);
+          this.updateQueuedComposerMessages(event.sessionRef, undefined);
           this.clearPendingAutoTitle(event.sessionRef);
           this.pendingRuntimeCommandsBySession.delete(key);
           this.reportedCompatibilityIssuesBySession.delete(key);
@@ -4288,16 +4287,21 @@ export class DesktopAppStore {
     if (this.persistenceReadiness !== "ready") {
       return;
     }
+    const composerDraftsBySession = mapToRecord(this.sessionState.composerDraftsBySession);
+    // Nothing else of a change to a waiting message is there after a restart.
+    for (const [key, { restoreDraft }] of this.sessionState.queuedComposerEditsBySession)
+      composerDraftsBySession[key] = withReturnedText(
+        composerDraftsBySession[key] ?? "",
+        restoreDraft,
+      );
     const payload: PersistedUiState = {
       taskWorkbenchTemplatesBySession: Object.fromEntries(this.taskWorkbenchTemplatesBySession),
       selectedWorkspaceId: this.state.selectedWorkspaceId || undefined,
       selectedSessionId: this.state.selectedSessionId || undefined,
       activeView: this.state.activeView,
       // The state still has a message that was just sent, and it would be back in the box.
-      composerDraft:
-        this.resolveComposerDraft(this.state.selectedWorkspaceId, this.state.selectedSessionId) ||
-        undefined,
-      composerDraftsBySession: mapToRecord(this.sessionState.composerDraftsBySession),
+      composerDraft: composerDraftsBySession[this.currentSelectedSessionKey()] || undefined,
+      composerDraftsBySession,
       extensionCommandCompatibilityByWorkspace: serializeCompatibilityByWorkspace(
         this.extensionCommandCompatibilityByWorkspace,
       ),
@@ -4342,8 +4346,12 @@ export class DesktopAppStore {
     key: string,
     attachments: readonly ComposerAttachment[],
   ): Promise<void> {
+    const before = this.sessionState.queuedComposerEditsBySession.get(key)?.restoreAttachments;
     try {
-      await this.attachmentStore.write(key, cloneComposerAttachments(attachments));
+      await this.attachmentStore.write(
+        key,
+        cloneComposerAttachments([...attachments, ...(before ?? [])]),
+      );
       this.unsavedAttachments.delete(key);
     } catch (error) {
       this.unsavedAttachments.add(key);
@@ -4964,9 +4972,19 @@ export class DesktopAppStore {
       this.sessionState.queuedComposerMessagesBySession.delete(key);
     }
 
-    const editState = this.sessionState.queuedComposerEditsBySession.get(key);
+    const { queuedComposerEditsBySession: edits, composerDraftsBySession: drafts } =
+      this.sessionState;
+    const editState = edits.get(key);
     if (editState && !next.some((message) => message.id === editState.messageId)) {
-      this.sessionState.queuedComposerEditsBySession.delete(key);
+      // It is gone with its thread. What a person wrote in the box, and had there before, is not.
+      edits.delete(key);
+      const boxes = this.sessionState.composerAttachmentsBySession;
+      boxes.set(key, [...(boxes.get(key) ?? []), ...editState.restoreAttachments]);
+      this.setComposerDraftForSession(
+        sessionRef,
+        withReturnedText(drafts.get(key) ?? "", editState.restoreDraft),
+        "queued-message-edit",
+      );
     }
   }
 

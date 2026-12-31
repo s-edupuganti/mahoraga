@@ -29,6 +29,7 @@ import {
   type ThreadGrouping,
   type WorkspaceSessionTarget,
   isThreadGrouping,
+  type SubmitOptions,
 } from "../../contracts/desktop-state";
 import type {
   CustomProviderConfig,
@@ -511,20 +512,12 @@ export function expectComposerAttachments(
   return assertComposerAttachmentsAccepted([], attachments);
 }
 
-export function expectOptionalDeliverOptions(
-  value: unknown,
-): { readonly deliverAs?: "steer" | "followUp" } | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const record = expectRecord(value, "options");
-  if (record.deliverAs === undefined) {
-    return {};
-  }
-  if (record.deliverAs !== "steer" && record.deliverAs !== "followUp") {
+export function expectSubmitOptions(value: unknown): SubmitOptions {
+  const { deliverAs, editing } = value === undefined ? {} : expectRecord(value, "options");
+  if (deliverAs !== undefined && deliverAs !== "steer" && deliverAs !== "followUp") {
     throw new TypeError("options.deliverAs must be steer or followUp");
   }
-  return { deliverAs: record.deliverAs };
+  return { deliverAs, editing: expectOptionalNonEmptyString(editing, "options.editing") };
 }
 
 export function expectCreateScheduledTaskInput(value: unknown): CreateScheduledTaskInput {

@@ -47,6 +47,7 @@ import type {
   SelectedTranscriptRecord,
   SessionExtensionUiUpdate,
   StartThreadInput,
+  SubmitOptions,
   SubmittedState,
   ThemePresetId,
   ThreadGrouping,
@@ -942,7 +943,7 @@ export interface PiDesktopApi {
   readClipboardImage(): ClipboardImageRead;
   addComposerAttachments(attachments: readonly ComposerAttachment[]): Promise<DesktopAppState>;
   removeComposerAttachment(attachmentId: string): Promise<DesktopAppState>;
-  editQueuedComposerMessage(messageId: string, currentDraft?: string): Promise<DesktopAppState>;
+  editQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
   cancelQueuedComposerEdit(): Promise<DesktopAppState>;
   removeQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
   steerQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
@@ -957,10 +958,7 @@ export interface PiDesktopApi {
    * once the debounced draft has been saved. Main waits a bounded time for it.
    */
   onPendingComposerDraftFlush(handler: () => Promise<void>): () => void;
-  submitComposer(
-    text: string,
-    options?: { readonly deliverAs?: "steer" | "followUp" },
-  ): Promise<SubmittedState>;
+  submitComposer(text: string, options?: SubmitOptions): Promise<SubmittedState>;
   getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot>;
   navigateSessionTree(
     target: WorkspaceSessionTarget,

@@ -1,225 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { chmod, readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import {
-  SessionManager,
-  type AgentSession,
-  type AgentSessionRuntime,
-  type ExtensionAPI,
-  type ExtensionFactory,
-} from "@earendil-works/pi-coding-agent";
-import { JsonCatalogStore } from "@pi-gui/catalogs/node";
-import {
-  isMessageSent,
-  type SessionQueuedMessage,
-  type SessionSnapshot,
-} from "@pi-gui/session-driver";
-import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
-import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
-
-type StreamFunction = AgentSessionRuntime["session"]["agent"]["streamFunction"];
-
-const textOf = (content: unknown): string =>
-  typeof content === "string"
-    ? content
-    : (content as readonly { readonly text?: string }[]).map(({ text }) => text ?? "").join("");
-
-/** What each test still holds back. */
-const releases = new WeakMap<TestContext, readonly (() => void)[]>();
-
-/** A moment that a test can wait for, and that waits until the test goes on. */
-function pause(t: TestContext) {
-  let arrive!: () => void;
-  let release!: () => void;
-  const arrived = new Promise<void>((resolve) => (arrive = resolve));
-  const released = new Promise<void>((resolve) => (release = resolve));
-  // A test that failed must not wait for ever.
-  releases.set(t, [...(releases.get(t) ?? []), release]);
-  let used = false;
-  return {
-    arrived,
-    release,
-    here: async () => {
-      if (used) return;
-      used = true;
-      arrive();
-      await released;
-    },
-  };
-}
-
-/** A thread with one answered message, whose file can be made impossible to write. */
-async function setUp(t: TestContext, extension?: ExtensionFactory) {
-  const root = await mkdtemp(join(tmpdir(), "pi-gui-sent-message-"));
-  const [agentDir, cwd] = [join(root, "agent"), join(root, "workspace")];
-  await mkdir(agentDir);
-  await mkdir(cwd);
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  });
-  await writeFile(join(agentDir, "auth.json"), "{}");
-  await writeFile(
-    join(agentDir, "settings.json"),
-    JSON.stringify({
-      packages: [],
-      compaction: { enabled: false, keepRecentTokens: 1 },
-      cacheWarming: "off",
-    }),
-  );
-  await writeFile(
-    join(agentDir, "models.json"),
-    JSON.stringify({
-      providers: {
-        "sent-test": {
-          baseUrl: "http://127.0.0.1:9/never-contact",
-          apiKey: "unused",
-          api: "openai-completions",
-          models: [{ id: "scripted" }],
-        },
-      },
-    }),
-  );
-  /** What a person had said, each time the model was asked. */
-  const asked: string[][] = [];
-  let whenAsked: () => Promise<void> = async () => undefined;
-  let whenSaved: () => Promise<void> = async () => undefined;
-  const catalogs = new JsonCatalogStore({ catalogFilePath: join(root, "catalogs.json") });
-  const { upsertSession } = catalogs.sessions;
-  catalogs.sessions.upsertSession = async (entry) => {
-    await whenSaved();
-    await upsertSession.call(catalogs.sessions, entry);
-  };
-  let session!: AgentSession;
-  const streamFunction: StreamFunction = async (model, { messages }, options) => {
-    asked.push(
-      messages.filter(({ role }) => role === "user").map(({ content }) => textOf(content)),
-    );
-    await whenAsked();
-    const stream = createAssistantMessageEventStream();
-    const message: AssistantMessage = {
-      role: "assistant",
-      content: [{ type: "text", text: `Answer ${asked.length}` }],
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-      usage: {
-        input: 1,
-        output: 1,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 2,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: "stop",
-      timestamp: Date.now(),
-    };
-    if (options?.signal?.aborted) {
-      const error = { ...message, content: [], stopReason: "aborted" as const };
-      stream.push({ type: "error", reason: "aborted", error });
-      return stream;
-    }
-    stream.push({ type: "start", partial: { ...message, content: [] } });
-    stream.push({ type: "done", reason: "stop", message });
-    return stream;
-  };
-  const driver = new PiSdkDriver({
-    agentDir,
-    catalogStorage: catalogs,
-    createAgentSessionRuntimeImpl: async (options) => {
-      const runtime = await createAgentSessionRuntimeWithNpmFallback({
-        ...options,
-        resourceLoaderOptions: {
-          ...options.resourceLoaderOptions,
-          extensionFactories: [
-            ...(options.resourceLoaderOptions?.extensionFactories ?? []),
-            ...(extension ? [extension] : []),
-          ],
-        },
-      });
-      session = runtime.session;
-      session.agent.streamFunction = streamFunction;
-      return runtime;
-    },
-  });
-  const { ref } = await driver.createSession(
-    { workspaceId: "sent-workspace", path: cwd },
-    { initialModel: { provider: "sent-test", modelId: "scripted" } },
-  );
-  t.after(() => {
-    for (const release of releases.get(t) ?? []) release();
-    return driver.closeSession(ref);
-  });
-  const send = (text: string) =>
-    driver.sendUserMessage(ref, { text }).then(
-      () => "sent" as const,
-      (error: unknown) => (isMessageSent(error) ? ("sent, with an error" as const) : "not sent"),
-    );
-  let snapshot: SessionSnapshot | undefined;
-  const errors: string[] = [];
-  const returned: SessionQueuedMessage[] = [];
-  driver.subscribe(ref, (event) => {
-    if (event.type === "sessionUpdated") snapshot = event.snapshot;
-    if (event.type === "runFailed") errors.push(event.error.message);
-    if (event.type === "queuedMessageReturned") returned.push(event.message);
-  });
-  return {
-    asked,
-    send,
-    /** Lets nobody save the next message of a person, once. */
-    refuseNextMessage: () => {
-      const manager = session.sessionManager;
-      const persist = manager._persist.bind(manager);
-      manager._persist = (entry) => {
-        if (entry.type !== "message" || entry.message.role !== "user") return persist(entry);
-        manager._persist = persist;
-        throw new Error("no room for the message");
-      };
-    },
-    queue: (text: string, mode: "steer" | "followUp" = "followUp") => {
-      const now = new Date().toISOString();
-      return driver.replaceQueuedMessages(ref, [
-        { id: "waiting", mode, text, createdAt: now, updatedAt: now },
-      ]);
-    },
-    waiting: () => (snapshot?.queuedMessages ?? []).map(({ text }) => text),
-    /** Waiting messages that started, could not be sent and wait again. */
-    returned,
-    snapshot: () => snapshot,
-    /** As the list of threads shows it. */
-    listed: async () => (await driver.listSessions()).sessions.map(({ status }) => status),
-    /** What the person was told about failures. */
-    errors,
-    /** What happens when the thread's state is saved outside its file. */
-    whenSaved: (then: () => Promise<void>) => {
-      whenSaved = then;
-    },
-    stop: () => driver.cancelCurrentRun(ref),
-    close: () => driver.closeSession(ref),
-    compact: () => driver.compactSession(ref),
-    session: () => session,
-    file: async () => (await driver.getSessionFilePath(ref))!,
-    whenAsked: (then: () => Promise<void>) => {
-      whenAsked = then;
-    },
-    /** The conversation as Pi has it, which is what the model is told. */
-    said: () => saidIn(session.sessionManager),
-    /** The conversation as it is after a restart. */
-    saved: async () => saidIn(SessionManager.open((await driver.getSessionFilePath(ref))!)),
-  };
-}
-
-const saidIn = (manager: SessionManager) =>
-  manager.getBranch().flatMap((entry) => {
-    if (entry.type !== "message") return [];
-    const { message } = entry;
-    return message.role === "user" || message.role === "assistant" ? [textOf(message.content)] : [];
-  });
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { noRoom, pause, setUp, until } from "./fixtures/scripted-thread.mts";
 
 await test("a message whose answer cannot be saved is sent, and is not sent again", async (t) => {
   const { asked, send, file, whenAsked, said, snapshot } = await setUp(t);
@@ -305,14 +88,6 @@ await test("a message that never reaches Pi is not sent, and leaves the thread a
   assert.equal(await send("Second"), "sent");
   assert.deepEqual(asked.at(-1), ["First", "Second"]);
 });
-
-const until = async (done: () => boolean) => {
-  const deadline = Date.now() + 5_000;
-  while (!done()) {
-    assert.ok(Date.now() < deadline, "it never happened");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-};
 
 await test("of two messages with the same words at once, one is sent and the other is not", async (t) => {
   const { asked, send, whenAsked, said, saved } = await setUp(t);
@@ -515,13 +290,9 @@ await test("a waiting message that could not be saved waits again, and is sent o
   await queue("Third");
   await until(() => said().includes("Answer 3"));
   assert.deepEqual(asked.at(-1), ["First", "Second", "Third"]);
-  assert.deepEqual(waiting(), []);
+  await until(() => waiting().length === 0);
   assert.deepEqual(await saved(), said());
 });
-
-const noRoom = async () => {
-  throw new Error("no room for the thread's state");
-};
 
 await test("a waiting message waits again when its thread cannot be saved, and the next change sends it once", async (t) => {
   const settling = pause(t);
@@ -633,7 +404,7 @@ await test("a waiting message that should go first waits like any other when it 
   hold = true;
   const second = send("Second");
   await settling.arrived;
-  await queue("Third", "steer");
+  await queue("Third", { mode: "steer" });
   refuseNextMessage();
   settling.release();
   assert.equal(await second, "sent");

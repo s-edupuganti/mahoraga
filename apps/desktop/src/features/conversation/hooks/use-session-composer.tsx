@@ -150,16 +150,19 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       setSubmittedAttachmentIds(submittedIds);
     }
     void (async () => {
-      const { notSent, selectedSessionId } = await updateSnapshot(setSnapshot, () =>
-        api.submitComposer(
-          text,
-          selectedSession.status === "running"
+      const { notSent, draftBefore, selectedSessionId } = await updateSnapshot(setSnapshot, () =>
+        api.submitComposer(text, {
+          editing: snapshot?.editingQueuedMessageId,
+          ...(selectedSession.status === "running"
             ? { deliverAs: options.deliverAs ?? "followUp" }
-            : undefined,
-        ),
+            : {}),
+        }),
       );
       // In another thread's box it has no place. Its own has it when that thread is opened again.
-      if (notSent && selectedSessionId === selectedSession.id) returnToBox();
+      if (selectedSessionId === selectedSession.id) {
+        if (notSent) returnToBox();
+        if (draftBefore) setComposerDraft((since) => withReturnedText(draftBefore, since));
+      }
       clearSubmittedAttachmentIds(submittedIds);
     })().catch(() => {
       if (composerDraftRef.current === "") {
@@ -197,7 +200,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       return;
     }
     flushComposerDraft();
-    void updateSnapshot(setSnapshot, () => api.editQueuedComposerMessage(messageId, composerDraft))
+    void updateSnapshot(setSnapshot, () => api.editQueuedComposerMessage(messageId))
       .then(() => {
         composerRef.current?.focus();
       })

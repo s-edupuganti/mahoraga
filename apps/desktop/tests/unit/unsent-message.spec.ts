@@ -6,8 +6,9 @@ import {
   COMPOSER_IMAGE_MAX_BYTES,
 } from "../../contracts/composer-attachments";
 import { withReturnedText } from "../../contracts/composer-commands";
-import type { ComposerAttachment, QueuedComposerMessage } from "../../contracts/desktop-state";
+import type { ComposerAttachment } from "../../contracts/desktop-state";
 import { createConversationOwner } from "../../electron/conversation/app-store-composer";
+import type { QueuedComposerEditState } from "../../electron/conversation/session-state-map";
 
 const sessionRef = { workspaceId: "workspace", sessionId: "session" };
 const key = "workspace:session";
@@ -36,13 +37,21 @@ function box(on: {
   readonly saving?: () => void;
   readonly telling?: () => void;
   readonly status?: "idle" | "running";
-  readonly waiting?: readonly QueuedComposerMessage[];
+  /** The texts of the messages that wait. Each is also the name of its message. */
+  readonly waiting?: readonly string[];
 }) {
   const drafts = new Map<string, string>();
   const attachments = new Map<string, ComposerAttachment[]>();
   const saved: string[][] = [];
-  const queued: string[][] = [];
-  let editing: { readonly messageId: string } | undefined;
+  let waiting: readonly SessionQueuedMessage[] = (on.waiting ?? []).map((text) => ({
+    id: text,
+    text,
+    mode: "followUp",
+    createdAt: "",
+    updatedAt: "",
+  }));
+  const shown: string[] = [];
+  let editing: QueuedComposerEditState | undefined;
   const owner = createConversationOwner({
     initialize: async () => undefined,
     conversationState: {
@@ -57,9 +66,19 @@ function box(on: {
     },
     driver: {
       sendUserMessage: async () => on.sending?.(),
-      replaceQueuedMessages: async (_ref: unknown, messages: readonly SessionQueuedMessage[]) => {
-        queued.push(messages.map(({ text }) => text));
+      holdQueuedMessage: async (_ref: unknown, messageId: string, held: boolean) => {
+        const found = waiting.some(({ id }) => id === messageId);
+        waiting = waiting.map(({ held: before, ...message }) =>
+          (message.id === messageId ? held : before) ? { ...message, held: true } : message,
+        );
+        return found;
+      },
+      changeQueuedMessages: async (
+        _ref: unknown,
+        change: (all: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
+      ) => {
         on.queueing?.();
+        waiting = change(waiting);
       },
     },
     runtimeForWorkspace: () => undefined,
@@ -74,8 +93,16 @@ function box(on: {
       return {};
     },
     getLearnedRuntimeCommandCompatibility: () => ({ status: "terminal-only", message: "No" }),
-    setComposerDraftForSession: (_ref: unknown, draft: string) => drafts.set(key, draft),
-    getQueuedComposerMessages: () => on.waiting ?? [],
+    setComposerDraftForSession: (_ref: unknown, draft: string) => {
+      drafts.set(key, draft);
+      shown.push(draft);
+    },
+    clearConversationError: () => undefined,
+    getQueuedComposerMessages: () =>
+      waiting.map((message) => ({
+        ...message,
+        attachments: (message.attachments ?? []).map((each) => ({ ...each, id: each.name })),
+      })),
     getQueuedComposerEditState: () => editing,
     setQueuedComposerEditState: (_ref: unknown, state: typeof editing) => (editing = state),
     recordUserMessageRecency: () => true,
@@ -90,9 +117,11 @@ function box(on: {
     drafts,
     attachments,
     saved,
-    queued,
-    edit: (messageId: string) => (editing = { messageId }),
-    editing: () => editing,
+    /** What waits, and a star for one that is not sent before the person is done with it. */
+    waiting: () => waiting.map(({ text, held }) => (held ? `${text}*` : text)),
+    /** What a page was told to show in its box instead of what it shows. */
+    shown,
+    editing: () => editing?.messageId,
   };
 }
 
@@ -164,7 +193,7 @@ test("a picture added while a message is put in the queue is saved", async () =>
   });
   thread.attachments.set(key, [picture("a")]);
   await thread.owner.submitComposer(sessionRef, "Second");
-  expect(thread.queued).toEqual([["Second"]]);
+  expect(thread.waiting()).toEqual(["Second"]);
   expect(thread.saved.at(-1)).toEqual(["b"]);
 });
 
@@ -191,23 +220,115 @@ test("an incomplete command is still there after its error", async () => {
   expect(await thread.owner.submitComposer(sessionRef, "/name")).toMatchObject({ notSent: true });
 });
 
-test("an agent's message does not replace the waiting one that a person is changing", async () => {
-  const waiting: QueuedComposerMessage = {
-    id: "waiting",
-    text: "Mine",
-    mode: "followUp",
-    attachments: [],
-    createdAt: "",
-    updatedAt: "",
-  };
-  const thread = box({ status: "running", waiting: [waiting] });
-  thread.edit("waiting");
-  await thread.owner.submitComposerToSession(sessionRef, "From an agent", [], {
-    allowCommands: false,
+test("an agent's message touches neither the box nor the waiting message that a person changes", async () => {
+  const thread = box({ status: "running", waiting: ["Mine"] });
+  thread.drafts.set(key, "Draft");
+  thread.attachments.set(key, [picture("a")]);
+  const agent = { allowCommands: false, leaveBox: true } as const;
+  await thread.owner.submitComposerToSession(sessionRef, "From an agent", [], agent);
+  expect(thread.waiting()).toEqual(["Mine", "From an agent"]);
+  expect(thread.drafts.get(key)).toBe("Draft");
+  expect(ids(thread.attachments.get(key)!)).toEqual(["a"]);
+
+  await thread.owner.editQueuedComposerMessage(sessionRef, "Mine");
+  await thread.owner.submitComposerToSession(sessionRef, "Another one", [], agent);
+  expect(thread.waiting()).toEqual(["Mine*", "From an agent", "Another one"]);
+  expect(thread.editing()).toBe("Mine");
+});
+
+for (const status of ["idle", "running"] as const)
+  test(`an agent's message that is not sent leaves the box of a thread that is ${status} alone`, async () => {
+    const thread = box({ status, sending: fail, queueing: fail });
+    thread.drafts.set(key, "Draft");
+    const answer = await thread.owner.submitComposerToSession(sessionRef, "From an agent", [], {
+      allowCommands: false,
+      leaveBox: true,
+    });
+    expect(answer).toMatchObject({ notSent: true });
+    expect(thread.drafts.get(key)).toBe("Draft");
   });
-  expect(thread.queued).toEqual([["Mine", "From an agent"]]);
-  expect(thread.editing()).toEqual({ messageId: "waiting" });
-  await thread.owner.submitComposer(sessionRef, "Mine, changed");
-  expect(thread.queued.at(-1)).toEqual(["Mine, changed"]);
+
+/** A thread with a draft and a picture in its box, and a waiting message in it to be changed. */
+async function changing(on: Parameters<typeof box>[0] = {}) {
+  const thread = box({ status: "running", waiting: ["Mine", "Other"], ...on });
+  thread.drafts.set(key, "Draft");
+  thread.attachments.set(key, [picture("a")]);
+  await thread.owner.editQueuedComposerMessage(sessionRef, "Mine");
+  expect(thread.waiting()).toEqual(["Mine*", "Other"]);
+  expect(thread.drafts.get(key)).toBe("Mine");
+  expect(thread.attachments.get(key)).toEqual([]);
+  return thread;
+}
+
+test("what was in the box before a waiting message was changed is there again", async () => {
+  const thread = await changing();
+  // Written after Enter, and before the page has the answer.
+  const answer = thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" });
+  await Promise.resolve();
+  thread.drafts.set(key, "Later");
+  expect(await answer).toMatchObject({ draftBefore: "Draft" });
+  expect(thread.waiting()).toEqual(["Changed", "Other"]);
+  expect(thread.editing()).toBeUndefined();
+  expect(thread.drafts.get(key)).toBe("Draft\n\nLater");
+  expect(ids(thread.attachments.get(key)!)).toEqual(["a"]);
+  expect(thread.saved.at(-1)).toEqual(["a"]);
+});
+
+for (const [what, end] of [
+  ["not changed after all", "cancelQueuedComposerEdit"],
+  ["removed", "removeQueuedComposerMessage"],
+] as const)
+  test(`the box and the queue are right when a message is ${what}, also while nothing can be saved`, async () => {
+    const thread = await changing({ saving: fail });
+    await thread.owner[end](sessionRef, "Mine");
+    expect(thread.waiting()).toEqual(what === "removed" ? ["Other"] : ["Mine", "Other"]);
+    expect(thread.editing()).toBeUndefined();
+    expect(thread.drafts.get(key)).toBe("Draft");
+    expect(ids(thread.attachments.get(key)!)).toEqual(["a"]);
+  });
+
+test("a change that is not taken is still a change of that message", async () => {
+  const thread = await changing({ queueing: fail });
+  expect(
+    await thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" }),
+  ).toMatchObject({ notSent: true });
+  expect(thread.waiting()).toEqual(["Mine*", "Other"]);
+  expect(thread.editing()).toBe("Mine");
+  expect(thread.drafts.get(key)).toBe("Changed");
+});
+
+test("only one waiting message is changed at a time, and it is not sent as it was", async () => {
+  const thread = await changing();
+  await thread.owner.editQueuedComposerMessage(sessionRef, "Other");
+  await thread.owner.steerQueuedComposerMessage(sessionRef, "Mine");
+  expect(thread.waiting()).toEqual(["Mine*", "Other"]);
+  expect(thread.editing()).toBe("Mine");
+  expect(thread.drafts.get(key)).toBe("Mine");
+});
+
+test("a page that did not know of the change yet sends its own text, and changes nothing", async () => {
+  const thread = await changing();
+  expect(await thread.owner.submitComposer(sessionRef, "Draft")).not.toHaveProperty("draftBefore");
+  expect(thread.waiting()).toEqual(["Mine", "Other", "Draft"]);
+  expect(thread.editing()).toBeUndefined();
+  // It shows the waiting message by now, which is not in its box any more.
+  expect(thread.shown.at(-1)).toBe("");
+  expect(thread.attachments.get(key)).toEqual([]);
+});
+
+test("a page that did not know yet that a change was given up sends nothing", async () => {
+  const thread = await changing();
+  await thread.owner.cancelQueuedComposerEdit(sessionRef);
+  await thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" });
+  expect(thread.waiting()).toEqual(["Mine", "Other"]);
+  expect(thread.drafts.get(key)).toBe("Draft");
+});
+
+test("a message that is just being sent is not changed, and the person is told", async () => {
+  let told: unknown;
+  const thread = box({ status: "running", waiting: ["Mine"], telling: () => (told = true) });
+  thread.owner.steerQueuedComposerMessage(sessionRef, "Gone").catch(() => undefined);
+  await expect.poll(() => told).toBe(true);
+  expect(thread.waiting()).toEqual(["Mine"]);
   expect(thread.editing()).toBeUndefined();
 });

@@ -8,6 +8,7 @@ import type {
   DesktopAppState,
   ExtensionCommandCompatibilityRecord,
   QueuedComposerMessage,
+  SubmitOptions,
   SubmittedState,
   WorkspaceSessionTarget,
 } from "../../contracts/desktop-state";
@@ -35,7 +36,6 @@ import {
   makeActivityItem,
   previewFromTranscript,
   toSessionAttachments,
-  toSessionQueuedMessages,
   toTranscriptAttachments,
 } from "../application/app-store-utils";
 import type { RefreshStateOptions } from "../application/refresh-state-options";
@@ -57,10 +57,11 @@ type ConversationMutableState = Pick<
 type ConversationDriver = Pick<
   PiSdkDriver,
   | "cancelCurrentRun"
+  | "changeQueuedMessages"
   | "compactSession"
+  | "holdQueuedMessage"
   | "reloadSession"
   | "renameSession"
-  | "replaceQueuedMessages"
   | "sendUserMessage"
   | "setSessionModel"
   | "setSessionThinkingLevel"
@@ -133,6 +134,15 @@ interface ConversationOwnerHost {
 
 type ComposerStore = ConversationOwnerHost;
 
+/** Also for a message that does not come from the thread's own page, such as an agent's. */
+export interface ThreadSubmitOptions extends SubmitOptions {
+  readonly allowCommands?: boolean;
+  /** What is in the thread's box is not this message, and stays there also if this is not sent. */
+  readonly leaveBox?: boolean;
+}
+
+const BEING_SENT = "This message is just being sent, so it cannot be changed any more.";
+
 export interface ConversationOwner {
   updateComposerDraft(
     sessionRef: SessionRef | undefined,
@@ -149,7 +159,6 @@ export interface ConversationOwner {
   editQueuedComposerMessage(
     sessionRef: SessionRef | undefined,
     messageId: string,
-    currentDraft?: string,
   ): Promise<DesktopAppState>;
   cancelQueuedComposerEdit(sessionRef: SessionRef | undefined): Promise<DesktopAppState>;
   removeQueuedComposerMessage(
@@ -163,7 +172,7 @@ export interface ConversationOwner {
   submitComposer(
     sessionRef: SessionRef | undefined,
     textInput: string,
-    options?: { readonly deliverAs?: "steer" | "followUp" },
+    options?: SubmitOptions,
   ): Promise<SubmittedState>;
   composerSubmitNeedsSenderView(sessionRef: SessionRef | undefined, textInput: string): boolean;
   /**
@@ -176,8 +185,8 @@ export interface ConversationOwner {
     sessionRef: SessionRef,
     textInput: string,
     attachments: readonly ComposerAttachment[],
-    options?: { readonly deliverAs?: "steer" | "followUp"; readonly allowCommands?: boolean },
-  ): Promise<DesktopAppState>;
+    options?: ThreadSubmitOptions,
+  ): Promise<SubmittedState>;
   setSessionModel(
     target: WorkspaceSessionTarget,
     provider: string,
@@ -210,8 +219,8 @@ export function createConversationOwner(store: ConversationOwnerHost): Conversat
       addComposerAttachments(store, sessionRef, attachments),
     removeComposerAttachment: (sessionRef, attachmentId) =>
       removeComposerAttachment(store, sessionRef, attachmentId),
-    editQueuedComposerMessage: (sessionRef, messageId, currentDraft) =>
-      editQueuedComposerMessage(store, sessionRef, messageId, currentDraft),
+    editQueuedComposerMessage: (sessionRef, messageId) =>
+      editQueuedComposerMessage(store, sessionRef, messageId),
     cancelQueuedComposerEdit: (sessionRef) => cancelQueuedComposerEdit(store, sessionRef),
     removeQueuedComposerMessage: (sessionRef, messageId) =>
       removeQueuedComposerMessage(store, sessionRef, messageId),
@@ -301,43 +310,66 @@ async function removeComposerAttachment(
   return store.emit();
 }
 
+/** Shows this in the box instead of what is there. */
+async function showInBox(
+  store: ComposerStore,
+  sessionRef: SessionRef,
+  draft: string,
+  attachments: readonly ComposerAttachment[],
+): Promise<DesktopAppState> {
+  const key = sessionKey(sessionRef);
+  store.setComposerDraftForSession(sessionRef, draft, "queued-message-edit");
+  store.conversationState.composerAttachmentsBySession.set(
+    key,
+    cloneComposerAttachments(attachments),
+  );
+  store.conversationState.sessionErrorsBySession.delete(key);
+  store.clearConversationError();
+  // Before it is saved, which can fail: Enter sends what the page shows.
+  store.emit();
+  store.schedulePersistUiState();
+  await saveWhenPossible(store, key);
+  return store.emit();
+}
+
+/**
+ * A waiting message that is changed is held until then, so that it is never sent as it was. The box
+ * has it, and what was in the box is kept with the edit and comes back when that ends.
+ */
 async function editQueuedComposerMessage(
   store: ComposerStore,
   sessionRef: SessionRef | undefined,
   messageId: string,
-  currentDraft = "",
 ): Promise<DesktopAppState> {
   await store.initialize();
-  if (!sessionRef || !store.sessionFromState(sessionRef)) {
+  // One at a time: a second one would take the first for what was in the box before.
+  if (
+    !sessionRef ||
+    !store.sessionFromState(sessionRef) ||
+    store.getQueuedComposerEditState(sessionRef)
+  ) {
     return store.emit();
   }
 
-  const key = sessionKey(sessionRef);
   const message = store
     .getQueuedComposerMessages(sessionRef)
     .find((entry) => entry.id === messageId);
   if (!message) {
     return store.emit();
   }
+  if (!(await store.driver.holdQueuedMessage(sessionRef, messageId, true))) {
+    return store.withSessionError(sessionRef, BEING_SENT);
+  }
 
+  const key = sessionKey(sessionRef);
   store.setQueuedComposerEditState(sessionRef, {
     messageId,
-    restoreDraft: currentDraft || store.conversationState.composerDraftsBySession.get(key) || "",
+    restoreDraft: store.conversationState.composerDraftsBySession.get(key) ?? "",
     restoreAttachments: cloneComposerAttachments(
       store.conversationState.composerAttachmentsBySession.get(key) ?? [],
     ),
   });
-  store.setComposerDraftForSession(sessionRef, message.text, "queued-message-edit");
-  store.conversationState.composerAttachmentsBySession.set(
-    key,
-    cloneComposerAttachments(message.attachments),
-  );
-  await store.persistComposerAttachments(key, message.attachments);
-
-  return store.refreshState({
-    clearLastError: true,
-    markSelectedSessionViewed: false,
-  });
+  return showInBox(store, sessionRef, message.text, message.attachments);
 }
 
 async function cancelQueuedComposerEdit(
@@ -354,19 +386,10 @@ async function cancelQueuedComposerEdit(
     return store.emit();
   }
 
-  const key = sessionKey(sessionRef);
   store.setQueuedComposerEditState(sessionRef, undefined);
-  store.setComposerDraftForSession(sessionRef, editState.restoreDraft, "queued-message-edit");
-  store.conversationState.composerAttachmentsBySession.set(
-    key,
-    cloneComposerAttachments(editState.restoreAttachments),
-  );
-  await store.persistComposerAttachments(key, editState.restoreAttachments);
-
-  return store.refreshState({
-    clearLastError: true,
-    markSelectedSessionViewed: false,
-  });
+  await showInBox(store, sessionRef, editState.restoreDraft, editState.restoreAttachments);
+  await store.driver.holdQueuedMessage(sessionRef, editState.messageId, false);
+  return store.emit();
 }
 
 async function removeQueuedComposerMessage(
@@ -379,22 +402,19 @@ async function removeQueuedComposerMessage(
     return store.emit();
   }
 
-  const current = store.getQueuedComposerMessages(sessionRef);
-  const next = current.filter((message) => message.id !== messageId);
   const editState = store.getQueuedComposerEditState(sessionRef);
-  const key = sessionKey(sessionRef);
-
   if (editState?.messageId === messageId) {
     store.setQueuedComposerEditState(sessionRef, undefined);
-    store.setComposerDraftForSession(sessionRef, editState.restoreDraft, "queued-message-edit");
-    store.conversationState.composerAttachmentsBySession.set(
-      key,
-      cloneComposerAttachments(editState.restoreAttachments),
-    );
-    await store.persistComposerAttachments(key, editState.restoreAttachments);
+    await showInBox(store, sessionRef, editState.restoreDraft, editState.restoreAttachments);
   }
-
-  await store.driver.replaceQueuedMessages(sessionRef, toSessionQueuedMessages(next));
+  let removed = false;
+  await store.driver.changeQueuedMessages(sessionRef, (waiting) => {
+    removed = waiting.some((message) => message.id === messageId);
+    return waiting.filter((message) => message.id !== messageId);
+  });
+  if (!removed) {
+    return store.withSessionError(sessionRef, BEING_SENT);
+  }
   return store.refreshState({
     clearLastError: true,
     markSelectedSessionViewed: false,
@@ -407,46 +427,32 @@ async function steerQueuedComposerMessage(
   messageId: string,
 ): Promise<DesktopAppState> {
   await store.initialize();
-  if (!sessionRef || !store.sessionFromState(sessionRef)) {
+  if (
+    !sessionRef ||
+    !store.sessionFromState(sessionRef) ||
+    // The box has that one, and Enter with Command sends it so.
+    store.getQueuedComposerEditState(sessionRef)?.messageId === messageId
+  ) {
     return store.emit();
   }
 
-  const current = store.getQueuedComposerMessages(sessionRef);
-  const queuedMessage = current.find((message) => message.id === messageId);
-  if (!queuedMessage) {
-    return store.emit();
-  }
-
-  const steeredMessage = {
-    ...queuedMessage,
-    mode: "steer" as const,
-    updatedAt: new Date().toISOString(),
-  };
-  const next = current.map((message) => (message.id === messageId ? steeredMessage : message));
-  const nextSessionQueuedMessages = toSessionQueuedMessages(next);
-  const optimisticSteerMessage = nextSessionQueuedMessages.find(
-    (message) => message.id === messageId,
-  );
-
-  if (optimisticSteerMessage) {
-    appendQueuedUserMessage(
-      store.conversationState.transcriptCache,
-      sessionRef,
-      optimisticSteerMessage,
-    );
-    store.publishSelectedTranscriptFor(sessionRef);
-  }
-
+  let steered: SessionQueuedMessage | undefined;
   try {
-    await store.driver.replaceQueuedMessages(sessionRef, nextSessionQueuedMessages);
-    return store.refreshState({
+    await store.driver.changeQueuedMessages(sessionRef, (waiting) =>
+      waiting.map((message) => {
+        if (message.id !== messageId) return message;
+        steered = { ...message, mode: "steer", updatedAt: new Date().toISOString() };
+        return steered;
+      }),
+    );
+    if (!steered) throw new Error(BEING_SENT);
+    appendQueuedUserMessage(store.conversationState.transcriptCache, sessionRef, steered);
+    store.publishSelectedTranscriptFor(sessionRef);
+    return await store.refreshState({
       clearLastError: true,
       markSelectedSessionViewed: false,
     });
   } catch (error) {
-    if (optimisticSteerMessage) {
-      removeOptimisticQueuedUserMessage(store, sessionRef, optimisticSteerMessage.id);
-    }
     return store.withSessionError(sessionRef, error);
   }
 }
@@ -455,10 +461,7 @@ async function submitComposer(
   store: ComposerStore,
   sessionRef: SessionRef | undefined,
   textInput: string,
-  options: {
-    readonly deliverAs?: "steer" | "followUp";
-    readonly allowCommands?: boolean;
-  } = {},
+  options: SubmitOptions = {},
 ): Promise<SubmittedState> {
   await store.initialize();
   const text = textInput.trim();
@@ -500,7 +503,29 @@ function saveAttachments(store: ComposerStore, key: string): Promise<void> {
   );
 }
 
-/** Puts a message that nobody has back into its thread's box, beside what came there since. */
+async function saveWhenPossible(store: ComposerStore, key: string): Promise<void> {
+  await saveAttachments(store, key).catch((failure: unknown) => {
+    console.error("[composer] saving the attachments in the box failed", failure);
+  });
+}
+
+/** Puts back what the box had, in front of what came there since. Doing it again changes nothing. */
+function putInFront(
+  store: ComposerStore,
+  key: string,
+  text: string,
+  attachments: readonly ComposerAttachment[],
+): void {
+  const { composerAttachmentsBySession: boxes, composerDraftsBySession: drafts } =
+    store.conversationState;
+  const draft = withReturnedText(text, drafts.get(key) ?? "");
+  if (draft) drafts.set(key, draft);
+  if (attachments.length === 0) return;
+  takeAttachments(store, key, attachments);
+  boxes.set(key, [...cloneComposerAttachments(attachments), ...(boxes.get(key) ?? [])]);
+}
+
+/** Puts a message that nobody has back into its thread's box. */
 async function returnToBox(
   store: ComposerStore,
   sessionRef: SessionRef,
@@ -509,23 +534,11 @@ async function returnToBox(
   error: unknown,
 ): Promise<SubmittedState> {
   const key = sessionKey(sessionRef);
-  const { composerAttachmentsBySession: boxes, composerDraftsBySession: drafts } =
-    store.conversationState;
-  const returnText = () => {
-    const draft = withReturnedText(text, drafts.get(key) ?? "");
-    if (draft) drafts.set(key, draft);
-  };
-  returnText();
-  if (attachments.length > 0) {
-    takeAttachments(store, key, attachments);
-    boxes.set(key, [...cloneComposerAttachments(attachments), ...(boxes.get(key) ?? [])]);
-    await saveAttachments(store, key).catch((failure: unknown) => {
-      console.error("[composer] saving the attachments in the box failed", failure);
-    });
-  }
+  putInFront(store, key, text, attachments);
+  if (attachments.length > 0) await saveWhenPossible(store, key);
   const state = await store.withSessionError(sessionRef, error);
   // Meanwhile a window that did not know of it yet can have saved its box without it.
-  returnText();
+  putInFront(store, key, text, []);
   store.schedulePersistUiState();
   return { ...state, notSent: true };
 }
@@ -534,11 +547,8 @@ async function submitComposerToSession(
   store: ComposerStore,
   sessionRef: SessionRef,
   textInput: string,
-  attachments: readonly ComposerAttachment[],
-  options: {
-    readonly deliverAs?: "steer" | "followUp";
-    readonly allowCommands?: boolean;
-  } = {},
+  boxAttachments: readonly ComposerAttachment[],
+  options: ThreadSubmitOptions = {},
 ): Promise<SubmittedState> {
   const text = textInput.trim();
   const key = sessionKey(sessionRef);
@@ -547,15 +557,13 @@ async function submitComposerToSession(
     store.conversationState.sessionCommandsBySession.get(sessionKey(sessionRef)) ?? [];
   const allowCommands = options.allowCommands ?? true;
   // Only a person changes a waiting message. What an agent sends is a message of its own.
-  const editingState = allowCommands ? store.getQueuedComposerEditState(sessionRef) : undefined;
+  let editingState = allowCommands ? store.getQueuedComposerEditState(sessionRef) : undefined;
+  let attachments = boxAttachments;
   const runtimeSlashCommand =
     allowCommands && hasRuntimeSlashCommand(text, runtime, sessionCommands);
   const slashCommand = runtimeSlashCommand
     ? resolveRuntimeSlashCommand(text, runtime, sessionCommands)
     : undefined;
-  // A changed message goes on waiting, also if it is a skill or a template now.
-  const resolvedRuntimeSlashCommand =
-    editingState && slashCommand?.source !== "extension" ? undefined : slashCommand;
 
   if (allowCommands && text.startsWith("/") && !runtimeSlashCommand) {
     const handled = await runComposerCommand(store, sessionRef, text);
@@ -564,11 +572,31 @@ async function submitComposerToSession(
     }
   }
 
+  if (slashCommand?.source !== "extension" && options.editing !== editingState?.messageId) {
+    // Sent from a page that did not know yet that a change had ended, or begun.
+    if (!editingState) return store.emit();
+    attachments = editingState.restoreAttachments;
+    store.setQueuedComposerEditState(sessionRef, undefined);
+    store.setComposerDraftForSession(sessionRef, "", "queued-message-edit");
+    await store.driver.holdQueuedMessage(sessionRef, editingState.messageId, false);
+    editingState = undefined;
+  }
+  // A changed message goes on waiting, also if it is a skill or a template now.
+  const resolvedRuntimeSlashCommand =
+    editingState && slashCommand?.source !== "extension" ? undefined : slashCommand;
+
   const selectedSession = store.sessionFromState(sessionRef);
   const isRunning = selectedSession?.status === "running";
-  let optimisticSteerMessage: SessionQueuedMessage | undefined;
-  // From then on a failure is about something else, such as saving, and the box stays empty.
+  // From then on a failure is about something else, such as saving, and the message is not returned.
   let sent = false;
+  let draftBefore = "";
+  const answer = (state: DesktopAppState): SubmittedState => {
+    if (!draftBefore) return state;
+    // Meanwhile the page can have saved its box without it.
+    putInFront(store, key, draftBefore, []);
+    store.schedulePersistUiState();
+    return { ...state, draftBefore };
+  };
   try {
     if (resolvedRuntimeSlashCommand) {
       const learnedCompatibility = store.getLearnedRuntimeCommandCompatibility(
@@ -585,51 +613,39 @@ async function submitComposerToSession(
 
     // A waiting message is changed where it waits, also if the thread is idle because it failed.
     if ((isRunning || editingState) && !resolvedRuntimeSlashCommand) {
-      const deliverAs = options.deliverAs ?? "followUp";
-      const nextMessage = buildQueuedComposerMessage({
-        existing: editingState
-          ? store
-              .getQueuedComposerMessages(sessionRef)
-              .find((message) => message.id === editingState.messageId)
-          : undefined,
+      const message = buildQueuedMessage({
+        id: editingState?.messageId,
         text,
         attachments,
-        mode: deliverAs,
+        mode: options.deliverAs ?? "followUp",
       });
-      const nextQueuedMessages = editingState
-        ? replaceQueuedComposerMessage(
-            store.getQueuedComposerMessages(sessionRef),
-            editingState.messageId,
-            nextMessage,
-          )
-        : [...store.getQueuedComposerMessages(sessionRef), nextMessage];
-
-      store.conversationState.composerDraftsBySession.delete(key);
-      takeAttachments(store, key, attachments);
-      if (editingState) store.setQueuedComposerEditState(sessionRef, undefined);
-      const nextSessionQueuedMessages = toSessionQueuedMessages(nextQueuedMessages);
-      optimisticSteerMessage =
-        deliverAs === "steer"
-          ? nextSessionQueuedMessages.find((message) => message.id === nextMessage.id)
-          : undefined;
-      if (optimisticSteerMessage) {
-        appendQueuedUserMessage(
-          store.conversationState.transcriptCache,
-          sessionRef,
-          optimisticSteerMessage,
-        );
-        store.publishSelectedTranscriptFor(sessionRef);
+      if (!options.leaveBox) {
+        store.conversationState.composerDraftsBySession.delete(key);
+        takeAttachments(store, key, attachments);
       }
+      if (editingState) store.setQueuedComposerEditState(sessionRef, undefined);
       store.recordUserMessageRecency(sessionRef);
       // Hand the message to the driver before any await: the session may settle meanwhile, and
       // the driver must see the queued send before an agent archive can (see archiveSessionIfIdle).
-      await store.driver.replaceQueuedMessages(sessionRef, nextSessionQueuedMessages);
+      await store.driver.changeQueuedMessages(sessionRef, (waiting) =>
+        withMessage(waiting, message),
+      );
       sent = true;
-      await saveAttachments(store, key);
-      return await store.refreshState({
-        clearLastError: true,
-        markSelectedSessionViewed: false,
-      });
+      if (message.mode === "steer") {
+        appendQueuedUserMessage(store.conversationState.transcriptCache, sessionRef, message);
+        store.publishSelectedTranscriptFor(sessionRef);
+      }
+      if (editingState) {
+        draftBefore = editingState.restoreDraft;
+        putInFront(store, key, draftBefore, editingState.restoreAttachments);
+      }
+      if (!options.leaveBox) await saveAttachments(store, key);
+      return answer(
+        await store.refreshState({
+          clearLastError: true,
+          markSelectedSessionViewed: false,
+        }),
+      );
     }
 
     if (resolvedRuntimeSlashCommand?.source === "extension") {
@@ -638,7 +654,9 @@ async function submitComposerToSession(
       store.setComposerDraftForSession(sessionRef, "", "command");
       await sendExtensionCommand(store, sessionRef, text);
     } else {
-      await sendMessageToSession(store, sessionRef, text, attachments);
+      await sendMessageToSession(store, sessionRef, text, attachments, {
+        keepDraft: options.leaveBox,
+      });
     }
     sent = true;
     const runtimeCommandOutcome = resolvedRuntimeSlashCommand
@@ -656,7 +674,7 @@ async function submitComposerToSession(
       store.finishRuntimeCommandExecution(sessionRef);
     }
     if (sent || isMessageSent(error)) {
-      return store.withSessionError(sessionRef, error);
+      return answer(await store.withSessionError(sessionRef, error));
     }
     if (resolvedRuntimeSlashCommand?.source === "extension") {
       // The command path cleared the shown draft before sending, so hand the text back there too.
@@ -669,8 +687,8 @@ async function submitComposerToSession(
     if (editingState) {
       store.setQueuedComposerEditState(sessionRef, editingState);
     }
-    if (optimisticSteerMessage) {
-      removeOptimisticQueuedUserMessage(store, sessionRef, optimisticSteerMessage.id);
+    if (options.leaveBox) {
+      return { ...(await store.withSessionError(sessionRef, error)), notSent: true };
     }
     return returnToBox(store, sessionRef, textInput, attachments, error);
   }
@@ -836,16 +854,8 @@ async function deliverBackgroundInstruction(
   store.recordUserMessageRecency(sessionRef);
 
   if (session.status === "running") {
-    const nextMessage = buildQueuedComposerMessage({
-      text: instruction,
-      attachments: [],
-      mode: "followUp",
-    });
-    const nextQueuedMessages = [...store.getQueuedComposerMessages(sessionRef), nextMessage];
-    await store.driver.replaceQueuedMessages(
-      sessionRef,
-      toSessionQueuedMessages(nextQueuedMessages),
-    );
+    const message = buildQueuedMessage({ text: instruction, attachments: [], mode: "followUp" });
+    await store.driver.changeQueuedMessages(sessionRef, (waiting) => withMessage(waiting, message));
     await store.refreshState({
       clearLastError: true,
       markSelectedSessionViewed: false,
@@ -942,43 +952,35 @@ async function sendMessageToSession(
   }
 }
 
-function buildQueuedComposerMessage(options: {
+function buildQueuedMessage(options: {
+  readonly id?: string;
   readonly text: string;
   readonly attachments: readonly ComposerAttachment[];
   readonly mode: "steer" | "followUp";
-  readonly existing?: QueuedComposerMessage;
-}): QueuedComposerMessage {
+}): SessionQueuedMessage {
   const timestamp = new Date().toISOString();
   return {
-    id: options.existing?.id ?? randomUUID(),
+    id: options.id ?? randomUUID(),
     text: options.text,
     mode: options.mode,
-    attachments: cloneComposerAttachments(options.attachments),
-    createdAt: options.existing?.createdAt ?? timestamp,
+    ...(options.attachments.length > 0
+      ? { attachments: toSessionAttachments(options.attachments) }
+      : {}),
+    createdAt: timestamp,
     updatedAt: timestamp,
   };
 }
 
-function replaceQueuedComposerMessage(
-  messages: readonly QueuedComposerMessage[],
-  messageId: string,
-  replacement: QueuedComposerMessage,
-): QueuedComposerMessage[] {
-  return messages.map((message) => (message.id === messageId ? replacement : message));
-}
-
-function removeOptimisticQueuedUserMessage(
-  store: ComposerStore,
-  sessionRef: SessionRef,
-  messageId: string,
-): void {
-  const key = sessionKey(sessionRef);
-  const transcript = store.conversationState.transcriptCache.get(key) ?? [];
-  store.conversationState.transcriptCache.set(
-    key,
-    transcript.filter((message) => message.id !== messageId),
-  );
-  store.publishSelectedTranscriptFor(sessionRef);
+/** The waiting messages with this one, in its place if it is a changed one. */
+function withMessage(
+  waiting: readonly SessionQueuedMessage[],
+  message: SessionQueuedMessage,
+): readonly SessionQueuedMessage[] {
+  return waiting.some(({ id }) => id === message.id)
+    ? waiting.map((each) =>
+        each.id === message.id ? { ...message, createdAt: each.createdAt } : each,
+      )
+    : [...waiting, message];
 }
 
 /** Eagerly merge config fields so finishSessionChange sees them before the async sessionUpdated event arrives. */

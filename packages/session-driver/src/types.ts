@@ -32,6 +32,8 @@ export interface SessionQueuedMessage {
   readonly attachments?: readonly SessionAttachment[];
   readonly createdAt: Timestamp;
   readonly updatedAt: Timestamp;
+  /** A person is changing it. It keeps its place, and is not sent before they are done. */
+  readonly held?: true;
 }
 
 /**
@@ -412,9 +414,18 @@ export interface SessionDriver {
   archiveSession(sessionRef: SessionRef): Promise<void>;
   unarchiveSession(sessionRef: SessionRef): Promise<void>;
   sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void>;
-  replaceQueuedMessages(
+  /**
+   * Holds a waiting message while a person changes it, or lets it wait like the others again.
+   * Resolves to false if it does not wait any more.
+   */
+  holdQueuedMessage(sessionRef: SessionRef, messageId: string, held: boolean): Promise<boolean>;
+  /**
+   * Changes the messages that wait. `change` gets them as they are at that moment, so that two
+   * changes at once never undo each other. One that is just being sent is not among them.
+   */
+  changeQueuedMessages(
     sessionRef: SessionRef,
-    messages: readonly SessionQueuedMessage[],
+    change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void>;
   cancelCurrentRun(sessionRef: SessionRef): Promise<void>;
   setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void>;

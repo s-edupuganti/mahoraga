@@ -546,10 +546,18 @@ export interface DesktopAppState {
   readonly lastError?: string;
 }
 
+export interface SubmitOptions {
+  readonly deliverAs?: "steer" | "followUp";
+  /** The waiting message that the page showed in its box, to be changed, when this was sent. */
+  readonly editing?: string;
+}
+
 /** What a submit answers. */
 export type SubmittedState = DesktopAppState & {
   /** Nobody has the message, so it belongs in the box again. */
   readonly notSent?: true;
+  /** What the box had before the waiting message that was just changed. It belongs there again. */
+  readonly draftBefore?: string;
 };
 
 export interface CreateSessionInput {

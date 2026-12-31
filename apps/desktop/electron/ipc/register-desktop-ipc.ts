@@ -51,7 +51,6 @@ import {
   expectNavigateSessionTreeOptions,
   expectNonEmptyString,
   expectNotificationPreferences,
-  expectOptionalDeliverOptions,
   expectOptionalString,
   expectOptionalThinkingLevel,
   expectRemoveWorktreeInput,
@@ -65,6 +64,7 @@ import {
   expectUpdateScheduledTaskInput,
   expectString,
   expectStringArray,
+  expectSubmitOptions,
   expectTerminalSize,
   expectPermissionLevel,
   expectScreenModel,
@@ -925,19 +925,15 @@ export function registerDesktopIpc({
       ),
     );
   });
-  ipcMain.handle(
-    desktopIpc.editQueuedComposerMessage,
-    (event, rawMessageId: unknown, rawCurrentDraft: unknown) => {
-      const target = windows.targetForSender(event.sender);
-      return run(event, () =>
-        owners.conversation.editQueuedComposerMessage(
-          target,
-          expectNonEmptyString(rawMessageId, "messageId"),
-          expectOptionalString(rawCurrentDraft, "currentDraft"),
-        ),
-      );
-    },
-  );
+  ipcMain.handle(desktopIpc.editQueuedComposerMessage, (event, rawMessageId: unknown) => {
+    const target = windows.targetForSender(event.sender);
+    return run(event, () =>
+      owners.conversation.editQueuedComposerMessage(
+        target,
+        expectNonEmptyString(rawMessageId, "messageId"),
+      ),
+    );
+  });
   ipcMain.handle(desktopIpc.cancelQueuedComposerEdit, (event) => {
     const target = windows.targetForSender(event.sender);
     return run(event, () => owners.conversation.cancelQueuedComposerEdit(target));
@@ -1006,7 +1002,7 @@ export function registerDesktopIpc({
   ipcMain.handle(desktopIpc.submitComposer, (event, rawText: unknown, rawOptions: unknown) => {
     const target = windows.targetForSender(event.sender);
     const text = expectString(rawText, "text");
-    const options = expectOptionalDeliverOptions(rawOptions);
+    const options = expectSubmitOptions(rawOptions);
     // Ordinary prompts, skills and prompt templates target a captured session and may await
     // the entire turn. Keep that wait outside the window queue so selection and other windows
     // stay usable. Local and extension commands can change selection (for example an

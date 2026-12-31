@@ -4,16 +4,17 @@ import type {
   ExtensionFactory,
   PromptOptions,
   SessionManager,
+  SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import { MessageSentError } from "@pi-gui/session-driver";
 
-/** The managers of sessions whose model was asked since their newest message was started. */
-const asked = new WeakSet<object>();
+/** Where a thread ended when its model was asked last, if that was since a message was started. */
+const asked = new WeakMap<object, string | null>();
 
 /** Pi fires `context` right before each request, once it has saved the message. */
 export const sentMessageExtension: ExtensionFactory = (pi) => {
   pi.on("context", (_event, { sessionManager }) => {
-    asked.add(sessionManager);
+    asked.set(sessionManager, sessionManager.getLeafId());
   });
 };
 
@@ -22,12 +23,14 @@ export const sentMessageExtension: ExtensionFactory = (pi) => {
  * the model, or while it saves the answer, and says no more than the error. Here a message that is in
  * the thread fails with `MessageSentError`. With any other error it was not sent, and Pi no longer
  * has it either, so it can be sent again. The caller lets no other message start before this ends.
+ * A message that waited can join this turn and fail in the same way: `onTakenBack` gets that one.
  */
 export async function sendOnce(
   session: AgentSession,
   text: string,
   options: PromptOptions,
   onStarted: () => void,
+  onTakenBack: (message: object) => void = () => undefined,
 ): Promise<void> {
   const { sessionManager } = session;
   let started: { readonly after: string | null } | undefined;
@@ -46,25 +49,28 @@ export async function sendOnce(
   } catch (error) {
     failure = { error };
   }
-  const message = started && messageAfter(sessionManager, started.after);
-  const isSent = () =>
-    started !== undefined &&
-    (asked.has(sessionManager) || (message !== undefined && isSaved(sessionManager, message)));
+  const own = started && messagesAfter(sessionManager, started.after)[0];
+  // The model has what was there when it was asked last. After that only what is in the file counts.
+  const unsent = () =>
+    started &&
+    messagesAfter(sessionManager, asked.get(sessionManager) ?? started.after).find(
+      ({ id }) => !isSaved(sessionManager, id),
+    );
   // Something else, such as a compaction, can be using the thread, and give the message to the model.
-  if (message && !isSent()) await session.waitForIdle();
-  if (isSent()) {
-    if (failure) throw new MessageSentError(failure.error);
-    return;
-  }
-  if (message) {
+  if (unsent()) await session.waitForIdle();
+  const lost = unsent();
+  const isSent = own ? own.id !== lost?.id : started !== undefined && asked.has(sessionManager);
+  if (lost) {
     const { errorMessage } = session.agent.state;
-    await takeBack(session, message);
+    await takeBack(session, lost.id);
+    if (isSent) onTakenBack(lost.message);
     // If it could still save its own note about the failure, Pi ends the run without an error.
-    failure ??= {
-      error: new Error(errorMessage ?? "The message could not be saved, so it was not sent."),
-    };
+    else
+      failure ??= {
+        error: new Error(errorMessage ?? "The message could not be saved, so it was not sent."),
+      };
   }
-  if (failure) throw failure.error;
+  if (failure) throw isSent ? new MessageSentError(failure.error) : failure.error;
 }
 
 /** Pi keeps a message that it could not save, and would send it along with the next one. */
@@ -101,14 +107,17 @@ function endHere(manager: SessionManager): void {
   }
 }
 
-/** The first message of a person that came after an entry. */
-function messageAfter(manager: SessionManager, before: string | null): string | undefined {
+/** The messages of a person that came after an entry. */
+function messagesAfter(manager: SessionManager, before: string | null): SessionMessageEntry[] {
   const branch = manager.getBranch();
   const from = before === null ? 0 : branch.findIndex(({ id }) => id === before) + 1;
-  if (before !== null && from === 0) return undefined;
+  if (before !== null && from === 0) return [];
   return branch
     .slice(from)
-    .find((entry) => entry.type === "message" && entry.message.role === "user")?.id;
+    .filter(
+      (entry): entry is SessionMessageEntry =>
+        entry.type === "message" && entry.message.role === "user",
+    );
 }
 
 function isSaved(manager: SessionManager, id: string): boolean {

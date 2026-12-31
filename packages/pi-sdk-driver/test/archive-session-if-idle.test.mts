@@ -21,8 +21,6 @@ function fixture() {
     sendsSettling: 0,
     queueStepsPending: 0,
     piQueueSync: Promise.resolve() as Promise<unknown>,
-    startedQueuedMessageIds: new Set<string>(),
-    acceptedQueuedMessageIds: new Set<string>(),
     reloadInFlight: undefined as Promise<void> | undefined,
     reloadPending: false,
     queuedMessages: [] as unknown[],
@@ -43,8 +41,6 @@ function fixture() {
         stopReason?: string;
         content: string;
       }[],
-      getSteeringMessages: () => [],
-      getFollowUpMessages: () => [],
       clearQueue: () => undefined,
       sessionManager: {
         getBranch: () => [{ type: "message", id: "reply-1", message: { role: "assistant" } }],
@@ -193,7 +189,7 @@ await test("idle archive refuses a send that is still waiting for a reload to se
 
 await test("idle archive refuses while a queue change is still being applied", async () => {
   const f = fixture();
-  const replacing = f.supervisor.replaceQueuedMessages(f.record.ref, []);
+  const replacing = f.supervisor.changeQueuedMessages(f.record.ref, () => []);
   await assert.rejects(f.supervisor.archiveSessionIfIdle(f.record.ref), /not archived/);
   assert.equal(f.record.archivedAt, undefined);
   await replacing;
@@ -235,7 +231,8 @@ function queueFixture() {
       piQueue.push(text);
     },
     steer: async () => undefined,
-    getFollowUpMessages: () => piQueue,
+    agent: { followUp: () => undefined, steer: () => undefined },
+    abort: async () => undefined,
     clearQueue: () => {
       piQueue.length = 0;
     },
@@ -265,7 +262,7 @@ await test("a follow-up queued while an agent archive landed brings the thread b
   // Meanwhile the child settled and the parent agent archived it.
   await f.supervisor.archiveSessionIfIdle(f.record.ref, { lastRunOutcome: "completed" });
   assert.ok(f.record.archivedAt);
-  await f.supervisor.replaceQueuedMessages(f.record.ref, [queued("q1", "one more thing")]);
+  await f.supervisor.changeQueuedMessages(f.record.ref, () => [queued("q1", "one more thing")]);
   await f.record.piQueueSync;
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(f.started, [{ text: "one more thing", archived: false }]);
@@ -276,27 +273,30 @@ await test("editing or removing what was already queued keeps the user's archive
   const f = queueFixture();
   f.record.runningRunId = "run";
   f.record.status = "running";
-  await f.supervisor.replaceQueuedMessages(f.record.ref, [queued("q1", "first")]);
+  await f.supervisor.changeQueuedMessages(f.record.ref, () => [queued("q1", "first")]);
   await f.supervisor.archiveSession(f.record.ref);
   const archivedAt = f.record.archivedAt;
   assert.ok(archivedAt);
-  await f.supervisor.replaceQueuedMessages(f.record.ref, [queued("q1", "first, edited")]);
+  await f.supervisor.changeQueuedMessages(f.record.ref, () => [queued("q1", "first, edited")]);
   assert.equal(f.record.archivedAt, archivedAt);
-  await f.supervisor.replaceQueuedMessages(f.record.ref, []);
+  await f.supervisor.changeQueuedMessages(f.record.ref, () => []);
   assert.equal(f.record.archivedAt, archivedAt);
   assert.deepEqual(f.started, []);
 });
 
-await test("a late edit of a message Stop cleared does not undo the user's archive", async () => {
+await test("a late edit of a message that a Stop left does not undo the user's archive", async () => {
   const f = queueFixture();
   f.record.runningRunId = "run";
   f.record.status = "running";
-  await f.supervisor.replaceQueuedMessages(f.record.ref, [queued("q1", "first")]);
-  // Stop clears the queue; the user then archives; an edit of q1 started before Stop lands.
-  f.record.queuedMessages = [];
+  await f.supervisor.changeQueuedMessages(f.record.ref, () => [queued("q1", "first")]);
+  await f.supervisor.holdQueuedMessage(f.record.ref, "q1", true);
+  await f.supervisor.cancelCurrentRun(f.record.ref);
   await f.supervisor.archiveSession(f.record.ref);
   const archivedAt = f.record.archivedAt;
-  await f.supervisor.replaceQueuedMessages(f.record.ref, [queued("q1", "first, edited")]);
+  assert.ok(archivedAt);
+  await f.supervisor.changeQueuedMessages(f.record.ref, (waiting) =>
+    waiting.map(() => queued("q1", "first, edited")),
+  );
   assert.equal(f.record.archivedAt, archivedAt);
 });
 
