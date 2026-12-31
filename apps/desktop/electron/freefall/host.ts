@@ -57,8 +57,11 @@ export type BrainReply =
       readonly picture?: number;
     }
   | { readonly kind: "error"; readonly message: string };
+type Value = Extract<BrainReply, { readonly kind: "value" }>;
 /** The same with the picture, before it was decoded. */
-type RawReply = BrainReply & { readonly raw?: ReturnType<typeof pictureBytes> };
+type RawReply =
+  | Exclude<BrainReply, Value>
+  | (Value & { readonly raw?: NonNullable<ReturnType<typeof pictureBytes>> });
 
 export interface FreefallHost {
   findApp(): string | undefined;
@@ -220,10 +223,13 @@ export function createFreefallHost(
       try {
         if (request === "observe") {
           const look = askAt(lastPort, request, probes.signal);
-          const { raw, ...answer } = await look.reply;
-          const shown = raw && !options?.modeOnly && (await decodes(raw.bytes, probes.signal));
+          let reply: RawReply = await look.reply;
+          if (reply.kind === "value" && reply.raw) {
+            const { raw, ...answer } = reply;
+            const shown = !options?.modeOnly && (await decodes(raw.bytes, probes.signal));
+            reply = shown ? { ...answer, picture: raw.observation.seq } : answer;
+          }
           if (look.replaced()) return { kind: "replaced" };
-          const reply = shown ? { ...answer, picture: raw.observation.seq } : answer;
           if (look.listener) turnover.set(reply, look.replaced);
           return reply;
         }
@@ -352,11 +358,12 @@ function parseReply(port: number, request: string, bytes: Buffer): RawReply {
     if (isRecord(reply.value) || Array.isArray(reply.value)) {
       const { value } = reply;
       if (!isRecord(value)) return { kind: "value", port };
+      const raw = request === "observe" ? pictureBytes(value) : undefined;
       return {
         kind: "value",
         port,
         ...(typeof value.mode === "string" ? { mode: value.mode } : {}),
-        ...(request === "observe" ? { raw: pictureBytes(value) } : {}),
+        ...(raw ? { raw } : {}),
       };
     }
   }
