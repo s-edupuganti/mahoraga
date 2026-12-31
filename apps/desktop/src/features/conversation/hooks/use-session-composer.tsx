@@ -35,6 +35,8 @@ interface UseSessionComposerParams {
   readonly composerDraft: string;
   readonly setComposerDraft: Dispatch<SetStateAction<string>>;
   readonly composerDraftRef: MutableRefObject<string>;
+  /** What to show in the box, by the text that was sent, if that comes back. */
+  readonly sentAsRef: MutableRefObject<Map<string, () => string>>;
   /** Sends a debounced draft write now, so it cannot land after a host action that replaces the draft. */
   readonly flushComposerDraft: () => void;
   readonly composerRef: MutableRefObject<HTMLTextAreaElement | null>;
@@ -59,6 +61,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     composerDraft,
     setComposerDraft,
     composerDraftRef,
+    sentAsRef,
     flushComposerDraft,
     composerRef,
     requiresModelSelection,
@@ -107,6 +110,9 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     );
   };
 
+  // The waiting message whose change was just sent. What is sent before the answer is a new one.
+  const changedMessageIdRef = useRef<string | undefined>(undefined);
+
   const submitComposerDraft = (options: { readonly deliverAs?: "steer" | "followUp" } = {}) => {
     if (!api || !selectedSession) {
       return;
@@ -152,35 +158,41 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       ? formatAnnotatedPrompt(sentAnnotations.taken, previousDraft)
       : previousDraft;
     setComposerDraft("");
+    if (text !== previousDraft) {
+      // If it comes back, its annotations do so as such, and not as a part of the text.
+      sentAsRef.current.set(text, () => {
+        sentAnnotations?.undo();
+        return previousDraft;
+      });
+    }
     const submittedIds = new Set(composerAttachments.map((attachment) => attachment.id));
     if (submittedIds.size > 0) {
       setSubmittedAttachmentIds(submittedIds);
     }
-    void (async () => {
-      const nextState = await updateSnapshot(setSnapshot, () =>
-        api.submitComposer(
-          text,
-          selectedSession.status === "running"
-            ? { deliverAs: options.deliverAs ?? "followUp" }
-            : undefined,
-        ),
-      );
-      // A failed send hands the text back as the draft; give back the annotations and the
-      // typed text rather than their formatted blocks.
-      const returnedToComposer = sentAnnotations?.taken.length && nextState.composerDraft === text;
-      if (returnedToComposer) sentAnnotations.undo();
-      // Only apply the resolved draft if the user hasn't typed into the composer during the
-      // in-flight submit; otherwise their new input would be clobbered.
-      if (composerDraftRef.current === "") {
-        setComposerDraft(returnedToComposer ? previousDraft : nextState.composerDraft);
-      }
+    const shownEdit = snapshot?.editingQueuedMessageId;
+    const editing = shownEdit === changedMessageIdRef.current ? undefined : shownEdit;
+    if (editing) changedMessageIdRef.current = editing;
+    const answered = () => {
+      if (editing) changedMessageIdRef.current = undefined;
       clearSubmittedAttachmentIds(submittedIds);
+    };
+    void (async () => {
+      const { notSent } = await updateSnapshot(setSnapshot, () =>
+        api.submitComposer(text, {
+          editing,
+          ...(selectedSession.status === "running"
+            ? { deliverAs: options.deliverAs ?? "followUp" }
+            : {}),
+        }),
+      );
+      if (!notSent) sentAsRef.current.delete(text);
+      answered();
     })().catch(() => {
       if (composerDraftRef.current === "") {
         setComposerDraft(previousDraft);
       }
       sentAnnotations?.undo();
-      clearSubmittedAttachmentIds(submittedIds);
+      answered();
     });
   };
 
@@ -211,7 +223,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       return;
     }
     flushComposerDraft();
-    void updateSnapshot(setSnapshot, () => api.editQueuedComposerMessage(messageId, composerDraft))
+    void updateSnapshot(setSnapshot, () => api.editQueuedComposerMessage(messageId))
       .then(() => {
         composerRef.current?.focus();
       })

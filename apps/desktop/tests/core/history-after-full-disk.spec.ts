@@ -182,13 +182,13 @@ test("a disk that is full for a moment costs nothing", async () => {
       await createNamedThread(window, THREAD);
       for (const message of ["First", "Second"]) await ask(window, message);
 
-      await test.step("while it is full, plain words say so and the message stays", async () => {
+      await test.step("while it is full, plain words say so and the message is sent", async () => {
         await send(window, "Third");
         const error = window.getByTestId("composer-error-banner");
         await expect(error).toContainText("There is no room left on the disk");
         await expect(error).toContainText("saved yet");
         await expect(error).not.toContainText(/\/|ENOSPC/);
-        await expect(window.getByTestId("composer")).toHaveValue("Third");
+        await expect(window.getByTestId("composer")).toHaveValue("");
         await expect.poll(() => status(window)).toBe("failed");
         await window.screenshot({ path: test.info().outputPath("full.png") });
       });

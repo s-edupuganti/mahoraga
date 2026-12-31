@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { SessionRef } from "@pi-gui/session-driver/types";
 import type { ComposerDraftSyncSource, DesktopAppState } from "../../../../contracts/desktop-state";
-import type { PiDesktopApi } from "../../../../contracts/ipc";
+import type { DraftTarget, PiDesktopApi } from "../../../../contracts/ipc";
+import { withBoxChange } from "../../../../contracts/composer-commands";
 
 /** Persist/state/command restore saved or submitted text. They must not overwrite a newer local edit. */
 export function shouldAdoptComposerSnapshot(
@@ -30,7 +31,7 @@ interface PendingComposerDraftWrite {
   readonly draft: string;
   readonly generation: number;
   readonly sessionKey: string;
-  readonly target: SessionRef;
+  readonly target: DraftTarget;
 }
 
 /**
@@ -48,6 +49,10 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
   const hydratedComposerSessionKeyRef = useRef("");
   const hydratedSessionRef = useRef(selectedSession);
   const handledComposerSyncNonceRef = useRef(0);
+  /** The newest change of the box by main that is done here too. */
+  const seenBoxChangeRef = useRef(0);
+  /** What the page would rather show than the text that it sent, by that text. */
+  const sentAsRef = useRef(new Map<string, () => string>());
   const localEditGenerationRef = useRef(0);
   const acknowledgedLocalEditGenerationRef = useRef(0);
   const inFlightComposerDraftWritesRef = useRef(
@@ -102,6 +107,8 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
       }
       hydratedSessionRef.current = selectedSessionRef.current;
       hydratedComposerSessionKeyRef.current = selectedSessionKey;
+      sentAsRef.current.clear();
+      seenBoxChangeRef.current = snapshot.boxChanges?.at(-1)?.nonce ?? 0;
       handledComposerSyncNonceRef.current = snapshot.composerDraftSyncNonce;
       acknowledgedLocalEditGenerationRef.current = localEditGenerationRef.current;
       pendingComposerDraftRef.current = null;
@@ -110,7 +117,19 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
       return;
     }
 
+    // To what the box shows by now, which main may not know yet.
+    const applyBoxChanges = () => {
+      for (const change of snapshot.boxChanges ?? []) {
+        if (change.nonce <= seenBoxChangeRef.current) continue;
+        seenBoxChangeRef.current = change.nonce;
+        const sentAs = change.taken ? undefined : sentAsRef.current.get(change.text);
+        const text = sentAs?.() ?? change.text;
+        if (sentAs) sentAsRef.current.delete(change.text);
+        setComposerDraft((box) => withBoxChange(box, { ...change, text }));
+      }
+    };
     if (snapshot.composerDraftSyncNonce === handledComposerSyncNonceRef.current) {
+      applyBoxChanges();
       return;
     }
 
@@ -118,9 +137,11 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
     const localEditPending =
       localEditGenerationRef.current > acknowledgedLocalEditGenerationRef.current;
     if (!shouldAdoptComposerSnapshot(snapshot.composerDraftSyncSource, localEditPending)) {
+      applyBoxChanges();
       return;
     }
 
+    seenBoxChangeRef.current = snapshot.boxChanges?.at(-1)?.nonce ?? 0;
     acknowledgedLocalEditGenerationRef.current = localEditGenerationRef.current;
     pendingComposerDraftRef.current = null;
     composerDraftRef.current = snapshot.composerDraft;
@@ -130,6 +151,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
     snapshot?.composerDraft,
     snapshot?.composerDraftSyncNonce,
     snapshot?.composerDraftSyncSource,
+    snapshot?.boxChanges,
   ]);
 
   const persistComposerDraft = (write: PendingComposerDraftWrite) => {
@@ -189,7 +211,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
       draft: composerDraft,
       generation,
       sessionKey: selectedSessionKey,
-      target: selectedSession,
+      target: { ...selectedSession, seen: seenBoxChangeRef.current },
     } satisfies PendingComposerDraftWrite;
     // Another task's edit, or one that a flush took, starts its own wait.
     const unsaved = pendingComposerDraftRef.current;
@@ -279,7 +301,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
           draft: composerDraftRef.current,
           generation: localEditGenerationRef.current,
           sessionKey,
-          target,
+          target: { ...target, seen: seenBoxChangeRef.current },
         };
         const earlierWrites = [...inFlightComposerDraftWritesRef.current.entries()]
           .filter(([write]) => write.sessionKey === sessionKey)
@@ -289,9 +311,14 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
         cancelPendingWrite();
         const generation = localEditGenerationRef.current;
         const draft = composerDraftRef.current;
-        const pendingWrite = { draft, generation, sessionKey, target };
+        const pendingWrite = {
+          draft,
+          generation,
+          sessionKey,
+          target: { ...target, seen: seenBoxChangeRef.current },
+        };
         pendingComposerDraftRef.current = pendingWrite;
-        const completion = api.persistComposerDraft({ target, draft });
+        const completion = api.persistComposerDraft({ target: pendingWrite.target, draft });
         inFlightComposerDraftWritesRef.current.set(pendingWrite, completion);
         try {
           await completion;
@@ -321,6 +348,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
     composerDraft,
     setComposerDraft,
     composerDraftRef,
+    sentAsRef,
     flushComposerDraft,
     flushComposerDraftAsync,
   };

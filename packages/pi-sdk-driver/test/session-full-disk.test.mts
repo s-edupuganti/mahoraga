@@ -231,7 +231,7 @@ await test(
       assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
       fail(new Error("full"));
       await assert.rejects(sending, /full/);
-      await assert.rejects(stopping, /full/);
+      await stopping;
       full.mock.restore();
       assert.equal(rows.at(-1)?.preview, "Said meanwhile");
       assert.deepEqual([record!.abortOnRunStart, record!.cancellationRequested], [false, false]);

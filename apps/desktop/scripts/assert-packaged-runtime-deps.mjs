@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
+import { requireScreenHelper } from "./build-screen-helper.mjs";
 import { assertFuses } from "./electron-fuses.mjs";
 
 const requiredPackages = [
@@ -179,6 +180,18 @@ if (notificationHelperPath && !existsSync(notificationHelperPath)) {
   throw new Error(`Packaged app is missing notification helper: ${notificationHelperPath}`);
 }
 
+if (packagePlatform === "darwin") {
+  requireScreenHelper(
+    path.join(
+      releaseDir,
+      "mac-arm64",
+      "Mahoraga.app",
+      "Contents",
+      "Helpers",
+      "Mahoraga Screen.app",
+    ),
+  );
+}
 await assertFuses(resolveAppPath(asarPath, packagePlatform), packagePlatform);
 
 const extractedDir = mkdtempSync(path.join(tmpdir(), "pi-gui-packaged-runtime-"));

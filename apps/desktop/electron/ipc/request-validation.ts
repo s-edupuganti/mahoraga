@@ -29,8 +29,10 @@ import {
   type ThreadGrouping,
   type WorkspaceSessionTarget,
   isThreadGrouping,
+  type SubmitOptions,
 } from "../../contracts/desktop-state";
 import type {
+  DraftTarget,
   CustomProviderConfig,
   CustomProviderProbeInput,
   McpServerScope,
@@ -535,20 +537,20 @@ export function expectComposerAttachments(
   return assertComposerAttachmentsAccepted([], attachments);
 }
 
-export function expectOptionalDeliverOptions(
-  value: unknown,
-): { readonly deliverAs?: "steer" | "followUp" } | undefined {
-  if (value === undefined) {
-    return undefined;
+export function expectDraftTarget(value: unknown): DraftTarget {
+  const { seen } = expectRecord(value, "target");
+  if (seen !== undefined && (typeof seen !== "number" || !Number.isSafeInteger(seen))) {
+    throw new TypeError("target.seen must be a whole number");
   }
-  const record = expectRecord(value, "options");
-  if (record.deliverAs === undefined) {
-    return {};
-  }
-  if (record.deliverAs !== "steer" && record.deliverAs !== "followUp") {
+  return { ...expectSessionTarget(value), seen };
+}
+
+export function expectSubmitOptions(value: unknown): SubmitOptions {
+  const { deliverAs, editing } = value === undefined ? {} : expectRecord(value, "options");
+  if (deliverAs !== undefined && deliverAs !== "steer" && deliverAs !== "followUp") {
     throw new TypeError("options.deliverAs must be steer or followUp");
   }
-  return { deliverAs: record.deliverAs };
+  return { deliverAs, editing: expectOptionalNonEmptyString(editing, "options.editing") };
 }
 
 export function expectCreateScheduledTaskInput(value: unknown): CreateScheduledTaskInput {
