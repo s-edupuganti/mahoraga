@@ -18,16 +18,37 @@ const PRACTISING =
   "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, go to Settings > General > Open setup and choose Turn on Drive.";
 /** Freefall's own words when its app offers it no such mode, as with its Demo model. */
 const MODE_REFUSED = "mode unavailable on this client";
-const NOT_ANSWERING = notRunReason(
+const NO_INPUT = notRunReason(
   "screen",
-  "Freefall did not answer its last check. No input was sent. Take a new look, then decide on the next step.",
+  "Freefall did not answer its last check. No input was sent. Look again in a moment, then decide on the next step.",
 );
+const NO_PICTURE = notRunReason(
+  "screen",
+  "Freefall did not answer its last check. No picture was taken. Look again in a moment.",
+);
+/** These neither send input nor take a picture. */
+const NEEDS_NO_ANSWER: ReadonlySet<string> = new Set(["task_status", "tasks", "stop"]);
 const WHOLE_TASKS: ReadonlySet<string> = new Set([freefallToolName("run_task"), SCREEN_TASK]);
 
 /** Whether a tool of Freefall's own does more than look, tell a status or stop. */
 function isInput(toolName: string): boolean {
   const tool = screenToolName(toolName);
   return tool !== undefined && !SCREEN_LOOK_TOOLS.has(tool);
+}
+
+/**
+ * Why a step may not go to Freefall now, for the last moment before it runs. While an answer is
+ * missing the connection is still there, but nobody knows whose input or picture it would be:
+ * without the app, `freefall mcp` captures the screen itself.
+ */
+export function missedAnswerRefusal(
+  companion: Pick<FreefallCompanion, "state">,
+  toolName: string,
+): string | undefined {
+  const tool = screenToolName(toolName);
+  if (tool === undefined || NEEDS_NO_ANSWER.has(tool)) return undefined;
+  if (missedOn(companion.state()) === undefined) return undefined;
+  return SCREEN_LOOK_TOOLS.has(tool) ? NO_PICTURE : NO_INPUT;
 }
 
 /**
@@ -135,13 +156,13 @@ export function createFreefallExtension(
     };
     pi.on("before_agent_start", offer);
     pi.on("turn_end", offer);
-    // A call that was already on its way when the answer went missing still gets here, after the level
-    // check has noted it. Without this it would go out. When Freefall is gone it is noted and fails too.
-    pi.on("tool_call", ({ toolName }) =>
-      isInput(toolName) && missedOn(companion.state()) !== undefined
-        ? { block: true, reason: NOT_ANSWERING }
-        : undefined,
-    );
+    // Looks stay offered, so that the model is told why there is no picture. Of input only a call that
+    // was already on its way gets here, after the level check has noted it. It would go out without
+    // this. When Freefall is gone it is noted and fails too.
+    pi.on("tool_call", ({ toolName }) => {
+      const reason = missedAnswerRefusal(companion, toolName);
+      return reason === undefined ? undefined : { block: true, reason };
+    });
     pi.on("session_tree", () => {
       taken = undefined;
     });

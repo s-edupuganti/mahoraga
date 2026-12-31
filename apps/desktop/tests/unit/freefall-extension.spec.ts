@@ -206,15 +206,17 @@ test("what was left out before stays out after a missed answer", async () => {
   expect(session.offered()).not.toContain(screen("act"));
 });
 
-test("a call already on its way is held while an answer is missing, unless it only looks or stops", async () => {
+test("while an answer is missing no input goes out and no picture is taken, whoever asked before", async () => {
   const session = await load(READY);
   session.startSession();
   const held = (tool: string) => session.call(`mcp__freefall__freefall_${tool}`);
   const input = ["act", "point", "run_task", "set_mode", "something_new"];
-  for (const tool of input) expect(held(tool)).toBeUndefined();
+  const looks = ["observe", "decide"];
+  for (const tool of [...input, ...looks]) expect(held(tool)).toBeUndefined();
   session.set(MISSED);
-  for (const tool of input) {
-    expect(held(tool)).toMatchObject({ block: true });
+  for (const tool of [...input, ...looks]) {
+    const none = looks.includes(tool) ? "No picture was taken." : "No input was sent.";
+    expect(held(tool)).toEqual({ block: true, reason: expect.stringContaining(none) });
     // So the thread and the log say that it did not run, and nothing is marked as done.
     const step = {
       toolName: `mcp__freefall__freefall_${tool}`,
@@ -225,11 +227,10 @@ test("a call already on its way is held while an answer is missing, unless it on
     expect(wasHeldBack(step.output)).toBe(true);
     expect(undoMarkOf(step)).toBeUndefined();
   }
-  for (const tool of ["observe", "decide", "task_status", "tasks", "stop"])
-    expect(held(tool)).toBeUndefined();
+  for (const tool of ["task_status", "tasks", "stop"]) expect(held(tool)).toBeUndefined();
   expect(session.call("bash")).toBeUndefined();
   session.set(READY);
-  for (const tool of input) expect(held(tool)).toBeUndefined();
+  for (const tool of [...input, ...looks]) expect(held(tool)).toBeUndefined();
 });
 
 test("Freefall becoming ready between load and session start is not missed", async () => {

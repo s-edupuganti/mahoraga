@@ -19,6 +19,9 @@ const MCP_FIXTURE = join(PACKAGES, "test/fixtures/mcp-stdio-server.mjs");
 const freefall = (tool: string) => `mcp__freefall__freefall_${tool}`;
 const LOOK = { name: freefall("observe"), arguments: {} };
 const DO_CLICK = { name: "screen_do", arguments: { lines: ["click 10 10"] } };
+const DO_LOOK = { name: "screen_do", arguments: { lines: [] } };
+const NO_PICTURE =
+  "This screen step was not run, because Freefall did not answer its last check. No picture was taken. Look again in a moment.";
 const JOB = { name: "screen_task", arguments: { text: "Export the report.", seconds: 30 } };
 
 interface ToolCall {
@@ -60,10 +63,19 @@ async function until(check: () => boolean, what: string) {
   }
 }
 
+// Pi reads its folder from here. The next test in this worker must not find this one's model there,
+// also when the setup below fails half way.
+const AGENT_DIR = "PI_CODING_AGENT_DIR";
+const agentDirBefore = process.env[AGENT_DIR];
 let ends: (() => Promise<unknown>)[] = [];
 test.afterEach(async () => {
-  await Promise.all(ends.map((end) => end()));
-  ends = [];
+  try {
+    await Promise.all(ends.map((end) => end()));
+  } finally {
+    ends = [];
+    if (agentDirBefore === undefined) delete process.env[AGENT_DIR];
+    else process.env[AGENT_DIR] = agentDirBefore;
+  }
 });
 
 async function start(mcp = "") {
@@ -85,7 +97,7 @@ async function start(mcp = "") {
     `#!/bin/sh\nexec "${process.execPath}" "${MCP_FIXTURE}" "${markers}" picked=background record-tools ${mcp}\n`,
   );
   await chmod(join(bin, "python3"), 0o755);
-  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env[AGENT_DIR] = agentDir;
   await writeFile(join(agentDir, "auth.json"), "{}");
   await writeFile(
     join(agentDir, "settings.json"),
@@ -272,6 +284,11 @@ async function start(mcp = "") {
     /** While on, a step that reached Freefall does not end. */
     holdSteps: async (on: boolean) =>
       on ? writeFile(join(markers, "hold"), "") : rmSync(join(markers, "hold")),
+    /** Freefall's app is gone, and nothing listens in its place. */
+    quit: () => {
+      mac.running = false;
+      brain.close();
+    },
     /** One regular check, and how Freefall answers it. */
     check: async (line: Line) => {
       mac.line = line;
@@ -342,18 +359,20 @@ test("another Freefall in its place ends the step, though it answers well", asyn
   expect(all.processes()).toHaveLength(2);
 });
 
-test("while an answer is missing a look works, and new input finds no tool", async () => {
+test("while an answer is missing new input finds no tool, and a look is told why there is no picture", async () => {
   const all = await start();
   await all.check("closes");
-  await all.say(CLICK, DO_CLICK, LOOK);
+  await all.say(CLICK, DO_CLICK, LOOK, DO_LOOK);
   expect(all.results.map(({ text }) => text.split("\n")[0])).toEqual([
     `Tool ${CLICK.name} not found`,
     // What `screen_do` sent, and then what came of it.
     `Tool ${CLICK.name} not found`,
     `Tool ${CLICK.name} not found`,
-    expect.stringContaining('"mode":"background"'),
+    NO_PICTURE,
+    NO_PICTURE,
+    NO_PICTURE,
   ]);
-  expect(all.reached()).toEqual(["observe"]);
+  expect(all.reached()).toEqual([]);
   expect(all.offered[0]).toContain(LOOK.name);
   expect(all.offered[0]).not.toContain(CLICK.name);
   expect(all.offered[0]).not.toContain("screen_task");
@@ -362,6 +381,33 @@ test("while an answer is missing a look works, and new input finds no tool", asy
   expect(all.results.at(-1)).toEqual({ text: expect.stringContaining("(ok)"), isError: false });
   expect(all.offered.at(-1)).toContain("screen_task");
 });
+
+for (const [name, when] of [
+  ["asked for before", "on its way"],
+  ["asked for after", "new"],
+] as const) {
+  test(`no picture is taken when Freefall disappears before the second check, ${name} the first`, async () => {
+    const all = await start();
+    const disappears = async () => {
+      await all.check("closes");
+      all.quit();
+    };
+    if (when === "new") await disappears();
+    const look = when === "new" ? LOOK : { ...LOOK, meanwhile: disappears };
+    await all.say(look, DO_LOOK);
+    expect(all.companion.state()).toEqual(LET_PASS);
+    expect(all.results.map(({ text }) => text.split("\n")[0])).toEqual([
+      NO_PICTURE,
+      NO_PICTURE,
+      NO_PICTURE,
+    ]);
+    expect(all.reached()).toEqual([]);
+    await all.companion.check();
+    expect(all.companion.state()).toEqual({ status: "stopped" });
+    await until(() => !all.processes().some(alive), "the tools to end");
+    expect(all.reached()).toEqual([]);
+  });
+}
 
 // The level check remembers the last batch of clicks, to ask before it goes out again, and a Return
 // that is in doubt. Both have to be about steps that were really sent.
