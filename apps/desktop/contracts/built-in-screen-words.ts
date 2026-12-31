@@ -36,6 +36,10 @@ const BATCH_TEXT_LIMIT = 200;
 const BATCH_LIMIT = 1_200;
 const NAME_LIMIT = 80;
 
+function screenName(name: string | undefined): string {
+  return truncate((name ?? "").replace(/[“”]/g, '"'), NAME_LIMIT);
+}
+
 export function readElementRow(
   line: string,
 ): (ScreenElement & { readonly row: number }) | undefined {
@@ -46,7 +50,7 @@ export function readElementRow(
   return {
     row: Number(row),
     role: roleWords(role),
-    name: truncate(name ?? description ?? "", NAME_LIMIT) || undefined,
+    name: screenName(name ?? description) || undefined,
   };
 }
 
@@ -57,8 +61,8 @@ export function readWindowLine(line: string): ScreenWindow | undefined {
   return {
     id: Number(id),
     pid: Number(pid),
-    app: truncate(app, NAME_LIMIT),
-    title: truncate(title ?? "", NAME_LIMIT) || undefined,
+    app: screenName(app),
+    title: screenName(title) || undefined,
   };
 }
 
@@ -66,7 +70,7 @@ export function readLaunched(
   text: string,
 ): { readonly app: string; readonly pid: number } | undefined {
   const [, app, pid] = /^✅ Launched (.+?) \(pid (\d+)\)/.exec(text) ?? [];
-  return app === undefined ? undefined : { app: truncate(app, NAME_LIMIT), pid: Number(pid) };
+  return app === undefined ? undefined : { app: screenName(app), pid: Number(pid) };
 }
 
 function roleWords(role: string): string {
@@ -419,7 +423,7 @@ function rowAim(input: Input, text: string): Aim {
   const { element_token: token, x, y } = input;
   return {
     element: role
-      ? elementWords({ role: roleWords(role), name: truncate(name ?? "", NAME_LIMIT) || undefined })
+      ? elementWords({ role: roleWords(role), name: screenName(name) || undefined })
       : given(token)
         ? "an element"
         : undefined,
@@ -455,11 +459,30 @@ function rowBatch({ steps }: Input): string | undefined {
     .join("; ");
 }
 
+function finishedBatch({ steps }: Input, text: string): string | undefined {
+  if (!Array.isArray(steps) || steps.length === 0) return undefined;
+  const [first, ...lines] = text.split("\n");
+  if (first !== `run_steps: ${steps.length}/${steps.length} steps ok`) return undefined;
+  const words: string[] = [];
+  for (const [index, step] of steps.entries()) {
+    const read = batchStep(step);
+    if (!read) return undefined;
+    const start = `${index + 1}. ${read[0]} ok: `;
+    const line = lines.find((candidate) => candidate.startsWith(start));
+    const done = line && rowStep(...read, line.slice(start.length), true);
+    if (!done) return undefined;
+    words.push(index === 0 ? done : lowerFirst(done));
+  }
+  return words.join("; ");
+}
+
 export function builtInRowWords(tool: string, { input: asked, status, output }: Step): string {
   const input = isRecord(asked) ? asked : {};
   const batch = tool === BUILT_IN_SCREEN_BATCH_TOOL;
   const text = status === "success" ? resultText(output) : "";
   const done = !batch && status === "success" && (onlyLooks(tool) || DELIVERED.test(text));
+  const finished = batch ? finishedBatch(input, text) : undefined;
+  if (finished) return truncate(finished, ROW_LIMIT);
   const list = batch ? rowBatch(input) : undefined;
   const words = batch
     ? list && `Do ${countWords((input.steps as readonly unknown[]).length)}: ${list}`

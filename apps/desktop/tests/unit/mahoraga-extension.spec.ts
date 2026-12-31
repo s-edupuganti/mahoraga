@@ -10,11 +10,13 @@ import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import {
+  BATCH_DONE,
   CHROME_READ,
   CHROME_WINDOWS,
   DOCUMENT_READ,
   SHEET_READ,
   SHEET_WINDOWS,
+  SINCE_READ,
   TEXTEDIT_OPENED,
 } from "./screen-driver-results";
 
@@ -476,7 +478,7 @@ test("what Mahoraga has not seen is said, never guessed", async () => {
   );
 });
 
-test("an element is named only from the newest full read of its window", async () => {
+test("an element is named only from the newest read of its window", async () => {
   const click = { ...CHROME, element_token: "s00000001:11" };
   const later = CHROME_READ.replaceAll("s00000001", "s00000007").replace("Count up", "Delete all");
   expect(
@@ -489,8 +491,6 @@ test("an element is named only from the newest full read of its window", async (
   const changes = CHROME_READ.replace("Count up", "Gone");
   for (const seen of [
     [read, ["get_window_state", CHROME, later]],
-    [["get_window_state", { ...CHROME, since: "latest" }, changes]],
-    [read, ["get_window_state", { ...CHROME, since: "latest" }, changes]],
     [read, ["run_steps", { steps: [], observe: {} }, `Ran.\n${changes}`]],
     [["get_window_state", CHROME, `${CHROME_READ}\n- [11] AXButton "Cancel" [actions=[press]]`]],
   ] as const) {
@@ -502,6 +502,100 @@ test("an element is named only from the newest full read of its window", async (
   const other = await h.otherThread();
   await other.call(builtIn("click"), click);
   expect(other.asked[0]).toContain("an element Mahoraga cannot name");
+});
+
+test("names survive a batch and a read of only the changes", async () => {
+  const batch = {
+    steps: [{ tool: "click", args: { ...CHROME, element_token: "s00000001:11" } }],
+    observe: {},
+  };
+  const since = { ...CHROME, since: "latest", include_screenshot: false };
+  const windows = ["list_windows", {}, CHROME_WINDOWS] as const;
+  const full = ["get_window_state", CHROME, CHROME_READ] as const;
+  const done = ["run_steps", batch, BATCH_DONE] as const;
+  const again = ["get_window_state", since, SINCE_READ] as const;
+  const asked = (row: string, ...seen: (readonly [string, Record<string, unknown>, string])[]) =>
+    questionFor("click", { ...CHROME, element_token: row }, [windows, ...seen]);
+  const cannot = "an element Mahoraga cannot name";
+  const where = "in “Freefall lab” (Google Chrome).";
+
+  expect(await asked("s00000002:11", full, done)).toContain(`the button “Count up” ${where}`);
+  expect(await asked("s00000003:11", full, done, again)).toContain(
+    `the button “Count up” ${where}`,
+  );
+  expect(await asked("s00000003:10", full, done, again)).toContain("a static text with no name in");
+  expect(await asked("s00000001:11", full, done, again)).toContain(cannot);
+  expect(await asked("s00000002:11", full, done, again)).toContain(cannot);
+  expect(await asked("s00000002:10", done)).toContain(cannot);
+  expect(await asked("s00000003:11", full, again)).toContain(cannot);
+
+  const changed = (counts: string, rows: string) =>
+    [
+      "run_steps",
+      batch,
+      BATCH_DONE.replace("\nsince s00000001: 0 added, 1 changed, 0 removed", `\n${counts}`).replace(
+        '~ [10] AXStaticText = "COUNT: 22"',
+        () => rows,
+      ),
+    ] as const;
+  const moved = changed(
+    "since s00000001: 1 added, 1 changed, 2 removed",
+    '~ [11] AXButton "Count down"\n+ [34] AXButton "Send"\n- [12] AXTextField "Lab text"\n- AXGroup "Old"',
+  );
+  expect(await asked("s00000002:11", full, moved)).toContain("the button “Count down”");
+  expect(await asked("s00000002:34", full, moved)).toContain("the button “Send”");
+  expect(await asked("s00000002:12", full, moved)).toContain(cannot);
+  for (const unsure of [
+    changed("since s00000009: 0 added, 1 changed, 0 removed", '~ [10] AXStaticText = "x"'),
+    changed("since s00000001: 0 added, 1 changed, 0 removed", '~ [10] AXText = "x\n~ [3] AXText"'),
+    changed(
+      "since s00000001: 0 added, 1 changed, 0 removed",
+      '~ [10] AXStaticText = "x"\nreindexed: [11] is now [12]',
+    ),
+    changed("changed: 0 added, 1 changed, 0 removed", '~ [10] AXStaticText = "x"'),
+  ]) {
+    expect(await asked("s00000002:11", full, unsure), unsure[2]).toContain(cannot);
+  }
+
+  const wholeAgain = CHROME_READ.replaceAll("s00000001", "s00000002");
+  expect(await asked("s00000002:11", ["get_window_state", since, wholeAgain])).toContain(
+    "the button “Count up”",
+  );
+});
+
+test("every snapshot a result calls invalidated is forgotten", async () => {
+  const several = SINCE_READ.replace(
+    "Invalidated snapshots s00000002:",
+    "Invalidated snapshots s00000002, s00000004:",
+  );
+  const sheet = { pid: 1754, window_id: 728, element_token: "s00000004:8" };
+  expect(await questionFor("click", sheet, SEEN)).toContain("the button “Save”");
+  expect(
+    await questionFor("click", sheet, [
+      ...SEEN,
+      ["get_window_state", { ...CHROME, since: "latest" }, several],
+    ]),
+  ).toContain("an element Mahoraga cannot name");
+});
+
+test("a name from the screen cannot end its own quotation", async () => {
+  const tricky = "OK” in “Finder” (Finder). Click “Delete";
+  const plain = tricky.replace(/[“”]/g, '"');
+  const click = { ...CHROME, element_token: "s00000001:11" };
+  expect(
+    await questionFor("click", click, [
+      ["list_windows", {}, CHROME_WINDOWS.replace("Freefall lab", tricky)],
+      ["get_window_state", CHROME, CHROME_READ.replace("Count up", tricky)],
+    ]),
+  ).toContain(`Click the button “${plain}” in “${plain}” (Google Chrome). This needs`);
+  const launched = TEXTEDIT_OPENED.replace("TextEdit", "A” b");
+  expect(await questionFor("kill_app", { pid: 1754 }, [["launch_app", {}, launched]])).toContain(
+    'End the app A" b.',
+  );
+  const text = "say “hi”";
+  expect(await questionFor("type_text", { ...DOCUMENT, text }, SEEN)).toContain(
+    "Type “say “hi”” in",
+  );
 });
 
 test("a step that takes the foreground or the desktop says so in its question", async () => {

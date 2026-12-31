@@ -30,3 +30,9 @@ export const NAMED =
 
 export const PERMISSIONS =
   "✅ Accessibility: granted.\n✅ Screen Recording: granted.\n✅ Input Monitoring: granted.\nSecure Event Input: inactive.\nℹ️  Direct ScreenCaptureKit readiness was not probed because this is a staged or read-only check. Run `cua-driver permissions grant` to request and verify direct capture explicitly.\nℹ️  Embedded mode: status reflects the HOST app's TCC grant. If a permission is missing, the host must request it — the driver will not prompt.";
+
+export const BATCH_DONE =
+  'run_steps: 1/1 steps ok\n1. click ok: Sent, effect not verified: performed AXPress on element [11] AXButton "Count up" in window 240 of pid 1663, in the background.\nobservation: changed since s00000001: 0 added, 1 changed, 0 removed (below)\nwindow_id=240 pid=1663 elements=34 walk_ms=8 snapshot_id=s00000002 ui_tree_revision=1798752986160437\n\nsince s00000001: 0 added, 1 changed, 0 removed. Use element_tokens s00000002:N for + and ~ rows and unchanged rows; - ids are from s00000001.\n~ [10] AXStaticText = "COUNT: 22"\nInvalidated snapshots s00000001: their element_tokens are stale.';
+
+export const SINCE_READ =
+  'window_id=240 pid=1663 elements=34 walk_ms=8 snapshot_id=s00000003 ui_tree_revision=1798752986160437\n\nno change since s00000002; focused element is [12] AXTextField "Lab text". Rows and indices are as before; use snapshot_id s00000003 in element_tokens (s00000003:N).\nInvalidated snapshots s00000002: their element_tokens are stale.';

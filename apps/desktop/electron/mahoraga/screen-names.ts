@@ -6,7 +6,7 @@ import {
   type ScreenNames,
   type ScreenWindow,
 } from "../../contracts/built-in-screen-words";
-import { builtInScreenTool } from "../../contracts/screen-driver-tools";
+import { BUILT_IN_SCREEN_BATCH_TOOL, builtInScreenTool } from "../../contracts/screen-driver-tools";
 
 interface Snapshot {
   readonly id: string;
@@ -44,6 +44,42 @@ function elementRows(text: string): Snapshot["rows"] {
   return rows;
 }
 
+function changedRows(body: string, id: string, base: Snapshot): Snapshot["rows"] | undefined {
+  const [first = "", ...lines] = body.split("\n");
+  const same =
+    /^no change since (\S+);.* Rows and indices are as before; use snapshot_id (\S+) in /;
+  const [, sameAs, sameId] = same.exec(first) ?? [];
+  if (sameAs !== undefined) return sameAs === base.id && sameId === id ? base.rows : undefined;
+  const [, since, ...counts] =
+    /^since (\S+): (\d+) added, (\d+) changed, (\d+) removed\./.exec(first) ?? [];
+  if (since !== base.id || lines.some((line) => /^\s*reindexed:/.test(line))) return undefined;
+  const marked = (mark: string) =>
+    lines.map((line) => line.trimStart()).filter((line) => line.startsWith(`${mark} `));
+  const [added, changed, removed] = ["+", "~", "-"].map(marked);
+  if (!added || !changed || !removed) return undefined;
+  if ([added, changed, removed].some((found, index) => found.length !== Number(counts[index]))) {
+    return undefined;
+  }
+  const rows = new Map(base.rows);
+  const rowOf = (line: string) => /^. \[(\d+)\]/.exec(line)?.[1];
+  for (const line of removed) rows.delete(Number(rowOf(line)));
+  const seen = new Set<string>();
+  for (const line of [...added, ...changed]) {
+    const row = rowOf(line);
+    if (row === undefined) continue;
+    rows.set(Number(row), seen.has(row) ? undefined : readElementRow(line.replace(/^./, "-")));
+    seen.add(row);
+  }
+  return rows.size > MAX_ROWS ? undefined : rows;
+}
+
+function observedText(tool: string, text: string): string | undefined {
+  if (tool === "get_window_state") return text;
+  if (tool !== BUILT_IN_SCREEN_BATCH_TOOL) return undefined;
+  const parts = text.split(/^observation: .*\n(?=window_id=)/m);
+  return parts.length === 2 ? parts[1] : undefined;
+}
+
 export function createScreenNames(): ScreenNames & {
   readonly received: (result: ToolResult) => void;
 } {
@@ -51,11 +87,38 @@ export function createScreenNames(): ScreenNames & {
   const windows = new Map<unknown, ScreenWindow>();
   const snapshots = new Map<number, Snapshot>();
 
+  const forget = (ids: readonly (string | undefined)[]) => {
+    for (const [windowId, { id }] of snapshots) if (ids.includes(id)) snapshots.delete(windowId);
+  };
+
+  const observe = (text: string, wholeRead: boolean) => {
+    const [, windowId, pid, id, body = ""] =
+      /^window_id=(\d+) pid=(\d+) [^\n]*?\bsnapshot_id=(\S+)[^\n]*\n+([^]*)$/.exec(text) ?? [];
+    if (id === undefined) return;
+    const base = snapshots.get(Number(windowId));
+    snapshots.delete(Number(windowId));
+    forget([id]);
+    const changes = /^(?:no change )?since /.test(body);
+    const whole = wholeRead || body.startsWith(`element_token for row [N] = ${id}:N`);
+    const rows = changes
+      ? base?.pid === Number(pid)
+        ? changedRows(body, id, base)
+        : undefined
+      : whole
+        ? elementRows(body)
+        : undefined;
+    if (rows) keep(snapshots, Number(windowId), { id, pid: Number(pid), rows }, MAX_SNAPSHOTS);
+  };
+
   const read = (tool: string, input: ToolResult["input"], text: string) => {
-    for (const [, id] of text.matchAll(/\bsnapshot_id=(\S+)/g)) {
-      for (const [windowId, snapshot] of snapshots) {
-        if (snapshot.id === id) snapshots.delete(windowId);
-      }
+    const observed = observedText(tool, text);
+    if (observed === undefined) {
+      forget([...text.matchAll(/\bsnapshot_id=(\S+)/g)].map(([, id]) => id));
+    } else {
+      observe(observed, tool === "get_window_state" && (input.since ?? null) === null);
+    }
+    for (const [, ids = ""] of text.matchAll(/^Invalidated snapshots ([^\n:]*):/gm)) {
+      forget(ids.split(/\W+/));
     }
     if (tool === "list_windows") {
       for (const window of text.split("\n").map(readWindowLine)) {
@@ -71,16 +134,6 @@ export function createScreenNames(): ScreenNames & {
       for (const line of text.split("\n")) {
         const window = readWindowLine(line.replace(/^- /, () => `- ${app} (pid ${pid}) `));
         if (window) keep(windows, window.id, window, MAX_WINDOWS);
-      }
-    } else if (tool === "get_window_state") {
-      const [, windowId, pid, id] =
-        /^window_id=(\d+) pid=(\d+) [^\n]*?\bsnapshot_id=(\S+)/.exec(text) ?? [];
-      if (id === undefined) return;
-      if (input.since !== undefined && input.since !== null) {
-        snapshots.delete(Number(windowId));
-      } else {
-        const snapshot = { id, pid: Number(pid), rows: elementRows(text) };
-        keep(snapshots, Number(windowId), snapshot, MAX_SNAPSHOTS);
       }
     }
   };

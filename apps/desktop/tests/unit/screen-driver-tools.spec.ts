@@ -15,6 +15,7 @@ import { surfaceOf } from "../../contracts/tool-surface";
 import { decide, requiredLevel } from "../../electron/mahoraga/levels";
 import { classifyToolCall } from "../../electron/mahoraga/surface";
 import {
+  BATCH_DONE,
   CHROME_READ,
   CHROME_WINDOWS,
   CLICKED,
@@ -320,6 +321,38 @@ test("a batch row lists its steps without claiming that they all ran", () => {
     "Failed: do 2 steps: click an element; press “return”",
   );
   expect(row("run_steps", { steps: 7 })).toBe("Screen steps");
+});
+
+test("a batch row reads as done only when the driver says every step asked went through", () => {
+  const step = { tool: "click", args: CLICK };
+  expect(row("run_steps", { steps: [step], observe: {} }, BATCH_DONE)).toBe(
+    "Clicked the button “Count up”",
+  );
+  const two = { steps: [step, { tool: "press_key", args: { key: "return" } }], observe: {} };
+  const bothDone = BATCH_DONE.replace("1/1", "2/2").replace(
+    "\nobservation:",
+    "\n2. press_key ok: Sent, effect not verified.\nobservation:",
+  );
+  expect(row("run_steps", two, bothDone)).toBe("Clicked the button “Count up”; pressed “return”");
+  const notDone = "Screen steps: click an element; press “return”";
+  for (const text of [
+    BATCH_DONE,
+    BATCH_DONE.replace("1/1", "1/2"),
+    BATCH_DONE.replace("1/1", "2/2"),
+    `Note\n${bothDone}`,
+  ]) {
+    expect(row("run_steps", two, text), text).toBe(notDone);
+  }
+  expect(row("run_steps", two, bothDone, "error")).toMatch(/^Failed: /);
+});
+
+test("a name from the screen cannot end its own quotation in a row", () => {
+  expect(row("click", CLICK, CLICKED.replace("Count up", "OK” x “y"))).toBe(
+    'Clicked the button “OK" x "y”',
+  );
+  expect(
+    row("get_window_state", CHROME, CHROME_READ.replace("Freefall lab - Google", "A” b")),
+  ).toBe('Looked at “A" b Chrome”');
 });
 
 test("a long row is shortened and an unknown tool keeps its readable name", () => {
