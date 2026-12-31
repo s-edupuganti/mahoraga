@@ -112,7 +112,13 @@ test("once an answer was found, nothing looks again", async () => {
   }
 });
 
-for (const answer of ["granted", "denied", "unknown", undefined] as const) {
+test("when the helper ends before the person answers, the question is open and is not put twice", async () => {
+  const { status, did } = await request("unknown");
+  expect(status).toBe("default");
+  expect(did).toEqual(["ask"]);
+});
+
+for (const answer of ["granted", "denied", undefined] as const) {
   test(`an answer of ${answer ?? "nothing"} is final, and the app does not connect`, async () => {
     const { status, did } = await request(answer);
     expect(status).toBe(answer);

@@ -11,7 +11,10 @@ export const isDecision = (status: DesktopNotificationPermissionStatus | undefin
 export type RequestResult = DesktopNotificationPermissionStatus | "seen";
 
 export interface MacOsNotifications {
-  /** Asks through the status helper; undefined when there is none. */
+  /**
+   * Asks through the status helper. "unknown" when it did ask, and ended before the person answered.
+   * Undefined when it could not be started, so nobody was asked.
+   */
   readonly ask: () => Promise<DesktopNotificationPermissionStatus | undefined>;
   /** Connects the app itself to macOS's notification system. */
   readonly connect: () => void;
@@ -28,6 +31,8 @@ export async function requestFromMacOs(
   macOs: MacOsNotifications,
 ): Promise<RequestResult | undefined> {
   const answer = await macOs.ask();
+  // The question is on the screen now. Asking in another way would show it twice.
+  if (answer === "unknown") return "default";
   if (answer !== "default") return answer;
   macOs.connect();
   const over = macOs.pause(WAIT_MS).then(() => "over" as const);

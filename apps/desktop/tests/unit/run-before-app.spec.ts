@@ -49,10 +49,10 @@ test("an app that does not start fails at once, with its own reason", async () =
   const note = (reason: unknown) => unhandled.push(reason);
   process.on("unhandledRejection", note);
   try {
-    const started = performance.now();
     const launch = () => Promise.reject(new Error("no such app"));
-    await expect(launchWithPreload(launch, "/some.cjs", 10_000)).rejects.toThrow("no such app");
-    expect(performance.now() - started).toBeLessThan(2_000);
+    // With a limit of a day, waiting for it would run into the test's own.
+    const day = 24 * 60 * 60 * 1_000;
+    await expect(launchWithPreload(launch, "/some.cjs", day)).rejects.toThrow("no such app");
     await new Promise((resolve) => setImmediate(resolve));
     expect(unhandled).toEqual([]);
   } finally {

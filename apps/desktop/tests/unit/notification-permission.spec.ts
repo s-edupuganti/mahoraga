@@ -676,6 +676,33 @@ test("the app asks by itself once, the person as often as they want, and one tha
   service.dispose();
 });
 
+test("a second reason to ask while the question is being put joins it", async () => {
+  let asked = 0;
+  let runOut: (status: Status) => void = () => undefined;
+  const service = new NotificationPermissionService(() => null, {
+    read: () => Promise.resolve("default"),
+    request: () => {
+      asked += 1;
+      return new Promise((resolve) => (runOut = resolve));
+    },
+  });
+  const calls = [service.requestPermission(), service.ensurePermission()];
+  await turn();
+  calls.push(service.requestPermission(), service.ensurePermission());
+  await turn();
+  expect(asked).toBe(1);
+  runOut("granted");
+  expect(await Promise.all(calls)).toEqual(Array.from({ length: 4 }, () => "granted"));
+  expect(asked).toBe(1);
+  // One that ended can be followed by another.
+  const again = service.requestPermission();
+  await turn();
+  expect(asked).toBe(2);
+  runOut("granted");
+  await again;
+  service.dispose();
+});
+
 test("nothing looks any more once the service is closed, also when its question ends after that", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   let runOut: (status: Status) => void = () => undefined;
@@ -761,10 +788,8 @@ test("in the packaged app only macOS says what the person chose, also while its 
     expect(published).toEqual(["default", "denied"]);
 
     // One that hangs is ended, and says nothing.
-    await writeFile(helper, `#!/bin/sh\necho $$ > "$(dirname "$0")/pid"\nexec sleep 60\n`);
-    const started = performance.now();
+    await writeFile(helper, `#!/bin/sh\necho $$ > "$(dirname "$0")/pid"\nexec sleep 600\n`);
     expect(await readNotificationPermissionStatus(window)).toBe("unknown");
-    expect(performance.now() - started).toBeLessThan(6_000);
     const pid = Number(await readFile(join(contents, "MacOS", "pid"), "utf8"));
     expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
     expect(asked).toBe(1);
@@ -776,6 +801,98 @@ test("in the packaged app only macOS says what the person chose, also while its 
     else Reflect.deleteProperty(process, "resourcesPath");
   }
 });
+
+/** The packaged app with a helper program of the test's own, and a page that says "granted". */
+async function withHelper(
+  script: string,
+  use: (all: {
+    readonly service: NotificationPermissionService;
+    readonly published: readonly Status[];
+    readonly asks: () => Promise<number>;
+    readonly folder: string;
+    readonly restore: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  const contents = join(await mkdtemp(join(tmpdir(), "notification-helper-")), "Contents");
+  const folder = join(contents, "MacOS");
+  await mkdir(folder, { recursive: true });
+  const restore = () =>
+    writeFile(
+      join(folder, "pi-gui-notification-status-helper"),
+      `#!/bin/sh\ncd "$(dirname "$0")"\n${script}\n`,
+      { mode: 0o755 },
+    );
+  await restore();
+  await writeFile(join(folder, "status"), "default");
+  const webContents = {
+    isDestroyed: () => false,
+    executeJavaScript: () => Promise.resolve("granted"),
+  };
+  const window = { isDestroyed: () => false, webContents } as unknown as BrowserWindow;
+  const before = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+  Object.defineProperty(process, "resourcesPath", {
+    configurable: true,
+    value: join(contents, "Resources"),
+  });
+  app.isPackaged = true;
+  const service = new NotificationPermissionService(() => window);
+  const published: Status[] = [];
+  service.subscribe((status) => published.push(status));
+  const asks = () =>
+    readFile(join(folder, "asks"), "utf8").then(
+      (text) => text.split("\n").filter(Boolean).length,
+      () => 0,
+    );
+  try {
+    await use({ service, published, asks, folder, restore });
+  } finally {
+    service.dispose();
+    app.isPackaged = false;
+    if (before) Object.defineProperty(process, "resourcesPath", before);
+    else Reflect.deleteProperty(process, "resourcesPath");
+  }
+}
+const SAY_STATUS = `printf '{"status":"%s"}' "$(cat status)"`;
+
+test("a question that is open for longer than the helper waits is put once, and its answer is found", async () => {
+  test.skip(process.platform !== "darwin", "Only the Mac app has the helper");
+  // As the real one does when nobody has answered after its five seconds.
+  const script = `if [ "$1" = --request ]; then echo asked >> asks; echo '{"status":"unknown"}'; else ${SAY_STATUS}; fi`;
+  await withHelper(script, async ({ service, published, asks, folder }) => {
+    expect(await service.ensurePermission()).toBe("default");
+    expect(await service.ensurePermission(), "work moves to the background again").toBe("default");
+    expect(await asks()).toBe(1);
+    await writeFile(join(folder, "status"), "denied");
+    await expect.poll(() => published.at(-1)).toBe("denied");
+    expect(published).toEqual(["default", "denied"]);
+    expect(await asks()).toBe(1);
+  });
+});
+
+for (const [how, breaks, asksAfterwards] of [
+  ["cannot be started", "rm pi-gui-notification-status-helper", 1],
+  ["fails after it has started", "touch broken", 0],
+] as const) {
+  test(`when the helper ${how}, the page's own yes does not count, and it asks ${asksAfterwards ? "the next time" : "no second time"}`, async () => {
+    test.skip(process.platform !== "darwin", "Only the Mac app has the helper");
+    // The look before the question still works.
+    const script = `if [ "$1" = --request ]; then [ -e broken ] && exit 3; echo asked >> asks; echo '{"status":"unknown"}'; else ${SAY_STATUS}; [ -e fixed ] || ${breaks}; fi`;
+    await withHelper(script, async ({ service, published, asks, folder, restore }) => {
+      expect(await service.ensurePermission()).toBe("default");
+      expect(await asks()).toBe(0);
+      expect(published, "nobody said yes").toEqual(["default"]);
+      await writeFile(join(folder, "fixed"), "");
+      await rm(join(folder, "broken"), { force: true });
+      await restore();
+      await writeFile(join(folder, "status"), "default");
+      await service.ensurePermission();
+      expect(await asks()).toBe(asksAfterwards);
+      await service.ensurePermission();
+      expect(await asks()).toBe(asksAfterwards);
+      expect(published).toEqual(["default"]);
+    });
+  });
+}
 
 /** What looks that overlap come to, from what was known before they began. */
 function settle(before: Status, found: readonly Status[]): Status {

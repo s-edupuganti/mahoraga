@@ -54,6 +54,7 @@ export class NotificationPermissionService {
   private disposed = false;
   /** Whether the question was put to the person since the app started. */
   private asked = false;
+  private asking: Promise<DesktopNotificationPermissionStatus> | undefined;
   private readonly handleAppReactivation = () => {
     void this.reconcileOnActivation().catch((error: unknown) => {
       console.error("[notification-permission] reconcileOnActivation failed", error);
@@ -135,16 +136,25 @@ export class NotificationPermissionService {
     return status;
   };
 
-  async requestPermission(): Promise<DesktopNotificationPermissionStatus> {
+  /** While the question is being put, everybody waits for the same one. */
+  requestPermission(): Promise<DesktopNotificationPermissionStatus> {
+    this.asking ??= this.ask().finally(() => {
+      this.asking = undefined;
+    });
+    return this.asking;
+  }
+
+  private async ask(): Promise<DesktopNotificationPermissionStatus> {
     const rank = this.begin();
     const status = await this.macOs.request(this.getWindow(), this.look);
-    this.asked ||= status !== "unknown";
+    const reached = status !== "unknown";
+    this.asked ||= reached;
     if (status === "seen") return this.newest.status;
     // An answer to the question itself is the newest there is. Running out of time says nothing
     // about what the person chose.
     if (isDecision(status)) this.learn(this.begin(), status);
     else if (!isDecision(this.newest.status)) this.learn(rank, status);
-    if (this.newest.status === "default") {
+    if (reached && this.newest.status === "default") {
       this.reconciliationBaselineStatus ??= "default";
       this.startReconciliationPoll(LATE_ANSWER_MS);
     }
@@ -316,9 +326,8 @@ async function requestNotificationPermissionInternal(
       look: () => look(readPackagedMacOsNotificationPermissionStatus),
       pause: (ms) => delay(ms),
     });
-    if (packagedMacOsStatus) {
-      return packagedMacOsStatus;
-    }
+    // The page's own request says "granted" without asking anybody, so it is no way out here.
+    return packagedMacOsStatus ?? "unknown";
   }
 
   if (!window || window.isDestroyed() || window.webContents.isDestroyed()) {
@@ -361,8 +370,10 @@ async function requestPackagedMacOsNotificationPermission(): Promise<
     });
     const parsed = JSON.parse(stdout) as { status?: unknown };
     return normalizePermissionStatus(parsed.status) ?? "unknown";
-  } catch {
-    return undefined;
+  } catch (error) {
+    // One that did start can have asked before it failed.
+    const { syscall } = error as NodeJS.ErrnoException;
+    return syscall?.startsWith("spawn") ? undefined : "unknown";
   }
 }
 
