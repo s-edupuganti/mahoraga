@@ -19,22 +19,26 @@ interface StopReport {
   }[];
 }
 
-type Answer = Pick<ScreenBinding["target"], "build" | "session" | "generation"> & {
-  readonly port: number;
-  readonly reply: StopReport;
-};
+type Target = ScreenBinding["target"];
+
+/** One open connection to a controller. */
+export interface StopConnection {
+  /** Who answered when it was opened, never copied from the binding. */
+  readonly controller: Required<Pick<Target, "port" | "build" | "session" | "generation">>;
+  /** Writes once, on this connection. It never opens another one or finds one by its port, where
+   * another controller may listen by now. Once this one has closed, it fails. */
+  request(
+    request: { readonly op: "stop"; readonly stopId: string },
+    signal: AbortSignal,
+  ): Promise<StopReport>;
+}
 
 interface StopSource {
   current(): { readonly binding?: ScreenBinding };
   /** Retires the call at once, so that nothing more of it is sent. */
   invalidate(binding: ScreenBinding, reason: Reason): void;
-  /** One stop on the selected connection. Identity must come from that connection, independently
-   * of the binding and the reply. */
-  request(
-    port: number,
-    request: { readonly op: "stop"; readonly stopId: string },
-    signal: AbortSignal,
-  ): Promise<Answer>;
+  /** The connection this call was made on, kept for it also once it is retired. */
+  connection(binding: ScreenBinding): StopConnection | undefined;
   now?: () => number;
 }
 
@@ -53,22 +57,23 @@ function allUp({ complete, inputs }: StopReport): boolean {
   );
 }
 
-function judge(target: ScreenBinding["target"], stopId: string, answer: Answer): StopState {
-  const { port, build, session, generation, reply } = answer;
-  if (
-    port !== target.port ||
-    build !== target.build ||
-    session !== target.session ||
-    generation !== target.generation ||
-    reply.stopId !== stopId ||
-    reply.acknowledged !== true
-  )
-    return "unknown";
+function isTheirs({ target }: ScreenBinding, { controller }: StopConnection): boolean {
+  const { port, build, session, generation } = controller;
+  return (
+    port === target.port &&
+    build === target.build &&
+    session === target.session &&
+    generation === target.generation
+  );
+}
+
+function judge(stopId: string, reply: StopReport): StopState {
+  if (reply.stopId !== stopId || reply.acknowledged !== true) return "unknown";
   return allUp(reply) ? "released" : "requested";
 }
 
-/** The clock for one wait. After a reading that fails, is no number or goes back it gives only NaN,
- * which is never in time for anything. */
+/** The clock for one stop and everyone who waits for it. After a reading that fails, is no number or
+ * goes back, for whichever of them, it gives only NaN, which is never in time for anything. */
 function steady(now: () => number): () => number {
   let last = Number.NEGATIVE_INFINITY;
   return () => {
@@ -82,38 +87,47 @@ function steady(now: () => number): () => number {
   };
 }
 
+/** A stop that is out. Whoever waits for it reads the same clock, so all see it fail. */
+interface Sent {
+  readonly clock: () => number;
+  readonly state: Promise<StopState>;
+}
+
 /** Dormant, like `status.ts` and `observe.ts`. It says "released" only when shown, and never
  * settles whether the stopped action took effect. */
 export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stopInput"] {
   const now = source.now ?? (() => performance.now());
-  const onItsWay = new WeakMap<ScreenBinding, Promise<StopState>>();
+  const onItsWay = new WeakMap<ScreenBinding, Sent>();
   /** Another app may have their port by now. */
   const disconnected = new WeakSet<ScreenBinding>();
 
   /** Not withdrawn when a caller stops waiting: a late stop is better than none. */
-  async function exchange(binding: ScreenBinding, port: number): Promise<StopState> {
-    const { target } = binding;
-    const clock = steady(now);
-    const started = clock();
+  async function exchange(binding: ScreenBinding, clock: () => number): Promise<StopState> {
     const controller = new AbortController();
     const stopId = randomUUID();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const ceiling = new Promise<StopState>((resolve) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        resolve("unknown");
-      }, CEILING_MS);
-    });
     try {
+      const started = clock();
+      const connection = source.connection(binding);
+      // Nothing comes between this and the stop: what was asked before can begin another call.
+      if (!connection || !isTheirs(binding, connection) || !mayStop(binding)) return "unknown";
+      const ceiling = new Promise<StopState>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          resolve("unknown");
+        }, CEILING_MS);
+      });
       const request = Object.freeze({ op: "stop", stopId } as const);
-      const answered = new Promise<Answer>((resolve) =>
-        resolve(source.request(port, request, controller.signal)),
+      const answered = new Promise<StopReport>((resolve) =>
+        resolve(connection.request(request, controller.signal)),
       );
       return await Promise.race([
         ceiling,
         // The timer can be late too, so the clock has the last word.
-        answered.then((answer) =>
-          clock() - started < CEILING_MS ? judge(target, stopId, answer) : "unknown",
+        answered.then((reply) =>
+          clock() - started < CEILING_MS && isTheirs(binding, connection)
+            ? judge(stopId, reply)
+            : "unknown",
         ),
       ]);
     } catch {
@@ -125,12 +139,13 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     }
   }
 
-  function send(binding: ScreenBinding, port: number): Promise<StopState> {
+  function send(binding: ScreenBinding): Sent {
     let settle: (state: StopState) => void = () => undefined;
+    const clock = steady(now);
     // Kept before anything is sent, because the connection can ask for the same stop again at once.
-    const sent = new Promise<StopState>((resolve) => (settle = resolve));
+    const sent = { clock, state: new Promise<StopState>((resolve) => (settle = resolve)) };
     onItsWay.set(binding, sent);
-    exchange(binding, port).then(settle, () => settle("unknown"));
+    exchange(binding, clock).then(settle, () => settle("unknown"));
     return sent;
   }
 
@@ -144,6 +159,10 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     }
   }
 
+  function mayStop(binding: ScreenBinding): boolean {
+    return !isTaken(binding) && !disconnected.has(binding);
+  }
+
   /** Whether the stop may still go out once the call is retired. */
   function retire(binding: ScreenBinding, reason: Reason): boolean {
     if (reason === "disconnected") disconnected.add(binding);
@@ -154,18 +173,13 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
       // A listener that failed is no reason either.
     }
     // Those listeners can begin the next call at once, and this stop would hit that one.
-    return !disconnected.has(binding) && !isTaken(binding);
+    return mayStop(binding);
   }
 
   return async (binding, reason, deadlineMs) => {
     const receipt = (state: StopState) => Object.freeze({ binding, state });
     if (!retire(binding, reason)) return receipt("unknown");
-    const { port } = binding.target;
-    if (port === undefined || !Number.isInteger(port) || port < 1 || port > 65_535)
-      return receipt("unknown");
-
-    const sent = onItsWay.get(binding) ?? send(binding, port);
-    const clock = steady(now);
+    const { clock, state: sent } = onItsWay.get(binding) ?? send(binding);
     const left = deadlineMs - clock();
     if (!(left > 0)) return receipt("unknown");
     let timer: ReturnType<typeof setTimeout> | undefined;

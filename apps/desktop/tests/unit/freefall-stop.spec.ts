@@ -1,7 +1,7 @@
 import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import type { ScreenBinding } from "../../contracts/screen-driver";
-import { createDriveStop } from "../../electron/freefall/stop";
+import { createDriveStop, type StopConnection } from "../../electron/freefall/stop";
 import { createScreenCallOwner } from "../../electron/mahoraga/screen-call-owner";
 
 const target = Object.freeze({
@@ -28,15 +28,22 @@ const UP = [
   { input: "left button", state: "up" },
 ];
 
+/** One connection, opened to that controller. */
+const connected = (
+  request: StopConnection["request"],
+  controller: StopConnection["controller"] = identity,
+): StopConnection => ({ controller, request });
+const released = ({ stopId }: { readonly stopId: string }) =>
+  Promise.resolve({ stopId, acknowledged: true, complete: true, inputs: UP } as const);
+
 /** A controller that answers when the test says so, on a clock the test moves. */
-function fixture(binding: ScreenBinding | undefined = pin()) {
+function fixture(binding: ScreenBinding | undefined = pin(), controller: object = {}) {
   const did: string[] = [];
   const state = { binding };
   const sent: {
-    readonly port: number;
     readonly stopId: string;
     readonly signal: AbortSignal;
-    readonly answer: (reply?: object, from?: object) => void;
+    readonly answer: (reply?: object | null) => void;
     readonly fail: (error: Error) => void;
   }[] = [];
   let clock = 1_000;
@@ -46,23 +53,30 @@ function fixture(binding: ScreenBinding | undefined = pin()) {
       did.push(`invalidate ${reason}`);
       state.binding = undefined;
     },
-    request: (port, { op, stopId }, signal) => {
-      did.push(op);
-      return new Promise((resolve, reject) =>
-        sent.push({
-          port,
-          stopId,
-          signal,
-          fail: reject,
-          answer: (reply = {}, from = {}) =>
-            resolve({
-              ...identity,
-              reply: { stopId, acknowledged: true, complete: true, inputs: UP, ...reply },
-              ...from,
-            } as never),
-        }),
-      );
-    },
+    connection: () =>
+      connected(
+        ({ op, stopId }, signal) => {
+          did.push(op);
+          return new Promise((resolve, reject) =>
+            sent.push({
+              stopId,
+              signal,
+              fail: reject,
+              answer: (reply = {}) =>
+                resolve(
+                  (reply && {
+                    stopId,
+                    acknowledged: true,
+                    complete: true,
+                    inputs: UP,
+                    ...reply,
+                  }) as never,
+                ),
+            }),
+          );
+        },
+        { ...identity, ...controller },
+      ),
     now: () => clock,
   });
   return {
@@ -75,6 +89,7 @@ function fixture(binding: ScreenBinding | undefined = pin()) {
       clock += ms;
       mock.timers.tick(ms);
     },
+    turnBack: (ms: number) => (clock -= ms),
     now: () => clock,
   };
 }
@@ -88,7 +103,6 @@ for (const route of ["raw", "direct", "delegated"] as const) {
     const { did, sent, stop, now } = fixture(binding);
     const receipt = stop(binding, "stop", now() + 500);
     expect(did).toEqual(["invalidate stop", "stop"]);
-    expect(sent[0]?.port).toBe(8765);
     sent[0]?.answer();
     expect(await receipt).toEqual({ binding, state: "released" });
     expect(sent).toHaveLength(1);
@@ -122,22 +136,125 @@ test("a controller that pressed nothing has nothing to let go of", async () => {
   expect((await receipt).state).toBe("released");
 });
 
-const FOREIGN: readonly (readonly [string, object, object])[] = [
-  ["another port", {}, { port: 8766 }],
-  ["another build", {}, { build: "other" }],
-  ["another session on the same port", {}, { session: "other" }],
-  ["a restarted controller", {}, { generation: 3 }],
-  ["an earlier stop", { stopId: "earlier" }, {}],
-  ["a controller that refused", { acknowledged: false }, {}],
-  ["a controller that says yes in words", { acknowledged: "yes" }, {}],
-  ["nobody", {}, { reply: null }],
+const UNFIT: readonly (readonly [string, object | null])[] = [
+  ["to an earlier stop", { stopId: "earlier" }],
+  ["that refuses", { acknowledged: false }],
+  ["that says yes in words", { acknowledged: "yes" }],
+  ["that is empty", null],
 ];
-for (const [who, reply, from] of FOREIGN) {
-  test(`an answer from ${who} proves nothing`, async () => {
+for (const [what, reply] of UNFIT) {
+  test(`an answer ${what} proves nothing`, async () => {
     const { binding, sent, stop, now } = fixture();
     const receipt = stop(binding, "stop", now() + 500);
-    sent[0]?.answer(reply, from);
+    sent[0]?.answer(reply);
     expect((await receipt).state).toBe("unknown");
+  });
+}
+
+for (const [who, controller] of [
+  ["on another port", { port: 8766 }],
+  ["of another build", { build: "other" }],
+  ["with another session on the same port", { session: "other" }],
+  ["that has restarted", { generation: 3 }],
+] as const) {
+  test(`a controller ${who} is never sent the stop`, async () => {
+    const { binding, did, stop, now } = fixture(pin(), controller);
+    // With no time left nobody waits, and a stop that may go out still would.
+    expect((await stop(binding, "stop", now())).state).toBe("unknown");
+    expect(did).toEqual(["invalidate stop"]);
+  });
+}
+
+/** Two controllers that take the same port one after the other. Each call keeps its connection. */
+function replaced() {
+  const [older, newer] = [pin("older"), pin("newer")];
+  const written: string[] = [];
+  const open = new Set(["first", "second"]);
+  const state: { binding: ScreenBinding | undefined } = { binding: older };
+  const to = (name: string, session: string) =>
+    connected(
+      (request) => {
+        if (!open.has(name)) return Promise.reject(new Error("closed"));
+        written.push(name);
+        return released(request);
+      },
+      { ...identity, session },
+    );
+  const connections = new Map([
+    [older, to("first", "session")],
+    [newer, to("second", "replacement")],
+  ]);
+  const stop = createDriveStop({
+    current: () => state,
+    invalidate: (binding) => {
+      if (state.binding === binding) state.binding = undefined;
+    },
+    connection: (binding) => connections.get(binding),
+    now: () => 0,
+  });
+  return { older, newer, written, open, state, connections, stop };
+}
+
+test("a controller that took the port before anybody noticed is not sent the older call's stop", async () => {
+  const { older, written, open, stop } = replaced();
+  open.delete("first");
+  expect((await stop(older, "stop", 500)).state).toBe("unknown");
+  expect(written).toEqual([]);
+});
+
+test("nor when the older call is given the connection to the new controller by mistake", async () => {
+  const { older, newer, written, connections, stop } = replaced();
+  connections.set(older, connections.get(newer)!);
+  expect((await stop(older, "stop", 500)).state).toBe("unknown");
+  expect(written).toEqual([]);
+});
+
+test("a retired call still gets its one stop, on the connection it was made on", async () => {
+  const { older, written, state, stop } = replaced();
+  state.binding = undefined;
+  expect((await stop(older, "stop", 500)).state).toBe("released");
+  expect(written).toEqual(["first"]);
+});
+
+test("a connection that has become another controller's by the time it answers proves nothing", async () => {
+  const binding = pin();
+  const controller = { ...identity };
+  const stop = createDriveStop({
+    current: () => ({ binding }),
+    invalidate: () => undefined,
+    connection: () =>
+      connected((request) => {
+        controller.session = "other";
+        return released(request);
+      }, controller),
+    now: () => 0,
+  });
+  expect((await stop(binding, "stop", 500)).state).toBe("unknown");
+});
+
+for (const what of ["fails", "begins another call", "notices a disconnect"] as const) {
+  test(`when looking for the connection ${what}, nothing is sent`, async () => {
+    const binding = pin();
+    const state: { binding?: ScreenBinding } = {};
+    let written = 0;
+    let inner: ReturnType<typeof stop> | undefined;
+    const stop: ReturnType<typeof createDriveStop> = createDriveStop({
+      current: () => state,
+      invalidate: () => undefined,
+      connection: () => {
+        if (what === "fails") throw new Error("no connection");
+        if (what === "begins another call") state.binding = pin("newer");
+        else inner = stop(binding, "disconnected", 0);
+        return connected((request) => {
+          written += 1;
+          return released(request);
+        });
+      },
+      now: () => 0,
+    });
+    expect((await stop(binding, "stop", 500)).state).toBe("unknown");
+    await inner;
+    expect(written).toBe(0);
   });
 }
 
@@ -166,13 +283,11 @@ test("an answer that waited behind a busy app past the deadline is late too", as
   const stop = createDriveStop({
     current: () => ({ binding }),
     invalidate: () => undefined,
-    request: (_, { stopId }) => {
-      clock = 501;
-      return Promise.resolve({
-        ...identity,
-        reply: { stopId, acknowledged: true, complete: true, inputs: UP },
-      });
-    },
+    connection: () =>
+      connected((request) => {
+        clock = 501;
+        return released(request);
+      }),
     now: () => clock,
   });
   expect((await stop(binding, "stop", 500)).state).toBe("unknown");
@@ -208,7 +323,7 @@ test("a far deadline and a connection that ignores cancelling end after five sec
 
 test("a stop for an older call leaves the newer one alone", async () => {
   const { did, stop, state, now } = fixture(pin("newer"));
-  expect((await stop(pin("older"), "stop", now() + 500)).state).toBe("unknown");
+  expect((await stop(pin("older"), "stop", now())).state).toBe("unknown");
   expect(did).toEqual([]);
   expect(state.binding?.callId).toBe("newer");
 });
@@ -241,7 +356,7 @@ test("two stops for one call share a request, each with its own deadline", async
 
 test("after a disconnect nothing is sent, as another app may have the port", async () => {
   const { binding, did, stop, now } = fixture();
-  expect((await stop(binding, "disconnected", now() + 500)).state).toBe("unknown");
+  expect((await stop(binding, "disconnected", now())).state).toBe("unknown");
   expect(did).toEqual(["invalidate disconnected"]);
 });
 
@@ -249,7 +364,7 @@ for (const port of [undefined, 0, 65_536, 1.5]) {
   test(`a call without a usable port (${port}) is retired, and nothing is sent`, async () => {
     const binding = Object.freeze({ ...pin(), target: Object.freeze({ ...target, port }) });
     const { did, stop, now } = fixture(binding as ScreenBinding);
-    expect((await stop(binding as ScreenBinding, "stop", now() + 500)).state).toBe("unknown");
+    expect((await stop(binding as ScreenBinding, "stop", now())).state).toBe("unknown");
     expect(did).toEqual(["invalidate stop"]);
   });
 }
@@ -263,10 +378,11 @@ test("nothing in the app can keep a stop from going out", async () => {
     invalidate: () => {
       throw new Error("a listener failed");
     },
-    request: (_, { op }) => {
-      sent.push(op);
-      throw new Error("no connection");
-    },
+    connection: () =>
+      connected(({ op }) => {
+        sent.push(op);
+        throw new Error("no connection");
+      }),
   });
   expect((await stop(pin(), "stop", performance.now() + 500)).state).toBe("unknown");
   expect(sent).toEqual(["stop"]);
@@ -279,17 +395,13 @@ for (const how of ["at once", "later"] as const) {
     const stop = createDriveStop({
       current: () => ({ binding }),
       invalidate: () => undefined,
-      request: (_, { stopId }) => {
-        tries += 1;
-        if (tries === 1) {
+      connection: () =>
+        connected((request) => {
+          tries += 1;
+          if (tries > 1) return released(request);
           if (how === "at once") throw new Error("no connection");
           return Promise.reject(new Error("no connection"));
-        }
-        return Promise.resolve({
-          ...identity,
-          reply: { stopId, acknowledged: true, complete: true, inputs: UP },
-        });
-      },
+        }),
       now: () => 0,
     });
     expect((await stop(binding, "stop", 500)).state).toBe("unknown");
@@ -300,7 +412,7 @@ for (const how of ["at once", "later"] as const) {
 
 test("a disconnected call is never sent a stop again, even with nobody else on the screen", async () => {
   const { binding, did, stop, now } = fixture();
-  await stop(binding, "disconnected", now() + 500);
+  await stop(binding, "disconnected", now());
   // With no time left nothing waits, and a stop that may go out still would.
   for (const reason of ["stop", "cancelled", "superseded"] as const)
     expect((await stop(binding, reason, now())).state).toBe("unknown");
@@ -315,13 +427,11 @@ test("an answer after five seconds is late, whatever the caller would wait and t
     const stop = createDriveStop({
       current: () => ({ binding }),
       invalidate: () => undefined,
-      request: (_, { stopId }) => {
-        clock = ms;
-        return Promise.resolve({
-          ...identity,
-          reply: { stopId, acknowledged: true, complete: true, inputs: UP },
-        });
-      },
+      connection: () =>
+        connected((request) => {
+          clock = ms;
+          return released(request);
+        }),
       now: () => clock,
     });
     return (await stop(binding, "stop", 60_000)).state;
@@ -344,6 +454,23 @@ test("a call that disconnects behind a newer one is never sent a stop, and the n
   expect(did).not.toContain("stop");
 });
 
+test("a clock that goes back for one caller is not trusted for the other", async () => {
+  const { binding, sent, stop, pass, turnBack, now } = fixture();
+  const first = stop(binding, "stop", now() + 500);
+  pass(300);
+  const second = stop(binding, "cancelled", now() + 5_000);
+  turnBack(100);
+  sent[0]?.answer();
+  expect((await Promise.all([first, second])).map(({ state }) => state)).toEqual([
+    "unknown",
+    "unknown",
+  ]);
+  expect(sent).toHaveLength(1);
+  const next = stop(binding, "stop", now() + 500);
+  sent[1]?.answer();
+  expect((await next).state, "a new stop starts afresh").toBe("released");
+});
+
 test("a stop asked for again from inside the connection shares the one request", async () => {
   const binding = pin();
   let requests = 0;
@@ -351,14 +478,12 @@ test("a stop asked for again from inside the connection shares the one request",
   const stop: ReturnType<typeof createDriveStop> = createDriveStop({
     current: () => ({ binding }),
     invalidate: () => undefined,
-    request: (_, { stopId }) => {
-      requests += 1;
-      if (requests === 1) inner = stop(binding, "cancelled", 400);
-      return Promise.resolve({
-        ...identity,
-        reply: { stopId, acknowledged: true, complete: true, inputs: UP },
-      });
-    },
+    connection: () =>
+      connected((request) => {
+        requests += 1;
+        if (requests === 1) inner = stop(binding, "cancelled", 400);
+        return released(request);
+      }),
     now: () => 0,
   });
   expect((await stop(binding, "stop", 500)).state).toBe("released");
@@ -377,13 +502,11 @@ async function onClock(...readings: readonly (number | undefined)[]) {
   const stop = createDriveStop({
     current: () => ({ binding }),
     invalidate: () => undefined,
-    request: (_, { stopId }) => {
-      requests += 1;
-      return Promise.resolve({
-        ...identity,
-        reply: { stopId, acknowledged: true, complete: true, inputs: UP },
-      });
-    },
+    connection: () =>
+      connected((request) => {
+        requests += 1;
+        return released(request);
+      }),
     now: () => {
       const reading = readings[Math.min(look++, readings.length - 1)];
       if (reading === undefined) throw new Error("no clock");
@@ -405,6 +528,9 @@ for (const [what, readings] of [
   ["throws at the very end", [1_000, 1_000, 1_000, undefined]],
   ["runs backwards", [1_000, 1_000, 999]],
   ["runs backwards at the very end", [1_000, 1_000, 1_000, 999]],
+  // Start, first look of the caller, answer, last look of the caller: each of the two sees it rise.
+  ["runs backwards from the answer to its caller", [1_000, 1_100, 1_600, 1_200]],
+  ["runs backwards from the caller to the answer", [1_000, 1_400, 1_200, 1_450]],
   ["is not a number", [Number.NaN]],
   ["stops being a number", [1_000, 1_000, Number.NaN]],
   ["is endless", [Number.POSITIVE_INFINITY]],
@@ -427,13 +553,11 @@ function owned() {
   const stop = createDriveStop({
     current: owner.current,
     invalidate: () => owner.retire("stop"),
-    request: (_, { stopId }) => {
-      order.push("sent");
-      return Promise.resolve({
-        ...identity,
-        reply: { stopId, acknowledged: true, complete: true, inputs: UP },
-      });
-    },
+    connection: () =>
+      connected((request) => {
+        order.push("sent");
+        return released(request);
+      }),
     now: () => 0,
   });
   return { owner, call, order, stop, begun: owner.begin(call)! };
