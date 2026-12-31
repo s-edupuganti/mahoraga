@@ -1,0 +1,239 @@
+import { expect, test } from "@playwright/test";
+import { PERMISSION_LEVELS, type PermissionLevel } from "../../contracts/mahoraga";
+import {
+  BUILT_IN_SCREEN_BATCH_TOOL,
+  BUILT_IN_SCREEN_SERVER_NAME,
+  BUILT_IN_SCREEN_TOOLS,
+  builtInScreenStepKind,
+  builtInScreenTool,
+  builtInScreenToolName,
+} from "../../contracts/screen-driver-tools";
+import { screenRowWords } from "../../contracts/screen-words";
+import { surfaceOf } from "../../contracts/tool-surface";
+import { decide, requiredLevel } from "../../electron/mahoraga/levels";
+import { classifyToolCall } from "../../electron/mahoraga/surface";
+
+const NEEDS: Readonly<Record<string, PermissionLevel>> = {
+  active_context: "look",
+  browser_window_tabs: "look",
+  check_permissions: "look",
+  clipboard_read: "look",
+  end_session: "look",
+  get_agent_cursor_state: "look",
+  get_browser_state: "look",
+  get_config: "look",
+  get_desktop_state: "look",
+  get_recording_state: "look",
+  get_session: "look",
+  get_window_state: "look",
+  health_report: "look",
+  list_apps: "look",
+  list_sessions: "look",
+  list_windows: "look",
+  parse_visual_regions: "look",
+  screen_lock: "look",
+  start_session: "look",
+  hover: "point",
+  set_agent_cursor: "point",
+  click: "act",
+  drag: "act",
+  scroll: "act",
+  type_text: "act",
+  press_key: "act",
+  set_value: "act",
+  invoke_menu: "act",
+  launch_app: "act",
+  select_browser_tab: "act",
+  set_window_frame: "act",
+  clipboard_write: "act",
+  browser_prepare: "act",
+  browser_cdp: "act",
+  bring_to_front: "drive",
+  kill_app: "drive",
+  set_config: "drive",
+  agent_display: "drive",
+  start_recording: "drive",
+  stop_recording: "drive",
+  check_for_update: "drive",
+};
+const DRIVER_TOOLS = [...Object.keys(NEEDS), BUILT_IN_SCREEN_BATCH_TOOL];
+const MADE_UP = "summon_dragon";
+const INPUTS: readonly Readonly<Record<string, unknown>>[] = [
+  {},
+  { delivery_mode: "foreground" },
+  { foreground_fallback: true },
+  { scope: "desktop" },
+  { target: { kind: "desktop", display_id: "primary" } },
+  { screenshot_out_file: "/tmp/picture.png" },
+  { steps: [{ tool: "click", args: { x: 1, y: 2 } }] },
+  { steps: [{ tool: "hover", args: {} }], observe: { screenshot_out_file: "/tmp/a.png" } },
+  { steps: [{ tool: MADE_UP }] },
+  { steps: "not a list" },
+];
+
+const needs = (tool: string, input: unknown = {}) =>
+  requiredLevel(
+    classifyToolCall(builtInScreenToolName(tool), input as Readonly<Record<string, unknown>>).kind,
+  );
+
+test("every tool the driver documents for macOS has one level, the one its card gives it", () => {
+  expect(DRIVER_TOOLS).toHaveLength(42);
+  expect([...BUILT_IN_SCREEN_TOOLS].sort()).toEqual([...DRIVER_TOOLS].sort());
+  for (const [tool, level] of Object.entries(NEEDS)) {
+    expect(needs(tool), tool).toBe(level);
+  }
+});
+
+test("the driver's tools are screen steps under a name of their own, and others stay what they were", () => {
+  expect(BUILT_IN_SCREEN_SERVER_NAME).toBe("mahoraga_screen");
+  for (const tool of [...DRIVER_TOOLS, MADE_UP]) {
+    expect(surfaceOf(builtInScreenToolName(tool)), tool).toBe("screen");
+    expect(builtInScreenTool(builtInScreenToolName(tool)), tool).toBe(tool);
+  }
+  for (const other of [
+    "mcp__screen__click",
+    "mcp__screenshots__take",
+    "mcp__notes__list_windows",
+  ]) {
+    expect(builtInScreenTool(other), other).toBeUndefined();
+    expect(classifyToolCall(other, {}), other).toEqual({ surface: "chat", kind: "write" });
+  }
+  expect(classifyToolCall("mcp__freefall__freefall_observe", {})).toEqual({
+    surface: "screen",
+    kind: "observe",
+  });
+  expect(
+    classifyToolCall("mcp__freefall__freefall_act", { lines: ["click 1 2"] }, "drive"),
+  ).toEqual({ surface: "screen", kind: "drive" });
+});
+
+test("at Drive no screen step asks, whatever the tool and whatever it is given", () => {
+  for (const tool of [...DRIVER_TOOLS, MADE_UP]) {
+    for (const input of INPUTS) {
+      const { surface, kind } = classifyToolCall(builtInScreenToolName(tool), input);
+      expect(surface, tool).toBe("screen");
+      expect(decide("drive", kind), `${tool} ${JSON.stringify(input)}`).toBe("allow");
+    }
+  }
+});
+
+test("below its level each tool is asked about, and Talk blocks it", () => {
+  for (const [tool, needed] of Object.entries(NEEDS)) {
+    const { kind } = classifyToolCall(builtInScreenToolName(tool), {});
+    for (const level of PERMISSION_LEVELS) {
+      const enough = PERMISSION_LEVELS.indexOf(level) >= PERMISSION_LEVELS.indexOf(needed);
+      const expected = enough ? "allow" : level === "talk" ? "block" : "ask";
+      expect(decide(level, kind), `${tool} at ${level}`).toBe(expected);
+    }
+  }
+});
+
+test("a tool nobody classified needs Drive, and so does a call that cannot be read", () => {
+  expect(needs(MADE_UP)).toBe("drive");
+  expect(needs("toString")).toBe("drive");
+  expect(builtInScreenStepKind("click", undefined)).toBe("drive");
+  expect(builtInScreenStepKind("click", "x")).toBe("drive");
+});
+
+test("taking the person's pointer, keyboard or front window needs Drive", () => {
+  const click = { pid: 7, window_id: 9, x: 1, y: 2 };
+  expect(needs("click", click)).toBe("act");
+  expect(needs("click", { ...click, delivery_mode: "background" })).toBe("act");
+  expect(needs("click", { ...click, delivery_mode: null, foreground_fallback: false })).toBe("act");
+  expect(needs("click", { ...click, scope: "window" })).toBe("act");
+  expect(needs("click", { x: 1, y: 2, target: { kind: "window", pid: 7, window_id: 9 } })).toBe(
+    "act",
+  );
+  for (const takesOver of [
+    { delivery_mode: "foreground" },
+    { delivery_mode: "Foreground" },
+    { delivery_mode: "auto" },
+    { delivery_mode: 1 },
+    { foreground_fallback: true },
+    { foreground_fallback: "true" },
+    { scope: "desktop" },
+    { scope: "Desktop" },
+    { target: { kind: "desktop", display_id: "primary" } },
+    { target: { display_id: "primary" } },
+    { target: "desktop" },
+  ]) {
+    for (const tool of ["click", "press_key", "hover", "get_window_state"]) {
+      expect(needs(tool, { ...click, ...takesOver }), `${tool} ${JSON.stringify(takesOver)}`).toBe(
+        "drive",
+      );
+    }
+  }
+});
+
+test("a look that saves a picture to a file needs Write", () => {
+  expect(needs("get_window_state", { pid: 1 })).toBe("look");
+  expect(needs("get_window_state", { pid: 1, screenshot_out_file: null })).toBe("look");
+  expect(needs("get_window_state", { pid: 1, screenshot_out_file: "/tmp/a.png" })).toBe("write");
+  expect(needs("get_desktop_state", { screenshot_out_file: "/tmp/a.png" })).toBe("write");
+  expect(needs("click", { x: 1, y: 2, debug_image_out: "/tmp/a.png" })).toBe("act");
+});
+
+test("a batch counts as its highest step, its final read included", () => {
+  const batch = (input: Readonly<Record<string, unknown>>) =>
+    needs(BUILT_IN_SCREEN_BATCH_TOOL, input);
+  const hover = { tool: "hover", args: { x: 1, y: 2 } };
+  expect(batch({ steps: [hover] })).toBe("point");
+  expect(batch({ steps: [hover], observe: true })).toBe("point");
+  expect(batch({ steps: [hover], observe: {} })).toBe("point");
+  expect(batch({ steps: [hover], observe: null })).toBe("point");
+  expect(batch({ steps: [hover], observe: { screenshot_out_file: "/tmp/a.png" } })).toBe("write");
+  expect(
+    batch({ steps: [hover, { tool: "get_window_state", args: { screenshot_out_file: "/a" } }] }),
+  ).toBe("write");
+  expect(batch({ steps: [hover], observe: "everything" })).toBe("drive");
+  expect(
+    batch({
+      steps: [
+        hover,
+        { tool: "set_value", args: { element_token: "s00000001:3", value: "Lima" } },
+        { tool: "press_key", key: "enter" },
+        { type_text: { text: "a" } },
+      ],
+      observe: {},
+    }),
+  ).toBe("act");
+  for (const takesOver of [
+    { steps: [{ tool: "click", args: { delivery_mode: "foreground" } }] },
+    { steps: [{ tool: "click", args: { scope: "desktop" } }] },
+    { steps: [{ tool: "click", scope: "desktop" }] },
+    { steps: [{ click: { target: { kind: "desktop" } } }] },
+    { delivery_mode: "foreground", steps: [hover] },
+    { foreground_fallback: true, steps: [hover] },
+    { scope: "desktop", steps: [hover] },
+    { target: { kind: "desktop" }, steps: [hover] },
+    {
+      steps: [
+        { tool: "click", args: {} },
+        { tool: MADE_UP, args: {} },
+      ],
+    },
+    { steps: [{ tool: BUILT_IN_SCREEN_BATCH_TOOL, args: { steps: [hover] } }] },
+  ]) {
+    expect(batch(takesOver), JSON.stringify(takesOver)).toBe("drive");
+  }
+  for (const unreadable of [
+    { steps: [] },
+    { steps: ["click"] },
+    { steps: [{ tool: 7 }] },
+    { steps: [{ tool: "click", args: "x" }] },
+    { steps: [{ click: {}, hover: {} }] },
+    {},
+  ]) {
+    expect(batch(unreadable), JSON.stringify(unreadable)).toBe("drive");
+  }
+});
+
+test("a row names the driver's tool in full", () => {
+  const row = (tool: string) =>
+    screenRowWords({ toolName: builtInScreenToolName(tool), input: {}, status: "success" });
+  expect(row("click")).toBe("Screen step: click");
+  expect(row("get_window_state")).toBe("Screen step: get window state");
+  expect(
+    screenRowWords({ toolName: "mcp__freefall__freefall_health", input: {}, status: "success" }),
+  ).toBe("Screen step: health");
+});

@@ -1,5 +1,6 @@
 import { parseScreenCommandLine } from "./screen-command";
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
+import { builtInScreenTool } from "./screen-driver-tools";
 import {
   freefallStepOf,
   displayOnlyStep,
@@ -57,11 +58,10 @@ export function screenRequestWords(toolName: string, input: unknown): string | u
 }
 
 function readableName(toolName: string): string {
-  return toolName
-    .slice(`mcp__${SCREEN_MCP_SERVER_NAME}__`.length)
-    .replace(/^freefall_/, "")
-    .replaceAll("_", " ")
-    .trim();
+  const tool =
+    builtInScreenTool(toolName) ??
+    toolName.slice(`mcp__${SCREEN_MCP_SERVER_NAME}__`.length).replace(/^freefall_/, "");
+  return tool.replaceAll("_", " ").trim();
 }
 
 function actionVerb(step: Step, commands: readonly string[]): string {
