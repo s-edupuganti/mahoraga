@@ -36,9 +36,8 @@
   overflow-y: auto;
 }
 
-/* They only have the focus so that keys scroll them, or go on from there. */
-.setup .setup__scroll:focus-visible,
-.setup .setup__permissions:focus-visible {
+/* It only has the focus so that keys scroll it. */
+.setup .setup__scroll:focus-visible {
   outline: none;
   box-shadow: none;
 }

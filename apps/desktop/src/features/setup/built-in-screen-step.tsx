@@ -49,12 +49,6 @@ export function BuiltInScreenStep({ api }: { readonly api: PiDesktopApi }) {
   const { permissions, read } = useBuiltInPermissions(api);
   const [asked, setAsked] = useState<readonly BuiltInPermission[]>([]);
   const [error, setError] = useState<string>();
-  const list = useRef<HTMLUListElement>(null);
-
-  // The button of a permission that was just turned on is gone, and the focus went with it.
-  useEffect(() => {
-    if (document.activeElement === document.body) list.current?.focus({ preventScroll: true });
-  }, [permissions]);
 
   // Control of only some apps is not done: file windows stay out of reach.
   const isAllowed = (which: BuiltInPermission) =>
@@ -67,18 +61,12 @@ export function BuiltInScreenStep({ api }: { readonly api: PiDesktopApi }) {
       body={done ? undefined : t("setup.builtIn.body", { helper: SCREEN_HELPER_NAME })}
       done={done}
     >
-      <ul
-        aria-label={t("setup.screen.title")}
-        className="setup__permissions"
-        data-compact={done}
-        ref={list}
-        tabIndex={-1}
-      >
+      <ul className="setup__permissions" data-compact={done}>
         {ROWS.map((which) => {
           const name = t(`setup.builtIn.${which}`);
           const allowed = isAllowed(which);
           const perApp = permissions[which] === "per_app";
-          // macOS asks once, and never about a list that is there.
+          // After the first press, and where a list is already there, System Settings is the way on.
           const toSettings = perApp || asked.includes(which);
           const press = () => {
             setAsked((before) => [...before, which]);
