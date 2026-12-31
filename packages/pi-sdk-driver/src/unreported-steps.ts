@@ -39,29 +39,35 @@ type SavedSteps = ReadonlyMap<string, readonly boolean[]>;
 
 /**
  * The steps whose results are in the thread. The model may not see them there: an extension can leave
- * one out, and in a damaged thread it can be told as text. A result belongs to the newest reply. After
- * the next message of the person, or a note that something is lost, it belongs to nobody.
+ * one out, and in a damaged thread it can be told as text. A result belongs to the first step of the
+ * newest reply that has its ID and no result yet: Pi saves them in the order of the steps. After the
+ * next message of the person, or a note that something is lost, it belongs to nobody.
  */
 function savedSteps(branch: readonly SessionEntry[]): SavedSteps {
   const saved = new Map<string, boolean[]>();
-  let open = new Map<string, () => void>();
+  let open: { readonly id: string; readonly save: () => void }[] = [];
   for (const entry of branch) {
     const message = entry.type === "message" ? entry.message : resultInText(entry);
     const isNote = entry.type === "custom_message" && entry.customType === NOT_SAVED;
-    if (message?.role === "assistant" || message?.role === "user" || isNote) open = new Map();
+    if (message?.role === "assistant" || message?.role === "user" || isNote) open = [];
     if (message?.role === "assistant") {
       for (const part of message.content) {
         if (part.type !== "toolCall") continue;
         const steps = saved.get(stepOf(part.id, message)) ?? [];
         const at = steps.push(false) - 1;
         saved.set(stepOf(part.id, message), steps);
-        open.set(part.id, () => (steps[at] = true));
+        open.push({ id: part.id, save: () => (steps[at] = true) });
       }
     } else if (message?.role === "toolResult") {
-      open.get(message.toolCallId)?.();
+      takeFirst(open, message.toolCallId)?.save();
     }
   }
   return saved;
+}
+
+function takeFirst<T extends { readonly id: string }>(open: T[], id: string): T | undefined {
+  const at = open.findIndex((step) => step.id === id);
+  return at === -1 ? undefined : open.splice(at, 1)[0];
 }
 
 /**
@@ -75,9 +81,10 @@ export function withUnreported(
 ): AgentMessage[] {
   const isSaved = inThread(messages, saved);
   const told: AgentMessage[] = [];
-  let open: { readonly id: string; readonly name: string }[] = [];
+  let open: { readonly id: string; readonly name: string; readonly isSaved: boolean }[] = [];
   const close = () => {
-    for (const { id: toolCallId, name: toolName } of open) {
+    for (const { id: toolCallId, name: toolName, isSaved } of open) {
+      if (isSaved) continue;
       const { content, details } = UNREPORTED_OUTPUT;
       told.push({
         role: "toolResult",
@@ -93,17 +100,19 @@ export function withUnreported(
   };
   for (const message of messages) {
     if (message.role === "toolResult") {
-      open = open.filter(({ id }) => id !== message.toolCallId);
+      takeFirst(open, message.toolCallId);
     } else {
       close();
     }
     told.push(message);
     if (message.role !== "assistant") continue;
-    const missing = message.content.flatMap((part) =>
-      part.type === "toolCall" && !isSaved(part.id, message) ? [part] : [],
+    const steps = message.content.flatMap((part) =>
+      part.type === "toolCall"
+        ? [{ id: part.id, name: part.name, isSaved: isSaved(part.id, message) }]
+        : [],
     );
     // Pi leaves out a reply that was stopped or failed, with its calls. A result would be alone.
-    if (message.stopReason !== "aborted" && message.stopReason !== "error") open = missing;
+    if (message.stopReason !== "aborted" && message.stopReason !== "error") open = steps;
   }
   close();
   return told;
@@ -149,7 +158,10 @@ export function followSteps({ sessionManager }: AgentSession, event: AgentSessio
   if (event.type === "agent_settled") underWay.delete(sessionManager);
   if (event.type === "message_end" && event.message.role === "assistant") {
     const steps = new Map<string, StepNow>();
-    for (const part of event.message.content) {
+    const { content, stopReason } = event.message;
+    // Pi runs no step of a reply that was stopped or failed, and can wait long before it asks again.
+    const runs = stopReason !== "aborted" && stopReason !== "error";
+    for (const part of runs ? content : []) {
       if (part.type === "toolCall") steps.set(part.id, undefined);
     }
     underWay.set(sessionManager, steps);

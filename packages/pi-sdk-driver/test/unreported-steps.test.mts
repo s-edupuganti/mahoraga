@@ -61,6 +61,16 @@ await test("every step without a result gets one that claims nothing, right behi
       [reply(["a"]), reply(["a"]), result("a"), user],
       ["assistant", `a: ${UNKNOWN}`, "assistant", "a: done", "user"],
     ],
+    [
+      "two with one ID, of which the first has a result",
+      [reply(["a", "a", "b"]), result("a"), result("b"), user],
+      ["assistant", "a: done", "b: done", `a: ${UNKNOWN}`, "user"],
+    ],
+    [
+      "two with one ID and a result each",
+      [reply(["a", "a"]), result("a"), result("a"), user],
+      ["assistant", "a: done", "a: done", "user"],
+    ],
     ["before a note", [reply(["a"]), note, user], ["assistant", `a: ${UNKNOWN}`, "custom", "user"]],
     ["none is missing", [reply(["a"]), result("a"), user], ["assistant", "a: done", "user"]],
     // Pi leaves these replies out, so a result would stand alone.
@@ -201,6 +211,11 @@ await test("only the steps of the reply itself are followed", () => {
   ]);
   event("message_end", { message: reply(["b"]) });
   assert.deepEqual(open(), [["b", true]], "it is another step, of the next reply");
+  for (const stopReason of ["error", "aborted"]) {
+    event("message_end", { message: reply(["b"], stopReason) });
+    assert.deepEqual(open(), [], `Pi runs no step of a reply with ${stopReason}`);
+  }
+  event("message_end", { message: reply(["b"]) });
   event("agent_settled");
   assert.deepEqual(open(), []);
 });

@@ -254,6 +254,31 @@ await test("in an older thread, a step that has no ID gets its result", () => {
   );
 });
 
+await test("in an older damaged thread, two steps of one reply with one ID keep their results", () => {
+  const manager = SessionManager.create(mkdtempSync(join(tmpdir(), "pi-twice-")), tmpdir());
+  const base = { role: "assistant", api: "fixture", provider: "fixture", model: "fixture" };
+  const lost = manager.appendMessage({ role: "user", content: "Lost", timestamp: 1 });
+  manager.appendMessage({
+    ...cutOff({ ...base, timestamp: 1 }),
+    content: [call("x", "one"), call("x", "two"), call("y", "three")],
+  } as Parameters<SessionManager["appendMessage"]>[0]);
+  for (const [id, text] of [
+    ["x", "first"],
+    ["x", "second"],
+    ["y", "third"],
+  ] as const) {
+    manager.appendMessage(resultOf(id, text));
+  }
+  const file = manager.getSessionFile()!;
+  const lines = readFileSync(file, "utf8").split("\n");
+  writeFileSync(file, lines.filter((line) => !line.includes(`"id":"${lost}"`)).join("\n"));
+  const { messages } = viewSession(file).buildSessionContext();
+  assert.deepEqual(
+    messages.map((message) => (message.role === "toolResult" ? textOf(message) : message.role)),
+    ["custom", "assistant", "first", "second", "third"],
+  );
+});
+
 await test("behind something that is lost, a result is of no step before it", () => {
   // The model gave the step after the gap the ID of the one before it.
   const folder = mkdtempSync(join(tmpdir(), "pi-gap-"));

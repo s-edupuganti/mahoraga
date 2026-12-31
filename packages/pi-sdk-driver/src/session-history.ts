@@ -455,7 +455,8 @@ function tellResults(entries: FileEntry[]): void {
       } else if (message.role !== "toolResult") {
         if (message.role !== "system") open = [];
       } else if (open.includes(message.toolCallId)) {
-        open = open.filter((id) => id !== message.toolCallId);
+        const at = open.indexOf(message.toolCallId);
+        open = open.filter((_, index) => index !== at);
       } else {
         // As text it stands between a call and its other results too.
         entries[index] = resultAsText(entry, message);
