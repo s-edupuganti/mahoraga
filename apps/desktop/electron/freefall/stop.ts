@@ -64,6 +64,8 @@ function isTheirs({ target }: ScreenBinding, { controller }: StopConnection): bo
     Number.isInteger(port) &&
     port >= 1 &&
     port <= 65_535 &&
+    Number.isSafeInteger(generation) &&
+    generation >= 1 &&
     build.trim() !== "" &&
     session.trim() !== "" &&
     port === target.port &&

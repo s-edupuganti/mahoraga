@@ -1,4 +1,5 @@
 import { mock } from "node:test";
+import { inspect } from "node:util";
 import { expect, test } from "@playwright/test";
 import type { ScreenBinding } from "../../contracts/screen-driver";
 import { createDriveStop, type StopConnection } from "../../electron/freefall/stop";
@@ -165,9 +166,13 @@ for (const [who, controller] of [
   });
 }
 
-for (const name of ["build", "session"] as const) {
-  test(`a controller without a ${name} is never sent the stop, even when the call has none either`, async () => {
-    const nameless = { [name]: " " };
+/** What cannot name a controller, though the call and its connection agree on it. */
+const NAMELESS: readonly object[] = [
+  ...["", " "].flatMap((name) => [{ build: name }, { session: name }]),
+  ...[0, -1, 0.5, 2 ** 53, Number.NaN].map((generation) => ({ generation })),
+];
+for (const nameless of NAMELESS) {
+  test(`a controller that is only known as ${inspect(nameless)} is never sent the stop`, async () => {
     const binding = Object.freeze({
       ...pin(),
       target: Object.freeze({ ...target, ...nameless }),
@@ -574,18 +579,28 @@ test("an answer right at the deadline is late, and one just before it is not", a
   expect((await onClock(1_000, 1_000, 1_400, 1_500)).state).toBe("unknown");
 });
 
-test("a caller without a deadline waits for the answer, and no timer is left behind", async () => {
-  mock.timers.reset();
-  const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+test("a caller without a deadline waits for the answer, and both timers are cleared", async () => {
   const { binding, sent, stop } = fixture();
-  const before = timers();
-  const receipt = stop(binding, "stop", Number.POSITIVE_INFINITY);
-  // The five seconds of the stop, and those of its caller.
-  expect(timers()).toBe(before + 2);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  sent[0]?.answer();
-  expect((await receipt).state).toBe("released");
-  expect(timers()).toBe(before);
+  const running = new Map<unknown, number | undefined>();
+  const { setTimeout: start, clearTimeout: clear } = globalThis;
+  try {
+    globalThis.setTimeout = ((run: () => void, ms?: number) => {
+      const timer = start(run, ms);
+      running.set(timer, ms);
+      return timer;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = (timer) => {
+      running.delete(timer);
+      clear(timer);
+    };
+    const receipt = stop(binding, "stop", Number.POSITIVE_INFINITY);
+    expect([...running.values()], "the stop's own and its caller's").toEqual([5_000, 5_000]);
+    sent[0]?.answer();
+    expect((await receipt).state).toBe("released");
+    expect(running.size).toBe(0);
+  } finally {
+    Object.assign(globalThis, { setTimeout: start, clearTimeout: clear });
+  }
 });
 
 test("a clock that stands still or moves on is fine", async () => {
