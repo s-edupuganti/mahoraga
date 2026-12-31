@@ -125,11 +125,13 @@ async function load(
       text: string | readonly string[],
       isError = false,
       toolCallId = "t1",
+      parentToolCallId?: string,
     ) =>
       handlers.get("tool_result")?.(
         {
           type: "tool_result",
           toolCallId,
+          parentToolCallId,
           toolName,
           input,
           content: (typeof text === "string" ? [text] : text).map((reply) => ({
@@ -623,7 +625,13 @@ test("a later report of a stronger mode is asked about again", async () => {
   const harness = await load("point");
   harness.setAnswer(false);
   await harness.result(screen("set_mode"), { mode: "guide" }, '{"mode": "guide"}');
-  expect(await harness.call(screen("point"), { instruction: "Show Export" })).toBeUndefined();
+  const input = { instruction: "Show Export" };
+  expect(await harness.call(screen("point"), input)).toBeUndefined();
+  await harness.result(
+    screen("point"),
+    input,
+    'point "Show Export" (refused: guide mode never acts)',
+  );
 
   await harness.result(screen("observe"), {}, '{"mode": "background"}');
   expect(await harness.call(screen("point"), { instruction: "Click Export" })).toMatchObject({
@@ -631,6 +639,18 @@ test("a later report of a stronger mode is asked about again", async () => {
   });
   expect(harness.asked).toHaveLength(1);
   expect(harness.asked[0]).toContain("act level");
+});
+
+test("an unanswered Guide instruction still needs one-step approval after a stronger mode", async () => {
+  const h = await load("point");
+  h.setAnswer(false);
+  await h.result(screen("set_mode"), { mode: "guide" }, '{"mode":"guide"}');
+  expect(await h.call(screen("point"), { instruction: "Show Export" })).toBeUndefined();
+  await h.result(screen("observe"), {}, '{"mode":"background"}');
+  expect(isHeld(await h.call(screen("point"), { instruction: "Click Export" }))).toBe(true);
+  expect(h.asked).toHaveLength(1);
+  expect(h.asked[0]).toContain("repeat");
+  expect(h.asked[0]).toContain("this one step");
 });
 
 test("a mode change that fails or reports nothing readable forgets the mode", async () => {
@@ -2132,6 +2152,212 @@ test("lost point phrases and clicks guard each other without treating drawings o
         else expect(h.asked).toEqual([]);
       }
     }
+  }
+});
+
+test("the pointer lane and its possible gestures share replay protection in either direction", async () => {
+  for (const [tool, input] of [
+    [screen("point"), { instruction: "Click Apply" }],
+    [screen("point"), { instruction: "point 10 20" }],
+    [screen("act"), { lines: ['point("Click Apply")'] }],
+  ] as const) {
+    for (const line of [
+      "click 10 20",
+      "key #4",
+      "scroll 10 20 0 -40",
+      "drag 1 2 3 4",
+      "hover 2 3",
+    ]) {
+      const gesture = [screen("act"), { lines: [line] }] as const;
+      const pointer = [tool, input] as const;
+      for (const [first, again] of [
+        [gesture, pointer],
+        [pointer, gesture],
+      ] as const) {
+        const h = await load("drive");
+        h.setAnswer(false);
+        await h.result(screen("observe"), {}, '{"mode":"drive"}');
+        expect(await h.call(first[0], first[1])).toBeUndefined();
+        await h.result(first[0], first[1], "lost", true);
+        await h.result(screen("observe"), {}, '{"mode":"drive","seq":4}');
+        const held = isHeld(await h.call(again[0], again[1]));
+        expect.soft(held, `${first[0]} → ${again[0]} (${line})`).toBe(true);
+        expect.soft(h.asked[0]).toContain("repeat");
+      }
+    }
+  }
+});
+
+test("only actionable pointer instructions claim gestures and never block drawings or releases", async () => {
+  const h = await load("drive");
+  h.setAnswer(false);
+  await h.result(screen("observe"), {}, '{"mode":"drive"}');
+  for (const instruction of [" ", "not\nprintable", "a".repeat(201)]) {
+    await h.call(screen("point"), { instruction });
+  }
+  for (const line of [
+    "point #3",
+    "point 10 20",
+    'point ""',
+    'point "unfinished',
+    "Point here please",
+  ]) {
+    await h.call(screen("act"), { lines: [line] });
+  }
+  expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
+  expect(h.asked).toEqual([]);
+  await h.say();
+  expect(await h.call(screen("point"), { instruction: "Move to Apply" })).toBeUndefined();
+  for (const line of ["point #3", "point 10 20", "release mouse", 'type "click Apply"']) {
+    expect(await h.call(screen("act"), { lines: [line] }), line).toBeUndefined();
+  }
+  expect(h.asked).toEqual([]);
+  expect(isHeld(await h.call(screen("point"), { instruction: "Click Apply" }))).toBe(true);
+});
+
+test("a complete pointer lane receipt settles just its own dispatch", async () => {
+  const echo = 'point "Click Apply"';
+  const done = echo + " (pointer done, 1 steps, setup 9 ms)";
+  for (const [tool, input, mode, rows] of [
+    [screen("point"), { instruction: "Click Apply" }, "drive", ["click 1 2 (ok)", done]],
+    [
+      screen("act"),
+      { lines: ['point("Click Apply")'] },
+      "drive",
+      [
+        "move 10 20 (ok)",
+        "click 1 2 right (ok)",
+        echo +
+          " (pointer done, 3 steps, step median 17 ms, max 41 ms, inference median 9 ms, setup 12 ms, first press 54 ms)",
+      ],
+    ],
+    [
+      screen("point"),
+      { instruction: '  Drag "Apply"  ' },
+      "drive",
+      ["drag 10 20 30 40 (ok)", 'point "Drag \\"Apply\\"" (pointer done, 3 steps, setup 5 ms)'],
+    ],
+    [screen("act"), { lines: [echo] }, "drive", ["double 1 2 (ok)", echo + " (pointer done)"]],
+    [screen("act"), { lines: [echo] }, "drive", ["scroll 1 2 0 -40 (ok)", done]],
+    [screen("act"), { lines: [echo] }, "drive", ["move 1 2 (ok)", done]],
+    [screen("act"), { lines: [echo] }, "drive", [echo + " (error: no pointer lane)"]],
+    [
+      screen("point"),
+      { instruction: "Click Apply" },
+      "guide",
+      [echo + " (refused: guide mode never acts)"],
+    ],
+    [
+      screen("act"),
+      { lines: [echo] },
+      "dry-run",
+      ["click 1 2 (ok, simulated)", echo + " (pointer pressed, 1 steps, setup 9 ms)"],
+    ],
+  ] as const) {
+    const h = await load("drive");
+    h.setAnswer(false);
+    await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+    expect(await h.call(tool, input)).toBeUndefined();
+    await h.result(tool, input, rows);
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect
+      .soft(await h.call(screen("act"), { lines: ["click 99 99"] }), rows.join())
+      .toBeUndefined();
+    expect.soft(h.asked).toEqual([]);
+  }
+});
+
+test("incomplete, mixed or stale pointer lane reports leave the gesture uncertain", async () => {
+  const echo = 'point "Click Apply"';
+  const ok = "click 1 2 (ok)";
+  const done = echo + " (pointer done, 1 steps, setup 9 ms)";
+  for (const rows of [
+    [echo + " (ok)"],
+    [done],
+    [ok],
+    [ok, done, done],
+    [done, ok],
+    [ok, echo + " (error: no pointer lane)"],
+    [ok, done.replace("Apply", "Cancel")],
+    [ok, done.replace("done", "pressed")],
+    [ok, done.replace("done", "stopped")],
+    [ok, done + "\n(stale)"],
+    [ok, done.replace("1 steps", "0 steps")],
+    ["type draft (ok)", done],
+    ["click 1 (ok)", done],
+    ["click 01 2 (ok)", done],
+    ["scroll 1 2 0 11 (ok)", done],
+    ["move 1 2 (ok)", done.replace("9 ms", "9 ms, first press 5 ms")],
+    [ok, done.replace("1 steps", "2 steps, step median 51 ms, max 21 ms")],
+    [
+      ok,
+      echo +
+        " (pointer done, 2 steps, step median 12 ms, max 12 ms, inference median 4 ms, setup 9 ms)",
+    ],
+    [ok, ok, echo + " (pointer done)"],
+    ["click 1 2 (ok, simulated)", done],
+    ["click 1 2 (denied) (ok)", done],
+    ["move 1 2 (ok)", ok, done],
+  ]) {
+    const h = await load("drive");
+    h.setAnswer(false);
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    const input = { lines: [echo] };
+    expect(await h.call(screen("act"), input)).toBeUndefined();
+    await h.result(screen("act"), input, rows);
+    await h.result(screen("act"), input, [ok, done]);
+    expect
+      .soft(isHeld(await h.call(screen("act"), { lines: ["click 99 99"] })), rows.join())
+      .toBe(true);
+  }
+});
+
+test("a second pointer lane answer with a reused ID cannot settle an earlier lost action", async () => {
+  for (const first of ["click 1 2", 'point "Click Apply"']) {
+    const h = await load("drive");
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect(await h.call(screen("act"), { lines: [first] })).toBeUndefined();
+    const input = { instruction: "Click Apply" };
+    expect(await h.call(screen("point"), input)).toBeUndefined();
+    expect(h.asked).toHaveLength(1);
+    await h.result(screen("point"), input, ['point "Click Apply" (error: no pointer lane)']);
+    h.setAnswer(false);
+    expect(isHeld(await h.call(screen("act"), { lines: ["click 1 2"] }))).toBe(true);
+    expect(h.asked).toHaveLength(2);
+  }
+});
+
+test("pointer lane settlement needs its original tool, arguments, route, ID and mode", async () => {
+  const point = screen("point");
+  const rows = ["click 1 2 (ok)", 'point "Click Apply" (pointer done, 1 steps, setup 9 ms)'];
+  for (const change of [
+    "tool",
+    "input",
+    "mutation",
+    "route",
+    "id",
+    "mode",
+    "missing",
+    "error",
+    "parallel",
+  ]) {
+    const h = await load("drive");
+    if (change !== "missing") await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    const input = { instruction: "Click Apply" };
+    expect(await h.call(point, input)).toBeUndefined();
+    if (change === "parallel") expect(await h.call(point, { ...input })).toBeUndefined();
+    if (change === "mode") await h.result(screen("observe"), {}, '{"mode":"background"}');
+    if (change === "mutation") input.instruction += " ";
+    await h.result(
+      change === "tool" ? screen("act") : point,
+      change === "input" ? { ...input } : input,
+      rows,
+      change === "error",
+      change === "id" ? "other" : "t1",
+      change === "route" ? "parent" : undefined,
+    );
+    h.setAnswer(false);
+    expect.soft(isHeld(await h.call(screen("act"), { lines: ["click 99 99"] })), change).toBe(true);
   }
 });
 

@@ -93,6 +93,13 @@ export function checkReplay(
 }
 
 function actLines({ toolName, input }: ToolCallEvent | ToolResultEvent): string[] | undefined {
+  if (screenToolName(toolName) === "point" && input && "instruction" in input) {
+    // MCP rejects non-printable instructions, then quotes even a numeric instruction.
+    const text = input.instruction;
+    if (typeof text === "string" && printable(text))
+      return ["point " + JSON.stringify(text.trim())];
+    return;
+  }
   if (screenToolName(toolName) !== "act" || !input || !("lines" in input)) return;
   const lines: unknown = input.lines;
   if (
@@ -103,17 +110,82 @@ function actLines({ toolName, input }: ToolCallEvent | ToolResultEvent): string[
     return lines;
 }
 
+function printable(text: string) {
+  return !/(?! )[\p{C}\p{Z}]/u.test(text);
+}
+
+function straightQuotes(line: string) {
+  return line.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
+}
+
+// commands.py treats coordinates and #N as overlays, not instructions.
+function pointerInstruction({ args, echo }: ReturnType<typeof parseScreenCommandLine>) {
+  if (/^(?:#|-?\p{Nd})/u.test(args)) return false;
+  const rest = straightQuotes(args);
+  if (/^P/.test(echo) && !/^(["']).*\1$/u.test(rest)) return false;
+  const value = rest.replace(/^:[\p{White_Space}\u001c-\u001f]*/u, "");
+  if (/^["']/.test(value) && !/^(["'])(?:\\.|(?!\1)[^\\])*\1/u.test(value)) return false;
+  const text = unquote(value);
+  return text.trim().length > 0 && printable(text) && Array.from(text).length <= 200;
+}
+
+// gestures.py emits at most one canonical gesture per step. Only settle a single
+// phrase: the echoes in an expanded mixed batch don't identify their owner.
+const GESTURE =
+  /^(move \d+ \d+|click \d+ \d+(?: right)?|double \d+ \d+|drag \d+ \d+ \d+ \d+|scroll \d+ \d+ 0 (-?[1-9]\d{0,4})) \(/;
+const SUMMARY =
+  /^ \(pointer (done|pressed)(?:(?:, ([1-9]\d*) steps(?:, step median (\d+) ms, max (\d+) ms)?)?(?:, inference median (\d+) ms)?, setup \d+ ms(, first press \d+ ms)?)?\)$/;
+const INVALID_NUMBER = /\b(?:0\d|\d{10})/;
+
+function settledPointer(lines: string[], event: ToolResultEvent, mode?: ScreenMode) {
+  if (!mode || event.isError || lines.length !== 1 || !lines[0] || /[\r\n]/.test(lines[0]))
+    return false;
+  const echo = parseScreenCommandLine(straightQuotes(lines[0])).echo;
+  const last = event.content.at(-1);
+  if (last?.type !== "text" || !last.text.startsWith(echo)) return false;
+  const status = last.text.slice(echo.length);
+  const rows = event.content.slice(0, -1);
+  if (!rows.length) {
+    // Both refusals occur before a gesture reaches the executor.
+    return (
+      status === " (error: no pointer lane)" ||
+      (mode === "guide" && status === " (refused: guide mode never acts)")
+    );
+  }
+  const summary = SUMMARY.exec(status);
+  if (!summary || mode === "guide" || INVALID_NUMBER.test(status)) return false;
+  const [, outcome, steps, median, max, inference, firstPress] = summary;
+  // The short "pointer done" form has no count. Never credit extra rows on that alone.
+  if (!steps && !inference && rows.length !== 1) return false;
+  if ((steps && Number(steps) < rows.length) || Number(median) > Number(max)) return false;
+  let pressed = false;
+  for (const row of rows) {
+    if (row.type !== "text") return false;
+    const [, line, scroll] = GESTURE.exec(row.text) ?? [];
+    if (
+      !line ||
+      INVALID_NUMBER.test(line) ||
+      (scroll && (Math.abs(Number(scroll)) > 20000 || Number(scroll) % 40))
+    )
+      return false;
+    if (mode === "dry-run") {
+      if (pressed || !/^ \(ok, simulated(?:, would ask user)?\)$/.test(row.text.slice(line.length)))
+        return false;
+    } else if (!confirmedAct([line], { content: [row], isError: false })) return false;
+    if (!line.startsWith("move ")) pressed = true;
+  }
+  // Dexter's timed summary includes first-press time iff a non-move was sent.
+  if ((median || inference || firstPress) && !!firstPress !== pressed) return false;
+  return outcome === (mode === "dry-run" && pressed ? "pressed" : "done");
+}
+
 // Compare the actual text, never command-looking words inside it. An element
 // number is frame-local and may have changed before the next attempt.
 function payloads(args: string) {
   const element = /^#\p{Nd}{1,6}/u.exec(args);
   // Freefall strips Python whitespace, which includes NEL and the ASCII separators but leaves a BOM.
   const leading = /^[\p{White_Space}\u001c-\u001f]+/u;
-  const tail = args
-    .slice(element?.[0].length ?? 0)
-    .replace(leading, "")
-    .replace(/[“”„]/g, '"')
-    .replace(/[‘’]/g, "'");
+  const tail = straightQuotes(args.slice(element?.[0].length ?? 0).replace(leading, ""));
   const colon = tail.startsWith(":");
   const text = colon ? tail.slice(1).replace(leading, "") : tail;
   // Only an element edit can echo the controller's role/name after its
@@ -162,17 +234,29 @@ export function replayGuard() {
   // distinguishes reused IDs and releases the arguments even if no result arrives.
   const pending = new WeakMap<
     object,
-    { id: string; parent?: string; mode: ScreenMode | undefined; issued: string; keys: string[] }
+    {
+      id: string;
+      tool: string;
+      parent?: string;
+      mode: ScreenMode | undefined;
+      issued: string;
+      keys: string[];
+      pointer: boolean;
+    }
   >();
-  function keys(lines: readonly string[]) {
-    return lines.flatMap((line) => {
+  function claims(lines: readonly string[]) {
+    let pointer = false;
+    const keys = lines.flatMap((line) => {
       const command = parseScreenCommandLine(line);
       const { verb, args, display } = command;
       // Always leave a release available, even if its own reply was lost.
       // It neither repeats nor clears the batch's uncertain key down.
       if (display || verb === "release") return [];
-      // A point phrase can click a target whose coordinates we never saw.
-      if (verb === "point") return ["click:*"];
+      if (verb === "point") {
+        if (!pointerInstruction(command)) return [];
+        pointer = true;
+        return ["click:*", digest("drag"), digest("scroll"), digest("move")];
+      }
       if (isClick(verb) || (verb === "press" && args.startsWith("#")))
         return ["click:" + (position(command) ?? "*")];
       if (verb === "type" || verb === "open")
@@ -184,6 +268,7 @@ export function replayGuard() {
       // A lost drag or scroll cannot be located reliably from a later picture.
       return [digest(verb)];
     });
+    return { keys, pointer };
   }
   return {
     check(previous: Transition | undefined, event: ToolCallEvent, mode?: ScreenMode) {
@@ -191,7 +276,7 @@ export function replayGuard() {
       if (check?.reason || !uncertain.size) return check;
       const lines = actLines(event);
       if (!lines) return check;
-      const repeat = keys(lines).some(
+      const repeat = claims(lines).keys.some(
         (key) => uncertain.has(key) || (key.startsWith("click:") && nearbyClick(key)),
       );
       return repeat
@@ -201,28 +286,32 @@ export function replayGuard() {
     dispatched(event: ToolCallEvent, mode?: ScreenMode) {
       const lines = actLines(event);
       if (!lines) return;
-      const actions = keys(lines);
+      const { keys: actions, pointer } = claims(lines);
       if (!actions.length) return;
       for (const key of actions) uncertain.set(key, (uncertain.get(key) ?? 0) + 1);
       pending.set(event.input, {
         id: event.toolCallId,
+        tool: event.toolName,
+        pointer,
         parent: event.parentToolCallId,
         mode,
-        issued: digest(JSON.stringify(lines)),
+        issued: digest(JSON.stringify(pointer ? event.input : lines)),
         keys: actions,
       });
     },
     received(event: ToolResultEvent, mode?: ScreenMode) {
-      if (screenToolName(event.toolName) !== "act") return;
+      const tool = screenToolName(event.toolName);
+      if (tool !== "act" && tool !== "point") return;
       const call = pending.get(event.input);
       if (!call) return;
       pending.delete(event.input);
       const lines = actLines(event);
       if (
         !lines ||
+        call.tool !== event.toolName ||
         call.id !== event.toolCallId ||
         call.parent !== event.parentToolCallId ||
-        call.issued !== digest(JSON.stringify(lines))
+        call.issued !== digest(JSON.stringify(call.pointer ? event.input : lines))
       )
         return;
       // The result hook's mode can belong to another call with this ID.
@@ -230,7 +319,9 @@ export function replayGuard() {
       const matchingMode = call.mode === mode ? mode : undefined;
       const notSent =
         matchingMode === "drive" && !event.isError && deniedBeforeTyping(lines, event.content);
-      if (!notSent && !confirmedAct(lines, event, matchingMode)) return;
+      if (call.pointer) {
+        if (!settledPointer(lines, event, matchingMode)) return;
+      } else if (!notSent && !confirmedAct(lines, event, matchingMode)) return;
       for (const key of call.keys) {
         const count = uncertain.get(key);
         if (count === 1) uncertain.delete(key);
