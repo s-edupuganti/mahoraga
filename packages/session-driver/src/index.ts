@@ -97,6 +97,7 @@ export {
 export type { ExtensionAction, ExtensionActionType } from "./extension-actions.js";
 export { parseExtensionAction, parseExtensionUrl } from "./extension-actions.js";
 export { sessionKey } from "./identity.js";
+export { isMessageSent, MessageSentError } from "./sent-message.js";
 export type {
   TurnCaptureOpening,
   TurnCaptureClosing,

@@ -122,6 +122,7 @@ import {
 import { forcePersistPiSession } from "./compat/pi-session-persistence.js";
 import { createTurnCaptureExtension } from "./turn-capture.js";
 import { createTranscriptIdentityExtension } from "./transcript-identity.js";
+import { sendOnce, sentMessageExtension } from "./sent-message.js";
 import { createPlanLimitsExtension, readSessionUsage } from "./session-usage.js";
 import {
   createDesktopExtensionBridge,
@@ -405,6 +406,7 @@ export class SessionSupervisor {
               onPlanLimits: (limits) => this.planLimitsByProvider.set(limits.provider, limits),
             }),
           },
+          { name: "pi-gui-sent-message", hidden: true, factory: sentMessageExtension },
           {
             name: "pi-gui-transcript-identity",
             hidden: true,
@@ -1070,7 +1072,13 @@ export class SessionSupervisor {
     try {
       await this.settleReloadsBeforeSend(record);
       record.queuedStartFailed = false;
-      sending = this.sendReadyMessage(record, { ...input, revivesArchived: true });
+      const send = () => this.sendReadyMessage(record, { ...input, revivesArchived: true });
+      const { session } = record;
+      // One that joins a running turn waits in the queue, and a command is not a message.
+      sending =
+        session && !session.isStreaming && !this.isExtensionCommand(session, input.text)
+          ? sendOnce(session, send)
+          : send();
     } finally {
       record.sendsSettling -= 1;
     }
@@ -1303,7 +1311,10 @@ export class SessionSupervisor {
     });
 
     record.updatedAt = nowIso();
-    await this.persistSnapshot(record);
+    // Pi has the queue now, so a failure to save it is not a failed send.
+    await this.persistSnapshot(record).catch((error: unknown) => {
+      console.warn(`[pi-sdk-driver] could not save the queue of ${sessionKey(record.ref)}:`, error);
+    });
     await this.emit(record, sessionUpdatedEvent(record));
     // The app queues while it believes a turn is running, but pi may have settled already.
     this.startQueuedMessageWhenIdle(record);
