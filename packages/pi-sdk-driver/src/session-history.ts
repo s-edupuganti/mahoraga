@@ -17,6 +17,7 @@ import {
   type FileEntry,
   type SessionEntry,
   SessionManager,
+  type SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import { setPiSessionEntries } from "./compat/pi-session-entries.js";
 import { cannotGoOn } from "./disk-errors.js";
@@ -191,11 +192,11 @@ function readHistory(file: string): History {
 
   const entries: FileEntry[] = [];
   const placed = new Set<string>();
-  let hasNotes = false;
+  let damaged = false;
   const add = (entry: SessionEntry) => {
     entries.push(entry);
     placed.add(entry.id);
-    hasNotes ||= isNote(entry);
+    damaged ||= isNote(entry);
   };
 
   /** What was saved last before this. A note was added later, so its place tells nothing. */
@@ -238,6 +239,7 @@ function readHistory(file: string): History {
         waiting.pop();
       } else if (parent && !waiting.includes(parent)) {
         waiting.push(parent);
+        damaged = true;
       } else if (parent) {
         // They follow each other in a circle, and Pi would never come to an end. The first of them
         // in the file cannot really follow a later one.
@@ -259,7 +261,7 @@ function readHistory(file: string): History {
       if (waiting.length === 0 && !placed.has(piece.entry.id)) waiting.push(piece.entry);
     }
   }
-  if (hasNotes) tellResults(entries);
+  if (damaged) tellResults(entries);
   for (const [index, entry] of entries.entries()) {
     if (
       entry.type === "compaction" &&
@@ -298,45 +300,48 @@ function startOf(entry: SessionEntry, entries: readonly FileEntry[]): string {
 }
 
 /**
- * A service refuses a tool's result unless its call is in the message right before it. Behind a note
- * that is not so: the call is lost, or the note itself stands between them. There the model gets the
- * result as plain text. Entries in between that the model never sees, such as a title, change nothing.
+ * A service refuses a tool's result unless its call is in the message right before it. In a damaged
+ * thread the call can be lost, or a note stands between them. Then the model gets the result as plain
+ * text. Entries in between that the model never sees, such as a title, change nothing.
  */
 function tellResults(entries: FileEntry[]): void {
-  /** The calls that a result may still answer; `lost` behind a note. */
-  const calls = new Map<string | null, ReadonlySet<string> | "lost">();
+  /** The calls that a result below this entry can still answer. */
+  const openCalls = new Map<string | null, readonly string[]>();
   for (const [index, entry] of entries.entries()) {
     if (entry.type === "session") continue;
-    const open = calls.get(entry.parentId);
-    let next = open;
-    if (isNote(entry)) next = "lost";
-    else if (entry.type === "message" && entry.message.role === "assistant") {
-      const { content } = entry.message;
-      next = new Set(
-        Array.isArray(content)
-          ? content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []))
-          : [],
-      );
-    } else if (entry.type === "message" && entry.message.role === "user") next = undefined;
-    else if (entry.type === "message" && entry.message.role === "toolResult" && open === "lost") {
+    let open = openCalls.get(entry.parentId) ?? [];
+    if (isNote(entry)) open = [];
+    if (entry.type === "message") {
       const { message } = entry;
-      entries[index] = {
-        type: "custom_message",
-        id: entry.id,
-        parentId: entry.parentId,
-        timestamp: entry.timestamp,
-        customType: STEP_RESULT,
-        content: [
-          { type: "text", text: `Result of the tool ${message.toolName}:\n` },
-          ...message.content,
-        ],
-        display: true,
-        details: { result: message },
-      };
+      if (message.role === "user") open = [];
+      if (message.role === "assistant") {
+        const content = Array.isArray(message.content) ? message.content : [];
+        open = content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
+      }
+      if (message.role === "toolResult") {
+        if (!open.includes(message.toolCallId)) entries[index] = resultAsText(entry, message);
+        open = open.filter((id) => id !== message.toolCallId);
+      }
     }
-    if (next) calls.set(entry.id, next);
+    if (open.length > 0) openCalls.set(entry.id, open);
   }
 }
+
+type ToolResult = Extract<SessionMessageEntry["message"], { role: "toolResult" }>;
+
+const resultAsText = (
+  { id, parentId, timestamp }: SessionEntry,
+  result: ToolResult,
+): CustomMessageEntry => ({
+  type: "custom_message",
+  id,
+  parentId,
+  timestamp,
+  customType: STEP_RESULT,
+  content: [{ type: "text", text: `Result of the tool ${result.toolName}:\n` }, ...result.content],
+  display: true,
+  details: { result },
+});
 
 /** The tool's result that the model gets as plain text, for the step's own row. */
 export function resultInText(entry: SessionEntry): object | undefined {

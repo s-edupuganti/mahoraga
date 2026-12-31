@@ -258,3 +258,42 @@ await test(`${RUNS} damaged threads open, go on in every way, and open again`, a
   }
   assert.ok(notes > RUNS / 2, "most runs lost something that others follow");
 });
+
+function outOfOrder(lines: readonly string[]): boolean {
+  const seen = new Set<string>();
+  return lines.some((line) => {
+    const { id, parentId } = JSON.parse(line) as SessionEntry;
+    seen.add(id);
+    return parentId !== null && (parentId === id || !seen.has(parentId));
+  });
+}
+
+await test("any tangle of parents opens with every entry once, and opens again the same", async () => {
+  for (let run = 0; run < 200; run += 1) {
+    const folder = mkdtempSync(join(tmpdir(), "random-"));
+    const original = SessionManager.create(folder, folder);
+    for (let turns = 0; turns < 3; turns += 1) turn(original);
+    const file = original.getSessionFile()!;
+    const ids = idsOf(original.getEntries());
+    const [header, ...lines] = readFileSync(file, "utf8").trim().split("\n");
+    const tangled = lines.map((line) => {
+      const entry = JSON.parse(line) as SessionEntry;
+      return JSON.stringify(below(3) ? entry : { ...entry, parentId: oneOf([...ids, "lost"]) });
+    });
+    writeFileSync(file, `${[header, ...tangled].join("\n")}\n`);
+    const manager = await openSession(file);
+    checkOrder(manager.getEntries());
+    // A wrong parent that still comes first cannot be told from a branch, so that is left alone.
+    if (outOfOrder(tangled)) checkForModel(manager);
+    assert.deepEqual(
+      idsOf(manager.getEntries())
+        .filter((id) => id !== "lost")
+        .sort(),
+      ids.sort(),
+      `run ${run}`,
+    );
+    keepUnsavedEntries(manager);
+    turn(manager);
+    assert.deepEqual(saved(await openSession(file)), saved(manager), `run ${run}`);
+  }
+});
