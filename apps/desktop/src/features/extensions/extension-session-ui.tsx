@@ -465,7 +465,7 @@ const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Fn", "
 function useOwnPresses(
   dialogRef: RefObject<HTMLElement | null>,
   requestId: string,
-  /** Whether all of the question is on the page. A very long one takes a while. */
+  /** Whether all of the question is on the page, and a step was seen to its end. */
   isThere: boolean,
   isInFront: boolean,
 ) {
@@ -675,7 +675,11 @@ function ExtensionDialog({
   const stepText = isText ? dialog.step : undefined;
   const hasStep = stepText !== undefined;
   /** How many texts it has beside its title. */
-  const textCount = isText ? 1 + Number(hasStep) : dialog.kind === "select" ? dialog.options.length : 0;
+  const textCount = isText
+    ? 1 + Number(hasStep)
+    : dialog.kind === "select"
+      ? dialog.options.length
+      : 0;
   const drawn = useRef<DrawnTexts>({ requestId, names: new Set() });
   const [there, setThere] = useState({ requestId, count: 0 });
   const noteDrawn = useCallback(
@@ -773,7 +777,15 @@ function ExtensionDialog({
   // A yes, or a choice, is one to all that was asked. So all of it has to be on the page. And
   // nothing is asked any more once the question has ended.
   const isThere = there.requestId === requestId && there.count > textCount && !hasEnded;
-  const { ready, counts } = useOwnPresses(dialogRef, requestId, isThere, isInFront);
+  // A step stands below the words, where a small window does not show it at first. So its end has to
+  // stay in view for the pause before a yes, once. Then somebody can go back and read it again.
+  const [readTo, setReadTo] = useState<string>();
+  const isAtEnd = scrolls === "no" || scrolls === "at-end";
+  const isRead = !hasStep || isAtEnd || readTo === requestId;
+  const { ready, counts } = useOwnPresses(dialogRef, requestId, isThere && isRead, isInFront);
+  useEffect(() => {
+    if (ready) setReadTo(requestId);
+  }, [ready, requestId]);
   const no: HostUiResponse = { requestId, cancelled: true };
   const yes: HostUiResponse = isText ? { requestId, confirmed: true } : { requestId, value: draft };
   /** The way to every answer but Escape, which presses no button and can only say no. */

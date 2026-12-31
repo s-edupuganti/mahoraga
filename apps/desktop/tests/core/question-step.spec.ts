@@ -69,7 +69,46 @@ const launch = async () => {
     testMode: "background",
   });
   window = await harness.firstWindow();
+  await takeTimers();
 };
+
+/** The two timers of the question window, so that no test has to wait for something not to happen. */
+interface Timers {
+  /** The waits before a yes, which begin once the question can be read. */
+  begun: number;
+  holdsPieces: boolean;
+  /** The next piece of a long text, while the test holds those back. */
+  readonly pieces: (() => void)[];
+}
+type WithTimers = typeof globalThis & { readonly timers: Timers };
+const takeTimers = () =>
+  window.evaluate(() => {
+    const set = globalThis.setTimeout;
+    const timers: Timers = { begun: 0, holdsPieces: false, pieces: [] };
+    const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
+      // Playwright has timers of its own on this page.
+      const isOurs = new Error().stack?.includes("/renderer/assets/");
+      if (isOurs && ms === 600) timers.begun += 1;
+      // Only a piece is asked for without any time.
+      if (!isOurs || ms !== undefined || !timers.holdsPieces) return set(then, ms, ...rest);
+      timers.pieces.push(then);
+      return -timers.pieces.length;
+    };
+    Object.assign(globalThis, { timers, setTimeout: later });
+  });
+/** From now on, or for one more piece, or for all that are left. */
+const holdPieces = (holds: boolean) =>
+  window.evaluate((next) => {
+    const { timers } = globalThis as WithTimers;
+    timers.holdsPieces = next;
+    for (const draw of timers.pieces.splice(0)) draw();
+  }, holds);
+/** Whatever the window begins by the second picture from now has begun. */
+const waitsBegun = () =>
+  window.evaluate(async () => {
+    for (let frames = 0; frames < 4; frames += 1) await new Promise(requestAnimationFrame);
+    return (globalThis as WithTimers).timers.begun;
+  });
 
 test.beforeAll(async () => {
   userDataDir = await makeUserDataDir();
@@ -151,7 +190,11 @@ const sidesOf = (part: Locator) =>
 async function expectApart(asked: Required<Question>) {
   expect(await textOf(words())).toBe(asked.message);
   expect(await textOf(step())).toBe(asked.step);
-  const [said, sides, drawn] = [await drawnIn(words()), await sidesOf(box()), await drawnIn(step())];
+  const [said, sides, drawn] = [
+    await drawnIn(words()),
+    await sidesOf(box()),
+    await drawnIn(step()),
+  ];
   expect(said.bottom).toBeLessThan(sides.top);
   expect(drawn.top).toBeGreaterThan(sides.top);
   expect(drawn.bottom).toBeLessThan(sides.bottom);
@@ -267,6 +310,7 @@ for (const [name, width, height, zoom] of [
     ] as const) {
       await ask({ ...QUESTION, step: long });
       await expect(more()).toBeVisible();
+      const before = await waitsBegun();
       // The question begins with Mahoraga's words, not with the step.
       expect(await content().evaluate((element) => element.scrollTop)).toBe(0);
       const [said, sides] = [await sidesOf(words()), await sidesOf(content())];
@@ -283,6 +327,14 @@ for (const [name, width, height, zoom] of [
       for (const part of [dialog(), content(), box(), step()])
         expect(await part.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
 
+      await test.step("no yes before the end was in view", async () => {
+        await window.keyboard.press("PageDown");
+        await yes().press("Enter");
+        await window.keyboard.press("ControlOrMeta+Enter");
+        expect(await waitsBegun()).toBe(before);
+        await expect(yes()).toHaveAttribute("aria-disabled", "true");
+      });
+
       await window.keyboard.press("End");
       await expect(more()).toBeHidden();
       const end = await step().evaluate((element, text) => {
@@ -298,59 +350,41 @@ for (const [name, width, height, zoom] of [
       }, last);
       expect(end.isLast).toBe(true);
       expect(end.bottom).toBeLessThanOrEqual((await sidesOf(content())).bottom);
-      await no().press("Enter");
+      await expect(yes()).toHaveAttribute("aria-disabled", "false");
+
+      // Somebody who goes back to read again has still seen all of it.
+      await window.keyboard.press("Home");
+      await expect(more()).toBeVisible();
+      expect(await waitsBegun()).toBe(before + 1);
+      await expect(yes()).toHaveAttribute("aria-disabled", "false");
+      expect(await answers()).toEqual([]);
+      await yes().press("Enter");
       await expect(dialog()).toHaveCount(0);
-      expect(await answers()).toEqual([[QUESTION.title, false]]);
+      await expect.poll(answers).toEqual([[QUESTION.title, true]]);
     }
   });
 
 test("no yes counts before all of the step is there, and then it is for that step", async () => {
   await resize(1000, 800, 1);
-  // Only a piece of a long text is asked for without any time. The test holds those back, and
-  // counts the waits before a yes, which begin once the question can be read.
-  await window.evaluate(() => {
-    const set = globalThis.setTimeout;
-    const held: (() => void)[] = [];
-    const waits = { begun: 0 };
-    let holds = true;
-    const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
-      if (ms === 600) waits.begun += 1;
-      if (!holds || ms !== undefined || !new Error().stack?.includes("/renderer/assets/"))
-        return set(then, ms, ...rest);
-      held.push(then);
-      return -held.length;
-    };
-    Object.assign(globalThis, {
-      waits,
-      setTimeout: later,
-      drawHeld: () => held.splice(0).forEach((draw) => draw()),
-      drawTheRest: () => {
-        holds = false;
-        held.splice(0).forEach((draw) => draw());
-      },
-    });
-  });
-  const draw = (which: "drawHeld" | "drawTheRest") =>
-    window.evaluate((name) => (globalThis as unknown as Record<string, () => void>)[name]!(), which);
+  await holdPieces(true);
   const long = `${"echo and on # ".repeat(5_000)}\nrm the-end\n`;
   await ask({ ...QUESTION, step: long });
-  await draw("drawHeld");
+  const before = await waitsBegun();
+  await holdPieces(true);
   await expect(step()).toContainText("echo and on");
   expect(await textOf(step())).not.toContain("the-end");
-  const waitsBegun = () =>
-    window.evaluate(async () => {
-      for (let frames = 0; frames < 4; frames += 1) await new Promise(requestAnimationFrame);
-      return (globalThis as unknown as { waits: { begun: number } }).waits.begun;
-    });
-  expect(await waitsBegun()).toBe(0);
+  // This is the end of what is there, and not of the step.
+  await window.keyboard.press("End");
+  expect(await waitsBegun()).toBe(before);
   await yes().press("Enter");
   await window.keyboard.press("ControlOrMeta+Enter");
   await expect(dialog()).toBeVisible();
-  expect(await waitsBegun()).toBe(0);
+  expect(await waitsBegun()).toBe(before);
 
-  await draw("drawTheRest");
+  await holdPieces(false);
   await expect(step()).toContainText("rm the-end");
   expect((await copied(step())) === long).toBe(true);
+  await window.keyboard.press("End");
   await expect(dialog()).toHaveAttribute("data-ready", "true");
   expect(await answers()).toEqual([]);
   await yes().press("Enter");
@@ -411,6 +445,7 @@ test("a question that has ended still shows its step, and nothing of it is told 
 });
 
 test("a window that crashed shows the open question again with its step, and one yes counts", async () => {
+  await resize(1480, 980, 1);
   await ask({ ...QUESTION, step: IMITATION });
   const read = <T>(script: string) => readInWindow<T>(harness, script);
   const shown = () =>

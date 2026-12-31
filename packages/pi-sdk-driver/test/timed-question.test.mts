@@ -21,10 +21,9 @@ await test("a question that is out of time says so, and an answer after that is 
   const { answer, request, dismissal, command } = ask((ui) =>
     ui.confirm("Go on?", "", { timeout: 60_000 }),
   );
-  void dismissal.then(() => assert.fail("it was answered in time"));
   const { requestId } = await request;
   assert.equal(await respond({ requestId, confirmed: true }), true);
-  assert.equal(await answer, true);
+  assert.equal(await Promise.race([answer, dismissal]), true, "it was answered in time");
   assert.equal(await respond({ requestId, confirmed: true }), false);
   await command;
 });

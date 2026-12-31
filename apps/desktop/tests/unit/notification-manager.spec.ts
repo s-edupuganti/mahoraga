@@ -19,7 +19,13 @@ const EVENTS = {
   question: {
     type: "hostUiRequest",
     // Only the title is told outside the app, never the words or the step.
-    request: { kind: "confirm", requestId: "q", title: "May I?", message: "It writes.", step: "ls" },
+    request: {
+      kind: "confirm",
+      requestId: "q",
+      title: "May I?",
+      message: "It writes.",
+      step: "ls",
+    },
   },
   unloaded: { type: "sessionClosed", reason: "manual" },
 } as const;

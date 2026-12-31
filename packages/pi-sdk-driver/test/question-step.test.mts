@@ -39,8 +39,8 @@ await test("the app gets the step of a question apart from the words, exactly as
     // An extension without types can pass anything.
     const options = { step: ["rm", "a.txt"] } as unknown as ConfirmDialogOptions;
     const { answer, request, command } = ask((ui) => ui.confirm("Allow it?", WORDS, options));
-    void request.then(() => assert.fail("it was asked"));
-    await assert.rejects(answer, /The step of a question has to be text/);
+    const refused = Promise.race([answer, request.then(() => assert.fail("it was asked"))]);
+    await assert.rejects(refused, /The step of a question has to be text/);
     await command;
   });
 });
