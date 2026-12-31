@@ -36,6 +36,13 @@ function checkEvidence(row, previous, stopped) {
   requireRow(!stopped && count(beforeSeq) && elapsed(dispatchMs));
   if (previous) {
     requireRow(beforeSeq > previous.visibleSeq && dispatchMs > previous.dispatchMs);
+    // A sent row can only follow a success. The runner waits for all three
+    // observations in any order. captureMs is on a separate source clock.
+    const intervalMs = dispatchMs - previous.dispatchMs;
+    const lastMs = Math.max(previous.replyMs, previous.eventMs, previous.visibleMs);
+    // Allow subtraction roundoff at a shared boundary, capped at one nanosecond
+    // so a large run-relative timestamp cannot conceal a measurable overlap.
+    requireRow(lastMs - intervalMs <= Math.min(Number.EPSILON * dispatchMs, 1e-6));
   }
   requireRow(lastSeq === null || (count(lastSeq) && lastSeq >= beforeSeq));
   requireRow(

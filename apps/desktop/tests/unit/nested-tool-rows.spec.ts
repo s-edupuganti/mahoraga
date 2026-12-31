@@ -1,11 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { sessionKey, type SessionDriverEvent } from "@pi-gui/session-driver";
 import { userSaidNoReason } from "../../contracts/held-step";
+import { SCREEN_DO, SCREEN_TASK, SCREEN_WORK } from "../../contracts/screen-tools";
+import { screenRowWords } from "../../contracts/screen-words";
 import type { TranscriptMessage } from "../../contracts/timeline-types";
 import {
   applyTimelineEvent,
   timelineFromDriverTranscript,
 } from "../../electron/conversation/app-store-timeline";
+import { editRowLabel } from "../../src/features/conversation/write-tool";
 
 const sessionRef = { workspaceId: "workspace", sessionId: "session" };
 const timestamp = "2026-10-13T12:00:00.000Z";
@@ -156,7 +159,7 @@ test("a row uses the past tense only for a step that ran", () => {
   h.finish("a", false, held);
   expect(label()).toBe("Run bash: make");
 
-  const reopened = (status: "success" | "error", output: unknown, toolName = "bash") =>
+  const reopened = (status: "running" | "success" | "error", output: unknown, toolName = "bash") =>
     timelineFromDriverTranscript(
       [
         {
@@ -174,7 +177,54 @@ test("a row uses the past tense only for a step that ran", () => {
     )[0];
   expect(reopened("error", held)).toMatchObject({ label: "Run bash: make" });
   expect(reopened("error", failed)).toMatchObject({ label: "Ran bash: make" });
+  // A thread can be opened for the first time while its step runs.
+  expect(reopened("running", undefined)).toMatchObject({
+    label: "Run bash: make",
+    status: "running",
+  });
   expect(reopened("error", held, "send_message_to_thread")).toMatchObject({
     label: "Send message to thread: make",
   });
+});
+
+test("a step whose end nobody knows claims nothing, whatever it is", () => {
+  const output = { content: [{ type: "text", text: "Lost" }], details: { unreported: true } };
+  const words = (toolName: string, input: unknown) => {
+    const [row] = timelineFromDriverTranscript(
+      [
+        {
+          kind: "tool",
+          id: "a",
+          callId: "a",
+          toolName,
+          status: "error",
+          input,
+          output,
+          createdAt: timestamp,
+        },
+      ],
+      new Map(),
+    );
+    if (row?.kind !== "tool") throw new Error("Expected a step");
+    return screenRowWords(row) ?? editRowLabel(row) ?? row.label;
+  };
+  const freefall = (tool: string) => `mcp__freefall__freefall_${tool}`;
+  expect(words("bash", { command: "make" })).toBe("Run bash: make");
+  expect(words("codemode", { code: "return 1" })).toBe("Run codemode");
+  expect(words("edit", { path: "a.ts" })).toBe("Edit a.ts");
+  expect(words("write", { path: "a.ts" })).toBe("Edit a.ts");
+  expect(words("send_message_to_thread", { text: "Hi" })).toBe("Send message to thread: Hi");
+  expect(words(freefall("observe"), {})).toBe("Look at the screen");
+  expect(words(freefall("act"), { lines: ["click 1 1"] })).toBe("Screen step: click 1 1");
+  expect(words(freefall("act"), { lines: ["point 1 1"] })).toBe("Screen step: point 1 1");
+  expect(words(freefall("set_mode"), { mode: "drive" })).toBe("Switch the screen to drive mode");
+  expect(words(freefall("run_task"), { text: "Pay" })).toBe("Start a screen task: Pay");
+  expect(words(SCREEN_DO, { lines: ["click 1 1"] })).toBe("Do on screen: click 1 1");
+  expect(words(SCREEN_TASK, { text: "Pay" })).toBe("Run a screen task: Pay");
+  expect(words(SCREEN_WORK, { task: "Pay" })).toBe("Work on the screen: Pay");
+
+  const h = fixture();
+  h.start("a", "bash", undefined, { command: "make" });
+  h.finish("a", false, output);
+  expect(h.items()).toMatchObject([{ label: "Run bash: make" }]);
 });

@@ -214,6 +214,63 @@ function compare(t, baseline, candidate, expectedStatus) {
   return JSON.parse(stdout);
 }
 
+for (const [trial, delay, nextResult] of [
+  [1, "replyMs"],
+  [1, "eventMs"],
+  [1, "visibleMs"],
+  [19, "replyMs", "fail"],
+  [20, "eventMs", "unknown"],
+  [21, "visibleMs"],
+]) {
+  test(`trial ${trial} ${delay} cannot overlap the next dispatch, even on a stopped run`, (t) => {
+    const rows = series();
+    // Dispatches are 1000 ms apart. Move only one observation 100 ms too late.
+    const previous = rows[trial - 1];
+    previous[delay] = 1100;
+    if (delay === "replyMs") previous.ackMs = previous.replyMs;
+    if (nextResult) stop(rows, trial, nextResult);
+    if (nextResult === "unknown") rows[trial].replyMs = rows[trial].ackMs = null;
+
+    const { status, stdout, stderr } = run(rows.slice(0, trial + 1));
+    assert.equal(status, 2);
+    assert.equal(stdout, "");
+    assert.doesNotMatch(stderr, /PRIVATE_MARKER/);
+    compare(t, rows, series(), 2);
+    compare(t, series(), rows, 2);
+  });
+}
+
+test("dispatch can coincide with any last observation, including fractional milliseconds", (t) => {
+  const rows = series();
+  Object.assign(rows[0], {
+    dispatchMs: 0.1,
+    replyMs: 0.2,
+    ackMs: 0.2,
+    eventMs: 0.15,
+    visibleMs: 0.1,
+    captureMs: 9000000,
+    sourceTimestampMissing: false,
+  });
+  rows[1].dispatchMs = 0.3;
+  rows[19].eventMs = 1000;
+  rows[20].visibleMs = 1000;
+  assert.equal(run(rows).status, 0);
+  assert.equal(compare(t, rows, series(), 0).clicks.matched, 20);
+  const partial = run(rows.slice(0, 2));
+  assert.equal(partial.status, 1);
+  assert.equal(JSON.parse(partial.stdout).clicks.verified, 2);
+
+  rows[1].dispatchMs -= 0.000001;
+  assert.equal(run(rows).status, 2);
+});
+
+test("a very late dispatch still cannot hide a whole millisecond of overlap", () => {
+  const rows = series().slice(0, 2);
+  rows[1].dispatchMs = Number.MAX_SAFE_INTEGER - 1;
+  rows[0].dispatchMs = rows[1].dispatchMs - rows[0].ackMs + 1;
+  assert.equal(run(rows).status, 2);
+});
+
 test("pair by trial before computing signed visible deltas, independent of reply order", (t) => {
   const a = series();
   const b = series();

@@ -17,6 +17,7 @@ import type {
 } from "../../contracts/desktop-state";
 import { resolvePackagedAppExecutable } from "./packaged-app";
 import { TINY_PNG_BASE64 } from "./native-input";
+import { launchWithPreload } from "./run-before-app";
 
 export {
   copyAppBundle,
@@ -83,6 +84,8 @@ export interface LaunchDesktopOptions {
   readonly scrubProviderEnv?: boolean;
   readonly envOverrides?: Readonly<Record<string, string | undefined>>;
   readonly inheritParentEnv?: boolean;
+  /** A CommonJS file that runs in the main process before the app's own code. */
+  readonly preload?: string;
   readonly recordVideoDir?: string;
   readonly recordVideoSize?: { readonly width: number; readonly height: number };
 }
@@ -163,7 +166,10 @@ export async function launchDesktop(
         }
       : {};
   const electronApp = await electron.launch({
-    args: electronCliArgs(desktopDir),
+    args: [
+      ...(normalized.preload ? ["-r", normalized.preload] : []),
+      ...electronCliArgs(desktopDir),
+    ],
     cwd: desktopDir,
     env,
     ...recordVideo,
@@ -195,7 +201,7 @@ export async function launchPackagedDesktop(
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
   const releaseDir = resolvePackagedReleaseDir(process.env.PI_APP_TEST_RELEASE_DIR);
   const executablePath = await resolvePackagedAppExecutable(releaseDir);
-  return launchDesktopExecutable(executablePath, env);
+  return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
 export async function launchDesktopByExecutable(
@@ -206,20 +212,25 @@ export async function launchDesktopByExecutable(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  return launchDesktopExecutable(executablePath, env);
+  return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
 async function launchDesktopExecutable(
   executablePath: string,
   env: NodeJS.ProcessEnv,
+  preload?: string,
 ): Promise<DesktopHarness> {
-  const electronApp = await electron.launch({
-    executablePath,
-    args: electronCliArgs(),
-    cwd: dirname(executablePath),
-    env,
-  });
-
+  const launch = (args: readonly string[]) =>
+    electron.launch({
+      executablePath,
+      args: [...args, ...electronCliArgs()],
+      cwd: dirname(executablePath),
+      env,
+    });
+  const electronApp =
+    preload === undefined
+      ? await launch([])
+      : await launchWithPreload((port) => launch([`--inspect-brk=${port}`]), preload);
   return createDesktopHarness(electronApp);
 }
 

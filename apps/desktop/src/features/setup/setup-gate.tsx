@@ -4,6 +4,7 @@ import type { PiDesktopApi } from "../../../contracts/ipc";
 import { asScreenMode } from "../../../contracts/screen-tools";
 import type { ScreenSetup } from "../../../contracts/setup";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
+import { BuiltInScreenStep } from "./built-in-screen-step";
 import { onOpenSetup } from "./open-setup";
 import { SetupView } from "./setup-view";
 
@@ -163,7 +164,8 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
     <SetupView
       api={setupApi}
       state={state}
-      screen={screen}
+      screen={api.usesBuiltInScreen ? null : screen}
+      builtInStep={api.usesBuiltInScreen ? <BuiltInScreenStep api={api} /> : null}
       onState={accept}
       onClose={(view) => {
         window.localStorage.setItem(DONE_KEY, "1");

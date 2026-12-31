@@ -74,6 +74,13 @@ export function toolInputSummary(input: unknown): string | undefined {
   return undefined;
 }
 
+/** The driver marks a step that has no saved result, so nobody knows whether it ran. */
+export function isUnreported(output: unknown): boolean {
+  const details = (output as { readonly details?: { readonly unreported?: unknown } } | undefined)
+    ?.details;
+  return details?.unreported === true;
+}
+
 const INPUT_SUMMARY_KEYS = [
   "path",
   "filePath",

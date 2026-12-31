@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { sessionKey } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/timeline-types";
-import { applyTimelineEvent } from "../../electron/conversation/app-store-timeline";
+import {
+  applyTimelineEvent,
+  timelineFromDriverTranscript,
+} from "../../electron/conversation/app-store-timeline";
 import {
   makeTranscriptMessage,
   transcriptForWindow,
@@ -67,6 +70,27 @@ for (const src of [
     ]);
   });
 }
+
+test("two saved steps with one ID each show their own picture", async () => {
+  // The driver gives each row of an older thread an ID of its own.
+  const rows = timelineFromDriverTranscript(
+    ["call_0", "call_0#2"].map((id) => ({
+      kind: "tool" as const,
+      id,
+      callId: "call_0",
+      toolName: "read",
+      status: "success" as const,
+      output: { content: [{ type: "image", data: btoa(id), mimeType: "image/png" }] },
+      createdAt: "2026-10-01T21:00:00.000Z",
+    })),
+    new Map(),
+  );
+  const shown = transcriptForWindow(sessionRef, rows).flatMap((row) =>
+    toolOutputImages((row as { output?: unknown }).output),
+  );
+  const pictures = shown.map(({ src }) => transcriptImageResponse(src, () => rows).text());
+  expect(await Promise.all(pictures)).toEqual(["call_0", "call_0#2"]);
+});
 
 test("the window never shows image data it is sent directly", () => {
   expect(toolOutputImages(output)).toEqual([]);

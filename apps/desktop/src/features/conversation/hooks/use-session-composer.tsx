@@ -5,6 +5,7 @@ import {
   type KeyboardEvent,
   type MutableRefObject,
   type SetStateAction,
+  useRef,
   useState,
 } from "react";
 import {
@@ -15,6 +16,7 @@ import {
 import type { ClipboardImageRead } from "../../../../contracts/composer-attachments";
 import { updateSnapshot } from "../../../app/desktop-app-state";
 import {
+  ADDED_TOO_LATE,
   extractFilesFromDataTransfer,
   extractImageFilesFromClipboardData,
   handleClipboardImageShortcut,
@@ -23,7 +25,7 @@ import {
 import { parseTreeComposerCommand } from "../composer-commands";
 import { formatAnnotatedPrompt } from "../annotations/annotation-prompt";
 import type { TranscriptAnnotations } from "../annotations/use-transcript-annotations";
-import type { PiDesktopApi } from "../../../../contracts/ipc";
+import type { PiDesktopApi, RunTarget } from "../../../../contracts/ipc";
 
 interface UseSessionComposerParams {
   readonly api: PiDesktopApi | undefined;
@@ -74,6 +76,8 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   // whole agent turn finishes; a blanket flag hid every attachment added mid-run.
   const [submittedAttachmentIds, setSubmittedAttachmentIds] =
     useState<ReadonlySet<string>>(EMPTY_ID_SET);
+  const shownSessionIdRef = useRef(selectedSession?.id);
+  shownSessionIdRef.current = selectedSession?.id;
   const snapshotAttachments = snapshot?.composerAttachments ?? [];
   const composerAttachments =
     submittedAttachmentIds.size === 0
@@ -85,11 +89,22 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     setSubmittedAttachmentIds((current) => (current === submittedIds ? EMPTY_ID_SET : current));
   };
 
+  /** What Stop is for on this page, which main may have moved to another thread already. */
+  const stopTarget: RunTarget | null =
+    snapshot && selectedSession?.status === "running"
+      ? {
+          workspaceId: snapshot.selectedWorkspaceId,
+          sessionId: selectedSession.id,
+          runId: selectedSession.runId,
+        }
+      : null;
   const stopCurrentRun = () => {
-    if (!api || selectedSession?.status !== "running") return;
-    void updateSnapshot(setSnapshot, () => api.cancelCurrentRun()).catch((error: unknown) => {
-      console.error("[renderer] cancelCurrentRun failed", error);
-    });
+    if (!api || !stopTarget) return;
+    void updateSnapshot(setSnapshot, () => api.cancelCurrentRun(stopTarget)).catch(
+      (error: unknown) => {
+        console.error("[renderer] cancelCurrentRun failed", error);
+      },
+    );
   };
 
   const submitComposerDraft = (options: { readonly deliverAs?: "steer" | "followUp" } = {}) => {
@@ -270,6 +285,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     if (!api) {
       return;
     }
+    const sessionId = shownSessionIdRef.current;
     const valid = await readComposerAttachmentsFromFiles(
       files,
       snapshot?.composerAttachments ?? [],
@@ -277,6 +293,8 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     if (valid.length === 0) {
       return;
     }
+    // Main adds them to the thread that is shown now, which can be one of another project.
+    if (shownSessionIdRef.current !== sessionId) throw new Error(ADDED_TOO_LATE);
     void updateSnapshot(setSnapshot, () => api.addComposerAttachments(valid)).catch(
       (error: unknown) => {
         console.error("[renderer] addComposerAttachments failed", error);
@@ -399,6 +417,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   return {
     composerAttachments,
     submitComposerDraft,
+    stopTarget,
     stopCurrentRun,
     handlePickAttachments,
     handleRemoveAttachment,

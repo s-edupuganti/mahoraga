@@ -53,3 +53,17 @@ test("one loss keeps its time until the screen is back, and the next gets its ow
   expect(screen.current()).toMatchObject({ status: "needs-permission" });
   expect(screen.current()!.since > first!).toBe(true);
 });
+
+test("a Freefall whose permissions are not known is not said to wait for one", () => {
+  const { screen, told, becomes } = setUp();
+  becomes({ status: "needs-permission", missing: [] });
+  becomes({ status: "needs-permission", missing: ["accessibility"] });
+  becomes({ status: "needs-permission", missing: [] });
+  // One loss, whatever is known about it.
+  const { since } = screen.current()!;
+  expect(told).toEqual([
+    { status: "unproven", since },
+    { status: "needs-permission", since },
+    { status: "unproven", since },
+  ]);
+});

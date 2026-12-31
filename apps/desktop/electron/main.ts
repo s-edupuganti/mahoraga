@@ -33,6 +33,7 @@ import { reopenCrashedPage, type AppPage } from "./windows/crashed-page";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
 import { createScreenBar } from "./windows/screen-bar";
+import { onPageEnded, openScreenBarWindow } from "./windows/screen-bar-window";
 import { StoppedScreen } from "./mahoraga/stopped-screen";
 import { SignInWindow } from "./windows/sign-in-window";
 import { windowChromeArguments, windowChromeOptions } from "./windows/window-chrome";
@@ -54,6 +55,11 @@ import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
+import {
+  builtInPermissionsFor,
+  notConnected,
+  usesBuiltInScreenDriver,
+} from "./application/built-in-screen-driver";
 import {
   createOrchestrationRuntimeExtension,
   createOrchestrationRuntimeTools,
@@ -82,6 +88,7 @@ import { windowBackgroundFor } from "../contracts/theme";
 import { TerminalService } from "./platform/terminal-service";
 import type { DesktopAppState, DesktopAppViewState } from "../contracts/desktop-state";
 import {
+  builtInScreenArgument,
   desktopCommands,
   desktopIpc,
   getDesktopCommandFromShortcut,
@@ -497,7 +504,7 @@ function refreshWindowBackgrounds(): void {
   }
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(takesFocus = true): BrowserWindow {
   const backgroundTestMode = windowTestMode === "background";
   const enableTransparency = store ? store.snapshot().enableTransparency : false;
   const window = new BrowserWindow({
@@ -519,7 +526,10 @@ function createWindow(): BrowserWindow {
       sandbox: true,
       // Keep hidden test windows responsive so Playwright exercises the same UI flows.
       backgroundThrottling: !backgroundTestMode,
-      additionalArguments: windowChromeArguments(process.platform),
+      additionalArguments: [
+        ...windowChromeArguments(process.platform),
+        ...(usesBuiltInScreenDriver(process.env) ? [builtInScreenArgument] : []),
+      ],
     },
   });
 
@@ -583,9 +593,9 @@ function createWindow(): BrowserWindow {
       });
   });
   window.once("ready-to-show", () => {
-    if (!backgroundTestMode) {
-      window.show();
-    }
+    if (backgroundTestMode) return;
+    if (takesFocus) window.show();
+    else window.showInactive();
   });
   window.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") {
@@ -702,8 +712,8 @@ function createWindow(): BrowserWindow {
   return window;
 }
 
-function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
-  const window = createWindow();
+function createAppWindow(sourceView?: DesktopAppViewState, takesFocus = true): BrowserWindow {
+  const window = createWindow(takesFocus);
   const webContentsId = window.webContents.id;
   const page = reopenCrashedPage(window, {
     url: appRendererUrl(),
@@ -1104,9 +1114,40 @@ app
     screenCompanion.start();
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
-      workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
+      // Background tests keep every window off the screen.
+      isVisible: (window) =>
+        !window.isMinimized() && (windowTestMode === "background" || window.isVisible()),
+      workAreaOf: (bounds = windowOwner.active()?.getBounds()) =>
+        (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea,
+      openOwn: (bounds) =>
+        openScreenBarWindow(bounds, {
+          appUrl: appRendererUrl(),
+          hidden: windowTestMode === "background",
+        }),
+      openFull: ({ workspaceId, sessionId }) =>
+        createAppWindow(
+          {
+            selectedWorkspaceId: workspaceId,
+            selectedSessionId: sessionId,
+            activeView: "threads",
+          },
+          false,
+        ),
+      openThread: async (sessionRef) => notificationManager?.openSession(sessionRef),
+      stopThread: (sessionRef, runId) => store.cancelCurrentRun(sessionRef, runId),
+      tellThread: (sessionRef, message) => store.tellThread(sessionRef, message),
+      log: (error) => writeLog("app.error", { from: "screen-bar", error }),
     });
+    app.once("before-quit", screenBar.end);
+    app.on("web-contents-created", (_event, contents) =>
+      onPageEnded(contents, screenBar.pageEnded),
+    );
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
+    const builtInPermissions = builtInPermissionsFor({
+      env: process.env,
+      debugged: app.commandLine.hasSwitch("remote-debugging-port"),
+      helper: notConnected,
+    });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
@@ -1235,6 +1276,7 @@ app
     if (process.env.PI_APP_TEST_MODE) {
       Object.assign(globalThis, {
         __PI_APP_TEST_HOOKS: {
+          builtInPermissions,
           emitSessionEvent: (event: SessionDriverEvent) => store.emitTestSessionEvent(event),
           handleWindowActivation: () => {
             if (mainWindow) {
@@ -1350,6 +1392,7 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
+        builtInPermissions,
         screenBar,
         stoppedScreen,
         lostScreen,
@@ -1413,7 +1456,7 @@ app
     });
 
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (windowOwner.size() === 0) {
         createAppWindow();
         if (notificationPermissionService) {
           void notificationPermissionService.getCurrentStatus().catch((error: unknown) => {

@@ -52,12 +52,15 @@ Only the newest screen picture goes to the model. Older ones are saved beside th
 
 ## Settings for development and tests
 
-| Variable                | Effect                                                                       |
-| ----------------------- | ---------------------------------------------------------------------------- |
-| `MAHORAGA_LEVEL`        | Sets the level and locks the picker                                          |
-| `MAHORAGA_SETUP=1`      | Shows setup in automated runs, which skip it otherwise                       |
-| `MAHORAGA_FREEFALL_APP` | The Freefall app to use. Automated runs ignore the real one unless it is set |
-| `PI_APP_USER_DATA_DIR`  | Uses another data folder, so a test leaves your own alone                    |
+| Variable                         | Effect                                                                                                                  |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `MAHORAGA_LEVEL`                 | Sets the level and locks the picker                                                                                     |
+| `MAHORAGA_SETUP=1`               | Shows setup in automated runs, which skip it otherwise                                                                  |
+| `MAHORAGA_FREEFALL_APP`          | The Freefall app to use. Automated runs ignore the real one unless it is set                                            |
+| `MAHORAGA_SCREEN_DRIVER=builtin` | Setup shows the macOS permissions of the driver inside Mahoraga instead of Freefall. The driver itself is not there yet |
+| `PI_APP_USER_DATA_DIR`           | Uses another data folder, so a test leaves your own alone                                                               |
+
+A run that a test starts or Playwright drives never reaches those permissions. It gets a stand-in (`electron/application/built-in-screen-driver.ts`).
 
 `apps/desktop/tests/core/mahoraga-mvp-walkthrough.spec.ts` walks through the whole product in one thread, with a stand-in model and a stand-in Freefall. It is the best place to see the parts working together.
 

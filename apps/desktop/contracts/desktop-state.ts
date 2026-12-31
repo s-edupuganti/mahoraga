@@ -130,6 +130,8 @@ export interface SessionRecord {
   readonly preview: string;
   readonly status: SessionStatus;
   readonly runningSince?: string;
+  /** The run that goes on, while it is known. A Stop names it, so that a late one stops no other. */
+  readonly runId?: string;
   readonly hasUnseenUpdate: boolean;
   readonly config?: SessionConfig;
 }
@@ -397,6 +399,8 @@ export interface SessionExtensionUiStateRecord {
   readonly statuses: readonly SessionExtensionStatusRecord[];
   readonly widgets: readonly SessionExtensionWidgetRecord[];
   readonly pendingDialogs: readonly SessionExtensionDialogRecord[];
+  /** The last few that ended without an answer. A window says so of one that it has shown. */
+  readonly endedDialogs?: readonly Pick<SessionExtensionDialogRecord, "requestId" | "title">[];
   /** `ctx.ui.notify` toasts, newest last. Main caps and expires them; the renderer only draws them. */
   readonly notices: readonly SessionExtensionNoticeRecord[];
   readonly title?: string;
@@ -455,6 +459,8 @@ export type StartThreadInput = {
    * the flags the workspace's extensions registered before pi sees them.
    */
   readonly extensionFlags?: ExtensionFlagValues;
+  /** Names what is kept of this message until its thread has it. Only New thread keeps one. */
+  readonly draftId?: string;
 };
 
 export type ForkThreadPosition = "before" | "at" | "after";

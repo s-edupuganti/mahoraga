@@ -40,7 +40,7 @@ export interface WindowStateOwner {
 export interface WindowOwnerOptions {
   readonly onActiveWindowChanged?: (window: BrowserWindow | null) => void;
   readonly onWindowClosed?: (window: BrowserWindow) => void;
-  /** A window went to another thread or view. */
+  /** A window went to another thread or view, out of sight or back, or was closed. */
   readonly onViewChanged?: () => void;
 }
 
@@ -133,6 +133,7 @@ export class WindowOwner {
       }
     }
     this.options.onWindowClosed?.(window);
+    this.options.onViewChanged?.();
   }
 
   allWindows(): readonly BrowserWindow[] {
@@ -626,12 +627,25 @@ export class WindowOwner {
     const notifyFocused = () => {
       this.pageOf(window.webContents)?.send(desktopIpc.windowFocused);
     };
+    const viewChanged = () => this.options.onViewChanged?.();
     const stop = () => {
+      window.off("minimize", viewChanged);
+      window.off("hide", viewChanged);
+      window.off("show", viewChanged);
+      window.off("restore", viewChanged);
+      window.off("enter-full-screen", viewChanged);
+      window.off("leave-full-screen", viewChanged);
       window.off("focus", notifyFocused);
       window.off("focus", handleActivation);
       window.off("show", handleActivation);
       window.off("restore", handleActivation);
     };
+    window.on("minimize", viewChanged);
+    window.on("hide", viewChanged);
+    window.on("show", viewChanged);
+    window.on("restore", viewChanged);
+    window.on("enter-full-screen", viewChanged);
+    window.on("leave-full-screen", viewChanged);
     window.on("focus", handleActivation);
     window.on("focus", notifyFocused);
     window.on("show", handleActivation);

@@ -126,6 +126,7 @@ export function buildWorkspaceRecords(
   lastViewedAtBySession: Map<string, string>,
   lastInteractedAtBySession: Map<string, string>,
   pinnedAtBySession: Map<string, string>,
+  runMetricsBySession: ReadonlyMap<string, { readonly runId?: string }>,
 ): WorkspaceRecord[] {
   const workspaceRoots = resolveWorkspaceRoots(workspaces, worktrees);
 
@@ -155,6 +156,7 @@ export function buildWorkspaceRecords(
             lastViewedAtBySession,
             lastInteractedAtBySession,
             pinnedAtBySession,
+            runMetricsBySession,
           ),
         ),
     };
@@ -253,6 +255,7 @@ function buildSessionRecord(
   lastViewedAtBySession: Map<string, string>,
   lastInteractedAtBySession: Map<string, string>,
   pinnedAtBySession: Map<string, string>,
+  runMetricsBySession: ReadonlyMap<string, { readonly runId?: string }>,
 ): SessionRecord {
   const key = sessionKey(session.sessionRef);
   const transcript = transcriptCache.get(key) ?? [];
@@ -271,6 +274,7 @@ function buildSessionRecord(
     preview,
     status: session.status,
     runningSince: runningSinceBySession.get(key),
+    runId: session.status === "running" ? runMetricsBySession.get(key)?.runId : undefined,
     hasUnseenUpdate: hasUnseenSessionUpdate(
       session.status,
       session.updatedAt,
