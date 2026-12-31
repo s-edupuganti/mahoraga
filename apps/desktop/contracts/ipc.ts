@@ -48,6 +48,8 @@ import type {
   SelectedTranscriptRecord,
   SessionExtensionUiUpdate,
   StartThreadInput,
+  SubmitOptions,
+  SubmittedState,
   ThemePresetId,
   ThreadGrouping,
   WorkspaceSessionTarget,
@@ -782,6 +784,9 @@ export interface LostScreen {
   readonly since: string;
 }
 
+/** The thread that a draft is typed in, and the newest change of its box by main that it includes. */
+export type DraftTarget = SessionRef & { readonly seen?: number };
+
 export interface PiDesktopApi {
   platform: NodeJS.Platform;
   /** True when the window has no native title bar and the app draws its own. */
@@ -980,12 +985,12 @@ export interface PiDesktopApi {
   readClipboardImage(): ClipboardImageRead;
   addComposerAttachments(attachments: readonly ComposerAttachment[]): Promise<DesktopAppState>;
   removeComposerAttachment(attachmentId: string): Promise<DesktopAppState>;
-  editQueuedComposerMessage(messageId: string, currentDraft?: string): Promise<DesktopAppState>;
+  editQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
   cancelQueuedComposerEdit(): Promise<DesktopAppState>;
   removeQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
   steerQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
   persistComposerDraft(input: {
-    readonly target: SessionRef;
+    readonly target: DraftTarget;
     readonly draft: string;
   }): Promise<void>;
   /**
@@ -1002,16 +1007,13 @@ export interface PiDesktopApi {
     readonly onlyThere: boolean;
   }): Promise<(StartThreadInput & { readonly problem?: string }) | undefined>;
   /** Saves the draft typed in `target`, even if another task is selected by the time it lands. */
-  updateComposerDraft(composerDraft: string, target: SessionRef): Promise<DesktopAppState>;
+  updateComposerDraft(composerDraft: string, target: DraftTarget): Promise<DesktopAppState>;
   /**
    * Runs `handler` when the window is about to close or the app to quit; it should resolve
    * once the debounced draft has been saved. Main waits a bounded time for it.
    */
   onPendingComposerDraftFlush(handler: () => Promise<void>): () => void;
-  submitComposer(
-    text: string,
-    options?: { readonly deliverAs?: "steer" | "followUp" },
-  ): Promise<DesktopAppState>;
+  submitComposer(text: string, options?: SubmitOptions): Promise<SubmittedState>;
   getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot>;
   /** Null when it was taken back before it began. */
   navigateSessionTree(

@@ -26,6 +26,7 @@ import {
 import { ComposerSurface } from "../conversation/composer-surface";
 import { LevelButton } from "../settings/level-button";
 import type { PermissionLevelState } from "../settings/permission-level-picker";
+import { levelNotSaved } from "../settings/permission-levels";
 import { ModelOnboardingNoticeBanner } from "../settings/model-onboarding-notice";
 import type {
   ModelOnboardingState,
@@ -69,7 +70,7 @@ interface NewThreadViewProps {
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
   readonly levelState: PermissionLevelState;
-  readonly onOpenSettings: (section: ModelOnboardingSettingsSection | "general") => void;
+  readonly onOpenSettings: (section: ModelOnboardingSettingsSection) => void;
   readonly onComposerKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onComposerPaste: (event: ClipboardEvent<HTMLDivElement>) => void;
   readonly onComposerDrop: (event: DragEvent<HTMLDivElement>) => void;
@@ -195,16 +196,14 @@ export function NewThreadView({
         <div className="new-thread__composer composer">
           <div className="conversation conversation--composer">
             <ComposerSurface
-              lastError={
-                folderGone
-                  ? [
-                      "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
-                      lastError,
-                    ]
-                      .filter(Boolean)
-                      .join(" ")
-                  : lastError
-              }
+              lastError={[
+                folderGone &&
+                  "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
+                lastError,
+                levelNotSaved(levelState),
+              ]
+                .filter(Boolean)
+                .join(" ")}
               activeSlashCommand={activeSlashCommand}
               activeSlashCommandMeta={activeSlashCommandMeta}
               topNotice={
@@ -254,7 +253,6 @@ export function NewThreadView({
                   thinkingLevel={thinkingLevel}
                   modelOnboarding={modelOnboarding}
                   levelState={levelState}
-                  onOpenLevel={() => onOpenSettings("general")}
                   hasContent={!folderGone && Boolean(prompt.trim() || attachments.length > 0)}
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
@@ -282,7 +280,6 @@ interface NewThreadComposerFooterProps {
   readonly thinkingLevel: string | undefined;
   readonly modelOnboarding: ModelOnboardingState;
   readonly levelState: PermissionLevelState;
-  readonly onOpenLevel: () => void;
   readonly hasContent: boolean;
   readonly fileInputRef: RefObject<HTMLInputElement | null>;
   readonly onSelectEnvironment: (environment: NewThreadEnvironment) => void;
@@ -302,7 +299,6 @@ function NewThreadComposerFooter({
   thinkingLevel,
   modelOnboarding,
   levelState,
-  onOpenLevel,
   hasContent,
   fileInputRef,
   onSelectEnvironment,
@@ -349,7 +345,7 @@ function NewThreadComposerFooter({
               onSetModel={onSetModel}
               onSetThinking={onSetThinking}
             />
-            <LevelButton state={levelState} onOpen={onOpenLevel} />
+            <LevelButton state={levelState} />
             <ExtensionFlagsSelector
               runtime={runtime}
               values={extensionFlags}

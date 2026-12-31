@@ -208,6 +208,11 @@ export class NewThreadDrafts {
     };
   }
 
+  /** For one that was not sent, once it is saved in the box of its thread. */
+  isInBox(id: string): Promise<boolean> {
+    return this.remove(id);
+  }
+
   /**
    * Follows a first message until Pi has saved it and is about to ask the model. Pi can change its
    * words and pictures on the way, and gives it no name of ours. But it waits for these handlers. It

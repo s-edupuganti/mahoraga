@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { link, open, readFile, rm, stat, utimes } from "node:fs/promises";
 import { hostname } from "node:os";
 import { writeJsonFileAtomic } from "@pi-gui/catalogs/node/atomic-write";
@@ -166,6 +166,27 @@ export function leaseHeldBy(
   const info = parseLeaseInfo(raw);
   if (!info) return "unknown";
   return self && isSameHolder(info, self) ? "us" : info;
+}
+
+/**
+ * Puts a lease back that was deleted from outside, for a write that must not wait. One that somebody
+ * made meanwhile stays. If there is no room for it, there is none.
+ */
+export function putLeaseBack(leasePath: string, self: LeaseIdentity): void {
+  let handle: number;
+  try {
+    handle = openSync(leasePath, "wx");
+  } catch {
+    return;
+  }
+  try {
+    writeFileSync(handle, serializeLease(buildOwnLease(self, Date.now())));
+  } catch {
+    // Half a lease would look like somebody else's.
+    rmSync(leasePath, { force: true });
+  } finally {
+    closeSync(handle);
+  }
 }
 
 function parseLeaseInfo(raw: string): LeaseInfo | undefined {

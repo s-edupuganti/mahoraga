@@ -56,13 +56,15 @@ export function QueuedComposerMessages({
               <div className="queued-composer-message__text">{queuedPreview(message.text)}</div>
             ) : null}
             <div className="queued-composer-message__actions">
-              {message.mode !== "steer" ? (
+              {/* The one that is being changed is in the box, which can send it as a steer too. */}
+              {message.mode !== "steer" && message.id !== editingQueuedMessageId ? (
                 <button type="button" onClick={() => onSteerMessage(message.id)}>
                   Steer
                 </button>
               ) : null}
               {/* Annotations cannot be reattached, and an origin header must stay intact. */}
-              {parseAnnotatedPrompt(message.text) ||
+              {editingQueuedMessageId ||
+              parseAnnotatedPrompt(message.text) ||
               parseCrossProjectMessage(message.text) ? null : (
                 <button type="button" onClick={() => onEditMessage(message.id)}>
                   Edit

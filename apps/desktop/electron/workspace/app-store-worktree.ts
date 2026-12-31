@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import type { WorktreeCatalogEntry } from "@pi-gui/catalogs";
-import type { WorkspaceRef } from "@pi-gui/session-driver";
+import { isMessageSent, type WorkspaceRef } from "@pi-gui/session-driver";
 import type {
   CreateWorktreeInput,
   DesktopAppState,
@@ -198,14 +198,20 @@ export async function startThread(
           })
         : undefined;
       void store
-        .sendMessageToSession(session.ref, prompt, attachments, {
-          rollbackOptimisticMessageOnError: false,
-        })
+        .sendMessageToSession(session.ref, prompt, attachments)
         .finally(sendIsOver)
-        .catch((error) => {
-          void store.withError(error).catch((error: unknown) => {
-            console.error("[app-store-worktree] withError failed", error);
-          });
+        .catch(async (error: unknown) => {
+          if (isMessageSent(error)) await store.withError(error);
+          else
+            await store.returnFirstMessage(
+              session.ref,
+              { text: prompt, attachments },
+              input.draftId,
+              error,
+            );
+        })
+        .catch((error: unknown) => {
+          console.error("[app-store-worktree] telling of a failed first message failed", error);
         });
     }
     if (prompt) {

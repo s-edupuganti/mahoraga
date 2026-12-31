@@ -289,6 +289,14 @@ export const zhCN: Partial<Messages> = {
   "permissionLevel.drive": "Drive（接管）",
   "permissionLevel.drive.description":
     "还可接管你的鼠标和键盘。每次识别出有风险的操作或对自身设置的更改时都会询问，但可能漏掉脚本中的操作。",
+  "permissionLevel.drive.whole":
+    "自行更改文件、运行命令，并使用你的应用、鼠标和键盘。识别出有风险的操作时仍会询问，但可能漏掉脚本中的操作。",
+  "permissionLevel.now": "权限级别，{level}",
+  "permissionLevel.applies": "更改会从智能体的下一步起在所有对话中生效。",
+  "permissionLevel.more": "更多级别…",
+  "permissionLevel.toDrive.title": "让智能体自行操作？",
+  "permissionLevel.toDrive.keep": "保持 {level}",
+  "permissionLevel.toDrive.confirm": "开启 Drive",
   "settings.appearance.groupTheme": "主题",
   "settings.appearance.themeLabel": "主题",
   "settings.appearance.mode.system": "跟随系统",
@@ -422,4 +430,7 @@ export const zhCN: Partial<Messages> = {
   "lostScreen.needs-permission": "Freefall 正在等待 macOS 授权，智能体无法使用你的屏幕。",
   "lostScreen.unproven": "Freefall 已连接，但尚未表明它可以使用你的屏幕，因此智能体无法使用屏幕。",
   "lostScreen.dismiss": "关闭提示",
+  "waitingAttachments.noRoom":
+    "这条消息放不下这些图片。消息发送后，或移除其他图片后，它们会自动加入。",
+  "waitingAttachments.remove": "移除 {name}",
 };

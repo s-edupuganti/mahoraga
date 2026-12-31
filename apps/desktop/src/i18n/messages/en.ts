@@ -495,12 +495,23 @@ export const en = {
   "permissionLevel.drive": "Drive",
   "permissionLevel.drive.description":
     "Also takes over your mouse and keyboard. Asks each time it recognises risky actions or changes to its own settings. It can miss actions inside scripts.",
+  "permissionLevel.drive.whole":
+    "Changes files, runs commands, and uses your apps, mouse and keyboard on its own. Still asks when it recognises risky actions, but can miss some inside scripts.",
+  "permissionLevel.now": "Permission level, {level}",
+  "permissionLevel.applies": "A change counts from the agent’s next step, in every chat.",
+  "permissionLevel.more": "More levels…",
+  "permissionLevel.toDrive.title": "Let the agent act on its own?",
+  "permissionLevel.toDrive.keep": "Keep {level}",
+  "permissionLevel.toDrive.confirm": "Turn on Drive",
   "modelRefused.signIn": "{provider} says your sign-in cannot use {model}.",
   "modelRefused.chatGptSignIn": "{provider} says your ChatGPT sign-in cannot use {model}.",
   "modelRefused.apiKey": "{provider} says your API key cannot use {model}.",
   "modelRefused.pickAnother": "Choose another model below.",
   "modelRefused.switch": "Switch to {model}",
   "modelRefused.switchAndResend": "Switch to {model} and send again",
+  "waitingAttachments.noRoom":
+    "No room in this message for these pictures. They join when it is sent or when you remove others.",
+  "waitingAttachments.remove": "Remove {name}",
   "models.notOffered.title": "Not available to you",
   "models.notOffered.description":
     "The provider does not let your current sign-in or key use these. Connect it again to check afresh.",

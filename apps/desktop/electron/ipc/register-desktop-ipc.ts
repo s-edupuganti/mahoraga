@@ -58,7 +58,6 @@ import {
   expectNavigateSessionTreeOptions,
   expectNonEmptyString,
   expectNotificationPreferences,
-  expectOptionalDeliverOptions,
   expectOptionalString,
   expectOptionalThinkingLevel,
   expectRemoveWorktreeInput,
@@ -74,6 +73,7 @@ import {
   expectUpdateScheduledTaskInput,
   expectString,
   expectStringArray,
+  expectSubmitOptions,
   expectTerminalSize,
   expectPermissionLevel,
   expectScreenModel,
@@ -82,6 +82,7 @@ import {
   expectThreadGrouping,
   expectThinkingLevel,
   expectWorkspaceFileListOptions,
+  expectDraftTarget,
   expectExtensionActionRequest,
 } from "./request-validation";
 import { runExtensionAction, type AppOperationHost } from "../extensions/app-operations";
@@ -819,8 +820,9 @@ export function registerDesktopIpc({
     });
   });
 
+  // A lower level must not wait for what else the app is busy with, such as a new worktree.
   ipcMain.handle(desktopIpc.setPermissionLevel, (event, rawLevel: unknown) =>
-    run(event, () => owners.settings.setPermissionLevel(expectPermissionLevel(rawLevel))),
+    immediate(event, () => owners.settings.setPermissionLevel(expectPermissionLevel(rawLevel))),
   );
 
   ipcMain.handle(desktopIpc.setScreenModel, (event, rawModel: unknown) =>
@@ -973,19 +975,15 @@ export function registerDesktopIpc({
       ),
     );
   });
-  ipcMain.handle(
-    desktopIpc.editQueuedComposerMessage,
-    (event, rawMessageId: unknown, rawCurrentDraft: unknown) => {
-      const target = windows.targetForSender(event.sender);
-      return run(event, () =>
-        owners.conversation.editQueuedComposerMessage(
-          target,
-          expectNonEmptyString(rawMessageId, "messageId"),
-          expectOptionalString(rawCurrentDraft, "currentDraft"),
-        ),
-      );
-    },
-  );
+  ipcMain.handle(desktopIpc.editQueuedComposerMessage, (event, rawMessageId: unknown) => {
+    const target = windows.targetForSender(event.sender);
+    return run(event, () =>
+      owners.conversation.editQueuedComposerMessage(
+        target,
+        expectNonEmptyString(rawMessageId, "messageId"),
+      ),
+    );
+  });
   ipcMain.handle(desktopIpc.cancelQueuedComposerEdit, (event) => {
     const target = windows.targetForSender(event.sender);
     return run(event, () => owners.conversation.cancelQueuedComposerEdit(target));
@@ -1013,7 +1011,7 @@ export function registerDesktopIpc({
     (raw) => {
       const input = expectRecord(raw, "composer draft");
       return {
-        target: expectSessionTarget(input.target),
+        target: expectDraftTarget(input.target),
         draft: expectString(input.draft, "draft"),
       };
     },
@@ -1029,7 +1027,7 @@ export function registerDesktopIpc({
         throw new Error("The draft's task is unavailable");
       }
       await windows.withComposerDraftPersistOrigin(event.sender, () =>
-        owners.conversation.updateComposerDraft(target, draft),
+        owners.conversation.updateComposerDraft(target, draft, target.seen),
       );
     },
   );
@@ -1061,17 +1059,18 @@ export function registerDesktopIpc({
   );
   ipcMain.handle(desktopIpc.updateComposerDraft, (event, rawDraft: unknown, rawTarget: unknown) => {
     // A debounced write can arrive after the window selected another task, so it names its own.
-    const target = expectSessionTarget(rawTarget);
+    const target = expectDraftTarget(rawTarget);
+    const draft = expectString(rawDraft, "composerDraft");
     return run(event, () =>
       windows.withComposerDraftPersistOrigin(event.sender, () =>
-        owners.conversation.updateComposerDraft(target, expectString(rawDraft, "composerDraft")),
+        owners.conversation.updateComposerDraft(target, draft, target.seen),
       ),
     );
   });
   ipcMain.handle(desktopIpc.submitComposer, (event, rawText: unknown, rawOptions: unknown) => {
     const target = windows.targetForSender(event.sender);
     const text = expectString(rawText, "text");
-    const options = expectOptionalDeliverOptions(rawOptions);
+    const options = expectSubmitOptions(rawOptions);
     // Ordinary prompts, skills and prompt templates target a captured session and may await
     // the entire turn. Keep that wait outside the window queue so selection and other windows
     // stay usable. Local and extension commands can change selection (for example an

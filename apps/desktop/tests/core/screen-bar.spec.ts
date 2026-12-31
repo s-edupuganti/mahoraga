@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import type { BrowserWindow, WebContents } from "electron";
+import type { SessionStatus } from "@pi-gui/session-driver";
 import { desktopIpc } from "../../contracts/ipc";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
 import {
   clickSession,
   createNamedThread,
+  emitTestSessionEvents,
   fireDueScheduledTasks,
   getDesktopState,
   installIpcInvokeControl,
@@ -17,6 +19,7 @@ import {
   makeWorkspace,
   seedAgentDir,
   selectSession,
+  triggerWindowActivation,
   writeProjectExtension,
   type DesktopHarness,
 } from "../helpers/electron-app";
@@ -834,6 +837,75 @@ test("clicking a bar of its own opens its thread in the full window for the rest
     expect((await app.sizes()).filter(({ width, onTop }) => width < 560 || onTop)).toEqual([]);
   } finally {
     app.letReply();
+    await app.close();
+  }
+});
+
+/**
+ * Tells the app of a run step by step, while the driver knows of none. So what the app reads there
+ * is that the thread is idle, as when a run is over and its last steps are still to be told.
+ */
+async function tellRun({ harness, page }: ActingApp) {
+  const { selectedWorkspaceId, selectedSessionId, workspaces } = await getDesktopState(page);
+  const sessionRef = { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId };
+  const workspace = workspaces.find(({ id }) => id === selectedWorkspaceId)!;
+  const { title } = workspace.sessions.find(({ id }) => id === selectedSessionId)!;
+  const base = (runId: string) => ({ sessionRef, runId, timestamp: new Date().toISOString() });
+  const snapshot = (status: SessionStatus, runningRunId?: string) => ({
+    ref: sessionRef,
+    workspace: { workspaceId: workspace.id, path: workspace.path },
+    ...{ title, status, runningRunId, updatedAt: new Date().toISOString() },
+  });
+  return {
+    goesOn: (runId: string) =>
+      emitTestSessionEvents(harness, [
+        { ...base(runId), type: "sessionUpdated", snapshot: snapshot("running", runId) },
+      ]),
+    acts: (runId: string, callId: string) =>
+      emitTestSessionEvents(harness, [
+        { ...base(runId), type: "toolStarted", toolName: ACT.tool, callId, input: ACT.args },
+        {
+          ...{ ...base(runId), type: "toolFinished", callId, success: true },
+          output: { content: [{ type: "text", text: "open Calculator (ok)" }] },
+        },
+      ]),
+    ends: (runId: string) =>
+      emitTestSessionEvents(harness, [
+        { ...base(runId), type: "runCompleted", snapshot: snapshot("idle") },
+      ]),
+  };
+}
+
+test("a click on the bar holds for the last steps of the run, though the app knows of its end first", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", []);
+  try {
+    const run = await tellRun(app);
+    await run.goesOn("run-1");
+    await run.acts("run-1", "c1");
+    await app.expectBar();
+    await app.bar.getByRole("button", { name: /open Calculator/ }).click();
+    await app.expectBack();
+    const button = app.page.getByTestId("send");
+    await expect(button).toHaveAttribute("aria-label", "Stop run");
+    const before = await app.sizes();
+
+    // With the focus the app reads all threads again, and tells the page and the bar at once.
+    await triggerWindowActivation(app.harness);
+    await expect(button).toHaveAttribute("aria-label", "Send message");
+    await run.goesOn("run-1");
+    await run.acts("run-1", "c2");
+    expect(await app.sizes()).toEqual(before);
+    await run.ends("run-1");
+    expect(await app.sizes()).toEqual(before);
+
+    // The click was for that run and for no later one.
+    await run.goesOn("run-2");
+    await run.acts("run-2", "c3");
+    await app.expectBar();
+    await run.ends("run-2");
+    await app.expectBack();
+  } finally {
     await app.close();
   }
 });

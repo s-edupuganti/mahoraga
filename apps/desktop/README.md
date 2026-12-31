@@ -104,7 +104,7 @@ For the macOS Core run on `main`, use:
 pnpm --filter @pi-gui/desktop run test:e2e:ci:mac
 ```
 
-The packages are built with Electron's hardening switches ("fuses", `electronFuses` in `electron-builder.yml`): they do not run scripts as Node, ignore `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` and `--inspect`, and on macOS and Windows accept only an unchanged `app.asar`. Windows packages still run as Node, because node-pty needs it there. Playwright needs `--inspect`, so the packaged tests drive a temporary copy in which only that switch is on. Check a finished macOS package itself with:
+The packages are built with Electron's hardening switches ("fuses", `electronFuses` in `electron-builder.yml`): they do not run scripts as Node, ignore `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` and `--inspect`, and on macOS and Windows accept only an unchanged `app.asar`. Windows packages still run as Node, because node-pty needs it there. Playwright needs `--inspect`, so the packaged tests drive a temporary copy in which only that switch is on. Check a finished macOS package itself with the commands below. The first also compares the screen helper with what we pinned: the driver's code, its licence and notices, no entitlements, hardened runtime.
 
 ```bash
 pnpm --dir apps/desktop run verify:packaged-runtime-deps

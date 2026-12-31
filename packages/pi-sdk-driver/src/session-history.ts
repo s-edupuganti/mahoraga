@@ -174,6 +174,20 @@ export function takeUnreadable(manager: SessionManager, entry: SessionEntry): Se
   return taken;
 }
 
+/** All that an open thread has, for a new file in place of one that was deleted. */
+export function wholeThread(manager: SessionManager): FileEntry[] {
+  unreadableIn.delete(manager);
+  const header = manager.getHeader();
+  // One with a mistake in it was refused when it came, and must not keep the others waiting now.
+  return [...(header ? [header] : []), ...manager.getEntries()].filter((entry) => {
+    try {
+      return JSON.stringify(entry) !== undefined;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /**
  * Whether Pi read every line, and every entry has an ID and comes once and after those it names, none
  * for a lost one.

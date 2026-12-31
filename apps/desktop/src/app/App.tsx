@@ -223,6 +223,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     composerDraft,
     setComposerDraft,
     composerDraftRef,
+    sentAsRef,
     flushComposerDraft,
     flushComposerDraftAsync,
   } = useComposerDraftSync({ api, snapshot, selectedSession: workbenchTarget });
@@ -599,6 +600,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     composerDraft,
     setComposerDraft,
     composerDraftRef,
+    sentAsRef,
     flushComposerDraft,
     composerRef,
     requiresModelSelection: selectedSessionModelOnboarding.requiresModelSelection,
@@ -1199,6 +1201,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 activeSlashCommand={slashMenu.activeSlashFlow?.command}
                 activeSlashCommandMeta={slashMenu.activeSlashFlow?.command?.description}
                 attachments={composerAttachments}
+                waitingAttachments={snapshot.waitingAttachments}
                 queuedMessages={queuedComposerMessages}
                 editingQueuedMessageId={editingQueuedMessageId}
                 composerDraft={composerDraft}

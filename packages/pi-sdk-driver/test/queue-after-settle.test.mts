@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,20 +138,20 @@ async function setUp(t: TestContext, extensionFactories: ExtensionFactory[] = []
       holdCompletion = false;
       releaseCompletion();
     },
+    /** Adds messages to those that wait. */
     queue: (...texts: string[]) => {
       const now = new Date().toISOString();
-      return driver.replaceQueuedMessages(
-        ref,
-        texts.map((text, index) => ({
-          // Stable across calls; a repeated text gets its own id.
-          id: `${text}#${texts.slice(0, index).filter((other) => other === text).length}`,
-          mode: "followUp" as const,
-          text,
-          createdAt: now,
-          updatedAt: now,
-        })),
-      );
+      const added = texts.map((text) => ({
+        id: randomUUID(),
+        mode: "followUp" as const,
+        text,
+        createdAt: now,
+        updatedAt: now,
+      }));
+      return driver.changeQueuedMessages(ref, (waiting) => [...waiting, ...added]);
     },
+    remove: (text: string) =>
+      driver.changeQueuedMessages(ref, (waiting) => waiting.filter((each) => each.text !== text)),
     async waitForRuns(runs: number) {
       const deadline = Date.now() + 5_000;
       while (count("runCompleted") < runs && Date.now() < deadline) {
@@ -246,8 +247,8 @@ await test("queue changes in that gap start one turn, then deliver the rest in o
   app.holdCompletion();
   await app.driver.sendUserMessage(app.ref, { text: "first" });
 
-  // A second send while the first is still on its way: the store passes the whole queue each time.
-  await Promise.all([app.queue("A"), app.queue("A", "B")]);
+  // A second send while the first is still on its way.
+  await Promise.all([app.queue("A"), app.queue("B")]);
   setTimeout(app.releaseCompletion, 50);
   await app.waitForRuns(2);
 
@@ -283,13 +284,13 @@ await test("a queued message that fails to start goes back on the queue until th
   assert.deepEqual(app.turns(), ["first", "-"]);
 
   session.prompt = prompt;
-  await app.queue("A", "B");
+  await app.remove("nothing");
   await app.waitForRuns(2);
   assert.deepEqual(app.turns(), ["first", "-", "A", "-", "B", "-"]);
   assert.deepEqual(app.lastSnapshot()?.queuedMessages ?? [], []);
 });
 
-await test("a queue change from a list that still shows the started message does not resend it", async (t) => {
+await test("a queue change while the app does not know of a started message does not resend it", async (t) => {
   const app = await setUp(t);
   app.holdCompletion();
   await app.driver.sendUserMessage(app.ref, { text: "first" });
@@ -300,8 +301,7 @@ await test("a queue change from a list that still shows the started message does
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 
-  // The app has not caught up with A starting, so its list still holds it.
-  await app.queue("A", "B");
+  await app.queue("B");
   await app.waitForRuns(3);
 
   assert.deepEqual(app.turns(), ["first", "-", "A", "-", "B", "-"]);
@@ -345,7 +345,7 @@ await test("a queue change during a start's requeue is not undone by it", async 
   await atC;
 
   // The person removes C while the start is still queueing it.
-  await app.queue("B");
+  await app.remove("C");
   await app.waitForRuns(3);
   await new Promise((resolve) => setTimeout(resolve, 200));
 
@@ -378,11 +378,11 @@ await test("a queued message pi already delivered under another text is not star
   modelGate = undefined;
   openModel();
   await sent;
-  // pi delivered it in that turn, but under the other text, so it is still listed.
+  // pi delivered it in that turn, but under the other text.
   assert.deepEqual(app.turns(), ["first", "-", "Review the notes", "-"]);
 
   // The app, still behind, queues another message after it.
-  await app.queue("Review @notes", "Next task");
+  await app.queue("Next task");
   setTimeout(app.releaseCompletion, 50);
   await app.waitForRuns(2);
 
@@ -404,7 +404,7 @@ await test("a follow-up sent during a queue change is delivered with the queued 
   await app.queue("A");
   await Promise.all([
     app.driver.sendUserMessage(app.ref, { text: "X", deliverAs: "followUp" }),
-    app.queue("A", "B"),
+    app.queue("B"),
   ]);
   modelGate = undefined;
   openModel();

@@ -10,18 +10,14 @@ import {
   makeWorkspace,
   seedAgentDir,
 } from "../helpers/electron-app";
-import {
-  startScriptedOpenAiServer,
-  type ScriptedChatRequest,
-  type ScriptedReply,
-} from "../helpers/scripted-openai-server";
+import { levelsIn } from "../helpers/levels";
+import { filesAskedFor, scriptedApp } from "../helpers/scripted-app";
+import type { ScriptedChatRequest, ScriptedReply } from "../helpers/scripted-openai-server";
 
 function scriptAgent(request: ScriptedChatRequest): ScriptedReply {
   if (!request.toolNames.includes("bash")) return { text: "Thread title" };
   const last = request.messages[request.messages.length - 1];
-  const ask =
-    [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "";
-  const file = /Create (\w+\.txt)/.exec(ask)?.[1];
+  const [file] = filesAskedFor(request);
   if (last?.role === "tool") {
     return { text: last.content.includes("said no") ? `Left ${file} alone.` : `Created ${file}.` };
   }
@@ -40,55 +36,11 @@ async function closeSettings(window: Page) {
   await expect(window.getByTestId("settings-surface")).toHaveCount(0);
 }
 
-async function scriptedApp() {
-  const userDataDir = await makeUserDataDir();
-  const agentDir = join(userDataDir, "agent");
-  const workspace = await makeWorkspace("permission-level-setting");
-  const server = await startScriptedOpenAiServer(scriptAgent);
-  await seedAgentDir(agentDir, {
-    withOpenAiAuth: false,
-    withDefaultModel: false,
-    enabledModels: ["scripted-test/scripted"],
-  });
-  await writeFile(
-    join(agentDir, "settings.json"),
-    JSON.stringify({
-      defaultProvider: "scripted-test",
-      defaultModel: "scripted",
-      enabledModels: ["scripted-test/scripted"],
-    }),
-  );
-  await writeFile(
-    join(agentDir, "models.json"),
-    JSON.stringify({
-      providers: {
-        "scripted-test": {
-          baseUrl: server.baseUrl,
-          api: "openai-completions",
-          apiKey: "unused",
-          models: [{ id: "scripted" }],
-        },
-      },
-    }),
-  );
-  const launch = (level?: string) =>
-    launchDesktop(userDataDir, {
-      agentDir,
-      initialWorkspaces: [workspace],
-      scrubProviderEnv: true,
-      testMode: "background",
-      envOverrides: { MAHORAGA_LEVEL: level },
-    });
-  const ask = async (window: Page, file: string) => {
-    const composer = window.getByTestId("composer");
-    await composer.fill(`Create ${file}`);
-    await composer.press("Enter");
-  };
-  return { userDataDir, workspace, server, launch, ask };
-}
-
 test("the Permission levels extension stays on through legacy preferences, direct changes, reload and restart", async () => {
-  const { userDataDir, workspace, server, launch, ask } = await scriptedApp();
+  const { userDataDir, workspace, server, launch, ask } = await scriptedApp(
+    "permission-level-setting",
+    scriptAgent,
+  );
   const statePath = join(userDataDir, "ui-state.json");
   const levelPath = "<inline:mahoraga-levels>";
   await writeFile(
@@ -163,7 +115,10 @@ test("the Permission levels extension stays on through legacy preferences, direc
 
 test("the level chosen in Settings applies to the next step of an open chat and is kept", async () => {
   test.setTimeout(120_000);
-  const { userDataDir, workspace, server, launch, ask } = await scriptedApp();
+  const { userDataDir, workspace, server, launch, ask } = await scriptedApp(
+    "permission-level-setting",
+    scriptAgent,
+  );
   const expectRunsWithoutAsking = async (window: Page, file: string) => {
     await ask(window, file);
     // A step that asked would wait for an answer, so the reply only comes if it did not.
@@ -188,8 +143,7 @@ test("the level chosen in Settings applies to the next step of an open chat and 
         await window.screenshot({ path: test.info().outputPath(`level-${theme}.png`) });
       }
       await expectRunsWithoutAsking(window, "zero.txt");
-      await level.click();
-      const levels = window.getByRole("radiogroup", { name: "Permission level" });
+      const levels = await openGeneralSettings(window);
       await expect(levels.getByRole("radio", { name: "Drive" })).toBeChecked();
       await levels.getByRole("radio", { name: "Look" }).click();
       await closeSettings(window);
@@ -264,6 +218,9 @@ test("first-launch setup shows the level and saves a new choice", async () => {
     const setup = window.getByTestId("setup");
     const inSetup = setup.getByRole("radiogroup", { name: "Permission level" });
     await expect(inSetup.getByRole("radio", { name: "Drive" })).toBeChecked();
+    // A first start begins there, and does not ask about it once more.
+    const { step } = levelsIn(setup);
+    await expect(step).toHaveCount(0);
     const note = setup.getByTestId("setup-level-note");
     await expect(note).toContainText("checks commands and tool names");
     await expect(note).toContainText("can miss actions inside scripts");
@@ -275,6 +232,10 @@ test("first-launch setup shows the level and saves a new choice", async () => {
     await window.screenshot({ path: test.info().outputPath("setup-start.png") });
     await inSetup.getByRole("radio", { name: "Point" }).click();
     await expect(inSetup.getByRole("radio", { name: "Point" })).toBeChecked();
+    await expect(note).toHaveCount(0);
+    await expect(start).toContainText("starts at “Point: asks before any change”");
+    await inSetup.getByRole("radio", { name: "Drive" }).click();
+    await expect(step).toBeVisible();
     await expect(note).toHaveCount(0);
     await expect(start).toContainText("starts at “Point: asks before any change”");
     await setup.getByRole("button", { name: "Skip for now" }).click();

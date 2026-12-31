@@ -77,6 +77,8 @@ import type {
   SelectedTranscriptRecord,
   SessionExtensionUiUpdate,
   StartThreadInput,
+  SubmitOptions,
+  SubmittedState,
   ThemePresetId,
   ThreadGrouping,
   WorkspaceSessionTarget,
@@ -600,12 +602,8 @@ contextBridge.exposeInMainWorld("piApp", {
       desktopIpc.removeComposerAttachment,
       attachmentId,
     ) as Promise<DesktopAppState>,
-  editQueuedComposerMessage: (messageId: string, currentDraft?: string) =>
-    ipcRenderer.invoke(
-      desktopIpc.editQueuedComposerMessage,
-      messageId,
-      currentDraft,
-    ) as Promise<DesktopAppState>,
+  editQueuedComposerMessage: (messageId: string) =>
+    ipcRenderer.invoke(desktopIpc.editQueuedComposerMessage, messageId) as Promise<DesktopAppState>,
   cancelQueuedComposerEdit: () =>
     ipcRenderer.invoke(desktopIpc.cancelQueuedComposerEdit) as Promise<DesktopAppState>,
   removeQueuedComposerMessage: (messageId: string) =>
@@ -638,8 +636,8 @@ contextBridge.exposeInMainWorld("piApp", {
       pendingDraftFlushHandlers.delete(handler);
     };
   },
-  submitComposer: (text: string, options?: { readonly deliverAs?: "steer" | "followUp" }) =>
-    ipcRenderer.invoke(desktopIpc.submitComposer, text, options) as Promise<DesktopAppState>,
+  submitComposer: (text: string, options?: SubmitOptions) =>
+    ipcRenderer.invoke(desktopIpc.submitComposer, text, options) as Promise<SubmittedState>,
   getSessionTree: (target: WorkspaceSessionTarget) =>
     ipcRenderer.invoke(desktopIpc.getSessionTree, target) as Promise<SessionTreeSnapshot>,
   navigateSessionTree: (

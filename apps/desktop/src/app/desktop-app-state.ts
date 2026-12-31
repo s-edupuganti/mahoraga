@@ -553,9 +553,9 @@ export function applySnapshotIfNewer(
   setSnapshot((current) => (current && incoming.revision < current.revision ? current : incoming));
 }
 
-export function updateSnapshot(
+export function updateSnapshot<State extends DesktopAppState>(
   setSnapshot: Dispatch<SetStateAction<DesktopAppState | null>>,
-  action: () => Promise<DesktopAppState>,
+  action: () => Promise<State>,
 ) {
   return action()
     .then((state) => {
