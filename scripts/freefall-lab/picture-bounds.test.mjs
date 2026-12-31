@@ -277,6 +277,70 @@ test("subpixel parity, stamps and fields cannot borrow a single coloured pixel",
   assert.throws(() => picture.measureField(image, { ...report, input: tiny }), LabError);
 });
 
+const translated = { left: 14, top: 23, zoom: 1.25, width: 520, height: 370 };
+
+for (const [axes, x, y] of [
+  ["both axes", 127.6, 127.6],
+  ["X only", 127.6, 128],
+  ["Y only", 128, 127.6],
+]) {
+  test(`a two-pixel field rejects quarter samples that floor together on ${axes}`, () => {
+    const { image, report, paint } = scene(translated);
+    // 127.6 and a CSS width of 1.6 project to [173.5, 175.5] on X.
+    // Both probes floor to 174 despite the two-pixel span. Y differs by 9.
+    report.input = rect(x, y, 1.6, 1.6);
+    paint(rect(174, 183, x === 128 ? 2 : 1, y === 128 ? 2 : 1), picture.COLORS.input);
+    assert.throws(() => picture.measureField(image, report), /distinct/);
+    assert.throws(() => picture.aimAt(image, report, "input"), /distinct/);
+  });
+}
+
+test("an aligned two-pixel field uses four distinct samples", () => {
+  const { image, report, paint } = scene(translated);
+  report.input = rect(128, 128, 1.6, 1.6);
+  paint(rect(174, 183, 2, 2), picture.COLORS.input);
+  assert.deepEqual(picture.aimAt(image, report, "input"), { x: 175, y: 184 });
+  assert.deepEqual(picture.measureField(image, report).field, {
+    left: 174,
+    top: 183,
+    right: 176,
+    bottom: 185,
+  });
+  for (const x of [174, 175]) {
+    for (const y of [183, 184]) {
+      const probe = rect(x, y, 1, 1);
+      paint(probe, [0, 0, 0]);
+      assert.throws(() => picture.measureField(image, report), /Something covers/);
+      paint(probe, picture.COLORS.input);
+    }
+  }
+});
+
+test("a 25-pixel stamp cannot reuse a white pixel for adjacent bits", () => {
+  const { image, report, paint } = scene(translated);
+  // Bits 3 and 4 both floor to x=101, despite the nominal 25-pixel width.
+  paint(rect(98, 108, 25, 1), [255, 255, 255]);
+  const stamp = rect(66.8, 64, 20, 8);
+  assert.throws(
+    () => picture.seriesView(image, { ...report, stamp, salt: 0 }).matches(0, null),
+    /distinct/,
+  );
+});
+
+test("an aligned 25-pixel stamp checks every distinct bit", () => {
+  const { image, report, paint } = scene(translated);
+  const stamp = rect(80, 64, 20, 8);
+  paint(rect(114, 108, 25, 1), [255, 255, 255]);
+  const view = picture.seriesView(image, { ...report, stamp, salt: 0 });
+  assert.ok(view.matches(0, null));
+  for (let x = 114; x < 139; x++) {
+    const bit = rect(x, 108, 1, 1);
+    paint(bit, [0, 0, 0]);
+    assert.equal(view.matches(0, null), false);
+    paint(bit, [255, 255, 255]);
+  }
+});
+
 test("check the complete input and viewport, even when all four samples look right", () => {
   const { image, report, paint } = scene();
   // With a margin around the viewport these colours are on the display but outside the page.
@@ -358,13 +422,7 @@ test("identity geometry keeps fractional field edges and floors only the aimed p
 });
 
 test("a translated window reports its unrounded fit and each observed corner error", () => {
-  const { image, report, paint } = scene({
-    left: 14,
-    top: 23,
-    zoom: 1.25,
-    width: 520,
-    height: 370,
-  });
+  const { image, report, paint } = scene(translated);
   // One extra column per marker puts each measured centre half a pixel to the right.
   for (const x of [74, 484]) for (const y of [33, 283]) paint(rect(x, y, 1, 50), magenta);
   paint(rect(434, 333, 51, 2), magenta);

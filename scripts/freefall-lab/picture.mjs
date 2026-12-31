@@ -224,6 +224,27 @@ function mapPage(picture, report, series = false) {
     const { x, y } = toPicture(point);
     return { x: Math.floor(x), y: Math.floor(y) };
   };
+  const probes = (box, columns, rows) => {
+    const edges = project(box, columns, rows);
+    const pixels = [];
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        const pixel = at({
+          x: box.x + (box.width * (column + 0.5)) / columns,
+          y: box.y + (box.height * (row + 0.5)) / rows,
+        });
+        // At a pixel seam, floating-point error can floor consecutive
+        // centres together even when the continuous span is sufficient.
+        if (
+          (column > 0 && pixel.x <= pixels.at(-1).x) ||
+          (row > 0 && pixel.y <= pixels.at(-columns).y)
+        )
+          throw new LabError("The samples need distinct pixels in Freefall's picture.");
+        pixels.push(pixel);
+      }
+    }
+    return { edges, pixels };
+  };
   return {
     origin: toPicture(page),
     scaleX,
@@ -232,6 +253,7 @@ function mapPage(picture, report, series = false) {
     viewport: project(page),
     at,
     project,
+    probes,
   };
 }
 
@@ -266,15 +288,10 @@ export function measureField(picture, report) {
   return { origin, scaleX, scaleY, residuals, viewport, field };
 }
 
-function targetInPicture(picture, { at, project }, box, color, target) {
-  const edges = project(box, 2, 2);
-  const { x, y, width, height } = box;
+function targetInPicture(picture, { at, probes }, box, color, target) {
+  const { edges, pixels } = probes(box, 2, 2);
   // Freefall's picture shows the mouse pointer, which rests in the middle after a click.
-  const clear = [0.25, 0.75].every((right) =>
-    [0.25, 0.75].every((down) =>
-      hasColor(picture, at({ x: x + width * right, y: y + height * down }), color),
-    ),
-  );
+  const clear = pixels.every((pixel) => hasColor(picture, pixel, color));
   if (!clear) throw new LabError(`Something covers the page's ${target} in Freefall's picture.`);
   return { center: at(middleOf(box)), edges };
 }
@@ -291,13 +308,11 @@ export function showsNewestClick(picture, report) {
  * two changes that would leave the old fixture's parity square the same colour. */
 export function seriesView(picture, report) {
   const fit = mapPage(picture, report, true);
-  fit.project(report.stamp, 25);
-  const { x, y, width, height } = report.stamp;
+  const { pixels } = fit.probes(report.stamp, 25, 1);
   return {
     matches(count, hit) {
       const code = (report.salt << 9) | (count << 4) | (SERIES_TARGETS.indexOf(hit) + 1);
-      for (let bit = 0; bit < 25; bit += 1) {
-        const pixel = fit.at({ x: x + (width * (bit + 0.5)) / 25, y: y + height / 2 });
+      for (const [bit, pixel] of pixels.entries()) {
         if (!hasColor(picture, pixel, code & (1 << bit) ? [0, 0, 0] : [255, 255, 255]))
           return false;
       }
