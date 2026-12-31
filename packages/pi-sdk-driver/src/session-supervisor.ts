@@ -55,6 +55,8 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
+import { forkSession, openSession, viewSession } from "./session-history.js";
+import { closeSaving } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
   gatedBuiltinExtensions,
@@ -684,7 +686,7 @@ export class SessionSupervisor {
       throw new Error(`Session ${sessionKey(sessionRef)} has no tracked session file.`);
     }
 
-    const sessionManager = SessionManager.open(sessionFile);
+    const sessionManager = await viewSession(sessionFile);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
@@ -867,14 +869,14 @@ export class SessionSupervisor {
       branchedManager = SessionManager.create(targetWorkspace.path);
       branchedManager.newSession({ parentSession: sourceFile });
     } else if (sameWorkspace) {
-      const opened = SessionManager.open(sourceFile);
+      const opened = await openSession(sourceFile);
       const forkedPath = opened.createBranchedSession(targetLeafId);
       if (!forkedPath) {
         throw new Error(`Failed to create forked session from ${sessionKey(sourceRef)}.`);
       }
       branchedManager = opened;
     } else {
-      const forked = SessionManager.forkFrom(sourceFile, targetWorkspace.path);
+      const forked = forkSession(sourceFile, targetWorkspace.path);
       const fullForkPath = forked.getSessionFile();
       let forkedPath: string | undefined;
       try {
@@ -1773,7 +1775,7 @@ export class SessionSupervisor {
       runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(
           workspace,
-          SessionManager.open(sessionFile),
+          await openSession(sessionFile),
           this.extensionFlagValuesForSession?.(sessionRef),
         ),
       );
@@ -1891,6 +1893,7 @@ export class SessionSupervisor {
   private async disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
     const runtime = record.runtime;
     const session = record.session;
+    if (session) closeSaving(session.sessionManager);
     record.runtime = undefined;
     record.session = undefined;
     record.sessionCommands = [];
