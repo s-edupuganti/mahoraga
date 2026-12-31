@@ -65,7 +65,6 @@ export function createScreenDispatch(
   { now, allowed, approve, dispatch, revoked }: Hooks,
 ): ScreenDriver<never>["actAndObserve"] {
   return async (input, signal) => {
-    signal.throwIfAborted();
     let deadlineMs: number;
     let known: Line[] = [];
     const timeout = new AbortController();
@@ -149,6 +148,9 @@ export function createScreenDispatch(
     try {
       if (owner.current().binding !== binding || !claim(binding, input))
         return finish(lifetime.reason === "stop" ? "cancelled" : "stale");
+      // Cancellation spends the matching attempt even before approval. Never
+      // inspect its payload, and let finish preserve the reason on rejected claims.
+      signal.throwIfAborted();
       const lines = Object.freeze([...input.lines] as const);
       known = lines.map(() => "unknown");
       deadlineMs = input.deadlineMs;

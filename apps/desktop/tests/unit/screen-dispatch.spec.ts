@@ -174,6 +174,35 @@ for (const route of ["direct", "delegated"] as const) {
     }
   });
 
+  test(`${route} an already cancelled call consumes only its matching attempt`, async () => {
+    for (const matches of [true, false]) {
+      const f = fixture(route);
+      const reason = new Error("withdrawn");
+      f.caller.abort(reason);
+      let payloadReads = 0;
+      let approvals = 0;
+      const candidate = {
+        ...f.step,
+        binding: matches ? f.binding : { ...f.binding },
+        get lines() {
+          payloadReads++;
+          return f.step.lines;
+        },
+      };
+      const approve = async () => {
+        approvals++;
+        return true;
+      };
+      await expect(f.make({ approve })(candidate, f.caller.signal)).rejects.toBe(reason);
+      expect(payloadReads).toBe(0);
+      expect(approvals).toBe(0);
+      const next = await f.make({ approve })(f.step, new AbortController().signal);
+      expect(next.receipt.dispatch).toBe(matches ? "not-sent" : "sent");
+      expect(approvals).toBe(matches ? 0 : 1);
+      expect(f.sent).toHaveLength(matches ? 0 : 1);
+    }
+  });
+
   test(`${route} approval shares the absolute deadline`, async () => {
     const f = fixture(route);
     const waiting = gate();
