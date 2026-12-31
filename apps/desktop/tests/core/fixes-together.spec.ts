@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, rmSync, statfsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync } from "node:fs";
+import { chmod, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -20,6 +18,7 @@ import {
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+import { smallDisk } from "../helpers/small-disk";
 
 const THREAD = "First thread";
 /** Waits in this step of a turn while the file `hold` is there and `go` is not. */
@@ -34,43 +33,6 @@ const holds = (moment: "before_agent_start" | "agent_settled") => `
     });
   };
 `;
-
-/** A disk of its own that can really be full. It is not shown in Finder. */
-async function smallDisk() {
-  const folder = await mkdtemp(join(tmpdir(), "full-disk-"));
-  const image = join(folder, "small.dmg");
-  const at = join(folder, "disk");
-  const hdiutil = (...args: readonly string[]) => execFileSync("/usr/bin/hdiutil", args);
-  hdiutil("create", "-quiet", "-size", "80m", "-fs", "HFS+", "-volname", "small", image);
-  hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
-  const filler = join(at, "filler");
-  let filling: NodeJS.Timeout | undefined;
-  const fill = () => {
-    const { bavail, bsize } = statfsSync(at);
-    for (let size = bavail * bsize; size > 0; size -= bsize) {
-      try {
-        return appendFileSync(filler, Buffer.alloc(size));
-      } catch {
-        // Not all of it can be used.
-      }
-    }
-  };
-  return {
-    at,
-    fill: () => {
-      fill();
-      filling = setInterval(fill, 10);
-    },
-    free: () => {
-      clearInterval(filling);
-      rmSync(filler, { force: true });
-    },
-    close: () => {
-      hdiutil("detach", "-quiet", "-force", at);
-      rmSync(image, { force: true });
-    },
-  };
-}
 
 async function openApp(
   name: string,
