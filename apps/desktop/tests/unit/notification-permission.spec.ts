@@ -154,6 +154,51 @@ test("what the question itself learns last beats a look that ended before it", a
   service.dispose();
 });
 
+for (const answer of ["granted", "denied"] as const) {
+  test(`a look that cannot be read takes nothing away from ${answer}, and a real change still counts`, async () => {
+    let truth: Status = answer;
+    let runOut: (status: Status) => void = () => undefined;
+    let requests = 0;
+    const service = new NotificationPermissionService(() => null, {
+      read: () => Promise.resolve(truth),
+      request: () => {
+        requests += 1;
+        return new Promise((resolve) => (runOut = resolve));
+      },
+    });
+    const published: Status[] = [];
+    service.subscribe((status) => published.push(status));
+    const asked = service.requestPermission();
+    expect(await service.getCurrentStatus()).toBe(answer);
+    truth = "unknown";
+    expect(await service.getCurrentStatus()).toBe(answer);
+    runOut("unknown");
+    expect(await asked).toBe(answer);
+    expect(published).toEqual([answer]);
+    truth = "default";
+    expect(await service.getCurrentStatus()).toBe("default");
+    expect(published).toEqual([answer, "default"]);
+    expect(requests).toBe(1);
+    service.dispose();
+  });
+}
+
+test("a status that cannot be read does not hide that nothing was decided", async () => {
+  let truth: Status = "default";
+  const service = new NotificationPermissionService(() => null, {
+    read: () => Promise.resolve(truth),
+    request: () => Promise.resolve("unknown"),
+  });
+  const published: Status[] = [];
+  service.subscribe((status) => published.push(status));
+  await service.getCurrentStatus();
+  truth = "unknown";
+  expect(await service.getCurrentStatus()).toBe("default");
+  expect(await service.requestPermission()).toBe("default");
+  expect(published).toEqual(["default"]);
+  service.dispose();
+});
+
 /** Every order of these steps in which each list keeps its own. */
 function orders(lists: readonly (readonly string[])[]): readonly (readonly string[])[] {
   if (lists.every((list) => list.length === 0)) return [[]];
@@ -168,41 +213,49 @@ function orders(lists: readonly (readonly string[])[]): readonly (readonly strin
 }
 
 for (const answer of ["granted", "denied"] as const) {
-  test(`in every order of one question, two looks and the person's ${answer}, an answer that was seen stays`, async () => {
-    const looks = ["one", "two"].map((name) =>
-      ["begin", "read", "end"].map((step) => `${name} ${step}`),
-    );
-    const wrong: string[] = [];
-    for (const order of orders([...looks, ["ask", "run out"], ["answer"]])) {
-      const begun: { readonly end: (status: Status) => void; saw?: Status }[] = [];
-      let runOut: (status: Status) => void = () => undefined;
-      const service = new NotificationPermissionService(() => null, {
-        read: () => new Promise((end) => begun.push({ end })),
-        request: () => new Promise((resolve) => (runOut = resolve)),
-      });
-      const published: Status[] = [];
-      service.subscribe((status) => published.push(status));
-      const calls: Promise<Status>[] = [];
-      let truth: Status = "default";
-      const own = new Map<string, (typeof begun)[number]>();
-      for (const step of order) {
-        const [name = "", action] = step.split(" ");
-        if (step === "answer") truth = answer;
-        else if (step === "ask") calls.push(service.requestPermission());
-        else if (step === "run out") runOut("default");
-        else if (action === "begin") {
-          calls.push(service.getCurrentStatus());
-          own.set(name, begun.at(-1)!);
-        } else if (action === "read") own.get(name)!.saw = truth;
-        else own.get(name)!.end(own.get(name)!.saw!);
-        for (let wait = 0; wait < 4; wait += 1) await Promise.resolve();
+  for (const [which, unreadable] of [
+    ["both looks readable", []],
+    ["one look unreadable", ["one"]],
+    ["the other unreadable", ["two"]],
+  ] as const)
+    test(`in every order of one question, two looks and the person's ${answer}, an answer that was seen stays, ${which}`, async () => {
+      const looks = ["one", "two"].map((name) =>
+        ["begin", "read", "end"].map((step) => `${name} ${step}`),
+      );
+      const wrong: string[] = [];
+      for (const order of orders([...looks, ["ask", "run out"], ["answer"]])) {
+        const begun: { readonly end: (status: Status) => void; saw?: Status }[] = [];
+        let runOut: (status: Status) => void = () => undefined;
+        const service = new NotificationPermissionService(() => null, {
+          read: () => new Promise((end) => begun.push({ end })),
+          request: () => new Promise((resolve) => (runOut = resolve)),
+        });
+        const published: Status[] = [];
+        service.subscribe((status) => published.push(status));
+        const calls: Promise<Status>[] = [];
+        let truth: Status = "default";
+        const own = new Map<string, (typeof begun)[number]>();
+        for (const step of order) {
+          const [name = "", action] = step.split(" ");
+          if (step === "answer") truth = answer;
+          else if (step === "ask") calls.push(service.requestPermission());
+          else if (step === "run out") runOut("default");
+          else if (action === "begin") {
+            calls.push(service.getCurrentStatus());
+            own.set(name, begun.at(-1)!);
+          } else if (action === "read")
+            own.get(name)!.saw = (unreadable as readonly string[]).includes(name)
+              ? "unknown"
+              : truth;
+          else own.get(name)!.end(own.get(name)!.saw!);
+          for (let wait = 0; wait < 4; wait += 1) await Promise.resolve();
+        }
+        await Promise.all(calls);
+        const seen = begun.some(({ saw }) => saw === answer);
+        const undone = published.includes(answer) && published.at(-1) !== answer;
+        if (undone || (seen && published.at(-1) !== answer)) wrong.push(order.join(", "));
+        service.dispose();
       }
-      await Promise.all(calls);
-      const seen = begun.some(({ saw }) => saw === answer);
-      const undone = published.includes(answer) && published.at(-1) !== answer;
-      if (undone || (seen && published.at(-1) !== answer)) wrong.push(order.join(", "));
-      service.dispose();
-    }
-    expect(wrong.slice(0, 3), `${wrong.length} orders lose the answer`).toEqual([]);
-  });
+      expect(wrong.slice(0, 3), `${wrong.length} orders lose the answer`).toEqual([]);
+    });
 }
