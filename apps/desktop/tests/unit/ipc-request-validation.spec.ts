@@ -3,17 +3,18 @@ import {
   expectAppView,
   expectCreateScheduledTaskInput,
   expectCustomProviderConfig,
+  expectDraftTarget,
   expectForkThreadInput,
   expectHostUiResponse,
   expectMcpServerScope,
   expectModelSettingsScopeMode,
   expectNewMcpServerInput,
   expectNotificationPreferences,
-  expectOptionalDeliverOptions,
   expectSessionTarget,
   expectSetChildSupervisionLoopInput,
   expectStartThreadInput,
   expectStringArray,
+  expectSubmitOptions,
   expectTerminalSize,
   expectPermissionLevel,
   expectScreenModel,
@@ -44,13 +45,24 @@ test("IPC request validation rejects malformed targets and string lists", () => 
 });
 
 test("IPC request validation allowlists composer delivery modes", () => {
-  expect(expectOptionalDeliverOptions(undefined)).toBeUndefined();
-  expect(expectOptionalDeliverOptions({ deliverAs: "steer" })).toEqual({ deliverAs: "steer" });
-  expect(expectOptionalDeliverOptions({ deliverAs: "followUp" })).toEqual({
+  expect(expectSubmitOptions(undefined)).toEqual({});
+  expect(expectSubmitOptions({ deliverAs: "steer" })).toEqual({ deliverAs: "steer" });
+  expect(expectSubmitOptions({ deliverAs: "followUp", editing: "message-a" })).toEqual({
     deliverAs: "followUp",
+    editing: "message-a",
   });
-  expect(() => expectOptionalDeliverOptions({ deliverAs: "immediate" })).toThrow(
+  expect(() => expectSubmitOptions({ deliverAs: "immediate" })).toThrow(
     "options.deliverAs must be steer or followUp",
+  );
+  expect(() => expectSubmitOptions({ editing: "" })).toThrow("options.editing must not be empty");
+});
+
+test("IPC request validation takes a draft with what it takes into account", () => {
+  const target = { workspaceId: "workspace-a", sessionId: "session-a" };
+  expect(expectDraftTarget(target)).toEqual(target);
+  expect(expectDraftTarget({ ...target, seen: 3 })).toEqual({ ...target, seen: 3 });
+  expect(() => expectDraftTarget({ ...target, seen: "3" })).toThrow(
+    "target.seen must be a whole number",
   );
 });
 

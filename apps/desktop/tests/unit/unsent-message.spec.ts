@@ -426,7 +426,7 @@ for (const begun of [false, true])
     const thread = box({ begun, sending: () => new Promise(() => undefined) });
     thread.drafts.set(key, "Second");
     thread.attachments.set(key, [picture("a")]);
-    void thread.owner.submitComposer(sessionRef, "Second");
+    thread.owner.submitComposer(sessionRef, "Second").catch(() => undefined);
     await expect.poll(() => thread.saved.length).toBe(1);
     thread.drafts.set(key, "Later");
     await thread.owner.stopSending();
