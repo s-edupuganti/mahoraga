@@ -112,6 +112,44 @@ function fieldContinues(before, after, mode) {
   );
 }
 
+async function watchBatch(page, mode, report, word, send) {
+  let latest = report;
+  let lost = false;
+  let deadline;
+  const inspect = (sample) => {
+    if (!fieldContinues(latest, sample, mode)) lost = true;
+    else latest = sample;
+    // Even a matching word cannot end observation before the action reply.
+    return lost || (deadline !== undefined && sample.inputValue === word);
+  };
+  // The page only retains its newest report. Subscribe before sending and
+  // inspect every interim report. waitFor has no cancel operation, so use
+  // short, renewable windows and drain the last one even on receipt failure.
+  const duringAction = async () => {
+    while (deadline === undefined && !lost) await page.waitFor(inspect, 25);
+  };
+  const watching = duringAction().catch(() => {
+    lost = true;
+  });
+  try {
+    if (!lost) await send();
+  } finally {
+    deadline = performance.now() + PAGE_MS;
+    await watching;
+  }
+  if (lost) return;
+  const match = await page.waitFor(inspect, Math.max(0, deadline - performance.now()));
+  const after = match ?? (await page.next(PAGE_MS));
+  if (
+    lost ||
+    !fieldContinues(latest, after, mode) ||
+    after.n <= report.n ||
+    after.edits <= report.edits
+  )
+    return;
+  return { match, after };
+}
+
 /**
  * Runs every check and returns the scorecard and its rows. Throws a `LabError` when there is no
  * Freefall or no page to check. `home` and `openPage` keep tests away from the real ones.
@@ -313,24 +351,13 @@ export async function runLab({ home, settleMs, paceMs = 100, batchRepeats = 1, o
           // Another word each time, so one left from the last batch does not pass for this one.
           const word = number === 1 ? "verified" : `verified-${number}`;
           const lines = ['type "mahoraga-ok"', "press cmd+a", `type "${word}"`];
-          await act(paced([`click ${x} ${y}`, ...lines], paceMs));
-          // Inspect intermediate edits as well. A later good report must not
-          // hide a focus change or contradictory evidence during this wait.
-          let latest = report;
-          const match = await page.waitFor((sample) => {
-            if (!fieldContinues(latest, sample, card.mode) || sample.inputValue === word)
-              return true;
-            latest = sample;
-            return false;
-          }, PAGE_MS);
-          const after = match ?? (await page.next(PAGE_MS));
-          if (
-            !fieldContinues(latest, after, card.mode) ||
-            after.n <= report.n ||
-            after.edits <= report.edits
-          ) {
+          const evidence = await watchBatch(page, card.mode, report, word, () =>
+            act(paced([`click ${x} ${y}`, ...lines], paceMs)),
+          );
+          if (!evidence) {
             throw new LabError(`Batch ${number} lost focus or lacked fresh field evidence.`);
           }
+          const { match, after } = evidence;
           previous = after;
           if (match?.inputValue === word) {
             card.batchPassedCount += 1;

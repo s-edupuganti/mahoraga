@@ -38,7 +38,15 @@ writeFileSync(
 );
 const { runLab } = await import(pathToFileURL(join(dir, "lab.mjs")));
 
-async function trial({ mode = "drive", at = 0, change = {}, miss = 0 } = {}) {
+async function trial({
+  mode = "drive",
+  at = 0,
+  change = {},
+  miss = 0,
+  earlyMatch = false,
+  refused = false,
+  monitorError = false,
+} = {}) {
   const actions = [];
   let frame = 0,
     batch = 0;
@@ -53,15 +61,34 @@ async function trial({ mode = "drive", at = 0, change = {}, miss = 0 } = {}) {
     clicks: 0,
     button: { x: 0, y: 0, width: 2, height: 2 },
   };
-  const queue = [];
-  const openPage = async (page) => {
-    page.next = () => ({ ...report, n: ++report.n });
-    page.waitFor = (fits) => {
-      // A more recent, healthy report cannot excuse the first contradiction.
-      for (const sample of [...queue.splice(0), { ...report }]) if (fits(sample)) return sample;
-    };
+  // Like page.mjs, retain only the latest sample. All reports delivered
+  // during act are visible only to predicates already subscribed.
+  const watchers = new Set();
+  let latest = report;
+  const publish = (sample) => {
+    latest = { ...sample };
+    for (const watcher of watchers) watcher(latest);
+    return latest;
   };
-  const home = ({ op, lines }) => {
+  const openPage = async (page) => {
+    page.next = () => publish({ ...report, n: ++report.n });
+    page.waitFor = (fits) =>
+      new Promise((resolve, reject) => {
+        if (fits(latest)) return resolve(latest);
+        if (monitorError && latest.inputFocused) return reject(new Error("private page error"));
+        const done = (sample) => {
+          clearImmediate(timeout);
+          watchers.delete(watcher);
+          resolve(sample);
+        };
+        const watcher = (sample) => fits(sample) && done(sample);
+        // Advance a silent wait at the next turn without real deadline sleeps.
+        const timeout = setImmediate(done);
+        watchers.add(watcher);
+      });
+    page.close = () => assert.equal(watchers.size, 0);
+  };
+  const home = async ({ op, lines }) => {
     if (op === "observe") return { mode, seq: ++frame, jpeg: "" };
     assert.equal(op, "act");
     if (lines.length > 1) {
@@ -71,9 +98,9 @@ async function trial({ mode = "drive", at = 0, change = {}, miss = 0 } = {}) {
       const word = JSON.parse(lines.at(-1).slice(5));
       const inputValue = batch === miss ? report.inputValue + "mahoraga-ok" + word : word;
       // Unchanged samples and legitimate intermediate edits are not a completed trial.
-      if (batch === 1) queue.push(before);
+      if (batch === 1) publish(before);
       else
-        queue.push({
+        publish({
           ...report,
           n: ++report.n,
           edits: report.edits + 1,
@@ -86,7 +113,14 @@ async function trial({ mode = "drive", at = 0, change = {}, miss = 0 } = {}) {
         inputValue,
       };
       if (batch === at) {
-        queue.push({ ...report, ...(typeof change === "function" ? change(before) : change) });
+        if (earlyMatch) {
+          publish(report);
+          // Keep the reply pending beyond the initial wait. The next
+          // monitor must stay open even with the right word in view.
+          await new Promise((resolve) => setImmediate(resolve));
+          report.n++;
+        }
+        publish({ ...report, ...(typeof change === "function" ? change(before) : change) });
         report.n++;
         report.edits++;
       }
@@ -97,6 +131,9 @@ async function trial({ mode = "drive", at = 0, change = {}, miss = 0 } = {}) {
       report.clicks++;
       report.lastClick = { type: "click", clientX: 1, clientY: 1 };
     }
+    publish(report);
+    if (monitorError && lines.length > 1) await new Promise((resolve) => setImmediate(resolve));
+    if (refused && lines.length > 1) return [];
     return lines.map((line) => line + " (ok)");
   };
   const result = await runLab({ home, settleMs: 0, batchRepeats: 2, openPage });
@@ -129,6 +166,27 @@ for (const [reason, change] of [
 test("a partial report without a field value cannot be repaired by a later match", async () => {
   const { passed, card, actions } = await trial({ at: 1, change: { inputValue: undefined } });
   assert.deepEqual([passed, card.batchPassedCount, actions], [false, 0, ["batch"]]);
+});
+
+test("a matching word cannot stop monitoring before the action reply", async () => {
+  const { passed, card, actions } = await trial({
+    at: 1,
+    change: { focused: false },
+    earlyMatch: true,
+  });
+  assert.deepEqual([passed, card.batchPassedCount, actions], [false, 0, ["batch"]]);
+});
+
+test("a failed action releases its monitor and keeps the receipt error", async () => {
+  const { passed, card, actions, rows } = await trial({ refused: true });
+  assert.deepEqual([passed, card.batchPassedCount, actions], [false, 0, ["batch"]]);
+  assert.match(rows.find((row) => row.name === "batch").note, /missing a reply/);
+});
+
+test("a monitor failure before the reply ends the run without exposing the error", async () => {
+  const { passed, card, actions, rows } = await trial({ monitorError: true });
+  assert.deepEqual([passed, card.batchPassedCount, actions], [false, 0, ["batch"]]);
+  assert.doesNotMatch(JSON.stringify(rows), /private page error/);
 });
 
 for (const mode of ["drive", "background"])
