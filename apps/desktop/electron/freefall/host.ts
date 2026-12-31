@@ -7,6 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createFreefallChoices, type FreefallChoices } from "./choices";
+import { decodes } from "./decode";
 import { pictureBytes } from "./observe";
 
 const execFileAsync = promisify(execFile);
@@ -41,8 +42,9 @@ export interface FreefallReadiness {
 
 /**
  * How Freefall's brain answered. `offline` is a brain with no Freefall app connected to it. Of a
- * `value` only the mode is kept, and whether `observe` brought a whole picture. The picture itself
- * goes no further. Its `port` is the one `freefall mcp` needs to reach the same brain.
+ * `value` only the mode is kept, and the number of the picture that `observe` brought, once all of it
+ * was decoded. The picture itself goes no further. Freefall counts its pictures up, and can show the
+ * same one again. The `port` is the one `freefall mcp` needs to reach the same brain.
  */
 export type BrainReply =
   | { readonly kind: "no-brain" }
@@ -52,9 +54,11 @@ export type BrainReply =
       readonly kind: "value";
       readonly port: number;
       readonly mode?: string;
-      readonly picture?: true;
+      readonly picture?: number;
     }
   | { readonly kind: "error"; readonly message: string };
+/** The same with the picture, before it was decoded. */
+type RawReply = BrainReply & { readonly raw?: ReturnType<typeof pictureBytes> };
 
 export interface FreefallHost {
   findApp(): string | undefined;
@@ -73,9 +77,9 @@ export interface FreefallHost {
   /**
    * `tasks` reads no screen, and looks for Freefall on its other ports when the last one does not
    * work. `observe` asks the one `tasks` found, and brings a picture only when Freefall can see the
-   * screen.
+   * screen. With `modeOnly` it says nothing of the picture, and so does not wait until it is decoded.
    */
-  ask(request: "tasks" | "observe"): Promise<BrainReply>;
+  ask(request: "tasks" | "observe", options?: { readonly modeOnly?: boolean }): Promise<BrainReply>;
   /** Negative evidence for an overlapping reply already delivered to the companion. */
   replacedSince?(reply: BrainReply): boolean;
   now(): number;
@@ -117,7 +121,7 @@ export function createFreefallHost(
     };
     const reply = listener
       ? askBrain(port, socket, token, request, signal, replaced)
-      : Promise.resolve<BrainReply>({ kind: "no-brain" });
+      : Promise.resolve<RawReply>({ kind: "no-brain" });
     return { reply, replaced, listener };
   };
   // Kept while it works, so a second Freefall that answers too changes nothing.
@@ -210,16 +214,18 @@ export function createFreefallHost(
     },
     choices: createFreefallChoices(home),
     replacedSince: (reply) => turnover.get(reply)?.() === true,
-    ask: async (request) => {
+    ask: async (request, options) => {
       const probes = new AbortController();
       const deadline = setTimeout(() => probes.abort(), ASK_TIMEOUT_MS);
       try {
         if (request === "observe") {
           const look = askAt(lastPort, request, probes.signal);
-          const answer = await look.reply;
+          const { raw, ...answer } = await look.reply;
+          const shown = raw && !options?.modeOnly && (await decodes(raw.bytes, probes.signal));
           if (look.replaced()) return { kind: "replaced" };
-          if (look.listener) turnover.set(answer, look.replaced);
-          return answer;
+          const reply = shown ? { ...answer, picture: raw.observation.seq } : answer;
+          if (look.listener) turnover.set(reply, look.replaced);
+          return reply;
         }
         const discovery = ++discoveriesStarted;
         const selected = await findBrain(probes.signal);
@@ -296,13 +302,13 @@ function askBrain(
   request: string,
   signal: AbortSignal,
   replaced: () => boolean,
-): Promise<BrainReply> {
+): Promise<RawReply> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
     let connected = false;
     const socket = createConnection(socketPath);
-    const finish = (reply: BrainReply) => {
+    const finish = (reply: RawReply) => {
       signal.removeEventListener("abort", cancel);
       socket.destroy();
       resolve(replaced() ? { kind: "replaced" } : reply);
@@ -333,7 +339,7 @@ function askBrain(
   });
 }
 
-function parseReply(port: number, request: string, bytes: Buffer): BrainReply {
+function parseReply(port: number, request: string, bytes: Buffer): RawReply {
   let reply: unknown;
   try {
     reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -350,7 +356,7 @@ function parseReply(port: number, request: string, bytes: Buffer): BrainReply {
         kind: "value",
         port,
         ...(typeof value.mode === "string" ? { mode: value.mode } : {}),
-        ...(request === "observe" && pictureBytes(value) ? { picture: true } : {}),
+        ...(request === "observe" ? { raw: pictureBytes(value) } : {}),
       };
     }
   }

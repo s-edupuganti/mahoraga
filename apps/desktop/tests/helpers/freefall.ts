@@ -74,6 +74,7 @@ export async function makeFreefall(
   });
   let current = newBrain("background");
   let answering = true;
+  let pictures = 0;
   const readiness = join(support, "readiness.json");
   const record = (file = readiness, { accessibility } = current) =>
     writeFile(file, JSON.stringify({ version: 1, screen_recording: true, accessibility }));
@@ -92,7 +93,7 @@ export async function makeFreefall(
         return;
       }
       const blind = op === "observe" && (!asked.accessibility || asked.refusing);
-      const value = op === "observe" ? { ...PICTURE, mode: asked.mode } : [];
+      const value = op === "observe" ? { ...PICTURE, seq: (pictures += 1), mode: asked.mode } : [];
       const reply = `${JSON.stringify(blind ? { error: "held" } : { value })}\n`;
       if (swap?.op !== op) return void socket.end(reply);
       const { now, answered } = swap;

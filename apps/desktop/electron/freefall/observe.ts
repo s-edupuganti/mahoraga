@@ -1,7 +1,7 @@
 import type { ScreenBinding, ScreenDriver } from "../../contracts/screen-driver";
 
 type Observation = { readonly seq: number; readonly jpeg: string };
-const MAX_PIXELS = 32 * 1024 * 1024;
+export const MAX_PIXELS = 32 * 1024 * 1024;
 type Decoded = {
   readonly format: "jpeg";
   readonly width: number;

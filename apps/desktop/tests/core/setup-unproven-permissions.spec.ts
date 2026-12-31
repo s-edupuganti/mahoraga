@@ -11,7 +11,7 @@ const READY = "Ready. Your chats can use the screen.";
 const UNPROVEN = /^Freefall is connected, but has not shown yet that it may use your screen\./;
 const SCREEN = ["screen-recording", "accessibility"] as const;
 
-test("setup says that Freefall's permissions are not known, shows none as allowed, and believes a picture", async () => {
+test("setup says that Freefall's permissions are not known, shows none as allowed, and believes a new picture", async () => {
   test.skip(process.platform !== "darwin", "Uses a temporary macOS bundle");
   test.setTimeout(120_000);
   const userDataDir = await makeUserDataDir();
@@ -69,7 +69,7 @@ test("setup says that Freefall's permissions are not known, shows none as allowe
       await expect(setup.getByText(UNPROVEN)).toBeVisible();
     });
 
-    await test.step("a picture is enough, whatever Freefall wrote", async () => {
+    await test.step("a new picture is enough, whatever Freefall wrote", async () => {
       freefall.refuseLooks(false);
       await expect(setup.getByText(READY)).toBeVisible({ timeout: 20_000 });
       await expect(setup.getByText(UNPROVEN)).toHaveCount(0);

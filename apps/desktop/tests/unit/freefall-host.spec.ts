@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { runInNewContext } from "node:vm";
+import threads from "node:worker_threads";
 import { expect, test } from "@playwright/test";
 import { FreefallCompanion } from "../../electron/freefall/companion";
 import { createFreefallHost, QUIT_SCRIPT } from "../../electron/freefall/host";
@@ -143,18 +144,21 @@ async function rotate(token = "b") {
 
 for (const port of [8765, 8766]) {
   test(`a different controller cannot prove permission for the tasks reply on ${port}`, async () => {
-    const asked = await answer(JSON.stringify({ value: { ...PICTURE, mode: "drive" } }), port);
+    const asked = await listen(port, (socket, seq) =>
+      socket.end(JSON.stringify({ value: { ...PICTURE, mode: "drive", seq } })),
+    );
     await writeToken("a".repeat(32), port);
     const path = join(home, ".freefall", `control-${port}.token`);
     await writeFile(path + ".next", "b".repeat(32), { mode: 0o600 });
     let rotate = true;
+    const written = { screenRecording: false, accessibility: true, microphone: false };
     const companion = new FreefallCompanion({
       ...createFreefallHost({ home }),
       findApp: () => home,
       readReadiness: () => {
         if (rotate) renameSync(path + ".next", path);
         rotate = false;
-        return { screenRecording: false, accessibility: true, microphone: false };
+        return written;
       },
     });
     await companion.check();
@@ -164,8 +168,9 @@ for (const port of [8765, 8766]) {
     });
     expect(asked).toHaveLength(1);
     await companion.check();
+    await companion.check();
     expect(companion.state().status).toBe("ready");
-    expect(asked).toHaveLength(3);
+    expect(asked).toHaveLength(5);
   });
 }
 
@@ -475,7 +480,7 @@ test("a write during a read does not count as two", async () => {
   expect(new Set(seen).size).toBe(1);
 });
 
-test("of a look only the mode is kept, and that a picture came", async () => {
+test("of a look only the mode is kept, and the number of its picture", async () => {
   const look = { ...PICTURE, mode: "drive", label: "private", tasks: [{ text: "private" }] };
   await listen(8765, (socket) => socket.end(`${JSON.stringify({ value: look })}\n`));
   const host = createFreefallHost({ home });
@@ -483,11 +488,46 @@ test("of a look only the mode is kept, and that a picture came", async () => {
     kind: "value",
     port: 8765,
     mode: "drive",
-    picture: true,
+    picture: 1,
   });
   // The same answer to another question is no look at the screen.
   expect(await host.ask("tasks")).toStrictEqual({ kind: "value", port: 8765, mode: "drive" });
 });
+
+for (const [name, change, result] of [
+  ["takes too long", () => mock.timers.tick(5_000), { kind: "value", port: 8765, mode: "drive" }],
+  [
+    "is still going on when another Freefall takes its place",
+    (token: string) => {
+      renameSync(`${token}.next`, token);
+      mock.timers.tick(5_000);
+    },
+    { kind: "replaced" },
+  ],
+] as const) {
+  test(`a picture does not count when decoding it ${name}`, async () => {
+    const { Worker } = threads;
+    const token = join(home, ".freefall", "control-8765.token");
+    await listen(8765, (socket) =>
+      socket.end(`${JSON.stringify({ value: { ...PICTURE, mode: "drive" } })}\n`),
+    );
+    await writeFile(`${token}.next`, "b".repeat(32), { mode: 0o600 });
+    // A decoder that never answers.
+    const mocked = mock.method(threads, "Worker", function (_code: string, options: object) {
+      const thread = new Worker("setInterval(() => {}, 1_000_000);", { ...options, eval: true });
+      thread.once("online", () => change(token));
+      return thread;
+    });
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      expect(await createFreefallHost({ home }).ask("observe")).toStrictEqual(result);
+      expect(mocked.mock.callCount()).toBe(1);
+    } finally {
+      mock.timers.reset();
+      mocked.mock.restore();
+    }
+  });
+}
 
 test("the brain is asked over its control socket", async () => {
   const host = createFreefallHost({ home });

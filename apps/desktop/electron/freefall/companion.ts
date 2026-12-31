@@ -28,6 +28,19 @@ interface Silence {
   readonly replaced?: () => boolean;
 }
 
+/** A picture, and what Freefall had written before and after it was taken. */
+interface Sighting {
+  readonly reply: BrainReply;
+  readonly port: number;
+  readonly picture: number;
+  readonly written: FreefallReadiness | undefined;
+  /**
+   * Newer than what is written. Freefall holds its pictures back without Accessibility, so a new one
+   * needs both permissions. It says nothing about what Freefall may do in a certain app.
+   */
+  readonly proves: boolean;
+}
+
 /** What one check or look found. It counts only once its result is accepted. */
 interface PendingProbe {
   readonly checksAtStart: number;
@@ -35,8 +48,7 @@ interface PendingProbe {
   through?: number;
   /** Only a tasks answer that survives the final check proves setup. */
   answered?: boolean;
-  /** A picture came, which needs both permissions, and what Freefall had written before it. */
-  pictured?: { readonly after: FreefallReadiness | undefined };
+  sighting?: Sighting;
   /** Neither Freefall's writing nor a picture said anything about its permissions. */
   silence?: Silence;
   /** A retired listener cannot prove readiness or failure. */
@@ -79,6 +91,8 @@ export class FreefallCompanion implements ScreenCompanion {
   private readonly pending = new Set<PendingProbe>();
   /** Above zero while Freefall is being closed and opened again, when it is not really stopped. */
   private restarting = 0;
+  /** The last picture that came. Only a newer one of the same Freefall shows something. */
+  private lastSeen: Sighting | undefined;
   /** A picture proved the permissions of the Freefall that is ready now. */
   private pictured = false;
   /** What Freefall had written before a picture proved it wrong: only old, until it writes again. */
@@ -230,7 +244,8 @@ export class FreefallCompanion implements ScreenCompanion {
   /**
    * Asks Freefall for its mode, at most every 15 seconds unless forced. Freefall takes a picture to
    * answer, so this is for while someone is looking at the answer, not for the regular check. A
-   * forced look is for acting on the answer, so the old mode is gone even when the look fails.
+   * forced look is for acting on the answer, so the old mode is gone even when the look fails, and
+   * nothing waits for its picture.
    */
   async refreshMode(options?: { readonly force?: boolean }): Promise<void> {
     this.retireReplacedReady();
@@ -249,15 +264,15 @@ export class FreefallCompanion implements ScreenCompanion {
     const written = this.host.readReadiness();
     let reply: BrainReply;
     try {
-      reply = await this.host.ask("observe");
+      reply = await this.host.ask("observe", { modeOnly: options?.force === true });
       if (this.host.replacedSince?.(reply)) reply = { kind: "replaced" };
     } finally {
       this.pending.delete(probe);
       if (look === this.modeLook) this.modePendingAt = undefined;
       this.retireReplacedReady();
     }
-    // Whatever becomes of the mode, a picture counts for the connection it was taken on.
-    if (state === this.current && hasPicture(reply, port)) this.believePicture(written);
+    // Whatever becomes of the mode, its picture counts for the connection it was taken on.
+    this.keepSighting(this.sighting(reply, port, written));
     if (look !== this.modeLook || (reply.kind === "replaced" && probe.through !== undefined)) {
       // A newer mode read supersedes this look even before the next readiness check.
       if (reply.kind === "replaced") this.dropOldMode(state, look);
@@ -348,7 +363,7 @@ export class FreefallCompanion implements ScreenCompanion {
         this.startDelays = [];
       }
       this.set(next, probe.replaced, reconnected);
-      if (next.status === "ready" && probe.pictured) this.believePicture(probe.pictured.after);
+      this.keepSighting(probe.sighting);
       this.silence = probe.silence;
     } finally {
       this.pending.delete(probe);
@@ -408,7 +423,7 @@ export class FreefallCompanion implements ScreenCompanion {
     if (brain.kind === "value") {
       // During startup the listener can still belong to the previous copy.
       // Wait for any required frame check before counting it as running.
-      const written = this.host.readReadiness();
+      let written = this.host.readReadiness();
       const missing = () => (written === this.outdated ? [] : notAllowed(written));
       const sure = () =>
         written === undefined || written === this.outdated
@@ -424,11 +439,11 @@ export class FreefallCompanion implements ScreenCompanion {
         if (frame.kind === "replaced" || probe.replaced()) return replaced();
         if (outdated()) return undefined;
         this.seenRunning = true;
+        probe.sighting = this.sighting(frame, brain.port, written);
+        written = this.host.readReadiness();
       }
       probe.answered = true;
-      if (frame && hasPicture(frame, brain.port)) {
-        probe.pictured = { after: written };
-      } else if (frame && !sure()) {
+      if (frame && !probe.sighting?.proves && !sure()) {
         // Asked again, as another look can have brought a picture while this one was waiting.
         const lacks = missing();
         if (lacks.length > 0) return { status: "needs-permission", missing: lacks };
@@ -492,7 +507,7 @@ export class FreefallCompanion implements ScreenCompanion {
     // An endpoint just disappeared. Do not start another app automatically,
     // or use the old mode or frame to override current missing permissions.
     this.seenRunning = true;
-    const missing = notAllowed(this.host.readReadiness());
+    const missing = this.missingPermissions();
     if (missing.length) return { status: "needs-permission", missing };
     // Losing the listener does not prove the app closed. Keep the failure
     // so Reopen still checks for a running app and quits it first.
@@ -509,10 +524,35 @@ export class FreefallCompanion implements ScreenCompanion {
     return this.current.status === "ready" && this.current.port === port && !this.readyReplaced?.();
   }
 
-  /** An accepted picture of the Freefall that is ready now, and what was written before it. */
-  private believePicture(after: FreefallReadiness | undefined): void {
+  /**
+   * What a look at the Freefall on this port brought, or `undefined` when that was no picture. A
+   * picture can be older than what is written, as Freefall may show the same one again. So it shows
+   * something only if this Freefall had shown an earlier one since it wrote that.
+   */
+  private sighting(
+    reply: BrainReply,
+    port: number,
+    written: FreefallReadiness | undefined,
+  ): Sighting | undefined {
+    if (reply.kind !== "value" || reply.port !== port || reply.picture === undefined) return;
+    if (this.host.readReadiness() !== written) return;
+    const { picture } = reply;
+    const last = this.lastSeen;
+    const proves =
+      last?.port === port &&
+      last.written === written &&
+      last.picture < picture &&
+      !this.host.replacedSince?.(last.reply);
+    return { reply, port, picture, written, proves };
+  }
+
+  /** Once its result is accepted, a picture counts for the Freefall that is ready now. */
+  private keepSighting(seen: Sighting | undefined): void {
+    if (!seen) return;
+    this.lastSeen = seen;
+    if (!seen.proves || !this.isReadyOn(seen.port)) return;
     this.pictured = true;
-    if (notAllowed(after).length > 0) this.outdated = after;
+    if (notAllowed(seen.written).length > 0) this.outdated = seen.written;
   }
 
   /** Nothing current is written, and no picture came. What was known stands in for one check. */
@@ -543,11 +583,6 @@ export class FreefallCompanion implements ScreenCompanion {
     }
     return { status: "starting" };
   }
-}
-
-/** Whether a look brought a picture from the Freefall on this port. */
-function hasPicture(reply: BrainReply, port: number): boolean {
-  return reply.kind === "value" && reply.port === port && reply.picture === true;
 }
 
 /** The permissions Freefall wrote it does not have, of the two that it needs for the screen. */
