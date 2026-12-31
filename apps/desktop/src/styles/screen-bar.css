@@ -35,11 +35,28 @@
   cursor: pointer;
 }
 
-.screen-bar__words {
+.screen-bar__text {
+  flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.screen-bar__thread,
+.screen-bar__words {
   overflow: hidden;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.screen-bar__thread {
+  font-weight: var(--font-semibold);
+}
+
+.screen-bar__words {
+  color: var(--muted-strong);
+  font-size: var(--text-sm);
 }
 
 .screen-bar__stop {

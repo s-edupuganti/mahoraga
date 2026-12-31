@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { PiDesktopApi, ScreenBarState } from "../../contracts/ipc";
 import { useTranslation } from "../i18n";
 import { LoadingWheel } from "../ui/loading-wheel";
@@ -8,7 +8,8 @@ export function ScreenBarFrame({
   children,
 }: {
   readonly api: PiDesktopApi | undefined;
-  readonly children: ReactNode;
+  /** What the bar covers; a window that is only a bar has nothing under it. */
+  readonly children?: ReactNode;
 }) {
   const [bar, setBar] = useState<ScreenBarState | null>(null);
   const focused = useRef<Element | null>(null);
@@ -50,7 +51,7 @@ export function ScreenBarFrame({
       >
         {children}
       </div>
-      {api && bar ? <ScreenBar api={api} words={bar.words} /> : null}
+      {api && bar ? <ScreenBar api={api} words={bar.words} thread={bar.thread} /> : null}
     </>
   );
 }
@@ -58,11 +59,21 @@ export function ScreenBarFrame({
 function ScreenBar({
   api,
   words,
-}: {
-  readonly api: PiDesktopApi;
-  readonly words: string | undefined;
-}) {
+  thread,
+}: Pick<ScreenBarState, "words" | "thread"> & { readonly api: PiDesktopApi }) {
   const { t } = useTranslation();
+  const threadId = useId();
+
+  // Each bar is a window, so its thread is also its name for VoiceOver and in the Window menu.
+  useEffect(() => {
+    if (thread === undefined) return;
+    const before = document.title;
+    document.title = thread;
+    return () => {
+      document.title = before;
+    };
+  }, [thread]);
+
   return (
     <div className="screen-bar" data-testid="screen-bar">
       <button
@@ -72,14 +83,22 @@ function ScreenBar({
         onClick={() => api.leaveScreenBar()}
       >
         <LoadingWheel />
-        <span className="screen-bar__words">{words ?? t("screenBar.working")}</span>
+        <span className="screen-bar__text">
+          {thread === undefined ? null : (
+            <span id={threadId} className="screen-bar__thread" dir="auto">
+              {thread}
+            </span>
+          )}
+          <span className="screen-bar__words">{words ?? t("screenBar.working")}</span>
+        </span>
       </button>
       <button
         type="button"
         className="screen-bar__stop"
+        aria-describedby={threadId}
         onClick={() => {
-          api.cancelCurrentRun().catch((error: unknown) => {
-            console.error("[renderer] cancelCurrentRun failed", error);
+          api.stopScreenBar().catch((error: unknown) => {
+            console.error("[renderer] stopScreenBar failed", error);
           });
         }}
       >

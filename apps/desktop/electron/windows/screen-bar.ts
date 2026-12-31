@@ -18,24 +18,24 @@ const SETTLE_MS = 250;
 /** How long the bar waits for another screen step once the agent does something else. */
 const LEAVE_MS = 1_000;
 
-export function barBounds(area: Rectangle): Rectangle {
+const overlap = (a: Rectangle, b: Rectangle) =>
+  a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+/** The first free place from the top right down, so no bar covers or moves another. */
+export function barBounds(area: Rectangle, taken: readonly Rectangle[] = []): Rectangle {
   const width = Math.min(SCREEN_BAR_SIZE.width, area.width);
   const height = Math.min(SCREEN_BAR_SIZE.height, area.height);
-  return {
-    x: Math.max(area.x, area.x + area.width - width - EDGE_GAP),
-    y: Math.min(area.y + EDGE_GAP, area.y + area.height - height),
-    width,
-    height,
-  };
+  const x = Math.max(area.x, area.x + area.width - width - EDGE_GAP);
+  const last = area.y + area.height - height;
+  let place = { x, y: Math.min(area.y + EDGE_GAP, last), width, height };
+  while (place.y < last && taken.some((other) => overlap(other, place))) {
+    place = { ...place, y: Math.min(place.y + height + EDGE_GAP, last) };
+  }
+  return place;
 }
 
 export function reachableBounds(bounds: Rectangle, area: Rectangle): Rectangle {
-  const overlaps =
-    bounds.x < area.x + area.width &&
-    bounds.x + bounds.width > area.x &&
-    bounds.y < area.y + area.height &&
-    bounds.y + bounds.height > area.y;
-  return overlaps ? bounds : { ...bounds, x: area.x, y: area.y };
+  return overlap(bounds, area) ? bounds : { ...bounds, x: area.x, y: area.y };
 }
 
 interface ScreenRun {
@@ -46,17 +46,23 @@ interface ScreenRun {
   /** Other steps still running, without the scripts that make screen steps. */
   readonly offScreen: Set<string>;
   acted: boolean;
+  /** Its last screen step did not work. What helps is in the full window. */
+  wentWrong: boolean;
   /** The agent went on to something other than the screen. */
   leaving: boolean;
   asking: boolean;
   dismissed: boolean;
-  /** The last action's call and words; a look at its result does not replace them. */
-  named: { readonly callId: string; readonly words: string | undefined } | undefined;
+  /** The last action's words and call; a look at its result does not replace them. */
+  words: string | undefined;
+  namedCall: string | undefined;
 }
 
-const makesRoom = (run: ScreenRun) => run.acted && !run.asking && !run.dismissed;
+type ActingRun = Readonly<Pick<ScreenRun, "sessionRef" | "words">>;
+
+const isActing = (run: ScreenRun) => run.acted && !run.asking;
+const makesRoom = (run: ScreenRun) => isActing(run) && !run.wentWrong && !run.dismissed;
 const isUnsettled = (run: ScreenRun) =>
-  run.unsettled.size > 0 && !run.acted && !run.asking && !run.dismissed;
+  run.unsettled.size > 0 && !run.asking && (!run.acted || run.wentWrong);
 
 const NOT_DONE: ReadonlySet<ScreenOutcome | undefined> = new Set<ScreenOutcome>([
   "stopped",
@@ -70,11 +76,14 @@ const looks = (step: { readonly toolName: string; readonly input: unknown }) =>
 export class ScreenRuns {
   private readonly runs = new Map<string, ScreenRun>();
 
-  /** The runs that want their window small, oldest first. */
-  get shown(): readonly { readonly sessionRef: SessionRef; readonly words: string | undefined }[] {
-    return [...this.runs.values()]
-      .filter(makesRoom)
-      .map(({ sessionRef, named }) => ({ sessionRef, words: named?.words }));
+  /** The runs that use the screen, oldest first. */
+  get acting(): readonly ActingRun[] {
+    return [...this.runs.values()].filter(isActing);
+  }
+
+  /** Those of them that want their window small. */
+  get shown(): readonly ActingRun[] {
+    return [...this.runs.values()].filter(makesRoom);
   }
 
   /** The keys of runs whose action may still be held back. */
@@ -102,10 +111,12 @@ export class ScreenRuns {
           onScreen: new Map(),
           offScreen: new Set(),
           acted: false,
+          wentWrong: false,
           leaving: false,
           asking: false,
           dismissed: false,
-          named: undefined,
+          words: undefined,
+          namedCall: undefined,
         };
         this.runs.set(key, run);
         if (surfaceOf(toolName) !== "screen") {
@@ -118,7 +129,8 @@ export class ScreenRuns {
         if (parentCallId !== undefined) run.offScreen.delete(parentCallId);
         run.leaving = false;
         if (!looks(step)) {
-          run.named = { callId, words: screenRowWords({ ...step, status: "running" }) };
+          run.namedCall = callId;
+          run.words = screenRowWords({ ...step, status: "running" });
         }
         if (SCREEN_ACT_TOOLS.has(screenToolName(toolName) ?? "")) run.unsettled.add(callId);
         break;
@@ -133,17 +145,19 @@ export class ScreenRuns {
         run.onScreen.delete(callId);
         const step = { ...asked, status: success ? "success" : "error", output } as const;
         const mayHaveActed = run.unsettled.delete(callId) && success;
-        const over =
-          !success ||
-          screenToolName(asked.toolName) === "stop" ||
-          NOT_DONE.has(screenOutcomeOf(step)) ||
-          foundFreefallStopped(step);
-        if (over) {
-          // What went wrong, and the button that helps, are in the full window.
+        if (
+          (success && screenToolName(asked.toolName) === "stop") ||
+          foundFreefallStopped(step) === true
+        ) {
           run.acted = false;
-        } else if (mayHaveActed) run.acted = true;
+        } else if (!success || NOT_DONE.has(screenOutcomeOf(step))) {
+          run.wentWrong = true;
+        } else if (mayHaveActed) {
+          run.acted = true;
+          run.wentWrong = false;
+        }
         run.leaving = run.acted && run.onScreen.size === 0 && run.offScreen.size > 0;
-        if (run.named?.callId === callId) run.named = { callId, words: screenRowWords(step) };
+        if (run.namedCall === callId) run.words = screenRowWords(step);
         break;
       }
       case "sessionUpdated":
@@ -175,7 +189,9 @@ export class ScreenRuns {
 
   settle(key: string): void {
     const run = this.runs.get(key);
-    if (run && isUnsettled(run)) run.acted = true;
+    if (!run || !isUnsettled(run)) return;
+    run.acted = true;
+    run.wentWrong = false;
   }
 
   leave(key: string): void {
@@ -195,34 +211,55 @@ export class ScreenRuns {
 export interface ScreenBar {
   sessionEvent(event: SessionDriverEvent): void;
   stateChanged(state: DesktopAppState): void;
-  /** A window went to another thread or view. */
+  /** A window went to another thread or view, out of sight or away. */
   windowsChanged(): void;
-  leave(): void;
-  stateFor(window: BrowserWindow): ScreenBarState | null;
+  /** The app quits: nothing opens or changes any more. */
+  end(): void;
+  stateFor(window: BrowserWindow | null): ScreenBarState | null;
+  /** The thread whose bar this window is. */
+  threadIn(window: BrowserWindow | null): SessionRef | undefined;
+  /** The person wants to see the thread of this bar. */
+  leave(window: BrowserWindow | null): void;
 }
 
-interface ShrunkWindow {
+interface Bar {
   readonly sessionRef: SessionRef;
   readonly window: BrowserWindow;
-  readonly bounds: Rectangle;
-  readonly minimumSize: readonly number[];
-  readonly forgetClose: () => void;
+  /** Opened for the bar alone, as no window could become it. */
+  readonly own: boolean;
+  readonly remove: () => void;
   state: ScreenBarState;
 }
 
 export function createScreenBar(options: {
   /** The windows that have this thread open, the active one first. */
   readonly windowsShowing: (sessionRef: SessionRef) => readonly BrowserWindow[];
-  readonly workAreaOf: (bounds: Rectangle) => Rectangle;
+  /** Of the display these bounds are on; without them, of the one that has the app's window. */
+  readonly workAreaOf: (bounds?: Rectangle) => Rectangle;
+  readonly openOwn: (bounds: Rectangle) => BrowserWindow;
+  readonly openThread: (sessionRef: SessionRef) => Promise<void>;
 }): ScreenBar {
   const runs = new ScreenRuns();
-  let shrunk: ShrunkWindow | undefined;
+  const bars = new Map<string, Bar>();
+  let latest: DesktopAppState | undefined;
+  let ended = false;
 
-  const publish = (window: BrowserWindow, state: ScreenBarState | null) => {
+  const publish = (window: BrowserWindow, next: ScreenBarState | null) => {
     const { webContents } = window;
     if (webContents.isDestroyed() || webContents.isCrashed()) return;
-    webContents.send(desktopIpc.screenBarChanged, state);
+    webContents.send(desktopIpc.screenBarChanged, next);
   };
+
+  const titleOf = ({ workspaceId, sessionId }: SessionRef) =>
+    latest?.workspaces
+      .find(({ id }) => id === workspaceId)
+      ?.sessions.find(({ id }) => id === sessionId)?.title;
+
+  const freePlace = (area: Rectangle) =>
+    barBounds(
+      area,
+      [...bars.values()].map(({ window }) => window.getBounds()),
+    );
 
   const setBarBehaviour = (window: BrowserWindow, on: boolean) => {
     window.setAlwaysOnTop(on, "floating");
@@ -231,43 +268,62 @@ export function createScreenBar(options: {
     if (process.platform === "darwin") window.setWindowButtonVisibility(!on);
   };
 
-  const shrink = ({ sessionRef, words }: ScreenRuns["shown"][number]) => {
-    const window = options
-      .windowsShowing(sessionRef)
-      .find((open) => !open.isDestroyed() && !open.isMinimized() && !open.isFullScreen());
-    if (!window) return;
+  const closed = () => update(() => undefined);
+
+  const shrink = ({ sessionRef, words }: ActingRun, window: BrowserWindow) => {
     const bounds = window.getBounds();
+    const place = freePlace(options.workAreaOf(bounds));
     const [width = bounds.width, height = bounds.height] = window.getContentSize();
     const zoom = window.webContents.getZoomFactor();
-    const closed = () => {
-      shrunk = undefined;
-      update(() => runs.dismiss(sessionRef));
-    };
-    window.once("closed", closed);
-    shrunk = {
+    const minimumSize = window.getMinimumSize();
+    const bar: Bar = {
       sessionRef,
       window,
-      bounds,
-      minimumSize: window.getMinimumSize(),
-      forgetClose: () => window.off("closed", closed),
-      state: { words, width: width / zoom, height: height / zoom },
+      own: false,
+      remove: () => {
+        window.off("closed", closed);
+        setBarBehaviour(window, false);
+        window.setBounds(reachableBounds(bounds, options.workAreaOf(bounds)));
+        window.setMinimumSize(minimumSize[0] ?? 0, minimumSize[1] ?? 0);
+        publish(window, null);
+      },
+      state: { words, thread: titleOf(sessionRef), width: width / zoom, height: height / zoom },
     };
-    publish(window, shrunk.state);
+    bars.set(sessionKey(sessionRef), bar);
+    window.once("closed", closed);
+    publish(window, bar.state);
     window.setMinimumSize(0, 0);
-    window.setBounds(barBounds(options.workAreaOf(bounds)));
+    window.setBounds(place);
     setBarBehaviour(window, true);
   };
 
-  const restore = () => {
-    if (!shrunk) return;
-    const { window, bounds, minimumSize, forgetClose } = shrunk;
-    shrunk = undefined;
-    if (window.isDestroyed()) return;
-    forgetClose();
-    setBarBehaviour(window, false);
-    window.setBounds(reachableBounds(bounds, options.workAreaOf(bounds)));
-    window.setMinimumSize(minimumSize[0] ?? 0, minimumSize[1] ?? 0);
-    publish(window, null);
+  const open = ({ sessionRef, words }: ActingRun) => {
+    const window = options.openOwn(freePlace(options.workAreaOf()));
+    bars.set(sessionKey(sessionRef), {
+      sessionRef,
+      window,
+      own: true,
+      remove: () => {
+        window.off("closed", closed);
+        window.destroy();
+      },
+      state: { words, thread: titleOf(sessionRef), ...SCREEN_BAR_SIZE },
+    });
+    window.once("closed", closed);
+    setBarBehaviour(window, true);
+  };
+
+  /**
+   * Where a run's bar belongs: the window that shows its thread, or one of its own when none can
+   * become it. None while its thread is open in full, as the Stop there does the same.
+   */
+  const placeFor = (run: ActingRun, small: boolean): BrowserWindow | "own" | undefined => {
+    const showing = options.windowsShowing(run.sessionRef).filter((open) => !open.isDestroyed());
+    const current = bars.get(sessionKey(run.sessionRef))?.window;
+    if (small && current && showing.includes(current)) return current;
+    const inSight = showing.filter((open) => !open.isMinimized());
+    if (!small) return inSight.length > 0 ? undefined : "own";
+    return inSight.find((open) => !open.isFullScreen()) ?? "own";
   };
 
   /** Makes a change to each run that has stayed on the list this long, by a timer of its own. */
@@ -293,25 +349,40 @@ export function createScreenBar(options: {
   const leaveSoon = afterEach(LEAVE_MS, (key) => runs.leave(key));
 
   const update = (change: () => void) => {
+    if (ended) return;
     try {
       change();
+      for (const [key, { window, own, sessionRef }] of bars) {
+        if (!window.isDestroyed()) continue;
+        bars.delete(key);
+        if (!own) runs.dismiss(sessionRef);
+      }
       settleSoon(runs.unsettled);
       leaveSoon(runs.leaving);
-      const { shown } = runs;
-      const bar = shrunk;
-      const current =
-        bar &&
-        options.windowsShowing(bar.sessionRef).includes(bar.window) &&
-        shown.find(({ sessionRef }) => sessionKey(sessionRef) === sessionKey(bar.sessionRef));
-      if (!current) {
-        restore();
-        // Only one window is a bar at a time, as they would cover each other.
-        for (const run of [...shown].reverse()) {
-          shrink(run);
-          if (shrunk) break;
+      const { acting, shown } = runs;
+      const places = new Map(
+        acting.map((run) => [sessionKey(run.sessionRef), placeFor(run, shown.includes(run))]),
+      );
+      // First all that end, so that a window is free, and its place too, before another needs it.
+      for (const [key, bar] of bars) {
+        if (places.get(key) === (bar.own ? "own" : bar.window)) continue;
+        bars.delete(key);
+        bar.remove();
+      }
+      for (const run of acting) {
+        const key = sessionKey(run.sessionRef);
+        const place = places.get(key);
+        if (!place) continue;
+        const bar = bars.get(key);
+        if (!bar) {
+          if (place === "own") open(run);
+          else shrink(run, place);
+          continue;
         }
-      } else if (bar.state.words !== current.words) {
-        bar.state = { ...bar.state, words: current.words };
+        const { words } = run;
+        const thread = titleOf(run.sessionRef);
+        if (bar.state.words === words && bar.state.thread === thread) continue;
+        bar.state = { ...bar.state, words, thread };
         publish(bar.window, bar.state);
       }
     } catch (error) {
@@ -319,14 +390,29 @@ export function createScreenBar(options: {
     }
   };
 
+  const barIn = (window: BrowserWindow | null) =>
+    [...bars.values()].find((bar) => bar.window === window);
+
   return {
     sessionEvent: (event) => update(() => runs.sessionEvent(event)),
-    stateChanged: (state) => update(() => runs.stateChanged(state)),
-    windowsChanged: () => update(() => undefined),
-    leave: () => {
-      const bar = shrunk;
-      if (bar) update(() => runs.dismiss(bar.sessionRef));
+    stateChanged: (next) => {
+      latest = next;
+      update(() => runs.stateChanged(next));
     },
-    stateFor: (window) => (shrunk?.window === window ? shrunk.state : null),
+    windowsChanged: closed,
+    end: () => {
+      ended = true;
+    },
+    stateFor: (window) => barIn(window)?.state ?? null,
+    threadIn: (window) => barIn(window)?.sessionRef,
+    leave: (window) => {
+      const bar = barIn(window);
+      if (!bar) return;
+      update(() => runs.dismiss(bar.sessionRef));
+      if (!bar.own) return;
+      options.openThread(bar.sessionRef).catch((error: unknown) => {
+        console.error("[screen-bar] could not open the thread", error);
+      });
+    },
   };
 }

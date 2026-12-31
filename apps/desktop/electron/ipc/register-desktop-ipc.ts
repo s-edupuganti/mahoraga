@@ -1,4 +1,4 @@
-import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import type { SessionRef } from "@pi-gui/session-driver";
 import type {
@@ -209,7 +209,7 @@ export interface DesktopIpcCapabilities {
   readonly screenSetup: ScreenSetupCapability;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
-  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor">;
+  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor" | "threadIn">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
@@ -1101,12 +1101,17 @@ export function registerDesktopIpc({
   ipcMain.on(desktopIpc.closeWindow, (event) => {
     senderWindow(windows, event).close();
   });
+  // A bar can be a window of its own, which is none of `windows`. These three do nothing for a
+  // window that is no bar, and act only for the thread whose bar it is.
   ipcMain.handle(desktopIpc.getScreenBar, (event) =>
-    capabilities.screenBar.stateFor(senderWindow(windows, event)),
+    capabilities.screenBar.stateFor(BrowserWindow.fromWebContents(event.sender)),
   );
   ipcMain.on(desktopIpc.leaveScreenBar, (event) => {
-    const window = windows.windowForSender(event.sender);
-    if (capabilities.screenBar.stateFor(window)) capabilities.screenBar.leave();
+    capabilities.screenBar.leave(BrowserWindow.fromWebContents(event.sender));
+  });
+  ipcMain.handle(desktopIpc.stopScreenBar, async (event) => {
+    const thread = capabilities.screenBar.threadIn(BrowserWindow.fromWebContents(event.sender));
+    if (thread) await owners.conversation.cancelCurrentRun(thread);
   });
   ipcMain.handle(desktopIpc.getStoppedScreenStep, (event) => {
     windows.windowForSender(event.sender);

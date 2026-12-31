@@ -258,6 +258,7 @@ export const desktopIpc = {
   getScreenBar: "pi-gui:get-screen-bar",
   screenBarChanged: "pi-gui:screen-bar-changed",
   leaveScreenBar: "pi-gui:leave-screen-bar",
+  stopScreenBar: "pi-gui:stop-screen-bar",
   getStoppedScreenStep: "pi-gui:get-stopped-screen-step",
   stoppedScreenStepChanged: "pi-gui:stopped-screen-step-changed",
   reopenStoppedScreen: "pi-gui:reopen-stopped-screen",
@@ -744,6 +745,8 @@ export const drawWindowControlsArgument = "--pi-draw-window-controls";
 
 export interface ScreenBarState {
   readonly words: string | undefined;
+  /** The title of the thread that uses the screen. */
+  readonly thread: string | undefined;
   readonly width: number;
   readonly height: number;
 }
@@ -1002,6 +1005,8 @@ export interface PiDesktopApi {
   getScreenBar(): Promise<ScreenBarState | null>;
   onScreenBarChanged(listener: (state: ScreenBarState | null) => void): () => void;
   leaveScreenBar(): void;
+  /** Stops the thread whose bar this window is, and no other. */
+  stopScreenBar(): Promise<void>;
   /** The call id of the step that last found Freefall stopped; null while it is not known to be. */
   getStoppedScreenStep(): Promise<string | null>;
   onStoppedScreenStepChanged(listener: (callId: string | null) => void): () => void;

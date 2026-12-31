@@ -61,7 +61,7 @@ function appState(options: { status?: SessionStatus; asking?: boolean; sessions?
   const { status = "running", asking = false, sessions = ["one", "two"] } = options;
   return {
     ...createEmptyDesktopAppState(),
-    workspaces: [{ id: "w", sessions: sessions.map((id) => ({ id, status })) }],
+    workspaces: [{ id: "w", sessions: sessions.map((id) => ({ id, status, title: `T ${id}` })) }],
     sessionExtensionUiBySession: {
       "w:one": { pendingDialogs: asking ? [{ requestId: "q" }] : [] },
     },
@@ -362,10 +362,23 @@ test("the window returns to its exact place unless that display is gone", () => 
   });
 });
 
+test("each further bar takes the next free place, and the last one when none is free", () => {
+  const area = { x: 0, y: 25, width: 1512, height: 250 };
+  const top = barBounds(area);
+  const second = barBounds(area, [top]);
+  const third = barBounds(area, [top, second]);
+  expect(second.y).toBeGreaterThanOrEqual(top.y + top.height);
+  expect(third.y).toBeGreaterThanOrEqual(second.y + second.height);
+  expect(barBounds(area, [second, third])).toEqual(top);
+  expect(barBounds(area, [top, third])).toEqual(second);
+  const over = barBounds(area, [top, second, third]);
+  expect(over.y + over.height).toBeLessThanOrEqual(area.y + area.height);
+});
+
 const FULL = { x: 40, y: 60, width: 1480, height: 980 };
 
-function fakeWindow() {
-  let bounds: Rectangle = FULL;
+function fakeWindow(opened: Rectangle = FULL) {
+  let bounds = opened;
   let onTop = false;
   let destroyed = false;
   let fullScreen = false;
@@ -395,6 +408,10 @@ function fakeWindow() {
     off: () => {
       closed = undefined;
     },
+    destroy: () => {
+      destroyed = true;
+      closed?.();
+    },
     webContents: {
       isDestroyed: () => destroyed,
       isCrashed: () => false,
@@ -408,6 +425,7 @@ function fakeWindow() {
     window,
     sent,
     now: () => ({ bounds, onTop }),
+    isGone: () => destroyed,
     setFullScreen: (next: boolean) => {
       fullScreen = next;
     },
@@ -421,57 +439,181 @@ function fakeWindow() {
   };
 }
 
+function createBar(windowsShowing: (sessionId: string) => readonly BrowserWindow[]) {
+  /** Every window that was opened only to be a bar. */
+  const own: ReturnType<typeof fakeWindow>[] = [];
+  const openedThreads: unknown[] = [];
+  const bar = createScreenBar({
+    windowsShowing: ({ sessionId }) => windowsShowing(sessionId),
+    workAreaOf: () => ({ x: 0, y: 25, width: 1512, height: 900 }),
+    openOwn: (bounds) => {
+      const fake = fakeWindow(bounds);
+      own.push(fake);
+      return fake.window;
+    },
+    openThread: async (sessionRef) => void openedThreads.push(sessionRef),
+  });
+  const act = (sessionRef = first, callId = "c1") => {
+    bar.sessionEvent(started(screen("act"), callId, sessionRef));
+    bar.sessionEvent({ ...finished(true, callId), sessionRef } as SessionDriverEvent);
+  };
+  return { bar, act, own, openedThreads, ownOpen: () => own.filter((fake) => !fake.isGone()) };
+}
+
 function setUp(showing = first) {
   const fake = fakeWindow();
-  const bar = createScreenBar({
-    windowsShowing: ({ sessionId }) =>
-      sessionId === showing.sessionId && !fake.window.isDestroyed() ? [fake.window] : [],
-    workAreaOf: () => ({ x: 0, y: 25, width: 1512, height: 900 }),
-  });
-  const act = (callId = "c1") => {
-    bar.sessionEvent(started(screen("act"), callId));
-    bar.sessionEvent(finished(true, callId));
+  return {
+    ...fake,
+    ...createBar((sessionId) =>
+      sessionId === showing.sessionId && !fake.isGone() ? [fake.window] : [],
+    ),
   };
-  return { ...fake, bar, act };
 }
 
 test("the window shrinks on top and returns to its exact bounds, however often steps run", () => {
-  const { bar, act, now, sent, window } = setUp();
+  const { bar, act, now, sent, window, own } = setUp();
   act();
-  act("c2");
+  act(first, "c2");
   expect(now()).toMatchObject({ bounds: SCREEN_BAR_SIZE, onTop: true });
   expect(bar.stateFor(window)).toMatchObject({ width: FULL.width, height: FULL.height });
   bar.sessionEvent(failed());
   expect(now()).toEqual({ bounds: FULL, onTop: false });
   expect(bar.stateFor(window)).toBeNull();
   expect(sent.at(-1)).toBeNull();
+  expect(own).toEqual([]);
 });
 
 test("clicking the bar gives the window back while the run goes on", () => {
-  const { bar, act, now } = setUp();
+  const { bar, act, now, window, own, openedThreads } = setUp();
   act();
-  bar.leave();
-  act("c2");
+  bar.leave(window);
+  act(first, "c2");
   expect(now()).toEqual({ bounds: FULL, onTop: false });
+  expect(own).toEqual([]);
+  expect(openedThreads).toEqual([]);
 });
 
-test("a window closed as a bar is left alone, and a full-screen one is not shrunk", () => {
-  const closing = setUp();
-  closing.act();
-  closing.close();
-  expect(() => closing.bar.sessionEvent(failed())).not.toThrow();
-
-  const fullScreen = setUp();
-  fullScreen.setFullScreen(true);
-  fullScreen.act();
-  expect(fullScreen.now()).toEqual({ bounds: FULL, onTop: false });
+test("a full-screen window is not shrunk, and its thread has a bar beside it", () => {
+  const { act, now, setFullScreen, ownOpen, bar } = setUp();
+  setFullScreen(true);
+  act();
+  expect(now()).toEqual({ bounds: FULL, onTop: false });
+  expect(ownOpen()).toHaveLength(1);
+  setFullScreen(false);
+  bar.windowsChanged();
+  expect(now().onTop).toBe(true);
+  expect(ownOpen()).toEqual([]);
 });
 
-test("a run whose thread no window shows leaves every window alone", () => {
-  const { act, now, sent } = setUp(second);
+test("a thread that no window shows gets a bar of its own and leaves every window alone", () => {
+  const { bar, act, now, sent, window, own, ownOpen } = setUp(second);
+  bar.stateChanged(appState());
   act();
   expect(now()).toEqual({ bounds: FULL, onTop: false });
   expect(sent).toEqual([]);
+  expect(bar.threadIn(window)).toBeUndefined();
+
+  const [mine] = ownOpen();
+  expect(mine!.now()).toMatchObject({ bounds: SCREEN_BAR_SIZE, onTop: true });
+  expect(bar.threadIn(mine!.window)).toEqual(first);
+  expect(bar.stateFor(mine!.window)).toMatchObject({
+    thread: "T one",
+    words: "Screen step: open Calculator",
+  });
+
+  // More steps and looks keep the same window.
+  bar.sessionEvent(started(screen("observe"), "c2"));
+  bar.sessionEvent(finished(true, "c2", text("{}")));
+  act(first, "c3");
+  expect(ownOpen()).toEqual([mine]);
+  bar.sessionEvent(failed());
+  expect(mine!.isGone()).toBe(true);
+  expect(own).toHaveLength(1);
+  expect(bar.threadIn(mine!.window)).toBeUndefined();
+});
+
+test("a bar of its own stays when a step fails, and goes when the thread stops its screen work", () => {
+  const { bar, act, ownOpen } = setUp(second);
+  act();
+  const [mine] = ownOpen();
+  bar.sessionEvent(started(screen("act"), "c2"));
+  bar.sessionEvent(finished(false, "c2", text("Connection closed")));
+  expect(ownOpen()).toEqual([mine]);
+  act(first, "c3");
+  expect(ownOpen()).toEqual([mine]);
+  bar.sessionEvent(started(screen("stop"), "c4"));
+  bar.sessionEvent(finished(true, "c4", text("stopped")));
+  expect(ownOpen()).toEqual([]);
+
+  act(first, "c5");
+  expect(ownOpen()).toHaveLength(1);
+  bar.sessionEvent(started(screen("act"), "c6"));
+  bar.sessionEvent(finished(true, "c6", text("open Calculator (error: mode_unavailable)")));
+  expect(ownOpen()).toEqual([]);
+});
+
+test("a bar of its own goes while its thread asks and when the thread is gone from the app", () => {
+  const { bar, act, ownOpen } = setUp(second);
+  act();
+  bar.stateChanged(appState({ asking: true }));
+  expect(ownOpen()).toEqual([]);
+  bar.stateChanged(appState());
+  expect(ownOpen()).toHaveLength(1);
+  bar.stateChanged(appState({ sessions: ["two"] }));
+  expect(ownOpen()).toEqual([]);
+});
+
+test("clicking a bar of its own opens its thread, which then stays in the full window", () => {
+  const { one, two, open, bar, act, ownOpen, openedThreads } = setUpTwo();
+  open.set(one, "other");
+  act(first);
+  const [mine] = ownOpen();
+  bar.leave(mine!.window);
+  expect(openedThreads).toEqual([first]);
+  // Until a window shows the thread, the bar is the only Stop.
+  expect(ownOpen()).toEqual([mine]);
+  open.set(one, "one");
+  bar.windowsChanged();
+  expect(ownOpen()).toEqual([]);
+  act(first);
+  expect(one.now()).toEqual(AT_REST);
+
+  // Minimized or showing another thread, the window no longer has its Stop in sight.
+  one.setMinimized(true);
+  bar.windowsChanged();
+  expect(ownOpen()).toHaveLength(1);
+  one.setMinimized(false);
+  bar.windowsChanged();
+  expect(ownOpen()).toEqual([]);
+  open.set(one, "other");
+  bar.windowsChanged();
+  expect(ownOpen()).toHaveLength(1);
+  expect(two.now()).toEqual(AT_REST);
+});
+
+test("a bar of its own that someone closes comes back, unless the app quits", () => {
+  const { bar, act, own, ownOpen } = setUp(second);
+  act();
+  own[0]!.close();
+  expect(ownOpen()).toHaveLength(1);
+  expect(bar.threadIn(ownOpen()[0]!.window)).toEqual(first);
+  bar.end();
+  ownOpen()[0]!.close();
+  act(first, "c2");
+  expect(ownOpen()).toEqual([]);
+});
+
+test("a bar says a new title of its thread", () => {
+  const { bar, act, now, window, sent } = setUp();
+  act();
+  expect(bar.stateFor(window)?.thread).toBeUndefined();
+  bar.stateChanged(appState());
+  expect(bar.stateFor(window)?.thread).toBe("T one");
+  expect(sent.at(-1)).toMatchObject({ thread: "T one" });
+  const count = sent.length;
+  bar.stateChanged(appState());
+  expect(sent).toHaveLength(count);
+  expect(now().onTop).toBe(true);
 });
 
 /** Two windows and two running threads; `open` says which thread each window shows. */
@@ -482,58 +624,57 @@ function setUpTwo() {
     [one, "one"],
     [two, "two"],
   ]);
-  const bar = createScreenBar({
-    windowsShowing: ({ sessionId }) =>
-      [...open].filter(([, shown]) => shown === sessionId).map(([{ window }]) => window),
-    workAreaOf: () => ({ x: 0, y: 25, width: 1512, height: 900 }),
-  });
-  const act = (sessionRef: typeof first) => {
-    bar.sessionEvent(started(screen("act"), "c1", sessionRef));
-    bar.sessionEvent({ ...finished(true), sessionRef } as SessionDriverEvent);
-  };
-  return { one, two, open, bar, act };
+  const showing = (sessionId: string) =>
+    [...open]
+      .filter(([fake, shown]) => shown === sessionId && !fake.isGone())
+      .map(([{ window }]) => window);
+  return { one, two, open, ...createBar(showing) };
 }
 const AT_REST = { bounds: FULL, onTop: false };
 
-test("each thread shrinks its own window, one at a time", () => {
+test("each thread shrinks its own window, and neither bar covers, moves or ends the other", () => {
   const { one, two, bar, act } = setUpTwo();
   act(first);
+  const place = one.now();
   act(second);
-  expect(one.now().onTop).toBe(true);
-  expect(two.now()).toEqual(AT_REST);
+  act(first);
+  act(second);
+  expect(one.now()).toEqual(place);
+  expect(two.now().onTop).toBe(true);
+  expect(two.now().bounds.y).toBeGreaterThanOrEqual(place.bounds.y + place.bounds.height);
+  const below = two.now();
   bar.sessionEvent(failed(first));
   expect(one.now()).toEqual(AT_REST);
-  expect(two.now().onTop).toBe(true);
+  expect(two.now()).toEqual(below);
   bar.sessionEvent(failed(second));
   expect(two.now()).toEqual(AT_REST);
 });
 
 test("a window that goes to another thread comes back, and the bar follows the thread", () => {
-  const { one, two, open, bar, act } = setUpTwo();
+  const { one, two, open, bar, act, own, ownOpen } = setUpTwo();
   act(first);
-  expect(one.now().onTop).toBe(true);
+  const place = one.now();
   open.set(one, "other");
   bar.windowsChanged();
   expect(one.now()).toEqual(AT_REST);
   expect(one.sent.at(-1)).toBeNull();
   expect(two.now()).toEqual(AT_REST);
+  // Meanwhile it has a bar of its own, in the same place.
+  expect(ownOpen().map((fake) => fake.now())).toEqual([place]);
 
-  two.setFullScreen(true);
   open.set(two, "one");
   bar.windowsChanged();
-  expect(two.now()).toEqual(AT_REST);
-  two.setFullScreen(false);
-  bar.windowsChanged();
-  expect(two.now().onTop).toBe(true);
+  expect(two.now()).toEqual(place);
   expect(one.now()).toEqual(AT_REST);
+  expect(ownOpen()).toEqual([]);
+  expect(own).toHaveLength(1);
 });
 
-test("opening one bar leaves the other thread's window free to be one", () => {
+test("opening one bar leaves the other thread's bar as it is", () => {
   const { one, two, bar, act } = setUpTwo();
   act(second);
   act(first);
-  expect(two.now().onTop).toBe(true);
-  bar.leave();
+  bar.leave(two.window);
   expect(two.now()).toEqual(AT_REST);
   expect(one.now().onTop).toBe(true);
   act(second);
@@ -542,30 +683,37 @@ test("opening one bar leaves the other thread's window free to be one", () => {
   expect(two.now()).toEqual(AT_REST);
 });
 
-test("closing one bar leaves the other thread's window free to be one", () => {
-  const { one, two, open, bar, act } = setUpTwo();
+test("closing a window that is a bar moves its thread to a bar of its own, and no other thread", () => {
+  const { one, two, open, bar, act, ownOpen } = setUpTwo();
   act(first);
   act(second);
-  expect(one.now().onTop).toBe(true);
-  open.delete(one);
+  const below = two.now();
   one.close();
-  expect(two.now().onTop).toBe(true);
-  bar.sessionEvent(failed(second));
+  expect(two.now()).toEqual(below);
+  expect(ownOpen()).toHaveLength(1);
+  expect(bar.threadIn(ownOpen()[0]!.window)).toEqual(first);
+  // Another window that shows the thread has its Stop. It was closed on purpose, so none shrinks.
+  open.set(two, "one");
+  bar.windowsChanged();
   expect(two.now()).toEqual(AT_REST);
+  expect(ownOpen().map(({ window }) => bar.threadIn(window))).toEqual([second]);
+  expect(() => bar.sessionEvent(failed(first))).not.toThrow();
 });
 
 test("a minimized bar stays one, and no minimized window becomes one", () => {
-  const { one, two, open, bar, act } = setUpTwo();
+  const { one, two, open, bar, act, ownOpen } = setUpTwo();
   act(first);
   one.setMinimized(true);
   bar.windowsChanged();
   expect(one.now().onTop).toBe(true);
+  expect(ownOpen()).toEqual([]);
   open.set(one, "other");
   open.set(two, "one");
   two.setMinimized(true);
   bar.windowsChanged();
   expect(one.now()).toEqual(AT_REST);
   expect(two.now()).toEqual(AT_REST);
+  expect(ownOpen()).toHaveLength(1);
 });
 
 test.describe("with a clock the test moves", () => {
