@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import type { HostUiResponse } from "@pi-gui/session-driver";
 import { trapDialogFocus } from "../../ui/dialog-focus";
 import { focusComposerAfter } from "./focus-composer";
@@ -11,6 +19,33 @@ import type {
 const ANSI_ESCAPE_PATTERN = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 const DOCK_SEGMENT_SEPARATOR = "--------------------";
 const GENERIC_ACTIVE_LABEL = "Extension UI active";
+
+/**
+ * Characters that draw nothing, or that move the text after them: controls, zero width and
+ * direction marks, tags, private use, half a pair, and every space but the ordinary one.
+ */
+const UNSEEN = String.raw`[[\p{Zs}--\x20]\p{Zl}\p{Zp}\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800]`;
+/** Letters read from right to left. Left alone, they also turn around the numbers beside them. */
+const RIGHT_TO_LEFT = String.raw`[[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefe\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]--\p{Cf}--\p{Default_Ignorable_Code_Point}]`;
+const ASKED_PART = new RegExp(
+  [
+    // First, because some of these hold a joiner that is no secret.
+    String.raw`(?<emoji>\p{RGI_Emoji})`,
+    String.raw`(?<lineEnd>\n)`,
+    String.raw`(?<tab>\t)`,
+    String.raw`(?<unseen>${UNSEEN})\k<unseen>*`,
+    String.raw`(?<turned>${RIGHT_TO_LEFT}+(?:[\x20,.!?:\-]+${RIGHT_TO_LEFT}+)*)`,
+    String.raw`(?<spaces>\x20+)`,
+  ].join("|"),
+  "gv",
+);
+
+/** `text` is always as it was asked. A mark is only drawn beside it, so it is never copied. */
+interface AskedPart {
+  readonly text: string;
+  readonly kind?: "plain-mark" | "code-mark" | "spaces" | "turned";
+  readonly mark?: string;
+}
 
 interface ExtensionDockBlock {
   readonly key: string;
@@ -149,6 +184,49 @@ export function ExtensionDock({
   );
 }
 
+/** The parts of a question that need help to be read exactly as they are, and the text between. */
+export function askedParts(text: string): readonly AskedPart[] {
+  const parts: AskedPart[] = [];
+  let shown = 0;
+  for (const match of text.matchAll(ASKED_PART)) {
+    const { 0: found, index, groups = {} } = match;
+    const end = index + found.length;
+    let part: Omit<AskedPart, "text"> | undefined;
+    if (groups.lineEnd) part = { kind: "plain-mark", mark: "\u21b5" };
+    else if (groups.tab) part = { kind: "plain-mark", mark: "\u2192" };
+    else if (groups.turned) part = { kind: "turned" };
+    else if (groups.unseen) {
+      const code = groups.unseen.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0");
+      const times = found.length / groups.unseen.length;
+      part = { kind: "code-mark", mark: `U+${code}${times > 1 ? ` \u00d7${times}` : ""}` };
+    } else if (groups.spaces) {
+      // An indent shows by itself, and so does one space between two words.
+      const indents = index === 0 || text[index - 1] === "\n";
+      const trails = end === text.length || text[end] === "\n" || text[end] === "\r";
+      if (trails || (found.length > 1 && !indents)) part = { kind: "spaces" };
+    }
+    if (!part) continue;
+    if (index > shown) parts.push({ text: text.slice(shown, index) });
+    parts.push({ text: found, ...part });
+    shown = end;
+  }
+  if (shown < text.length) parts.push({ text: text.slice(shown) });
+  return parts;
+}
+
+function AskedText({ text }: { readonly text: string }) {
+  const parts = useMemo(() => askedParts(text), [text]);
+  return parts.map(({ text: exact, kind, mark }, index) => {
+    if (kind === undefined) return exact;
+    if (kind === "turned") return <bdi key={index}>{exact}</bdi>;
+    return (
+      <span className={`extension-dialog__${kind}`} data-mark={mark} key={index}>
+        {exact}
+      </span>
+    );
+  });
+}
+
 export function ExtensionDialog({
   dialog,
   onRespond,
@@ -229,8 +307,8 @@ export function ExtensionDialog({
           {dialog.title}
         </div>
         {dialog.kind === "confirm" ? (
-          <p className="extension-dialog__body" id={bodyId}>
-            {dialog.message}
+          <p className="extension-dialog__body extension-dialog__asked" id={bodyId}>
+            <AskedText text={dialog.message} />
           </p>
         ) : null}
 

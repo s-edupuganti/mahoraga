@@ -2986,6 +2986,39 @@
   box-shadow: var(--shadow-xl);
 }
 
+/* Shown as it will run. A space at the end of a line keeps its width. */
+.extension-dialog__asked {
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  white-space: break-spaces;
+}
+
+.extension-dialog__spaces {
+  border-radius: var(--radius-2xs);
+  background: var(--overlay-active);
+}
+
+/* A mark is drawn, never written, so it is not copied. Ends of lines and tabs are not read out. */
+.extension-dialog__plain-mark::before {
+  content: attr(data-mark) / "";
+  color: var(--muted-soft);
+}
+
+.extension-dialog__code-mark {
+  unicode-bidi: isolate;
+}
+
+.extension-dialog__code-mark::before {
+  content: attr(data-mark) / " " attr(data-mark) " ";
+  margin-inline: 1px;
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning-ink-strong);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
 .custom-endpoint-dialog {
   max-height: calc(100vh - var(--window-titlebar-height) - 48px);
   display: flex;
