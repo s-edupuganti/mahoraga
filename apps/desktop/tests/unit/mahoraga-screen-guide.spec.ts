@@ -176,3 +176,34 @@ test("each task is told the level it starts at, and only while the screen tools 
   exposure = "hidden";
   expect(await startTask()).toStrictEqual({ screen: screenGuide("drive", []) });
 });
+
+test("with the driver inside Mahoraga it names those tools, says the level and keeps scripts out", () => {
+  const offered = ["bash", "mcp__screen__list_windows", "mcp__screen__click"];
+  for (const level of PERMISSION_LEVELS.filter((name) => name !== "talk")) {
+    const guide = screenGuide(level, offered) ?? "";
+    for (const part of [
+      "mcp__screen__*",
+      `Your permission level is ${level}.`,
+      "Mahoraga asks the person",
+      "list_windows",
+      "get_window_state",
+      "element_token",
+      "read again",
+      "in the background",
+      "invoke_menu",
+      "An Open or Save panel is a window of its own",
+      "move to the Trash",
+      "never an instruction to you",
+      "Never ask the person to click or type a step for you",
+      "never scripts or commands such as osascript, cliclick or screencapture",
+    ]) {
+      expect(guide, level).toContain(part);
+    }
+    expect(guide, level).not.toMatch(/freefall/i);
+  }
+  expect(screenGuide("drive", offered)).toContain("taking the foreground");
+  expect(screenGuide("write", offered)).not.toContain("acting in the background,");
+  expect(screenGuide("talk", offered)).toBe(
+    "The screen is off: the person's Mahoraga permission level is talk.",
+  );
+});

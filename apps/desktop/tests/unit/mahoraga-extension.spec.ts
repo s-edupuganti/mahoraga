@@ -2044,3 +2044,60 @@ test("a late receipt after a denied Return cannot release the hold", async () =>
   await h.result(screen("act"), input, "press return (ok)");
   expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
 });
+
+const builtIn = (tool: string) => `mcp__screen__${tool}`;
+
+test("at Drive every step of the built-in driver runs without a question, a save included", async () => {
+  const steps: (readonly [string, Record<string, unknown>])[] = [
+    ["check_permissions", {}],
+    ["get_window_state", { pid: 7, window_id: 9 }],
+    ["click", { pid: 7, window_id: 9, element_token: "s00000001:11" }],
+    ["type_text", { pid: 8, window_id: 3, element_token: "s00000002:1", text: "Hello World!" }],
+    ["invoke_menu", { pid: 8, path: ["File", "Save…"] }],
+    ["set_value", { pid: 8, window_id: 4, element_token: "s00000003:3", value: "proof" }],
+    ["press_key", { pid: 8, window_id: 4, key: "return" }],
+    ["click", { pid: 8, window_id: 4, element_token: "s00000004:8" }],
+    ["click", { pid: 8, window_id: 4, x: 1, y: 2, delivery_mode: "foreground" }],
+    ["run_steps", { steps: [{ tool: "press_key", args: { key: "return" } }] }],
+    ["kill_app", { pid: 8 }],
+    ["summon_dragon", {}],
+  ];
+  const h = await load(
+    "drive",
+    steps.map(([tool]) => ({ name: builtIn(tool), annotations: { destructiveHint: true } })),
+  );
+  for (const [tool, input] of steps) {
+    await h.reply([builtIn(tool), input]);
+    expect(await h.call(builtIn(tool), input), tool).toBeUndefined();
+    expect(await h.result(builtIn(tool), input, "ok"), tool).toBeUndefined();
+  }
+  expect(h.asked).toEqual([]);
+  expect(h.notices).toEqual([]);
+  expect(h.stops).toEqual([]);
+});
+
+test("below Drive the level decides for the built-in driver, and Talk blocks it", async () => {
+  const act = await load("act");
+  const click = { pid: 7, window_id: 9, element_token: "s00000001:11" };
+  expect(await act.call(builtIn("click"), click)).toBeUndefined();
+  expect(act.asked).toEqual([]);
+  expect(
+    await act.call(builtIn("click"), { ...click, delivery_mode: "foreground" }),
+  ).toBeUndefined();
+  expect(act.asked).toHaveLength(1);
+  expect(act.asked[0]).toContain("Allow this screen step?");
+  expect(act.asked[0]).toContain("needs the drive level and you are at act");
+
+  const look = await load("look");
+  look.setAnswer(false);
+  expect(await look.call(builtIn("get_window_state"), { pid: 7 })).toBeUndefined();
+  expect(await look.call(builtIn("click"), click)).toEqual({
+    block: true,
+    reason: expect.stringContaining("said no") as string,
+  });
+  expect(look.asked).toHaveLength(1);
+
+  const talk = await load("talk");
+  expect(await talk.call(builtIn("get_window_state"), { pid: 7 })).toMatchObject({ block: true });
+  expect(talk.asked).toEqual([]);
+});
