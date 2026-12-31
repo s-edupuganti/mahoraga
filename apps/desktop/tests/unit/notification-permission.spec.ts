@@ -385,6 +385,69 @@ for (const [first, stale] of [
   });
 }
 
+/** Asks a Mac that refuses the helper, and lets time pass with the app in front all along. */
+async function askedAt(answeredAt: number, answer: Status) {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let ms = 0;
+  let asked = 0;
+  const looks: number[] = [];
+  const truth = () => {
+    looks.push(ms);
+    return Promise.resolve(ms >= answeredAt ? answer : ("default" as const));
+  };
+  const service = new NotificationPermissionService(() => null, {
+    read: truth,
+    request: async (_, look) => {
+      asked += 1;
+      return (
+        (await requestFromMacOs({
+          ask: () => Promise.resolve("default"),
+          connect: () => undefined,
+          look: () => look(truth),
+          pause: (length) => new Promise((resolve) => setTimeout(resolve, length)),
+        })) ?? "unknown"
+      );
+    },
+  });
+  const published: { readonly status: Status; readonly ms: number }[] = [];
+  service.subscribe((status) => published.push({ status, ms }));
+  try {
+    let returned: { readonly status: Status; readonly ms: number } | undefined;
+    const question = service.requestPermission().then((status) => (returned = { status, ms }));
+    for (; ms < 90_000; ms += 100) {
+      await turn();
+      mock.timers.tick(100);
+    }
+    await question;
+    return { returned, published, asked, lastLook: looks.at(-1)! };
+  } finally {
+    service.dispose();
+    mock.timers.reset();
+  }
+}
+
+for (const answer of ["granted", "denied"] as const) {
+  for (const seconds of [6, 30, 60]) {
+    test(`${answer} after ${seconds} seconds is found without another question, though nobody left the app`, async () => {
+      const { returned, published, asked, lastLook } = await askedAt(seconds * 1_000, answer);
+      expect(returned?.status, "the question itself ends on time").toBe("default");
+      expect(returned?.ms).toBeLessThanOrEqual(5_200);
+      expect(published.map(({ status }) => status)).toEqual(["default", answer]);
+      expect(published[1]?.ms).toBeLessThanOrEqual(seconds * 1_000 + 700);
+      expect(asked).toBe(1);
+      expect(lastLook, "then nothing looks any more").toBeLessThanOrEqual(seconds * 1_000 + 700);
+    });
+  }
+}
+
+test("a question that nobody answers is looked at for about a minute more, and no longer", async () => {
+  const { published, asked, lastLook } = await askedAt(Number.POSITIVE_INFINITY, "granted");
+  expect(published.map(({ status }) => status)).toEqual(["default"]);
+  expect(asked).toBe(1);
+  expect(lastLook).toBeGreaterThan(60_000);
+  expect(lastLook).toBeLessThan(70_000);
+});
+
 /** What looks that overlap come to, from what was known before they began. */
 function settle(before: Status, found: readonly Status[]): Status {
   const readable = found.filter((status) => status !== "unknown");

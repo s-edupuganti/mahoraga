@@ -241,11 +241,16 @@ test("does not request notification permission again after macOS already decided
 test("leaves macOS's notification system alone until there is something to say", async () => {
   test.skip(process.platform !== "darwin", "Only macOS asks for permission when an app connects");
   const userDataDir = await makeUserDataDir();
+  const requestLogPath = join(userDataDir, "notification-connection.log");
   const harness = await launchDesktop(userDataDir, {
     initialWorkspaces: [await makeWorkspace("notification-connection")],
     testMode: "background",
     preload: await countNotificationAsks(userDataDir),
-    envOverrides: { PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default" },
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "granted",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
   });
   try {
     const window = await harness.firstWindow();
@@ -257,9 +262,12 @@ test("leaves macOS's notification system alone until there is something to say",
       first?.emit("focus");
     });
     await openNotificationSettings(window);
+    // Only shown once the status that was looked up has arrived.
+    await expect(window.getByRole("button", { name: "Ask macOS" })).toBeEnabled();
     await returnToThreads(window);
     await expect(window.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
     expect(await notificationAsks(harness)).toBe(0);
+    expect(await readOptionalLog(requestLogPath), "nothing was asked for").toBe("");
   } finally {
     await harness.close();
   }

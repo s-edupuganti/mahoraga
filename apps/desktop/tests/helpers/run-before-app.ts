@@ -1,8 +1,6 @@
 import { createServer, type AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
-const LIMIT_MS = 20_000;
-
 export async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -14,44 +12,52 @@ export async function freePort(): Promise<number> {
 /**
  * Runs a CommonJS file in the main process of a packaged app before the app's own code. Such an app
  * takes no `-r`, so it is started with `--inspect-brk=<port>`, which holds it at its first line. The
- * app itself holds nothing for this.
+ * app itself holds nothing for this. Rejects unless the file ran to its end, all within the limit.
  */
-export async function runBeforeApp(port: number, file: string): Promise<void> {
-  const signal = AbortSignal.timeout(LIMIT_MS);
-  const socket = new WebSocket(await debuggerUrl(port, signal));
-  const waiting = new Map<number | "Debugger.paused", (message: Message) => void>();
-  const answer = (key: number | "Debugger.paused") =>
-    new Promise<Message>((resolve, reject) => {
-      waiting.set(key, resolve);
-      signal.addEventListener("abort", () =>
-        reject(new Error(`The app did not reach its first line: no answer to ${key}`)),
-      );
-    });
+export async function runBeforeApp(port: number, file: string, limitMs = 20_000): Promise<void> {
+  const limit = AbortSignal.timeout(limitMs);
+  /** Rejects at the limit, so that nothing here can wait for longer. */
+  const over = new Promise<never>((_, reject) => {
+    limit.addEventListener("abort", () =>
+      reject(new Error(`Nothing could be run before the app within ${limitMs} ms`)),
+    );
+  });
+  over.catch(() => undefined);
+  const socket = new WebSocket(await debuggerUrl(port, limit, over));
+  const waiting = new Map<number, (message: Message) => void>();
+  let stopped: () => void = () => undefined;
+  const atFirstLine = new Promise<void>((resolve) => (stopped = resolve));
+  const closed = new Promise<never>((_, reject) => {
+    for (const event of ["error", "close"])
+      socket.addEventListener(event, () => reject(new Error("The app's debugger hung up")));
+  });
+  closed.catch(() => undefined);
+  const within = <T>(work: Promise<T>) => Promise.race([work, over, closed]);
   let last = 0;
-  const send = (method: string, params: object = {}) => {
+  const send = async (method: string, params: object = {}) => {
     const id = ++last;
+    const answer = new Promise<Message>((resolve) => waiting.set(id, resolve));
     socket.send(JSON.stringify({ id, method, params }));
-    return answer(id);
+    const { result, error } = await within(answer);
+    if (error || !result) throw new Error(`${method} failed: ${error?.message ?? "no result"}`);
+    return result;
   };
   try {
-    await new Promise((resolve, reject) => {
-      socket.addEventListener("open", resolve);
-      socket.addEventListener("error", () => reject(new Error("The debugger refused to connect")));
-    });
+    await within(new Promise((resolve) => socket.addEventListener("open", resolve)));
     socket.addEventListener("message", ({ data }) => {
       const message = JSON.parse(String(data)) as Message;
-      const key = message.id ?? message.method;
-      if (typeof key === "number" || key === "Debugger.paused") waiting.get(key)?.(message);
+      if (message.id !== undefined) waiting.get(message.id)?.(message);
+      else if (message.method === "Debugger.paused") stopped();
     });
-    const paused = answer("Debugger.paused");
     await send("Debugger.enable");
     await send("Runtime.runIfWaitingForDebugger");
-    await paused;
+    await within(atFirstLine);
     const path = JSON.stringify(file);
-    const { result } = await send("Runtime.evaluate", {
-      expression: `void process.getBuiltinModule("module").createRequire(${path})(${path})`,
+    const ran = await send("Runtime.evaluate", {
+      expression: `process.getBuiltinModule("module").createRequire(${path})(${path}); "ran"`,
     });
-    if (result?.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+    if (ran.result?.value !== "ran")
+      throw new Error(`${file} failed: ${JSON.stringify(ran.exceptionDetails ?? "no result")}`);
     await send("Debugger.resume");
   } finally {
     socket.close();
@@ -61,12 +67,19 @@ export async function runBeforeApp(port: number, file: string): Promise<void> {
 interface Message {
   readonly id?: number;
   readonly method?: string;
-  readonly result?: { readonly exceptionDetails?: unknown };
+  readonly error?: { readonly message?: string };
+  readonly result?: {
+    readonly result?: { readonly value?: unknown };
+    readonly exceptionDetails?: unknown;
+  };
 }
 
-async function debuggerUrl(port: number, signal: AbortSignal): Promise<string> {
+async function debuggerUrl(
+  port: number,
+  signal: AbortSignal,
+  over: Promise<never>,
+): Promise<string> {
   for (;;) {
-    signal.throwIfAborted();
     try {
       const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal });
       const [target] = (await response.json()) as { readonly webSocketDebuggerUrl: string }[];
@@ -74,6 +87,6 @@ async function debuggerUrl(port: number, signal: AbortSignal): Promise<string> {
     } catch {
       // The app has not started to listen yet.
     }
-    await delay(50);
+    await Promise.race([delay(50), over]);
   }
 }

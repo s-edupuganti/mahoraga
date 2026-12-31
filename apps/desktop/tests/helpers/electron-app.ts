@@ -220,16 +220,29 @@ async function launchDesktopExecutable(
   env: NodeJS.ProcessEnv,
   preload?: string,
 ): Promise<DesktopHarness> {
-  const port = preload === undefined ? undefined : await freePort();
-  const [electronApp] = await Promise.all([
+  const launch = (args: readonly string[]) =>
     electron.launch({
       executablePath,
-      args: [...(port === undefined ? [] : [`--inspect-brk=${port}`]), ...electronCliArgs()],
+      args: [...args, ...electronCliArgs()],
       cwd: dirname(executablePath),
       env,
-    }),
-    port !== undefined && preload !== undefined ? runBeforeApp(port, preload) : undefined,
-  ]);
+    });
+  if (preload === undefined) return createDesktopHarness(await launch([]));
+
+  const port = await freePort();
+  const launched = launch([`--inspect-brk=${port}`]);
+  try {
+    await runBeforeApp(port, preload);
+  } catch (error) {
+    // Held at its first line or running without the file, it must not stay. While it is held, the
+    // launch gives up by itself, and ends it.
+    await launched.then(
+      (app) => app.process().kill("SIGKILL"),
+      () => undefined,
+    );
+    throw error;
+  }
+  const electronApp = await launched;
 
   return createDesktopHarness(electronApp);
 }

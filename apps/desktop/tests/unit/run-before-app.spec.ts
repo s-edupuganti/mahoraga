@@ -1,0 +1,115 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { freePort, runBeforeApp } from "../helpers/run-before-app";
+
+/** Node holds a program at its first line in the same way as Electron holds a packaged app. */
+async function startHeld(preload: string) {
+  const folder = await mkdtemp(join(tmpdir(), "run-before-app-"));
+  const [program, file] = [join(folder, "program.cjs"), join(folder, "preload.cjs")];
+  await writeFile(program, `console.log("saw " + globalThis.before);`);
+  await writeFile(file, preload);
+  const port = await freePort();
+  const child = spawn(process.execPath, [`--inspect-brk=${port}`, program], {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  let output = "";
+  child.stdout.on("data", (data: Buffer) => (output += data.toString()));
+  const ended = new Promise((resolve) => child.once("close", resolve));
+  return { port, file, child, ended, output: () => output };
+}
+
+test("the file runs before the first line of the program, which then goes on", async () => {
+  const { port, file, ended, output } = await startHeld(`globalThis.before = "the file";`);
+  await runBeforeApp(port, file);
+  await ended;
+  expect(output()).toBe("saw the file\n");
+});
+
+test("a file that fails is an error, and the program is still held", async () => {
+  const { port, file, child, ended, output } = await startHeld(`throw new Error("broken file");`);
+  await expect(runBeforeApp(port, file)).rejects.toThrow(/broken file/);
+  child.kill("SIGKILL");
+  await ended;
+  expect(output()).toBe("");
+});
+
+test("without anybody listening it gives up at the limit", async () => {
+  const port = await freePort();
+  await expect(runBeforeApp(port, "/none.cjs", 300)).rejects.toThrow(/within 300 ms/);
+});
+
+/** A debugger that takes connections, and answers each message with what `answer` gives. */
+async function debuggerThat(
+  answer: ((message: { id: number; method: string }) => object) | "waits",
+) {
+  const server = createServer((_, response) => {
+    const { port } = server.address() as AddressInfo;
+    response.end(JSON.stringify([{ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/one` }]));
+  });
+  server.on("upgrade", (request, socket) => {
+    if (answer === "waits") return;
+    const key = `${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`;
+    const accept = createHash("sha1").update(key).digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    socket.on("data", (frame: Buffer) => {
+      // Small masked text frames only, one at a time. Anything else is the end of the connection.
+      if (frame[0] !== 0x81) return socket.destroy();
+      const long = (frame[1]! & 0x7f) === 126;
+      const start = long ? 4 : 2;
+      const mask = frame.subarray(start, start + 4);
+      const text = Buffer.from(frame.subarray(start + 4).map((byte, at) => byte ^ mask[at % 4]!));
+      const message = JSON.parse(text.toString()) as { id: number; method: string };
+      const send = (value: object) => {
+        const data = Buffer.from(JSON.stringify(value));
+        socket.write(Buffer.concat([Buffer.from([0x81, data.length]), data]));
+      };
+      send({ id: message.id, ...answer(message) });
+      if (message.method === "Runtime.runIfWaitingForDebugger") send({ method: "Debugger.paused" });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+for (const [what, answer, error] of [
+  ["never opens its connection", "waits", /within 500 ms/],
+  [
+    "refuses a request",
+    () => ({ error: { message: "not now" } }),
+    /Debugger\.enable failed: not now/,
+  ],
+  [
+    "gives no result for the file",
+    ({ method }: { method: string }) =>
+      method === "Runtime.evaluate" ? { result: { result: {} } } : { result: {} },
+    /failed: "no result"/,
+  ],
+  [
+    "answers without a result",
+    ({ method }: { method: string }) => (method === "Runtime.evaluate" ? {} : { result: {} }),
+    /Runtime\.evaluate failed: no result/,
+  ],
+] as const) {
+  test(`a debugger that ${what} is an error in time`, async () => {
+    const { port, close } = await debuggerThat(answer);
+    try {
+      await expect(runBeforeApp(port, "/some.cjs", 500)).rejects.toThrow(error);
+    } finally {
+      close();
+    }
+  });
+}

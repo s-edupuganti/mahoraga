@@ -1,5 +1,7 @@
-import { join } from "node:path";
+import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import {
   getDesktopState,
@@ -22,12 +24,17 @@ import {
 test("the packaged app leaves macOS's notification system alone on its first open", async () => {
   const userDataDir = await makeUserDataDir();
   const helperStatusFilePath = join(userDataDir, "notification-first-open-status.txt");
+  const requestLogPath = join(userDataDir, "notification-first-open.log");
   await writeFile(helperStatusFilePath, "default\n", "utf8");
   const harness = await launchPackagedDesktop(userDataDir, {
     initialWorkspaces: [await makeWorkspace("notification-first-open")],
     testMode: "background",
     preload: await countNotificationAsks(userDataDir),
-    envOverrides: { PI_APP_TEST_NOTIFICATION_PERMISSION_HELPER_STATUS_FILE: helperStatusFilePath },
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_HELPER_STATUS_FILE: helperStatusFilePath,
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "granted",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
   });
   try {
     const window = await harness.firstWindow();
@@ -40,14 +47,27 @@ test("the packaged app leaves macOS's notification system alone on its first ope
     });
     await window.getByRole("button", { name: "Settings", exact: true }).click();
     await window.getByRole("button", { name: "Notifications", exact: true }).click();
-    await expect(window.getByRole("button", { name: "Back to app", exact: true })).toBeVisible();
+    // Only shown once the status that was looked up has arrived.
+    await expect(window.getByRole("button", { name: "Ask macOS" })).toBeEnabled();
     expect(await notificationAsks(harness)).toBe(0);
+    expect(await readOptionalLog(requestLogPath), "nothing was asked for").toBe("");
     // A control: the counter does see an ask in this app.
     await harness.electronApp.evaluate(({ Notification }) => Notification.isSupported());
     expect(await notificationAsks(harness)).toBe(1);
   } finally {
     await harness.close();
   }
+});
+
+test("a packaged app whose counter could not be put in does not stay open", async () => {
+  const userDataDir = await makeUserDataDir();
+  const preload = join(userDataDir, "broken.cjs");
+  await writeFile(preload, `throw new Error("no counter");`, "utf8");
+  await expect(
+    launchPackagedDesktop(userDataDir, { testMode: "background", preload }),
+  ).rejects.toThrow(/no counter/);
+  const { stdout } = await promisify(execFile)("ps", ["-Axww", "-E", "-o", "command="]);
+  expect(stdout.split("\n").filter((line) => line.includes(userDataDir))).toEqual([]);
 });
 
 test("requests notification permission in the packaged app when active work moves to the background", async () => {
