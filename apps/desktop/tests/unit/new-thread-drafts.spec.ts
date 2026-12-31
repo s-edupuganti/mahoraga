@@ -208,6 +208,14 @@ test.describe("a sent message goes only when it is found in its thread", () => {
     }
   });
 
+  test("the same words with another picture are another message", async () => {
+    const drafts = opened();
+    const draft = await sent(drafts, { attachments: [picture()] });
+    // The first try failed before Pi was asked.
+    await pi(drafts).say({ text: SECRET, images: imagesOf([picture("BBBB")]) });
+    await stays(drafts, draft);
+  });
+
   test("a message that Pi never took up is not mistaken for the next", async () => {
     const drafts = opened();
     const draft = await sent(drafts, { attachments: [picture()] });
