@@ -1,24 +1,42 @@
 // Temporary folders for tests, which go again once the tests that made them have passed.
 // A failed test keeps its folders, because people look into them. A run that is killed leaves
 // its folders too. PI_APP_TEST_KEEP_FOLDERS=1 keeps all of them.
-import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync } from "node:fs";
+import { readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-/** The folders this process made itself, by path, each with its disk and file number. */
+/** The folders this process made itself, by path, each with an open handle on it. While that is open,
+ * the system cannot give the number of the folder to another one, even once the folder is gone. */
 const made = new Map();
 /** mkdtemp adds this many characters of its own. */
 const RANDOM = 6;
 /** Something that still writes to a folder shows in this time. */
 const QUIET_MS = 100;
 
-/** Makes a folder like mkdtemp does, and notes which one it is. */
+/** Makes a folder like mkdtemp does, and holds on to it. Where that cannot be done, it stays. */
 export function makeFolder(prefix) {
   if (!/^[\w.-]*\w-$/.test(prefix)) throw new Error(`Not a name for a temporary folder: ${prefix}`);
   const path = mkdtempSync(join(tmpdir(), prefix));
-  const { dev, ino } = lstatSync(path, { bigint: true });
-  made.set(path, { dev, ino });
+  try {
+    const { O_RDONLY, O_DIRECTORY = 0, O_NOFOLLOW = 0 } = constants;
+    made.set(path, openSync(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW));
+  } catch {
+    // Without a handle there is no proof, so it is never removed.
+  }
   return { path, prefix };
+}
+
+/** Why this path may not be the folder that was made here, or nothing when it surely is. */
+export function notOurs(path) {
+  const handle = made.get(path);
+  if (handle === undefined) return "it was not made here";
+  const now = lstatSync(path, { bigint: true });
+  if (!now.isDirectory()) return "it is not a folder";
+  // The numbers alone prove it while the handle is open. The times are there in case they do not.
+  const own = fstatSync(handle, { bigint: true });
+  const same = ["dev", "ino", "birthtimeNs", "ctimeNs"].every((key) => now[key] === own[key]);
+  return same ? undefined : "it is another folder";
 }
 
 /**
@@ -27,16 +45,14 @@ export function makeFolder(prefix) {
  */
 export function inspectFolder({ path, prefix }) {
   try {
-    const { dev, ino } = made.get(path) ?? {};
-    if (ino === undefined) return { refusal: "it was not made here" };
+    const refusal = notOurs(path);
+    if (refusal) return { refusal };
     const name = basename(path);
     if (!name.startsWith(prefix) || name.length !== prefix.length + RANDOM)
       return { refusal: "it has another name" };
     if (realpathSync(dirname(path)) !== realpathSync(tmpdir()))
       return { refusal: "it is not in the temporary folder" };
-    const now = lstatSync(path, { bigint: true });
-    if (!now.isDirectory()) return { refusal: "it is not a folder" };
-    if (now.dev !== dev || now.ino !== ino) return { refusal: "it is another folder" };
+    const { dev } = lstatSync(path, { bigint: true });
     const entries = [];
     const list = (directory) => {
       for (const entry of readdirSync(directory)) {
@@ -61,7 +77,12 @@ export function removeFolder(folder, before) {
   if (refusal) return refusal;
   if (now.state !== before.state) return "something still writes to it";
   try {
+    // Once more, because looking through a large folder takes a while.
+    const other = notOurs(folder.path);
+    if (other) return other;
     rmSync(folder.path, { recursive: true });
+    closeSync(made.get(folder.path));
+    made.delete(folder.path);
   } catch (error) {
     return error.message;
   }
@@ -83,8 +104,12 @@ let folders;
 export function temporaryFolder(prefix) {
   if (!folders) {
     folders = [];
+    // A process that ends by itself says so first. One that a test cut off with process.exit(0) does
+    // not, though its code is 0 as well.
+    let done = false;
+    process.once("beforeExit", () => (done = true));
     process.once("exit", (code) => {
-      if (code === 0 && !keepsFolders()) removeQuietFolders(folders);
+      if (done && code === 0 && !keepsFolders()) removeQuietFolders(folders);
     });
   }
   const folder = makeFolder(prefix);

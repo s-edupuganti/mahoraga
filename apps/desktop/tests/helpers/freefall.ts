@@ -3,8 +3,9 @@ import { existsSync, renameSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server } from "node:net";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { notOurs } from "../../../../scripts/temporary-folder.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -223,15 +224,32 @@ export async function packFreefall(home: string, appPath: string) {
   return { bytes, release: { bytes: bytes.byteLength, sha256 } };
 }
 
-/** Detaches the disk images that lie in this folder, and no other. For the end of a test, which may
- * have failed while one was mounted. */
-export async function detachImages(folder: string): Promise<void> {
+/** The path without links. For a file that is gone, that of the nearest folder still there counts. */
+async function withoutLinks(path: string): Promise<string> {
+  const parent = dirname(path);
+  return realpath(path).catch(async () =>
+    parent === path ? path : join(await withoutLinks(parent), basename(path)),
+  );
+}
+
+/**
+ * Detaches what a test left mounted in the folder that it made with `temporaryFolder`. Only when
+ * both the image and every place it is mounted at lie in that folder. Anything else is left alone.
+ */
+export async function detachImages(
+  folder: string,
+  run: (file: string, args: string[]) => Promise<{ stdout: string }> = execFileAsync,
+): Promise<void> {
+  if (notOurs(folder)) return;
   const inside = `${await realpath(folder)}/`;
-  const { stdout } = await execFileAsync("/usr/bin/hdiutil", ["info"]);
+  const { stdout } = await run("/usr/bin/hdiutil", ["info"]);
   for (const image of stdout.split(/^=+$/m)) {
-    const file = /^image-path\s*: (.*)$/m.exec(image)?.[1];
-    const disk = /^\/dev\/disk\d+/m.exec(image)?.[0];
-    if (!file || !disk || !(await realpath(file).catch(() => file)).startsWith(inside)) continue;
-    await execFileAsync("/usr/bin/hdiutil", ["detach", "-quiet", "-force", disk]);
+    const file = /^image-path\s*: (\/.*)$/m.exec(image)?.[1];
+    const mounts = [...image.matchAll(/^\/dev\/disk\d.*\t(\/.*)$/gm)].map(([, at]) => at!);
+    if (!file || !mounts.length) continue;
+    const paths = await Promise.all([file, ...mounts].map(withoutLinks));
+    if (!paths.every((path) => path.startsWith(inside))) continue;
+    // By its place in the test's folder. The number of a disk can go to another one by now.
+    await run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", paths[1]!]);
   }
 }

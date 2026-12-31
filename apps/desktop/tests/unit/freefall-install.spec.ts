@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { promisify } from "node:util";
+import { mkdir, readdir, realpath, rename, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   FREEFALL_RELEASE,
@@ -11,25 +9,23 @@ import {
 } from "../../electron/freefall/install";
 import { freefallPython } from "../../electron/freefall/host";
 import { detachImages, makeFreefall, packFreefall } from "../helpers/freefall";
-import { temporaryFolder } from "../helpers/temporary-folder";
+import { temporaryFolder, useTemporaryFolder } from "../helpers/temporary-folder";
 
 test.skip(process.platform !== "darwin", "Freefall is installed only on a Mac");
 
-const systemFolder = process.env.TMPDIR;
-let homes: string[] = [];
+let home: string | undefined;
+let putBack: (() => void) | undefined;
 
 test.afterEach(async () => {
-  if (systemFolder === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = systemFolder;
-  for (const home of homes) await detachImages(home);
-  homes = [];
+  putBack?.();
+  if (home) await detachImages(home);
+  home = putBack = undefined;
 });
 
 async function setUp() {
-  const home = temporaryFolder("ffi-");
-  homes.push(home);
+  home = temporaryFolder("ffi-");
   // The installer works in the temporary folder. This keeps the image it mounts in the test's own.
-  process.env.TMPDIR = home;
+  putBack = useTemporaryFolder(home);
   const freefall = await makeFreefall(home);
   await freefall.quit();
   const { bytes, release } = await packFreefall(home, freefall.appPath);
@@ -152,25 +148,68 @@ test("a failed copy is what the person reads, even when the image does not unmou
   expect(await readdir(mac.applications)).toEqual([]);
 });
 
-test("only the images in a test's own folder are detached at its end", async () => {
-  const exec = promisify(execFile);
-  const mount = async (home: string) => {
-    const freefall = await makeFreefall(home);
-    await freefall.quit();
-    await packFreefall(home, freefall.appPath);
-    const at = join(home, "mount");
-    await mkdir(at);
-    const image = join(home, "Freefall-macOS.dmg");
-    await exec("/usr/bin/hdiutil", [
-      ...["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", at, image],
-    ]);
-    return at;
+test.describe("at the end of a test", () => {
+  /** What `hdiutil info` says about images, each with the places it is mounted at. */
+  const info = (...images: [file: string, ...mounts: string[]][]) =>
+    ["framework       : 683", "driver          : 24.6.0"]
+      .concat(
+        images.flatMap(([file, ...mounts], index) => [
+          "================================================",
+          `image-path      : ${file}`,
+          "image-type      : read-only disk image",
+          `/dev/disk${index + 4}\tApple_partition_scheme\t`,
+          ...mounts.map((at, part) => `/dev/disk${index + 4}s${part + 1}\tApple_HFS\t${at}`),
+        ]),
+      )
+      .join("\n");
+  /** What it detaches, with an `hdiutil` that only says it did. */
+  const detached = async (folder: string, stdout: string) => {
+    const asked: string[] = [];
+    await detachImages(folder, (_file, [verb, ...args]) => {
+      if (verb === "detach") asked.push(args.at(-1)!);
+      return Promise.resolve({ stdout: verb === "info" ? stdout : "" });
+    });
+    return asked;
   };
-  homes.push(temporaryFolder("ffi-"), temporaryFolder("ffi-"));
-  const [mine, other] = [await mount(homes[0]!), await mount(homes[1]!)];
-  await detachImages(homes[0]!);
-  expect(await readdir(mine)).toEqual([]);
-  expect(await readdir(other)).toContain("Freefall.app");
+
+  test("an image is detached although its file is gone and its path leads through a link", async () => {
+    const mine = temporaryFolder("ffi-");
+    const mount = join(mine, "work/mount");
+    await mkdir(mount, { recursive: true });
+    const link = join(temporaryFolder("ffi-"), "link");
+    await symlink(dirname(mine), link);
+    // Neither the file nor its folder is there any more.
+    const file = join(link, basename(mine), "gone/Freefall.dmg");
+    expect(await detached(mine, info([file, mount]))).toEqual([await realpath(mount)]);
+  });
+
+  test("an image is left alone unless all of it is in the test's own folder", async () => {
+    const [mine, other] = [temporaryFolder("ffi-"), temporaryFolder("ffi-")];
+    const image = "Freefall.dmg";
+    await symlink(other, join(mine, "link"));
+    const others = info(
+      [join(other, image), join(other, "mount")],
+      [join(mine, image), join(other, "mount")],
+      [join(other, image), join(mine, "mount")],
+      [join(mine, image), join(mine, "mount"), "/Volumes/Theirs"],
+      // The name of the folder only begins the same.
+      [join(`${mine}-2`, image), join(`${mine}-2`, "mount")],
+      [join(mine, "link", image), join(mine, "link/mount")],
+      // Not mounted, so nothing ties the disk to this test.
+      [join(mine, image)],
+    );
+    expect(await detached(mine, others)).toEqual([]);
+  });
+
+  test("nothing is detached in a folder that is no longer the one the test made", async () => {
+    const mine = temporaryFolder("ffi-");
+    const mounted = info([join(mine, "Freefall.dmg"), join(mine, "mount")]);
+    expect(await detached(mine, mounted)).toHaveLength(1);
+    await rename(mine, join(temporaryFolder("ffi-"), "moved"));
+    await mkdir(mine);
+    expect(await detached(mine, mounted)).toEqual([]);
+    expect(await detached(dirname(mine), mounted)).toEqual([]);
+  });
 });
 
 test("a Mac too old for Freefall downloads nothing", async () => {

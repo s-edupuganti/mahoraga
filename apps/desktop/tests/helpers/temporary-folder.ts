@@ -11,36 +11,67 @@ import {
 
 interface Made {
   readonly folder: TemporaryFolder;
-  readonly info: TestInfo;
+  /** The tests that use it. */
+  readonly users: TestInfo[];
   /** What was in it once its file was done, and since when. */
   seen?: { readonly state: FolderState; readonly at: number };
 }
 
 let made: Made[] | undefined;
-const passed = ({ info }: Made) => info.status === info.expectedStatus;
+const passed = ({ users }: Made) => users.every((info) => info.status === info.expectedStatus);
+
+/** Playwright gives out a test's details until its hooks and fixtures are done, and throws after. */
+function isTestRunning(): boolean {
+  try {
+    return Boolean(test.info());
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Makes a temporary folder for the running test. It goes again once the test has passed and its
  * whole file is done, so a test can use it across restarts and hooks. A failed test keeps its
  * folder, and so does a run that is killed. `PI_APP_TEST_KEEP_FOLDERS=1` keeps all.
  *
- * A folder made in `beforeAll` counts as the first test's alone. If a later test uses it too, make
- * and remove it in the spec.
+ * A folder made in `beforeAll` counts as the first test's alone. Say with `sharesFolder` in a
+ * `beforeEach` that the other tests use it too, or a later one that fails can lose it.
  */
 export function temporaryFolder(prefix: string): string {
   const info = test.info();
   if (!made) {
     made = [];
     process.once("exit", () => {
-      // The duration is set when a test has ended. One that was cut off has none, and stays.
-      const over = made!.filter((one) => passed(one) && one.info.duration > 0);
-      if (!keepsFolders()) removeQuietFolders(over.map(({ folder }) => folder));
+      // A test or hook that was cut off here counts as passed until then, so all stay.
+      if (keepsFolders() || isTestRunning()) return;
+      removeQuietFolders(made!.filter(passed).map(({ folder }) => folder));
     });
   }
-  if (!keepsFolders()) made = made.filter((one) => one.info.file === info.file || staysFor(one));
+  if (!keepsFolders())
+    made = made.filter((one) => one.users[0]!.file === info.file || staysFor(one));
   const folder = makeFolder(prefix);
-  made.push({ folder, info });
+  made.push({ folder, users: [info] });
   return folder.path;
+}
+
+/** The running test uses this folder too, which `temporaryFolder` made in `beforeAll`: it stays
+ * unless this test passes as well. */
+export function sharesFolder(path: string): void {
+  made?.find(({ folder }) => folder.path === path)?.users.push(test.info());
+}
+
+const NAMES = ["TMPDIR", "TEMP", "TMP"] as const;
+/** Makes `path` the temporary folder of this process and the ones it starts, on each system.
+ * Returns how to put back what was there. */
+export function useTemporaryFolder(path: string): () => void {
+  const before = NAMES.map((name) => [name, process.env[name]] as const);
+  for (const name of NAMES) process.env[name] = path;
+  return () => {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
 }
 
 /** For a folder of a file that is done: a worker runs one file after the other. Looks at it first,

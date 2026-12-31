@@ -11,6 +11,7 @@ import {
   makeUserDataDir,
   type DesktopHarness,
 } from "../helpers/electron-app";
+import { sharesFolder } from "../helpers/temporary-folder";
 
 // Can the packaged app decode a picture of the screen? The adapter that needs it (observe.ts) is
 // not in use yet, and neither are the two checks in ./observation-decoder. So the spec brings
@@ -204,6 +205,8 @@ test.describe("decoding a picture of the screen in the package", () => {
     });
     await harness.firstWindow();
   });
+  // One app for all of them, so its folder also stays when a later one fails.
+  test.beforeEach(() => sharesFolder(userDataDir));
   test.afterAll(() => harness?.close());
 
   /** Calls one function of the probe in the main process of the packaged app. */

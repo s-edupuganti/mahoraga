@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import fs, { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { mock } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import {
@@ -15,24 +16,47 @@ import {
   removeFolder,
   removeQuietFolders,
 } from "../../../../scripts/temporary-folder.mjs";
+import { useTemporaryFolder } from "../helpers/temporary-folder";
 
 const exec = promisify(execFile);
 const root = resolve(__dirname, "../../../..");
-const system = process.env.TMPDIR;
 
 // The temporary folder of these tests is one of their own, so that whatever the helper removes, it
 // is something they made. They remove that one themselves.
 let own: string;
+let putBack: (() => void) | undefined;
+let running: ChildProcess[] = [];
 test.beforeEach(async () => {
   own = await mkdtemp(join(tmpdir(), "clean-up-"));
-  process.env.TMPDIR = own;
+  putBack = useTemporaryFolder(own);
 });
 test.afterEach(async () => {
   mock.restoreAll();
   syncBuiltinESMExports();
-  if (system === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = system;
+  putBack?.();
+  putBack = undefined;
+  // Only those that did not end by themselves, each with the processes it started.
+  for (const { pid, exitCode, signalCode } of running) {
+    if (pid && exitCode === null && signalCode === null) process.kill(-pid, "SIGKILL");
+  }
+  running = [];
   await rm(own, { recursive: true, force: true });
+});
+
+test("the tests' own temporary folder is the only one, and what was there comes back", async () => {
+  const names = ["TMPDIR", "TEMP", "TMP"];
+  const now = () => names.map((name) => process.env[name]);
+  expect(now()).toEqual([own, own, own]);
+  const script = `process.stdout.write(JSON.stringify([require("os").tmpdir(), ...${JSON.stringify(names)}.map((name) => process.env[name])]))`;
+  const { stdout } = await exec(process.execPath, ["-e", script]);
+  expect(JSON.parse(stdout)).toEqual([own, own, own, own]);
+
+  delete process.env.TEMP;
+  process.env.TMP = "theirs";
+  const back = useTemporaryFolder(join(own, "other"));
+  expect(now()).toEqual(names.map(() => join(own, "other")));
+  back();
+  expect(now()).toEqual([own, undefined, "theirs"]);
 });
 
 /** Another program that writes to the folder. */
@@ -69,6 +93,25 @@ test.describe("a folder stays", () => {
       writeFileSync(join(path, "theirs"), "x");
       return { why: "it is another folder", kept: join(path, "theirs") };
     },
+    "when another folder was made in its place after it was removed": (path) => {
+      rmSync(path, { recursive: true });
+      mkdirSync(path);
+      writeFileSync(join(path, "theirs"), "x");
+      return { why: "it is another folder", kept: join(path, "theirs") };
+    },
+    "when that other folder even has the same number": (path) => {
+      const { lstatSync } = fs;
+      const { dev, ino } = lstatSync(path, { bigint: true });
+      rmSync(path, { recursive: true });
+      mkdirSync(path);
+      writeFileSync(join(path, "theirs"), "x");
+      mock.method(fs, "lstatSync", ((at: string, options: { bigint: true }) => {
+        const stats = lstatSync(at, options);
+        return at === path ? Object.assign(stats, { dev, ino }) : stats;
+      }) as typeof lstatSync);
+      syncBuiltinESMExports();
+      return { why: "it is another folder", kept: join(path, "theirs") };
+    },
     "when it is on another disk": (path) => {
       const { lstatSync } = fs;
       mock.method(fs, "lstatSync", ((at: string, options: { bigint: true }) => {
@@ -91,7 +134,7 @@ test.describe("a folder stays", () => {
     },
     "when it lies outside the temporary folder": () => {
       mkdirSync(join(own, "now-this-one"));
-      process.env.TMPDIR = join(own, "now-this-one");
+      useTemporaryFolder(join(own, "now-this-one"));
       return { why: "it is not in the temporary folder" };
     },
     "when it does not have the expected name": () => ({
@@ -143,18 +186,42 @@ test.describe("a folder stays", () => {
     }
   });
 
-  test("while a program keeps on writing at the end of the run", async () => {
+  test("while a program keeps on writing at the end of the run", () => {
     const folder = makeFolder("mine-");
     const file = join(folder.path, "log");
-    const writer = spawn(process.execPath, [
-      "-e",
-      `const fs = require("fs"); for (;;) fs.appendFileSync(${JSON.stringify(file)}, "more");`,
-    ]);
-    await expect.poll(() => existsSync(file), { timeout: 30_000 }).toBe(true);
+    // It writes in the time between the two looks.
+    mock.method(Atomics, "wait", () => {
+      writeFileSync(file, "more");
+      return "timed-out";
+    });
     removeQuietFolders([folder]);
-    expect(existsSync(file)).toBe(true);
-    writer.kill("SIGKILL");
-    await once(writer, "exit");
+    expect(readFileSync(file, "utf8")).toBe("more");
+  });
+
+  test("when another one takes its place while it is looked through", () => {
+    const folder = makeFolder("mine-");
+    const before = inspectFolder(folder);
+    const { readdirSync: list } = fs;
+    mock.method(fs, "readdirSync", ((at: string) => {
+      const entries = list(at);
+      renameSync(at, join(own, "moved"));
+      mkdirSync(at);
+      writeFileSync(join(at, "theirs"), "x");
+      return entries;
+    }) as typeof list);
+    syncBuiltinESMExports();
+    expect(removeFolder(folder, before)).toBe("it is another folder");
+    expect(readFileSync(join(folder.path, "theirs"), "utf8")).toBe("x");
+  });
+
+  test("when the system gave no handle on it", () => {
+    mock.method(fs, "openSync", () => {
+      throw new Error("EMFILE");
+    });
+    syncBuiltinESMExports();
+    const folder = makeFolder("mine-");
+    expect(removeFolder(folder, { state: "" })).toBe("it was not made here");
+    expect(existsSync(folder.path)).toBe(true);
   });
 });
 
@@ -175,7 +242,7 @@ const KEEP = { PI_APP_TEST_KEEP_FOLDERS: "1" };
 /** Runs small specs with Playwright, in a process of its own. */
 function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) {
   const specs = join(own, "specs");
-  mkdirSync(specs);
+  mkdirSync(specs, { recursive: true });
   const helper = JSON.stringify(join(__dirname, "../helpers/temporary-folder"));
   const library = JSON.stringify(require.resolve("@playwright/test"));
   for (const [name, body] of Object.entries(files)) {
@@ -183,7 +250,7 @@ function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) 
       join(specs, `${name}.spec.ts`),
       `import { existsSync, readdirSync, writeFileSync } from "node:fs";
        import { expect, test } from ${library};
-       import { temporaryFolder } from ${helper};
+       import { sharesFolder, temporaryFolder } from ${helper};
        ${body}`,
     );
   }
@@ -196,7 +263,10 @@ function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) 
     cwd: root,
     env: { ...process.env, PI_APP_TEST_KEEP_FOLDERS: "", ...env },
     stdio: "ignore",
+    // A group of its own, so that all of it can be ended. Windows ends it with its parent.
+    detached: process.platform !== "win32",
   });
+  running.push(child);
   return { child, ended: once(child, "exit").then(([code]) => code as number | null) };
 }
 
@@ -228,21 +298,66 @@ test("in Playwright, all folders are left when someone wants to look at them", a
   expect(left()).toEqual(["expected", "failed", "later", "other", "passed"]);
 });
 
+test("in Playwright, the folders of tests that took no time go too", async () => {
+  const body = `for (let i = 0; i < 15; i += 1) test("fast " + i, () => { temporaryFolder("fast-"); });`;
+  expect(await playwright({ a: body }).ended).toBe(0);
+  expect(left()).toEqual([]);
+});
+
+test("in Playwright, a folder that tests share stays when any of them failed", async () => {
+  const body = `let shared;
+    test.beforeAll(() => { shared = temporaryFolder("shared-"); });
+    test.beforeEach(() => sharesFolder(shared));
+    test("passes", () => { writeFileSync(shared + "/log", "x"); });
+    test("fails", () => { if (process.env.FAILS) expect(existsSync(shared + "/log")).toBe(false); });
+    test("passes in a new worker, with a folder of its own", () => {});`;
+  expect(await playwright({ a: body }, { FAILS: "1" }).ended).toBe(1);
+  const [kept, ...others] = readdirSync(own).filter((name) => name.startsWith("shared-"));
+  expect(others).toEqual([]);
+  expect(readFileSync(join(own, kept!, "log"), "utf8")).toBe("x");
+  rmSync(join(own, kept!), { recursive: true });
+  expect(await playwright({ a: body }).ended).toBe(0);
+  expect(left()).toEqual([]);
+});
+
+/** Waits for the whole number of a process, which ends with a line break. The file can be there
+ * before what is in it, and an empty one would read as 0: that means this process and its group. */
+async function readWorker(find: () => string | undefined): Promise<number> {
+  let worker: number | undefined;
+  const look = () => {
+    const file = find();
+    const text = file && existsSync(file) ? readFileSync(file, "utf8") : "";
+    const whole = /^([1-9]\d*)\n$/.exec(text)?.[1];
+    return (worker = whole ? Number(whole) : undefined);
+  };
+  // Playwright starts first, which takes seconds on a busy Mac.
+  await expect.poll(look, { timeout: 40_000 }).toBeDefined();
+  return worker!;
+}
+
+test("the number of a worker counts only once all of it is there", async () => {
+  const file = join(own, "worker");
+  let read: number | undefined;
+  const reading = readWorker(() => file).then((worker) => (read = worker));
+  for (const part of ["", "0\n", "-12\n", "12"]) {
+    writeFileSync(file, part);
+    await delay(300);
+    expect(read, JSON.stringify(part)).toBeUndefined();
+  }
+  writeFileSync(file, "1234\n");
+  expect(await reading).toBe(1234);
+});
+
 test("a run that is killed leaves the folder it was using", async () => {
   test.setTimeout(120_000);
   const { child, ended } = playwright({
     a: `test("hangs", async () => {
-          writeFileSync(temporaryFolder("cut-") + "/worker", String(process.pid));
+          writeFileSync(temporaryFolder("cut-") + "/worker", process.pid + "\\n");
           await new Promise(() => undefined);
         });`,
   });
   const cut = () => readdirSync(own).find((name) => name.startsWith("cut-"));
-  // Playwright starts first, which takes seconds on a busy Mac.
-  const started = () => cut() && existsSync(join(own, cut()!, "worker"));
-  await expect.poll(started, { timeout: 40_000 }).toBe(true);
-  const worker = Number(readFileSync(join(own, cut()!, "worker"), "utf8"));
-  child.kill("SIGKILL");
-  await ended;
+  const worker = await readWorker(() => cut() && join(own, cut()!, "worker"));
   const alive = () => {
     try {
       return process.kill(worker, 0);
@@ -250,14 +365,35 @@ test("a run that is killed leaves the folder it was using", async () => {
       return false;
     }
   };
-  await expect.poll(alive, { timeout: 40_000 }).toBe(false);
-  expect(cut()).toBeDefined();
+  try {
+    child.kill("SIGKILL");
+    await ended;
+    await expect.poll(alive, { timeout: 40_000 }).toBe(false);
+    expect(cut()).toBeDefined();
+  } finally {
+    if (alive()) process.kill(worker, "SIGKILL");
+  }
 });
 
-test("a test whose process ends in the middle leaves its folder", async () => {
-  const body = `test("ends", () => { temporaryFolder("cut-"); process.exit(0); });`;
-  await playwright({ a: body }).ended;
-  expect(left()).toEqual(["cut"]);
+test.describe("a process that ends in the middle leaves the folder", () => {
+  const wait = `await new Promise((done) => setTimeout(done, 20));`;
+  const ends: Record<string, string> = {
+    "in a test": `test("ends", () => { temporaryFolder("cut-"); process.exit(0); });`,
+    "in a hook after a test": `test.afterEach(() => process.exit(0));
+      test("ends", async () => { temporaryFolder("cut-"); ${wait} });`,
+    "in a hook after all tests": `test.afterAll(() => process.exit(0));
+      test("ends", async () => { temporaryFolder("cut-"); ${wait} });`,
+  };
+  for (const [name, body] of Object.entries(ends)) {
+    test(name, async () => {
+      await playwright({ a: body }).ended;
+      expect(left()).toEqual(["cut"]);
+    });
+  }
+  test("in a test of node --test", async () => {
+    const body = `test("ends", () => { temporaryFolder("cut-"); process.exit(0); });`;
+    expect(await nodeTest(body)).toEqual(["cut"]);
+  });
 });
 
 /** Runs one file with `node --test`. */
