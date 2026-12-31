@@ -287,9 +287,14 @@ function expectDraftId(value: unknown): string {
 
 export function expectNewThreadDraft(
   value: unknown,
-): StartThreadInput & { readonly draftId: string } {
+): StartThreadInput & { readonly draftId: string; readonly insteadOf?: string } {
   const input = expectStartThreadInput(value);
-  return { ...input, draftId: expectDraftId(input.draftId) };
+  const { insteadOf } = expectRecord(value, "input");
+  return {
+    ...input,
+    draftId: expectDraftId(input.draftId),
+    ...(insteadOf === undefined ? {} : { insteadOf: expectDraftId(insteadOf) }),
+  };
 }
 
 /** Flag values keyed by flag name; which names and types are valid is checked against the runtime in main. */

@@ -5,6 +5,7 @@ import type {
   CreateSessionOptions,
   ExtensionFlagValues,
   SessionConfig,
+  SessionMessageInput,
   SessionRef,
   SessionRunOutcome,
   SessionSnapshot,
@@ -52,13 +53,11 @@ type WorkspaceDriver = Pick<
 
 export interface WorkspaceOwnerHost {
   readonly driver: WorkspaceDriver;
-  /** Before exactly this message goes to its thread. Its draft goes once it has arrived there. */
   readonly markNewThreadSent: (
     draftId: string,
     thread: SessionRef,
-    text: string,
-    attachments: readonly ComposerAttachment[],
-  ) => Promise<void>;
+    message: SessionMessageInput,
+  ) => Promise<() => void>;
   readonly catalogStore: JsonCatalogStore;
   readonly worktreeManager: GitWorktreeManager;
   readonly worktreeRoot: string;

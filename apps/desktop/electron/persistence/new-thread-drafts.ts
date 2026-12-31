@@ -1,6 +1,6 @@
 /** First messages of threads that are not started yet, kept on this Mac until sent or cleared. */
 import { createHash, randomUUID } from "node:crypto";
-import { open, readdir, rename, rm } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver/types";
@@ -24,6 +24,18 @@ type Saved = Omit<StartThreadInput, "attachments"> & {
   readonly sentAs?: string;
 };
 
+/** A message as Pi gets it, with attached files in the words. */
+interface ForPi {
+  readonly text: string;
+  readonly images: readonly { readonly data: string; readonly mimeType: string }[];
+}
+interface Expected {
+  readonly id: string;
+  readonly message: ForPi;
+  /** Pi has it, but has not saved it yet. */
+  taken: boolean;
+}
+
 const UUID = "[\\da-f]{8}(?:-[\\da-f]{4}){3}-[\\da-f]{12}";
 const DRAFT = new RegExp(`^${UUID}$`);
 const REMOVED = new RegExp(`^${UUID}\\.${UUID}\\.removed$`);
@@ -42,11 +54,10 @@ export class NewThreadDrafts {
   private readonly starting = new Map<string, Promise<unknown>>();
   /** Sent in this run: a save that arrives late must not bring one back. */
   private readonly sent = new Set<string>();
+  /** Being started, but changed on the page since. If the start fails, only the newer one stays. */
+  private readonly replaced = new Set<string>();
   /** What each new thread is about to get, by session. */
-  private readonly expected = new Map<
-    string,
-    { readonly id: string; readonly text: string; readonly attachments: Attachments }
-  >();
+  private readonly expected = new Map<string, Expected>();
   /** Attachments that are not on disk yet. When that fails, the next save has to bring them. */
   private readonly waiting = new Map<string, { readonly in: string; readonly all: Attachments }>();
   /** The attachments' file that the draft on disk names. */
@@ -63,21 +74,28 @@ export class NewThreadDrafts {
 
   /** Resolves once it is on disk. One without text or attachments is removed. */
   async save(
-    draft: StartThreadInput & { readonly draftId: string },
+    {
+      attachments,
+      insteadOf,
+      ...rest
+    }: StartThreadInput & { readonly draftId: string; readonly insteadOf?: string },
     windowId: number,
   ): Promise<void> {
     await this.load();
-    const { attachments, ...rest } = draft;
-    const id = draft.draftId;
+    const id = rest.draftId;
     if (this.sent.has(id)) return;
-    this.show(id, windowId);
     const { attachmentsIn: before, unread } = this.drafts.get(id) ?? {};
     const attachmentsIn = !attachments
       ? before
       : attachments.length > 0
         ? `attachments-${randomUUID()}.json`
         : undefined;
-    if (!rest.prompt?.trim() && !attachmentsIn) return this.remove(id);
+    if (!rest.prompt?.trim() && !attachmentsIn) {
+      await this.remove(id);
+      if (insteadOf) await this.replace(insteadOf, windowId);
+      return;
+    }
+    this.show(id, windowId);
     const saved: Saved = {
       ...rest,
       savedAt: Date.now(),
@@ -87,6 +105,8 @@ export class NewThreadDrafts {
     if (attachments && attachmentsIn) this.waiting.set(id, { in: attachmentsIn, all: attachments });
     else if (attachments) this.waiting.delete(id);
     await this.change(saved);
+    // Not before the newer words are on disk.
+    if (insteadOf) await this.replace(insteadOf, windowId);
   }
 
   /**
@@ -119,33 +139,47 @@ export class NewThreadDrafts {
     const attachments = attachmentsIn
       ? await this.readAttachments(draft.draftId, attachmentsIn)
       : [];
+    // The window asked for another meanwhile, and shows that one.
+    if (this.shownIn.get(found.draftId) !== windowId) return undefined;
     return { ...draft, ...(attachments ? { attachments } : {}) };
   }
 
-  /** While its thread is being started, a draft is not offered to another page. */
+  /** Starts one thread for each draft. Meanwhile the draft is not offered to another page. */
   async whileStarting<T>(id: string | undefined, start: () => Promise<T>): Promise<T> {
     if (id === undefined) return start();
+    if (this.starting.has(id) || this.sent.has(id))
+      throw new Error("A thread was already started with this message.");
     const started = start();
     this.starting.set(id, started);
     try {
       return await started;
     } finally {
       this.starting.delete(id);
+      // Nothing is awaited in between, so no page can bring the older words back.
+      if (this.replaced.delete(id) && !this.sent.has(id))
+        await this.remove(id).catch(() => {
+          console.error(`[new-thread-drafts] ${id} stays: its older words could not be removed`);
+        });
     }
   }
 
-  /** Before exactly this goes to a new thread. The draft stays until it is on disk there. */
-  async markSent(
-    id: string,
-    sentTo: SessionRef,
-    text: string,
-    attachments: Attachments,
-  ): Promise<void> {
+  /**
+   * Before exactly this goes to a new thread. The draft stays until it is on disk there. Whoever
+   * sends it calls what this returns when that is over, for what comes later is another message.
+   */
+  async markSent(id: string, sentTo: SessionRef, message: ForPi): Promise<() => void> {
     this.sent.add(id);
-    this.expected.set(sentTo.sessionId, { id, text, attachments });
+    const expected = { id, message, taken: false };
+    this.expected.set(sentTo.sessionId, expected);
     await this.load();
     const { sentAs: _before, ...draft } = this.drafts.get(id) ?? {};
-    if ("draftId" in draft) await this.change({ ...draft, sentTo });
+    if ("draftId" in draft)
+      await this.change({ ...draft, sentTo }).catch(() => {
+        console.error(`[new-thread-drafts] ${id} could not be marked as sent`);
+      });
+    return () => {
+      if (this.expected.get(sentTo.sessionId) === expected) this.expected.delete(sentTo.sessionId);
+    };
   }
 
   /**
@@ -154,16 +188,20 @@ export class NewThreadDrafts {
    * noted before it does, and then looked for.
    */
   watch(pi: Pick<ExtensionAPI, "on">): void {
-    let taken: string | undefined;
-    pi.on("input", ({ text, images = [] }, ctx) => {
-      const sent = this.expected.get(ctx.sessionManager.getSessionId());
-      taken = sent && isSame(sent, text, images) ? sent.id : undefined;
+    pi.on("input", ({ text, images = [], source }, ctx) => {
+      const sessionId = ctx.sessionManager.getSessionId();
+      const sent = this.expected.get(sessionId);
+      if (!sent) return;
+      if (!sent.taken && isSame(sent.message, { text, images })) sent.taken = true;
+      // With a second one under way, nobody can tell which of them Pi saves next.
+      else if (sent.taken || source !== "extension") this.expected.delete(sessionId);
     });
     pi.on("message_end", async ({ message }, ctx) => {
-      if (message.role !== "user" || !taken) return;
-      const draft = this.drafts.get(taken);
-      taken = undefined;
-      this.expected.delete(ctx.sessionManager.getSessionId());
+      const sessionId = ctx.sessionManager.getSessionId();
+      const sent = this.expected.get(sessionId);
+      if (message.role !== "user" || !sent?.taken) return;
+      this.expected.delete(sessionId);
+      const draft = this.drafts.get(sent.id);
       if (!draft) return;
       await this.change({ ...draft, sentAs: fingerprint(message) }).catch(() => {
         console.error(`[new-thread-drafts] ${draft.draftId} stays: its message was not noted`);
@@ -205,13 +243,26 @@ export class NewThreadDrafts {
   }
 
   private async checkArrived(sessionId: string): Promise<void> {
-    for (const { draftId: id, sentTo, sentAs } of [...this.drafts.values()])
-      if (sentTo && sentAs && (!sessionId || sentTo.sessionId === sessionId))
-        try {
-          if (await isInFile(await this.fileOf(sentTo), sentAs)) await this.remove(id);
-        } catch {
-          console.error(`[new-thread-drafts] ${id} stays: it could not be looked for or removed`);
-        }
+    for (const draft of [...this.drafts.values()]) {
+      const { draftId: id, sentTo, sentAs } = draft;
+      if (!sentTo || !sentAs || (sessionId && sentTo.sessionId !== sessionId)) continue;
+      try {
+        if (!(await isInFile(await this.fileOf(sentTo), sentAs))) continue;
+        // It may have been changed since, or be on a page again. Then it is the person's.
+        const isOnPage = this.shownIn.has(id) && !this.sent.has(id);
+        if (this.drafts.get(id) === draft && !isOnPage) await this.remove(id);
+      } catch {
+        console.error(`[new-thread-drafts] ${id} stays: it could not be looked for or removed`);
+      }
+    }
+  }
+
+  /** What was started with other words. It stays if it was sent, or if another window shows it. */
+  private async replace(id: string, windowId: number): Promise<void> {
+    if (this.sent.has(id)) return;
+    if (this.starting.has(id)) this.replaced.add(id);
+    else if (this.drafts.has(id) && (this.shownIn.get(id) ?? windowId) === windowId)
+      await this.remove(id);
   }
 
   private async remove(id: string): Promise<void> {
@@ -220,22 +271,19 @@ export class NewThreadDrafts {
     this.waiting.delete(id);
     const folder = path.join(this.root, id);
     await this.write(id, async () => {
-      this.stored.delete(id);
       if (unread.length > 0) {
-        for (const name of await readdir(folder))
-          if (!unread.includes(name))
-            await rm(path.join(folder, name), { recursive: true, force: true });
-        return;
+        // They get a folder of their own, where nothing that happens to this id can reach them.
+        const apart = path.join(this.root, randomUUID());
+        await mkdir(apart);
+        for (const name of unread)
+          await renameIfThere(path.join(folder, name), path.join(apart, name));
+        // Only if nothing was there any more.
+        await rmdir(apart).catch(() => undefined);
       }
       // Renamed first: if the app ends in between, the next start knows that this one was to go.
       const removed = `${folder}.${randomUUID()}.removed`;
-      const isThere = await rename(folder, removed).then(
-        () => true,
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-          return false;
-        },
-      );
+      const isThere = await renameIfThere(folder, removed);
+      this.stored.delete(id);
       if (isThere) await rm(removed, { recursive: true, force: true });
     });
   }
@@ -284,7 +332,7 @@ export class NewThreadDrafts {
     } catch {
       console.error(`[new-thread-drafts] the attachments of ${id} cannot be read, and stay`);
       const draft = this.drafts.get(id);
-      if (draft && !draft.unread?.includes(name))
+      if (draft?.attachmentsIn === name && !draft.unread?.includes(name))
         await this.change({ ...draft, unread: [...(draft.unread ?? []), name] }).catch(() => {
           console.error(`[new-thread-drafts] ${id} could not be noted as such`);
         });
@@ -316,23 +364,25 @@ export class NewThreadDrafts {
   }
 }
 
-/** Whether Pi got exactly what was sent. The driver puts attached files into the words. */
-function isSame(
-  { text, attachments }: { readonly text: string; readonly attachments: Attachments },
-  given: string,
-  images: readonly { readonly data: string; readonly mimeType: string }[],
-): boolean {
-  const files = attachments.flatMap((each) => (each.kind === "file" ? [each.fsPath] : []));
-  const pictures = attachments.flatMap((each) => (each.kind === "file" ? [] : [each]));
+function isSame(sent: ForPi, { text, images }: ForPi): boolean {
   return (
-    (files.length > 0 ? given.endsWith(text) : given === text) &&
-    files.every((file) => given.includes(JSON.stringify(file))) &&
-    images.length === pictures.length &&
-    pictures.every(
+    text === sent.text &&
+    images.length === sent.images.length &&
+    sent.images.every(
       ({ data, mimeType }, index) =>
         images[index]?.data === data && images[index].mimeType === mimeType,
     )
   );
+}
+
+async function renameIfThere(from: string, to: string): Promise<boolean> {
+  try {
+    await rename(from, to);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 /** Of one message: its words and pictures as Pi saves them, and the moment Pi gave it. */

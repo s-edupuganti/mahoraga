@@ -12,6 +12,7 @@ import type {
 } from "../../contracts/desktop-state";
 import type { CreateWorktreeOptions } from "../platform/worktrees/worktree-manager";
 import type { WorkspaceOwnerHost } from "./app-store-workspace";
+import { toSessionAttachments } from "../application/app-store-utils";
 import { NEW_THREAD_PLACEHOLDER_TITLE } from "../conversation/thread-title-constants";
 
 /* ── Public methods ─────────────────────────────────────── */
@@ -188,12 +189,12 @@ export async function startThread(
       activeView: "threads",
     });
 
-    if (input.draftId) {
-      const sent = store.markNewThreadSent(input.draftId, session.ref, prompt, attachments);
-      await sent.catch(() => {
-        console.error(`[app-store-worktree] draft ${input.draftId} could not be marked as sent`);
-      });
-    }
+    const sendIsOver = input.draftId
+      ? await store.markNewThreadSent(input.draftId, session.ref, {
+          text: prompt,
+          attachments: toSessionAttachments(attachments),
+        })
+      : undefined;
 
     // Fire message in background — assistantDelta events flow through
     // handleSessionEvent → emit() and update React while on the thread view
@@ -202,6 +203,7 @@ export async function startThread(
         .sendMessageToSession(session.ref, prompt, attachments, {
           rollbackOptimisticMessageOnError: false,
         })
+        .finally(sendIsOver)
         .catch((error) => {
           void store.withError(error).catch((error: unknown) => {
             console.error("[app-store-worktree] withError failed", error);

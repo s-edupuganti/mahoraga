@@ -609,7 +609,7 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   persistComposerDraft: (input: { readonly target: SessionRef; readonly draft: string }) =>
     ipcRenderer.invoke(desktopIpc.persistComposerDraft, input) as Promise<void>,
-  saveNewThreadDraft: (draft: StartThreadInput) =>
+  saveNewThreadDraft: (draft: StartThreadInput & { readonly insteadOf?: string }) =>
     ipcRenderer.invoke(desktopIpc.saveNewThreadDraft, draft) as Promise<void>,
   takeNewThreadDraft: (from: { readonly rootWorkspaceId?: string; readonly onlyThere: boolean }) =>
     ipcRenderer.invoke(desktopIpc.takeNewThreadDraft, from) as Promise<

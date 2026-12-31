@@ -9,6 +9,7 @@ import { join, resolve, sep } from "node:path";
 import {
   applyHostUiRequestToExtensionUiState,
   type GenerateThreadTitleOptions,
+  injectFileAttachmentPreamble,
   isExtensionUiDialogRequest,
   PiSdkDriver,
   ProviderKeyRejectedError,
@@ -461,7 +462,11 @@ export class DesktopAppStore {
 
     this.workspaceOwner = createWorkspaceOwner({
       driver: this.driver,
-      markNewThreadSent: (...sent) => this.newThreadDrafts.markSent(...sent),
+      markNewThreadSent: (draftId, thread, { text, attachments = [] }) =>
+        this.newThreadDrafts.markSent(draftId, thread, {
+          text: injectFileAttachmentPreamble(text, attachments),
+          images: attachments.filter((each) => each.kind === "image"),
+        }),
       catalogStore: this.catalogStore,
       worktreeManager: this.worktreeManager,
       worktreeRoot: this.worktreeRoot,

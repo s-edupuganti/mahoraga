@@ -64,6 +64,7 @@ const thread = { workspaceId: "folder", sessionId: "thread" };
 
 interface Said {
   readonly text: string;
+  readonly source?: "interactive" | "extension";
   readonly images?: readonly { readonly type: "image"; data: string; mimeType: string }[];
 }
 /** What Pi does with a message: asks the handlers, may change it, and then appends it to its file. */
@@ -89,7 +90,7 @@ function pi(drafts: NewThreadDrafts, sessionId = thread.sessionId) {
         readonly change?: (given: Said) => Said;
       } = {},
     ) => {
-      await emit("input", said);
+      await emit("input", { source: "interactive", ...said });
       const { text, images = [] } = change(said);
       const message = {
         role: "user",
@@ -116,12 +117,54 @@ const imagesOf = (attachments: readonly ComposerAttachment[]) =>
       ? []
       : [{ type: "image" as const, data: each.data, mimeType: each.mimeType }],
   );
+/** As Pi gets it. The driver puts attached files before the words, with all that is known of them. */
+function given(text: string, attachments: readonly ComposerAttachment[]) {
+  const files = attachments
+    .filter(({ kind }) => kind === "file")
+    .map(({ id: _id, ...rest }) => rest);
+  return {
+    text: files.length > 0 ? `<files>${JSON.stringify(files)}</files>\n${text}` : text,
+    images: imagesOf(attachments),
+  };
+}
+const markSent = (
+  drafts: NewThreadDrafts,
+  draft: { draftId: string; prompt: string; attachments: readonly ComposerAttachment[] },
+  to = thread,
+) => drafts.markSent(draft.draftId, to, given(draft.prompt, draft.attachments));
 /** A draft that is kept and then sent to the thread. */
 async function sent(drafts: NewThreadDrafts, change: Partial<StartThreadInput> = {}) {
   const draft = written(change);
   await drafts.save(draft, FIRST);
-  await drafts.markSent(draft.draftId, thread, draft.prompt, draft.attachments);
+  await markSent(drafts, draft);
   return draft;
+}
+function gate() {
+  let open = () => {};
+  const wait = new Promise<void>((done) => (open = done));
+  return { open, wait };
+}
+/**
+ * A draft that arrived, although nobody could see that before the app was opened again. `look.file`
+ * says where its thread is.
+ */
+async function arrivedUnseen() {
+  const before = opened();
+  const draft = await sent(before, { attachments: [picture()] });
+  before.removeArrived = () => Promise.resolve();
+  await pi(before).say(given(SECRET, draft.attachments));
+  const look = { file: async (): Promise<string | undefined> => undefined };
+  return { draft, drafts: new NewThreadDrafts(home, () => look.file()), look };
+}
+/** Every draft that is there for an app that is opened now, each in a window of its own. */
+async function allKept() {
+  const drafts = opened();
+  const found: (string | undefined)[] = [];
+  for (let windowId = 100; ; windowId += 1) {
+    const next = await drafts.take({ onlyThere: false }, windowId, () => true);
+    if (!next) return found.sort();
+    found.push(next.prompt);
+  }
 }
 
 test("everything written for a new thread comes back after the app is opened again", async () => {
@@ -169,7 +212,7 @@ for (const how of ["cleared", "sent"] as const) {
     await drafts.save(draft, FIRST);
     const last = drafts.save({ ...draft, prompt: "The last of it" }, FIRST);
     if (how === "sent") {
-      await drafts.markSent(draft.draftId, thread, "The last of it", draft.attachments);
+      await markSent(drafts, { ...draft, prompt: "The last of it" });
       await pi(drafts).say({ text: "The last of it", images: imagesOf(draft.attachments) });
       await drafts.save(draft, FIRST);
     } else await drafts.save({ ...draft, prompt: " \n", attachments: [] }, FIRST);
@@ -226,6 +269,62 @@ test.describe("a sent message goes only when it is found in its thread", () => {
     await stays(drafts, draft);
   });
 
+  test("a later message with the same file is another message", async () => {
+    for (const [prompt, later] of [
+      ["Look at this", "And then: Look at this"],
+      ["", "Something else"],
+      ["", ""],
+    ] as const) {
+      for (const seen of [true, false]) {
+        const drafts = opened();
+        const draft = await sent(drafts, { prompt, attachments: [file] });
+        const thisPi = pi(drafts);
+        // Another extension answers it, after or before ours is asked.
+        if (seen) await thisPi.emit("input", { source: "interactive", ...given(prompt, [file]) });
+        const others = later === "" ? [file, { ...file, id: "more", name: "more.txt" }] : [file];
+        await thisPi.say(given(later, others));
+        await stays(drafts, draft);
+        await rm(root(), { recursive: true });
+        await rm(sessionFile(thread.sessionId));
+      }
+    }
+  });
+
+  test("files in another order are another message", async () => {
+    const more: ComposerAttachment = { ...file, id: "more", name: "more.txt" };
+    const drafts = opened();
+    const draft = await sent(drafts, { attachments: [file, more] });
+    await pi(drafts).say(given(SECRET, [more, file]));
+    await stays(drafts, draft);
+  });
+
+  test("once its own send is over, even the same words are another message", async () => {
+    const drafts = opened();
+    const draft = written({ attachments: [picture()] });
+    await drafts.save(draft, FIRST);
+    // An extension before ours answered it, so ours was never asked.
+    const isOver = await markSent(drafts, draft);
+    isOver();
+    await pi(drafts).say(same);
+    await stays(drafts, draft);
+  });
+
+  test("what an extension says meanwhile does not hide it, and is not taken for it", async () => {
+    const drafts = opened();
+    await sent(drafts, { attachments: [picture()] });
+    const thisPi = pi(drafts);
+    await thisPi.say({ text: "From an extension", source: "extension" });
+    expect(await onDisk()).not.toEqual([]);
+    await thisPi.say(same);
+    expect(await onDisk()).toEqual([]);
+
+    const draft = await sent(drafts, { attachments: [picture()] });
+    // Pi has it, and an extension puts something else in before Pi saves it.
+    await thisPi.emit("input", { source: "interactive", ...same });
+    await thisPi.say({ text: "In between", source: "extension" });
+    await stays(drafts, draft);
+  });
+
   test("half a line is no proof", async () => {
     const drafts = opened();
     const draft = await sent(drafts, { attachments: [picture()] });
@@ -238,16 +337,12 @@ test.describe("a sent message goes only when it is found in its thread", () => {
   test("words and pictures that Pi changed on the way are still found", async () => {
     const drafts = opened();
     await sent(drafts, { attachments: [picture(), file] });
-    const text = `<files>{"fsPath":${JSON.stringify("/gone/notes.txt")}}</files>\n${SECRET}`;
-    await pi(drafts).say(
-      { text, images: same.images },
-      {
-        change: (given) => ({
-          text: `${given.text}\n\n[Image: made smaller]`,
-          images: imagesOf([picture("smaller")]) as never,
-        }),
-      },
-    );
+    await pi(drafts).say(given(SECRET, [picture(), file]), {
+      change: (asked) => ({
+        text: `${asked.text}\n\n[Image: made smaller]`,
+        images: imagesOf([picture("smaller")]) as never,
+      }),
+    });
     expect(await onDisk()).toEqual([]);
   });
 
@@ -269,7 +364,7 @@ test.describe("a sent message goes only when it is found in its thread", () => {
     const again = opened();
     expect(await take(again)).toEqual(draft);
     const next = { ...thread, sessionId: "next" };
-    await again.markSent(draft.draftId, next, SECRET, draft.attachments);
+    await markSent(again, draft, next);
     const saved = await readFile(join(root(), draft.draftId, "draft.json"), "utf8");
     expect(saved).toContain('"next"');
     expect(saved).not.toContain("sentAs");
@@ -423,8 +518,16 @@ test("pictures that cannot be read are not passed over in silence, and stay", as
   await drafts.save({ ...words, prompt: "Only the words were changed" }, FIRST);
   await drafts.save({ ...draft, attachments: [picture("NEW")] }, FIRST);
   // Also when the app was opened again before the person clears it.
-  await opened().save({ ...draft, prompt: "", attachments: [] }, FIRST);
-  expect(await onDisk()).toEqual([draft.draftId, pictures]);
+  const again = opened();
+  const cleared = { ...draft, prompt: "", attachments: [] };
+  await again.save(cleared, FIRST);
+  // The page still has the same id, and writes and clears another message under it.
+  await again.save({ ...draft, prompt: "Another", attachments: [picture("LATER")] }, FIRST);
+  await again.save(cleared, FIRST);
+  await opened().settled();
+  const left = (await onDisk()).filter((name) => name.endsWith(".json"));
+  expect(left.map((name) => basename(name))).toEqual([basename(pictures)]);
+  expect(await readFile(join(root(), left[0]!), "utf8")).toBe(`["${SECRET}`);
   expect(logged.mock.calls.flatMap(({ arguments: given }) => given).join()).not.toContain(SECRET);
 });
 
@@ -456,7 +559,7 @@ test("a draft is with one window until that window closes or shows another", asy
   expect((await take(drafts, {}, [FIRST]))?.draftId).toBe(draft.draftId);
   // Asking again gives up the one it had, so a page that was loaded again finds it.
   expect((await take(drafts))?.draftId).toBe(draft.draftId);
-  await drafts.save(written({ prompt: "" }), FIRST);
+  await drafts.save(written({ prompt: "Another" }), FIRST);
   const other = await drafts.take({ onlyThere: false }, SECOND, () => true);
   expect(other?.draftId).toBe(draft.draftId);
 });
@@ -481,6 +584,141 @@ test("a message whose thread is being started is not offered again unless that f
   expect((await take(drafts))?.draftId).toBe(draft.draftId);
 });
 
+test("one message starts one thread, however often it is asked for", async () => {
+  const drafts = opened();
+  const draft = written();
+  await drafts.save(draft, FIRST);
+  const { open, wait } = gate();
+  let starts = 0;
+  const start = async () => {
+    starts += 1;
+    await wait;
+    await markSent(drafts, draft);
+    return "started";
+  };
+  const first = drafts.whileStarting(draft.draftId, start);
+  await expect(drafts.whileStarting(draft.draftId, start)).rejects.toThrow("already started");
+  expect(await take(drafts)).toBeUndefined();
+  open();
+  await expect(first).resolves.toBe("started");
+  await expect(drafts.whileStarting(draft.draftId, start)).rejects.toThrow("already started");
+  expect(starts).toBe(1);
+  expect(await allKept()).toEqual([SECRET]);
+});
+
+test.describe("a message that is changed while its thread is being started", () => {
+  const newer = () => written({ prompt: "Newer words", attachments: [picture()] });
+  const failed = (drafts: NewThreadDrafts, id: string, wait: Promise<void>) =>
+    drafts.whileStarting(id, async () => {
+      await wait;
+      throw new Error("No thread");
+    });
+
+  for (const saved of ["before", "after"] as const)
+    for (const how of ["changed", "cleared"] as const)
+      test(`only the newer one stays when that fails: ${how}, and saved ${saved} it does`, async () => {
+        const drafts = opened();
+        const old = written({ attachments: [picture("OLD")] });
+        await drafts.save(old, FIRST);
+        const { open, wait } = gate();
+        const start = failed(drafts, old.draftId, wait);
+        const cleared = { prompt: "", attachments: [] };
+        const change = { ...newer(), ...(how === "cleared" ? cleared : {}) };
+        const save = () => drafts.save({ ...change, insteadOf: old.draftId }, FIRST);
+        if (saved === "before") {
+          await save();
+          // It can still succeed, or the app can end, so nothing is given up yet.
+          expect(await allKept()).toEqual(how === "cleared" ? [SECRET] : ["Newer words", SECRET]);
+        }
+        open();
+        await expect(start).rejects.toThrow("No thread");
+        if (saved === "after") await save();
+        expect(await allKept()).toEqual(how === "cleared" ? [] : ["Newer words"]);
+      });
+
+  test("the older one stays until the newer one is on disk", async () => {
+    const drafts = opened();
+    const [old, change] = [written(), newer()];
+    await drafts.save(old, FIRST);
+    const rename = files.rename;
+    const full = mock.method(files, "rename", async (from: string, to: string) => {
+      if (to.includes(change.draftId)) throw new Error("No space left");
+      return rename(from, to);
+    });
+    const { open, wait } = gate();
+    const start = failed(drafts, old.draftId, wait);
+    const save = () => drafts.save({ ...change, insteadOf: old.draftId }, FIRST);
+    await expect(save()).rejects.toThrow("No space left");
+    open();
+    await expect(start).rejects.toThrow("No thread");
+    expect(await allKept()).toEqual([SECRET]);
+    full.mock.restore();
+    await save();
+    expect(await allKept()).toEqual(["Newer words"]);
+  });
+
+  test("the older one stays when it was sent, and when another window shows it", async () => {
+    const drafts = opened();
+    const old = await sent(drafts);
+    await drafts.save({ ...newer(), insteadOf: old.draftId }, FIRST);
+    expect(await allKept()).toEqual(["Newer words", SECRET]);
+
+    const again = opened();
+    const shown = await again.take({ onlyThere: false }, SECOND, () => true);
+    await again.save({ ...written({ prompt: "Third" }), insteadOf: shown!.draftId! }, FIRST);
+    expect(await allKept()).toEqual(["Newer words", "Third", SECRET]);
+  });
+});
+
+test("an arrival that was looked for earlier does not remove what was written since", async () => {
+  const { draft, drafts, look } = await arrivedUnseen();
+  expect(await take(drafts)).toEqual(draft);
+  const { open, wait } = gate();
+  look.file = async () => {
+    await wait;
+    return sessionFile(thread.sessionId);
+  };
+  const looking = drafts.removeArrived();
+  await drafts.save({ ...draft, prompt: "Newer words" }, FIRST);
+  // The window shows another one by now, so this one is on no page.
+  await drafts.save(written({ prompt: "Another", rootWorkspaceId: "other" }), FIRST);
+  open();
+  await looking;
+  expect(await take(opened(), { rootWorkspaceId: "folder" })).toEqual({
+    ...draft,
+    prompt: "Newer words",
+  });
+});
+
+test("a draft that is on a page stays whole, also when it turns out to have arrived", async () => {
+  const { draft, drafts, look } = await arrivedUnseen();
+  expect(await take(drafts)).toEqual(draft);
+  look.file = async () => sessionFile(thread.sessionId);
+  await drafts.settled();
+  // The page has the pictures from main, so it only brings the words.
+  const { attachments, ...words } = draft;
+  await drafts.save({ ...words, prompt: "Newer words" }, FIRST);
+  expect(await take(opened())).toEqual({ ...draft, prompt: "Newer words", attachments });
+});
+
+test("a window that asks twice gets only what it asked for last", async () => {
+  const drafts = opened();
+  const [one, two] = ["one", "two"].map((folder) =>
+    written({ rootWorkspaceId: folder, prompt: folder, attachments: [picture(folder)] }),
+  );
+  await drafts.save(one!, FIRST);
+  await drafts.save(two!, FIRST);
+  const [first, second] = await Promise.all([
+    take(drafts, { rootWorkspaceId: "one" }),
+    take(drafts, { rootWorkspaceId: "two" }),
+  ]);
+  expect(first).toBeUndefined();
+  expect(second).toEqual(two);
+  // So another window can have the first one, and only that.
+  expect(await drafts.take({ onlyThere: false }, SECOND, () => true)).toEqual(one);
+  expect(await allKept()).toEqual(["one", "two"]);
+});
+
 test("a very long first message is kept whole", async () => {
   const prompt = "0123456789".repeat(200_000);
   await opened().save(written({ prompt }), FIRST);
@@ -490,6 +728,9 @@ test("a very long first message is kept whole", async () => {
 test("an id that could name another folder is refused", () => {
   const good = written();
   expect(expectNewThreadDraft(good)).toMatchObject(good);
+  expect(expectNewThreadDraft({ ...good, insteadOf: good.draftId })).toMatchObject({
+    insteadOf: good.draftId,
+  });
   for (const id of [
     "../../elsewhere",
     "",
@@ -499,9 +740,11 @@ test("an id that could name another folder is refused", () => {
     undefined,
   ]) {
     expect(() => expectNewThreadDraft({ ...good, draftId: id }), String(id)).toThrow();
-    if (id !== undefined)
-      expect(() =>
-        expectStartThreadInput({ rootWorkspaceId: "x", environment: "local", draftId: id }),
-      ).toThrow();
+    if (id === undefined) continue;
+    expect(() => expectNewThreadDraft({ ...good, insteadOf: id }), String(id)).toThrow();
+    expect(
+      () => expectStartThreadInput({ rootWorkspaceId: "x", environment: "local", draftId: id }),
+      String(id),
+    ).toThrow();
   }
 });
