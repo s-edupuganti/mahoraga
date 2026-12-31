@@ -252,6 +252,256 @@ test("on a line with both, a shell runs only what it reads itself", () => {
   }
 });
 
+test("only the choices of a case are no commands, and what they or the word fill in is", () => {
+  for (const unknown of ["$(cat steps | sh)", "`cat steps | sh`", '"$(cat steps | bash)"']) {
+    for (const command of [
+      `case ${unknown} in bash) echo;; esac`,
+      `case ${unknown} in\n  # start\n  a|(zsh) echo;; esac`,
+      `case a in ${unknown}) echo;; esac`,
+      `case a in bash|${unknown}|zsh) echo;; esac`,
+      `case a in b) ;; sh|${unknown}) echo;; esac`,
+      `case a in bash) ${unknown};; zsh) echo;; esac`,
+    ]) {
+      expect.soft(reasons(command), command).toEqual([UNKNOWN]);
+    }
+  }
+  for (const [run, mark] of Object.entries(RISKY)) {
+    for (const command of [
+      `case $(${run}) in bash) echo;; esac`,
+      `case a in "$(${run})"|sh) echo;; esac`,
+      `case a in rm|mail) ${run};; esac`,
+      `case a in (rm) ls;; (mail) ${run};; esac`,
+      `case a in b) ;; esac\n${run}`,
+      `case a in esac; ${run}`,
+      `(case a in b) ${run};; esac)`,
+    ]) {
+      expect.soft(reasons(command), command).toEqual([mark]);
+    }
+  }
+  for (const command of [
+    "case $1 in rm|mail) echo;; (dd) echo;; esac",
+    "case $1\nin bash|zsh) echo;; esac",
+    "ls | (case $1 in bash|zsh) cat;; esac)",
+    "case $1 in if|{|case) echo;; esac; bash -l",
+  ]) {
+    expect.soft(reasons(command), command).toEqual([]);
+  }
+});
+
+test("a script in <(…) is unknown, wherever other input stands", () => {
+  for (const [input, text] of [
+    ["< /dev/null", ""],
+    ["<<< ls", ""],
+    ["<<'E'", "\nls\nE"],
+    ["< steps", ""],
+  ] as const) {
+    for (const command of [
+      `bash <(cat steps) ${input}${text}`,
+      `bash ${input} <(cat steps)${text}`,
+      `${input} bash <(cat steps)${text}`,
+      `bash -x ${input} -- <(cat steps) one${text}`,
+      // The last redirect counts, and this one is a redirect.
+      `bash ${input} < <(cat steps)${text}`,
+    ]) {
+      expect.soft(reasons(command), command).toEqual([UNKNOWN]);
+    }
+  }
+  for (const [run, mark] of Object.entries(RISKY)) {
+    for (const command of [
+      `bash <(cat <<'E'\n${run}\nE\n) < /dev/null`,
+      `bash < <(cat <<'E'\n${run}\nE\n)`,
+    ]) {
+      expect.soft(reasons(command), command).toEqual([mark, UNKNOWN]);
+    }
+    const sourced = `source <(cat <<'E'\n${run}\nE\n)`;
+    expect.soft(reasons(sourced), sourced).toEqual([mark]);
+    // It is a file for these, and what follows are their words.
+    for (const command of [`diff <(ls) ${run}`, `diff <(ls) <(ls -a) ${run}`]) {
+      expect.soft(reasons(command), command).toEqual([]);
+    }
+    expect.soft(reasons(`diff <(${run}) a`), run).toEqual([mark]);
+    expect.soft(reasons(`xargs -a <(ls) ${run}`), run).toEqual([mark]);
+  }
+  for (const command of ["bash 3< <(cat steps)", "bash -s <(cat steps)", "bash -n <(cat steps)"]) {
+    expect.soft(reasons(command), command).toEqual([]);
+  }
+  expect(reasons("bash --rcfile <(cat steps) -i")).toEqual([UNKNOWN]);
+});
+
+/** What can stand where a command is expected, and is only known when it runs. */
+const UNRESOLVED = [
+  "$STEPS",
+  '"$STEPS" one',
+  "${STEPS}",
+  "${STEPS##*/} one",
+  "${STEPS:-${OTHER/a/b}}",
+  '"$@"',
+  "$1",
+  "$DIR/$TOOL one",
+  "FOO=1 $STEPS",
+  "sudo $STEPS",
+  "exec $STEPS",
+  "$(cat steps)",
+  "`cat steps`",
+  "$(cat steps) one",
+];
+
+test("a command that is filled in is unknown anywhere in a script, and an argument is not", () => {
+  const places: readonly ((run: string) => string)[] = [
+    (run) => `x=$(${run})`,
+    (run) => run,
+    (run) => `cd app; ${run}`,
+    (run) => `cd app && ${run}`,
+    (run) => `cd app || ${run}`,
+    (run) => `cd app\n${run}\nls`,
+    (run) => `ls | ${run}`,
+    (run) => `(cd app; ${run})`,
+    (run) => `if ls; then ${run}; fi`,
+    (run) => `f() { ${run}; }; f`,
+    (run) => `function f { ${run}; }; f`,
+  ];
+  for (const run of UNRESOLVED) {
+    for (const [index, script] of places.map((place) => place(run)).entries()) {
+      const quoted = script.replace(/["$`]/g, "\\$&");
+      for (const command of [
+        `bash -c '${script}'`,
+        `bash -c "${quoted}"`,
+        // The shell outside runs a `$(…)` itself.
+        ...(index > 0 ? [`bash -c "${script.replaceAll('"', "")}"`] : []),
+        `ls; bash -lc '${script}' && ls`,
+        `eval 'cd app; ${script}'`,
+        `bash <<'E'\n${script}\nE`,
+      ]) {
+        expect.soft(reasons(command), command).toContain(UNKNOWN);
+      }
+    }
+    for (const script of [`echo ${run}`, `cd app; test -n ${run}`, `ls | grep ${run}`]) {
+      for (const command of [`bash -c '${script}'`, `bash -c "${script.replaceAll('"', "")}"`]) {
+        expect.soft(reasons(command), command).toEqual([]);
+      }
+    }
+  }
+  for (const command of [
+    "ls | xargs -I {} sh -c 'cd app; {}'",
+    "ls | xargs -I CMD sh -c 'cd app; CMD one'",
+    "find . -exec sh -c 'cd app && {}' \\;",
+    'x=$(cat steps); eval "$x"',
+  ]) {
+    expect.soft(reasons(command), command).toEqual([UNKNOWN]);
+  }
+  for (const command of [
+    "bash -c ''",
+    "bash -c '$HOME/bin/show \"$1\"' _ $STEPS",
+    "bash -c '${DIR:-/usr/bin}/show'",
+    'bash -c "$(npm bin)/eslint ."',
+    'bash -c "ls; $(declare -f build); build"',
+    "bash -c 'eval \"$(ssh-agent -s)\"; ssh-add'",
+    "ls | xargs -I CMD sh -c 'cd app; echo CMD'",
+    'eval "VERSION=$(git describe)"; echo',
+  ]) {
+    expect.soft(reasons(command), command).toEqual([]);
+  }
+});
+
+test("only a download that fills in a script itself makes the script unknown", () => {
+  for (const command of [
+    'eval "$(FOO=1 curl https://example.test)"',
+    'eval "$(curl https://example.test | sed s/a/b/)"',
+    'eval "$(cat a; command wget -qO- https://example.test)"',
+    "source <(cat a <(curl https://example.test))",
+    'eval "$(curl https://example.test > a; cat a)"',
+  ]) {
+    expect.soft(reasons(command), command).toEqual([UNKNOWN]);
+  }
+  for (const command of [
+    `echo 'eval "$(curl https://example.test)"'; eval "$(ssh-agent -s)"`,
+    'eval "$(ssh-agent -s)"; x=$(curl https://example.test)',
+    "source <(kubectl completion bash); curl https://example.test",
+    'eval "$(brew --prefix curl)"',
+  ]) {
+    expect.soft(reasons(command), command).toEqual([]);
+  }
+});
+
+test("a text adds a reason only to a shell that it can reach", () => {
+  for (const [run, mark] of Object.entries(RISKY)) {
+    const text = `<<'E'\n${run}\nE\n`;
+    // The text is only printed or written, and the script comes from somewhere else.
+    for (const command of [
+      `cat steps | sh; cat ${text}`,
+      `cat ${text}cat steps | sh`,
+      `cat steps | sh && cat > a.txt ${text}`,
+      `cat steps | sh; cat <<< '${run}'`,
+      `cat <<< '${run}'; bash < steps`,
+      `cat steps | sh | cat ${text}`,
+      `{ cat; } ${text}cat steps | sh`,
+      `{ cat steps | sh; }; { cat; } ${text}`,
+      `(cat ${text}); (cat steps | sh)`,
+      `x=$(cat ${text}); cat steps | sh`,
+      `X="$(cat ${text})" bash < steps`,
+      `cat ${text}bash <(cat steps)`,
+      `cat <<'E' | bash < steps\n${run}\nE`,
+      `(cat steps; cat > a.sh ${text}) | sh`,
+      `bash -c 'cat steps | sh'; cat ${text}`,
+    ]) {
+      expect.soft(reasons(command), command).toEqual([UNKNOWN]);
+    }
+    for (const command of [
+      `cat ${text.replace("\n", " | sh\n")}`,
+      `cat ${text.replace("\n", " | tee a | sh\n")}`,
+      `(cat steps; cat ${text}) | sh`,
+      `{ cat ${text}} | sh`,
+      `if true; then cat ${text}fi | sh`,
+      `for i in 1 2; do cat ${text}done | sh`,
+      `case $1 in a) cat ${text};; esac | sh`,
+      `echo "$(cat ${text}ls)" | sh`,
+      `while read -r l; do echo "$l" | sh; done ${text}`,
+      `cat ${text.replace("\n", " | tee >(sh)\n")}`,
+      `cat > >(sh) ${text}`,
+      `cat ${text.replace("\n", " | bash -c 'cd app; sh'\n")}`,
+      `cat ${text.replace("\n", " | if true; then ls; sh; fi\n")}`,
+      `{ { ls; sh; }; } ${text}`,
+      `bash <<< "$(cat ${text}cat steps)"`,
+    ]) {
+      expect.soft(reasons(command), command).toEqual([mark, UNKNOWN]);
+    }
+  }
+});
+
+test("only what a group is given reaches the shells in it", () => {
+  for (const command of [
+    "{ cat; } < a.txt; bash -l",
+    "while read -r l; do echo $l; done < a.txt; bash -l",
+    "bash -l; { cat; } < a.txt",
+    "ls | while read -r l; do echo $l; done; bash -l",
+    "(exec < a.txt; cat); bash -l",
+    "bash -l; exec < a.txt",
+    "< a.txt; bash -l",
+    "if ls; then bash -l; fi; { cat; } < a.txt",
+  ]) {
+    expect.soft(reasons(command), command).toEqual([]);
+  }
+  for (const command of [
+    "{ ls; { cd app; sh; }; } < steps",
+    "if ls; then if ls; then sh; fi; fi < steps",
+    "while true; do case a in a) sh;; esac; done < steps",
+    "(case a in a) cd app; sh;; esac) < steps",
+    "cat steps | (case a in a) cd app; sh;; esac)",
+    '{ echo "$(sh)"; } < steps',
+    "for i in $(sh); do ls; done < steps",
+    "time -p { sh; } < steps",
+    "if ls; then exec < steps; fi; sh",
+    "while true; do sh; exec < steps; done",
+    "{ exec < steps; }; ls; sh",
+    // Nobody can tell which call the input is for.
+    "f() { sh; }; { f; } < steps",
+    "f() (sh); cat steps | while true; do f; done",
+    "function f { sh; }; exec < steps; f",
+  ]) {
+    expect.soft(reasons(command), command).toEqual([UNKNOWN]);
+  }
+});
+
 test("a click in the text of a shell counts as a click", () => {
   const click = `osascript -e 'tell application "System Events" to keystroke "a"'`;
   expect(shellScreenKind(`bash <<'EOF'\n${click}\nEOF`)).toBe("drive");

@@ -7,7 +7,13 @@ import {
   screenModeOf,
   screenToolName,
 } from "./screen-tools";
-import { readShellLine, shellTexts, type ShellStep } from "./shell-commands";
+import {
+  PROCESS_FILE,
+  shellSteps,
+  shellTexts,
+  type ShellSource,
+  type ShellStep,
+} from "./shell-commands";
 import { commandScreenUse } from "./shell-screen";
 import type { TimelineToolCall } from "./timeline-types";
 import { surfaceOf } from "./tool-surface";
@@ -41,33 +47,36 @@ const ASKED_ONCE: ReadonlySet<string> = new Set([
 const SHELL_KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
 const STANDARD_INPUT = /^\/dev\/(?:stdin|fd\/0)$/;
-/** A script of which nothing is on the line: `"$(cat steps)"`, `$STEPS`, or the `{}` of `xargs`. */
-const FILLED_IN = /^\s*"?(?:\$(?:\w+|[@*]|\{[^}]*\})|\{\})?"?\s*$/;
-/**
- * `bash|zsh)` in a `case` reads like two commands and is none. It can have quotes in it, and a
- * comment before it.
- */
-const CASE_CHOICE =
-  /(?:\bcase\s[^\n;]{0,200}?\sin|;[;&]&?)(?:\s|#[^\n]*\n)*\(?(?:[^\s'"`\\$();&|<>#]|'[^'\n]*'|"[^"\n]*")+(?:\s*\|\s*(?:[^\s'"`\\$();&|<>#]|'[^'\n]*'|"[^"\n]*")+)*\s*\)/g;
+/** A command that is only known when it runs: `$STEPS`, `$(…)`, or the `{}` of `xargs`. */
+const UNRESOLVED = /^(?:\$|\{\})/;
+const PYTHON_DELETE = /\b(?:rmtree|unlink|remove|rmdir|removedirs)\s*\(/;
+const APPLESCRIPT_SEND = /(?:^\s*|\b(?:to|then)\s+|\.)send\b/im;
 /** Nobody nests shells deeper than this. */
 const MAX_DEPTH = 20;
 
-/** A shell line, and what the command in question can read there. */
+/** A shell line, and the command in question with what it can read there. */
 interface Line {
-  readonly text: string;
   readonly depth: number;
-  /** What the command reads itself, or what the shell around it reads. */
-  readonly input: ShellStep["input"];
-  /** Whether it can get other input. Pi itself gives a line none. */
-  readonly isFed: boolean;
-  /** Whether a shell reads all of this as its input. A command that is filled in there is unknown. */
-  readonly isInput: boolean;
-  /** Whether it has `eval "$(curl …)"` or `source <(curl …)`. */
-  readonly runsDownload: boolean;
-  /** What the texts of all heredocs and `<<<` on it do, when a shell runs them. */
-  readonly givenReasons: () => Args;
+  /** Whether a shell runs all of this as a script. A command that is filled in there is unknown. */
+  readonly isScript: boolean;
   /** How many characters of scripts in scripts may still be read. What is beyond is unknown. */
   readonly budget: { spare: number };
+  /** All text on it. */
+  readonly texts: () => Args;
+  readonly hasPythonDelete: () => boolean;
+  /** What a shell does that reads this text as its input. */
+  readonly inputReasons: (script: string) => Args;
+  /** What the texts do that come from here. Each is only told once for a line. */
+  readonly sourceReasons: (source: ShellSource) => Args;
+  /** Whether what comes from here can be a download. Also only told once. */
+  readonly isDownload: (source: ShellSource) => boolean;
+  /** What the command reads, or the shell around it: null when unknown, undefined when nothing. */
+  readonly input: ShellStep["input"];
+  /** What the texts do that can be in an unknown input. */
+  readonly unknownInputReasons: () => Args;
+  /** The words of the command as scripts, and what fills them in. Its arguments are the last ones. */
+  readonly scripts: Args;
+  readonly fills: ShellStep["fills"];
 }
 
 /** Commands that run the command after them, with their options that take a value. */
@@ -233,6 +242,45 @@ function ghReason(args: Args): string | undefined {
   return verb !== undefined && GH_CHANGES.has(verb) ? "Changes something on GitHub" : undefined;
 }
 
+/** The words as scripts, with `$()` for what is not known. */
+function scriptsOf(args: Args, { scripts }: Line): Args {
+  return scripts.slice(scripts.length - args.length);
+}
+
+/** What fills in the words, if anything does. */
+function fillsOf(args: Args, { fills, scripts }: Line): readonly ShellSource[] {
+  return args.flatMap((_, at) => fills[scripts.length - args.length + at] ?? []);
+}
+
+/** The name of a command without its folder. A `/` inside `${…}` does not end a folder. */
+function commandName(word: string): string {
+  let start = 0;
+  let open = 0;
+  for (const { 0: part, index } of word.matchAll(/\$\{|\}|\//g)) {
+    if (part === "${") open += 1;
+    else if (part === "}") open = Math.max(0, open - 1);
+    else if (open === 0) start = index + 1;
+  }
+  return word.slice(start);
+}
+
+/** Where the command starts, after words such as `then` and values such as `A=1`. */
+function commandStart(words: Args): number {
+  return words.findIndex((word) => !SHELL_KEYWORDS.has(word) && !/^\w+\+?=/.test(word));
+}
+
+/** Whether a command loads something from the internet. */
+function loads(words: Args): boolean {
+  const [name = "", ...args] = words.slice(commandStart(words)).map(commandName);
+  const isLoader = (word: string) => word === "curl" || word === "wget";
+  return isLoader(name) || (Object.hasOwn(WRAPPERS, name) && args.some(isLoader));
+}
+
+/** `source <(…)` and `eval "$(…)"` set up many tools, so only a download is judged. */
+function setupReasons(sources: readonly ShellSource[], line: Line): Args {
+  return sources.some(line.isDownload) ? [UNKNOWN_SCRIPT] : [];
+}
+
 function wrappedReason(name: string, args: Args, line: Line): string | undefined {
   if (name === "command" && hasFlag(args, "vV")) return undefined;
   const rest = skipOptions(args, WRAPPERS[name] ?? []);
@@ -242,7 +290,10 @@ function wrappedReason(name: string, args: Args, line: Line): string | undefined
     // What it reads becomes words of the command, so a shell in it gets scripts of any name.
     const filled = args.find((arg) => /^-I./.test(arg))?.slice(2) ?? optionValue(args, "-I", "-J");
     const words = rest.map((word) => (word === filled ? "{}" : word));
-    return commandReason(words, { ...inner, input: null });
+    const scripts = filled
+      ? line.scripts.map((script) => script.replaceAll(filled, "{}"))
+      : line.scripts;
+    return commandReason(words, { ...inner, scripts, input: null, unknownInputReasons: () => [] });
   }
   const reason = isShell
     ? shellReason([], line)
@@ -251,7 +302,7 @@ function wrappedReason(name: string, args: Args, line: Line): string | undefined
 }
 
 function screenUseReason(name: string, args: Args, line: Line): string | undefined {
-  const use = commandScreenUse(name, args, () => shellTexts(line.text));
+  const use = commandScreenUse(name, args, line.texts);
   return use && (use === "acts" ? ACTS_IN_APP : CAPTURES_SCREEN);
 }
 
@@ -266,7 +317,10 @@ function shellReason(args: Args, line: Line): string | undefined {
     if (option === "--version" || option === "--help") return undefined;
     if (option.startsWith("--")) {
       if (option === "--noexec") syntaxOnly = true;
-      if (option === "--rcfile" || option === "--init-file") at++;
+      if (option === "--rcfile" || option === "--init-file") {
+        at++;
+        if (args[at] === PROCESS_FILE) return UNKNOWN_SCRIPT;
+      }
       continue;
     }
     if (option.includes("n")) syntaxOnly = option.startsWith("-");
@@ -276,35 +330,32 @@ function shellReason(args: Args, line: Line): string | undefined {
     at += option.replace(/[^oO]/g, "").length;
   }
   if (args[at] === "-" || args[at] === "--") at++;
-  const script = args[at];
-  // A script that can be read is checked, whatever other options say.
-  if (hasCommands && !FILLED_IN.test(script ?? "")) return joined(bashReasons(script ?? "", line));
+  // A script on the line is checked, whatever other options say.
+  if (hasCommands) {
+    const script = scriptsOf(args, line)[at];
+    if (script === undefined) return UNKNOWN_SCRIPT;
+    return joined(bashReasons(script, { ...line, isScript: true }));
+  }
   if (syntaxOnly) return undefined;
-  if (hasCommands) return UNKNOWN_SCRIPT;
-  if (!readsInput && script !== undefined && !STANDARD_INPUT.test(script)) return UNKNOWN_SCRIPT;
-  return joined(inputReasons(line));
+  const file = args[at];
+  if (!readsInput && file !== undefined && !STANDARD_INPUT.test(file)) {
+    const fills = file === PROCESS_FILE ? fillsOf(args.slice(at), line).slice(0, 1) : [];
+    return joined([...fills.flatMap(line.sourceReasons), UNKNOWN_SCRIPT]);
+  }
+  return joined(shellInputReasons(line));
 }
 
 /** What a shell does that takes its commands from its input. */
-function inputReasons(line: Line): Args {
-  const { input, isFed, givenReasons } = line;
-  if (typeof input === "string") return bashReasons(input, asInput(line));
-  if (input === undefined && !isFed) return [];
-  // It comes from somewhere else, which can also be one of the texts on the line.
-  return [...givenReasons(), UNKNOWN_SCRIPT];
+function shellInputReasons({ input, inputReasons, unknownInputReasons }: Line): Args {
+  if (typeof input === "string") return inputReasons(input);
+  if (input === undefined) return [];
+  return [...unknownInputReasons().filter((reason) => reason !== UNKNOWN_SCRIPT), UNKNOWN_SCRIPT];
 }
 
-/** For a script that a shell reads. Another shell in it would go on reading, so that is unknown. */
-function asInput(line: Line): Line {
-  return { ...line, input: null, isInput: true };
-}
-
-function pythonReason(args: Args, { text: line }: Line): string | undefined {
+function pythonReason(args: Args, line: Line): string | undefined {
   const inline = optionValue(args, "-c");
-  const scripts = inline === undefined && line.includes("<<") ? shellTexts(line) : [inline ?? ""];
-  return scripts.some((text) => /\b(?:rmtree|unlink|remove|rmdir|removedirs)\s*\(/.test(text))
-    ? "May delete files from Python"
-    : undefined;
+  const isDelete = inline === undefined ? line.hasPythonDelete() : PYTHON_DELETE.test(inline);
+  return isDelete ? "May delete files from Python" : undefined;
 }
 
 function deploymentReason(name: string, args: Args): string | undefined {
@@ -346,13 +397,15 @@ function deploymentReason(name: string, args: Args): string | undefined {
   }
 }
 
-/** `line` is the whole shell line the command is in. */
+/** `words` are the last words of the command that `line` is about, or all. */
 function commandReason(words: Args, line: Line): string | undefined {
-  const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word) && !/^\w+\+?=/.test(word));
+  const start = commandStart(words);
   if (start === -1) return undefined;
   if (line.depth > MAX_DEPTH) return UNKNOWN_SCRIPT;
-  const name = (words[start] ?? "").replace(/^.*\//, "");
-  if (line.isInput && /^(?:\$|$)/.test(name)) return UNKNOWN_SCRIPT;
+  if (line.isScript && UNRESOLVED.test(commandName(scriptsOf(words, line)[start] ?? ""))) {
+    return UNKNOWN_SCRIPT;
+  }
+  const name = commandName(words[start] ?? "");
   const args = words.slice(start + 1);
   if (Object.hasOwn(WRAPPERS, name)) return wrappedReason(name, args, line);
   if (SHELLS.has(name)) return shellReason(args, line);
@@ -365,15 +418,19 @@ function commandReason(words: Args, line: Line): string | undefined {
     case "shred":
       return DELETES_FILES;
     case "eval": {
-      const script = args.join(" ");
-      if (script.trim()) return joined(bashReasons(script, line));
-      // `eval "$(…)"` and `source <(…)` set up many tools, so only a download is judged.
-      return line.runsDownload ? UNKNOWN_SCRIPT : undefined;
+      const script = scriptsOf(args, line).join(" ");
+      if (!script.replaceAll("$()", "").trim()) {
+        return joined(setupReasons(fillsOf(args, line), line));
+      }
+      return joined(bashReasons(script, { ...line, isScript: true }));
     }
     case "source":
-    case ".":
-      if (args[0] === undefined) return line.runsDownload ? UNKNOWN_SCRIPT : undefined;
-      return STANDARD_INPUT.test(args[0]) ? shellReason([], line) : undefined;
+    case ".": {
+      if (STANDARD_INPUT.test(args[0] ?? "")) return shellReason([], line);
+      if (args[0] !== PROCESS_FILE) return undefined;
+      const fills = fillsOf(args, line).slice(0, 1);
+      return joined([...fills.flatMap(line.sourceReasons), ...setupReasons(fills, line)]);
+    }
     case "git":
       return gitReason(args);
     case "find":
@@ -403,8 +460,8 @@ function commandReason(words: Args, line: Line): string | undefined {
       const use = screenUseReason(name, args, line);
       const scripts = args.includes("-e")
         ? args.filter((_, i) => args[i - 1] === "-e")
-        : shellTexts(line.text);
-      return scripts.some((text) => /(?:^\s*|\b(?:to|then)\s+|\.)send\b/im.test(text))
+        : line.texts();
+      return scripts.some((text) => APPLESCRIPT_SEND.test(text))
         ? joined(use ? [use, SENDS_MESSAGE] : [SENDS_MESSAGE])
         : use;
     }
@@ -450,6 +507,29 @@ function joined(reasons: Args): string | undefined {
   return reasons.length > 0 ? reasons.join("; ") : undefined;
 }
 
+/** Makes it when it is first asked for, and only then. */
+function once<T>(make: () => T): () => T {
+  let made: { readonly value: T } | undefined;
+  return () => (made ??= { value: make() }).value;
+}
+
+/** Everything that comes through `source` and was not `seen` yet, but nothing through a `barrier`. */
+function follow(
+  source: ShellSource,
+  seen: Set<ShellSource>,
+  barrier: (source: ShellSource) => boolean = () => false,
+): readonly ShellSource[] {
+  const found: ShellSource[] = [];
+  const next = [source];
+  for (let one = next.pop(); one; one = next.pop()) {
+    if (seen.has(one) || barrier(one)) continue;
+    seen.add(one);
+    found.push(one);
+    for (const part of one.from) if (typeof part !== "string") next.push(part);
+  }
+  return found;
+}
+
 /** `outer` is the line that starts this one, as `bash -c` does. */
 function bashReasons(command: string, outer?: Line): Args {
   const depth = (outer?.depth ?? 0) + 1;
@@ -457,27 +537,42 @@ function bashReasons(command: string, outer?: Line): Args {
   const budget = outer?.budget ?? { spare: 40 * command.length };
   budget.spare -= command.length;
   if (depth > MAX_DEPTH || budget.spare < 0) return [UNKNOWN_SCRIPT];
-  const text = command.replace(CASE_CHOICE, (choice) => choice.replace(/\b(?:ba|z|da)?sh\b/g, "*"));
-  const { steps, given, isFed } = readShellLine(text);
-  let ofGiven: Args | undefined;
+  const inputs = new Map<string, Args>();
+  const told = new Set<ShellSource>();
+  const toldLoads = new Set<ShellSource>();
+  const texts = once(() => shellTexts(command));
   const line: Line = {
-    text,
-    depth,
-    budget,
+    ...{ depth, budget, texts, scripts: [], fills: [] },
+    isScript: outer?.isScript ?? false,
     input: outer?.input,
-    isFed: isFed || (outer?.isFed ?? false),
-    isInput: outer?.isInput ?? false,
-    runsDownload:
-      /(?:\beval[\s\\]+"?(?:\$\(|`)|(?:\bsource|\.)[\s\\]+<\()[\s\\]*(?:[\w./]*\/)?(?:curl|wget)\b/.test(
-        text,
-      ),
-    givenReasons: () => (ofGiven ??= given.flatMap((part) => bashReasons(part, asInput(line)))),
+    unknownInputReasons: outer?.unknownInputReasons ?? (() => []),
+    hasPythonDelete: once(
+      () => command.includes("<<") && texts().some((text) => PYTHON_DELETE.test(text)),
+    ),
+    inputReasons: (script) => {
+      // Another shell in it would go on reading, so that is unknown.
+      const rest = { input: null, unknownInputReasons: () => [] };
+      const reasons =
+        inputs.get(script) ?? bashReasons(script, { ...line, ...rest, isScript: true });
+      inputs.set(script, reasons);
+      return reasons;
+    },
+    sourceReasons: (source) => {
+      const given = follow(source, told, ({ isWritten = false }) => isWritten);
+      const reasons = given.flatMap(({ from }) =>
+        from.flatMap((part) => (typeof part === "string" ? line.inputReasons(part) : [])),
+      );
+      return [...new Set(reasons)];
+    },
+    isDownload: (source) => follow(source, toldLoads).some(({ words }) => words && loads(words)),
   };
-  const reasons = steps.flatMap(({ words, input, isPiped }) => {
+  const reasons = shellSteps(command).flatMap((step) => {
+    if (step.isChoice) return [];
+    const { words, scripts, fills, input, source } = step;
     // What the shell around it reads only gets here if nothing on this line comes first.
-    const isOwn = input !== undefined || isPiped || isFed;
-    const step = { ...line, isFed: line.isFed || isPiped, input: isOwn ? input : line.input };
-    return commandReason(words, step)?.split("; ") ?? [];
+    const own = { input, unknownInputReasons: () => line.sourceReasons(source) };
+    const inLine = { ...line, scripts, fills, ...(input === undefined ? {} : own) };
+    return commandReason(words, inLine)?.split("; ") ?? [];
   });
   return [...new Set(reasons)];
 }

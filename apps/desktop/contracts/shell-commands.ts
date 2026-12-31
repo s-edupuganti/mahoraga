@@ -16,15 +16,32 @@ const SUBSTITUTION = /\$(?:\\\n)*\(/y;
 const PROCESS = /[<>](?:\\\n)*\(/y;
 /** An end word that bash reads in another way than it is written here. */
 const UNKNOWN_END_WORD = /`|\$[([]|\$\{(?!\w+\})|\$'[^'\\]*\\/;
+/** A redirect after which a command writes to a file, and no longer prints. */
+const TO_FILE = /^(?:1?>[>|]?|&>>?)$/;
 /** What bash 3 sees when it looks for the end of a bracket. */
 const BRACKET_PART = /\\[^]|'[^']*'|"[^"\\]*(?:\\[^][^"\\]*)*"|[[\]}]|[^\\'"[\]}]+/y;
 /** Unquoted text that bash turns into other words, or that starts a nested shell. */
 const EXPANSION = /[`$()]|\{(?![\w-]{0,999}\}[^\s,'"\\]{0,999}(?:\s|$))|[^\S \t\n]/y;
 /** Inside double quotes, a `$` before one of these stands for itself. */
 const EXPANSION_IN_QUOTES = /`|\$(?!["\s|)])/y;
-/** A redirect after one of these is for the whole group, and after `exec` for all that follows. */
-const GROUP_END = /^(?:[)}]|done|fi|esac|exec)$/;
-const GROUP_START = /^(?:\{|if|while|until|for|select|case)$/;
+/** The words that start a group of commands, each with the one that ends it. */
+const GROUP_ENDS: ReadonlyMap<string, string> = new Map([
+  ...(["while", "until", "for", "select"] as const).map((word) => [word, "done"] as const),
+  ...([
+    ["{", "}"],
+    ["if", "fi"],
+    ["case", "esac"],
+  ] as const),
+]);
+const ENDS_GROUP: ReadonlySet<string> = new Set(GROUP_ENDS.values());
+/** After one of these, the next word is still where a command can start. */
+const BEFORE_COMMAND = /^(?:[{}!]|if|while|until|then|else|elif|do|done|fi|esac|time)$/;
+/** What prints the functions that the line defines, and these are read where they stand. */
+const PRINTS_FUNCTIONS = /^(?:declare|typeset) -f\b/;
+/** What bash puts in the place of a `<(…)`. */
+export const PROCESS_FILE = "/dev/fd/63";
+/** Stands in a word for what is filled in there and not known. No command line can hold it. */
+const FILLED_IN = "\0";
 const ANSI_ESCAPE =
   /\\(?:([0-7]{1,3})|x([\dA-Fa-f]{1,2})|u([\dA-Fa-f]{1,4})|U([\dA-Fa-f]{1,8})|c([^])|([^]))/g;
 const ANSI_LETTERS: Readonly<Record<string, string>> = {
@@ -36,38 +53,76 @@ const MAX_DEPTH = 40;
 
 type Commands = readonly (readonly string[])[];
 
-/** A simple command, and what it reads itself. */
-export interface ShellStep {
+/** Where text comes from: the redirects of a command, a pipe, a group, or what a command prints. */
+export interface ShellSource {
+  /** The texts of heredocs and `<<<` that stand here, and the sources that go through here. */
+  readonly from: readonly (string | ShellSource)[];
+  /** The words of the command that prints it, if one does. */
+  readonly words?: readonly string[];
+  /** Whether what it prints goes to a file and not on. */
+  readonly isWritten?: boolean;
+}
+
+/** A simple command, with its own words and its own input. */
+export interface ShellStep extends ShellSource {
   readonly words: readonly string[];
-  /** The text of a heredoc or a `<<<`; null when it is not on the line, as the text of a file. */
+  /** The same words for a shell that takes one as a script: `$()` is for what is not known. */
+  readonly scripts: readonly string[];
+  /** What fills in the word at the same place, if a `$(…)` or `<(…)` does. */
+  readonly fills: readonly (ShellSource | undefined)[];
+  /** The text it reads; null when that is not known, and undefined when it is given none. */
   readonly input?: string | null;
-  /** Whether it stands behind a pipe, and reads what comes through unless it has its own input. */
-  readonly isPiped: boolean;
+  /** Where its input can come from. */
+  readonly source: ShellSource;
+  /** Whether it is no command but a choice of a `case`, as `a` in `case $x in a)`. */
+  readonly isChoice?: boolean;
 }
 
-export interface ShellLine {
-  readonly steps: readonly ShellStep[];
-  /** The texts of all heredocs and `<<<`. */
-  readonly given: readonly string[];
-  /** Whether a whole group on it gets input, which any of the steps may read. */
-  readonly isFed: boolean;
+interface Source extends ShellSource {
+  readonly from: (string | Source)[];
+  /** Whether a command that reads from here gets something. */
+  isFed?: boolean;
+  isWritten?: boolean;
 }
 
-interface Step {
+interface Step extends Source {
   readonly words: string[];
-  readonly isPiped: boolean;
+  scripts: string[];
+  readonly fills: (Source | undefined)[];
+  /** What fills in the word that is read now. */
+  fill?: Source | undefined;
   input?: string | null;
   /** The heredoc its input comes from, unless another redirect follows. */
   heredoc?: Heredoc | undefined;
+  readonly source: Source;
+  /** What it reads unless a redirect gives it something else. */
+  readsFrom: Source;
+  /** The group that ended right before it, which its redirects are for. */
+  ended?: Group | undefined;
+  /** Whether only words such as `then` stand before the word that is read now. */
+  isAtStart: boolean;
+  /** At which word a `case` starts. */
+  caseAt?: number;
+  isChoice?: boolean;
+}
+
+/** Commands that read the same input, and what they print together. */
+interface Group {
+  readonly reads: Source;
+  readonly prints: Source;
+  /** The word that ends it, unless a bracket does. */
+  readonly end?: string | undefined;
 }
 
 interface Reading {
   readonly steps: Step[];
   readonly redirectTargets: string[];
   readonly heredocs: string[];
-  readonly strings: string[];
   isPlain: boolean;
-  isFed: boolean;
+  /** Each input of a group with the one around it, outer ones first. */
+  readonly inherited: (readonly [inner: Source, outer: Source])[];
+  /** What any group on the line is given. A function in the group may read it. */
+  readonly forCalls: Source;
   /** How many of the steps stand in the text of a heredoc. */
   stepsInTexts: number;
   /** How many characters may still be read twice, so that no text takes forever. */
@@ -90,13 +145,12 @@ interface Heredoc {
  * to rule one out.
  */
 export function shellCommands(source: string): Commands {
-  return readShell(source).steps.map(({ words }) => words);
+  return readShell(source).steps.flatMap(({ words, isChoice }) => (isChoice ? [] : [words]));
 }
 
-/** The same commands, each with what it reads. */
-export function readShellLine(source: string): ShellLine {
-  const { steps, strings, heredocs, isFed } = readShell(source);
-  return { steps, given: [...strings, ...heredocs], isFed };
+/** The same commands, each with what it reads, and the choices of a `case`. */
+export function shellSteps(source: string): readonly ShellStep[] {
+  return readShell(source).steps;
 }
 
 /**
@@ -120,12 +174,26 @@ function newReading(source: string): Reading {
     steps: [],
     redirectTargets: [],
     heredocs: [],
-    strings: [],
     isPlain: true,
-    isFed: false,
+    inherited: [],
+    forCalls: { from: [] },
     stepsInTexts: 0,
     spare: 20 * source.length,
   };
+}
+
+function newStep(readsFrom: Source, words: string[] = []): Step {
+  return {
+    ...{ words, scripts: words, fills: [], from: [], source: { from: [] }, readsFrom },
+    isAtStart: true,
+  };
+}
+
+/** For a group in the one that reads `outer`. */
+function newInput(found: Reading, outer: Source): Source {
+  const inner: Source = { from: [outer] };
+  found.inherited.push([inner, outer]);
+  return inner;
 }
 
 function readShell(source: string): Reading {
@@ -141,22 +209,42 @@ function readShell(source: string): Reading {
     found.isPlain = false;
     const rest = source.slice(doubtFrom);
     found.heredocs.push(rest);
-    for (const line of rest.split("\n")) readInto(found, line);
-    for (const words of wordsBetweenSeparators(rest)) found.steps.push({ words, isPiped: false });
+    // A group can start on one line and get its input on another, so that counts for all.
+    const reads = newInput(found, found.forCalls);
+    for (const line of rest.split("\n")) {
+      readInto(found, line, { group: { reads: newInput(found, reads), prints: { from: [] } } });
+    }
+    for (const words of wordsBetweenSeparators(rest)) found.steps.push(newStep(reads, words));
   }
+  passInputs(found);
   return found;
+}
+
+/** Gives the steps in a group the input that the group gets, which can stand behind them. */
+function passInputs({ steps, inherited }: Reading): void {
+  for (const [inner, outer] of inherited) inner.isFed ||= outer.isFed;
+  for (const step of steps) if (step.input === undefined && step.readsFrom.isFed) step.input = null;
 }
 
 /** Adds what only the other reading found. A step in both would make each script on it count twice. */
 function addNew(found: Reading, other: Reading): void {
-  const keyOf = ({ words, input, isPiped }: Step) => JSON.stringify([words, input, isPiped]);
-  const steps = new Set(found.steps.map(keyOf));
-  for (const step of other.steps) if (!steps.has(keyOf(step))) found.steps.push(step);
-  for (const key of ["redirectTargets", "heredocs", "strings"] as const) {
+  const keyOf = ({ scripts, input, isChoice }: Step) => JSON.stringify([scripts, input, isChoice]);
+  passInputs(found);
+  passInputs(other);
+  const steps = new Map(found.steps.map((step) => [keyOf(step), step]));
+  for (const step of other.steps) {
+    const same = steps.get(keyOf(step));
+    if (!same) {
+      found.steps.push(step);
+      continue;
+    }
+    same.source.from.push(step.source);
+    step.fills.forEach((fill, at) => fill && (same.fills[at] ??= { from: [] }).from.push(fill));
+  }
+  for (const key of ["redirectTargets", "heredocs"] as const) {
     const texts = new Set(found[key]);
     for (const text of other[key]) if (!texts.has(text)) found[key].push(text);
   }
-  found.isFed ||= other.isFed;
 }
 
 /** What `$'…'` stands for. */
@@ -209,7 +297,12 @@ function wordsBetweenSeparators(text: string): string[][] {
 function readInto(
   found: Reading,
   text: string,
-  { depth = 0, isHeredoc = false, isBash3 = false, isInPipe = false } = {},
+  {
+    depth = 0,
+    isHeredoc = false,
+    isBash3 = false,
+    group = { reads: { from: [] }, prints: { from: [] } } as Group,
+  } = {},
 ): number | undefined {
   if (depth > MAX_DEPTH) return 0;
   let out = found;
@@ -235,8 +328,8 @@ function readInto(
   let isRefused = false;
   /** Whether the last `$(…)` or `(…)` that was read has its end. */
   let isClosed = false;
-  /** Whether what is read now stands behind a pipe. */
-  let isPiped = isInPipe;
+  /** The command that is read now. */
+  let step = newStep(group.reads);
   let doubtFrom: number | undefined;
 
   /** Whether only the end of a `$(…)` is looked for. */
@@ -258,9 +351,27 @@ function readInto(
     brackets.isList = false;
   };
 
-  const addStep = (step: Step) => {
+  const addStep = (added: Step) => {
     if (isRefused || brackets.isList) return;
-    (brackets.sums > 0 ? brackets.held : out.steps).push(step);
+    (brackets.sums > 0 ? brackets.held : out.steps).push(added);
+  };
+
+  /** The group of a `$(…)` in the word that is read now. */
+  const fillingGroup = (): Group => {
+    const prints: Source = { from: [] };
+    (step.fill ??= { from: [] }).from.push(prints);
+    return { reads: newInput(out, step.readsFrom), prints };
+  };
+
+  const feed = (reads: Source, source: Source) => {
+    reads.isFed = true;
+    reads.from.push(source);
+  };
+
+  /** Gives a whole group an input. */
+  const feedGroup = ({ reads }: Group, source: Source) => {
+    feed(reads, source);
+    feed(out.forCalls, source);
   };
 
   const skipJoins = () => {
@@ -285,7 +396,7 @@ function readInto(
       else if (part === "[" && closer === "]") open += 1;
     }
     // After a `:`, so that the name of a variable is no command. A `$(…)` in it still is one.
-    readPart(start, `:${dropJoins(text.slice(start, at - 1))}`);
+    readPart(start, `:${dropJoins(text.slice(start, at - 1))}`, fillingGroup());
   };
 
   const closeBrackets = (count: number) => {
@@ -304,15 +415,12 @@ function readInto(
     if (brackets.closers.length > 0 && hasHeredoc) doubt(brackets.start);
   };
 
-  const readPart = (from: number, part: string, isHeredoc = false) => {
-    const inDoubt = readInto(out, part, {
-      ...{ depth: depth + 1, isHeredoc, isBash3 },
-      isInPipe: isPiped,
-    });
+  const readPart = (from: number, part: string, group: Group, isHeredoc = false) => {
+    const inDoubt = readInto(out, part, { depth: depth + 1, isHeredoc, isBash3, group });
     if (inDoubt !== undefined) doubt(from);
   };
 
-  const readBackticks = (escapable: RegExp) => {
+  const readBackticks = (escapable: RegExp, group: Group) => {
     const start = at;
     let inner = "";
     while (at < text.length && text[at] !== "`") {
@@ -324,34 +432,33 @@ function readInto(
       at += 1;
     }
     at += 1;
-    readPart(start, isBash3 ? dropJoins(inner) : inner);
+    readPart(start, isBash3 ? dropJoins(inner) : inner, group);
   };
 
   /** Reads a `$(…)` or backticks. Gives its text if that is certain: of a `cat` with a heredoc. */
-  const readFilledIn = (read: () => unknown): string => {
+  const readFilledIn = (read: (group: Group) => unknown): string => {
     const before = { ...out, steps: out.steps.length, targets: out.redirectTargets.length };
-    read();
-    const step = out.steps[before.steps];
+    read(fillingGroup());
+    const first = out.steps[before.steps];
     const added = out.steps.length - before.steps - (out.stepsInTexts - before.stepsInTexts);
-    const isOnlyCat =
-      added === 1 &&
-      out.redirectTargets.length === before.targets &&
-      step?.words.join(" ") === "cat";
-    return isOnlyCat ? withoutLineEnds(step.input ?? "") : "";
+    if (added !== 1 || !first || out.redirectTargets.length !== before.targets) return FILLED_IN;
+    const command = first.words.join(" ");
+    if (PRINTS_FUNCTIONS.test(command)) return "";
+    return command === "cat" && first.input ? withoutLineEnds(first.input) : FILLED_IN;
   };
 
   /** Reads what follows a `$(` or `<(`, up to its `)`. Returns whether it is a sum, `$((…))`. */
-  const readSubstitution = (): boolean => {
+  const readSubstitution = (group: Group): boolean => {
     const start = at;
     if (isBash3 && !isSearching()) {
       // Bash 3 first looks for the `)`. While it does, it knows no heredoc, and no comment inside
       // double quotes or `<(…)`.
       out = newReading("");
-      const isSum = readSubstitution();
+      const isSum = readSubstitution({ reads: { from: [] }, prints: { from: [] } });
       out = found;
       const isWhole = isClosed;
       const part = dropJoins(text.slice(start, at - 1));
-      readPart(start, isSum ? `(${part})` : part);
+      readPart(start, isSum ? `(${part})` : part, group);
       isRefused ||= !isWhole;
       return isSum;
     }
@@ -359,22 +466,22 @@ function readInto(
     brackets = noBrackets();
     const heredocs: Heredoc[] = [];
     skipJoins();
-    const isSum = text[at] === "(" && readSum(heredocs);
-    if (!isSum) readCommands("$(", heredocs);
+    const isSum = text[at] === "(" && readSum(group, heredocs);
+    if (!isSum) readCommands(group, "$(", heredocs);
     endBrackets();
     brackets = outer;
     return isSum;
   };
 
   /** Reads from the second bracket of `((`. Returns false when it is no sum and the first is open. */
-  const readSum = (heredocs: Heredoc[]): boolean => {
+  const readSum = (group: Group, heredocs: Heredoc[]): boolean => {
     const count = brackets.closers.length;
     const held = brackets.held.length;
     brackets.sums += 1;
     const start = at;
     at += 1;
     openBracket("))");
-    readCommands("(", heredocs);
+    readCommands(group, "(", heredocs);
     const isSum = text[at] === ")";
     if (isSum) at += 1;
     // `((a) b)` is a subshell in another, and bash can take the text of a heredoc in it from below.
@@ -402,7 +509,8 @@ function readInto(
         value += readFilledIn(readSubstitution);
       } else if (text[at] === "`") {
         at += 1;
-        value += readFilledIn(() => readBackticks(close ? /[$`\\"]/ : /[$`\\]/));
+        const escapable = close ? /[$`\\"]/ : /[$`\\]/;
+        value += readFilledIn((group) => readBackticks(escapable, group));
       } else {
         value += text[at];
         at += 1;
@@ -453,31 +561,80 @@ function readInto(
         ? written
         : written.replace(/\\[^]/g, (pair) => (pair === "\\\n" ? "" : pair));
       out.heredocs.push(body);
+      const { source, readsFrom } = heredoc.step;
+      source.from.push(body);
       if (heredoc.step.heredoc === heredoc) heredoc.step.input = body;
       const steps = out.steps.length;
-      if (!heredoc.isQuoted) readPart(at, body, true);
+      if (!heredoc.isQuoted) {
+        readPart(at, body, { reads: newInput(out, readsFrom), prints: source }, true);
+      }
       out.stepsInTexts += out.steps.length - steps;
       at = end[1];
     }
   };
 
-  /** Reads up to the `)` that closes `place`, or to the end. */
-  const readCommands = (place?: "(" | "$(", heredocs: Heredoc[] = []) => {
+  /** Reads the commands of a group, up to the `)` that closes `place`, or to the end. */
+  const readCommands = (whole: Group, place?: "(" | "$(", heredocs: Heredoc[] = []) => {
     if (depth > MAX_DEPTH) return doubt(at);
     depth += 1;
-    const isInPipe = isPiped;
-    let step: Step = { words: [], isPiped };
+    const outerStep = step;
+    /** The groups that are open here: the whole, and those between words such as `if` and `fi`. */
+    const groups = [whole];
+    const group = () => groups.at(-1) ?? whole;
+    /** What prints into the next pipe, or for the group. */
+    let printed: Source[] = [];
+    /** What can be a choice of a `case` so far. Undefined where none can stand. */
+    let choices: Step[] | undefined;
+    /** Whether a `()` came last, so that the next group is a function. */
+    let isFunction = false;
     let word: string | undefined;
     let hasGlob = false;
     let redirect = "";
     let targetStart = 0;
+
+    const openGroup = (end?: string): Group => {
+      const reads = newInput(out, step.readsFrom);
+      // Nobody can tell where a function is called, so it may read what any group is given.
+      if (isFunction) {
+        reads.from.push(out.forCalls);
+        out.inherited.push([reads, out.forCalls]);
+      }
+      isFunction = false;
+      if (step.readsFrom.isFed) feed(out.forCalls, step.readsFrom);
+      return { reads, prints: { from: [] }, end };
+    };
+
+    const endPipe = () => {
+      for (const source of printed) group().prints.from.push(source);
+      printed = [];
+    };
+
+    /** Follows words that start or end a group, where a command can start. */
+    const readKeyword = (name: string) => {
+      const end = GROUP_ENDS.get(name);
+      if (end) {
+        const opened = openGroup(end);
+        groups.push(opened);
+        step.readsFrom = opened.reads;
+        if (name === "case") step.caseAt = step.words.length - 1;
+      } else if (ENDS_GROUP.has(name)) {
+        endPipe();
+        // With an end that does not fit, it is not clear what the redirects behind it are for.
+        step.ended = group().end === name ? groups.pop() : whole;
+      }
+      step.isAtStart = BEFORE_COMMAND.test(name);
+    };
+
     const endWord = (isWhole = true) => {
       if (word === undefined) return;
-      if (hasGlob && word.startsWith("-")) out.isPlain = false;
+      const script = word.replaceAll(FILLED_IN, "$()");
+      const bare = word.replaceAll(FILLED_IN, "");
+      const { fill } = step;
+      if (hasGlob && bare.startsWith("-")) out.isPlain = false;
       if (HEREDOC.test(redirect)) {
         const target = text.slice(targetStart, at).replaceAll("\\\n", "");
         const heredoc = {
-          endWord: isWhole && !UNKNOWN_END_WORD.test(target) ? word : undefined,
+          endWord: isWhole && !UNKNOWN_END_WORD.test(target) ? bare : undefined,
           isQuoted: /[\\'"]/.test(target),
           dropsTabs: redirect.endsWith("-"),
           step,
@@ -486,53 +643,124 @@ function readInto(
         // Null until its text is read, and for good if that has no end.
         if (FROM_INPUT.test(redirect)) Object.assign(step, { input: null, heredoc });
       } else if (redirect) {
-        out.redirectTargets.push(word);
-        if (word !== "/dev/null") out.isPlain = false;
+        out.redirectTargets.push(bare);
+        if (bare !== "/dev/null") out.isPlain = false;
         const isString = redirect.endsWith("<<<");
-        if (isString) out.strings.push(word);
-        const unquoted = text.slice(targetStart, at).replace(/'[^']*'/g, "");
-        const isKnown = isString && !/`|\$\(/.test(unquoted);
-        const input = isKnown ? word : word === "/dev/null" ? "" : null;
-        if (FROM_INPUT.test(redirect)) Object.assign(step, { input, heredoc: undefined });
+        if (isString) step.source.from.push(script);
+        if (FROM_INPUT.test(redirect)) {
+          const isKnown = isString && !word.includes(FILLED_IN);
+          const input = isKnown ? bare : bare === "/dev/null" ? "" : null;
+          Object.assign(step, { input, heredoc: undefined });
+          if (fill) step.source.from.push(fill);
+        }
+        step.isWritten ||= TO_FILE.test(redirect);
       } else {
-        step.words.push(word);
+        if (script !== bare && step.scripts === step.words) step.scripts = [...step.words];
+        step.words.push(bare);
+        if (step.scripts !== step.words) step.scripts.push(script);
+        if (fill) {
+          step.fills[step.words.length - 1] = fill;
+          step.from.push(fill);
+        }
+        step.ended = undefined;
+        // A choice can have any name, and only an `esac` can stand there instead.
+        if (choices?.length === 0 && bare === "esac") choices = undefined;
+        else if (choices) step.isAtStart = false;
+        if (step.isAtStart) readKeyword(bare);
         // In a test, `[[ … ]]`, there is no heredoc either, also not in its `(…)`.
         const isLast = brackets.closers.at(-1)?.startsWith("]]") ?? false;
-        if (word === "]]" && isLast) endBracket();
-        else if (word === "[[" && !isLast) {
+        if (bare === "]]" && isLast) endBracket();
+        else if (bare === "[[" && !isLast) {
           openBracket(TEST_START.test(step.words.slice(0, 9).join(" ")) ? "]]" : "]] perhaps");
         }
       }
       redirect = "";
       word = undefined;
       hasGlob = false;
-    };
-    const endCommand = (goesIntoPipe = false) => {
-      endWord();
-      redirect = "";
-      const [name = ")"] = step.words;
-      if (step.input !== undefined && GROUP_END.test(name)) out.isFed = true;
-      if (step.isPiped && GROUP_START.test(name)) out.isFed = true;
-      if (step.words.length > 0) addStep(step);
-      isPiped = goesIntoPipe || isInPipe;
-      step = { words: [], isPiped };
+      step.fill = undefined;
+      if (bare === "in" && step.caseAt === step.words.length - 3) {
+        endStep();
+        choices = [];
+      } else if (step.words.length === 2 && step.words[0] === "function") {
+        endStep();
+        isFunction = true;
+      }
     };
 
+    /** Whether nothing of a command was read yet. */
+    const isBlank = () =>
+      word === undefined &&
+      !redirect &&
+      step.words.length === 0 &&
+      step.input === undefined &&
+      !step.ended;
+
+    /** Ends a command, but not the pipe it stands in. The next one reads the same. */
+    const endStep = () => {
+      endWord();
+      redirect = "";
+      if (isBlank()) return;
+      const { ended, source, words } = step;
+      if (choices) {
+        if (words.length === 1 && step.input === undefined) choices.push(step);
+        else choices = undefined;
+      }
+      if (step.input === undefined) source.from.push(step.readsFrom);
+      else if (ended) feedGroup(ended, source);
+      else if (words.at(-1) === "exec" && BEFORE_COMMAND.test(words.at(-2) ?? "!")) {
+        // From here on, and in a loop also before it.
+        if (groups[1]) feedGroup(groups[1], source);
+        groups[0] = { ...whole, reads: newInput(out, groups[0]?.reads ?? whole.reads) };
+        feedGroup(groups[0], source);
+      }
+      step.from.push(source);
+      printed.push(step);
+      if (ended) {
+        // What it writes to a file goes no further.
+        printed.push(step.isWritten ? { from: [ended.prints], isWritten: true } : ended.prints);
+      }
+      if (words.length > 0) addStep(step);
+      step = newStep(step.readsFrom);
+    };
+
+    /** Ends a command and what it prints into: the next one reads that, or what the group reads. */
+    const endCommand = (goesIntoPipe = false) => {
+      endStep();
+      if (goesIntoPipe) {
+        step = newStep({ from: printed, isFed: true });
+        printed = [];
+        return;
+      }
+      endPipe();
+      step = newStep(group().reads);
+      if (choices && choices.length > 0) choices = undefined;
+    };
+
+    const leave = () => {
+      for (const { prints } of groups.splice(1)) whole.prints.from.push(prints);
+      step = outerStep;
+      depth -= 1;
+    };
+
+    step = newStep(whole.reads);
     while (at < text.length) {
       const process = matchHere(PROCESS);
       if (process) {
         out.isPlain = false;
         // An end word right before it is longer than what was read.
         endWord(false);
-        if (process.startsWith("<")) step.input ??= null;
-        endCommand(step.isPiped);
-        const wasPiped = isPiped;
-        isPiped ||= process.startsWith(">");
         at += process.length;
         commentless += 1;
-        readSubstitution();
+        if (process.startsWith("<")) readSubstitution(fillingGroup());
+        else {
+          // It gets what the command prints, or the group that ended before it.
+          const from = [step.source, { from: step.from }, step.ended?.prints ?? step.source];
+          const prints: Source = { from: [] };
+          readSubstitution({ reads: { from, isFed: true }, prints });
+          printed.push(prints);
+        }
         commentless -= 1;
-        isPiped = wasPiped;
+        word = PROCESS_FILE;
         continue;
       }
       const isDigitInWord = word !== undefined && /\d/.test(text[at] ?? "");
@@ -566,7 +794,7 @@ function readInto(
       } else if (char === '"') {
         word = (word ?? "") + readText('"');
       } else if (char === "`") {
-        word = (word ?? "") + readFilledIn(() => readBackticks(/[$`\\]/));
+        word = (word ?? "") + readFilledIn((group) => readBackticks(/[$`\\]/, group));
       } else if (char === "$") {
         skipJoins();
         const next = text[at] ?? "";
@@ -582,9 +810,11 @@ function readInto(
           word = (word ?? "") + unescapeAnsi(text.slice(start, at));
           at += 1;
         } else if (next === "{" || next === "[") {
+          const closer = next === "{" ? "}" : "]";
           word = `${word ?? ""}$${next}`;
           at += 1;
-          enterBracket(next === "{" ? "}" : "]");
+          enterBracket(closer);
+          if (isBash3 && !isSearching()) word += closer;
         } else if (next !== '"') {
           // `$"…"` is `"…"`, translated.
           word = `${word ?? ""}$`;
@@ -593,33 +823,53 @@ function readInto(
         const lineEnd = text.indexOf("\n", at);
         at = lineEnd === -1 ? text.length : lineEnd;
       } else if (char === "(") {
+        // One before the choices of a `case` starts no group.
+        if (choices?.length === 0 && isBlank() && group().end === "esac") continue;
         const outer = brackets;
         const isList = /^\w+\+?=$/.test(word ?? "");
-        endCommand(step.isPiped);
+        endStep();
         if (isList) brackets = { ...noBrackets(), isList };
         skipJoins();
-        if (text[at] !== "(" || !readSum(heredocs)) readCommands("(", heredocs);
+        const start = at;
+        const inner = openGroup();
+        if (text[at] !== "(" || !readSum(inner, heredocs)) readCommands(inner, "(", heredocs);
         brackets = outer;
+        step.ended = inner;
+        isFunction = !isList && /^\s*\)$/.test(text.slice(start, Math.min(at, start + 99)));
       } else if (char === ")") {
-        endCommand();
-        if (!place) continue;
-        if (place === "$(" && heredocs.length > 0) doubt(at);
-        isPiped = isInPipe;
-        isClosed = true;
-        depth -= 1;
-        return;
-      } else if (/[\n;|&]/.test(char)) {
-        if (char === "&" && text[at] === "&") at += 1;
-        else if (char === "&") out.isPlain = false;
-        if (char !== "\n" && brackets.isList) endList(at);
-        const isPipe = char === "|" && text[at] !== "|" && text[at - 2] !== "|";
-        // `|&` is one sign, and a line may end after a pipe.
-        if (isPipe && text[at] === "&") {
-          at += 1;
-          out.isPlain = false;
+        endStep();
+        if (choices && choices.length > 0) {
+          for (const choice of choices) choice.isChoice = true;
+          choices = undefined;
+          printed = [];
+          step = newStep(group().reads);
+          // Bash 3 takes it for the end of a `$(…)`.
+          if (group().end === "esac" && place !== "$(") continue;
         }
-        const goesOn = char === "\n" && word === undefined && step.words.length === 0;
-        endCommand(isPipe || (goesOn && step.isPiped));
+        endCommand();
+        if (!place) {
+          step.ended = whole;
+          continue;
+        }
+        if (place === "$(" && heredocs.length > 0) doubt(at);
+        isClosed = true;
+        return leave();
+      } else if (/[\n;|&]/.test(char)) {
+        if (char !== "\n" && brackets.isList) endList(at);
+        endWord();
+        const next = char === "\n" ? "" : (text[at] ?? "");
+        const isPipe = char === "|" && next !== "|";
+        const isChoiceNext = char === ";" && (next === ";" || next === "&");
+        // `&&`, `||`, `|&`, `;;` and `;&` are one sign.
+        if (next === char || isChoiceNext || (isPipe && next === "&")) at += 1;
+        if ((char === "&") !== (next === "&")) out.isPlain = false;
+        // A line may end after a pipe, after `case $x` and before a choice.
+        const isInCase = step.caseAt !== undefined && step.caseAt === step.words.length - 2;
+        if (char !== "\n" || !(isBlank() || isInCase)) endCommand(isPipe);
+        if (isChoiceNext) {
+          if (text[at] === "&") at += 1;
+          choices = [];
+        }
         if (char === "\n" && brackets.closers.length === 0) {
           readHeredocs(heredocs, place === "$(");
         }
@@ -646,13 +896,14 @@ function readInto(
       }
     }
     endCommand();
-    isPiped = isInPipe;
     isClosed = false;
-    depth -= 1;
+    leave();
   };
 
-  if (isHeredoc) readText();
-  else readCommands();
+  if (isHeredoc) {
+    readText();
+    if (step.fill) group.prints.from.push(step.fill);
+  } else readCommands(group);
   endBrackets();
   return doubtFrom;
 }

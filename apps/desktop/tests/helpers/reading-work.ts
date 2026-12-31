@@ -1,6 +1,7 @@
 /**
  * How much text a function goes over, counted and not timed, so it is the same on every computer:
- * the characters that patterns and searches pass or give back, plus one for each time they start.
+ * the characters that patterns, searches and splits pass or give back, plus one for each time they
+ * start, and one for each time that something is looked up in a set.
  * What a pattern tries in vain at one place is not seen, except for a run of digits.
  */
 export function readingWork(run: () => unknown): number {
@@ -8,7 +9,8 @@ export function readingWork(run: () => unknown): number {
   const patterns = RegExp.prototype;
   const texts = String.prototype;
   const { exec } = patterns;
-  const { includes, indexOf, slice } = texts;
+  const { includes, indexOf, slice, split } = texts;
+  const { has } = Set.prototype;
   patterns.exec = function (this: RegExp, text: string) {
     const from = this.sticky || this.global ? this.lastIndex : 0;
     const found = exec.call(this, text);
@@ -34,11 +36,20 @@ export function readingWork(run: () => unknown): number {
     work += 1;
     return part;
   };
+  texts.split = function (this: string, ...how: Parameters<string["split"]>) {
+    work += 1 + this.length;
+    return split.apply(this, how);
+  };
+  Set.prototype.has = function (this: Set<unknown>, wanted: unknown) {
+    work += 1;
+    return has.call(this, wanted);
+  };
   try {
     run();
   } finally {
     Object.assign(patterns, { exec });
-    Object.assign(texts, { includes, indexOf, slice });
+    Object.assign(texts, { includes, indexOf, slice, split });
+    Object.assign(Set.prototype, { has });
   }
   return work;
 }
@@ -66,6 +77,21 @@ export const LONG_SHELL_INPUTS: Readonly<Record<string, (length: number) => stri
   "full stops": around("cat a | sh\n", repeated(".;"), ""),
   "files that are filled in": repeated(". <(a);"),
   "a long script": around("bash <<'EOF'\n", repeated("echo a\n"), "rm x\nEOF"),
+  "texts beside shells": (length) =>
+    repeated("cat <<< 'rm a'\n")(length / 2) + repeated("cat a | sh;")(length / 2),
+  "texts that differ beside shells": (length) =>
+    numbered("cat <<< 'rm #'\n")(length / 2) + repeated("cat a | sh;")(length / 2),
+  "texts for a group of shells": (length) =>
+    `{ ${repeated("sh;")(length / 2)}} ${numbered("<<< 'rm #' ")(length / 2)}`,
+  "texts for shells": numbered("cat <<< 'rm #' | sh;"),
+  "texts and shells in one pipe": numbered("cat <<< 'rm #' | sh | "),
+  "inputs for all that follows": numbered("exec <<< 'rm #';sh;"),
+  "groups in groups": repeated("{ sh;"),
+  "groups that end twice": repeated("{ sh; } <<< 'rm a'; } <<< 'rm b';"),
+  "functions and groups": numbered("f() { sh; }; { f; } <<< 'rm #';"),
+  "downloads for evals": around("curl a | {", repeated('eval "$(a)";'), "}"),
+  "commands with ${ in their names": around("bash -c '", repeated("${a/"), "'"),
+  "Python and texts": numbered("python3 <<< 'a #';"),
 };
 
 /** Shell texts of any length that could make a reader look through the same text again and again. */
