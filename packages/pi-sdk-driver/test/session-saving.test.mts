@@ -83,15 +83,12 @@ await test("while the disk stays full every entry waits, and none is written twi
   const disk = smallDisk(t);
   const { manager, file } = thread();
   manager.appendMessage(user("one"));
+  const length = readFileSync(file, "utf8").trim().split("\n").at(-1)!.length;
   const words = ["two", "three", "four", "five", "six"];
   for (const word of words) {
-    // Room for one entry and a bit, so a try can save some of those that wait.
-    disk.room = 200;
-    try {
-      manager.appendMessage(user(word));
-    } catch (error) {
-      noRoom(error as Error);
-    }
+    // Each try has room for one of those that wait and half of the next one.
+    disk.room = word === "two" ? length / 2 : length * 1.5;
+    assert.throws(() => manager.appendMessage(user(word)), noRoom);
   }
   disk.room = Infinity;
   manager.appendMessage(user("seven"));
