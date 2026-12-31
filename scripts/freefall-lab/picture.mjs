@@ -111,16 +111,55 @@ function viewportOf(marks, series) {
   return { x: 0, y: 0, width: tr.x + tr.width + inset, height: bl.y + bl.height + inset };
 }
 
+// A scaled JPEG can mix a magenta edge with the neutral background. Across
+// the middle of the edge, one full pixel of magenta is expected in a pair
+// straddling a sharp edge. Estimate the fractional shift from that coverage.
+// This only checks the inferred margin. It never moves a target or sample.
+function blendedEdge({ width, height, data }, mark, axis, pixel, edge) {
+  const horizontal = axis === "x";
+  if (pixel < 2 || pixel + 2 > (horizontal ? width : height)) return;
+  const middle = Math.floor(horizontal ? mark.y : mark.x);
+  // MIN_MARK_PX keeps these five samples inside the perpendicular span.
+  function magenta(along) {
+    let total = 0;
+    for (let across = middle - 2; across <= middle + 2; across++) {
+      const x = horizontal ? along : across;
+      const y = horizontal ? across : along;
+      const i = 4 * (y * width + x);
+      total += Math.min(data[i], data[i + 2]) - data[i + 1];
+    }
+    return total / 5;
+  }
+  // Use the adjacent strips for local contrast. The minimum comes from
+  // the same red/blue and green thresholds as findMarks.
+  const before = magenta(pixel - 2);
+  const after = magenta(pixel + 1);
+  if ((edge ? before - after : after - before) <= 180 - 110) return;
+  const shift = (magenta(pixel - 1) + magenta(pixel) - before - after) / (before - after);
+  if (Math.abs(shift) < 1) return pixel + shift;
+}
+
 // A margin is plausible only if one scale and offset can put the entire
 // page inside the picture and every mark edge within half a pixel of its
 // observed position. This checks consistency, not actual native visibility.
-function canSnapInside(marks, found, axis, size, pageSize, pixels) {
+function canSnapInside(marks, found, axis, size, pageSize, pixels, image) {
+  // Match the same side of the fixture by position. Fractional CSS coordinates
+  // can differ even for corresponding corners. Disagreeing snapped edges
+  // could hide a crop, so don't resolve that conflict from colour alone.
+  if (!image) {
+    const [tl, tr, bl, br] = found;
+    const same = (a, b) => a[axis] === b[axis] && a[size] === b[size];
+    const aligned = axis === "x" ? same(tl, bl) && same(tr, br) : same(tl, tr) && same(bl, br);
+    if (!aligned) return false;
+  }
   const edges = [];
   for (const [index, mark] of marks.entries()) {
     const seen = found[index];
     for (const edge of [0, 1]) {
       const at = mark[axis] + edge * mark[size];
-      const pixel = seen[axis] + (edge - 0.5) * seen[size];
+      const boundary = seen[axis] + (edge - 0.5) * seen[size];
+      const pixel = image ? blendedEdge(image, seen, axis, boundary, edge) : boundary;
+      if (pixel === undefined) return false;
       edges.push({ at, min: pixel - 0.5, max: pixel + 0.5 });
     }
   }
@@ -136,18 +175,20 @@ function canSnapInside(marks, found, axis, size, pageSize, pixels) {
         if (distance > 0) {
           low = Math.max(low, (b.min - a.max) / distance);
           high = Math.min(high, (b.max - a.min) / distance);
-        } else if (distance === 0 && a.min !== b.min) return false;
+        } else if (distance === 0 && a.min >= b.max) return false;
       }
     }
     return high > 0 && low <= high;
   }
-  // A plausible inside fit is insufficient if the same snapped marks
-  // could also describe a page missing a whole pixel at either edge.
-  return (
-    possible({ at: 0, min: 0, max: pixels }, { at: pageSize, min: 0, max: pixels }) &&
-    !possible({ at: 0, min: -Infinity, max: -1 }) &&
-    !possible({ at: pageSize, min: pixels + 1, max: Infinity })
-  );
+  // A possible full-pixel crop always vetoes the fit, even before checking
+  // colour. Only an inconclusive first pass permits a blended measurement.
+  if (
+    possible({ at: 0, min: -Infinity, max: -1 }) ||
+    possible({ at: pageSize, min: pixels + 1, max: Infinity })
+  )
+    return false;
+  if (possible({ at: 0, min: 0, max: pixels }, { at: pageSize, min: 0, max: pixels })) return true;
+  return image ? false : undefined;
 }
 
 /** Fit in continuous picture coordinates. Round only when sampling or aiming. */
@@ -200,7 +241,8 @@ function mapPage(picture, report, series = false) {
     const margin = (distance) => (MAX_ERROR_PX + 0.5) * (1 + (2 * distance) / (last - first));
     return (
       (start >= margin(first) && pixels - end >= margin(page[size] - last)) ||
-      canSnapInside(report.marks, found, axis, size, page[size], pixels)
+      (canSnapInside(report.marks, found, axis, size, page[size], pixels) ??
+        canSnapInside(report.marks, found, axis, size, page[size], pixels, picture))
     );
   };
   const project = (box, columns = 1, rows = 1) => {

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { LabError } from "./control.mjs";
 import * as picture from "./picture.mjs";
 
 const rect = (x, y, width, height) => ({ x, y, width, height });
 const magenta = [255, 0, 255];
+const { jpegjs } = createRequire(import.meta.url)("playwright-core/lib/utilsBundle");
 
 // Invent the page and its pixels separately so a bad report cannot move the ink.
 function scene({
@@ -60,6 +62,87 @@ function scene({
 const full = { pageWidth: 1000, pageHeight: 600, width: 1000, height: 600 };
 const scaled = { ...full, zoom: 0.9, width: 900, height: 540 };
 const outward = { pageWidth: 385, pageHeight: 385, width: 405, height: 405, zoom: 405 / 385 };
+
+// A scaled screenshot blends the fractional part of each magenta square
+// with the white page before JPEG compression and colour thresholding.
+function scaledPage(pixels, { cropRight = 0, cropBottom = 0, square = false } = {}) {
+  const zoom = pixels / 1512;
+  const pageHeight = square ? 1512 : 830;
+  const pad = square ? 0 : 40;
+  const width = pixels - cropRight;
+  const height = Math.round(pageHeight * zoom) + 2 * pad - cropBottom;
+  const { image, report, paint } = scene({ width, height, zoom, pageWidth: 1512, pageHeight });
+  image.data.fill(255);
+  for (const mark of report.marks) {
+    const left = mark.x * zoom;
+    const right = left + mark.width * zoom;
+    const top = mark.y * zoom + pad;
+    const bottom = top + mark.height * zoom;
+    for (let y = Math.floor(top); y < bottom; y++) {
+      for (let x = Math.floor(left); x < right; x++) {
+        const area =
+          (Math.min(x + 1, right) - Math.max(x, left)) *
+          (Math.min(y + 1, bottom) - Math.max(y, top));
+        image.data[4 * (y * width + x) + 1] = 255 * (1 - area);
+      }
+    }
+  }
+  report.input = rect(516, 455, 480, 80);
+  const { x, y, width: w, height: h } = report.input;
+  const lower = (value) => Math.floor(value * zoom);
+  const upper = (value) => Math.ceil(value * zoom);
+  paint(rect(lower(x), pad + lower(y), upper(w), upper(h)), picture.COLORS.input);
+  return { image, report };
+}
+
+const compressed = (image) => picture.readPicture(jpegjs.encode(image, 80).data.toString("base64"));
+
+for (const pixels of [1024, 1280, 1568]) {
+  test(`blended corners on a full-width ${pixels}px page survive JPEG encoding`, () => {
+    const { image, report } = scaledPage(pixels);
+    for (const source of [image, compressed(image)]) {
+      assert.deepEqual(picture.aimAt(source, report, "input"), {
+        x: pixels / 2,
+        y: 40 + Math.floor((495 * pixels) / 1512),
+      });
+    }
+    const cut = scaledPage(pixels, { cropRight: 1 });
+    assert.throws(() => picture.measureField(cut.image, cut.report), /clipped/);
+    assert.throws(() => picture.measureField(compressed(cut.image), cut.report), /clipped/);
+  });
+}
+
+test("a blended fit on both axes cannot move the aim or excuse a clipped field or page", () => {
+  const { image, report } = scaledPage(1024, { square: true });
+  const fit = picture.measureField(image, report);
+  assert.ok(fit.viewport.top < 0 && fit.viewport.left < 0);
+  assert.equal(fit.origin.y, 18.5 - 28 * fit.scaleY);
+  const input = { ...report.input, y: 0 };
+  assert.throws(() => picture.aimAt(image, { ...report, input }, "input"), /clipped/);
+  const cut = scaledPage(1024, { square: true, cropBottom: 1 });
+  assert.throws(() => picture.measureField(compressed(cut.image), cut.report), /clipped/);
+});
+
+test("tint on one side cannot contradict evidence of a one-pixel crop", () => {
+  const { image, report, paint } = scene({
+    pageWidth: 385,
+    pageHeight: 385,
+    width: 365,
+    height: 365,
+    zoom: 0.948,
+    left: -1,
+  });
+  for (const y of [8, 319]) paint(rect(7, y, 1, 38), [255, 51, 255]);
+  assert.throws(() => picture.measureField(image, report), /clipped/);
+  // Only one edge crosses the threshold. The other mark still shows the crop.
+  paint(rect(7, 319, 1, 38), [255, 130, 255]);
+  assert.throws(() => picture.measureField(image, report), /clipped/);
+  // Zoom can make corresponding CSS edges differ by a fractional pixel.
+  for (const offset of [1 / 64, -1 / 64, 0.012]) {
+    report.marks[2].x = 8 + offset;
+    assert.throws(() => picture.measureField(image, report), /clipped/);
+  }
+});
 
 test("a fractional CSS layout keeps the measured mark centres", () => {
   const { image, report } = scene(full);
