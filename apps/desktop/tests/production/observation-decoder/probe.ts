@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, sep } from "node:path";
+import { inspect } from "node:util";
 import { BroadcastChannel, type Worker } from "node:worker_threads";
 import { app } from "electron";
 import type { ScreenBinding } from "../../../contracts/screen-driver";
@@ -20,8 +21,6 @@ const appPath = app.getAppPath();
 const appFile = join(appPath, "package.json");
 const fromApp = createRequire(appFile);
 const never = new AbortController().signal;
-/** Buffers count here. In Electron `arrayBuffers` is always 0. */
-const memory = () => process.memoryUsage().external;
 const picture = (name: string) => readFileSync(join(__dirname, `${name}.jpg`));
 const host = (extra: Partial<DecoderHost> = {}): DecoderHost => ({
   workerFile: join(__dirname, "worker.js"),
@@ -57,11 +56,81 @@ export function packageFacts() {
   };
 }
 
-/** A control for `bytes` below: how much of a buffer of this size the count sees. */
-export function seenOfBuffer(size: number) {
-  const before = memory();
-  const buffer = Buffer.alloc(size);
-  return buffer.length && memory() - before;
+const MAKERS = [
+  ...["ArrayBuffer", "SharedArrayBuffer"],
+  ...["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array"],
+  ...["Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"],
+].map((name) => [globalThis, name] as const);
+const BUFFER_MAKERS = [
+  "alloc",
+  "allocUnsafe",
+  "allocUnsafeSlow",
+  "from",
+  "concat",
+  "copyBytesFrom",
+];
+
+/** Runs `run` until it first waits, and gives the size of each buffer it asked for meanwhile. It
+ * counts the calls, not memory: what is cleaned up or made elsewhere does not matter. */
+function buffersFor<T>(run: () => T) {
+  const sizes: number[] = [];
+  const restore: (() => void)[] = [];
+  const count = <R extends { readonly byteLength: number }>(
+    maker: { readonly BYTES_PER_ELEMENT?: number },
+    args: readonly unknown[],
+    make: () => R,
+  ) => {
+    const [first] = args;
+    // Before it is made, so one that is too large to make counts as well.
+    if (typeof first === "number") sizes.push(first * (maker.BYTES_PER_ELEMENT ?? 1));
+    const made = make();
+    const isView = "buffer" in made && made.buffer === first;
+    if (typeof first !== "number" && !isView) sizes.push(made.byteLength);
+    return made;
+  };
+  type Maker = (new (...args: unknown[]) => ArrayBuffer) &
+    ((...args: unknown[]) => Buffer) & { readonly BYTES_PER_ELEMENT?: number };
+  for (const [owner, name] of [
+    ...MAKERS,
+    ...BUFFER_MAKERS.map((name) => [Buffer, name] as const),
+  ]) {
+    const makers = owner as unknown as Record<string, Maker>;
+    const maker = makers[name]!;
+    makers[name] = new Proxy(maker, {
+      construct: (target, args, self) =>
+        count(target, args, () => Reflect.construct(target, args, self) as ArrayBuffer),
+      apply: (target, self, args) =>
+        count(target, args, () => Reflect.apply(target, self, args) as Buffer),
+    });
+    restore.push(() => (makers[name] = maker));
+  }
+  try {
+    return { result: run(), sizes };
+  } finally {
+    for (const undo of restore) undo();
+  }
+}
+
+/** A control: whether the count sees a buffer of this size, for each way to make one, also while
+ * a larger one from before is given up. */
+export function seesBuffers(size: number) {
+  const ways = {
+    alloc: () => Buffer.alloc(size),
+    allocUnsafe: () => Buffer.allocUnsafe(size),
+    concat: () => Buffer.concat([Buffer.alloc(1)], size),
+    from: () => Buffer.from("a".repeat(size)),
+    ArrayBuffer: () => new ArrayBuffer(size),
+    Uint8Array: () => new Uint8Array(size),
+    Float64Array: () => new Float64Array(size / 8),
+  };
+  return Object.entries(ways).flatMap(([way, make]) => {
+    let earlier: Buffer | undefined = Buffer.alloc(size * 4);
+    const { sizes } = buffersFor(() => {
+      earlier = undefined;
+      return make();
+    });
+    return sizes.includes(size) && !earlier ? [] : [`${way}: ${sizes.join()}`];
+  });
 }
 
 /** The library with neither check in front of it. */
@@ -99,14 +168,27 @@ function adapter(name: string, decodeJpeg: Source["decodeJpeg"], binding = pin()
   const { port, build, session, generation, mode } = binding.target;
   const value = { mode, seq: 1, jpeg: picture(name).toString("base64") };
   const state: { binding?: ScreenBinding; time: number } = { binding, time: 0 };
-  const observe = createDriveObserve({
+  /** Each request's own time limit. It passes only when a test says so. */
+  const limits: { readonly ms?: number; readonly pass: () => void }[] = [];
+  const run = createDriveObserve({
     current: () => state,
     now: () => state.time,
     request: () =>
       Promise.resolve({ port: port ?? 0, build, session, generation, reply: { value } }),
     decodeJpeg,
   });
-  return { state, observe: (signal: AbortSignal) => observe(binding, signal) };
+  const observe = (signal: AbortSignal) => {
+    // The adapter sets its timer before it first waits, so nothing of the app runs meanwhile.
+    const { setTimeout } = globalThis;
+    globalThis.setTimeout = ((pass: () => void, ms?: number) =>
+      void limits.push({ ms, pass })) as unknown as typeof setTimeout;
+    try {
+      return run(binding, signal);
+    } finally {
+      globalThis.setTimeout = setTimeout;
+    }
+  };
+  return { state, limits, observe };
 }
 
 /** The largest difference from the same picture decoded by the spec, where it left one. */
@@ -123,8 +205,10 @@ interface Outcome {
    * picture, "failed" with the error, "decoded", or "shown" once the adapter gave it out. */
   readonly stage: string;
   readonly workers: number;
-  /** Bytes set aside in the main process while the decoder was asked. */
-  readonly bytes?: number;
+  /** What the decoder asked for in the main process before it first waited. */
+  readonly buffers?: readonly number[];
+  /** Whether it was over by then. */
+  readonly atOnce?: boolean;
   readonly size?: string;
   readonly difference?: number;
 }
@@ -136,10 +220,11 @@ export async function outcomes(names: readonly string[]) {
     let workers = 0;
     const decode = createDecodeJpeg(host({ onWorker: () => (workers += 1) }));
     const { observe } = adapter(name, async (...input) => {
-      const before = memory();
-      const end = (stage: string) => (outcome = { stage, workers, bytes: memory() - before });
+      const { result, sizes: buffers } = buffersFor(() => decode(...input));
+      const atOnce = !inspect(result).includes("<pending>");
+      const end = (stage: string) => (outcome = { stage, workers, buffers, atOnce });
       try {
-        const image = await decode(...input);
+        const image = await result;
         const size = `${image.width}x${image.height}`;
         outcome = { ...end("decoded"), size, difference: difference(name, image.rgba) };
         return image;
@@ -183,7 +268,7 @@ export async function decodeLate(
     return image;
   });
   const result = request(observe, controller.signal);
-  // The result comes first when the picture was not decoded, or the adapter's own time was up.
+  // The result comes first when the picture was not decoded.
   const size = await Promise.race([late, result]);
   if (change === "cancelled") controller.abort(stopped);
   if (change === "expired") state.time = 5_000;
@@ -202,25 +287,25 @@ export async function stopBusy(name: string, change: "cancelled" | "expired" | "
     readonly exit: Promise<string>;
   }[] = [];
 
-  // Each thread names itself once it has decoded a first time.
-  const heard = new Set<number>();
+  // Each thread names itself after each decode. After the second it has gone on by itself.
+  const heard = new Map<number, number>();
   const checks: (() => void)[] = [];
   const channel = new BroadcastChannel("observation-decoder");
   channel.onmessage = ({ data }: { readonly data: unknown }) => {
-    heard.add(Number(data));
+    heard.set(Number(data), (heard.get(Number(data)) ?? 0) + 1);
     for (const check of checks) check();
   };
   const busy = (index: number) =>
     new Promise<true>((resolve) => {
       const check = () => {
         const thread = started[index]?.thread;
-        if (thread !== undefined && heard.has(thread)) resolve(true);
+        if (thread !== undefined && (heard.get(thread) ?? 0) >= 2) resolve(true);
       };
       checks.push(check);
       check();
     });
 
-  const { observe } = adapter(
+  const { limits, observe } = adapter(
     name,
     (bytes, limit, signal) => {
       const onWorker = (worker: Worker) => {
@@ -238,9 +323,7 @@ export async function stopBusy(name: string, change: "cancelled" | "expired" | "
       image.then(() => settle("decoded")).catch((error: unknown) => settle(why(error)));
       return image;
     },
-    // Its own timer ends this one. The simulated clock stands still. A thread that needs longer
-    // than this to start fails the test.
-    pin(change === "expired" ? 3_000 : 5_000),
+    pin(3_000),
   );
 
   const first = request(observe, controller.signal);
@@ -248,10 +331,11 @@ export async function stopBusy(name: string, change: "cancelled" | "expired" | "
   const runningBefore = started[0]?.signal.aborted === false;
   const second = change === "superseded" ? request(observe, controller.signal) : undefined;
   if (change === "cancelled") controller.abort(stopped);
-  // Before anything is awaited, so no timer can have done it.
+  if (change === "expired") limits[0]?.pass();
+  // Before anything is awaited, so nothing else can have done it.
   const stoppedAtOnce = started[0]?.signal.aborted === true;
-  // Without it only a timer would end this, which proves nothing. The test fails on the line above.
-  if (!wasBusy || (change !== "expired" && !stoppedAtOnce)) controller.abort(stopped);
+  // Without it nothing would end this. The test fails on the line above.
+  if (!wasBusy || !stoppedAtOnce) controller.abort(stopped);
   const result = await first;
   const secondGoesOn =
     second &&
@@ -265,6 +349,7 @@ export async function stopBusy(name: string, change: "cancelled" | "expired" | "
     busy: wasBusy && runningBefore,
     stoppedAtOnce,
     byCaller,
+    limits: limits.map(({ ms }) => ms),
     result,
     ...(second ? { secondGoesOn } : {}),
     decodes: await Promise.all(started.map(({ end }) => end)),

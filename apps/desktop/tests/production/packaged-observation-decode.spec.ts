@@ -274,11 +274,14 @@ test.describe("decoding a picture of the screen in the package", () => {
     await expectStage(pictures.adapter, "adapter", 0);
   });
 
-  test("a wrong size is refused before the library starts, which would take it", async () => {
-    const megabyte = 1024 * 1024;
-    expect(await inApp("seenOfBuffer", 16 * megabyte)).toBeGreaterThan(8 * megabyte);
-    for (const [name, { bytes }] of await expectStage(pictures.check, "size", 0))
-      expect.soft(bytes, name).toBeLessThan(megabyte);
+  test("a wrong size is refused before the decoder starts and before any buffer is made", async () => {
+    // First that the count sees a buffer however it is made, and also while an earlier one goes,
+    // and those that a whole picture needs.
+    expect(await inApp("seesBuffers", 1024 * 1024)).toEqual([]);
+    const [[, whole] = []] = await expectStage(pictures.good, "decoded, shown", 1);
+    expect(Math.max(...(whole?.buffers ?? []))).toBeGreaterThan(pictures.good[0]![1].length);
+    for (const [name, { buffers, atOnce }] of await expectStage(pictures.check, "size", 0))
+      expect.soft({ buffers, atOnce }, name).toEqual({ buffers: [], atOnce: true });
     // Without the check the library makes room for the size that the picture claims.
     const { memoryBytes } = await inApp("decodeUnchecked", "8193x8193-progressive");
     expect(memoryBytes).toBeGreaterThan(8193 * 8193 * 3);
@@ -325,7 +328,7 @@ test.describe("decoding a picture of the screen in the package", () => {
 
   for (const [change, expected] of [
     ["cancelled", { stoppedAtOnce: true, byCaller: true, result: "nothing, cancelled" }],
-    ["expired", { stoppedAtOnce: false, byCaller: false, result: "nothing" }],
+    ["expired", { stoppedAtOnce: true, byCaller: false, result: "nothing" }],
     ["superseded", { stoppedAtOnce: true, byCaller: false, result: "nothing", secondGoesOn: true }],
   ] as const) {
     test(`a request that is ${change} stops a decoder that is still busy`, async () => {
@@ -333,6 +336,7 @@ test.describe("decoding a picture of the screen in the package", () => {
       expect(await inApp("stopBusy", "baseline", change)).toEqual({
         ...expected,
         busy: true,
+        limits: Array(decoders).fill(3_000),
         decodes: Array(decoders).fill("cancelled"),
         threads: Array(decoders).fill("ended"),
       });

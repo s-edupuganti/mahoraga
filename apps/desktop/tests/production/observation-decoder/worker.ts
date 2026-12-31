@@ -20,9 +20,11 @@ function decode() {
 
 if (forever) {
   // Decodes without a pause and never answers, so only ending the thread can stop it.
-  decode();
-  new BroadcastChannel("observation-decoder").postMessage(threadId);
-  for (;;) decode();
+  const channel = new BroadcastChannel("observation-decoder");
+  for (;;) {
+    decode();
+    channel.postMessage(threadId);
+  }
 }
 
 let image: WorkerReply["image"] = null;
