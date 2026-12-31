@@ -24,6 +24,12 @@ const NOT_ANSWERING = notRunReason(
 );
 const WHOLE_TASKS: ReadonlySet<string> = new Set([freefallToolName("run_task"), SCREEN_TASK]);
 
+/** Whether a tool of Freefall's own does more than look, tell a status or stop. */
+function isInput(toolName: string): boolean {
+  const tool = screenToolName(toolName);
+  return tool !== undefined && !SCREEN_LOOK_TOOLS.has(tool);
+}
+
 /**
  * Gives every session Freefall's screen tools while Freefall is ready, and tells the model only
  * about those that can work. Pi keeps the registration in memory, so the user's mcp.json is never
@@ -35,7 +41,14 @@ export function createFreefallExtension(
 ): ExtensionFactory {
   return (pi) => {
     let registeredPort: number | undefined;
+    let waiting = false;
     const apply = (state: FreefallState) => {
+      // A step may be running there, and Stop has to reach it, so connected tools stay until the next
+      // answer. New input finds no tool meanwhile, just as when Freefall is gone.
+      if (missedOn(state) !== undefined && missedOn(state) === registeredPort && isConnected()) {
+        waiting = true;
+        return arrange(false);
+      }
       if (state.status === "ready" && state.port !== registeredPort) {
         // Replaces the one for an earlier port.
         pi.registerMcpServer(SCREEN_MCP_SERVER_NAME, {
@@ -50,15 +63,11 @@ export function createFreefallExtension(
           toolExposure: { freefall_point: "hidden" },
         });
         registeredPort = state.port;
-      } else if (
-        state.status !== "ready" &&
-        registeredPort !== undefined &&
-        // A step may be running there, and Stop has to reach it. The next answer decides.
-        missedOn(state) !== registeredPort
-      ) {
+      } else if (state.status !== "ready" && registeredPort !== undefined) {
         pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
         registeredPort = undefined;
-      }
+      } else if (waiting) arrange(false);
+      waiting = false;
     };
     let unsubscribe: (() => void) | undefined;
     // Pi also loads extensions just to list them, and those loads never start or end a session.
@@ -79,54 +88,60 @@ export function createFreefallExtension(
             surfaceOf(name) === "screen" && (exposure === "direct" || exposure === "model-only"),
         )
         .map(({ name }) => name);
+    const isConnected = () => screenTools().some((name) => screenToolName(name) !== undefined);
     // The hand-over is offered only while another model works the screen, and that one never does
     // whole tasks. Mahoraga's own handlers run before these, so this is about the next request.
     const mayRunTasks = (tools: readonly string[]) =>
       level() !== "talk" &&
       !tools.includes(SCREEN_WORK) &&
       tools.some((name) => WHOLE_TASKS.has(name));
-    // The server stays connected, so a change counts from the very next request.
-    const offer = async () => {
-      let tools = screenTools();
-      if (!taken) {
-        const offered = new Set(pi.getActiveTools());
-        taken = new Set(tools.filter((name) => !offered.has(name)));
-      }
-      if (tools.length === 0) return;
-      let runsTasks = false;
-      // Asking can take a second or more, so only when the answer matters.
-      if (mayRunTasks(tools)) {
-        const answer = await companion.runsTasks();
-        tools = screenTools();
-        runsTasks = answer && mayRunTasks(tools);
-      }
+    const takenOf = (tools: readonly string[]) => {
+      const offered = new Set(pi.getActiveTools());
+      return (taken ??= new Set(tools.filter((name) => !offered.has(name))));
+    };
+    /** Takes away what cannot work now, and gives back what this took and works again. */
+    const arrange = (runsTasks: boolean) => {
+      const tools = screenTools();
+      const withheld = takenOf(tools);
       const talk = level() === "talk";
-      // Read after the wait, so nothing that changed meanwhile is undone.
+      const waits = missedOn(companion.state()) !== undefined;
       const active = new Set(pi.getActiveTools());
       let changed = false;
       for (const name of tools) {
-        if (!talk && (runsTasks || !WHOLE_TASKS.has(name))) {
-          if (!taken.delete(name) || active.has(name)) continue;
+        if (!talk && (runsTasks || !WHOLE_TASKS.has(name)) && !(waits && isInput(name))) {
+          if (!withheld.delete(name) || active.has(name)) continue;
           active.add(name);
         } else {
           if (!active.delete(name)) continue;
-          taken.add(name);
+          withheld.add(name);
         }
         changed = true;
       }
       if (changed) pi.setActiveTools([...active]);
     };
+    // The server stays connected, so a change counts from the very next request.
+    const offer = async () => {
+      const tools = screenTools();
+      takenOf(tools);
+      if (tools.length === 0) return;
+      let runsTasks = false;
+      // Asking can take a second or more, so only when the answer matters.
+      if (mayRunTasks(tools)) {
+        const answer = await companion.runsTasks();
+        runsTasks = answer && mayRunTasks(screenTools());
+      }
+      // Reads everything after the wait, so nothing that changed meanwhile is undone.
+      arrange(runsTasks);
+    };
     pi.on("before_agent_start", offer);
     pi.on("turn_end", offer);
-    // Every step counts on the last answer. While that one is missing, only looks, status and Stop go
-    // through: input could wait there and land on a screen that has changed.
-    pi.on("tool_call", ({ toolName }) => {
-      const tool = screenToolName(toolName);
-      const input = tool !== undefined && !SCREEN_LOOK_TOOLS.has(tool);
-      return input && missedOn(companion.state()) !== undefined
+    // A call that was already on its way when the answer went missing still gets here, after the level
+    // check has noted it. Without this it would go out. When Freefall is gone it is noted and fails too.
+    pi.on("tool_call", ({ toolName }) =>
+      isInput(toolName) && missedOn(companion.state()) !== undefined
         ? { block: true, reason: NOT_ANSWERING }
-        : undefined;
-    });
+        : undefined,
+    );
     pi.on("session_tree", () => {
       taken = undefined;
     });

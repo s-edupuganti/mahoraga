@@ -4,8 +4,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import type { AgentSessionRuntime, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { FreefallCompanion } from "../../electron/freefall/companion";
+import type { PermissionLevel } from "../../contracts/mahoraga";
 import { createFreefallExtension } from "../../electron/freefall/extension";
 import { createFreefallHost } from "../../electron/freefall/host";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
@@ -16,14 +17,18 @@ import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 const PACKAGES = resolve(__dirname, "../../../../packages/pi-sdk-driver");
 const MCP_FIXTURE = join(PACKAGES, "test/fixtures/mcp-stdio-server.mjs");
 const freefall = (tool: string) => `mcp__freefall__freefall_${tool}`;
-const CLICK = { name: freefall("act"), arguments: { lines: ["click 10 10"] } };
 const LOOK = { name: freefall("observe"), arguments: {} };
+const DO_CLICK = { name: "screen_do", arguments: { lines: ["click 10 10"] } };
 const JOB = { name: "screen_task", arguments: { text: "Export the report.", seconds: 30 } };
 
 interface ToolCall {
   readonly name: string;
   readonly arguments: Readonly<Record<string, unknown>>;
+  /** What happens after the model was asked and before it answers with this call. */
+  readonly meanwhile?: Turn;
 }
+type Turn = () => Promise<unknown>;
+const act = (...lines: string[]): ToolCall => ({ name: freefall("act"), arguments: { lines } });
 
 /** How the stand-in's status line answers; every one but the first is a missed answer. */
 type Line = "good" | "silent" | "closes" | "half" | "unreadable";
@@ -33,6 +38,8 @@ const LINES: Readonly<Record<Exclude<Line, "silent">, string>> = {
   half: '{"value": [',
   unreadable: "busy\n",
 };
+
+const CLICK = act("click 10 10");
 
 const alive = (pid: number) => {
   try {
@@ -95,6 +102,12 @@ async function start(mcp = "") {
   );
 
   const mac = { line: "good" as Line, running: true };
+  const person = {
+    level: "drive" as PermissionLevel,
+    /** Each question, in order, and what the person does with it. */
+    asked: [] as string[],
+    answers: (_question: string): boolean | Promise<boolean> => true,
+  };
   const token = join(root, ".freefall/control-8765.token");
   const newToken = (letter: string) => writeFile(token, `${letter.repeat(32)}\n`);
   await newToken("a");
@@ -119,6 +132,8 @@ async function start(mcp = "") {
   expect(companion.state().status).toBe("ready");
 
   const script: ToolCall[] = [];
+  /** What each thread did about Freefall's tools, in order. */
+  const followed: string[] = [];
   /** The tools each request offered. */
   const offered: string[][] = [];
   const results: { readonly text: string; readonly isError: boolean }[] = [];
@@ -126,13 +141,14 @@ async function start(mcp = "") {
   let calls = 0;
   const streamFunction = (used: { api: string; provider: string; id: string }) => {
     offered.push(runtime.session.getActiveToolNames());
-    const call = script.shift();
+    const { meanwhile, ...call } = script.shift() ?? {};
     calls += 1;
     const message = {
       role: "assistant",
-      content: call
-        ? [{ type: "toolCall", id: `call-${calls}`, ...call }]
-        : [{ type: "text", text: "Done." }],
+      content:
+        "name" in call
+          ? [{ type: "toolCall", id: `call-${calls}`, ...call }]
+          : [{ type: "text", text: "Done." }],
       api: used.api,
       provider: used.provider,
       model: used.id,
@@ -144,12 +160,14 @@ async function start(mcp = "") {
         totalTokens: 2,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
       },
-      stopReason: call ? "toolUse" : "stop",
+      stopReason: "name" in call ? "toolUse" : "stop",
       timestamp: Date.now(),
     };
+    const thought = Promise.resolve(meanwhile?.());
     return {
-      result: () => Promise.resolve(message),
+      result: () => thought.then(() => message),
       [Symbol.asyncIterator]: async function* () {
+        await thought;
         yield { type: "done", reason: message.stopReason, message };
       },
     };
@@ -163,7 +181,7 @@ async function start(mcp = "") {
         displayName: "Permission levels",
         factory: createMahoragaExtension({
           stopped: { found: () => undefined, working: () => undefined },
-          settings: () => ({ defaultLevel: "drive", shellFirst: true }),
+          settings: () => ({ defaultLevel: person.level, shellFirst: true }),
           ownFolders: { app: join(root, "own"), agent: agentDir },
           screen: companion,
         }),
@@ -171,7 +189,19 @@ async function start(mcp = "") {
       {
         name: "mahoraga-screen",
         displayName: "Screen control",
-        factory: createFreefallExtension(companion, () => "drive"),
+        factory: (pi: ExtensionAPI) => {
+          const counted = Object.create(pi, {
+            registerMcpServer: {
+              value: (...server: Parameters<ExtensionAPI["registerMcpServer"]>) => {
+                followed.push("registered");
+                pi.registerMcpServer(...server);
+              },
+            },
+          }) as ExtensionAPI;
+          const loaded = createFreefallExtension(companion, () => person.level)(counted);
+          pi.on("session_start", () => void followed.push("session started"));
+          return loaded;
+        },
       },
     ],
     createAgentSessionRuntimeImpl: async (options: object) => {
@@ -193,6 +223,13 @@ async function start(mcp = "") {
       { workspaceId: "project", path: join(root, "project") },
       { initialModel: { provider: "late-test", modelId: "scripted" } },
     );
+    driver.subscribe(ref, async (event) => {
+      if (event.type !== "hostUiRequest" || event.request.kind !== "confirm") return;
+      const { requestId, message } = event.request;
+      person.asked.push(message);
+      const confirmed = await person.answers(message);
+      await driver.respondToHostUiRequest(ref, { requestId, confirmed });
+    });
     return ref;
   };
   const lines = (file: string) =>
@@ -215,6 +252,8 @@ async function start(mcp = "") {
     driver,
     ref,
     mac,
+    person,
+    followed,
     results,
     offered,
     open,
@@ -269,8 +308,7 @@ test("a second missed answer in a row ends the step, which is not sent again", a
   await all.holdSteps(true);
   const run = all.say(CLICK);
   await until(() => all.reached().length === 1, "the step to reach Freefall");
-  await all.check("closes");
-  expect(all.hasScreen()).toBe(true);
+  expect(await all.check("closes")).toEqual(LET_PASS);
   expect(await all.check("closes")).toEqual({ status: "starting" });
   await run;
   expect(all.results).toEqual([{ text: "MCP connection closed", isError: true }]);
@@ -298,16 +336,20 @@ test("another Freefall in its place ends the step, though it answers well", asyn
   expect(all.processes()).toHaveLength(2);
 });
 
-test("while an answer is missing a look goes through and new input does not", async () => {
+test("while an answer is missing a look works, and new input finds no tool", async () => {
   const all = await start();
   await all.check("closes");
-  await all.say(CLICK, LOOK);
-  expect(all.results).toEqual([
-    { text: expect.stringMatching(/^This screen step was not run, because /), isError: true },
-    { text: expect.stringContaining('"mode":"background"'), isError: false },
+  await all.say(CLICK, DO_CLICK, LOOK);
+  expect(all.results.map(({ text }) => text.split("\n")[0])).toEqual([
+    `Tool ${CLICK.name} not found`,
+    // What `screen_do` sent, and then what came of it.
+    `Tool ${CLICK.name} not found`,
+    `Tool ${CLICK.name} not found`,
+    expect.stringContaining('"mode":"background"'),
   ]);
   expect(all.reached()).toEqual(["observe"]);
-  // It says so only as long as that lasts. A whole task is not offered meanwhile either.
+  expect(all.offered[0]).toContain(LOOK.name);
+  expect(all.offered[0]).not.toContain(CLICK.name);
   expect(all.offered[0]).not.toContain("screen_task");
   await all.check("good");
   await all.say(CLICK);
@@ -315,15 +357,110 @@ test("while an answer is missing a look goes through and new input does not", as
   expect(all.offered.at(-1)).toContain("screen_task");
 });
 
+// The level check remembers the last batch of clicks, to ask before it goes out again, and a Return
+// that is in doubt. Both have to be about steps that were really sent.
+const FIRST = act("click 10 10", "click 20 20");
+const OTHER = act("click 30 30", "click 40 40");
+const DO_OTHER = { name: "screen_do", arguments: OTHER.arguments };
+const RETURN = act("press return");
+const SHELL = { name: "bash", arguments: { command: "true" } };
+const during = (call: ToolCall, meanwhile: Turn): ToolCall => ({ ...call, meanwhile });
+
+/** One request to the model at a time, all for one message of the person's. */
+async function remembering(mcp = "") {
+  const all = await start(mcp);
+  all.person.answers = (question) => !question.includes("may repeat");
+  return {
+    ...all,
+    miss: async () => expect(await all.check("closes")).toEqual(LET_PASS),
+    comesBack: async () => {
+      all.person.level = "drive";
+      expect(await all.check("good")).toMatchObject({ status: "ready" });
+    },
+    acts: () => all.reached().filter((name) => name === "act").length,
+  };
+}
+const ASKED_ABOUT_THE_REPEAT = [expect.stringContaining("may repeat an earlier click or batch")];
+
+for (const [name, steps] of [
+  ["asked for meanwhile", (miss) => [during(SHELL, miss), OTHER]],
+  ["asked for meanwhile through screen_do", (miss) => [during(SHELL, miss), DO_OTHER]],
+  ["on its way through screen_do", (miss) => [during(DO_OTHER, miss)]],
+] as const satisfies readonly (readonly [string, (miss: Turn) => readonly ToolCall[]])[]) {
+  test(`clicks that found no tool do not replace the ones that were sent: ${name}`, async () => {
+    const all = await remembering();
+    await all.say(FIRST, ...steps(all.miss), during(LOOK, all.comesBack), FIRST);
+    expect(all.person.asked).toEqual(ASKED_ABOUT_THE_REPEAT);
+    expect(all.acts()).toBe(1);
+  });
+}
+
+test("a Return that really is in doubt stays so when an answer is missed and comes back", async () => {
+  const all = await remembering("mismatched-return");
+  await all.say(RETURN, during(CLICK, all.miss), during(LOOK, all.comesBack), CLICK);
+  expect(all.results.at(-1)?.text).toContain("Return was not confirmed");
+  expect(all.acts()).toBe(1);
+});
+
+// A raw call that was already on its way, or waited for the person, has been noted by the time anyone
+// can say that Freefall went missing. It is not sent, but it is remembered as if it was. The same
+// happens without this change when Freefall is lost. It takes a last check inside the level check, so
+// `test.fail` marks the one line that fails until then: remove it once this is reported as passing.
+const NO_LAST_CHECK = "the level check notes a step before it can hear that Freefall went missing";
+
+for (const waits of [false, true]) {
+  const when = waits ? "the person was asked about" : "already on the way";
+  test(`clicks ${when} that were not sent do not replace the ones that were`, async () => {
+    const all = await remembering();
+    if (waits) {
+      all.person.answers = async (question) => {
+        if (question.includes("may repeat")) return false;
+        await all.miss();
+        return true;
+      };
+    }
+    // At a lower level the second batch needs a yes, and the answer goes missing before that comes.
+    const lower = () => Promise.resolve((all.person.level = "act"));
+    await all.say(
+      FIRST,
+      during(OTHER, waits ? lower : all.miss),
+      during(LOOK, all.comesBack),
+      FIRST,
+    );
+    expect(all.results[1]?.text).toContain("No input was sent.");
+    const asked = all.person.asked.slice(waits ? 1 : 0);
+    test.fail(true, NO_LAST_CHECK);
+    expect(asked).toEqual(ASKED_ABOUT_THE_REPEAT);
+  });
+
+  test(`a Return ${when} that was not sent leaves nothing in doubt`, async () => {
+    const all = await remembering();
+    if (waits) {
+      all.person.level = "act";
+      all.person.answers = async () => {
+        await all.miss();
+        return true;
+      };
+    }
+    const first = waits ? RETURN : during(RETURN, all.miss);
+    await all.say(first, during(LOOK, all.comesBack), CLICK);
+    expect(all.results[0]?.text).toContain("No input was sent.");
+    const last = all.results.at(-1)?.text;
+    test.fail(true, NO_LAST_CHECK);
+    expect(last).toContain("click 10 10 (ok)");
+  });
+}
+
 test("a thread that starts while an answer is missing gets its tools with the next good one", async () => {
   const all = await start();
   await all.check("closes");
+  const before = all.followed.length;
   await all.open();
-  await new Promise((done) => setTimeout(done, 500));
-  expect(all.hasScreen()).toBe(false);
-  expect(all.processes()).toHaveLength(1);
+  // Its extensions have started by now, so this is all it did about Freefall.
+  expect(all.followed.slice(before)).toEqual(["session started"]);
   await all.check("good");
   await until(all.hasScreen, "the screen tools of the second thread");
+  expect(all.followed.slice(before)).toEqual(["session started", "registered"]);
   expect(all.processes()).toHaveLength(2);
 });
 

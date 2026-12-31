@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { wasHeldBack } from "../../contracts/held-step";
 import type { PermissionLevel } from "../../contracts/mahoraga";
+import { undoMarkOf } from "../../contracts/undo-mark";
 import type { FreefallState } from "../../electron/freefall/companion";
 import { createFreefallExtension } from "../../electron/freefall/extension";
 
@@ -140,6 +141,7 @@ test("an open session follows Freefall to another port", async () => {
 test("one missed answer leaves an open session its server, and gives a new one none", async () => {
   const session = await load(READY);
   session.startSession();
+  session.connect(SCREEN);
   const server = session.servers.get("freefall");
   session.set(MISSED);
   expect(session.servers.get("freefall")).toBe(server);
@@ -164,7 +166,47 @@ test("a server for another port does not stay when an answer is missed", async (
   expect(session.servers.size).toBe(0);
 });
 
-test("while an answer is missing only looks, status and Stop go through", async () => {
+test("tools that were still connecting when an answer is missed go, as no step can run there", async () => {
+  const session = await load(READY);
+  session.startSession();
+  session.set(MISSED);
+  expect(session.servers.size).toBe(0);
+});
+
+test("a missed answer takes new input away at once, and the next good one gives it back", async () => {
+  const session = await connected();
+  session.startSession();
+  session.connect([screen("stop"), screen("set_mode")]);
+  await session.message();
+  session.set(MISSED);
+  expect(session.offered()).toEqual(["bash", screen("observe"), "screen_do", screen("stop")]);
+  // Nothing that is decided meanwhile brings it back early.
+  session.now.level = "talk";
+  await session.step();
+  expect(session.offered()).toEqual(["bash"]);
+  session.now.level = "drive";
+  await session.step();
+  await session.message();
+  expect(session.offered()).not.toContain(screen("act"));
+  expect(session.offered()).not.toContain(screen("set_mode"));
+  session.set(READY);
+  expect(session.offered()).toEqual(expect.arrayContaining([...LOOK_AND_ACT, screen("set_mode")]));
+  await session.step();
+  expect(session.offered()).toEqual(expect.arrayContaining(SCREEN));
+});
+
+test("what was left out before stays out after a missed answer", async () => {
+  const session = await connected();
+  session.startSession();
+  await session.message();
+  session.drop(screen("act"));
+  session.set(MISSED);
+  session.set(READY);
+  await session.message();
+  expect(session.offered()).not.toContain(screen("act"));
+});
+
+test("a call already on its way is held while an answer is missing, unless it only looks or stops", async () => {
   const session = await load(READY);
   session.startSession();
   const held = (tool: string) => session.call(`mcp__freefall__freefall_${tool}`);
@@ -173,7 +215,15 @@ test("while an answer is missing only looks, status and Stop go through", async 
   session.set(MISSED);
   for (const tool of input) {
     expect(held(tool)).toMatchObject({ block: true });
-    expect(wasHeldBack({ content: [{ type: "text", text: held(tool)?.reason }] })).toBe(true);
+    // So the thread and the log say that it did not run, and nothing is marked as done.
+    const step = {
+      toolName: `mcp__freefall__freefall_${tool}`,
+      input: { lines: ["click 10 10"] },
+      output: { content: [{ type: "text", text: held(tool)?.reason }] },
+      status: "error",
+    } as const;
+    expect(wasHeldBack(step.output)).toBe(true);
+    expect(undoMarkOf(step)).toBeUndefined();
   }
   for (const tool of ["observe", "decide", "task_status", "tasks", "stop"])
     expect(held(tool)).toBeUndefined();
