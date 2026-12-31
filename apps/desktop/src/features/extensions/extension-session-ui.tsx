@@ -622,9 +622,11 @@ export function ExtensionDialog({
   };
 
   useLayoutEffect(() => {
-    // The next question takes this one's place, and has to be read from its own beginning.
+    // The next question takes this one's place, and has to be read from its own beginning. The
+    // dialog scrolls as well when the text is so large that not even two lines of it fit. A text to
+    // edit and the choices are new ones for each question, so nothing of the one before stays.
     cancelAnimationFrame(endFrame.current);
-    for (const { current } of [titleRef, contentRef]) current?.scrollTo(0, 0);
+    for (const { current } of [dialogRef, titleRef, contentRef]) current?.scrollTo(0, 0);
   }, [requestId]);
 
   // Once for all the texts that got there together. A list can have thousands of choices.
@@ -815,11 +817,11 @@ export function ExtensionDialog({
           ) : null}
 
           {dialog.kind === "select" ? (
-            <div className="extension-dialog__options">
+            <div className="extension-dialog__options" key={dialog.requestId}>
               {dialog.options.map((option, index) => (
                 <button
                   className="extension-dialog__option extension-dialog__asked"
-                  key={option}
+                  key={index}
                   type="button"
                   aria-disabled={!own.ready}
                   onClick={(event) => {
@@ -845,6 +847,7 @@ export function ExtensionDialog({
 
           {dialog.kind === "editor" ? (
             <textarea
+              key={dialog.requestId}
               ref={fieldRef}
               className="extension-dialog__editor"
               value={draft}

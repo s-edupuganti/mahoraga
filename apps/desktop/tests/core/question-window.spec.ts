@@ -542,11 +542,9 @@ test("nothing says yes before all of the question is there, and then one press d
       await expect(window.getByTestId("extension-notices")).toContainText(
         `Answer: ${answer}`.slice(0, 40),
       );
-      if (question.kind !== "select") {
-        // The next one starts from nothing, and can get a no at once.
-        await ready(false);
-        await expectNotCounting();
-      }
+      // The next one starts from nothing, and can get a no at once.
+      await ready(false);
+      await expectNotCounting();
       await window.keyboard.press("Escape");
       await expect(dialog()).toContainText("Next");
       await drawAllPieces();
@@ -689,6 +687,77 @@ test("the next question is read from its own beginning, and the keys answer as b
   await no().press("Enter");
   await expect(dialog()).toHaveCount(0);
   await expect(window.getByTestId("extension-notices")).toContainText("Answer: false");
+});
+
+test("the next question opens at its beginning at four times the size too", async () => {
+  await resize(560, 600, 4);
+  const title = dialog().locator(".extension-dialog__title");
+  const submit = window.getByTestId("extension-dialog-submit");
+  const at = (part: Locator) => part.evaluate((element) => element.scrollTop);
+  for (const [kind, value, button] of [
+    ["confirm", LONG, yes()],
+    // Its choices scroll by themselves. Only Cancel is further down.
+    ["select", ["Alpha", "Beta", "Gamma"], no()],
+    ["input", "Name", submit],
+    ["editor", LONG, submit],
+  ] as const)
+    await test.step(kind, async () => {
+      const titles = ["The first", "The second", "The third"];
+      await ask(...titles.map((name) => ({ kind, title: name, value })));
+      for (const [n, name] of titles.entries()) {
+        await expect(title).toHaveText(name);
+        // Now, and not a while later.
+        expect(await at(dialog())).toBe(0);
+        await expectReachable(title);
+        // The window itself scrolls down to a button, which then gives the answer.
+        await button.focus();
+        expect(await at(dialog())).toBeGreaterThan(20);
+        await ready(true);
+        await window.keyboard.press(n === 0 ? "Enter" : "Escape");
+      }
+      await expect(dialog()).toHaveCount(0);
+    });
+});
+
+test("the next text to edit starts at its own beginning, and in its own size", async () => {
+  await resize(1000, 800, 1);
+  const question = { kind: "editor", value: LONG } as const;
+  await ask({ ...question, title: "The first" }, { ...question, title: "The second" });
+  const field = dialog().locator("textarea");
+  const state = () =>
+    field.evaluate((e: HTMLElement) => ({ top: e.scrollTop, height: e.offsetHeight }));
+  const fresh = await state();
+  expect(fresh.top).toBe(0);
+  // Its corner makes it taller.
+  const box = (await field.boundingBox())!;
+  const corner = [box.x + box.width - 5, box.y + box.height - 5] as const;
+  await window.mouse.move(...corner);
+  await window.mouse.down();
+  await window.mouse.move(corner[0], corner[1] + 60, { steps: 4 });
+  await window.mouse.up();
+  await field.evaluate((element) => element.scrollTo(0, 500));
+  expect(await state()).toEqual({ top: 500, height: fresh.height + 60 });
+  await window.keyboard.press("Escape");
+  await expect(window.getByRole("dialog", { name: "The second" })).toBeVisible();
+  expect(await state()).toEqual(fresh);
+  await expect(field).toBeFocused();
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toHaveCount(0);
+});
+
+test("no choice of one question stays behind in the next, even when two were alike", async () => {
+  await resize(1000, 800, 1);
+  const lists = [["main", "main", "next"], ["next", "other", "other"], ["last"]];
+  await ask(...lists.map((value, n) => ({ kind: "select", title: `List ${n}`, value }) as const));
+  const choices = dialog().locator(".extension-dialog__option");
+  for (const [n, list] of lists.entries()) {
+    await expect(window.getByRole("dialog", { name: `List ${n}` })).toBeVisible();
+    await expect(dialog()).toBeFocused();
+    expect(await choices.allInnerTexts()).toEqual(list);
+    await choices.last().focus();
+    await window.keyboard.press("Escape");
+  }
+  await expect(dialog()).toHaveCount(0);
 });
 
 test("a title that is too long can be read to its end from the keyboard", async () => {
