@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { BroadcastChannel, parentPort, workerData } from "node:worker_threads";
+import { BroadcastChannel, parentPort, threadId, workerData } from "node:worker_threads";
 import type { WorkerInput, WorkerReply } from "./decoder";
 
 /** The thread that decodes. A test fixture, like decoder.ts. */
@@ -21,15 +21,16 @@ function decode() {
 if (forever) {
   // Decodes without a pause and never answers, so only ending the thread can stop it.
   decode();
-  new BroadcastChannel("observation-decoder").postMessage("decoding");
+  new BroadcastChannel("observation-decoder").postMessage(threadId);
   for (;;) decode();
 }
 
-let image: WorkerReply["image"];
+let image: WorkerReply["image"] = null;
 try {
   image = decode();
-} catch {
-  // The library stops with a WebAssembly trap that says nothing about the picture.
+} catch (error) {
+  // How the library refuses a picture: a trap, which does not say why. Anything else is a failure.
+  if (!(error instanceof WebAssembly.RuntimeError)) throw error;
 }
 const reply: WorkerReply = { library, memoryBytes: photon.__wasm.memory.buffer.byteLength, image };
 parentPort?.postMessage(reply, image ? [image.rgba.buffer as ArrayBuffer] : []);

@@ -210,13 +210,16 @@ test.describe("decoding a picture of the screen in the package", () => {
     );
     return result as Awaited<ReturnType<Probe[Name]>>;
   }
-  /** Offers each picture to the adapter and checks how far it gets. */
-  async function expectStage(list: readonly Picture[], stage: string) {
+  /** Offers each picture to the adapter and checks how it ends, and how many threads that took. */
+  async function expectStage(list: readonly Picture[], stage: string, workers: number) {
     const names = list.map(([name]) => name);
     const found = await inApp("outcomes", names);
-    const stages = Object.entries(found).map(([name, outcome]) => [name, outcome.stage]);
-    expect(Object.fromEntries(stages)).toEqual(
-      Object.fromEntries(names.map((name) => [name, stage])),
+    const ends = Object.entries(found).map(([name, { stage, workers }]) => [
+      name,
+      { stage, workers },
+    ]);
+    expect(Object.fromEntries(ends)).toEqual(
+      Object.fromEntries(names.map((name) => [name, { stage, workers }])),
     );
     return Object.entries(found);
   }
@@ -242,7 +245,10 @@ test.describe("decoding a picture of the screen in the package", () => {
     await test.info().attach("package", { body: evidence, contentType: "application/json" });
 
     expect(facts).toMatchObject({ packaged: true, asar: true });
-    expect(facts).toMatchObject({ sharp: "MODULE_NOT_FOUND", sharpFolders: [] });
+    expect(facts).toMatchObject({
+      sharp: "MODULE_NOT_FOUND",
+      imageFolders: ["@silvia-odwyer"],
+    });
     expect(facts.photon).toBe(manifest.dependencies["@silvia-odwyer/photon-node"]);
     // markStops relies on how this version reads ahead.
     expect(facts.jpegDecoder).toEqual(["jpeg-decoder-0.3.1"]);
@@ -253,7 +259,11 @@ test.describe("decoding a picture of the screen in the package", () => {
   });
 
   test("whole pictures come through the adapter with their size and pixels", async () => {
-    for (const [name, { size, difference }] of await expectStage(pictures.good, "shown")) {
+    for (const [name, { size, difference }] of await expectStage(
+      pictures.good,
+      "decoded, shown",
+      1,
+    )) {
       expect.soft(size, name).toBe(`${WIDTH}x${HEIGHT}`);
       // The two decoders round differently.
       expect.soft(difference, name).toBeLessThanOrEqual(3);
@@ -261,13 +271,13 @@ test.describe("decoding a picture of the screen in the package", () => {
   });
 
   test("a picture that is not one whole JPEG never reaches the decoder", async () => {
-    await expectStage(pictures.adapter, "adapter");
+    await expectStage(pictures.adapter, "adapter", 0);
   });
 
   test("a wrong size is refused before the library starts, which would take it", async () => {
     const megabyte = 1024 * 1024;
     expect(await inApp("seenOfBuffer", 16 * megabyte)).toBeGreaterThan(8 * megabyte);
-    for (const [name, { bytes }] of await expectStage(pictures.check, "check"))
+    for (const [name, { bytes }] of await expectStage(pictures.check, "size", 0))
       expect.soft(bytes, name).toBeLessThan(megabyte);
     // Without the check the library makes room for the size that the picture claims.
     const { memoryBytes } = await inApp("decodeUnchecked", "8193x8193-progressive");
@@ -275,16 +285,18 @@ test.describe("decoding a picture of the screen in the package", () => {
   });
 
   test("a cut picture that ends like a whole one is refused", async () => {
-    await expectStage(pictures.library, "library");
-    // The library alone would have shown it.
-    expect(await inApp("decodeUnchecked", "cut-baseline-6")).toMatchObject({
-      size: `${WIDTH}x${HEIGHT}`,
-    });
+    await expectStage(pictures.library, "library", 1);
+    // Without the marks the library would have shown each of them, so it is not refused for
+    // another fault.
+    for (const [name] of pictures.library.filter(([name]) => name.startsWith("cut")))
+      expect
+        .soft(await inApp("decodeUnchecked", name), name)
+        .toMatchObject({ size: `${WIDTH}x${HEIGHT}` });
   });
 
   test("known gap: a progressive picture without its last scan is shown", async () => {
     // It is less sharp, but nothing in it says so. sharp takes it as well.
-    await expectStage(pictures.missed, "shown");
+    await expectStage(pictures.missed, "decoded, shown", 1);
   });
 
   test("the marks before a restart fit how far this library reads ahead", async () => {
@@ -297,22 +309,32 @@ test.describe("decoding a picture of the screen in the package", () => {
     });
   });
 
-  for (const change of ["cancelled", "expired", "retired"] as const) {
-    test(`a request that is ${change} shows nothing when its picture is ready later`, async () => {
+  for (const [change, result] of [
+    ["left alone", "shown"],
+    ["cancelled", "nothing, cancelled"],
+    ["expired", "nothing"],
+    ["retired", "nothing"],
+  ] as const) {
+    test(`a request that is ${change} before it gets its decoded picture gives ${result}`, async () => {
       expect(await inApp("decodeLate", "progressive", change)).toEqual({
-        result: change === "cancelled" ? "nothing, cancelled" : "nothing",
+        result,
         decoded: `${WIDTH}x${HEIGHT}`,
       });
     });
   }
 
-  for (const change of ["cancelled", "expired", "superseded"] as const) {
+  for (const [change, expected] of [
+    ["cancelled", { stoppedAtOnce: true, byCaller: true, result: "nothing, cancelled" }],
+    ["expired", { stoppedAtOnce: false, byCaller: false, result: "nothing" }],
+    ["superseded", { stoppedAtOnce: true, byCaller: false, result: "nothing", secondGoesOn: true }],
+  ] as const) {
     test(`a request that is ${change} stops a decoder that is still busy`, async () => {
       const decoders = change === "superseded" ? 2 : 1;
       expect(await inApp("stopBusy", "baseline", change)).toEqual({
-        result: change === "cancelled" ? "nothing, cancelled" : "nothing",
-        decodes: Array(decoders).fill("refused"),
-        ended: decoders,
+        ...expected,
+        busy: true,
+        decodes: Array(decoders).fill("cancelled"),
+        threads: Array(decoders).fill("ended"),
       });
     });
   }

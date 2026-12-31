@@ -10,6 +10,7 @@ import {
   decodeInWorker,
   inspectJpeg,
   markStops,
+  NoPicture,
   type DecoderHost,
 } from "./decoder";
 
@@ -28,6 +29,9 @@ const host = (extra: Partial<DecoderHost> = {}): DecoderHost => ({
   ...extra,
 });
 
+const why = (error: unknown) =>
+  error instanceof NoPicture ? error.reason : `failed: ${String(error)}`;
+
 export function packageFacts() {
   let sharp = "resolved";
   try {
@@ -42,8 +46,9 @@ export function packageFacts() {
     packaged: app.isPackaged,
     asar: appPath.endsWith(`${sep}app.asar`),
     sharp,
-    sharpFolders: readdirSync(join(appPath, "node_modules")).filter((name) =>
-      ["sharp", "@img"].includes(name),
+    // The last one is there, which shows that this looks in the right place.
+    imageFolders: readdirSync(join(appPath, "node_modules")).filter((name) =>
+      ["sharp", "@img", "@silvia-odwyer"].includes(name),
     ),
     photon: version,
     jpegDecoder: [...new Set(code.match(/jpeg-decoder-\d+\.\d+\.\d+/g))],
@@ -114,8 +119,10 @@ function difference(name: string, rgba: Uint8Array) {
 }
 
 interface Outcome {
-  /** What refused the picture: the adapter, the check of its size or the library. Or "shown". */
+  /** "adapter" when it never asked for a decode. Otherwise how the decode ended: why there is no
+   * picture, "failed" with the error, "decoded", or "shown" once the adapter gave it out. */
   readonly stage: string;
+  readonly workers: number;
   /** Bytes set aside in the main process while the decoder was asked. */
   readonly bytes?: number;
   readonly size?: string;
@@ -125,29 +132,43 @@ interface Outcome {
 export async function outcomes(names: readonly string[]) {
   const found: Record<string, Outcome> = {};
   for (const name of names) {
-    let stage = "adapter";
-    let details: Omit<Outcome, "stage"> = {};
-    const decode = createDecodeJpeg(host({ onWorker: () => (stage = "library") }));
+    let outcome: Outcome = { stage: "adapter", workers: 0 };
+    let workers = 0;
+    const decode = createDecodeJpeg(host({ onWorker: () => (workers += 1) }));
     const { observe } = adapter(name, async (...input) => {
-      stage = "check";
       const before = memory();
+      const end = (stage: string) => (outcome = { stage, workers, bytes: memory() - before });
       try {
         const image = await decode(...input);
         const size = `${image.width}x${image.height}`;
-        details = { size, difference: difference(name, image.rgba) };
+        outcome = { ...end("decoded"), size, difference: difference(name, image.rgba) };
         return image;
-      } finally {
-        details = { ...details, bytes: memory() - before };
+      } catch (error) {
+        end(why(error));
+        throw error;
       }
     });
-    if ((await observe(never)).observation) stage = "shown";
-    found[name] = { stage, ...details };
+    const { observation } = await observe(never);
+    if (observation) outcome = { ...outcome, stage: `${outcome.stage}, shown` };
+    found[name] = outcome;
   }
   return found;
 }
 
-/** The picture decodes in full, but only after the request has ended. */
-export async function decodeLate(name: string, change: "cancelled" | "expired" | "retired") {
+/** The one reason a test gives for stopping. Another rejection is a failure. */
+const stopped = new Error("The test stopped the request.");
+const request = (observe: ReturnType<typeof adapter>["observe"], signal: AbortSignal) =>
+  observe(signal).then(
+    ({ observation }) => (observation ? "shown" : "nothing"),
+    (error: unknown) => (error === stopped ? "nothing, cancelled" : `failed: ${String(error)}`),
+  );
+
+/** The picture decodes in full, but only after the request has ended. With no change it is shown,
+ * so it is the change that keeps it back. */
+export async function decodeLate(
+  name: string,
+  change: "cancelled" | "expired" | "retired" | "left alone",
+) {
   const controller = new AbortController();
   const decode = createDecodeJpeg(host());
   let release = () => {};
@@ -161,13 +182,10 @@ export async function decodeLate(name: string, change: "cancelled" | "expired" |
     await changed;
     return image;
   });
-  const result = observe(controller.signal).then(
-    ({ observation }) => (observation ? "shown" : "nothing"),
-    () => "nothing, cancelled",
-  );
-  // Or its result, when the picture could not be decoded at all.
+  const result = request(observe, controller.signal);
+  // The result comes first when the picture was not decoded, or the adapter's own time was up.
   const size = await Promise.race([late, result]);
-  if (change === "cancelled") controller.abort();
+  if (change === "cancelled") controller.abort(stopped);
   if (change === "expired") state.time = 5_000;
   if (change === "retired") state.binding = pin();
   release();
@@ -177,40 +195,80 @@ export async function decodeLate(name: string, change: "cancelled" | "expired" |
 /** The library is busy when the request ends, and would never finish by itself. */
 export async function stopBusy(name: string, change: "cancelled" | "expired" | "superseded") {
   const controller = new AbortController();
-  const ended: Promise<unknown>[] = [];
-  const input = { appFile, forever: true };
-  const onWorker = (worker: Worker) =>
-    ended.push(new Promise((resolve) => worker.once("exit", resolve)));
-  const decodes: Promise<unknown>[] = [];
-  const decode = createDecodeJpeg(host({ input, onWorker }));
+  const started: {
+    readonly signal: AbortSignal;
+    readonly thread: number;
+    readonly end: Promise<string>;
+    readonly exit: Promise<string>;
+  }[] = [];
+
+  // Each thread names itself once it has decoded a first time.
+  const heard = new Set<number>();
+  const checks: (() => void)[] = [];
   const channel = new BroadcastChannel("observation-decoder");
-  const busy = new Promise((resolve) => (channel.onmessage = resolve));
+  channel.onmessage = ({ data }: { readonly data: unknown }) => {
+    heard.add(Number(data));
+    for (const check of checks) check();
+  };
+  const busy = (index: number) =>
+    new Promise<true>((resolve) => {
+      const check = () => {
+        const thread = started[index]?.thread;
+        if (thread !== undefined && heard.has(thread)) resolve(true);
+      };
+      checks.push(check);
+      check();
+    });
+
   const { observe } = adapter(
     name,
-    (...input) => {
-      const image = decode(...input);
-      decodes.push(image.catch(() => "refused"));
+    (bytes, limit, signal) => {
+      const onWorker = (worker: Worker) => {
+        const exit = new Promise<string>((resolve) => {
+          worker.once("error", (error) => resolve(why(error)));
+          worker.once("exit", () => resolve("ended"));
+        });
+        // Its number is gone once it has ended.
+        started.push({ signal, thread: worker.threadId, end, exit });
+      };
+      let settle = (_end: string) => {};
+      const end = new Promise<string>((resolve) => (settle = resolve));
+      const input = { appFile, forever: true };
+      const image = createDecodeJpeg(host({ input, onWorker }))(bytes, limit, signal);
+      image.then(() => settle("decoded")).catch((error: unknown) => settle(why(error)));
       return image;
     },
-    // Its own timer ends this one. The simulated clock stands still.
-    pin(change === "expired" ? 1_000 : 5_000),
+    // Its own timer ends this one. The simulated clock stands still. A thread that needs longer
+    // than this to start fails the test.
+    pin(change === "expired" ? 3_000 : 5_000),
   );
-  const result = observe(controller.signal).then(
-    ({ observation }) => (observation ? "shown" : "nothing"),
-    () => "nothing, cancelled",
-  );
-  if (change !== "expired") await Promise.race([busy, result]);
-  let second: Promise<unknown> | undefined;
-  if (change === "superseded") second = observe(controller.signal).catch(() => undefined);
-  if (change === "cancelled") controller.abort();
-  const first = await result;
-  controller.abort();
+
+  const first = request(observe, controller.signal);
+  const wasBusy = await Promise.race([busy(0), first.then(() => false)]);
+  const runningBefore = started[0]?.signal.aborted === false;
+  const second = change === "superseded" ? request(observe, controller.signal) : undefined;
+  if (change === "cancelled") controller.abort(stopped);
+  // Before anything is awaited, so no timer can have done it.
+  const stoppedAtOnce = started[0]?.signal.aborted === true;
+  // Without it only a timer would end this, which proves nothing. The test fails on the line above.
+  if (!wasBusy || (change !== "expired" && !stoppedAtOnce)) controller.abort(stopped);
+  const result = await first;
+  const secondGoesOn =
+    second &&
+    (await Promise.race([busy(1), second.then(() => false)])) &&
+    started[1]?.signal.aborted === false;
+  const byCaller = controller.signal.aborted;
+  controller.abort(stopped);
   await second;
   channel.close();
   return {
-    result: first,
-    decodes: await Promise.all(decodes),
-    ended: (await Promise.all(ended)).length,
+    busy: wasBusy && runningBefore,
+    stoppedAtOnce,
+    byCaller,
+    result,
+    ...(second ? { secondGoesOn } : {}),
+    decodes: await Promise.all(started.map(({ end }) => end)),
+    threads: await Promise.all(started.map(({ exit }) => exit)),
   };
 }
 

@@ -19,8 +19,19 @@ export interface WorkerInput {
 export interface WorkerReply {
   readonly library: string;
   readonly memoryBytes: number;
-  /** Absent when the library refused the picture. */
-  readonly image?: { readonly width: number; readonly height: number; readonly rgba: Uint8Array };
+  /** `null` says that the library refused the picture. */
+  readonly image: {
+    readonly width: number;
+    readonly height: number;
+    readonly rgba: Uint8Array;
+  } | null;
+}
+
+/** Why there is no picture. Any other error is a failure, which says nothing about the picture. */
+export class NoPicture extends Error {
+  constructor(readonly reason: "size" | "library" | "cancelled") {
+    super(`No picture: ${reason}.`);
+  }
 }
 export interface DecoderHost {
   readonly workerFile: string;
@@ -89,7 +100,7 @@ export async function decodeInWorker(host: DecoderHost, bytes: Uint8Array, signa
   let cancel: (() => void) | undefined;
   try {
     return await new Promise<WorkerReply>((resolve, reject) => {
-      cancel = () => reject(new Error("Cancelled."));
+      cancel = () => reject(new NoPicture("cancelled"));
       signal.addEventListener("abort", cancel, { once: true });
       worker.once("message", resolve);
       worker.once("error", reject);
@@ -113,10 +124,11 @@ export function createDecodeJpeg(host: DecoderHost): DecodeJpeg {
       Math.max(size.width, size.height) > 8192 ||
       size.width * size.height > limitInputPixels
     )
-      throw new Error("The picture does not state one allowed size.");
+      throw new NoPicture("size");
     const { image } = await decodeInWorker(host, markStops(jpeg, found), signal);
-    if (image?.width !== size.width || image.height !== size.height)
-      throw new Error("The picture could not be decoded.");
+    if (!image) throw new NoPicture("library");
+    if (image.width !== size.width || image.height !== size.height)
+      throw new Error("The picture has another size than it states.");
     return { format: "jpeg", ...image };
   };
 }
