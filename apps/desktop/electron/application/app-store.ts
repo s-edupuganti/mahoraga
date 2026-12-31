@@ -1506,8 +1506,23 @@ export class DesktopAppStore {
       lastError: undefined,
       revision: this.state.revision + 1,
     };
-    await this.persistUiState();
-    return this.emit();
+    // Every step is checked against it from here on, so the windows say so before it is saved.
+    this.emit();
+    try {
+      await this.persistUiState();
+    } catch (error) {
+      console.error("[app-store] saving the permission level failed", error);
+      // Not withError, which saves as well before it says anything.
+      const lastError =
+        "The new permission level counts from now on, but it could not be saved. The old one may be back after a restart.";
+      const sessionRef = this.selectedSessionRef();
+      if (sessionRef) {
+        this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), lastError);
+      }
+      this.state = { ...this.state, lastError };
+      return this.emit();
+    }
+    return structuredClone(this.state);
   }
 
   screenModel(): SessionModelSelection | undefined {
