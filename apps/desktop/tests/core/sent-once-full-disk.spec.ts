@@ -236,7 +236,7 @@ test("the first message of a thread is sent once, and is there later, when its a
 
 for (const [what, left, message] of [
   ["nothing can be saved", 0, "Second"],
-  // Pi can still save its own note about the failure, and then reports none.
+  // The box can be emptied on the disk, and then Pi cannot save the message.
   ["only the message has no room", 100_000, `Second${unseen(200_000)}`],
 ] as const)
   test(`a message stays in the box, and is sent once later, when ${what}`, async () => {
