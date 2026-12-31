@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -27,8 +28,9 @@ test("the baseline runs the offline siblings once after the existing protocol gu
   );
 });
 
-function fixture() {
+function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "offline-lab-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const script = join(root, "test-offline-lab.mjs");
   copyFileSync(new URL("./test-offline-lab.mjs", import.meta.url), script);
   const env = { ...process.env };
@@ -48,8 +50,8 @@ function fixture() {
   return { root, lab: join(root, "freefall-lab"), run };
 }
 
-test("discover new regular sibling tests once, propagate a failure and never expand an empty list", () => {
-  const { root, lab, run } = fixture();
+test("discover new regular sibling tests once, propagate a failure and never expand an empty list", (t) => {
+  const { root, lab, run } = fixture(t);
   const journal = join(root, "calls");
   const record = `import test from "node:test";
     import { appendFileSync } from "node:fs";
@@ -85,9 +87,9 @@ test("discover new regular sibling tests once, propagate a failure and never exp
   assert.deepEqual(entries(), ["summary.test.mjs", "batch-field.test.mjs", "summary.test.mjs"]);
 });
 
-test("reject a flag or pattern before passing paths to Node", () => {
+test("reject a flag or pattern before passing paths to Node", (t) => {
   for (const name of ["--option.test.mjs", "[ab].test.mjs"]) {
-    const { lab, run } = fixture();
+    const { lab, run } = fixture(t);
     mkdirSync(lab);
     writeFileSync(join(lab, name), "");
     const result = run();
@@ -96,8 +98,8 @@ test("reject a flag or pattern before passing paths to Node", () => {
   }
 });
 
-test("refuse a linked lab directory", () => {
-  const { root, lab, run } = fixture();
+test("refuse a linked lab directory", (t) => {
+  const { root, lab, run } = fixture(t);
   const elsewhere = join(root, "elsewhere");
   mkdirSync(elsewhere);
   writeFileSync(join(elsewhere, "hidden.test.mjs"), "");
