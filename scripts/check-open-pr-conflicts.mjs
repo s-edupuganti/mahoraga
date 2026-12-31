@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -16,12 +16,35 @@ const COMMIT_CONTEXTS_PAGE_SIZE = 100;
 const MATCHING_PRS_PAGE_SIZE = 10;
 export const MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024;
 export const TREE_ONLY_CONFLICT_LABEL = "(tree-level conflict)";
-const MAX_DIAGNOSTIC_LENGTH = 200;
-const SENSITIVE_KEY_PATTERN =
-  /(?:AUTH|TOKEN|SECRET|PASS|PWD|CRED|COOKIE|API_?KEY|SIGNATURE|PRIVATE|BEARER|SESSION|HEADER)/i;
-const ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]{2,}$/;
-const AUTH_SCHEME_VALUE_PATTERN = /^(?:Bearer|Basic|Token|Digest|OAuth|ApiKey)\s+[^\s,;)\]]+/i;
-const UNAMBIGUOUS_ASSIGNMENT_FOLLOW_PATTERN = /^(?:\s*$|\s*[,;)\]]|\s+[A-Za-z_][A-Za-z0-9_-]*=)/;
+const MERGE_TREE_ERROR_CATEGORIES = [
+  [/not something we can merge/i, "invalid or unmergeable commit object"],
+  [/unrelated histories/i, "refusing to merge unrelated histories"],
+  [
+    /not a valid object name|bad object|bad revision|unable to read tree/i,
+    "missing or invalid git object",
+  ],
+  [/not a git repository/i, "not a git repository"],
+  [/dubious ownership/i, "git rejected repository ownership"],
+  [/unknown option|usage:\s*git merge-tree/i, "unsupported git merge-tree options"],
+  [/permission denied|cannot open|unable to access|cannot access/i, "filesystem access error"],
+];
+const COMMAND_ERROR_CATEGORIES = [
+  [/rate limit/i, "API rate limit exceeded"],
+  [
+    /authentication|not logged|bad credentials|unauthorized|forbidden|\b401\b|\b403\b/i,
+    "authentication or permission error",
+  ],
+  [
+    /could not resolve|network|timed out|connection refused|tls|ssl|\b502\b|\b503\b|\b504\b/i,
+    "network or upstream service error",
+  ],
+  [/not a git repository/i, "not a git repository"],
+  [
+    /couldn't find remote ref|no such ref|not a valid object|unknown revision/i,
+    "missing git ref or commit",
+  ],
+  [/dubious ownership/i, "git rejected repository ownership"],
+];
 const DEFAULT_GIT = { file: "git", prefixArgs: [] };
 const DEFAULT_GH = { file: "gh", prefixArgs: [] };
 const VALID_CHECK_STATES = new Set(["passed", "pending", "unrun", "ambiguous", "failed"]);
@@ -169,123 +192,17 @@ function stripAnsiAndControlChars(raw) {
   return out;
 }
 
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function classifySubprocessReason(error, categories) {
+  if (error?.code === "ENOBUFS") return "output exceeded maxBuffer limit";
+  if (error?.code === "ENOENT") return "executable not found";
+  const raw = stripAnsiAndControlChars(error?.stderr ?? "");
+  for (const [pattern, reason] of categories) {
+    if (pattern.test(raw)) return reason;
+  }
+  return "";
 }
 
-function redactUnquotedAssignments(input) {
-  let out = "";
-  let pos = 0;
-  const assignPattern = /\b([A-Za-z_][A-Za-z0-9_-]*)=/g;
-  while (pos < input.length) {
-    assignPattern.lastIndex = pos;
-    const match = assignPattern.exec(input);
-    if (!match) {
-      out += input.slice(pos);
-      break;
-    }
-    const key = match[1];
-    const start = match.index;
-    const valueStart = start + match[0].length;
-    const isSensitive = ENV_KEY_PATTERN.test(key) || SENSITIVE_KEY_PATTERN.test(key);
-    if (!isSensitive) {
-      out += input.slice(pos, valueStart);
-      pos = valueStart;
-      continue;
-    }
-    const rest = input.slice(valueStart);
-    if (rest.length === 0 || /^\s/.test(rest)) {
-      return null;
-    }
-    if (rest[0] === '"' || rest[0] === "'" || rest[0] === "`") {
-      return null;
-    }
-    const schemeMatch = AUTH_SCHEME_VALUE_PATTERN.exec(rest);
-    const tokenMatch = /^[^\s,;)\]]+/.exec(rest);
-    if (!schemeMatch && !tokenMatch) {
-      return null;
-    }
-    const valueLen = schemeMatch ? schemeMatch[0].length : tokenMatch[0].length;
-    const after = rest.slice(valueLen);
-    if (!UNAMBIGUOUS_ASSIGNMENT_FOLLOW_PATTERN.test(after)) {
-      return null;
-    }
-    out += input.slice(pos, start);
-    out += "<env>";
-    pos = valueStart + valueLen;
-  }
-  return out;
-}
-
-function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
-  let text = stripAnsiAndControlChars(raw).replace(
-    /\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi,
-    "$1<redacted>@",
-  );
-  // Redact well-formed quoted assignments (including values with spaces) before partial patterns.
-  text = text.replace(
-    /\b[A-Za-z_][A-Za-z0-9_-]*=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/g,
-    "<env>",
-  );
-  // Any remaining assignment opening with a quote mark is unclosed -> omit ambiguous detail.
-  if (/\b[A-Za-z_][A-Za-z0-9_-]*=['"`]/.test(text)) {
-    return "";
-  }
-  // Redact quoted local paths (including paths with spaces).
-  text = text.replace(/(['"`])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^'"`]+\1/g, "$1<path>$1");
-  // Unbalanced double quotes or backticks indicate ambiguous quoting -> omit detail.
-  if ((text.match(/"/g)?.length ?? 0) % 2 !== 0 || (text.match(/`/g)?.length ?? 0) % 2 !== 0) {
-    return "";
-  }
-  // Redact complete known paths (sorted longest-first) before unquoted assignment and partial
-  // path passes so unquoted spaced paths collapse cleanly.
-  const sensitivePaths = new Set();
-  if (typeof cwd === "string" && cwd.length >= 3) {
-    sensitivePaths.add(cwd);
-    const resolvedCwd = resolve(cwd);
-    sensitivePaths.add(resolvedCwd);
-    try {
-      sensitivePaths.add(realpathSync(resolvedCwd));
-    } catch {
-      // Directory may not exist (for example synthetic unit test paths).
-    }
-  }
-  for (const key of ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "GIT_DIR", "GIT_WORK_TREE"]) {
-    const value = env?.[key];
-    if (typeof value === "string" && value.length >= 3) {
-      sensitivePaths.add(value);
-    }
-  }
-  for (const sensitive of [...sensitivePaths].sort((a, b) => b.length - a.length)) {
-    const pattern = new RegExp(`${escapeRegExp(sensitive)}(?:[\\\\/][^\\s'"\`),;:]*)?`, "g");
-    text = text.replace(pattern, "<path>");
-  }
-  const afterAssignments = redactUnquotedAssignments(text);
-  if (afterAssignments === null) {
-    return "";
-  }
-  text = afterAssignments;
-  text = text.replace(
-    /\bAuthorization\s*:\s*(?:Bearer|Basic|Token|Digest|OAuth|ApiKey)\s+[^\s,;)\]]+(?=\s*$|\s*[,;)\]])/gi,
-    "<redacted>",
-  );
-  if (/\bAuthorization\s*:/i.test(text)) {
-    return "";
-  }
-  text = text
-    .replace(/\b(?:Bearer|Basic)\s+\S+/gi, "<redacted>")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, "<redacted>")
-    .replace(/\bfile:\/\/[^\s'"`),;:]+/gi, "<path>")
-    .replace(/(^|[\s(=:,])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^\s'"`),;:]+/g, "$1<path>")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (text.length > MAX_DIAGNOSTIC_LENGTH) {
-    return `${text.slice(0, MAX_DIAGNOSTIC_LENGTH - 3).trimEnd()}...`;
-  }
-  return text;
-}
-
-function formatMergeTreeError(error, { cwd, env } = {}) {
+function formatSubprocessError(label, error, categories = COMMAND_ERROR_CATEGORIES) {
   const detail =
     typeof error?.status === "number"
       ? `exit ${error.status}`
@@ -294,10 +211,8 @@ function formatMergeTreeError(error, { cwd, env } = {}) {
         : error?.code
           ? `code ${error.code}`
           : "unknown error";
-  const reason = sanitizeDiagnosticText(error?.stderr, { cwd, env });
-  const message = reason
-    ? `git merge-tree failed (${detail}): ${reason}`
-    : `git merge-tree failed (${detail})`;
+  const reason = classifySubprocessReason(error, categories);
+  const message = reason ? `${label} failed (${detail}): ${reason}` : `${label} failed (${detail})`;
   return new Error(message, { cause: error });
 }
 
@@ -339,7 +254,7 @@ export function conflictedFiles(
         return files.length > 0 ? files : [TREE_ONLY_CONFLICT_LABEL];
       }
     }
-    throw formatMergeTreeError(error, { cwd, env });
+    throw formatSubprocessError("git merge-tree", error, MERGE_TREE_ERROR_CATEGORIES);
   }
 }
 
@@ -959,13 +874,27 @@ function runCommand(
   command,
   args,
   { cwd = process.cwd(), env = process.env, maxBuffer = MAX_COMMAND_OUTPUT_BYTES } = {},
+  label = "subprocess",
 ) {
-  return execFileSync(command.file, [...command.prefixArgs, ...args], {
-    cwd,
-    env,
-    encoding: "utf8",
-    maxBuffer,
-  }).trim();
+  try {
+    return execFileSync(command.file, [...command.prefixArgs, ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+      maxBuffer,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch (error) {
+    throw formatSubprocessError(label, error, COMMAND_ERROR_CATEGORIES);
+  }
+}
+
+function parseJsonResponse(raw, label) {
+  try {
+    return JSON.parse(raw);
+  } catch (cause) {
+    throw new SyntaxError(`Invalid JSON response from ${label}.`, { cause });
+  }
 }
 
 export function fetchPullHeads(
@@ -977,10 +906,10 @@ export function fetchPullHeads(
   const options = { cwd, env, maxBuffer };
   const refs = pulls.map((pull) => `pull/${pull.number}/head`);
   try {
-    runCommand(git, ["fetch", "--quiet", "--no-tags", "origin", ...refs], options);
+    runCommand(git, ["fetch", "--quiet", "--no-tags", "origin", ...refs], options, "git fetch");
     const fetchHeadPath = resolve(
       cwd,
-      runCommand(git, ["rev-parse", "--git-path", "FETCH_HEAD"], options),
+      runCommand(git, ["rev-parse", "--git-path", "FETCH_HEAD"], options, "git rev-parse"),
     );
     const heads = parseFetchHead(readFileSync(fetchHeadPath, "utf8"));
     if (pulls.every((pull) => heads.has(pull.number))) {
@@ -995,8 +924,9 @@ export function fetchPullHeads(
       git,
       ["fetch", "--quiet", "--no-tags", "origin", `pull/${pull.number}/head`],
       options,
+      "git fetch",
     );
-    heads.set(pull.number, runCommand(git, ["rev-parse", "FETCH_HEAD"], options));
+    heads.set(pull.number, runCommand(git, ["rev-parse", "FETCH_HEAD"], options, "git rev-parse"));
   }
   return heads;
 }
@@ -1015,6 +945,7 @@ function parseRepoSlug(raw, gh, runOptions) {
       gh,
       ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
       runOptions,
+      "gh repo view",
     );
   const parts = slug.split("/");
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
@@ -1037,7 +968,7 @@ function fetchOpenPullRequestsPage(owner, name, cursor, gh, runOptions) {
   if (cursor !== null) {
     args.push("-F", `cursor=${cursor}`);
   }
-  return JSON.parse(runCommand(gh, args, runOptions));
+  return parseJsonResponse(runCommand(gh, args, runOptions, "gh api graphql"), "gh api graphql");
 }
 
 function fetchCommitContextsPage(owner, name, oid, cursor, gh, runOptions) {
@@ -1056,7 +987,7 @@ function fetchCommitContextsPage(owner, name, oid, cursor, gh, runOptions) {
   if (cursor !== null) {
     args.push("-F", `cursor=${cursor}`);
   }
-  return JSON.parse(runCommand(gh, args, runOptions));
+  return parseJsonResponse(runCommand(gh, args, runOptions, "gh api graphql"), "gh api graphql");
 }
 
 function hasLocalCommit(oid, cwd, { git = DEFAULT_GIT, env = process.env, maxBuffer } = {}) {
@@ -1094,6 +1025,7 @@ function fetchMissingBaseRefs(pulls, cwd, runOptions) {
       runOptions.git,
       ["fetch", "--quiet", "--no-tags", "origin", ...refspecs],
       runOptions,
+      "git fetch",
     );
   } catch {
     for (const refspec of refspecs) {
@@ -1102,6 +1034,7 @@ function fetchMissingBaseRefs(pulls, cwd, runOptions) {
           runOptions.git,
           ["fetch", "--quiet", "--no-tags", "origin", refspec],
           runOptions,
+          "git fetch",
         );
       } catch {
         // Leave unverified base refs missing so annotateBaseConflictStates fails closed.
@@ -1139,7 +1072,12 @@ export function runConflictCheck({
 } = {}) {
   const runOptions = { cwd, env, maxBuffer };
   const rawHead = env.CONFLICT_HEAD || "HEAD";
-  const head = runCommand(git, ["rev-parse", "--verify", `${rawHead}^{commit}`], runOptions);
+  const head = runCommand(
+    git,
+    ["rev-parse", "--verify", `${rawHead}^{commit}`],
+    runOptions,
+    "git rev-parse",
+  );
   const rawOwn = env.CONFLICT_PULL;
   const own = rawOwn === undefined || rawOwn === "" ? 0 : Number(rawOwn);
   if (rawOwn !== undefined && rawOwn !== "" && (!Number.isInteger(own) || own <= 0)) {

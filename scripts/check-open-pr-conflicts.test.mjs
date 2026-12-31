@@ -2526,8 +2526,10 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       missingError = error;
     }
     assert.ok(missingError instanceof Error, "expected invalid-object merge-tree exit to throw");
-    assert.match(missingError.message, /git merge-tree failed \(exit 1\):/i);
-    assert.match(missingError.message, /not something we can merge/i);
+    assert.equal(
+      missingError.message,
+      "git merge-tree failed (exit 1): invalid or unmergeable commit object",
+    );
     assert.equal(missingError.message.includes(cwd), false);
     assert.equal(missingError.cause?.status, 1);
     assert.match(String(missingError.cause?.stderr ?? ""), /not something we can merge/i);
@@ -2539,15 +2541,18 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       unrelatedError = error;
     }
     assert.ok(unrelatedError instanceof Error, "expected unrelated-histories exit 128 to throw");
-    assert.match(unrelatedError.message, /git merge-tree failed \(exit 128\):/i);
-    assert.match(unrelatedError.message, /unrelated histories/i);
+    assert.equal(
+      unrelatedError.message,
+      "git merge-tree failed (exit 128): refusing to merge unrelated histories",
+    );
     assert.equal(unrelatedError.message.includes(cwd), false);
     assert.equal(unrelatedError.cause?.status, 128);
     assert.match(String(unrelatedError.cause?.stderr ?? ""), /unrelated histories/i);
   });
 
-  // 2. Synthetic git double with raw local paths (including unquoted working directory with spaces),
-  // env vars, credentials, ANSI codes, and huge stderr.
+  // 2. Synthetic git double with raw local paths, env vars, credentials, ANSI codes, boundary
+  // delimiters, adjacent text after quotes, and huge stderr: only fixed categories + exit status
+  // ever appear in error.message while error.cause preserves the underlying process error.
   const dir = mkdtempSync(join(tmpdir(), "pr-conflicts spaced dir-"));
   try {
     const fakeGitScript = join(dir, "fake-git.mjs");
@@ -2595,15 +2600,10 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       noisyError = error;
     }
     assert.ok(noisyError instanceof Error);
-    assert.match(
+    assert.equal(
       noisyError.message,
-      /^git merge-tree failed \(exit 128\): fatal: dubious ownership/i,
+      "git merge-tree failed (exit 128): git rejected repository ownership",
     );
-    assert.ok(
-      noisyError.message.length <= 260,
-      `expected bounded diagnostic, got length ${noisyError.message.length}: ${noisyError.message}`,
-    );
-    assert.match(noisyError.message, /\.\.\.$/);
     for (const forbidden of [
       dir,
       "spaced dir",
@@ -2626,8 +2626,7 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
     assert.equal(noisyError.cause?.status, 128);
     assert.match(String(noisyError.cause?.stderr ?? ""), /dubious ownership/);
 
-    // 2b. Unquoted working directory and HOME containing spaces are redacted in full without
-    // leaking trailing folder words.
+    // 2b. Unquoted working directory and HOME containing spaces produce only a fixed category.
     let spacedError;
     try {
       conflictedFiles(SHA_A, SHA_B, dir, {
@@ -2638,10 +2637,7 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       spacedError = error;
     }
     assert.ok(spacedError instanceof Error);
-    assert.equal(
-      spacedError.message,
-      "git merge-tree failed (exit 128): fatal: cannot access <path> and config <path> <env> <env>",
-    );
+    assert.equal(spacedError.message, "git merge-tree failed (exit 128): filesystem access error");
     for (const forbidden of [
       dir,
       "spaced",
@@ -2661,54 +2657,54 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       );
     }
 
-    // 2c. Complete assignment redaction (authorization scheme+value and quoted assignments with
-    // spaces) and fail-closed omission when structure is ambiguous, plus malformed exit-1 stdout.
+    // 2c. Arbitrary stderr with assignment delimiters (comma, semicolon, parens, brackets),
+    // adjacent text after closing quotes, auth schemes/headers, and unknown text never echo raw
+    // input; only fixed categories or exit status are shown.
     const assignmentCases = [
       {
         stderr: "fatal: rejected AUTHORIZATION=Bearer synth_secret_tail\n",
-        expected: "git merge-tree failed (exit 128): fatal: rejected <env>",
+        expected: "git merge-tree failed (exit 128)",
         forbidden: ["AUTHORIZATION", "Bearer", "synth_secret_tail"],
       },
       {
-        stderr: 'fatal: bad config MY_VAR="alpha beta finalword" while loading\n',
-        expected: "git merge-tree failed (exit 128): fatal: bad config <env> while loading",
-        forbidden: ["MY_VAR", "alpha", "beta", "finalword"],
+        stderr: "fatal: rejected MY_VAR=word1,secret_after_comma\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["MY_VAR", "word1", "secret_after_comma"],
       },
       {
-        stderr: "fatal: bad config MY_SINGLE='one two finalword'\n",
-        expected: "git merge-tree failed (exit 128): fatal: bad config <env>",
-        forbidden: ["MY_SINGLE", "one", "two", "finalword"],
+        stderr: "fatal: rejected MY_VAR=word1;secret_after_semi\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["MY_VAR", "word1", "secret_after_semi"],
+      },
+      {
+        stderr: "fatal: rejected AUTHORIZATION=Bearer tok1)secret_after_paren\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["AUTHORIZATION", "tok1", "secret_after_paren"],
+      },
+      {
+        stderr: "fatal: rejected Authorization: Bearer tok1]secret_after_bracket\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["Authorization", "tok1", "secret_after_bracket"],
+      },
+      {
+        stderr: 'fatal: bad config MY_VAR="alpha beta"adjacent_suffix\n',
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["MY_VAR", "alpha", "beta", "adjacent_suffix"],
+      },
+      {
+        stderr: "fatal: bad config MY_SINGLE='one two'adjacent_single\n",
+        expected: "git merge-tree failed (exit 128)",
+        forbidden: ["MY_SINGLE", "one", "two", "adjacent_single"],
       },
       {
         stderr: 'fatal: bad config GIT_DIR="/Users/Alice Smith/secret dir/.git"\n',
-        expected: "git merge-tree failed (exit 128): fatal: bad config <env>",
+        expected: "git merge-tree failed (exit 128)",
         forbidden: ["GIT_DIR", "Alice", "Smith", "secret", "dir"],
-      },
-      {
-        stderr: 'fatal: bad auth Authorization="Bearer alpha finalword"\n',
-        expected: "git merge-tree failed (exit 128): fatal: bad auth <env>",
-        forbidden: ["Authorization", "Bearer", "alpha", "finalword"],
-      },
-      // Ambiguous structures omit the detail completely instead of leaking fragments.
-      {
-        stderr: "fatal: rejected AUTHORIZATION=CustomScheme finalword\n",
-        expected: "git merge-tree failed (exit 128)",
-        forbidden: ["AUTHORIZATION", "CustomScheme", "finalword"],
-      },
-      {
-        stderr: "fatal: rejected AUTHORIZATION=Bearer tok1 finalword\n",
-        expected: "git merge-tree failed (exit 128)",
-        forbidden: ["AUTHORIZATION", "Bearer", "tok1", "finalword"],
       },
       {
         stderr: 'fatal: bad config MY_VAR="unclosed finalword\n',
         expected: "git merge-tree failed (exit 128)",
         forbidden: ["MY_VAR", "unclosed", "finalword"],
-      },
-      {
-        stderr: "fatal: bad config MY_CONFIG=unquoted finalword\n",
-        expected: "git merge-tree failed (exit 128)",
-        forbidden: ["MY_CONFIG", "unquoted", "finalword"],
       },
       {
         stderr: "fatal: error GIT_DIR=/Users/Alice Smith/extra dir/.git\n",
@@ -2742,7 +2738,7 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       }
     }
 
-    // Malformed exit-1 output without a valid tree SHA still fails closed.
+    // Malformed exit-1 output without a valid tree SHA still fails closed without echoing stderr.
     let malformedTreeError;
     try {
       conflictedFiles(SHA_A, SHA_B, dir, {
@@ -2752,14 +2748,16 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
           FAKE_GIT_MODE: "custom-stderr",
           FAKE_GIT_EXIT: "1",
           FAKE_GIT_STDOUT: "not-a-valid-tree-sha\n",
-          FAKE_GIT_STDERR: "fatal: corrupt tree\n",
+          FAKE_GIT_STDERR: "fatal: corrupt tree SYNTH_CORRUPT_MARKER\n",
         },
       });
     } catch (error) {
       malformedTreeError = error;
     }
     assert.ok(malformedTreeError instanceof Error);
-    assert.equal(malformedTreeError.message, "git merge-tree failed (exit 1): fatal: corrupt tree");
+    assert.equal(malformedTreeError.message, "git merge-tree failed (exit 1)");
+    assert.equal(malformedTreeError.message.includes("SYNTH_CORRUPT_MARKER"), false);
+    assert.match(String(malformedTreeError.cause?.stderr ?? ""), /SYNTH_CORRUPT_MARKER/);
 
     // 3. Empty stderr still gives bounded safe exit status without raw command line.
     let emptyError;
@@ -2787,7 +2785,7 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       enoentError = error;
     }
     assert.ok(enoentError instanceof Error);
-    assert.equal(enoentError.message, "git merge-tree failed (code ENOENT)");
+    assert.equal(enoentError.message, "git merge-tree failed (code ENOENT): executable not found");
     assert.equal(enoentError.message.includes(missingBin), false);
     assert.equal(enoentError.message.includes(dir), false);
     assert.equal(enoentError.cause?.code, "ENOENT");
@@ -2796,8 +2794,9 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
   }
 });
 
-test("CLI displays bounded sanitized merge-tree error messages for quoted paths, assignments, and ambiguous stderr without printing raw input", () => {
+test("CLI displays fixed safe error categories and keeps synthetic subprocess markers absent from both stdout and stderr", () => {
   const gitBin = findExecutableOnPath("git");
+  const scriptUrl = new URL("./check-open-pr-conflicts.mjs", import.meta.url).href;
   withRepoBranches((remote) => {
     const clone = mkdtempSync(join(tmpdir(), "pr-conflicts-cli-diag-"));
     const fixtureDir = mkdtempSync(join(tmpdir(), "pr-conflicts-cli-shims-"));
@@ -2859,7 +2858,20 @@ test("CLI displays bounded sanitized merge-tree error messages for quoted paths,
       const fakeGh = join(fixtureDir, "fake-gh.mjs");
       writeFileSync(
         fakeGh,
-        `import { readFileSync } from "node:fs"; process.stdout.write(readFileSync(${JSON.stringify(pagePath)}, "utf8"));`,
+        [
+          'import { readFileSync } from "node:fs";',
+          'const mode = process.env.FAKE_GH_MODE || "ok";',
+          'if (mode === "fail") {',
+          '  process.stdout.write(process.env.FAKE_GH_STDOUT || "");',
+          '  process.stderr.write(process.env.FAKE_GH_STDERR || "");',
+          "  process.exit(1);",
+          "}",
+          'if (mode === "bad-json") {',
+          '  process.stdout.write(process.env.FAKE_GH_STDOUT || "");',
+          "  process.exit(0);",
+          "}",
+          `process.stdout.write(readFileSync(${JSON.stringify(pagePath)}, "utf8"));`,
+        ].join("\n"),
       );
       const fakeGit = join(fixtureDir, "fake-git.mjs");
       writeFileSync(
@@ -2867,66 +2879,136 @@ test("CLI displays bounded sanitized merge-tree error messages for quoted paths,
         [
           'import { spawnSync } from "node:child_process";',
           "const args = process.argv.slice(2);",
-          'if (args[0] === "merge-tree") {',
-          '  process.stderr.write(process.env.FAKE_MERGE_TREE_STDERR || "");',
+          'if (args[0] === "merge-tree" && process.env.FAKE_MERGE_TREE_STDERR !== undefined) {',
+          "  process.stderr.write(process.env.FAKE_MERGE_TREE_STDERR);",
+          "  process.exit(128);",
+          "}",
+          'if (args[0] === "fetch" && process.env.FAKE_FETCH_STDERR !== undefined) {',
+          "  process.stderr.write(process.env.FAKE_FETCH_STDERR);",
           "  process.exit(128);",
           "}",
           `const res = spawnSync(${JSON.stringify(gitBin)}, args, { stdio: "inherit" });`,
           "process.exit(res.status ?? 1);",
         ].join("\n"),
       );
+      const cliDriver = join(fixtureDir, "run-cli-child.mjs");
+      writeFileSync(
+        cliDriver,
+        [
+          `import { runCli } from ${JSON.stringify(scriptUrl)};`,
+          "const code = runCli({",
+          `  cwd: ${JSON.stringify(clone)},`,
+          "  env: process.env,",
+          `  git: { file: process.execPath, prefixArgs: [${JSON.stringify(fakeGit)}] },`,
+          `  gh: { file: process.execPath, prefixArgs: [${JSON.stringify(fakeGh)}] },`,
+          "});",
+          "process.exit(code);",
+        ].join("\n"),
+      );
+
+      const runChildCli = (extraEnv) => {
+        try {
+          execFileSync(process.execPath, [cliDriver], {
+            cwd: clone,
+            env: {
+              ...withScrubbedPath(process.env, fixtureDir),
+              CONFLICT_REPO: "owner/repo",
+              CONFLICT_HEAD: firstSha,
+              CONFLICT_PULL: "10",
+              CONFLICT_DRAFT: "false",
+              ...extraEnv,
+            },
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          throw new Error("expected CLI child to exit non-zero");
+        } catch (err) {
+          return {
+            status: err.status,
+            stdout: String(err.stdout ?? ""),
+            stderr: String(err.stderr ?? ""),
+          };
+        }
+      };
 
       const cliCases = [
+        // merge-tree failures with quoted paths, boundary delimiters, adjacent quote suffixes, and auth strings.
         {
-          stderr: "fatal: dubious ownership at '/Users/alice/My Secret Repo/.git'\n",
-          expected: "git merge-tree failed (exit 128): fatal: dubious ownership at '<path>'",
-          forbidden: ["/Users/alice", "My Secret Repo"],
+          env: {
+            FAKE_MERGE_TREE_STDERR:
+              "fatal: dubious ownership at '/Users/alice/My Secret Repo/.git' SYNTH_MT_QUOTE\n",
+          },
+          expectedStderr: "git merge-tree failed (exit 128): git rejected repository ownership",
+          forbidden: ["/Users/alice", "My Secret Repo", "SYNTH_MT_QUOTE"],
         },
         {
-          stderr: "fatal: denied AUTHORIZATION=Bearer synth_cli_tail\n",
-          expected: "git merge-tree failed (exit 128): fatal: denied <env>",
-          forbidden: ["AUTHORIZATION", "Bearer", "synth_cli_tail"],
+          env: {
+            FAKE_MERGE_TREE_STDERR:
+              'fatal: MY_VAR=word1,SYNTH_COMMA;SYNTH_SEMI MY_Q="a b"SYNTH_AFTER_QUOTE AUTHORIZATION=Bearer tok)SYNTH_PAREN\n',
+          },
+          expectedStderr: "git merge-tree failed (exit 128)",
+          forbidden: [
+            "MY_VAR",
+            "word1",
+            "SYNTH_COMMA",
+            "SYNTH_SEMI",
+            "MY_Q",
+            "SYNTH_AFTER_QUOTE",
+            "AUTHORIZATION",
+            "SYNTH_PAREN",
+          ],
+        },
+        // Failing GraphQL command (gh): synthetic markers absent from BOTH stdout and stderr.
+        {
+          env: {
+            FAKE_GH_MODE: "fail",
+            FAKE_GH_STDOUT: "SYNTH_GH_STDOUT_MARKER_5432\n",
+            FAKE_GH_STDERR: "gh: HTTP 401 bad credentials SYNTH_GH_AUTH_MARKER_9876\n",
+          },
+          expectedStderr: "gh api graphql failed (exit 1): authentication or permission error",
+          forbidden: [
+            "SYNTH_GH_STDOUT_MARKER_5432",
+            "SYNTH_GH_AUTH_MARKER_9876",
+            "bad credentials",
+          ],
         },
         {
-          stderr: 'fatal: invalid MY_VAR="first second synth_cli_tail"\n',
-          expected: "git merge-tree failed (exit 128): fatal: invalid <env>",
-          forbidden: ["MY_VAR", "first", "second", "synth_cli_tail"],
+          env: {
+            FAKE_GH_MODE: "fail",
+            FAKE_GH_STDOUT: "SYNTH_GH_RAW_OUT_1111\n",
+            FAKE_GH_STDERR: "arbitrary unexpected stderr SYNTH_GH_RAW_ERR_2222\n",
+          },
+          expectedStderr: "gh api graphql failed (exit 1)",
+          forbidden: ["SYNTH_GH_RAW_OUT_1111", "SYNTH_GH_RAW_ERR_2222", "arbitrary"],
         },
+        // Invalid JSON from gh: Node's SyntaxError must not echo raw stdout marker.
         {
-          stderr: 'fatal: invalid MY_VAR="unclosed synth_cli_tail\n',
-          expected: "git merge-tree failed (exit 128)",
-          forbidden: ["MY_VAR", "unclosed", "synth_cli_tail"],
+          env: {
+            FAKE_GH_MODE: "bad-json",
+            FAKE_GH_STDOUT: "SYNTH_GH_BADJSON_MARKER_3333 not json",
+          },
+          expectedStderr: "Invalid JSON response from gh api graphql.",
+          forbidden: ["SYNTH_GH_BADJSON_MARKER_3333"],
+        },
+        // Failing git fetch via runCommand: synthetic marker absent from BOTH stdout and stderr.
+        {
+          env: {
+            FAKE_FETCH_STDERR: "fatal: couldn't find remote ref SYNTH_FETCH_MARKER_4444\n",
+          },
+          expectedStderr: "git fetch failed (exit 128): missing git ref or commit",
+          forbidden: ["SYNTH_FETCH_MARKER_4444", fakeGit],
         },
       ];
       for (const tc of cliCases) {
-        const logged = [];
-        const warned = [];
-        const errored = [];
-        const exitCode = runCli({
-          cwd: clone,
-          env: {
-            ...withScrubbedPath(process.env, fixtureDir),
-            CONFLICT_REPO: "owner/repo",
-            CONFLICT_HEAD: firstSha,
-            CONFLICT_PULL: "10",
-            CONFLICT_DRAFT: "false",
-            FAKE_MERGE_TREE_STDERR: tc.stderr,
-          },
-          git: { file: process.execPath, prefixArgs: [fakeGit] },
-          gh: { file: process.execPath, prefixArgs: [fakeGh] },
-          log: (line) => logged.push(line),
-          warn: (line) => warned.push(line),
-          error: (line) => errored.push(line),
-        });
-        assert.equal(exitCode, 1);
-        assert.deepEqual(logged, []);
-        assert.deepEqual(warned, []);
-        assert.deepEqual(errored, [tc.expected]);
+        const res = runChildCli(tc.env);
+        assert.equal(res.status, 1);
+        assert.equal(res.stdout, "");
+        assert.equal(res.stderr.trim(), tc.expectedStderr);
         for (const word of tc.forbidden) {
           assert.equal(
-            errored.join("\n").includes(word),
+            res.stdout.includes(word) || res.stderr.includes(word),
             false,
-            `CLI stderr leaked "${word}": ${errored.join("\n")}`,
+            `CLI streams leaked "${word}": stdout=${JSON.stringify(res.stdout)} stderr=${JSON.stringify(res.stderr)}`,
           );
         }
       }
