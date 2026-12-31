@@ -20,8 +20,8 @@ function run(command, args) {
 /**
  * What a program is, whoever signed it: the CDHash of a copy that is signed ad hoc in one fixed way.
  * It covers every byte except the signature. The packager replaces the driver's signature, with our
- * certificate or without one, so neither the file nor its own CDHash is the one from the archive. The
- * certificate's key is gone after packaging, so its signature cannot be made again to compare.
+ * certificate or without one, so neither the file nor its own CDHash is the one from the archive. Our
+ * certificate's key need not be there any more after packaging, so both sides are signed without it.
  */
 export function codeHash(program) {
   const folder = mkdtempSync(path.join(tmpdir(), "code-hash-"));
