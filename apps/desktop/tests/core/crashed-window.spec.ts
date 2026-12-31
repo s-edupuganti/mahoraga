@@ -731,9 +731,13 @@ test("a window that closes while its page comes back leaves the app as it is", a
         process.platform === "darwin" ? ("meta" as const) : ("control" as const),
       );
       await expect((await opened).getByTestId("composer")).toBeVisible();
-      await harness.electronApp.evaluate(async ({ BrowserWindow }, when) => {
+      const lateLoads = await harness.electronApp.evaluate(async ({ BrowserWindow }, when) => {
         const other = BrowserWindow.getAllWindows().find(({ id }) => id !== 1)!;
         const { webContents } = other;
+        let late = 0;
+        webContents.on("did-start-navigation", () => {
+          if (other.isDestroyed()) late += 1;
+        });
         await new Promise<void>((resolve) => {
           webContents.once("destroyed", () => setTimeout(resolve, 50));
           if (when === "after the crash") {
@@ -743,7 +747,9 @@ test("a window that closes while its page comes back leaves the app as it is", a
           }
           webContents.forcefullyCrashRenderer();
         });
+        return late;
       }, moment);
+      expect(lateLoads).toBe(0);
       expect(
         await harness.electronApp.evaluate(({ BrowserWindow }) =>
           BrowserWindow.getAllWindows().map(({ id }) => id),
