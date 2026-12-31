@@ -89,6 +89,38 @@ for (const [when, read] of WAITS) {
   }
 }
 
+for (const [who, ask] of ASKS) {
+  for (const answer of ["granted", "denied"] as const) {
+    test(`${answer} still counts when that look ends after the question of ${who} ran out`, async () => {
+      const looks: ((status: Status) => void)[] = [];
+      let runOut: (status: Status) => void = () => undefined;
+      let requests = 0;
+      const service = new NotificationPermissionService(() => null, {
+        read: () => new Promise((resolve) => looks.push(resolve)),
+        request: () => {
+          requests += 1;
+          return new Promise((resolve) => (runOut = resolve));
+        },
+      });
+      const published: Status[] = [];
+      service.subscribe((status) => published.push(status));
+      const asked = ask(service);
+      if (who === "work in the background") {
+        looks.shift()?.("default");
+        await turn();
+      }
+      app.emit("activate");
+      runOut("default");
+      expect(await asked, "the question itself ends on time").toBe("default");
+      looks[0]?.(answer);
+      await turn();
+      expect(published.at(-1)).toBe(answer);
+      expect(requests).toBe(1);
+      service.dispose();
+    });
+  }
+}
+
 for (const answer of ["granted", "denied"] as const) {
   test(`an older look that ends last does not undo ${answer}`, async () => {
     const looks: ((status: Status) => void)[] = [];
@@ -106,5 +138,71 @@ for (const answer of ["granted", "denied"] as const) {
     expect(await older).toBe(answer);
     expect(published).toEqual([answer]);
     service.dispose();
+  });
+}
+
+test("what the question itself learns last beats a look that ended before it", async () => {
+  let answer: (status: Status) => void = () => undefined;
+  const service = new NotificationPermissionService(() => null, {
+    read: () => Promise.resolve("denied"),
+    request: () => new Promise((resolve) => (answer = resolve)),
+  });
+  const asked = service.requestPermission();
+  expect(await service.getCurrentStatus()).toBe("denied");
+  answer("granted");
+  expect(await asked).toBe("granted");
+  service.dispose();
+});
+
+/** Every order of these steps in which each list keeps its own. */
+function orders(lists: readonly (readonly string[])[]): readonly (readonly string[])[] {
+  if (lists.every((list) => list.length === 0)) return [[]];
+  return lists.flatMap(([next, ...rest], index) =>
+    next === undefined
+      ? []
+      : orders([...lists.slice(0, index), rest, ...lists.slice(index + 1)]).map((order) => [
+          next,
+          ...order,
+        ]),
+  );
+}
+
+for (const answer of ["granted", "denied"] as const) {
+  test(`in every order of one question, two looks and the person's ${answer}, an answer that was seen stays`, async () => {
+    const looks = ["one", "two"].map((name) =>
+      ["begin", "read", "end"].map((step) => `${name} ${step}`),
+    );
+    const wrong: string[] = [];
+    for (const order of orders([...looks, ["ask", "run out"], ["answer"]])) {
+      const begun: { readonly end: (status: Status) => void; saw?: Status }[] = [];
+      let runOut: (status: Status) => void = () => undefined;
+      const service = new NotificationPermissionService(() => null, {
+        read: () => new Promise((end) => begun.push({ end })),
+        request: () => new Promise((resolve) => (runOut = resolve)),
+      });
+      const published: Status[] = [];
+      service.subscribe((status) => published.push(status));
+      const calls: Promise<Status>[] = [];
+      let truth: Status = "default";
+      const own = new Map<string, (typeof begun)[number]>();
+      for (const step of order) {
+        const [name = "", action] = step.split(" ");
+        if (step === "answer") truth = answer;
+        else if (step === "ask") calls.push(service.requestPermission());
+        else if (step === "run out") runOut("default");
+        else if (action === "begin") {
+          calls.push(service.getCurrentStatus());
+          own.set(name, begun.at(-1)!);
+        } else if (action === "read") own.get(name)!.saw = truth;
+        else own.get(name)!.end(own.get(name)!.saw!);
+        for (let wait = 0; wait < 4; wait += 1) await Promise.resolve();
+      }
+      await Promise.all(calls);
+      const seen = begun.some(({ saw }) => saw === answer);
+      const undone = published.includes(answer) && published.at(-1) !== answer;
+      if (undone || (seen && published.at(-1) !== answer)) wrong.push(order.join(", "));
+      service.dispose();
+    }
+    expect(wrong.slice(0, 3), `${wrong.length} orders lose the answer`).toEqual([]);
   });
 }

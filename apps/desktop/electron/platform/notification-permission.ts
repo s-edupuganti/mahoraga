@@ -27,10 +27,12 @@ export class NotificationPermissionService {
   private stopTrackingWindow: (() => void) | undefined;
   private readonly listeners = new Set<(status: DesktopNotificationPermissionStatus) => void>();
   private lastPublishedStatus: DesktopNotificationPermissionStatus = "unknown";
-  /** Looks at the status can overlap. The one that began last counts. */
   private looks = 0;
-  private newest: { readonly order: number; readonly status: DesktopNotificationPermissionStatus } =
-    { order: 0, status: "unknown" };
+  private newest: {
+    readonly order: number;
+    readonly status: DesktopNotificationPermissionStatus;
+    readonly learnedAt: number;
+  } = { order: 0, status: "unknown", learnedAt: 0 };
   private reconciliationBaselineStatus: DesktopNotificationPermissionStatus | null = null;
   private reconciliationPollTimer: ReturnType<typeof setTimeout> | undefined;
   private reconciliationPollCount = 0;
@@ -101,20 +103,16 @@ export class NotificationPermissionService {
 
   async getCurrentStatus(): Promise<DesktopNotificationPermissionStatus> {
     const order = ++this.looks;
-    const status = await this.macOs.read(this.getWindow());
-    // A look that began later has ended already, so this one is out of date.
-    if (order < this.newest.order) return this.newest.status;
-    return this.learn(order, status);
+    return this.learn(order, await this.macOs.read(this.getWindow()));
   }
 
   async requestPermission(): Promise<DesktopNotificationPermissionStatus> {
     const order = ++this.looks;
     const status = await this.macOs.request(this.getWindow());
-    // The person can answer while this waits, and a look since then has seen it.
-    const { newest } = this;
-    if (status === "default" && newest.order > order && isDecision(newest.status))
-      return newest.status;
-    return this.learn(++this.looks, status);
+    if (isDecision(status)) return this.learn(++this.looks, status);
+    // Running out of time says nothing about what the person chose.
+    if (isDecision(this.newest.status)) return this.newest.status;
+    return this.learn(order, status);
   }
 
   async ensurePermission(): Promise<DesktopNotificationPermissionStatus> {
@@ -189,11 +187,21 @@ export class NotificationPermissionService {
     this.reconciliationPollCount = 0;
   }
 
+  /**
+   * Looks overlap, and the person can answer at any moment. Of two answers, or of two looks that
+   * found none, the one that began last counts. An answer beats finding none, unless that look began
+   * after the answer was known.
+   */
   private learn(
     order: number,
     status: DesktopNotificationPermissionStatus,
   ): DesktopNotificationPermissionStatus {
-    this.newest = { order, status };
+    const { newest } = this;
+    const answered = isDecision(status);
+    const since =
+      answered === isDecision(newest.status) ? newest.order : answered ? 0 : newest.learnedAt + 1;
+    if (order < since) return newest.status;
+    this.newest = { order, status, learnedAt: this.looks };
     this.publish(status);
     return status;
   }
