@@ -12,11 +12,15 @@ const execFileAsync = promisify(execFile);
 const ASK_TIMEOUT_MS = 5_000;
 // The lab's control client allows a picture of this size too.
 const MAX_REPLY_BYTES = 32 * 1024 * 1024;
+const UNREADABLE = "Freefall sent an unreadable answer";
+/** The port of each reply that stands for an answer that never came whole. */
+const missed = new WeakMap<BrainReply, number>();
 // The reply object owns the endpoint check, including for malformed answers.
-const unreadable = (): BrainReply => ({
-  kind: "error",
-  message: "Freefall sent an unreadable answer",
-});
+const miss = (port: number, message: string): BrainReply => {
+  const reply: BrainReply = { kind: "error", message };
+  missed.set(reply, port);
+  return reply;
+};
 const QUIT_TIMEOUT_MS = 10_000;
 /** The port Freefall's brain uses, and the ones after it that it moves to while another program has it. */
 const FIRST_PORT = 8765;
@@ -67,6 +71,11 @@ export interface FreefallHost {
   ask(request: "tasks" | "observe"): Promise<BrainReply>;
   /** Negative evidence for an overlapping reply already delivered to the companion. */
   replacedSince?(reply: BrainReply): boolean;
+  /**
+   * The port whose listener took the request but sent nothing, half an answer or an unreadable one.
+   * A refusal is an answer, so it has none.
+   */
+  missedAt?(reply: BrainReply): number | undefined;
   now(): number;
 }
 
@@ -188,6 +197,7 @@ export function createFreefallHost(
     },
     choices: createFreefallChoices(home),
     replacedSince: (reply) => turnover.get(reply)?.() === true,
+    missedAt: (reply) => missed.get(reply),
     ask: async (request) => {
       const probes = new AbortController();
       const deadline = setTimeout(() => probes.abort(), ASK_TIMEOUT_MS);
@@ -285,7 +295,7 @@ function askBrain(
       socket.destroy();
       resolve(replaced() ? { kind: "replaced" } : reply);
     };
-    const cancel = () => finish({ kind: "error", message: "Freefall did not answer in time" });
+    const cancel = () => finish(miss(port, "Freefall did not answer in time"));
     signal.addEventListener("abort", cancel);
     socket.once("connect", () => {
       connected = true;
@@ -300,13 +310,13 @@ function askBrain(
       const newline = chunk.indexOf(10);
       const part = newline < 0 ? chunk : chunk.subarray(0, newline);
       bytes += part.length;
-      if (bytes > MAX_REPLY_BYTES) return finish(unreadable());
+      if (bytes > MAX_REPLY_BYTES) return finish(miss(port, UNREADABLE));
       chunks.push(part);
       if (newline >= 0) answer();
     });
     socket.once("end", answer);
     socket.on("error", (error) =>
-      finish(connected ? { kind: "error", message: error.message } : { kind: "no-brain" }),
+      finish(connected ? miss(port, error.message) : { kind: "no-brain" }),
     );
   });
 }
@@ -316,7 +326,7 @@ function parseReply(port: number, bytes: Buffer): BrainReply {
   try {
     reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
-    return unreadable();
+    return miss(port, UNREADABLE);
   }
   if (isRecord(reply)) {
     if (typeof reply.error === "string") return { kind: "error", message: reply.error };
@@ -328,7 +338,7 @@ function parseReply(port: number, bytes: Buffer): BrainReply {
         : { kind: "value", port };
     }
   }
-  return unreadable();
+  return miss(port, UNREADABLE);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
