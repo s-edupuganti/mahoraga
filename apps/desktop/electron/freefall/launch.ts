@@ -114,7 +114,10 @@ export async function pinLaunch(
  * request. Two more are therefore made right after it, before anything else can happen here. On
  * them a wrong secret must be refused, and then ours accepted. Together only the pinned launch does
  * both, so it still had the port after the request's own connection was made. It had it before, and
- * a launch that has ended does not come back: the request's connection is to it.
+ * a launch that has ended does not come back: the request's connection is to it. If it ends from
+ * here on, the request ends with it and reaches nobody else.
+ *
+ * Only if three launches took the port in turn between these three calls could they pass for it.
  */
 async function throughLaunch(
   socketPath: string,

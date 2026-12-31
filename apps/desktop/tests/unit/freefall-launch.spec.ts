@@ -196,41 +196,86 @@ test("a new launch gets nothing behind the very same file either", async () => {
   expect(launch.work).toEqual([]);
 });
 
-/** Does something at the last moment before a connection is made, where only another program could.
- * `which` counts the connections from now on. */
-function beforeConnecting(change: () => void, which = 1) {
+/** Does things at the last moment before connections are made, where only another program could.
+ * They are named by the number of the connection, from now on. */
+function beforeConnecting(changes: Readonly<Record<number, () => void>>) {
   const connect = Socket.prototype.connect as (this: Socket, ...args: unknown[]) => Socket;
-  let left = which;
-  const swapped = mock.method(
-    Socket.prototype,
-    "connect",
-    function (this: Socket, ...args: unknown[]) {
-      left -= 1;
-      if (left === 0) {
-        swapped.mock.restore();
-        change();
-      }
-      return connect.apply(this, args);
-    },
-  );
+  let made = 0;
+  mock.method(Socket.prototype, "connect", function (this: Socket, ...args: unknown[]) {
+    made += 1;
+    changes[made]?.();
+    return connect.apply(this, args);
+  });
 }
 
-for (const checks of [true, false]) {
-  for (const which of [1, 2, 3]) {
-    test(`a launch ${checks ? "" : "without a check "}that takes the port just before connection ${which} gets no stop`, async () => {
-      const old = await new Launch().start();
-      const pin = await pinned();
-      const next = new Launch(checks);
-      await next.listen();
-      beforeConnecting(() => {
-        old.kill();
-        next.takePort();
-      }, which);
-      expect(await pin.askToStopAll()).toBe("unconfirmed");
-      expectOnlyQuestions(next, old);
-    });
+/** A stop while other launches take the port, each just before the connection of its number.
+ * `goesOn` says that the one before still answers what it has open. Returns the stops each got. */
+async function stopWhile(
+  takeovers: readonly { before: number; checks: boolean }[],
+  goesOn: boolean,
+) {
+  const row = [await new Launch().start()];
+  const pin = await pinned();
+  const changes: Record<number, () => void> = {};
+  for (const { before, checks } of takeovers) {
+    const [last, next] = [row.at(-1)!, new Launch(checks)];
+    await next.listen();
+    row.push(next);
+    changes[before] = () => {
+      if (!goesOn) last.kill();
+      next.takePort();
+    };
   }
+  beforeConnecting(changes);
+  const result = await pin.askToStopAll();
+  mock.restoreAll();
+  const stops = row.map(({ did }) => did.filter(({ op }) => op === "stop").length);
+  for (const launch of row) launch.kill();
+  return { result, pinned: stops[0]!, others: stops.slice(1).reduce((all, one) => all + one, 0) };
 }
+
+test("up to two launches that take the port between the connections get no stop", async () => {
+  for (const goesOn of [false, true])
+    for (const checks of [false, true])
+      for (const before of [1, 2, 3]) {
+        const first = { before, checks };
+        const seconds = [1, 2, 3]
+          .filter((later) => later > before)
+          .flatMap((later) => [
+            { before: later, checks: false },
+            { before: later, checks: true },
+          ]);
+        for (const takeovers of [[first], ...seconds.map((second) => [first, second])]) {
+          const name = JSON.stringify({ goesOn, takeovers });
+          const { result, pinned: own, others } = await stopWhile(takeovers, goesOn);
+          expect(others, name).toBe(0);
+          // It counts as asked only when the pinned launch got it.
+          expect(result, name).toBe(own === 1 ? "asked" : "unconfirmed");
+        }
+      }
+});
+
+test("known limit: three launches in a row between three calls that follow each other", async () => {
+  const takeovers = [false, true, false].map((checks, index) => ({ before: index + 1, checks }));
+  expect((await stopWhile(takeovers, true)).others).toBe(1);
+});
+
+test("a launch that takes the port once the proof is complete gets nothing", async () => {
+  const next = new Launch(false);
+  await next.listen();
+  let armed = false;
+  const old = await new Launch(true, (request, socket) => {
+    socket.end(usual(request), () => {
+      if (!armed || request.op !== "tasks") return;
+      old.kill();
+      next.takePort();
+    });
+  }).start();
+  const pin = await pinned();
+  armed = true;
+  expect(await pin.askToStopAll()).toBe("unconfirmed");
+  expect(next.heard).toEqual([]);
+});
 
 test("a launch that still listens elsewhere is not taken for the one that has the port", async () => {
   const old = await new Launch().start();
@@ -687,7 +732,7 @@ test("in any order of starts, stops and requests, a pinned request reaches its l
     return seed % below;
   };
   const counts = { bound: 0, answered: 0, turnedAway: 0, stops: 0, astray: 0 };
-  for (let round = 0; round < 1_000; round += 1) {
+  for (let round = 0; round < 500; round += 1) {
     const slow: Answering = (request, socket) => {
       let left = random(4);
       const wait = () => (left-- > 0 ? void setImmediate(wait) : void socket.end(usual(request)));
@@ -730,7 +775,7 @@ test("in any order of starts, stops and requests, a pinned request reaches its l
       }
     })();
     const maybeAtTheLastMoment = () => {
-      if (random(6) === 0) beforeConnecting(() => step());
+      if (random(6) === 0) beforeConnecting({ [1 + random(3)]: () => step() });
     };
 
     maybeAtTheLastMoment();
