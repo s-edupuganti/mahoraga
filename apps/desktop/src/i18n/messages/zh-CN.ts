@@ -256,6 +256,8 @@ export const zhCN: Partial<Messages> = {
     "选择“Bypass System Protections”（绕过系统保护），不要选“Choose Apps”（选择应用）：只选部分应用时，它无法使用打开和存储文件的窗口。",
   "setup.builtIn.perApp":
     "选择“Choose Apps”（选择应用）时，macOS 只允许它使用你列表中的应用。其他应用会拒绝，也无法通过窗口存储或打开文件。要改变这一点，请在“系统设置”中为“{listedAs}”选择“Bypass System Protections”（绕过系统保护）。",
+  "setup.builtIn.refused":
+    "Mahoraga Screen 目前不接受指令。原因（英文）：{reason}。请退出 Mahoraga 后重新打开；如果仍然不行，请重新安装。",
   "setup.builtIn.ask": "允许“{name}”",
   "setup.builtIn.settings": "打开“{name}”设置",
   "setup.level.drive":
@@ -411,6 +413,10 @@ export const zhCN: Partial<Messages> = {
   "queued.notSent": "未发送，因为 Mahoraga 在此之前已关闭。",
   "queued.unsure": "Mahoraga 在发送此消息时关闭，因此不知道它是否已发送。再次发送前请先检查。",
   "queued.send": "发送",
+  "forkWindow.notDone": "未创建新会话。",
+  "forkWindow.begun": "新会话已在创建中，准备好后会自动打开。",
+  "historyWindow.notDone": "分支没有切换。",
+  "historyWindow.begun": "分支已在切换中，完成后此窗口会关闭。",
   "screenBar.working": "正在使用屏幕…",
   "screenBar.open": "显示 Mahoraga",
   "screenBar.stop": "停止",

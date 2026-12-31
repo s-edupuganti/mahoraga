@@ -1427,6 +1427,39 @@ test("a question under another window of the app waits until it is in front", as
       });
 });
 
+test("the agent's question stays under the history window, which only shows an error", async () => {
+  await resize(1000, 800, 1);
+  const question = { kind: "confirm", title: "Allow this?", value: "ls" } as const;
+  const comes = await holdQuestions([question], async () => {
+    await send("Ask me.");
+    await expect(dialog()).toBeVisible();
+    await ready(true);
+    await yes().press("Enter");
+  });
+  await window.getByTestId("composer").fill("/tree");
+  await window.keyboard.press("Enter");
+  const history = window.getByTestId("tree-modal");
+  await history.locator(".tree-row__content", { hasText: "Ask me." }).last().click();
+  await history.getByRole("button", { name: "Continue" }).click();
+  await comes();
+  await expect(dialog()).toBeVisible();
+  const before = await waitsBegun();
+
+  await history.getByRole("button", { name: "Switch branch" }).click();
+  await expect(window.getByTestId("tree-modal-error")).toContainText("Wait for the current");
+  await expectNotCounting();
+  expect(await waitsBegun()).toBe(before);
+
+  await history.getByRole("button", { name: "Close tree modal" }).click();
+  await window.keyboard.press("Escape");
+  await expect(history).toHaveCount(0);
+  await expectNoAnswer("Allow this?");
+  await expect(dialog()).toBeFocused();
+  await window.keyboard.press("Escape");
+  await expect(dialog()).toHaveCount(0);
+  await expect(window.getByTestId("transcript")).toContainText("Finished.");
+});
+
 test("the question takes the keyboard back when a click or the app takes it away", async () => {
   await resize(1000, 800, 1);
   const { x, y } = await ask({ kind: "confirm", title: "Allow this?", value: "ls" }).then(

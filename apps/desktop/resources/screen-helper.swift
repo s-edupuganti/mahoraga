@@ -1,6 +1,7 @@
 import ApplicationServices
 import CryptoKit
 import Darwin
+import Darwin.bsm.libbsm
 import Foundation
 import Security
 
@@ -30,6 +31,10 @@ func fail(_ message: String, _ code: Int32) -> Never {
     exit(code)
 }
 
+func refuse(_ reason: String) -> Never {
+    fail("refused, because \(reason)", 77)
+}
+
 func ownPath() -> String {
     var size = UInt32(0)
     _NSGetExecutablePath(nil, &size)
@@ -41,66 +46,176 @@ func ownPath() -> String {
     return String(cString: resolved)
 }
 
-func ownSigningLeaf() -> String? {
-    var running: SecCode?
-    var onDisk: SecStaticCode?
-    var facts: CFDictionary?
-    guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
-        SecCodeCopyStaticCode(running, [], &onDisk) == errSecSuccess, let onDisk,
-        SecCodeCopySigningInformation(
-            onDisk, SecCSFlags(rawValue: kSecCSSigningInformation), &facts) == errSecSuccess,
-        let certificates = (facts as? [String: Any])?[kSecCodeInfoCertificates as String]
-            as? [SecCertificate],
-        let leaf = certificates.first
-    else { return nil }
-    return Insecure.SHA1.hash(data: SecCertificateCopyData(leaf) as Data)
-        .map { String(format: "%02x", $0) }.joined()
+func hex(_ data: some Sequence<UInt8>) -> String {
+    data.map { String(format: "%02x", $0) }.joined()
 }
 
-func auditToken(of pid: pid_t) -> audit_token_t? {
-    var port = mach_port_name_t(MACH_PORT_NULL)
-    guard task_name_for_pid(mach_task_self_, pid, &port) == KERN_SUCCESS else { return nil }
-    defer { mach_port_deallocate(mach_task_self_, port) }
-    var token = audit_token_t()
-    var count = mach_msg_type_number_t(
-        MemoryLayout<audit_token_t>.size / MemoryLayout<natural_t>.size)
-    let result = withUnsafeMutablePointer(to: &token) {
-        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-            task_info(port, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
+func requirement(_ parts: [String]) -> SecRequirement? {
+    if parts.isEmpty { return nil }
+    var made: SecRequirement?
+    guard SecRequirementCreateWithString(parts.joined(separator: " and ") as CFString, [], &made)
+        == errSecSuccess, let made
+    else { refuse("macOS cannot say what Mahoraga's signature has to be") }
+    return made
+}
+
+func signingFacts(_ code: SecStaticCode) -> [String: Any]? {
+    var facts: CFDictionary?
+    let asked = SecCSFlags(rawValue: kSecCSSigningInformation)
+    guard SecCodeCopySigningInformation(code, asked, &facts) == errSecSuccess else { return nil }
+    return facts as? [String: Any]
+}
+
+func onDisk(_ code: SecCode) -> SecStaticCode? {
+    var found: SecStaticCode?
+    return SecCodeCopyStaticCode(code, [], &found) == errSecSuccess ? found : nil
+}
+
+func place(of code: SecStaticCode?) -> URL? {
+    var found: CFURL?
+    guard let code, SecCodeCopyPath(code, [], &found) == errSecSuccess else { return nil }
+    return found as URL?
+}
+
+/// What must be true for a command to be taken. Every other case ends in `refuse`, also the one in
+/// which macOS gives no answer.
+func requireMahoraga(at connection: Int32, _ own: String, _ identity: String) {
+    let other = otherEnd(of: connection)
+    requireStarter(other)
+    requireMainProgram(of: mahoraga(of: own, identity), other)
+}
+
+/// Whoever is at the other end is the one who sends the commands. Only a local socket, which is
+/// what Node gives a child as standard input, lets macOS name that program.
+func otherEnd(of connection: Int32) -> audit_token_t {
+    var address = sockaddr_storage()
+    var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+    let isSocket = withUnsafeMutablePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            getsockname(connection, $0, &length) == 0
         }
     }
-    return result == KERN_SUCCESS ? token : nil
+    guard isSocket, address.ss_family == sa_family_t(AF_UNIX) else {
+        refuse("its commands do not come over a connection from Mahoraga")
+    }
+    var token = audit_token_t()
+    var size = socklen_t(MemoryLayout<audit_token_t>.size)
+    guard getsockopt(connection, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0,
+        size == socklen_t(MemoryLayout<audit_token_t>.size)
+    else { refuse("macOS cannot say which program is at the other end of its connection") }
+    return token
 }
 
-func refusal(owner: String) -> String? {
-    guard let leaf = ownSigningLeaf() else { return nil }
-    let parent = getppid()
+/// The version of a process changes when it becomes another program. So the commands that wait on
+/// the connection are from the same program that is checked here.
+func requireStarter(_ other: audit_token_t) {
+    guard audit_token_to_pid(other) == getppid() else {
+        refuse("the program at the other end of its connection is not the one that started it")
+    }
     var mine = ProcessIdentifiers()
     let size = Int32(MemoryLayout<ProcessIdentifiers>.size)
-    guard parent > 1, proc_pidinfo(getpid(), processIdentifiersFlavor, 0, &mine, size) == size,
-        let token = auditToken(of: parent)
-    else { return "nothing that can be checked started it" }
-    guard token.val.5 == UInt32(parent),
-        token.val.7 == UInt32(bitPattern: mine.parentVersionAtStart)
-    else { return "the program that started it has since become another program" }
-    var code: SecCode?
-    var requirement: SecRequirement?
-    let wanted = "identifier \"\(owner)\" and certificate leaf = H\"\(leaf)\""
-    let attributes = [kSecGuestAttributeAudit: withUnsafeBytes(of: token) { Data($0) }]
-    guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &code) == errSecSuccess,
-        let code,
-        SecRequirementCreateWithString(wanted as CFString, [], &requirement) == errSecSuccess,
-        let requirement
-    else { return "the program that started it cannot be identified" }
-    guard SecCodeCheckValidity(code, [], requirement) == errSecSuccess else {
-        return "the program that started it is not \(owner)"
+    guard proc_pidinfo(getpid(), processIdentifiersFlavor, 0, &mine, size) == size,
+        mine.parentVersionAtStart != 0
+    else { refuse("this macOS cannot say whether the program that started it is still the same") }
+    guard audit_token_to_pidversion(other) == mine.parentVersionAtStart else {
+        refuse("the program that started it has since become another program")
     }
-    var onDisk: SecStaticCode?
-    guard SecCodeCopyStaticCode(code, [], &onDisk) == errSecSuccess, let onDisk,
-        SecStaticCodeCheckValidity(onDisk, [], requirement) == errSecSuccess
-    else { return "the app that started it has been changed since it was signed" }
-    return nil
 }
+
+func requireMainProgram(of mahoraga: Mahoraga, _ other: audit_token_t) {
+    var found: SecStaticCode?
+    guard SecStaticCodeCreateWithPath(mahoraga.app as CFURL, [], &found) == errSecSuccess,
+        let app = found
+    else { refuse("macOS cannot read the signature of \(mahoraga.app.lastPathComponent)") }
+    // This covers the main program, Info.plist and the sealed resources. The inside of the
+    // frameworks would need kSecCSCheckNestedCode, and more than a second at every start.
+    switch SecStaticCodeCheckValidity(app, mahoraga.checked, requirement(mahoraga.signature)) {
+    case errSecSuccess: break
+    case errSecCSReqFailed: refuse("the app around it is not signed as Mahoraga is")
+    default: refuse("\(mahoraga.app.lastPathComponent) has been changed since it was signed")
+    }
+    guard let program = signingFacts(app)?[kSecCodeInfoUnique as String] as? Data else {
+        refuse("macOS cannot read the signature of \(mahoraga.app.lastPathComponent)")
+    }
+    var running: SecCode?
+    let attributes = [kSecGuestAttributeAudit: withUnsafeBytes(of: other) { Data($0) }]
+    guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &running)
+        == errSecSuccess, let running
+    else { refuse("macOS cannot say which program is at the other end of its connection") }
+    // Apple does not promise that a running program leads to its own file, so the place alone is
+    // not enough. The hash alone would take a copy, whose frameworks may be others.
+    let same = requirement(["cdhash H\"\(hex(program))\""] + mahoraga.signature)
+    guard SecCodeCheckValidity(running, [], same) == errSecSuccess,
+        let its = place(of: onDisk(running)), its == place(of: app)
+    else {
+        refuse("the program at the other end of its connection is not \(mahoraga.app.lastPathComponent)")
+    }
+}
+
+struct Mahoraga {
+    let app: URL
+    /// What the signature has to say, besides being intact.
+    let signature: [String]
+    let checked: SecCSFlags
+}
+
+#if RUN_FROM_SOURCE
+/// A run from source is the Electron of the checkout that this helper was built in: the nearest
+/// `node_modules` above it, as Node looks for it. npm's Electron has no sealed resources to check.
+func mahoraga(of own: String, _ identity: String) -> Mahoraga {
+    var folder = URL(fileURLWithPath: own)
+    while folder.path != "/" {
+        folder.deleteLastPathComponent()
+        let electron = folder.appendingPathComponent("node_modules/electron/dist/Electron.app")
+        if let resolved = realpath(electron.path, nil) {
+            defer { free(resolved) }
+            return Mahoraga(
+                app: URL(fileURLWithPath: String(cString: resolved)), signature: [],
+                checked: SecCSFlags(rawValue: kSecCSDoNotValidateResources))
+        }
+    }
+    refuse("there is no Electron in the checkout around it")
+}
+#else
+enum Signature {
+    case certificate(String)
+    case adHoc
+}
+
+/// An ad hoc signature says so itself. Without a certificate and without that word, macOS has not
+/// answered.
+func ownSignature() -> Signature {
+    var running: SecCode?
+    guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
+        SecCodeCheckValidity(running, [], nil) == errSecSuccess,
+        let code = onDisk(running), let facts = signingFacts(code)
+    else { refuse("macOS cannot read the helper's own signature") }
+    let certificates = facts[kSecCodeInfoCertificates as String] as? [SecCertificate]
+    if let leaf = certificates?.first {
+        return .certificate(hex(Insecure.SHA1.hash(data: SecCertificateCopyData(leaf) as Data)))
+    }
+    let flags = (facts[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+    guard SecCodeSignatureFlags(rawValue: flags).contains(.adhoc) else {
+        refuse("macOS cannot read the certificate of the helper's own signature")
+    }
+    return .adHoc
+}
+
+/// The app that this helper is in. With a certificate it also has to have the same one.
+func mahoraga(of own: String, _ identity: String) -> Mahoraga {
+    let inside = "/Contents/Helpers/Mahoraga Screen.app/Contents/MacOS/mahoraga-screen"
+    guard own.hasSuffix(".app\(inside)"), let dot = identity.lastIndex(of: ".") else {
+        refuse("it is not inside Mahoraga")
+    }
+    var signature = ["identifier \"\(identity[..<dot])\""]
+    if case .certificate(let leaf) = ownSignature() {
+        signature.append("certificate leaf = H\"\(leaf)\"")
+    }
+    return Mahoraga(
+        app: URL(fileURLWithPath: String(own.dropLast(inside.count))), signature: signature,
+        checked: [])
+}
+#endif
 
 func start(_ path: String, _ arguments: [String], setApart: Bool) -> (error: Int32, pid: pid_t) {
     var attributes: posix_spawnattr_t?
@@ -162,21 +277,27 @@ if responsibility_get_pid_responsible_for_pid(getpid()) != getpid() {
 }
 unsetenv(setApartMarker)
 
-guard let identity = Bundle.main.bundleIdentifier, let dot = identity.lastIndex(of: ".") else {
-    fail("is not inside its app", 78)
-}
-if let reason = refusal(owner: String(identity[..<dot])) {
-    fail("refused, because \(reason)", 77)
+guard let identity = Bundle.main.bundleIdentifier else { fail("is not inside its app", 78) }
+requireMahoraga(at: STDIN_FILENO, own, identity)
+
+func usage() -> Never {
+    fail("usage: mahoraga-screen mcp | request, and then control or screen on its connection", 64)
 }
 
 switch Array(CommandLine.arguments.dropFirst()) {
 case ["mcp"]:
+    // The driver reads its commands from the connection that was just checked.
     runDriver(own, identity)
-case ["request", "control"]:
-    let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-    _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
-case ["request", "screen"]:
-    _ = CGRequestScreenCaptureAccess()
+case ["request"]:
+    switch readLine() {
+    case "control":
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+    case "screen":
+        _ = CGRequestScreenCaptureAccess()
+    default:
+        usage()
+    }
 default:
-    fail("usage: mahoraga-screen mcp | request control | request screen", 64)
+    usage()
 }
