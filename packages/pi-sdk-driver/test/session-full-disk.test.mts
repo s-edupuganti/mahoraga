@@ -166,74 +166,80 @@ await test("a run on a full disk fails in plain words, and is all saved with the
   await next.closeSession(ref);
 });
 
-await test("a message that cannot be sent leaves the row of its thread as it was", async (t) => {
-  t.mock.method(console, "warn", () => undefined);
-  const { driver, ref } = await fixture(t);
-  const rows: { readonly status: string; readonly preview: string | undefined }[] = [];
-  driver.subscribe(ref, (event) => {
-    if (event.type === "sessionUpdated") rows.push(event.snapshot);
-  });
-  const { supervisor } = driver as unknown as {
-    readonly supervisor: {
-      readonly catalogs: JsonCatalogStore;
-      readonly records: ReadonlyMap<string, Record<string, unknown>>;
+await test(
+  "a message that cannot be sent leaves the row of its thread as it was",
+  { timeout: 60_000 },
+  async (t) => {
+    t.mock.method(console, "warn", () => undefined);
+    const { driver, ref } = await fixture(t);
+    const rows: { readonly status: string; readonly preview: string | undefined }[] = [];
+    driver.subscribe(ref, (event) => {
+      if (event.type === "sessionUpdated") rows.push(event.snapshot);
+    });
+    const { supervisor } = driver as unknown as {
+      readonly supervisor: {
+        readonly catalogs: JsonCatalogStore;
+        readonly records: ReadonlyMap<string, Record<string, unknown>>;
+      };
     };
-  };
-  const { catalogs } = supervisor;
-  const { sessions } = catalogs;
-  const savedRow = async () => (await sessions.getSession(ref))?.previewSnippet;
-  await say(driver, ref, "one");
+    const { catalogs } = supervisor;
+    const { sessions } = catalogs;
+    const savedRow = async () => (await sessions.getSession(ref))?.previewSnippet;
+    await say(driver, ref, "one");
 
-  await t.test("its own list of threads cannot be saved", async (t) => {
-    const fails = Object.assign(new Error("ENOSPC: no space, write"), { code: "ENOSPC" });
-    const full = t.mock.method(sessions, "upsertSession", () => Promise.reject(fails));
-    await assert.rejects(say(driver, ref, "Never sent"), fails);
-    assert.deepEqual([rows.at(-1)?.status, rows.at(-1)?.preview], ["failed", "one!"]);
-    full.mock.restore();
-    await driver.renameSession(ref, "Another name");
-    assert.deepEqual([rows.at(-1)?.preview, await savedRow()], ["one!", "one!"]);
-  });
+    await t.test("its own list of threads cannot be saved", async (t) => {
+      const fails = Object.assign(new Error("ENOSPC: no space, write"), { code: "ENOSPC" });
+      const full = t.mock.method(sessions, "upsertSession", () => Promise.reject(fails));
+      await assert.rejects(say(driver, ref, "Never sent"), fails);
+      assert.deepEqual([rows.at(-1)?.status, rows.at(-1)?.preview], ["failed", "one!"]);
+      full.mock.restore();
+      await driver.renameSession(ref, "Another name");
+      assert.deepEqual([rows.at(-1)?.preview, await savedRow()], ["one!", "one!"]);
+    });
 
-  await t.test("only a part of it could be saved, with the message", async (t) => {
-    const full = t.mock.method(catalogs, "setSessionFile", () => Promise.reject(new Error("full")));
-    await assert.rejects(say(driver, ref, "Never sent"), /full/);
-    full.mock.restore();
-    assert.equal((await sessions.getSession(ref))?.status, "failed");
-    assert.equal(await savedRow(), "one!");
-  });
+    await t.test("only a part of it could be saved, with the message", async (t) => {
+      const full = t.mock.method(catalogs, "setSessionFile", () =>
+        Promise.reject(new Error("full")),
+      );
+      await assert.rejects(say(driver, ref, "Never sent"), /full/);
+      full.mock.restore();
+      assert.equal((await sessions.getSession(ref))?.status, "failed");
+      assert.equal(await savedRow(), "one!");
+    });
 
-  await t.test("the end of the thread is not saved yet", async (t) => {
-    const free = fullDisk(t, 420);
-    await assert.rejects(say(driver, ref, "two"));
-    const { preview } = rows.at(-1)!;
-    assert.match(preview!, /^There is no room left on the disk/);
-    await assert.rejects(say(driver, ref, "Never sent"));
-    assert.deepEqual([rows.at(-1)?.status, rows.at(-1)?.preview], ["failed", preview]);
-    assert.equal(await savedRow(), preview);
-    assert.ok(rows.every((row) => row.preview !== "Never sent"));
-    free();
-  });
+    await t.test("the end of the thread is not saved yet", async (t) => {
+      const free = fullDisk(t, 420);
+      await assert.rejects(say(driver, ref, "two"));
+      const { preview } = rows.at(-1)!;
+      assert.match(preview!, /^There is no room left on the disk/);
+      await assert.rejects(say(driver, ref, "Never sent"));
+      assert.deepEqual([rows.at(-1)?.status, rows.at(-1)?.preview], ["failed", preview]);
+      assert.equal(await savedRow(), preview);
+      assert.ok(rows.every((row) => row.preview !== "Never sent"));
+      free();
+    });
 
-  await t.test("Stop was pressed meanwhile, and something waited for its end", async (t) => {
-    let fail: (error: Error) => void = () => undefined;
-    const saving = new Promise<void>((_done, failed) => (fail = failed));
-    const full = t.mock.method(sessions, "upsertSession", () => saving);
-    const sending = say(driver, ref, "Never sent");
-    while (full.mock.callCount() === 0) await setImmediate();
-    const [record] = supervisor.records.values();
-    record!.preview = "Said meanwhile";
-    const stopping = driver.cancelCurrentRun(ref);
-    assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
-    fail(new Error("full"));
-    await assert.rejects(sending, /full/);
-    await assert.rejects(stopping, /full/);
-    full.mock.restore();
-    assert.equal(rows.at(-1)?.preview, "Said meanwhile");
-    assert.deepEqual([record!.abortOnRunStart, record!.cancellationRequested], [false, false]);
-    while (record!.reloadPending) await setImmediate();
-  });
-  await driver.closeSession(ref);
-});
+    await t.test("Stop was pressed meanwhile, and something waited for its end", async (t) => {
+      let fail: (error: Error) => void = () => undefined;
+      const saving = new Promise<void>((_done, failed) => (fail = failed));
+      const full = t.mock.method(sessions, "upsertSession", () => saving);
+      const sending = say(driver, ref, "Never sent");
+      while (full.mock.callCount() === 0) await setImmediate();
+      const [record] = supervisor.records.values();
+      record!.preview = "Said meanwhile";
+      const stopping = driver.cancelCurrentRun(ref);
+      assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
+      fail(new Error("full"));
+      await assert.rejects(sending, /full/);
+      await assert.rejects(stopping, /full/);
+      full.mock.restore();
+      assert.equal(rows.at(-1)?.preview, "Said meanwhile");
+      assert.deepEqual([record!.abortOnRunStart, record!.cancellationRequested], [false, false]);
+      while (record!.reloadPending) await setImmediate();
+    });
+    await driver.closeSession(ref);
+  },
+);
 
 await test("a lock is seen also before this app has a name for its own", async (t) => {
   const { driver, file } = await fixture(t);
