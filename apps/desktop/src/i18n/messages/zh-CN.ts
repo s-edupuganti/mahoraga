@@ -298,12 +298,14 @@ export const zhCN: Partial<Messages> = {
     "macOS 将允许 Mahoraga 为后台会话更新显示桌面通知。",
   "settings.notifications.access.descriptionDenied":
     "Mahoraga 的 macOS 通知已关闭。请在系统设置中开启，以接收后台完成提醒。",
-  "settings.notifications.access.descriptionDefault": "Mahoraga 尚未向 macOS 申请桌面通知权限。",
+  "settings.notifications.access.descriptionDefault": "macOS 尚未收到你的答复。",
   "settings.notifications.access.descriptionUnsupported": "当前系统不支持桌面通知。",
   "settings.notifications.access.descriptionChecking": "正在检查 Mahoraga 的 macOS 通知是否可用。",
   "settings.notifications.turnOn.title": "开启通知",
   "settings.notifications.turnOn.descriptionAsk":
-    "当进行中的工作首次转入后台时，Mahoraga 会向 macOS 申请权限；你也可以现在申请。",
+    "当工作首次在后台进行时，Mahoraga 会向 macOS 申请权限；你也可以现在申请。macOS 询问过之后，也可以在系统设置中答复。",
+  "settings.notifications.turnOn.descriptionAsked":
+    "Mahoraga 已向 macOS 申请，目前无法再次申请。如果询问已经消失，请在系统设置中开启通知。",
   "settings.notifications.turnOn.descriptionOpen":
     "Mahoraga 的 macOS 通知已被关闭。请打开系统设置重新开启。",
   "settings.notifications.turnOn.ask": "向 macOS 申请",

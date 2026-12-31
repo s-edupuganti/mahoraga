@@ -45,7 +45,7 @@ test("shows not enabled yet in the packaged app and enables after Ask macOS upda
     await expect(window.getByRole("button", { name: "Ask macOS", exact: true })).toHaveCount(1);
     await expect(
       window.getByRole("button", { name: "Open System Settings", exact: true }),
-    ).toHaveCount(0);
+    ).toHaveCount(1);
 
     await window.getByRole("button", { name: "Ask macOS", exact: true }).click();
 
@@ -94,7 +94,7 @@ test("keeps showing not enabled yet when Ask macOS does not change packaged macO
     await expect(window.getByRole("button", { name: "Ask macOS", exact: true })).toHaveCount(1);
     await expect(
       window.getByRole("button", { name: "Open System Settings", exact: true }),
-    ).toHaveCount(0);
+    ).toHaveCount(1);
   } finally {
     await harness.close();
   }

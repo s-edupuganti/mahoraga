@@ -8,6 +8,7 @@ import {
 } from "../helpers/electron-app";
 import {
   countNotificationAsks,
+  emitCompletedEvent,
   emitRunningEvent,
   notificationAsks,
   readOptionalLog,
@@ -100,6 +101,41 @@ test("asks once while the person has not decided, however often work moves to th
     // Asking again is up to the person.
     await ask.click();
     await expect.poll(async () => (await asks()).length).toBe(2);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("asks before the first notification, which would make macOS ask by itself", async () => {
+  test.skip(process.platform !== "darwin", "Only macOS asks when an app shows its first one");
+  const userDataDir = await makeUserDataDir();
+  const requestLogPath = join(userDataDir, "notification-onboarding-first.log");
+  const notificationLogPath = join(userDataDir, "notifications.jsonl");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("notification-onboarding-first")],
+    testMode: "background",
+    notificationLogPath,
+    envOverrides: {
+      PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS: "default",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "granted",
+      PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_LOG_PATH: requestLogPath,
+    },
+  });
+  try {
+    const window = await harness.firstWindow();
+    // Nobody ever looked at it while it worked, like a scheduled task.
+    const session = await createThread(window, "First Notification Session");
+    await createThread(window, "First Notification Other Session");
+    await emitCompletedEvent(harness, session, "First");
+    await expect
+      .poll(() => readOptionalLog(notificationLogPath))
+      .toContain("First Notification Session");
+    const asks = (await readOptionalLog(requestLogPath)).split("\n").filter(Boolean);
+    expect(asks).toHaveLength(1);
+    const { timestamp } = JSON.parse(await readOptionalLog(notificationLogPath)) as {
+      readonly timestamp: string;
+    };
+    expect(asks[0]! <= timestamp, "it asked first").toBe(true);
   } finally {
     await harness.close();
   }

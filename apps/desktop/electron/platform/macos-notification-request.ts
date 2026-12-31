@@ -21,11 +21,14 @@ export interface MacOsNotifications {
   /** One look at the status, which reports what it finds. */
   readonly look: () => Promise<DesktopNotificationPermissionStatus | undefined>;
   readonly pause: (ms: number) => Promise<void>;
+  /** Aborted when the app closes. From then on nothing new begins. */
+  readonly closing: AbortSignal;
 }
 
 /**
  * Shows macOS's own question. macOS refuses the helper without a word when it is not signed as part
  * of the app, as in a build without an Apple certificate. It asks by itself when the app connects.
+ * Electron connects only once, so "asked" also says that asking again would show nothing.
  */
 export async function requestFromMacOs(
   macOs: MacOsNotifications,
@@ -33,16 +36,17 @@ export async function requestFromMacOs(
   const answer = await macOs.ask();
   // The question is on the screen now. Asking in another way would show it twice.
   if (answer === "unknown") return "default";
-  if (answer !== "default") return answer;
+  if (answer !== "default" || macOs.closing.aborted) return answer;
   macOs.connect();
   const over = macOs.pause(WAIT_MS).then(() => "over" as const);
   const end = () => {
     // Finds an answer given since the last look. Nobody waits for this one: it reports by itself.
-    macOs.look().catch(() => undefined);
-    return "default" as const;
+    if (!macOs.closing.aborted) macOs.look().catch(() => undefined);
+    return "asked" as const;
   };
   for (;;) {
-    if ((await Promise.race([over, macOs.pause(POLL_MS)])) === "over") return end();
+    const paused = await Promise.race([over, macOs.pause(POLL_MS)]);
+    if (paused === "over" || macOs.closing.aborted) return end();
     const status = await Promise.race([over, macOs.look().catch(() => undefined)]);
     if (status === "over") return end();
     // A status that cannot be read says nothing: the question may still be on the screen.

@@ -256,15 +256,16 @@ export const en = {
     "macOS will allow Mahoraga to show desktop notifications for background thread updates.",
   "settings.notifications.access.descriptionDenied":
     "macOS notifications are turned off for Mahoraga. Enable them in System Settings to receive background completion alerts.",
-  "settings.notifications.access.descriptionDefault":
-    "Mahoraga has not asked macOS for desktop notification access yet.",
+  "settings.notifications.access.descriptionDefault": "macOS has no answer from you yet.",
   "settings.notifications.access.descriptionUnsupported":
     "Desktop notifications are unavailable on this system.",
   "settings.notifications.access.descriptionChecking":
     "Checking whether macOS notifications are available for Mahoraga.",
   "settings.notifications.turnOn.title": "Turn on notifications",
   "settings.notifications.turnOn.descriptionAsk":
-    "Mahoraga asks macOS when active work first moves into the background. You can also ask now.",
+    "Mahoraga asks macOS when work first goes on in the background. You can also ask now. Once macOS has asked, you can answer in System Settings too.",
+  "settings.notifications.turnOn.descriptionAsked":
+    "Mahoraga has asked macOS and cannot ask again right now. If the question is gone, turn notifications on in System Settings.",
   "settings.notifications.turnOn.descriptionOpen":
     "macOS notifications are already turned off for Mahoraga. Open System Settings to enable them again.",
   "settings.notifications.turnOn.ask": "Ask macOS",

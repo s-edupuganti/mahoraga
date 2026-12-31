@@ -29,6 +29,7 @@ export class NotificationManager {
   private lastActivelyViewedSession: SessionRef | undefined;
   private backgroundCandidateSessions: SessionRef[] = [];
   private permissionRequestPending = false;
+  private stopped = false;
 
   constructor(
     private readonly store: DesktopAppStore,
@@ -72,6 +73,7 @@ export class NotificationManager {
       });
     });
     return () => {
+      this.stopped = true;
       stopState();
       stopEvents();
       this.trackWindow(null);
@@ -322,6 +324,14 @@ export class NotificationManager {
     title: string,
     body: string,
   ): Promise<void> {
+    if (process.platform === "darwin") {
+      await this.notificationPermissionService.askBeforeNotifying().catch((error: unknown) => {
+        console.error("[notification-manager] askBeforeNotifying failed", error);
+      });
+      // The person can have closed the app or opened this very thread while macOS was asking.
+      if (this.stopped) return;
+      if (isSessionActivelyViewed(this.latestState, sessionRef, this.getWindow())) return;
+    }
     this.dismissForSession(sessionRef);
     await this.logNotification(sessionRef, title, body);
     if (process.env.PI_APP_TEST_MODE) {

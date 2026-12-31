@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import type { BrowserWindow } from "electron";
-import { app } from "../helpers/electron-stand-in";
+import { app, connections } from "../helpers/electron-stand-in";
 import type { DesktopNotificationPermissionStatus as Status } from "../../contracts/ipc";
 import { requestFromMacOs } from "../../electron/platform/macos-notification-request";
 import {
@@ -27,13 +27,14 @@ async function answeredMeanwhile(options: {
   let requests = 0;
   const service = new NotificationPermissionService(() => null, {
     read: () => Promise.resolve(known),
-    request: async (_, look) => {
+    request: async (_, look, closing) => {
       requests += 1;
       const status = await requestFromMacOs({
         ask: () => Promise.resolve("default"),
         connect: () => undefined,
         look: () => look(() => options.read(known)),
         pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        closing,
       });
       return status ?? "unknown";
     },
@@ -95,8 +96,8 @@ for (const [when, afterMs, read] of WAITS) {
         read,
         ask,
       });
-      expect(returned).toBe("default");
-      expect(published).toEqual(["default"]);
+      expect(returned, "asking again would show nothing").toBe("asked");
+      expect(published.filter((status) => status !== "default")).toEqual(["asked"]);
       expect(requests).toBe(1);
     });
   }
@@ -254,7 +255,7 @@ function fallback() {
   let asked = 0;
   const service = new NotificationPermissionService(() => null, {
     read: () => new Promise((resolve) => looks.activation.push(resolve)),
-    request: async (_, look) =>
+    request: async (_, look, closing) =>
       (await requestFromMacOs({
         ask: () => {
           asked += 1;
@@ -264,6 +265,7 @@ function fallback() {
         look: () => look(() => new Promise((resolve) => looks.poll.push(resolve))),
         // The first pause is the one for the whole wait.
         pause: () => new Promise((resolve) => pauses.push(resolve)),
+        closing,
       })) ?? "unknown",
   });
   const published: Status[] = [];
@@ -341,13 +343,14 @@ for (const answer of ["granted", "denied"] as const) {
       const endPoll = await poll();
       if (last === "found nothing") endPoll("default");
       const endLast = await runOut();
-      expect(await question, "the question does not wait for the last look").toBe("default");
+      expect(await question, "the question does not wait for the last look").toBe("asked");
+      const before = last === "found nothing" ? ["default", "asked"] : ["asked"];
       endLast(answer);
       await turn();
-      expect(published).toEqual(["default", answer]);
+      expect(published).toEqual([...before, answer]);
       endPoll("default");
       await turn();
-      expect(published).toEqual(["default", answer]);
+      expect(published).toEqual([...before, answer]);
       expect(asked()).toBe(1);
       service.dispose();
     });
@@ -416,7 +419,7 @@ async function askedAt(
         if (!comingBack) looks.push(ms);
         return truth();
       },
-      request: async (_, look) => {
+      request: async (_, look, closing) => {
         asked += 1;
         return (
           (await requestFromMacOs({
@@ -424,6 +427,7 @@ async function askedAt(
             connect: () => undefined,
             look: () => look(truth),
             pause: (length) => new Promise((resolve) => setTimeout(resolve, length)),
+            closing,
           })) ?? "unknown"
         );
       },
@@ -457,10 +461,10 @@ for (const answer of ["granted", "denied"] as const) {
   for (const seconds of [6, 30, 60]) {
     test(`${answer} after ${seconds} seconds is found without another question, though nobody left the app`, async () => {
       const { returned, published, asked, lastLook } = await askedAt(seconds * 1_000, answer);
-      expect(returned?.status, "the question itself ends on time").toBe("default");
+      expect(returned?.status, "the question itself ends on time").toBe("asked");
       expect(returned?.ms).toBeLessThanOrEqual(5_200);
-      expect(published.map(({ status }) => status)).toEqual(["default", answer]);
-      expect(published[1]?.ms).toBeLessThanOrEqual(seconds * 1_000 + 700);
+      expect(published.map(({ status }) => status)).toEqual(["default", "asked", answer]);
+      expect(published[2]?.ms).toBeLessThanOrEqual(seconds * 1_000 + 700);
       expect(asked).toBe(1);
       expect(lastLook, "then nothing looks any more").toBeLessThanOrEqual(seconds * 1_000 + 700);
     });
@@ -477,11 +481,14 @@ for (const [how, options] of [
   test(`a question that nobody answers is looked at for a minute more${how}, and no longer`, async () => {
     const never = Number.POSITIVE_INFINITY;
     const { returned, published, asked, lastLook } = await askedAt(never, "granted", options);
-    expect(published.map(({ status }) => status)).toEqual(["default"]);
+    expect(published.map(({ status }) => status).filter((status) => status !== "default")).toEqual([
+      "asked",
+    ]);
     expect(asked).toBe(1);
+    // The last look begins as the minute ends.
     const end = (returned?.ms ?? Number.NaN) + 60_000;
-    expect(lastLook).toBeLessThan(end);
-    expect(lastLook).toBeGreaterThan(end - 21_000);
+    expect(lastLook).toBeGreaterThanOrEqual(end);
+    expect(lastLook).toBeLessThanOrEqual(end + 200);
   });
 }
 
@@ -647,7 +654,7 @@ test("while every look hangs, the wait still ends after its minute", async () =>
       await turn();
     }
     expect(looks.length).toBeGreaterThan(15);
-    expect(looks.at(-1)).toBeLessThan(60_000);
+    expect(looks.at(-1), "one last look as it ends").toBe(60_000);
   } finally {
     service.dispose();
     mock.timers.reset();
@@ -701,6 +708,176 @@ test("a second reason to ask while the question is being put joins it", async ()
   runOut("granted");
   await again;
   service.dispose();
+});
+
+/** A service on a clock that only moves with `pass`, and that notes when each look began. */
+function onClock(
+  read: () => Promise<Status>,
+  request: () => Promise<Status> = () => Promise.resolve("default"),
+) {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let ms = 0;
+  let asked = 0;
+  const looks: number[] = [];
+  const service = new NotificationPermissionService(
+    () => null,
+    {
+      read: () => {
+        looks.push(ms);
+        return read();
+      },
+      request: () => {
+        asked += 1;
+        return request();
+      },
+    },
+    () => ms,
+  );
+  const published: string[] = [];
+  service.subscribe((status) => published.push(`${status} at ${ms}`));
+  return {
+    service,
+    looks,
+    published,
+    asked: () => asked,
+    pass: async (length: number) => {
+      for (const end = ms + length; ms < end;) {
+        ms += 100;
+        mock.timers.tick(100);
+        await turn();
+      }
+    },
+    /** The Mac sleeps: time goes on, and nothing runs. */
+    sleep: (length: number) => (ms += length),
+    end: () => {
+      service.dispose();
+      mock.timers.reset();
+    },
+  };
+}
+
+/** Where System Settings would open, it is only noted. */
+async function settingsLog() {
+  const folder = await mkdtemp(join(tmpdir(), "notification-settings-"));
+  const file = join(folder, "opened.log");
+  process.env.PI_APP_TEST_NOTIFICATION_SETTINGS_LOG_PATH = file;
+  return {
+    opened: () =>
+      readFile(file, "utf8").then(
+        (text) => text.trim().split("\n").length,
+        () => 0,
+      ),
+    end: async () => {
+      delete process.env.PI_APP_TEST_NOTIFICATION_SETTINGS_LOG_PATH;
+      await rm(folder, { recursive: true, force: true });
+    },
+  };
+}
+
+test("an answer that takes longer than anybody waits for a look ends the minute", async () => {
+  let truth: Status = "default";
+  const clock = onClock(() => new Promise((resolve) => setTimeout(() => resolve(truth), 4_000)));
+  try {
+    await clock.service.requestPermission();
+    await clock.pass(7_900);
+    truth = "denied";
+    await clock.pass(60_000);
+    expect(clock.published).toEqual(["default at 0", "denied at 8000"]);
+    expect(clock.looks, "nothing looks once it is known").toEqual([500, 4_000, 7_500]);
+  } finally {
+    clock.end();
+  }
+});
+
+test("an answer from just before the Mac slept is found when it wakes, though the minute is over", async () => {
+  let truth: Status = "default";
+  const clock = onClock(() => Promise.resolve(truth));
+  try {
+    await clock.service.requestPermission();
+    await clock.pass(3_000);
+    truth = "granted";
+    clock.sleep(3_600_000);
+    await clock.pass(1_000);
+    expect(clock.published.map((entry) => entry.split(" ")[0])).toEqual(["default", "granted"]);
+    const looks = clock.looks.length;
+    await clock.pass(5_000);
+    expect(clock.looks, "then nothing looks any more").toHaveLength(looks);
+  } finally {
+    clock.end();
+  }
+});
+
+test("a question after System Settings was opened is followed for its own minute", async () => {
+  const settings = await settingsLog();
+  let truth: Status = "denied";
+  const clock = onClock(() => Promise.resolve(truth));
+  try {
+    await clock.service.openSystemSettings();
+    expect(await settings.opened()).toBe(1);
+    truth = "default";
+    await clock.service.getCurrentStatus();
+    await clock.service.requestPermission();
+    await clock.pass(8_000);
+    truth = "granted";
+    await clock.pass(1_000);
+    expect(clock.published.at(-1)).toMatch(/^granted/);
+  } finally {
+    clock.end();
+    await settings.end();
+  }
+});
+
+test("System Settings opens though the look before it hangs, and not once the app has closed", async () => {
+  const settings = await settingsLog();
+  try {
+    for (const closes of [false, true]) {
+      const clock = onClock(() => new Promise(() => undefined));
+      try {
+        const opening = clock.service.openSystemSettings();
+        await clock.pass(2_900);
+        expect(await settings.opened(), "it has waited").toBe(closes ? 1 : 0);
+        if (closes) clock.service.dispose();
+        await clock.pass(200);
+        await opening;
+        expect(await settings.opened()).toBe(1);
+      } finally {
+        clock.end();
+      }
+    }
+  } finally {
+    await settings.end();
+  }
+});
+
+test("an app that closes during the look before the question does not ask", async () => {
+  let answer: (status: Status) => void = () => undefined;
+  const clock = onClock(() => new Promise((resolve) => (answer = resolve)));
+  try {
+    const question = clock.service.ensurePermission();
+    clock.service.dispose();
+    answer("default");
+    expect(await question).toBe("default");
+    expect(clock.asked()).toBe(0);
+  } finally {
+    clock.end();
+  }
+});
+
+test("before a notification the person is asked unless they have decided, and only once", async () => {
+  let truth: Status = "default";
+  const clock = onClock(() => Promise.resolve(truth));
+  try {
+    await clock.service.askBeforeNotifying();
+    await clock.service.askBeforeNotifying();
+    expect(clock.asked()).toBe(1);
+    truth = "granted";
+    await clock.service.getCurrentStatus();
+    const looks = clock.looks.length;
+    await clock.service.askBeforeNotifying();
+    expect(clock.looks, "a known answer holds nothing up").toHaveLength(looks);
+  } finally {
+    clock.end();
+  }
 });
 
 test("nothing looks any more once the service is closed, also when its question ends after that", async () => {
@@ -786,12 +963,6 @@ test("in the packaged app only macOS says what the person chose, also while its 
     await says("denied");
     expect(await nextLook()).toBe("denied");
     expect(published).toEqual(["default", "denied"]);
-
-    // One that hangs is ended, and says nothing.
-    await writeFile(helper, `#!/bin/sh\necho $$ > "$(dirname "$0")/pid"\nexec sleep 600\n`);
-    expect(await readNotificationPermissionStatus(window)).toBe("unknown");
-    const pid = Number(await readFile(join(contents, "MacOS", "pid"), "utf8"));
-    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
     expect(asked).toBe(1);
   } finally {
     service.dispose();
@@ -824,6 +995,7 @@ async function withHelper(
     );
   await restore();
   await writeFile(join(folder, "status"), "default");
+  connections.length = 0;
   const webContents = {
     isDestroyed: () => false,
     executeJavaScript: () => Promise.resolve("granted"),
@@ -866,6 +1038,70 @@ test("a question that is open for longer than the helper waits is put once, and 
     await expect.poll(() => published.at(-1)).toBe("denied");
     expect(published).toEqual(["default", "denied"]);
     expect(await asks()).toBe(1);
+    expect(connections, "the question was open, so the app did not connect too").toEqual([]);
+  });
+});
+
+test("when macOS refuses the helper, the app connects once, which makes macOS ask", async () => {
+  test.skip(process.platform !== "darwin", "Only the Mac app has the helper");
+  // Refused, it finds "default". The person answers what comes up after that.
+  const script = `${SAY_STATUS}; if [ "$1" = --request ]; then echo asked >> asks; printf denied > status; fi`;
+  await withHelper(script, async ({ service, published, asks }) => {
+    expect(await service.ensurePermission()).toBe("denied");
+    expect(connections).toEqual(["isSupported"]);
+    expect(await asks()).toBe(1);
+    expect(published).toEqual(["default", "denied"]);
+  });
+});
+
+test("an app that closes while the helper is asking does not connect", async () => {
+  test.skip(process.platform !== "darwin", "Only the Mac app has the helper");
+  const script = `[ "$1" = --request ] && { echo asked >> asks; until [ -e go ]; do sleep 0.05; done; }; ${SAY_STATUS}`;
+  await withHelper(script, async ({ service, asks, folder }) => {
+    const question = service.requestPermission();
+    await expect.poll(asks).toBe(1);
+    service.dispose();
+    await writeFile(join(folder, "go"), "");
+    await question;
+    expect(connections).toEqual([]);
+  });
+});
+
+test("a helper that hangs is ended, a slow one is not, and a question that hung is not put again", async () => {
+  test.skip(process.platform !== "darwin", "Only the Mac app has the helper");
+  const script = `hang() { echo $$ >> hung; exec sleep 600; }
+if [ "$1" = --request ]; then echo asked >> asks; hang; fi
+case "$(cat mode 2>/dev/null)" in hang) hang ;; slow) echo >> slow; sleep 4 ;; esac
+${SAY_STATUS}`;
+  await withHelper(script, async ({ service, published, asks, folder }) => {
+    const lines = (file: string) =>
+      readFile(join(folder, file), "utf8").then(
+        (text) => text.trim().split("\n"),
+        () => [],
+      );
+    const mode = (now: string) => writeFile(join(folder, "mode"), now);
+    // All three at the same time, since they take as long as in the real app.
+    const question = service.ensurePermission();
+    await expect.poll(asks).toBe(1);
+    await mode("slow");
+    const slow = readNotificationPermissionStatus(null);
+    await expect.poll(() => lines("slow")).toHaveLength(1);
+    await mode("hang");
+    const hanging = readNotificationPermissionStatus(null);
+    await expect.poll(() => lines("hung")).toHaveLength(2);
+    await mode("quick");
+
+    expect(await slow, "longer than anybody waits for a look").toBe("default");
+    expect(await hanging).toBe("unknown");
+    expect(await question, "it may have asked").toBe("default");
+    for (const pid of await lines("hung"))
+      expect(() => process.kill(Number(pid), 0)).toThrow(/ESRCH/);
+    await service.ensurePermission();
+    expect(await asks()).toBe(1);
+    await writeFile(join(folder, "status"), "denied");
+    await expect.poll(() => published.at(-1)).toBe("denied");
+    expect(published).toEqual(["default", "denied"]);
+    expect(connections).toEqual([]);
   });
 });
 

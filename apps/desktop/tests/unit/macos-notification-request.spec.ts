@@ -14,11 +14,17 @@ const never = () => new Promise<Status>(() => undefined);
 const broken = () => Promise.reject(new Error("the helper could not start"));
 
 /** Runs on a clock the test moves. Each read of the status takes the next of `reads`; the last stays. */
-async function request(answer: Status, reads: readonly (() => Promise<Status>)[] = []) {
+async function request(
+  answer: Status,
+  reads: readonly (() => Promise<Status>)[] = [],
+  closesAt = Number.POSITIVE_INFINITY,
+) {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     const did: string[] = [];
     let read = 0;
+    const closing = new AbortController();
+    if (closesAt === 0) closing.abort();
     let done: { readonly status: RequestResult | undefined; readonly ms: number } | undefined;
     let ms = 0;
     const asking = requestFromMacOs({
@@ -32,9 +38,11 @@ async function request(answer: Status, reads: readonly (() => Promise<Status>)[]
         return (reads[Math.min(read++, reads.length - 1)] ?? never)();
       },
       pause: (length) => new Promise((resolve) => setTimeout(resolve, length)),
+      closing: closing.signal,
     }).then((status) => (done = { status, ms }));
     for (; !done && ms <= 60_000; ms += 100) {
       await new Promise((resolve) => setImmediate(resolve));
+      if (ms >= closesAt) closing.abort();
       mock.timers.tick(100);
     }
     await asking;
@@ -73,7 +81,7 @@ const UNDECIDED: readonly (readonly [string, readonly (() => Promise<Status>)[]]
 for (const [when, reads] of UNDECIDED) {
   test(`when ${when}, it ends as undecided within about five seconds and asks once`, async () => {
     const { status, ms, did } = await request("default", reads);
-    expect(status).toBe("default");
+    expect(status, "asking again would show nothing").toBe("asked");
     expect(ms).toBeGreaterThanOrEqual(4_900);
     expect(ms).toBeLessThanOrEqual(5_200);
     expect(did.filter((step) => step === "ask")).toHaveLength(1);
@@ -83,7 +91,7 @@ for (const [when, reads] of UNDECIDED) {
 
 test("one last look begins as the wait ends, and nobody waits for it", async () => {
   const { status, ms, did } = await request("default", [never]);
-  expect(status).toBe("default");
+  expect(status).toBe("asked");
   expect(ms).toBeLessThanOrEqual(5_200);
   expect(did, "the look that hangs, and the last one").toEqual(["ask", "connect", "look", "look"]);
 });
@@ -100,6 +108,7 @@ test("once an answer was found, nothing looks again", async () => {
         return Promise.resolve("granted");
       },
       pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      closing: new AbortController().signal,
     });
     for (let ms = 0; ms < 10_000; ms += 100) {
       await new Promise((resolve) => setImmediate(resolve));
@@ -111,6 +120,15 @@ test("once an answer was found, nothing looks again", async () => {
     mock.timers.reset();
   }
 });
+
+for (const [when, closesAt, done] of [
+  ["the helper is still asking", 0, ["ask"]],
+  ["it waits for the answer", 1_200, ["ask", "connect", "look", "look"]],
+] as const)
+  test(`when the app closes while ${when}, nothing new begins`, async () => {
+    const { did } = await request("default", [soon("default")], closesAt);
+    expect(did).toEqual(done);
+  });
 
 test("when the helper ends before the person answers, the question is open and is not put twice", async () => {
   const { status, did } = await request("unknown");

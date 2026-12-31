@@ -25,8 +25,9 @@ export function SettingsNotificationsSection({
   const statusLabel = labelForPermissionStatus(t, notificationPermissionStatus);
   const statusDescription = descriptionForPermissionStatus(t, notificationPermissionStatus);
   const showAskMacOs = notificationPermissionStatus === "default";
-  const showOpenSystemSettings = notificationPermissionStatus === "denied";
-  const showRecoveryActions = showAskMacOs || showOpenSystemSettings;
+  const askingAgainShowsNothing = notificationPermissionStatus === "asked";
+  const showOpenSystemSettings =
+    showAskMacOs || askingAgainShowsNothing || notificationPermissionStatus === "denied";
 
   return (
     <>
@@ -40,13 +41,15 @@ export function SettingsNotificationsSection({
         >
           <span className="settings-row__value">{statusLabel}</span>
         </SettingsRow>
-        {showRecoveryActions ? (
+        {showOpenSystemSettings ? (
           <SettingsRow
             title={t("settings.notifications.turnOn.title")}
             description={
               showAskMacOs
                 ? t("settings.notifications.turnOn.descriptionAsk")
-                : t("settings.notifications.turnOn.descriptionOpen")
+                : askingAgainShowsNothing
+                  ? t("settings.notifications.turnOn.descriptionAsked")
+                  : t("settings.notifications.turnOn.descriptionOpen")
             }
           >
             <div className="settings-row__actions">
@@ -60,16 +63,14 @@ export function SettingsNotificationsSection({
                   {t("settings.notifications.turnOn.ask")}
                 </button>
               ) : null}
-              {showOpenSystemSettings ? (
-                <button
-                  className="button button--secondary"
-                  disabled={notificationPermissionPending}
-                  type="button"
-                  onClick={onOpenSystemNotificationSettings}
-                >
-                  {t("settings.notifications.turnOn.openSettings")}
-                </button>
-              ) : null}
+              <button
+                className="button button--secondary"
+                disabled={notificationPermissionPending}
+                type="button"
+                onClick={onOpenSystemNotificationSettings}
+              >
+                {t("settings.notifications.turnOn.openSettings")}
+              </button>
             </div>
           </SettingsRow>
         ) : null}
@@ -124,6 +125,7 @@ function labelForPermissionStatus(
     case "denied":
       return t("settings.notifications.access.turnedOff");
     case "default":
+    case "asked":
       return t("settings.notifications.access.notEnabled");
     case "unsupported":
       return t("settings.notifications.access.unavailable");
@@ -142,6 +144,7 @@ function descriptionForPermissionStatus(
     case "denied":
       return t("settings.notifications.access.descriptionDenied");
     case "default":
+    case "asked":
       return t("settings.notifications.access.descriptionDefault");
     case "unsupported":
       return t("settings.notifications.access.descriptionUnsupported");

@@ -32,8 +32,10 @@ const RECONCILIATION_POLL_INTERVAL_MS = 500;
 const RECONCILIATION_MS = 10_000;
 /** macOS's question stays on the screen longer than anybody waits for its answer. */
 const LATE_ANSWER_MS = 60_000;
-/** A look answers within a moment. One that takes longer hangs. */
+/** A look answers within a moment. What goes on without it waits no longer, but it still counts. */
 const LOOK_MS = 3_000;
+/** The helper itself gives up after five seconds. One that runs for longer than this hangs. */
+const HELPER_LIMIT = { timeout: 10_000, killSignal: "SIGKILL" } as const;
 
 let testPermissionStatus = normalizePermissionStatus(process.env[TEST_STATUS_ENV]);
 
@@ -51,9 +53,10 @@ export class NotificationPermissionService {
   private reconciliationBaselineStatus: DesktopNotificationPermissionStatus | null = null;
   private reconciliationPoll:
     { readonly endsAt: number; timer?: ReturnType<typeof setTimeout> } | undefined;
-  private disposed = false;
+  private readonly closing = new AbortController();
   /** Whether the question was put to the person since the app started. */
   private asked = false;
+  private askingAgainShowsNothing = false;
   private asking: Promise<DesktopNotificationPermissionStatus> | undefined;
   private readonly handleAppReactivation = () => {
     void this.reconcileOnActivation().catch((error: unknown) => {
@@ -75,7 +78,7 @@ export class NotificationPermissionService {
   }
 
   dispose(): void {
-    this.disposed = true;
+    this.closing.abort();
     app.off("activate", this.handleAppReactivation);
     app.off("browser-window-focus", this.handleAppReactivation);
     this.endReconciliation();
@@ -125,6 +128,23 @@ export class NotificationPermissionService {
 
   async getCurrentStatus(): Promise<DesktopNotificationPermissionStatus> {
     await this.look(() => this.macOs.read(this.getWindow()));
+    return this.shown();
+  }
+
+  private shown(): DesktopNotificationPermissionStatus {
+    const { status } = this.newest;
+    return status === "default" && this.askingAgainShowsNothing ? "asked" : status;
+  }
+
+  /** What is known after one more look. One that hangs still reports what it finds in the end. */
+  private async glance(ms: number): Promise<DesktopNotificationPermissionStatus> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const over = new Promise((resolve) => (timer = setTimeout(resolve, ms)));
+    try {
+      await Promise.race([this.getCurrentStatus(), over]);
+    } finally {
+      clearTimeout(timer);
+    }
     return this.newest.status;
   }
 
@@ -146,38 +166,52 @@ export class NotificationPermissionService {
 
   private async ask(): Promise<DesktopNotificationPermissionStatus> {
     const rank = this.begin();
-    const status = await this.macOs.request(this.getWindow(), this.look);
-    const reached = status !== "unknown";
+    const came = await this.macOs.request(this.getWindow(), this.look, this.closing.signal);
+    const reached = came !== "unknown";
     this.asked ||= reached;
-    if (status === "seen") return this.newest.status;
+    if (came === "seen") return this.shown();
+    this.askingAgainShowsNothing ||= came === "asked";
+    const status = came === "asked" ? "default" : came;
     // An answer to the question itself is the newest there is. Running out of time says nothing
     // about what the person chose.
     if (isDecision(status)) this.learn(this.begin(), status);
     else if (!isDecision(this.newest.status)) this.learn(rank, status);
+    this.publish();
     if (reached && this.newest.status === "default") {
-      this.reconciliationBaselineStatus ??= "default";
+      this.reconciliationBaselineStatus = "default";
       this.startReconciliationPoll(LATE_ANSWER_MS);
     }
-    return this.newest.status;
+    return this.shown();
   }
 
   /** Asks once at most: the person can still be thinking about it, and Settings can ask again. */
   async ensurePermission(): Promise<DesktopNotificationPermissionStatus> {
-    const current = await this.getCurrentStatus();
-    if (current !== "default" || this.asked) {
-      return current;
+    await this.getCurrentStatus();
+    if (this.closing.signal.aborted || this.newest.status !== "default" || this.asked) {
+      return this.shown();
     }
     return this.requestPermission();
   }
 
+  /**
+   * Before a notification is shown: that connects the app, so macOS would put its question then,
+   * without the app knowing. Asking first also gives the person the time to allow this one.
+   */
+  async askBeforeNotifying(): Promise<void> {
+    if (!isDecision(this.newest.status)) await this.ensurePermission();
+  }
+
   async openSystemSettings(): Promise<void> {
-    this.reconciliationBaselineStatus = await this.getCurrentStatus();
+    const status = await this.glance(LOOK_MS);
+    if (this.closing.signal.aborted) return;
+    this.reconciliationBaselineStatus = status;
     this.clearReconciliationPoll();
     await openSystemNotificationSettingsInternal();
   }
 
   private async reconcileOnActivation(): Promise<void> {
-    const status = await this.getCurrentStatus();
+    await this.getCurrentStatus();
+    const { status } = this.newest;
     const baseline = this.reconciliationBaselineStatus;
     if (baseline === null) {
       return;
@@ -194,36 +228,37 @@ export class NotificationPermissionService {
   /** Looks until something changed or the time is over, however long each look takes. */
   private startReconciliationPoll(lengthMs: number): void {
     this.clearReconciliationPoll();
-    if (this.disposed) return;
+    if (this.closing.signal.aborted) return;
     const poll: NonNullable<typeof this.reconciliationPoll> = { endsAt: this.now() + lengthMs };
     this.reconciliationPoll = poll;
 
     const look = async () => {
       const left = poll.endsAt - this.now();
       if (left <= 0) {
+        // One last look, also when the Mac slept past the end. It reports by itself.
         this.endReconciliation();
+        await this.getCurrentStatus();
         return;
       }
-      // One that hangs is not waited for. Should it end after all, it still reports what it found.
-      const status = await within(this.getCurrentStatus(), Math.min(left, LOOK_MS));
+      const status = await this.glance(Math.min(left, LOOK_MS));
       if (this.reconciliationPoll !== poll) return;
-      if (status !== undefined && status !== this.reconciliationBaselineStatus) {
+      if (status !== this.reconciliationBaselineStatus) {
         this.endReconciliation();
         return;
       }
       schedule();
     };
     const schedule = () => {
-      if (this.now() >= poll.endsAt) {
-        this.endReconciliation();
-        return;
-      }
-      poll.timer = setTimeout(() => {
-        look().catch((error: unknown) => {
-          console.error("[notification-permission] look failed", error);
-          if (this.reconciliationPoll === poll) schedule();
-        });
-      }, RECONCILIATION_POLL_INTERVAL_MS);
+      const left = Math.max(0, poll.endsAt - this.now());
+      poll.timer = setTimeout(
+        () => {
+          look().catch((error: unknown) => {
+            console.error("[notification-permission] look failed", error);
+            if (this.reconciliationPoll === poll) schedule();
+          });
+        },
+        Math.min(left, RECONCILIATION_POLL_INTERVAL_MS),
+      );
     };
     schedule();
   }
@@ -248,7 +283,7 @@ export class NotificationPermissionService {
     if (status === "unknown" || !this.counts(rank, status)) return;
     if (isDecision(status) !== isDecision(this.newest.status)) this.era += 1;
     this.newest = { rank, status };
-    this.publish(status);
+    this.publish();
   }
 
   /**
@@ -263,7 +298,8 @@ export class NotificationPermissionService {
     return rank.order > newest.rank.order;
   }
 
-  private publish(status: DesktopNotificationPermissionStatus): void {
+  private publish(): void {
+    const status = this.shown();
     if (status === this.lastPublishedStatus) {
       return;
     }
@@ -271,19 +307,6 @@ export class NotificationPermissionService {
     for (const listener of this.listeners) {
       listener(status);
     }
-  }
-}
-
-/** Undefined when the work takes longer than this. */
-async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const over = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), ms);
-  });
-  try {
-    return await Promise.race([work, over]);
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -306,12 +329,14 @@ export async function readNotificationPermissionStatus(
 async function requestNotificationPermissionInternal(
   window: BrowserWindow | null,
   look: Look,
+  closing: AbortSignal,
 ): Promise<RequestResult> {
   await logPermissionRequestAttempt();
   const seen = async () => {
     await look(() => readNotificationPermissionStatus(window));
     return "seen" as const;
   };
+  if (process.env[TEST_REQUEST_RESULT_ENV] === "asked") return "asked";
   const override = normalizePermissionStatus(process.env[TEST_REQUEST_RESULT_ENV]);
   if (process.platform === "darwin" && app.isPackaged) {
     if (override) {
@@ -325,6 +350,7 @@ async function requestNotificationPermissionInternal(
       connect: () => void Notification.isSupported(),
       look: () => look(readPackagedMacOsNotificationPermissionStatus),
       pause: (ms) => delay(ms),
+      closing,
     });
     // The page's own request says "granted" without asking anybody, so it is no way out here.
     return packagedMacOsStatus ?? "unknown";
@@ -367,11 +393,12 @@ async function requestPackagedMacOsNotificationPermission(): Promise<
   try {
     const { stdout } = await execFileAsync(helperPath, ["--request"], {
       env: process.env,
+      ...HELPER_LIMIT,
     });
     const parsed = JSON.parse(stdout) as { status?: unknown };
     return normalizePermissionStatus(parsed.status) ?? "unknown";
   } catch (error) {
-    // One that did start can have asked before it failed.
+    // One that did start can have asked before it failed or was ended.
     const { syscall } = error as NodeJS.ErrnoException;
     return syscall?.startsWith("spawn") ? undefined : "unknown";
   }
@@ -436,8 +463,7 @@ async function readPackagedMacOsNotificationPermissionStatus(): Promise<
   try {
     const { stdout } = await execFileAsync(helperPath, [], {
       env: process.env,
-      timeout: LOOK_MS,
-      killSignal: "SIGKILL",
+      ...HELPER_LIMIT,
     });
     const parsed = JSON.parse(stdout) as { status?: unknown };
     return normalizePermissionStatus(parsed.status);
