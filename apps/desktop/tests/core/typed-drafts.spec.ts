@@ -1165,6 +1165,29 @@ test("what is typed in a thread while a command still runs is saved on quitting"
   }
 });
 
+test("a picture that is ready late does not land in another project's thread", async () => {
+  const { open } = await mac("first", "second");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Of the first", { workspaceName: "first" });
+    await createNamedThread(window, "Of the second", { workspaceName: "second" });
+    await selectSession(window, "Of the first");
+    const goOn = await holdDecoding(window);
+    await pasteTinyPng(window);
+    await selectSession(window, "Of the second");
+    await expect(window.getByTestId("composer")).toBeVisible();
+    await goOn();
+    await expect(window.locator(".composer__error")).toContainText("was not ready before");
+    await expect(attached(window)).toHaveCount(0);
+    expect((await getDesktopState(window)).composerAttachments).toEqual([]);
+    await pasteTinyPng(window);
+    await expect(attached(window)).toHaveCount(1);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("a message that cannot be read any more is not passed over in silence", async () => {
   test.setTimeout(60_000);
   const { open, drafts, inDraft } = await mac("damaged");
