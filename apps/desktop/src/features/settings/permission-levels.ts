@@ -1,4 +1,8 @@
+import type { DesktopAppState } from "../../../contracts/desktop-state";
 import { PERMISSION_LEVELS, type PermissionLevel } from "../../../contracts/mahoraga";
+
+/** How the app begins to say that a new level counts, but could not be saved. */
+const NOT_SAVED = "The new permission level counts from now on";
 
 /** What the menu beside the message box offers first. The rest are behind "More levels…". */
 const EVERYDAY_LEVELS: readonly PermissionLevel[] = ["talk", "look", "drive"];
@@ -25,4 +29,9 @@ export function levelChoices(current: PermissionLevel, among: "everyday" | "all"
 /** At Drive the agent acts without asking, so nobody should get there with one press. */
 export function takesSecondStep(from: PermissionLevel, to: PermissionLevel): boolean {
   return to === "drive" && from !== "drive";
+}
+
+/** That the level could not be saved, for the places that do not show every error of the app. */
+export function levelNotSaved({ lastError }: Pick<DesktopAppState, "lastError">) {
+  return lastError?.startsWith(NOT_SAVED) ? lastError : undefined;
 }

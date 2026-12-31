@@ -3,11 +3,11 @@ import { effectivePermissionLevel, type DesktopAppState } from "../../../contrac
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
 import { DriveStep } from "./drive-step";
-import { levelChoices, takesSecondStep } from "./permission-levels";
+import { levelChoices, levelNotSaved, takesSecondStep } from "./permission-levels";
 
 export type PermissionLevelState = Pick<
   DesktopAppState,
-  "permissionLevel" | "permissionLevelOverride"
+  "permissionLevel" | "permissionLevelOverride" | "lastError"
 >;
 
 /** All levels, in Settings and in Setup. */
@@ -50,6 +50,7 @@ export function PermissionLevelPicker({
       onChange(next);
     }
   };
+  const notSaved = levelNotSaved(state);
 
   return (
     <div
@@ -93,6 +94,11 @@ export function PermissionLevelPicker({
           level={current}
           onPick={(next) => (next === "drive" ? onChange(next) : setToDrive(undefined))}
         />
+      ) : null}
+      {notSaved ? (
+        <p className="settings-warning" role="alert">
+          {notSaved}
+        </p>
       ) : null}
     </div>
   );

@@ -1,9 +1,11 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   createNamedThread,
   desktopShortcut,
   getDesktopState,
+  openNewThread,
 } from "../helpers/electron-app";
 import { levelsIn } from "../helpers/levels";
 import { scriptedApp } from "../helpers/scripted-app";
@@ -32,7 +34,7 @@ async function openSetup(window: Page): Promise<Locator> {
 }
 
 async function launchAt(name: string) {
-  const { server, launch } = await scriptedApp(name, () => ({ text: "Fine." }));
+  const { userDataDir, server, launch } = await scriptedApp(name, () => ({ text: "Fine." }));
   // Setup opens only in an app that has a screen to set up.
   const harness = await launch(undefined, { MAHORAGA_SETUP: "1" });
   const close = async () => {
@@ -43,7 +45,7 @@ async function launchAt(name: string) {
     const window = await harness.firstWindow();
     await createNamedThread(window, "Levels");
     await setLevel(window, "look");
-    return { harness, window, close };
+    return { userDataDir, harness, window, close };
   } catch (error) {
     await close();
     throw error;
@@ -234,6 +236,65 @@ test("the step waits while Setup lies over it", async () => {
     await expect(setup).toHaveCount(0);
     await expect(inSettings.confirm).toBeEnabled();
     expect(await levelNow(window)).toBe("look");
+  } finally {
+    await close();
+  }
+});
+
+test("a level that could not be saved says so where it was changed", async () => {
+  test.setTimeout(120_000);
+  const { userDataDir, window, close } = await launchAt("step-before-drive-not-saved");
+  const state = join(userDataDir, "ui-state.json");
+  const notSaved = "counts from now on, but it could not be saved";
+  // The app can save something else in between.
+  const fillDisk = () =>
+    expect(async () => {
+      await rm(state, { force: true });
+      await mkdir(join(state, "in-the-way"), { recursive: true });
+    }).toPass();
+  const freeDisk = () => rm(state, { recursive: true });
+  try {
+    for (const [place, open] of [
+      ["Settings", openSettings],
+      ["Setup", openSetup],
+    ] as const)
+      await test.step(place, async () => {
+        const root = await open(window);
+        const { level } = levelsIn(root);
+        const note = root.getByRole("alert").filter({ hasText: notSaved });
+        await expect(note).toHaveCount(0);
+        await fillDisk();
+        await level("Talk").click();
+        await expect(level("Talk")).toBeChecked();
+        await expect(note).toBeVisible();
+        await window.screenshot({ path: test.info().outputPath(`not-saved-${place}.png`) });
+        await freeDisk();
+        await level("Look").click();
+        await expect(level("Look")).toBeChecked();
+        await expect(note).toHaveCount(0);
+      });
+
+    await test.step("the New thread page", async () => {
+      await window.getByRole("button", { name: "Start chatting" }).click();
+      await openNewThread(window);
+      const button = window.getByTestId("level-button");
+      const menu = window.getByTestId("level-menu");
+      const note = window.getByTestId("composer-error-banner");
+      const pick = async (name: string) => {
+        await button.click();
+        await menu.getByRole("menuitemradio", { name, exact: true }).click();
+      };
+      await expect(note).toHaveCount(0);
+      await fillDisk();
+      await pick("Talk");
+      await expect(button).toHaveText("Talk: only chats");
+      await expect(note).toContainText(notSaved);
+      await window.screenshot({ path: test.info().outputPath("not-saved-new-thread.png") });
+      await freeDisk();
+      await pick("Look");
+      await expect(button).toHaveText("Look: asks before any change");
+      await expect(note).toHaveCount(0);
+    });
   } finally {
     await close();
   }

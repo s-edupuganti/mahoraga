@@ -26,6 +26,7 @@ import {
 import { ComposerSurface } from "../conversation/composer-surface";
 import { LevelButton } from "../settings/level-button";
 import type { PermissionLevelState } from "../settings/permission-level-picker";
+import { levelNotSaved } from "../settings/permission-levels";
 import { ModelOnboardingNoticeBanner } from "../settings/model-onboarding-notice";
 import type {
   ModelOnboardingState,
@@ -195,16 +196,14 @@ export function NewThreadView({
         <div className="new-thread__composer composer">
           <div className="conversation conversation--composer">
             <ComposerSurface
-              lastError={
-                folderGone
-                  ? [
-                      "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
-                      lastError,
-                    ]
-                      .filter(Boolean)
-                      .join(" ")
-                  : lastError
-              }
+              lastError={[
+                folderGone &&
+                  "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
+                lastError,
+                levelNotSaved(levelState),
+              ]
+                .filter(Boolean)
+                .join(" ")}
               activeSlashCommand={activeSlashCommand}
               activeSlashCommandMeta={activeSlashCommandMeta}
               topNotice={

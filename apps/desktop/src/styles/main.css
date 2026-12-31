@@ -2209,6 +2209,10 @@
   line-height: 1.45;
 }
 
+.permission-levels > .settings-warning {
+  margin: 4px 0;
+}
+
 .settings-group > .permission-levels {
   padding: 8px 18px;
 }
