@@ -72,6 +72,7 @@ export function createBuiltInScreenExtension(
       } else if (registered !== undefined) {
         registered = undefined;
         pi.unregisterMcpServer(BUILT_IN_SCREEN_SERVER_NAME);
+        settled?.();
       }
     };
     const hasDriverTools = () =>
@@ -133,8 +134,9 @@ export function createBuiltInScreenExtension(
         return undefined;
       }
       const unanswered = content.some((part) => part.type === "text" && NO_ANSWER.test(part.text));
+      // First, because a row has place for the start only.
       return unanswered
-        ? { content: [...content, { type: "text", text: MAY_HAVE_ACTED }] }
+        ? { content: [{ type: "text", text: MAY_HAVE_ACTED }, ...content] }
         : undefined;
     });
     pi.on("session_shutdown", () => {

@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { BUILT_IN_SCREEN_TOOLS } from "../../contracts/screen-driver-tools";
 
 /**
- * Like the real driver, it takes one command at a time and reads nothing while it works. `run_steps`
- * goes on until there is a file `finish` in its folder, and for a minute at most. It writes down its
- * process in `drivers` and every step in `steps`. While there is a file `slow` it does not begin.
+ * Like the real driver, it takes one command at a time and reads nothing while it works. A batch and
+ * a look at a window go on until there is a file `finish` in its folder, and for a minute at most. It
+ * writes down its process in `drivers` and every step in `steps`. While there is a file `slow` it
+ * does not begin.
  */
 const DRIVER = `#!${process.execPath}
 const { appendFileSync, existsSync, readSync, writeSync } = require("node:fs");
@@ -28,7 +29,7 @@ const answers = {
     tools: tools.map((name) => ({ name, inputSchema: { type: "object", properties: {} } })),
   }),
   "tools/call": ({ name }) => {
-    if (name === "run_steps") {
+    if (name === "run_steps" || name === "get_window_state") {
       for (let step = 1; !existsSync(join(folder, "finish")); step++) {
         note("steps", String(step));
         goOn();

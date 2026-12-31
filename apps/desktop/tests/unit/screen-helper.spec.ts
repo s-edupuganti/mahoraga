@@ -408,7 +408,7 @@ test("Stop in a thread ends the helper and a driver that reads nothing, and the 
   try {
     expect(JSON.parse(runAsNode(program(app, "Mahoraga"), [thread, at, helper], env))).toEqual({
       results: [
-        expect.stringMatching(/^MCP request aborted\n.*it may have acted/),
+        expect.stringMatching(/it may have acted.*\nMCP request aborted$/),
         "list_windows is done",
       ],
       running: 2,

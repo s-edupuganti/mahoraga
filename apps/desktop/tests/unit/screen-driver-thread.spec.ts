@@ -85,6 +85,16 @@ test("Stop ends a batch in the middle, the thread says what that means, and the 
   expect(driversStarted(folder)).toHaveLength(2);
 });
 
+test("a look that is stopped has not acted, and nothing says so", async () => {
+  await thread.use("start_session");
+  const look = thread.use("get_window_state");
+  await inAStep();
+  await thread.session.abort();
+  await look;
+  await noneRuns();
+  expect(thread.results().at(-1)).toBe("MCP request aborted");
+});
+
 test("a driver that ends by itself in the middle of a step leaves the same words", async () => {
   await thread.use("start_session");
   const batch = thread.use("run_steps");
@@ -141,6 +151,22 @@ test("when the driver is no longer offered, its processes end and its tools go",
   await noneRuns();
   await thread.use();
   expect(thread.offered.at(-1)).toEqual([]);
+
+  file("slow");
+  thread.driver.start();
+  await expect.poll(() => driversStarted(folder).length, { timeout: 20_000 }).toBe(2);
+  thread.driver.stop();
+  await noneRuns();
+});
+
+test("a start that is under way ends when the driver is no longer offered", async () => {
+  file("slow");
+  const first = thread.use("start_session");
+  await expect.poll(() => driversStarted(folder).length, { timeout: 20_000 }).toBe(1);
+  thread.driver.stop();
+  await first;
+  expect(thread.results().at(-1)).toContain("The screen driver did not start");
+  await noneRuns();
 });
 
 test("a thread that is opened again starts nothing by itself, and is offered the screen again", async () => {
