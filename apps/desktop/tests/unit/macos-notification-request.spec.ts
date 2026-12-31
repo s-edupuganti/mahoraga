@@ -1,7 +1,10 @@
 import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import type { DesktopNotificationPermissionStatus } from "../../contracts/ipc";
-import { requestFromMacOs } from "../../electron/platform/macos-notification-request";
+import {
+  requestFromMacOs,
+  type RequestResult,
+} from "../../electron/platform/macos-notification-request";
 
 type Status = DesktopNotificationPermissionStatus | undefined;
 const soon = (status: Status) => () => Promise.resolve(status);
@@ -16,7 +19,7 @@ async function request(answer: Status, reads: readonly (() => Promise<Status>)[]
   try {
     const did: string[] = [];
     let read = 0;
-    let done: { readonly status: Status; readonly ms: number } | undefined;
+    let done: { readonly status: RequestResult | undefined; readonly ms: number } | undefined;
     let ms = 0;
     const asking = requestFromMacOs({
       ask: () => {
@@ -24,8 +27,8 @@ async function request(answer: Status, reads: readonly (() => Promise<Status>)[]
         return Promise.resolve(answer);
       },
       connect: () => did.push("connect"),
-      status: () => {
-        did.push("status");
+      look: () => {
+        did.push("look");
         return (reads[Math.min(read++, reads.length - 1)] ?? never)();
       },
       pause: (length) => new Promise((resolve) => setTimeout(resolve, length)),
@@ -47,14 +50,16 @@ test("when macOS refuses the helper, the app connects itself so that macOS asks"
     soon("default"),
     soon("granted"),
   ]);
-  expect(status).toBe("granted");
-  expect(did).toEqual(["ask", "connect", "status", "status", "status"]);
+  expect(status).toBe("seen");
+  expect(did).toEqual(["ask", "connect", "look", "look", "look"]);
 });
 
 for (const decision of ["granted", "denied"] as const) {
   test(`a status that cannot be read for a moment does not end the wait for ${decision}`, async () => {
     const reads = [soon(undefined), soon("unknown"), broken, soon("default"), soon(decision)];
-    expect((await request("default", reads)).status).toBe(decision);
+    const { status, did } = await request("default", reads);
+    expect(status).toBe("seen");
+    expect(did.filter((step) => step === "look")).toHaveLength(reads.length);
   });
 }
 

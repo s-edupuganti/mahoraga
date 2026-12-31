@@ -10,8 +10,9 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
 /** The person answers while the app's own question is still waiting, and comes back to the app. */
 async function answeredMeanwhile(options: {
   readonly answer: Status;
-  /** What each read of the waiting question does. */
-  readonly read: () => Promise<Status | undefined>;
+  readonly afterMs: number;
+  /** What each look of the waiting question does. */
+  readonly read: (truth: Status) => Promise<Status | undefined>;
   readonly ask: (service: NotificationPermissionService) => Promise<Status>;
 }) {
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -19,12 +20,12 @@ async function answeredMeanwhile(options: {
   let requests = 0;
   const service = new NotificationPermissionService(() => null, {
     read: () => Promise.resolve(known),
-    request: async () => {
+    request: async (_, look) => {
       requests += 1;
       const status = await requestFromMacOs({
         ask: () => Promise.resolve("default"),
         connect: () => undefined,
-        status: options.read,
+        look: () => look(() => options.read(known)),
         pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       });
       return status ?? "unknown";
@@ -40,7 +41,7 @@ async function answeredMeanwhile(options: {
     );
     for (let ms = 0; ms <= 6_000 && returned === undefined; ms += 100) {
       await turn();
-      if (ms === 2_000) {
+      if (ms === options.afterMs) {
         known = options.answer;
         app.emit("activate");
       }
@@ -55,8 +56,8 @@ async function answeredMeanwhile(options: {
 }
 
 const WAITS = [
-  ["between two reads", () => Promise.resolve("default" as const)],
-  ["during a read that never comes back", () => new Promise<undefined>(() => undefined)],
+  ["between two looks", 4_800, (truth: Status) => Promise.resolve(truth)],
+  ["during a look that never comes back", 2_000, () => new Promise<undefined>(() => undefined)],
 ] as const;
 const ASKS = [
   ["the Settings button", (service: NotificationPermissionService) => service.requestPermission()],
@@ -66,11 +67,16 @@ const ASKS = [
   ],
 ] as const;
 
-for (const [when, read] of WAITS) {
+for (const [when, afterMs, read] of WAITS) {
   for (const [who, ask] of ASKS) {
     for (const answer of ["granted", "denied"] as const) {
       test(`${answer} is kept when the question asked by ${who} runs out ${when}`, async () => {
-        const { returned, published, requests } = await answeredMeanwhile({ answer, read, ask });
+        const { returned, published, requests } = await answeredMeanwhile({
+          answer,
+          afterMs,
+          read,
+          ask,
+        });
         expect(returned).toBe(answer);
         expect(published.slice(published.indexOf(answer)), "nothing follows it").toEqual([answer]);
         expect(requests).toBe(1);
@@ -226,6 +232,86 @@ for (const answer of ["default", "granted", "denied"] as const) {
       looks[2]?.(changed);
       expect(await change).toBe(changed);
       expect(published).toEqual([answer, changed]);
+      service.dispose();
+    });
+  }
+}
+
+/** The real request for a Mac that refuses the helper, whose own looks end when the test says so. */
+function fallback() {
+  const looks: Record<"activation" | "poll", ((status: Status) => void)[]> = {
+    activation: [],
+    poll: [],
+  };
+  const pauses: (() => void)[] = [];
+  let asked = 0;
+  const service = new NotificationPermissionService(() => null, {
+    read: () => new Promise((resolve) => looks.activation.push(resolve)),
+    request: async (_, look) =>
+      (await requestFromMacOs({
+        ask: () => {
+          asked += 1;
+          return Promise.resolve("default");
+        },
+        connect: () => undefined,
+        look: () => look(() => new Promise((resolve) => looks.poll.push(resolve))),
+        // The first pause is the one for the whole wait.
+        pause: () => new Promise((resolve) => pauses.push(resolve)),
+      })) ?? "unknown",
+  });
+  const published: Status[] = [];
+  service.subscribe((status) => published.push(status));
+  return {
+    service,
+    published,
+    asked: () => asked,
+    poll: async () => {
+      await turn();
+      pauses.at(-1)?.();
+      await turn();
+      return looks.poll.at(-1)!;
+    },
+    activate: () => {
+      const status = service.getCurrentStatus();
+      return { status, end: looks.activation.at(-1)! };
+    },
+  };
+}
+
+for (const [older, newer] of [
+  ["granted", "denied"],
+  ["denied", "granted"],
+] as const) {
+  test(`the question's own older look at ${older} does not undo the newer ${newer}`, async () => {
+    const { service, published, asked, poll, activate } = fallback();
+    const question = service.requestPermission();
+    const endPoll = await poll();
+    const activation = activate();
+    activation.end(newer);
+    expect(await activation.status).toBe(newer);
+    endPoll(older);
+    expect(await question).toBe(newer);
+    expect(published).toEqual([newer]);
+    expect(asked()).toBe(1);
+    service.dispose();
+  });
+
+  for (const last of ["the look before it", "the question's own look"] as const) {
+    test(`the question's own newer look at ${newer} counts after ${older}, ${last} ending last`, async () => {
+      const { service, published, asked, poll, activate } = fallback();
+      const question = service.requestPermission();
+      await new Promise((resolve) => setImmediate(resolve));
+      const activation = activate();
+      const endPoll = await poll();
+      const ends = [() => activation.end(older), () => endPoll(newer)];
+      if (last === "the look before it") ends.reverse();
+      for (const end of ends) {
+        end();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(await question).toBe(newer);
+      expect(published).toEqual(last === "the look before it" ? [newer] : [older, newer]);
+      expect(asked()).toBe(1);
       service.dispose();
     });
   }

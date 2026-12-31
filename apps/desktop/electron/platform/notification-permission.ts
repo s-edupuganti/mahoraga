@@ -5,7 +5,10 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { DesktopNotificationPermissionStatus } from "../../contracts/ipc";
-import { isDecision, requestFromMacOs } from "./macos-notification-request";
+import { isDecision, requestFromMacOs, type RequestResult } from "./macos-notification-request";
+
+type Read = () => Promise<DesktopNotificationPermissionStatus | undefined>;
+type Look = (read: Read) => Promise<DesktopNotificationPermissionStatus>;
 
 const execFileAsync = promisify(execFile);
 const TEST_STATUS_ENV = "PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS";
@@ -102,13 +105,22 @@ export class NotificationPermissionService {
   }
 
   async getCurrentStatus(): Promise<DesktopNotificationPermissionStatus> {
-    const order = ++this.looks;
-    return this.learn(order, await this.macOs.read(this.getWindow()));
+    await this.look(() => this.macOs.read(this.getWindow()));
+    return this.newest.status;
   }
+
+  /** Gives what this look found, which a newer one can already have overtaken. */
+  private readonly look: Look = async (read) => {
+    const order = ++this.looks;
+    const status = (await read()) ?? "unknown";
+    this.learn(order, status);
+    return status;
+  };
 
   async requestPermission(): Promise<DesktopNotificationPermissionStatus> {
     const order = ++this.looks;
-    const status = await this.macOs.request(this.getWindow());
+    const status = await this.macOs.request(this.getWindow(), this.look);
+    if (status === "seen") return this.newest.status;
     if (isDecision(status)) return this.learn(++this.looks, status);
     // Running out of time says nothing about what the person chose.
     if (isDecision(this.newest.status)) return this.newest.status;
@@ -236,20 +248,25 @@ async function readNotificationPermissionStatus(
 
 async function requestNotificationPermissionInternal(
   window: BrowserWindow | null,
-): Promise<DesktopNotificationPermissionStatus> {
+  look: Look,
+): Promise<RequestResult> {
   await logPermissionRequestAttempt();
+  const seen = async () => {
+    await look(() => readNotificationPermissionStatus(window));
+    return "seen" as const;
+  };
   const override = normalizePermissionStatus(process.env[TEST_REQUEST_RESULT_ENV]);
   if (process.platform === "darwin" && app.isPackaged) {
     if (override) {
       await updatePackagedHelperOverrideStatus(override);
-      return readNotificationPermissionStatus(window);
+      return seen();
     }
 
     const packagedMacOsStatus = await requestFromMacOs({
       ask: requestPackagedMacOsNotificationPermission,
       // Electron connects the app to answer this.
       connect: () => void Notification.isSupported(),
-      status: readPackagedMacOsNotificationPermissionStatus,
+      look: () => look(readPackagedMacOsNotificationPermissionStatus),
       pause: (ms) => delay(ms),
     });
     if (packagedMacOsStatus) {
@@ -277,7 +294,7 @@ async function requestNotificationPermissionInternal(
       testPermissionStatus = normalized;
     }
     await updatePackagedHelperOverrideStatus(normalized);
-    return readNotificationPermissionStatus(window);
+    return await seen();
   } catch {
     return "unknown";
   }

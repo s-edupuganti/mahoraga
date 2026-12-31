@@ -7,12 +7,16 @@ const WAIT_MS = 5_000;
 export const isDecision = (status: DesktopNotificationPermissionStatus | undefined) =>
   status === "granted" || status === "denied";
 
+/** What the question itself was answered. "seen": a look found the answer, and has reported it. */
+export type RequestResult = DesktopNotificationPermissionStatus | "seen";
+
 export interface MacOsNotifications {
   /** Asks through the status helper; undefined when there is none. */
   readonly ask: () => Promise<DesktopNotificationPermissionStatus | undefined>;
   /** Connects the app itself to macOS's notification system. */
   readonly connect: () => void;
-  readonly status: () => Promise<DesktopNotificationPermissionStatus | undefined>;
+  /** One look at the status, which reports what it finds. */
+  readonly look: () => Promise<DesktopNotificationPermissionStatus | undefined>;
   readonly pause: (ms: number) => Promise<void>;
 }
 
@@ -22,16 +26,16 @@ export interface MacOsNotifications {
  */
 export async function requestFromMacOs(
   macOs: MacOsNotifications,
-): Promise<DesktopNotificationPermissionStatus | undefined> {
+): Promise<RequestResult | undefined> {
   const answer = await macOs.ask();
   if (answer !== "default") return answer;
   macOs.connect();
   const over = macOs.pause(WAIT_MS).then(() => "over" as const);
   for (;;) {
     if ((await Promise.race([over, macOs.pause(POLL_MS)])) === "over") return "default";
-    const status = await Promise.race([over, macOs.status().catch(() => undefined)]);
+    const status = await Promise.race([over, macOs.look().catch(() => undefined)]);
     if (status === "over") return "default";
     // A status that cannot be read says nothing: the question may still be on the screen.
-    if (isDecision(status)) return status;
+    if (isDecision(status)) return "seen";
   }
 }
