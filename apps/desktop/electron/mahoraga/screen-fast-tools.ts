@@ -22,7 +22,7 @@ import {
   SCREEN_TASK,
   screenModeOf,
 } from "../../contracts/screen-tools";
-import { matchesActForPicture } from "./return-guard";
+import { confirmedAct, matchesActForPicture } from "./return-guard";
 import { documentShortcut } from "./screen-keys";
 import { withPacingWaits } from "./screen-pacing";
 import { screenModeFromResult } from "./surface";
@@ -184,6 +184,14 @@ export function deniedBeforeTyping(lines: readonly string[], replies: Content): 
   );
 }
 
+/** Same coordinate prefix for replay and delayed pictures. Freefall discards
+ * empty tokens even before X, as in "click,10,20". Never use this as a receipt. */
+export function coordinatePair(args: string) {
+  return /^\(?[\p{White_Space}\u001c-\u001f,]*([+-]?\p{Nd}+(?:\.\p{Nd}+)?)[\p{White_Space}\u001c-\u001f,]+([+-]?\p{Nd}+(?:\.\p{Nd}+)?)(?=$|[\p{White_Space}\u001c-\u001f,;)#])/u.exec(
+    args,
+  );
+}
+
 /** A burst of clicks or New Document can leave an intermediate frame in the cache. */
 function needsLaterLook(lines: readonly string[]): boolean {
   const commands = lines.map(parseScreenCommandLine);
@@ -193,10 +201,9 @@ function needsLaterLook(lines: readonly string[]): boolean {
     commands.every(
       ({ verb, args }) =>
         // Freefall requires coordinates for a double click. An element id presses once.
-        (verb === "click" || (verb === "double" && !args.startsWith("#"))) &&
-        /^(?:#\d+|-?\p{Nd}+(?:\.\p{Nd}+)?[\p{White_Space}\u001c-\u001f,]+-?\p{Nd}+(?:\.\p{Nd}+)?)(?:[\p{White_Space}\u001c-\u001f]+(?:left|right))?$/iu.test(
-          args,
-        ),
+        (verb === "click" &&
+          /^#\p{Nd}+(?:[\p{White_Space}\u001c-\u001f]+(?:left|right))?$/iu.test(args)) ||
+        ((verb === "click" || verb === "double") && coordinatePair(args) !== null),
     )
   );
 }
@@ -309,9 +316,7 @@ export async function runLines(
   }
   const started = performance.now();
   const first = signal?.aborted ? undefined : await look();
-  if (!needsLaterLook(lines) || (mode !== undefined && mode !== "drive")) {
-    return withLook(acted, content, first);
-  }
+  if (!needsLaterLook(lines)) return withLook(acted, content, first);
 
   // Keep the actual replies once. The extra line records that the effect is unclear, including
   // when the delegated model says "Done". Both observations remain in the thread as child steps.
@@ -319,6 +324,22 @@ export async function runLines(
     "The change on screen is unverified. Do not repeat the input or act on an earlier picture.",
   );
   const unverified = () => withLook(acted, [...content, warning], undefined);
+  if (mode !== undefined && mode !== "drive") {
+    // Even matching looks before and after cannot prove Guide or dry-run
+    // stayed selected during dispatch. Require ordered non-acting receipts,
+    // including any pacing waits. Background can actually send these inputs.
+    const background =
+      mode === "background" &&
+      first &&
+      !first.isError &&
+      screenModeFromResult(first.result.content) === mode;
+    const receipt = { content: done.result.content, isError: done.isError };
+    const nonActing =
+      (mode === "guide" || mode === "dry-run") &&
+      confirmedAct(paced, receipt, mode) &&
+      !confirmedAct(paced, receipt);
+    return background || nonActing ? withLook(acted, content, first) : unverified();
+  }
   // A truncated batch may read as "partly" even when New Document was
   // delivered. Do not expose the cached frame or hide a missing receipt
   // behind a successful automatic wait.

@@ -28,12 +28,10 @@ const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 
 // Freefall 0.4 commands.py _clean changes the issued line before echoing it.
 // Leave the receipt untouched, including all its punctuation and status text.
-function straightQuotes(line: string) {
-  return line.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
-}
-
 function commandEcho(line: string) {
-  return straightQuotes(line)
+  return line
+    .replace(/[“”„]/g, '"')
+    .replace(/[‘’]/g, "'")
     .trim()
     .replace(/^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)/u, "")
     .replace(/(?<!`)`+$/, "")
@@ -371,6 +369,11 @@ function elementPress(command: string, echo: string) {
     id = id * 10 + ((code - first) % 10);
   }
   return id >= 1 && id <= 100_000;
+}
+
+// Use the same quote translation for replay fingerprints and acknowledgements.
+export function straightQuotes(line: string) {
+  return line.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
 }
 
 // Freefall can keep one line's comment and strip another's. Choose the echo per line.

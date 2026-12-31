@@ -4,10 +4,10 @@ import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { asScreenMode, screenToolName, type ScreenMode } from "../../contracts/screen-tools";
-import { confirmedAct } from "./return-guard";
+import { confirmedAct, straightQuotes } from "./return-guard";
 import { classifyToolCall } from "./surface";
 import { documentShortcut, physicalKeys } from "./screen-keys";
-import { deniedBeforeTyping, MAX_ACT_LINES } from "./screen-fast-tools";
+import { coordinatePair, deniedBeforeTyping, MAX_ACT_LINES } from "./screen-fast-tools";
 
 export { documentShortcut } from "./screen-keys";
 
@@ -77,12 +77,7 @@ function mouseDowns(lines: ReturnType<typeof parseScreenCommandLine>[]) {
 }
 
 function pixelPair(args: string) {
-  // The controller splits numeric arguments on commas as well as spaces
-  // and drops empty tokens, including the one in "move,640,480".
-  const click =
-    /^\(?[\p{White_Space}\u001c-\u001f,]*([+-]?\d+(?:\.\d+)?)[\p{White_Space}\u001c-\u001f,]+([+-]?\d+(?:\.\d+)?)(?=$|[\p{White_Space}\u001c-\u001f,;)#])/u.exec(
-      args.normalize("NFKC").replace(/\p{Nd}/gu, decimalDigit),
-    );
+  const click = coordinatePair(args.normalize("NFKC").replace(/\p{Nd}/gu, decimalDigit));
   if (!click) return;
   // Freefall converts a fractional JPEG coordinate to the nearest pixel, with ties to even.
   const pixel = (n: number) => (Math.abs(n % 1) === 0.5 ? 2 * Math.round(n / 2) : Math.round(n));
@@ -120,7 +115,8 @@ export function checkReplay(
   event: ToolCallEvent,
   mode: ScreenMode | undefined,
 ): { reason?: string; next?: Transition } | undefined {
-  if (mode === "guide" || mode === "dry-run") return;
+  // Guide and dry-run are cached observations. The controller may already
+  // be acting. Only its own matched non-acting receipt can undo a reservation.
   // Background bypasses neither a pending Drive check nor the person's existing level.
   if (mode === "background" && !previous) return;
   const raw = inputLines(event);
@@ -188,10 +184,6 @@ function refusedShortcut(lines: readonly string[], event: ToolResultEvent) {
 
 function printable(text: string) {
   return !/(?! )[\p{C}\p{Z}]/u.test(text);
-}
-
-function straightQuotes(line: string) {
-  return line.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
 }
 
 // commands.py treats coordinates and #N as overlays, not instructions.
@@ -395,6 +387,18 @@ export function replayGuard() {
     }
     return false;
   }
+  // A possible practice step must not overwrite the previous live risk.
+  // Keep only transition objects, never arguments. Overlapping calls can
+  // finish in either order, including when Pi reuses an ID.
+  const provisional = new WeakMap<Transition, { before?: Transition; skipped: boolean }>();
+  function current(step?: Transition): Transition | undefined {
+    while (step) {
+      const link = provisional.get(step);
+      if (!link?.skipped) break;
+      step = link.before;
+    }
+    return step;
+  }
   // Pi passes the same validated arguments object to both hooks. A weak key
   // distinguishes reused IDs and releases the arguments even if no result arrives.
   const pending = new WeakMap<
@@ -407,6 +411,7 @@ export function replayGuard() {
       issued: string;
       keys: string[];
       pointer: boolean;
+      reserved?: Transition;
     }
   >();
 
@@ -606,13 +611,22 @@ export function replayGuard() {
     return { keys, pointer };
   }
   return {
+    current,
     check(
       previous: Transition | undefined,
       event: ToolCallEvent,
       mode?: ScreenMode,
       step = classifyToolCall(event.toolName, event.input, mode),
     ) {
-      const check = checkReplay(previous, event, mode);
+      let check = checkReplay(previous, event, mode);
+      // While a non-acting reply is missing, either target can still matter.
+      for (let step = previous; step && !check?.reason;) {
+        step = current(provisional.get(step)?.before);
+        if (step) {
+          const earlier = checkReplay(step, event, mode);
+          if (earlier?.reason) check = earlier;
+        }
+      }
       const taskHeld = outstanding > 0 || (awaitingMode && awaitingMode !== mode);
       if (check?.reason || (!uncertain.size && !taskHeld)) return check;
       const lines = actLines(event);
@@ -630,7 +644,7 @@ export function replayGuard() {
         ? { ...check, reason: "may repeat an earlier action whose result is unknown" }
         : check;
     },
-    dispatched(event: ToolCallEvent, mode?: ScreenMode) {
+    dispatched(event: ToolCallEvent, mode?: ScreenMode, next?: Transition, before?: Transition) {
       if (mode && mode === awaitingMode) awaitingMode = undefined;
       const tool = screenToolName(event.toolName);
       if (tool === "run_task") {
@@ -666,6 +680,8 @@ export function replayGuard() {
       const { keys: actions, pointer } = claims(lines, false);
       if (!actions.length) return;
       for (const key of actions) uncertain.set(key, (uncertain.get(key) ?? 0) + 1);
+      const reserved = mode === "guide" || mode === "dry-run" ? next : undefined;
+      if (reserved) provisional.set(reserved, { before, skipped: false });
       pending.set(event.input, {
         id: event.toolCallId,
         tool: event.toolName,
@@ -674,6 +690,7 @@ export function replayGuard() {
         mode,
         issued: digest(JSON.stringify(pointer ? event.input : lines)),
         keys: actions,
+        reserved,
       });
     },
     received(event: ToolResultEvent, mode?: ScreenMode) {
@@ -747,6 +764,15 @@ export function replayGuard() {
       if (call.pointer) {
         if (!settledPointer(lines, event, matchingMode)) return;
       } else if (!notSent && !confirmedAct(lines, event, matchingMode)) return;
+      if (call.reserved) {
+        // A plain live (ok) is valid even if the cached mode was Guide.
+        // Only a whole matched practice/refusal can retire this transition.
+        if (confirmedAct(lines, event)) provisional.delete(call.reserved);
+        else {
+          const link = provisional.get(call.reserved);
+          if (link) link.skipped = true;
+        }
+      }
       for (const key of call.keys) {
         const count = uncertain.get(key);
         if (count === 1) uncertain.delete(key);

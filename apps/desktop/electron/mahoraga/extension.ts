@@ -202,7 +202,7 @@ export function createMahoragaExtension(options: {
       const { toolCallId, toolName, input } = event;
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
-      replays.dispatched(event, screenMode);
+      replays.dispatched(event, screenMode, next, transition);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
       const screenTool = screenToolName(toolName);
@@ -223,6 +223,7 @@ export function createMahoragaExtension(options: {
       const stepMode = startMode === screenMode ? startMode : undefined;
       // Replay tracks each validated input's own dispatch mode, even when calls share an ID.
       replays.received(event, screenMode);
+      transition = replays.current(transition);
       const receipt = returns.received(event, stepMode);
       if (receipt?.hint && ctx.hasUI) ctx.ui.notify(receipt.hint, "info");
       if (screenTool && event.isError) {

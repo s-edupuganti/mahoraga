@@ -1208,6 +1208,91 @@ async function acknowledged(harness: Harness, lines: string[]) {
   return held;
 }
 
+for (const [mode, practice] of [
+  ["guide", " (refused: guide mode never acts)"],
+  ["dry-run", " (ok, simulated)"],
+] as const) {
+  test(`a cached ${mode} cannot dismiss a live or unresolved document change`, async () => {
+    const act = screen("act");
+    for (const parent of [undefined, "work"]) {
+      for (const fault of ["live", "changed", "lost", "mixed", "late", "practice"]) {
+        const h = await load("drive");
+        const observe = (value: string) =>
+          h.result(screen("observe"), {}, JSON.stringify({ mode: value }), false, "look");
+        await observe(mode);
+        const open = { lines: ["press cmd+n"] };
+        expect(await h.call(act, open, true, "open", parent)).toBeUndefined();
+        if (fault === "changed") await observe("drive");
+        if (fault === "late") await h.result(act, open, "lost", true, "open", parent);
+        if (fault !== "lost") {
+          const reply =
+            fault === "live"
+              ? "press cmd+n (ok)"
+              : fault === "mixed"
+                ? ["press cmd+n (ok)", "press cmd+n" + practice]
+                : "press cmd+n" + practice;
+          await h.result(act, open, reply, false, "open", parent);
+        }
+        h.setAnswer(false);
+        const click = () => h.call(act, { lines: ["click 3 4"] }, false, "click", parent);
+        if (fault === "live") expect.soft(isHeld(await click()), fault).toBe(true);
+        await observe("drive");
+        expect.soft(isHeld(await click()), fault).toBe(fault !== "practice");
+        expect(h.asked).toEqual([]);
+      }
+    }
+  });
+
+  test(`a pending or simulated ${mode} target keeps the earlier live document guard`, async () => {
+    for (const result of ["practice", "live", "mixed"]) {
+      const h = await load("drive");
+      await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+      await acknowledged(h, ["press cmd+n"]);
+      const target = { lines: ["click 1 2"] };
+      const other = () => h.call(screen("act"), { lines: ["click 80 90"] }, false, "other");
+      expect(await h.call(screen("act"), target)).toBeUndefined();
+      expect(h.asked[0]).toContain("document changed");
+      expect(isHeld(await other())).toBe(true);
+      const reply = result === "practice" ? ["click 1 2" + practice] : ["click 1 2 (ok)"];
+      if (result === "mixed") reply.push("click 1 2" + practice);
+      await h.result(screen("act"), target, reply);
+      expect(isHeld(await other()), result).toBe(result !== "live");
+    }
+  });
+
+  test(`only the matching ${mode} simulation can retire its own provisional transition`, async () => {
+    for (const parent of [undefined, "work"]) {
+      for (const reversed of [false, true]) {
+        const h = await load("drive");
+        const act = screen("act");
+        const open = { lines: ["press cmd+n"] };
+        await h.result(screen("observe"), {}, JSON.stringify({ mode }));
+        expect(await h.call(act, burst, true, "same", parent)).toBeUndefined();
+        expect(await h.call(act, open, true, "same", parent)).toBeUndefined();
+        const clicked = () =>
+          h.result(
+            act,
+            burst,
+            burst.lines.map((line) => line + " (ok)"),
+            false,
+            "same",
+            parent,
+          );
+        if (!reversed) await clicked();
+        await h.result(act, open, "press cmd+n" + practice, false, "same", parent);
+        if (reversed) await clicked();
+        await h.result(screen("observe"), {}, '{"mode":"drive"}');
+        h.setAnswer(false);
+        expect(await h.call(act, { lines: ["click 3 4"] }, true, "other", parent)).toBeUndefined();
+        expect
+          .soft(isHeld(await h.call(act, { lines: ["click 160 30"] }, true, "retry", parent)))
+          .toBe(true);
+        expect.soft(h.asked[0]).toContain("earlier click or batch");
+      }
+    }
+  });
+}
+
 test("after direct or nested New Document, pointer instructions need a fresh answer", async () => {
   for (const parent of [undefined, "work"]) {
     for (const [tool, input] of [

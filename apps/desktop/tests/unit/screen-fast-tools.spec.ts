@@ -286,6 +286,46 @@ test("command spelling keeps the Drive recheck and requires the exact acknowledg
   expect(result).toMatchObject({ pictures: 0, outcome: "unclear" });
 });
 
+test("comma-separated Drive bursts withhold the first picture and require exact receipts", async () => {
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  mock.method(performance, "now", () => Date.now());
+  try {
+    for (const [lines, result] of [
+      [["click,10,20", "click,80,30"], "later"],
+      [["click,10,20", "click,80,30"], "mismatched"],
+      [["click,,10,20,left", "dblclick,80,30"], "stale"],
+      [["click ,١٠,٢٠.٥,middle,x2", "click 80,30,right"], "later"],
+      [["move,10,20", "click,80,30"], "ordinary"],
+    ] as const) {
+      let seq = 0;
+      const harness = await load("drive", "drive", (tool) => {
+        if (tool === "act") return result === "mismatched" ? ack(lines).reverse() : ack(lines);
+        return frame(result === "stale" ? 1 : ++seq);
+      });
+      const pending = harness.run("screen_do", { lines });
+      const flush = () => new Promise((resolve) => setImmediate(resolve));
+      await flush();
+      mock.timers.tick(POST_ACT_SETTLE_MS);
+      await flush();
+      mock.timers.tick(300);
+      const done = await pending;
+      const later = result === "later" || result === "stale";
+      expect
+        .soft(harness.steps, result)
+        .toEqual(later ? ["act", "observe", "observe"] : ["act", "observe"]);
+      if (result === "later" || result === "ordinary") {
+        expect.soft(done.texts, result).toContain(frame(later ? 2 : 1));
+        expect.soft(done.pictures, result).toBe(1);
+      } else {
+        expect.soft(done.pictures, result).toBe(0);
+        expect.soft(done.texts.join(" "), result).toMatch(/unverified.*do not repeat/i);
+      }
+    }
+  } finally {
+    mock.reset();
+  }
+});
+
 test("mixed New recheck requires the complete paced batch and action-specific receipts", async () => {
   const edit = 'type "draft"';
   const shortcut = "press cmd+n";
@@ -488,6 +528,53 @@ for (const lines of [BURST, ["press cmd+n"]]) {
     }
   });
 }
+
+test("a cached non-Drive mode cannot dismiss a possible live transition, even if seen again", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    for (const lines of [["press cmd+n"], ["click,10,20", "click,80,30"]]) {
+      const practice = lines.map((line) => line + " (ok, simulated)");
+      const refused = [lines[0] + " (refused: guide mode never acts)"];
+      for (const [mode, seen, reply, outcome] of [
+        ["guide", "drive", ack(lines), "unclear"],
+        ["dry-run", "drive", ack(lines), "unclear"],
+        ["background", "drive", ack(lines), "unclear"],
+        ["dry-run", "drive", practice, "practised"],
+        ["guide", "drive", refused, "stopped"],
+        ["guide", "guide", ack(lines), "unclear"],
+        ["dry-run", "dry-run", ack(lines), "unclear"],
+        ["background", "background", ack(lines), "ran"],
+        ["dry-run", "dry-run", practice, "practised"],
+        ["guide", "guide", refused, "stopped"],
+        ...(lines.length > 1
+          ? ([
+              ["guide", "guide", ack(lines).reverse(), "unclear"],
+              ["dry-run", "dry-run", [...practice].reverse(), "unclear"],
+            ] as const)
+          : []),
+      ] as const) {
+        const harness = await load("drive", mode, (tool) =>
+          tool === "act" ? reply : frame(1, seen),
+        );
+        const pending = harness.run("screen_do", { lines });
+        await new Promise((resolve) => setImmediate(resolve));
+        mock.timers.tick(POST_ACT_SETTLE_MS);
+        const done = await pending;
+        expect(harness.steps).toEqual(["act", "observe"]);
+        expect.soft(done.texts.slice(0, reply.length), mode).toEqual(reply);
+        expect.soft(done.outcome, mode).toBe(outcome);
+        if (outcome === "unclear") {
+          expect.soft(done.pictures, mode).toBe(0);
+          expect.soft(done.texts.join(" "), mode).toMatch(/unverified.*do not repeat/i);
+        } else {
+          expect.soft(done.pictures, mode).toBe(1);
+        }
+      }
+    }
+  } finally {
+    mock.reset();
+  }
+});
 
 test("only ordered, fully acknowledged Drive transitions with usable evidence qualify", async () => {
   for (const [mode, replies, first] of [
