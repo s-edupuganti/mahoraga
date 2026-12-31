@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { mock } from "node:test";
 import { inspect } from "node:util";
 import { expect, test } from "@playwright/test";
-import { pinLaunch, type PinnedLaunch } from "../../electron/freefall/launch";
+import { pinLaunch, type Look, type PinnedLaunch } from "../../electron/freefall/launch";
 
 const PORT = 8765;
 let home: string;
@@ -241,6 +241,8 @@ for (const [name, answer] of [
   ["with no list of tasks", (_, socket) => socket.end('{"value": {}}\n')],
   ["with something unreadable", (_, socket) => socket.end("not json\n")],
   ["with nothing", (_, socket) => socket.end()],
+  ["that it is not offline", (_, socket) => socket.end('{"offline": false}\n')],
+  ["with an error that is no text", (_, socket) => socket.end('{"error": 5}\n')],
 ] as readonly (readonly [string, Answering])[]) {
   test(`a launch that answers ${name} is not bound`, async () => {
     await new Launch(true, answer).start();
@@ -351,6 +353,9 @@ for (const [name, reply] of [
   ["a failure", '{"error": "control request failed"}\n'],
   ["another word", '{"value": {"stopped": "yes"}}\n'],
   ["no word", '{"value": null}\n'],
+  ["a stop that failed", '{"value": {"stopped": true, "error": "busy"}}\n'],
+  ["a stop without an app", '{"value": {"stopped": true, "offline": true}}\n'],
+  ["yes and no", '{"value": {"stopped": false, "stopped": true}}\n'],
   ["half an answer", '{"value": {"stopped": tr'],
   ["no answer", ""],
 ] as const) {
@@ -390,6 +395,113 @@ test("a stop does not wait for a look that is still out", async () => {
   socket.end(usual({ op: "observe" }));
   expect(await look).toMatchObject({ kind: "answered" });
 });
+
+test("a look is what it was when it was asked for, and carries nothing else", async () => {
+  const launch = await new Launch().start();
+  const pin = await pinned();
+  const asked = { op: "status", probe: "first", token: "mine", lines: ["click 1 1"] };
+  const look = pin.look(asked as unknown as Look, signal);
+  // All of this comes before the connection is there.
+  Object.assign(asked, { op: "stop", probe: "second", toJSON: () => ({ op: "stop" }) });
+  expect(await look).toMatchObject({ kind: "answered" });
+  let reads = 0;
+  const shifty = {
+    get op() {
+      reads += 1;
+      return reads === 1 ? "observe" : "stop";
+    },
+    toJSON: () => ({ op: "stop" }),
+  };
+  expect(await pin.look(shifty as unknown as Look, signal)).toMatchObject({ kind: "answered" });
+  expect(launch.did.slice(-2)).toEqual([
+    { op: "status", probe: "first", token: launch.secret },
+    { op: "observe", token: launch.secret },
+  ]);
+});
+
+test("a request that does more than read is not sent, whatever its type says", async () => {
+  const launch = await new Launch().start();
+  const pin = await pinned();
+  const before = launch.heard.length;
+  for (const request of [
+    { op: "stop" },
+    { op: "act", lines: ["click 1 1"] },
+    { op: ["observe"] },
+    { op: Object("observe") as unknown },
+    { op: "status" },
+    { op: "status", probe: { toJSON: () => "x" } },
+    {},
+  ])
+    expect(await pin.look(request as unknown as Look, signal)).toEqual({ kind: "not-sent" });
+  expect(launch.heard).toHaveLength(before);
+});
+
+/** The same text with its first character written as an escape. */
+const escaped = (text: string) =>
+  `\\u${text.charCodeAt(0).toString(16).padStart(4, "0")}${text.slice(1)}`;
+
+for (const [where, answer] of [
+  ["a value", (secret: string) => `{"value": {"tasks": [{"text": "a ${secret} b"}]}}`],
+  ["a name", (secret: string) => `{"value": {"tasks": [{"a ${secret} b": 1}]}}`],
+  ["an error", (secret: string) => `{"error": "bad ${secret}"}`],
+] as const) {
+  for (const hidden of [false, true]) {
+    test(`an answer with the secret in ${where} is dropped${hidden ? ", also behind an escape" : ""}`, async () => {
+      const launch = await new Launch(true, (request, socket) => {
+        const secret = hidden ? escaped(launch.secret) : launch.secret;
+        socket.end(request.op === "observe" ? `${answer(secret)}\n` : usual(request));
+      }).start();
+      const pin = await pinned();
+      expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "no-answer" });
+      // The same answer with another word in its place is fine.
+      expect(JSON.parse(answer(escaped("another")))).toEqual(JSON.parse(answer("another")));
+    });
+  }
+}
+
+test("an answer with a secret of digits as a number is dropped", async () => {
+  const launch = new Launch(true, (request, socket) =>
+    socket.end(request.op === "observe" ? `{"value": {"n": ${launch.secret}}}\n` : usual(request)),
+  );
+  launch.secret = "7".repeat(64);
+  await launch.start();
+  const pin = await pinned();
+  expect(await pin.look({ op: "observe" }, signal)).toEqual({ kind: "no-answer" });
+});
+
+const TWO_THINGS = {
+  "a value and offline": '{"value": GOOD, "offline": true}',
+  "offline and a value": '{"offline": true, "value": GOOD}',
+  "a value and an error": '{"value": GOOD, "error": "busy"}',
+  "a value and a refusal": '{"error": "unauthorized", "value": GOOD}',
+  "a value and something new": '{"value": GOOD, "warning": "x"}',
+  "two values": '{"value": {}, "value": GOOD}',
+  "an error under the value's name": '{"error": "busy", "\\u0065rror": "unauthorized"}',
+};
+for (const [name, answer] of Object.entries(TWO_THINGS)) {
+  test(`an answer with ${name} makes no pin and confirms no stop`, async () => {
+    const says = (good: string) => `${answer.replace("GOOD", good)}\n`;
+    let stage = "none";
+    const launch = await new Launch(true, (request, socket) =>
+      socket.end(
+        stage === request.op
+          ? says(request.op === "stop" ? '{"stopped": true}' : "[]")
+          : usual(request),
+      ),
+    ).start();
+    const pin = await pinned();
+    // To the wrong secret, to the right one, to a stop and to a look.
+    launch.refusal = says("[]");
+    expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
+    launch.refusal = '{"error": "unauthorized"}\n';
+    stage = "tasks";
+    expect(await pinLaunch(PORT, { home })).toEqual({ bound: false, why: "no-answer" });
+    expect(await pin.look({ op: "tasks" }, signal)).toEqual({ kind: "no-answer" });
+    stage = "stop";
+    expect(await pin.askToStopAll()).toBe("unconfirmed");
+    expect(launch.work).toEqual(["stop"]);
+  });
+}
 
 test("the secret shows nowhere: not in the pin, an answer, an error or the output", async () => {
   const written: unknown[] = [];
