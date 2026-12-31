@@ -1,16 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, rmSync, statfsSync } from "node:fs";
+import { appendFileSync, closeSync, ftruncateSync, openSync, rmSync, statfsSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { expect } from "@playwright/test";
 
-const hdiutil = (...args: readonly string[]) => execFileSync("/usr/bin/hdiutil", args);
+/** Never -quiet, which hides why something failed. */
+const hdiutil = (...args: readonly string[]) =>
+  execFileSync("/usr/bin/hdiutil", args, { encoding: "utf8" });
 
-/** On a slow computer macOS can still be busy with a disk for a while after the app has ended. */
-function detach(at: string) {
+/** On a slow computer macOS can still be busy with another disk, or with this one. */
+function patiently(action: () => unknown) {
   for (let left = 20; ; left -= 1) {
     try {
-      hdiutil("detach", "-quiet", "-force", at);
+      action();
       return;
     } catch (error) {
       if (left === 0) throw error;
@@ -19,16 +22,42 @@ function detach(at: string) {
   }
 }
 
+/** The device of an image, for as long as macOS has it. */
+function deviceOf(image: string): string | undefined {
+  const own = hdiutil("info")
+    .split(/^=+$/m)
+    .find((each) => each.includes(image));
+  return own && /^\/dev\/disk\d+/m.exec(own)?.[0];
+}
+
+/**
+ * macOS can take the disk out of its folder and then be too busy to let go of its device. From then
+ * on it is not known by its folder any more.
+ */
+function giveBack(image: string) {
+  patiently(() => {
+    const device = deviceOf(image);
+    if (device) hdiutil("detach", "-force", device);
+  });
+}
+
 /** A disk of its own that can really be full. It is not shown in Finder. */
 export async function smallDisk(size = "80m") {
   const folder = await mkdtemp(join(tmpdir(), "full-disk-"));
   const image = join(folder, "small.dmg");
   const at = join(folder, "disk");
-  hdiutil("create", "-quiet", "-size", size, "-fs", "HFS+", "-volname", "small", image);
-  hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
-  const filler = join(at, "filler");
+  patiently(() =>
+    hdiutil("create", "-ov", "-size", size, "-fs", "HFS+", "-volname", "small", image),
+  );
+  patiently(() => hdiutil("attach", "-nobrowse", "-mountpoint", at, image));
+  /**
+   * What fills the disk. It is opened once, so that this never writes to the disk of the computer,
+   * which has the same folder when the small one is gone.
+   */
+  let filler: number | undefined = openSync(join(at, "filler"), "a");
   let filling: NodeJS.Timeout | undefined;
-  const fill = () => {
+  const fillUp = () => {
+    if (filler === undefined) throw new Error("The small disk is given back.");
     const { bavail, bsize } = statfsSync(at);
     for (let size = bavail * bsize; size > 0; size -= bsize) {
       try {
@@ -41,20 +70,28 @@ export async function smallDisk(size = "80m") {
   };
   const free = () => {
     clearInterval(filling);
-    rmSync(filler, { force: true });
+    if (filler !== undefined) ftruncateSync(filler);
   };
   return {
     at,
     /** It stays full: the app writes a new file before it drops the old one, which makes room. */
     fill: () => {
-      fill();
-      filling = setInterval(fill, 10);
+      clearInterval(filling);
+      fillUp();
+      filling = setInterval(fillUp, 10);
     },
     free,
     close: () => {
       free();
-      detach(at);
-      rmSync(image, { force: true });
+      if (filler !== undefined) closeSync(filler);
+      filler = undefined;
+      try {
+        giveBack(image);
+        rmSync(image, { force: true });
+      } catch (error) {
+        // Told beside what the test found, and not instead of it.
+        expect.soft(error, "The small disk is not given back").toBeUndefined();
+      }
     },
   };
 }

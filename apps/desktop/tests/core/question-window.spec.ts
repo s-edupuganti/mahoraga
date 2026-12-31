@@ -15,6 +15,7 @@ import {
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+import { desktopIpc } from "../../contracts/ipc";
 import { askedParts, inPieces } from "../../src/features/extensions/extension-session-ui";
 
 /** `/ask` and its tool open all questions in ask.json at once, as any extension can. */
@@ -1983,6 +1984,55 @@ const endTime = () =>
     (globalThis as unknown as { endFirst: () => void }).endFirst(),
   );
 
+/**
+ * The window hears of the app in two ways: it is sent something, or gets the answer to what it asked
+ * for. The test can hold back both, but for what the app says to an answer of the person.
+ */
+async function takeNews() {
+  await harness.electronApp.evaluate(({ BrowserWindow, ipcMain }, answer) => {
+    type Handler = (...args: unknown[]) => unknown;
+    const { _invokeHandlers: handlers } = ipcMain as typeof ipcMain & {
+      readonly _invokeHandlers: Map<string, Handler>;
+    };
+    const { webContents } = BrowserWindow.getAllWindows()[0]!;
+    const send = webContents.send.bind(webContents);
+    const before = [...handlers];
+    const held: string[] = [];
+    let isHeld = false;
+    const hold = () => {
+      isHeld = true;
+      webContents.send = () => undefined;
+    };
+    const released = new Promise<void>((release) => {
+      const goOn = () => {
+        for (const [channel, handler] of before) handlers.set(channel, handler);
+        webContents.send = send;
+        release();
+      };
+      Object.assign(globalThis, { news: { held, hold, goOn } });
+    });
+    for (const [channel, handler] of before)
+      if (channel !== answer)
+        handlers.set(channel, async (...args) => {
+          const reply = await handler(...args);
+          if (isHeld) {
+            held.push(channel);
+            await released;
+          }
+          return reply;
+        });
+  }, desktopIpc.respondToHostUiRequest);
+  type WithNews = typeof globalThis & {
+    readonly news: { readonly held: string[]; hold(): void; goOn(): void };
+  };
+  return {
+    hold: () => harness.electronApp.evaluate(() => (globalThis as WithNews).news.hold()),
+    /** What the window asked for and has no answer to. */
+    held: () => harness.electronApp.evaluate(() => (globalThis as WithNews).news.held),
+    goOn: () => harness.electronApp.evaluate(() => (globalThis as WithNews).news.goOn()),
+  };
+}
+
 async function readLog(): Promise<string> {
   const [name] = await readdir(logs);
   return readFile(join(logs, name!), "utf8");
@@ -2094,22 +2144,19 @@ test("a limit too short for any answer still says that it is over", async () => 
 test("a yes that comes too late is not lost quietly", async () => {
   await resize(1000, 800, 1);
   await test.step("the window has not heard yet that the time is up", async () => {
+    const news = await takeNews();
     await ask({ kind: "confirm", title: "Too late?", value: "Go on?", timeout: TIME_LIMIT });
     await ready(true);
-    await harness.electronApp.evaluate(({ BrowserWindow }) => {
-      const { webContents } = BrowserWindow.getAllWindows()[0]!;
-      const send = webContents.send.bind(webContents);
-      webContents.send = () => undefined;
-      Object.assign(globalThis, { hearAgain: () => void (webContents.send = send) });
-    });
+    await news.hold();
     await endTime();
     await expect.poll(answers).toEqual([["Too late?", false]]);
+    // The command ends with its question. So the app answers it now, and would tell the window.
+    await expect.poll(news.held).toContain(desktopIpc.submitComposer);
+    await untilDrawn();
     await expect(ended()).toHaveCount(0);
     await yes().press("Enter");
     await expect(ended()).toBeVisible();
-    await harness.electronApp.evaluate(() =>
-      (globalThis as unknown as { hearAgain: () => void }).hearAgain(),
-    );
+    await news.goOn();
     await untilHeard();
     await expect(ended()).toBeVisible();
     await no().press("Enter");
