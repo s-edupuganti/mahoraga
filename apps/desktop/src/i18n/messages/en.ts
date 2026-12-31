@@ -160,6 +160,8 @@ export const en = {
   "lostScreen.stopped": "Freefall is closed, so the agent cannot use your screen.",
   "lostScreen.needs-permission":
     "Freefall is waiting for a permission from macOS, so the agent cannot use your screen.",
+  "lostScreen.unproven":
+    "Freefall is connected, but has not shown yet that it may use your screen, so the agent cannot use it.",
   "lostScreen.dismiss": "Dismiss",
   "secondarySurface.backToApp": "Back to app",
   "secondarySurface.sectionsLabel": "{title} sections",

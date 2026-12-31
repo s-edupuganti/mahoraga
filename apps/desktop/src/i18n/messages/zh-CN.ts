@@ -377,5 +377,6 @@ export const zhCN: Partial<Messages> = {
   "lostScreen.failed": "Freefall 未连接，智能体无法使用你的屏幕。",
   "lostScreen.stopped": "Freefall 已关闭，智能体无法使用你的屏幕。",
   "lostScreen.needs-permission": "Freefall 正在等待 macOS 授权，智能体无法使用你的屏幕。",
+  "lostScreen.unproven": "Freefall 已连接，但尚未表明它可以使用你的屏幕，因此智能体无法使用屏幕。",
   "lostScreen.dismiss": "关闭提示",
 };

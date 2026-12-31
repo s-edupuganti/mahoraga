@@ -750,7 +750,8 @@ export interface ScreenBarState {
 
 /** Freefall is set up, but the agent cannot use the screen. */
 export interface LostScreen {
-  readonly status: "stopped" | "starting" | "needs-permission" | "failed";
+  /** `unproven`: it is connected, but nothing shows whether it has its macOS permissions. */
+  readonly status: "stopped" | "starting" | "needs-permission" | "unproven" | "failed";
   /** When that began. It stays the same until the screen is back. */
   readonly since: string;
 }
