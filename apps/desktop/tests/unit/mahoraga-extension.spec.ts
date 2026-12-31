@@ -9,6 +9,14 @@ import {
 import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import {
+  CHROME_READ,
+  CHROME_WINDOWS,
+  DOCUMENT_READ,
+  SHEET_READ,
+  SHEET_WINDOWS,
+  TEXTEDIT_OPENED,
+} from "./screen-driver-results";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -271,7 +279,6 @@ test("a yes to a screen step covers those that need less, until the next message
   expect(harness.asked).toHaveLength(8);
 });
 
-/** A question that stays open until it is answered. */
 const builtIn = builtInScreenToolName;
 
 test("at Drive every step of the built-in driver runs without a question, a save included", async () => {
@@ -353,6 +360,248 @@ test("an action of the built-in driver needs its own reply, and the refusal does
   expect(h.asked).toEqual([]);
 });
 
+const CHROME = { pid: 1663, window_id: 240 };
+const DOCUMENT = { pid: 1754, window_id: 718 };
+
+async function questionFor(
+  tool: string,
+  input: Record<string, unknown>,
+  seen: readonly (readonly [string, Record<string, unknown>, string])[] = [],
+  level: PermissionLevel = "look",
+) {
+  const h = await load(level);
+  for (const [name, asked, text] of seen) await h.result(builtIn(name), asked, text);
+  expect(await h.call(builtIn(tool), input)).toBeUndefined();
+  expect(h.asked).toHaveLength(1);
+  return (h.asked[0] ?? "").replace("Allow this screen step?: ", "");
+}
+
+const SEEN = [
+  ["list_windows", { app: "Google Chrome" }, CHROME_WINDOWS],
+  ["get_window_state", CHROME, CHROME_READ],
+  ["list_windows", { pid: 1754 }, SHEET_WINDOWS],
+  ["get_window_state", DOCUMENT, DOCUMENT_READ],
+  ["get_window_state", { pid: 1754, window_id: 728 }, SHEET_READ],
+] as const;
+
+test("the question about a built-in step says what is clicked, typed or chosen, and where", async () => {
+  const click = { ...CHROME, element_token: "s00000001:11" };
+  expect(await questionFor("click", click, SEEN)).toBe(
+    "Click the button “Count up” in “Freefall lab” (Google Chrome). This needs the act level and you are at look. A yes covers screen steps up to the act level until your next message.",
+  );
+  for (const [tool, input, words] of [
+    ["click", { ...click, count: 2 }, "Click the button “Count up” twice in “Freefall lab”"],
+    [
+      "click",
+      { ...click, button: "right" },
+      "Click the button “Count up” with the “right” mouse button in",
+    ],
+    [
+      "click",
+      { ...click, modifiers: ["cmd"] },
+      'Click the button “Count up” in “Freefall lab” (Google Chrome), with {"modifiers":["cmd"]}.',
+    ],
+    [
+      "type_text",
+      { ...DOCUMENT, element_token: "s00000002:1", text: "Hello World!" },
+      "Type “Hello World!” into a text area with no name in “Untitled 3” (TextEdit).",
+    ],
+    ["type_text", { ...DOCUMENT, text: "yes\nno" }, "Type “yes↵no” in “Untitled 3” (TextEdit)."],
+    [
+      "set_value",
+      { pid: 1754, element_token: "s00000004:3", value: "mahoraga-host-1" },
+      "Change the text field “Save As:” to “mahoraga-host-1” in “Save” (TextEdit).",
+    ],
+    [
+      "invoke_menu",
+      { ...DOCUMENT, path: ["File", "Save…"] },
+      "Choose “File > Save…” from the menus in “Untitled 3” (TextEdit).",
+    ],
+    ["press_key", { pid: 1754, key: "q", modifiers: ["cmd"] }, "Press “cmd+q” in TextEdit."],
+    [
+      "drag",
+      { ...CHROME, from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
+      "Drag from 1, 2 to 3, 4 in “Freefall lab” (Google Chrome).",
+    ],
+    ["scroll", { ...CHROME, direction: "down", amount: 3 }, "Scroll down by 3 in “Freefall lab”"],
+    ["launch_app", { bundle_id: "com.apple.TextEdit" }, "Open the app “com.apple.TextEdit”."],
+    [
+      "launch_app",
+      { urls: ["https://example.org/"] },
+      "Open “https://example.org/” in its default app.",
+    ],
+    ["kill_app", { pid: 1754 }, "End the app TextEdit."],
+    ["clipboard_write", { text: "abc" }, 'Write to the clipboard, with {"text":"abc"}.'],
+    ["summon_dragon", { size: 9 }, 'Use the screen tool “summon dragon”, with {"size":9}.'],
+    ["summon_dragon", {}, "Use the screen tool “summon dragon”."],
+    [
+      "get_window_state",
+      { ...CHROME, screenshot_out_file: "/tmp/a.png" },
+      "Look at “Freefall lab” (Google Chrome) and save a picture to “/tmp/a.png”.",
+    ],
+  ] as const) {
+    expect(await questionFor(tool, input, SEEN), words).toContain(words);
+  }
+});
+
+test("what Mahoraga has not seen is said, never guessed", async () => {
+  const cannot = "an element Mahoraga cannot name";
+  const click = { ...CHROME, element_token: "s00000001:11" };
+  expect(await questionFor("click", click)).toContain(
+    `Click ${cannot} in a window Mahoraga cannot name.`,
+  );
+  expect(await questionFor("click", { x: 10, y: 20, ...CHROME }, SEEN)).toContain(
+    "Click the point 10, 20 in “Freefall lab” (Google Chrome).",
+  );
+  expect(await questionFor("click", CHROME, SEEN)).toContain(
+    "Click something the call does not name in “Freefall lab”",
+  );
+  for (const [input, words] of [
+    [{ ...click, element_token: "s00000009:11" }, `${cannot} in “Freefall lab”`],
+    [{ ...click, element_token: "s00000001:99" }, `${cannot} in “Freefall lab”`],
+    [{ ...click, element_token: "11" }, `${cannot} in “Freefall lab”`],
+    [{ ...click, element_token: "s00000009:11", x: 1, y: 2 }, `${cannot}, at 1, 2, in “Freefall`],
+    [{ ...DOCUMENT, element_token: "s00000001:11" }, `${cannot} in “Untitled 3”`],
+    [
+      { pid: 1754, window_id: 240, x: 1, y: 2 },
+      "1, 2 in a window of TextEdit that Mahoraga cannot",
+    ],
+    [{ pid: 9, x: 1, y: 2 }, "1, 2 in an app Mahoraga cannot name"],
+  ] as const) {
+    expect(await questionFor("click", input, SEEN), JSON.stringify(input)).toContain(words);
+  }
+  const untitled = { pid: 1754, window_id: 264, x: 1, y: 2 };
+  expect(await questionFor("click", untitled, [["launch_app", {}, TEXTEDIT_OPENED]])).toContain(
+    "in a window of TextEdit with no title.",
+  );
+});
+
+test("an element is named only from the newest full read of its window", async () => {
+  const click = { ...CHROME, element_token: "s00000001:11" };
+  const later = CHROME_READ.replaceAll("s00000001", "s00000007").replace("Count up", "Delete all");
+  expect(
+    await questionFor("click", { ...click, element_token: "s00000007:11" }, [
+      ...SEEN,
+      ["get_window_state", CHROME, later],
+    ]),
+  ).toContain("the button “Delete all”");
+  const read = ["get_window_state", CHROME, CHROME_READ] as const;
+  const changes = CHROME_READ.replace("Count up", "Gone");
+  for (const seen of [
+    [read, ["get_window_state", CHROME, later]],
+    [["get_window_state", { ...CHROME, since: "latest" }, changes]],
+    [read, ["get_window_state", { ...CHROME, since: "latest" }, changes]],
+    [read, ["run_steps", { steps: [], observe: {} }, `Ran.\n${changes}`]],
+    [["get_window_state", CHROME, `${CHROME_READ}\n- [11] AXButton "Cancel" [actions=[press]]`]],
+  ] as const) {
+    expect(await questionFor("click", click, seen)).toContain("an element Mahoraga cannot name");
+  }
+
+  const h = await load("look");
+  await h.result(builtIn("get_window_state"), CHROME, CHROME_READ);
+  const other = await h.otherThread();
+  await other.call(builtIn("click"), click);
+  expect(other.asked[0]).toContain("an element Mahoraga cannot name");
+});
+
+test("a step that takes the foreground or the desktop says so in its question", async () => {
+  const click = { ...CHROME, element_token: "s00000001:11" };
+  const front =
+    "It takes the foreground: it can bring the window to the front and use your pointer and keyboard. This needs the drive level and you are at act.";
+  const desktop =
+    "It works on the whole desktop: it can move your pointer and reach whatever is in front. This needs the drive level and you are at act.";
+  const step = { tool: "click", args: click };
+  for (const [tool, input, words] of [
+    ["click", { ...click, delivery_mode: "foreground" }, front],
+    ["click", { ...click, foreground_fallback: true }, front],
+    ["bring_to_front", CHROME, `Bring “Freefall lab” (Google Chrome) to the front. ${front}`],
+    ["press_key", { key: "return", scope: "desktop" }, `Press “return”. ${desktop}`],
+    [
+      "click",
+      { x: 1, y: 2, target: { kind: "desktop", display_id: "primary" } },
+      `Click the point 1, 2. ${desktop}`,
+    ],
+    ["run_steps", { steps: [step], foreground_fallback: true }, front],
+    [
+      "run_steps",
+      { steps: [{ tool: "press_key", args: { key: "a", scope: "desktop" } }] },
+      desktop,
+    ],
+  ] as const) {
+    expect(await questionFor(tool, input, SEEN, "act"), JSON.stringify(input)).toContain(words);
+  }
+  expect(await questionFor("click", click, SEEN)).not.toMatch(/foreground|desktop/);
+});
+
+test("the question about a batch lists its steps", async () => {
+  const batch = {
+    ...DOCUMENT,
+    steps: [
+      { tool: "type_text", args: { element_token: "s00000002:1", text: "Hello World!" } },
+      { tool: "press_key", key: "s", modifiers: ["cmd"] },
+      { click: { target: { kind: "window", ...CHROME }, element_token: "s00000001:11" } },
+      "jump",
+    ],
+    observe: { screenshot_out_file: "/tmp/after.png" },
+  };
+  expect(await questionFor("run_steps", batch, SEEN)).toContain(
+    'Do 4 steps: 1. Type “Hello World!” into a text area with no name in “Untitled 3” (TextEdit); 2. Press “cmd+s” in “Untitled 3” (TextEdit); 3. Click the button “Count up” in “Freefall lab” (Google Chrome); 4. A step Mahoraga cannot read: “"jump"”. Then look at the result and save a picture to “/tmp/after.png”. This needs',
+  );
+  expect(await questionFor("run_steps", { steps: "x" })).toContain(
+    "Do a list of steps Mahoraga cannot read.",
+  );
+  const many = Array.from({ length: 64 }, () => ({
+    tool: "type_text",
+    args: { text: "a".repeat(300) },
+  }));
+  const long = await questionFor("run_steps", { ...DOCUMENT, steps: many }, SEEN);
+  expect(long).toContain("Do 64 steps: 1. Type");
+  expect(long).toMatch(/and \d+ more steps that do not fit here\./);
+  expect(long.length).toBeLessThan(1_800);
+});
+
+test("long text is shown exactly up to a limit, and the question says how long it is", async () => {
+  const whole = "a".repeat(600);
+  expect(await questionFor("type_text", { ...DOCUMENT, text: whole }, SEEN)).toContain(
+    `Type “${whole}” in “Untitled 3”`,
+  );
+  const long = `${"b".repeat(600)}THE END${"c".repeat(4_393)}`;
+  const question = await questionFor("type_text", { ...DOCUMENT, text: long }, SEEN);
+  expect(question).toContain(`Type “${"b".repeat(600)}…” (cut: the first 600 of 5000 characters)`);
+  expect(question).not.toContain("THE END");
+});
+
+test("a picture inside the own settings folders is refused at every level, without a question", async () => {
+  const hover = { tool: "hover", args: { x: 1, y: 2 } };
+  for (const level of PERMISSION_LEVELS) {
+    for (const file of ["/own/app/a.png", "/own/agent/deep/a.png", "/tmp/../own/agent/a.png"]) {
+      for (const [tool, input] of [
+        ["get_window_state", { ...CHROME, screenshot_out_file: file }],
+        ["get_desktop_state", { screenshot_out_file: file }],
+        ["click", { ...CHROME, x: 1, y: 2, debug_image_out: file }],
+        ["run_steps", { steps: [hover], observe: { screenshot_out_file: file } }],
+        ["run_steps", { steps: [{ tool: "click", args: { debug_image_out: file } }] }],
+        ["run_steps", { steps: [{ tool: "click", debug_image_out: file }] }],
+        ["run_steps", { steps: [{ get_window_state: { screenshot_out_file: file } }] }],
+      ] as const) {
+        const h = await load(level);
+        const refused = await h.call(builtIn(tool), input);
+        expect(refused, `${level} ${tool} ${file}`).toMatchObject({ block: true });
+        const { reason } = refused as { reason: string };
+        expect(reason).toContain("Choose another folder for the picture");
+        expect(reason).toContain(file.includes("app") ? "Mahoraga keeps" : "Pi, the agent inside");
+        expect(wasHeldBack({ content: [{ type: "text", text: reason }] })).toBe(true);
+        expect(h.asked).toEqual([]);
+      }
+    }
+  }
+  const h = await load("drive");
+  const elsewhere = { ...CHROME, screenshot_out_file: "/tmp/a.png" };
+  expect(await h.call(builtIn("get_window_state"), elsewhere)).toBeUndefined();
+  expect(h.asked).toEqual([]);
+});
+
+/** A question that stays open until it is answered. */
 function openAnswer(harness: Pick<Harness, "setAnswer">) {
   let answer: (yes: boolean) => void = () => undefined;
   harness.setAnswer(new Promise((resolve) => (answer = resolve)));

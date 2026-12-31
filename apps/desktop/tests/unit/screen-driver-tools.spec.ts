@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { userSaidNoReason } from "../../contracts/held-step";
 import { PERMISSION_LEVELS, type PermissionLevel } from "../../contracts/mahoraga";
 import {
   BUILT_IN_SCREEN_BATCH_TOOL,
@@ -9,9 +10,21 @@ import {
   builtInScreenToolName,
 } from "../../contracts/screen-driver-tools";
 import { screenRowWords } from "../../contracts/screen-words";
+import type { TimelineToolStatus } from "../../contracts/timeline-types";
 import { surfaceOf } from "../../contracts/tool-surface";
 import { decide, requiredLevel } from "../../electron/mahoraga/levels";
 import { classifyToolCall } from "../../electron/mahoraga/surface";
+import {
+  CHROME_READ,
+  CHROME_WINDOWS,
+  CLICKED,
+  NAMED,
+  PERMISSIONS,
+  SAVE_CHOSEN,
+  SHEET_WINDOWS,
+  TEXTEDIT_OPENED,
+  TYPED,
+} from "./screen-driver-results";
 
 const NEEDS: Readonly<Record<string, PermissionLevel>> = {
   active_context: "look",
@@ -228,11 +241,92 @@ test("a batch counts as its highest step, its final read included", () => {
   }
 });
 
-test("a row names the driver's tool in full", () => {
-  const row = (tool: string) =>
-    screenRowWords({ toolName: builtInScreenToolName(tool), input: {}, status: "success" });
-  expect(row("click")).toBe("Screen step: click");
-  expect(row("get_window_state")).toBe("Screen step: get window state");
+function row(
+  tool: string,
+  input: unknown = {},
+  text?: string,
+  status: TimelineToolStatus = "success",
+) {
+  return screenRowWords({
+    toolName: builtInScreenToolName(tool),
+    input,
+    status,
+    output: text === undefined ? undefined : { content: [{ type: "text", text }] },
+  });
+}
+
+const CHROME = { pid: 1663, window_id: 240 };
+const DOCUMENT = { pid: 1754, window_id: 718 };
+const CLICK = { ...CHROME, element_token: "s00000001:11" };
+const TYPE = { ...DOCUMENT, element_token: "s00000002:1", text: "Hello World!" };
+const SAVE = { ...DOCUMENT, path: ["File", "Save…"] };
+
+test("a finished row says what was done, from the step and its own result", () => {
+  expect(row("click", CLICK, CLICKED)).toBe("Clicked the button “Count up”");
+  expect(row("type_text", TYPE, TYPED)).toBe("Typed “Hello World!” into a text area");
+  expect(row("set_value", { element_token: "s00000004:3", value: "mahoraga-host-1" }, NAMED)).toBe(
+    "Changed a text field to “mahoraga-host-1”",
+  );
+  expect(row("invoke_menu", SAVE, SAVE_CHOSEN)).toBe("Chose “File > Save…” from the menus");
+  expect(row("launch_app", { bundle_id: "com.apple.TextEdit" }, TEXTEDIT_OPENED)).toBe(
+    "Opened TextEdit",
+  );
+  expect(row("list_windows", { app: "Google Chrome" }, CHROME_WINDOWS)).toBe(
+    "Listed the windows of Google Chrome",
+  );
+  expect(row("list_windows", { pid: 1754 }, SHEET_WINDOWS)).toBe("Listed the windows of TextEdit");
+  expect(row("list_windows", {}, SHEET_WINDOWS)).toBe("Listed the open windows");
+  expect(row("get_window_state", CHROME, CHROME_READ)).toBe(
+    "Looked at “Freefall lab - Google Chrome”",
+  );
+  expect(row("get_window_state", { ...CHROME, since: "latest" }, CHROME_READ)).toBe(
+    "Looked at a window",
+  );
+  expect(row("get_window_state", CHROME)).toBe("Looked at a window");
+  expect(row("check_permissions", {}, PERMISSIONS)).toBe("Checked the screen permissions");
+});
+
+test("a row that is running, failed, held back or unclear does not read as done", () => {
+  expect(row("click", CLICK, undefined, "running")).toBe("Click an element");
+  expect(row("click", { x: 1, y: 2 }, undefined, "running")).toBe("Click the point 1, 2");
+  expect(row("type_text", TYPE, undefined, "running")).toBe("Type “Hello World!” into an element");
+  expect(row("get_window_state", CHROME, undefined, "running")).toBe("Look at a window");
+  expect(row("click", CLICK, "background_unavailable", "error")).toBe("Failed: click an element");
+  expect(row("get_window_state", CHROME, "gone", "error")).toBe("Failed: look at a window");
+  expect(row("invoke_menu", SAVE, userSaidNoReason("screen"), "error")).toBe(
+    "Not done: choose “File > Save…” from the menus",
+  );
+  expect(row("click", CLICK, "Refused: the window is not there.")).toBe(
+    "Screen step: click an element",
+  );
+  expect(row("click", CLICK)).toBe("Screen step: click an element");
+});
+
+test("a batch row lists its steps without claiming that they all ran", () => {
+  const batch = {
+    steps: [
+      { tool: "click", args: CLICK },
+      { tool: "press_key", args: { key: "return" } },
+    ],
+    observe: {},
+  };
+  expect(row("run_steps", batch, "failed_step: 1")).toBe(
+    "Screen steps: click an element; press “return”",
+  );
+  expect(row("run_steps", batch, undefined, "running")).toBe(
+    "Do 2 steps: click an element; press “return”",
+  );
+  expect(row("run_steps", batch, "x", "error")).toBe(
+    "Failed: do 2 steps: click an element; press “return”",
+  );
+  expect(row("run_steps", { steps: 7 })).toBe("Screen steps");
+});
+
+test("a long row is shortened and an unknown tool keeps its readable name", () => {
+  const long = row("type_text", { ...TYPE, text: "a".repeat(200) }, TYPED) ?? "";
+  expect(long).toMatch(/^Typed “a+…$/);
+  expect(long.length).toBeLessThanOrEqual(100);
+  expect(row("summon_dragon", { size: 9 })).toBe("Screen step: summon dragon");
   expect(
     screenRowWords({ toolName: "mcp__freefall__freefall_health", input: {}, status: "success" }),
   ).toBe("Screen step: health");

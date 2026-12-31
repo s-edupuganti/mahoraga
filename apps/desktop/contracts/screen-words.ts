@@ -1,3 +1,4 @@
+import { builtInRequestWords, builtInRowWords, type ScreenNames } from "./built-in-screen-words";
 import { parseScreenCommandLine } from "./screen-command";
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
 import { builtInScreenTool } from "./screen-driver-tools";
@@ -47,7 +48,17 @@ function screenCommands(tool: string | undefined, input: unknown): readonly stri
 }
 
 /** What a screen step was asked to do, in the words the permission question quotes. */
-export function screenRequestWords(toolName: string, input: unknown): string | undefined {
+export function screenRequestWords(
+  toolName: string,
+  input: unknown,
+  names: ScreenNames,
+): string | undefined {
+  const builtIn = builtInScreenTool(toolName);
+  if (builtIn !== undefined) return builtInRequestWords(builtIn, input, names);
+  return freefallRequestWords(toolName, input);
+}
+
+function freefallRequestWords(toolName: string, input: unknown): string | undefined {
   const tool = screenToolName(freefallStepOf({ toolName, input }).toolName);
   if (tool === "set_mode") return modeChange("Switch", input);
   if (tool === "run_task") {
@@ -58,9 +69,7 @@ export function screenRequestWords(toolName: string, input: unknown): string | u
 }
 
 function readableName(toolName: string): string {
-  const tool =
-    builtInScreenTool(toolName) ??
-    toolName.slice(`mcp__${SCREEN_MCP_SERVER_NAME}__`.length).replace(/^freefall_/, "");
+  const tool = toolName.slice(`mcp__${SCREEN_MCP_SERVER_NAME}__`.length).replace(/^freefall_/, "");
   return tool.replaceAll("_", " ").trim();
 }
 
@@ -129,6 +138,8 @@ export function screenRefusalWords(step: Step): string | undefined {
 export function screenRowWords(step: Step): string | undefined {
   const { toolName, input } = step;
   if (surfaceOf(toolName) !== "screen") return undefined;
+  const builtIn = builtInScreenTool(toolName);
+  if (builtIn !== undefined) return builtInRowWords(builtIn, step);
   const done = freefallStepOf(step).status === "success";
   const withDetail = (words: string, detail: string | undefined) =>
     detail?.trim() ? `${words}: ${truncate(detail, 80)}` : words;
@@ -138,7 +149,7 @@ export function screenRowWords(step: Step): string | undefined {
   }
   const tool = screenToolName(freefallStepOf(step).toolName);
   if (isFastScreenTool(toolName) && tool !== "observe") {
-    return withDetail(fastVerb(step), screenRequestWords(toolName, input));
+    return withDetail(fastVerb(step), freefallRequestWords(toolName, input));
   }
   switch (tool) {
     case "observe":
@@ -160,10 +171,10 @@ export function screenRowWords(step: Step): string | undefined {
     case "run_task":
       return withDetail(
         done ? "Started a screen task" : "Start a screen task",
-        screenRequestWords(toolName, input),
+        freefallRequestWords(toolName, input),
       );
     default: {
-      const request = screenRequestWords(toolName, input);
+      const request = freefallRequestWords(toolName, input);
       return request?.trim()
         ? withDetail(actionVerb(step, screenCommands(tool, input) ?? []), request)
         : withDetail("Screen step", readableName(toolName));
