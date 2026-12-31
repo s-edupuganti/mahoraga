@@ -175,6 +175,15 @@ export interface PiSdkDriverOptions {
   readonly agentDir?: string;
   readonly readMachineId?: () => Promise<string | undefined>;
   readonly builtinExtensions?: readonly BuiltinExtension[];
+  /**
+   * What a message that the person sends waits for before pi gets it, such as tools that are
+   * starting. Undefined when there is nothing to wait for. A wait has to end by itself, and at once
+   * when `stopped` fires or the session shuts down.
+   */
+  readonly beforePrompt?: (
+    sessionRef: SessionRef,
+    stopped: AbortSignal,
+  ) => Promise<void> | undefined;
   /** Opens MCP sign-in pages; pi opens the platform browser when omitted. */
   readonly openUrl?: (url: string) => void;
   /** Read each time a session loads or reloads its extensions; defaults to enabled. */
@@ -224,6 +233,8 @@ interface ManagedSessionRecord {
    * no-op; abort at agent_start. From before_agent_start on, Pi handles the abort itself.
    */
   abortOnRunStart: boolean;
+  /** A message that waits for `beforePrompt`. `sent` settles once pi is done with it. */
+  held?: { readonly stop: () => void; readonly sent: Promise<void> } | undefined;
   pendingRunOutcome: RunOutcome | undefined;
   /**
    * The newest reply entry when pi settled a run it reports aborted; cleared when the next
@@ -335,6 +346,7 @@ export class SessionSupervisor {
   private readonly agentDir: string | undefined;
   private readonly builtinExtensions: readonly InlineExtension[];
   private readonly piAddons: readonly InlineExtension[];
+  private readonly beforePrompt: PiSdkDriverOptions["beforePrompt"];
   private readonly desktopExtensions: PiDesktopExtensionObserver | undefined;
   private readonly extensionFlagValuesForSession: PiSdkDriverOptions["extensionFlagValuesForSession"];
   private readonly onTurnCaptureBoundary: PiSdkDriverOptions["onTurnCaptureBoundary"];
@@ -367,6 +379,7 @@ export class SessionSupervisor {
       options.isBuiltinExtensionEnabled ?? (() => true),
     );
     this.piAddons = piAddonExtensions(options.openUrl ? { openUrl: options.openUrl } : {});
+    this.beforePrompt = options.beforePrompt;
     this.desktopExtensions = options.desktopExtensions;
     this.extensionFlagValuesForSession = options.extensionFlagValuesForSession;
     this.onTurnCaptureBoundary = options.onTurnCaptureBoundary;
@@ -1200,11 +1213,14 @@ export class SessionSupervisor {
           source: "interactive",
         });
       } else {
-        try {
-          await session.prompt(promptText, {
+        const prompt = () =>
+          session.prompt(promptText, {
             ...(images && images.length > 0 ? { images } : {}),
             source: "interactive",
           });
+        try {
+          // A queued message that starts by itself is in no list while it waits, so it goes at once.
+          await (input.revivesArchived ? this.promptWhenReady(record, session, prompt) : prompt());
         } finally {
           record.promptStarting = false;
           if (record.abortOnRunStart) {
@@ -1254,6 +1270,42 @@ export class SessionSupervisor {
   }
 
   /**
+   * Lets a message wait for `beforePrompt`. The thread counts as busy already, so what is queued
+   * goes behind it. Stop only ends the wait: pi then saves the message in the thread and stops there,
+   * as when Stop comes right after a send. Nothing but closing the thread drops a message.
+   */
+  private async promptWhenReady(
+    record: ManagedSessionRecord,
+    session: AgentSession,
+    prompt: () => Promise<void>,
+  ): Promise<void> {
+    const stopped = new AbortController();
+    const wait = record.abortOnRunStart
+      ? undefined
+      : this.beforePrompt?.(record.ref, stopped.signal);
+    if (!wait) return prompt();
+    const send = async () => {
+      await wait.catch((error: unknown) => {
+        console.warn(`[pi-sdk-driver] waiting failed for ${sessionKey(record.ref)}:`, error);
+      });
+      // A compaction, a reload or an extension's own run can have begun meanwhile.
+      while (record.reloadInFlight || !session.isIdle) {
+        await (record.reloadInFlight?.catch(() => undefined) ?? session.waitForIdle());
+      }
+      record.held = undefined;
+      if (record.session === session) return prompt();
+      if (record.session) {
+        throw new Error("The thread changed before the message was sent. Send it again.");
+      }
+    };
+    const sent = send();
+    record.held = { stop: () => stopped.abort(), sent };
+    await sent;
+  }
+
+  /**
+   * A message that waits goes first, so one sent directly after it keeps its place.
+   *
    * A reload swaps the session's extensions and tools, so a message goes to the reloaded ones.
    * It waits for reloads in flight (looping, as one can queue behind another) and, when a turn
    * just ended with a reload pending that has not started yet (its run waits for the event
@@ -1261,7 +1313,9 @@ export class SessionSupervisor {
    */
   private async settleReloadsBeforeSend(record: ManagedSessionRecord): Promise<void> {
     for (;;) {
-      if (record.reloadInFlight) {
+      if (record.held) {
+        await record.held.sent.catch(() => undefined);
+      } else if (record.reloadInFlight) {
         await record.reloadInFlight.catch(() => undefined);
       } else if (record.reloadPending && !record.closed && !isRecordBusy(record)) {
         await this.runReload(record).catch((error: unknown) => {
@@ -1458,9 +1512,11 @@ export class SessionSupervisor {
 
     record.cancellationRequested = true;
     if (record.runAwaitingSettle) record.stopBeforeSettle = true;
-    if (record.promptStarting && !record.session.isStreaming) {
+    const { held } = record;
+    if (record.promptStarting && (held || !record.session.isStreaming)) {
       record.abortOnRunStart = true;
     }
+    held?.stop();
     try {
       await record.session.abort();
     } catch (error) {
@@ -1479,6 +1535,8 @@ export class SessionSupervisor {
     this.changeQueue(record, () => {
       record.queuedMessages = [];
     }).catch(() => undefined);
+    // Saved as stopped before the thread is idle, so a new message cannot get ahead of it.
+    await held?.sent.catch(() => undefined);
     record.runningRunId = undefined;
     record.status = "idle";
     await this.persistSnapshot(record);

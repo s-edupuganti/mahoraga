@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Message } from "@earendil-works/pi-ai";
-import type { AgentSessionRuntime, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import type { SessionRef } from "@pi-gui/session-driver";
 import { FreefallCompanion } from "../../electron/freefall/companion";
 import { createFreefallExtension } from "../../electron/freefall/extension";
 import type { BrainReply, FreefallHost } from "../../electron/freefall/host";
-import { StartReports } from "../../electron/freefall/start-reports";
+import { ScreenStarts } from "../../electron/freefall/screen-starts";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { StoppedScreen } from "../../electron/mahoraga/stopped-screen";
 
@@ -44,6 +45,8 @@ test.afterEach(async () => {
   open = undefined;
 });
 
+const STILL_STARTING =
+  "Freefall's screen tools are still starting, so the agent cannot use your screen yet.";
 /** A server that fails to start once the test lets go. */
 const BROKEN = "broken";
 
@@ -123,10 +126,10 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
   const companion = new FreefallCompanion(host);
   await companion.check();
 
-  const reports = new StartReports();
+  const screenStarts = new ScreenStarts();
   let hidden = 0;
   const notices: string[] = [];
-  const received: string[] = [];
+  let waiting = false;
   const failed: string[] = [];
   /** What the model was asked, and whether that request had the screen tools. */
   const requests: string[] = [];
@@ -192,18 +195,16 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
         }),
       },
       {
-        name: "test-input",
-        displayName: "Sees each message before the wait",
-        factory: (pi: ExtensionAPI) => {
-          pi.on("input", ({ text }) => void received.push(text));
-        },
-      },
-      {
         name: "mahoraga-screen",
         displayName: "Screen control",
-        factory: createFreefallExtension(companion, () => "drive", reports),
+        factory: createFreefallExtension(companion, () => "drive", screenStarts),
       },
     ],
+    beforePrompt: ({ sessionId }: SessionRef, stopped: AbortSignal) => {
+      const wait = screenStarts.wait(sessionId, stopped);
+      waiting = wait !== undefined;
+      return wait?.finally(() => (waiting = false));
+    },
     isBuiltinExtensionEnabled: (name: string) => !(switchedOff && name === "mahoraga-screen"),
     createAgentSessionRuntimeImpl: async (options: object) => {
       runtime = await createAgentSessionRuntimeWithNpmFallback(options);
@@ -221,7 +222,7 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
     if (event.type === "runFailed") failed.push(event.error.message);
     if (event.type !== "hostUiRequest" || event.request.kind !== "notify") return;
     // As the app does.
-    if (reports.takes(ref.sessionId, event.request.message)) hidden += 1;
+    if (screenStarts.takes(ref.sessionId, event.request.message)) hidden += 1;
     else notices.push(event.request.message);
   });
   const pids = async () =>
@@ -234,7 +235,12 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
     ref,
     requests,
     notices,
-    received,
+    isWaiting: () => waiting,
+    /** The person's messages, as they are when the thread is opened again. */
+    saved: async () =>
+      (await driver.getTranscript(ref)).flatMap((item) =>
+        item.kind === "message" && item.role === "user" ? [item.text] : [],
+      ),
     hidden: () => hidden,
     starts: async () => (await pids()).length,
     running: async () => (await pids()).filter(alive).length,
@@ -243,6 +249,7 @@ exec "${process.execPath}" "${server}" "$MARKERS" picked=background record-tools
         ? (await readFile(join(markers, "tools.txt"), "utf8")).trim().split("\n")
         : [],
     hold: () => writeFile(join(markers, "hold"), ""),
+    failOnce: () => writeFile(join(markers, "fail"), ""),
     letGo: () => rm(join(markers, "hold"), { force: true }),
     hasScreen: () => runtime.session.getActiveToolNames().includes(ACT),
     isIdle: () => runtime.session.isIdle,
@@ -297,11 +304,30 @@ test("the first message after Reopen has the screen tools", async () => {
   expect(all.notices).toEqual([]);
 });
 
-test("screen tools that fail to start once are there for the first message", async () => {
-  const all = (open = await start({ script: `[ $(wc -l < "$MARKERS/starts") -gt 1 ] || exit 1` }));
+/** The first start fails, and every later one works. */
+const FAILS_ONCE = `[ $(wc -l < "$MARKERS/starts") -gt 1 ] || exit 1`;
+
+test("screen tools that fail to start once are there for the next message", async () => {
+  const all = (open = await start({ script: FAILS_ONCE }));
   await all.say("Look");
-  expect(all.requests).toEqual(["Look: true"]);
+  await all.say("Now look");
+  expect(all.requests).toEqual(["Look: false", "Now look: true"]);
   expect(await all.starts()).toBe(2);
+  expect(await all.running()).toBe(1);
+  expect(all.notices).toEqual([STILL_STARTING]);
+});
+
+test("screen tools that fail to start once after a reconnect are there for the first message", async () => {
+  const script = `[ ! -e "$MARKERS/fail" ] || { rm "$MARKERS/fail"; exit 1; }`;
+  const all = (open = await start({ script }));
+  await all.say("Hello");
+  await all.answerWith(lost);
+  await until(async () => (await all.running()) === 0, "the tools to end");
+  await all.failOnce();
+  await all.answerWith(READY);
+  await all.say("Look");
+  expect(all.requests).toEqual(["Hello: true", "Look: true"]);
+  expect(await all.starts()).toBe(3);
   expect(await all.running()).toBe(1);
   expect(all.notices).toEqual([]);
 });
@@ -315,66 +341,45 @@ test("screen tools that never start are told once, and no later message waits fo
   expect(all.requests).toEqual(["Look: false", "And now?: false"]);
   expect(told()).toBe(1);
   expect(all.notices.join("\n")).not.toContain("/mcp");
-  expect(all.hidden()).toBeGreaterThan(1);
+  expect(all.hidden()).toBe(3);
   expect(await all.starts()).toBe(3);
 });
 
-test("a stopped message that waits for the tools never reaches the model", async () => {
+test("a stopped message stays in the thread, and only the next one is a new request", async () => {
   const all = await reconnecting();
-  const sent = all.say("Delete it");
-  await until(() => all.received.includes("Delete it"), "the message to wait");
+  const sent = all.say("The long task");
+  await until(all.isWaiting, "the message to wait");
   await all.driver.cancelCurrentRun(all.ref);
-  expect(all.isIdle()).toBe(true);
-  await all.letGo();
   await sent;
-  await all.say("Thanks");
-  expect(all.requests).toEqual(["Hello: true", "Thanks: true"]);
-});
-
-test("a new message after Stop goes at once, and takes the place of the stopped one", async () => {
-  const all = await reconnecting();
-  const sent = all.say("Delete it");
-  await until(() => all.received.includes("Delete it"), "the message to wait");
-  await all.driver.cancelCurrentRun(all.ref);
-  // The tools are still held, so it waited for nothing.
-  await all.say("Keep it");
-  await sent;
+  expect(all.requests).toEqual(["Hello: true"]);
+  const next = all.say("Go on without it");
+  await until(all.isWaiting, "the next one to wait");
   await all.letGo();
-  await until(all.hasScreen, "the screen tools");
-  await all.say("Thanks");
-  expect(all.requests).toEqual(["Hello: true", "Keep it: false", "Thanks: true"]);
+  await next;
+  expect(all.requests).toEqual(["Hello: true", "Go on without it: true"]);
+  expect(await all.saved()).toEqual(["Hello", "The long task", "Go on without it"]);
+  expect(all.notices).toEqual([]);
 });
 
-test("in a new chat too, only the message after Stop is answered once the tools are there", async () => {
-  const all = (open = await start({ script: HELD, held: true }));
-  const sent = all.say("Delete it");
-  await until(() => all.received.includes("Delete it"), "the message to wait");
-  await all.driver.cancelCurrentRun(all.ref);
-  const next = all.say("Keep it");
-  // Pi itself lets the first run of a chat wait for its tools.
-  await until(() => !all.isIdle(), "the run");
-  await all.letGo();
-  await Promise.all([sent, next]);
-  expect(all.requests).toEqual(["Keep it: true"]);
-});
-
-test("a message queued behind the one that waits stops nothing", async () => {
+test("a message sent or queued while another one waits comes after it", async () => {
   const all = await reconnecting();
-  const sent = all.say("First");
-  await until(() => all.received.includes("First"), "the message to wait");
+  const first = all.say("First");
+  await until(all.isWaiting, "the message to wait");
   const at = new Date().toISOString();
   await all.driver.replaceQueuedMessages(all.ref, [
-    { id: "next", mode: "followUp", text: "Second", createdAt: at, updatedAt: at },
+    { id: "next", mode: "followUp", text: "Queued", createdAt: at, updatedAt: at },
   ]);
+  const second = all.say("Second");
   await all.letGo();
-  await sent;
-  expect(all.requests).toEqual(["Hello: true", "First: true", "Second: true"]);
+  await Promise.all([first, second]);
+  expect(all.requests).toEqual(["Hello: true", "First: true", "Queued: true", "Second: true"]);
+  expect(await all.saved()).toEqual(["Hello", "First", "Queued", "Second"]);
 });
 
 test("a message that waits goes on at once when Freefall is lost again", async () => {
   const all = await reconnecting();
   const sent = all.say("Look");
-  await until(() => all.received.includes("Look"), "the message to wait");
+  await until(all.isWaiting, "the message to wait");
   await all.answerWith(lost);
   await sent;
   expect(all.requests).toEqual(["Hello: true", "Look: false"]);
@@ -385,7 +390,7 @@ test("a message that waits goes on at once when Freefall is lost again", async (
 test("a chat that closes while a message waits sends nothing and leaves nothing running", async () => {
   const all = await reconnecting();
   const sent = all.say("Look");
-  await until(() => all.received.includes("Look"), "the message to wait");
+  await until(all.isWaiting, "the message to wait");
   await all.driver.closeSession(all.ref);
   await sent;
   expect(all.requests).toEqual(["Hello: true"]);
@@ -433,4 +438,15 @@ test("another server that fails is still reported while the screen tools are tri
     expect.stringContaining("screen tools did not start"),
   ]);
   expect(all.hidden()).toBe(3);
+});
+
+test("a slow server of the person's own that fails later is reported without the screen tools", async () => {
+  const all = (open = await start({ held: true, script: "exit 1", own: { docs: BROKEN } }));
+  await until(() => all.notices.length > 0, "the notice about the screen tools");
+  await all.letGo();
+  await until(() => all.notices.length > 1, "Pi's report");
+  expect(all.notices).toEqual([
+    expect.stringContaining("screen tools did not start"),
+    `${PI_SAYS}\n  docs: failed: MCP connection closed\nRun /mcp to fix.`,
+  ]);
 });

@@ -10,7 +10,7 @@ import {
   screenToolName,
   type ScreenMode,
 } from "../../contracts/screen-tools";
-import { StartReports } from "./start-reports";
+import { ScreenStarts } from "./screen-starts";
 import { surfaceOf } from "../../contracts/tool-surface";
 import type { FreefallCompanion, FreefallState } from "./companion";
 
@@ -19,7 +19,7 @@ const PRACTISING =
 /** Freefall's own words when its app offers it no such mode, as with its Demo model. */
 const MODE_REFUSED = "mode unavailable on this client";
 const WHOLE_TASKS: ReadonlySet<string> = new Set([freefallToolName("run_task"), SCREEN_TASK]);
-/** How long a message waits at most for screen tools that are starting. */
+/** How long after a start a message still waits for its screen tools, as long as Pi's own wait. */
 const START_WAIT_MS = 10_000;
 /** The pause before each new try when the screen tools did not start. */
 const START_AGAIN_MS = [1_000, 4_000];
@@ -36,7 +36,7 @@ const NOT_STARTED =
 export function createFreefallExtension(
   companion: Pick<FreefallCompanion, "state" | "subscribe" | "runsTasks">,
   level: () => PermissionLevel,
-  reports = new StartReports(),
+  screenStarts = new ScreenStarts(),
 ): ExtensionFactory {
   return (pi) => {
     let registeredPort: number | undefined;
@@ -66,16 +66,20 @@ export function createFreefallExtension(
     let session = "";
     let failures = 0;
     let again: NodeJS.Timeout | undefined;
-    /** Zero when no tools are on their way. */
-    let waitUntil = 0;
-    /** Ends the wait of the one message that waits, and says whether the agent still gets it. */
-    let endWait: ((send: boolean) => void) | undefined;
+    /** While tools are on their way: whether a message still waits for them. */
+    let arrival: "soon" | "late" | undefined;
+    let limit: NodeJS.Timeout | undefined;
+    let endWait: (() => void) | undefined;
+    let saidStarting = false;
+    let firstRun = true;
+    let stoppedRun = false;
     const stopStarting = () => {
       clearTimeout(again);
-      if (starting?.begun) reports.cancel(session);
+      clearTimeout(limit);
+      if (starting?.begun) screenStarts.cancel(session);
       starting = undefined;
-      waitUntil = 0;
-      endWait?.(true);
+      arrival = undefined;
+      endWait?.();
     };
     /** Applies the state, and keeps track of the start this makes. */
     const follow = (state: FreefallState, newTry = false) => {
@@ -84,17 +88,23 @@ export function createFreefallExtension(
       starts.run(start, () => apply(state));
       if (state.status !== "ready") return stopStarting();
       if (registeredPort === before) return;
-      if (starting?.begun) reports.cancel(session);
+      if (starting?.begun) screenStarts.cancel(session);
       clearTimeout(again);
       if (!newTry) {
         failures = 0;
-        waitUntil = Date.now() + START_WAIT_MS;
+        saidStarting = false;
+        arrival = "soon";
+        clearTimeout(limit);
+        limit = setTimeout(() => {
+          arrival = "late";
+          endWait?.();
+        }, START_WAIT_MS);
       }
       starting = start;
       setImmediate(() => {
         if (starting !== start) return;
         start.begun = true;
-        reports.expect(session);
+        screenStarts.expect(session);
       });
     };
     // Pi's own handler runs first and returns once the start has ended, well or not.
@@ -106,8 +116,9 @@ export function createFreefallExtension(
         .some(({ name, exposure }) => screenToolName(name) !== undefined && exposure !== "hidden");
       // Pi answers at once when mcp.json has a server of this name, so it starts nothing.
       if (there || !start.begun) return stopStarting();
-      // Pi has just reported this one.
+      // Pi has just reported this one, and would again with the next server that fails.
       starting = undefined;
+      pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
       const pause = START_AGAIN_MS[failures];
       if (pause === undefined) {
         stopStarting();
@@ -115,35 +126,38 @@ export function createFreefallExtension(
         return;
       }
       failures += 1;
-      pi.unregisterMcpServer(SCREEN_MCP_SERVER_NAME);
       registeredPort = undefined;
       again = setTimeout(() => follow(companion.state(), true), pause);
     });
-    // Mahoraga writes the guide for the model after this, from the tools that are there. Later on, Pi
-    // would also hold up a Stop until the wait ends.
-    pi.on("input", async ({ streamingBehavior }, ctx) => {
-      // A running turn gets new tools by itself. A second message is queued behind the one that
-      // waits, or was sent after a Stop.
-      if (!waitUntil || streamingBehavior || endWait || level() === "talk") return undefined;
-      let timer: NodeJS.Timeout | undefined;
-      const send = await new Promise<boolean>((end) => {
-        endWait = end;
-        timer = setTimeout(() => {
-          waitUntil = 0;
-          if (ctx.hasUI) ctx.ui.notify(STILL_STARTING, "info");
-          end(true);
-        }, waitUntil - Date.now());
+    // A new message waits here, before Mahoraga writes the guide from the tools that are there.
+    const wait = (stopped: AbortSignal) => {
+      // Pi lets the first run of a chat wait for a start itself.
+      if (arrival !== "soon" || firstRun || level() === "talk") return undefined;
+      return new Promise<void>((done) => {
+        endWait = () => {
+          endWait = undefined;
+          stoppedRun = stopped.aborted;
+          done();
+        };
+        stopped.addEventListener("abort", () => endWait?.(), { once: true });
       });
-      clearTimeout(timer);
-      endWait = undefined;
-      return send && ctx.isIdle() ? undefined : { action: "handled" };
+    };
+    pi.on("before_agent_start", (_event, ctx) => {
+      // Pi says it itself when its own wait was not enough.
+      const piSaid = firstRun && starting !== undefined;
+      if (arrival && !saidStarting && !stoppedRun && level() !== "talk") {
+        saidStarting = true;
+        if (!piSaid && ctx.hasUI) ctx.ui.notify(STILL_STARTING, "info");
+      }
+      firstRun = false;
+      stoppedRun = false;
     });
-    // Another run starts while a message waits, so the person stopped that one.
-    pi.on("before_agent_start", () => endWait?.(false));
     let unsubscribe: (() => void) | undefined;
     // Not while loading: Pi would start the server with the session and not say how that ended.
     pi.on("session_start", (_event, ctx) => {
       session = ctx.sessionManager.getSessionId();
+      screenStarts.open(session, wait);
+      firstRun = true;
       unsubscribe?.();
       unsubscribe = companion.subscribe(follow);
       follow(companion.state());
@@ -218,13 +232,11 @@ export function createFreefallExtension(
         ctx.ui.notify(PRACTISING, "warning");
       }
     });
-    pi.on("session_shutdown", (event) => {
+    pi.on("session_shutdown", () => {
       unsubscribe?.();
       unsubscribe = undefined;
-      // A message for a chat that is closing would still go to the model.
-      endWait?.(event.reason === "reload");
       stopStarting();
-      reports.forget(session);
+      screenStarts.close(session);
     });
   };
 }

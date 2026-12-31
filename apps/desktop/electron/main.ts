@@ -50,7 +50,7 @@ import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
 import { createFreefallExtension } from "./freefall/extension";
-import { StartReports } from "./freefall/start-reports";
+import { ScreenStarts } from "./freefall/screen-starts";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
@@ -1074,7 +1074,7 @@ app
       automated: appTestMode !== undefined,
     });
     freefallCompanion = screenCompanion;
-    const startReports = new StartReports();
+    const screenStarts = new ScreenStarts();
     const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
     screenCompanion.subscribe(activity.screen);
     const pushToWindows = (channel: string, value: unknown) => {
@@ -1100,6 +1100,7 @@ app
       // The store bounds each capture from when it starts; this only stops a stuck boundary,
       // including one waiting behind another run's capture in the same checkout.
       turnCaptureTimeoutMs: TURN_CAPTURE_BACKSTOP_MS,
+      beforePrompt: ({ sessionId }, stopped) => screenStarts.wait(sessionId, stopped),
       desktopExtensions: {
         onChanged: (runtime) => extensionViews.replaceRuntime(runtime),
         onInvalidated: ({ target, generation }) =>
@@ -1132,7 +1133,7 @@ app
           factory: createFreefallExtension(
             screenCompanion,
             () => store.permissionLevel(),
-            startReports,
+            screenStarts,
           ),
         },
         {
@@ -1169,7 +1170,7 @@ app
           screenBar.sessionEvent(event);
         },
       },
-      takesNotice: ({ sessionId }, message) => startReports.takes(sessionId, message),
+      takesNotice: ({ sessionId }, message) => screenStarts.takes(sessionId, message),
       driverOptions,
       generateThreadTitleOverride: async (workspace, options) =>
         generateThreadTitleOverride?.(workspace, options),

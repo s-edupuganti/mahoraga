@@ -8,6 +8,7 @@ import {
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
+  selectSession,
 } from "../helpers/electron-app";
 import { readOptionalLog } from "../helpers/notification-events";
 import { makeFreefall } from "../helpers/freefall";
@@ -16,7 +17,7 @@ import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/freefall-tools-after-reconnect");
 const ACT = "mcp__freefall__freefall_act";
 
-test("the first message after Reopen has the screen tools, and Stop ends its wait", async () => {
+test("the first message after Reopen has the screen tools, and one stopped while it waits is kept", async () => {
   test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
   test.setTimeout(240_000);
   const userDataDir = await makeUserDataDir();
@@ -71,6 +72,7 @@ test("the first message after Reopen has the screen tools, and Stop ends its wai
         guide:
           told.lastIndexOf("Screen tools use mcp__freefall__") >
           told.lastIndexOf("This Mac's screen is not connected"),
+        asked: request.messages.filter(({ role }) => role === "user").map(({ content }) => content),
       }
     );
   };
@@ -101,19 +103,21 @@ test("the first message after Reopen has the screen tools, and Stop ends its wai
     }),
   );
   const notificationLogPath = join(userDataDir, "notifications.jsonl");
-  const harness = await launchDesktop(userDataDir, {
-    agentDir,
-    notificationLogPath,
-    initialWorkspaces: [workspace],
-    scrubProviderEnv: true,
-    testMode: "background",
-    envOverrides: {
-      HOME: home,
-      MAHORAGA_FREEFALL_APP: freefall.appPath,
-      MAHORAGA_LEVEL: "drive",
-      MAHORAGA_SETUP: "1",
-    },
-  });
+  const launch = () =>
+    launchDesktop(userDataDir, {
+      agentDir,
+      notificationLogPath,
+      initialWorkspaces: [workspace],
+      scrubProviderEnv: true,
+      testMode: "background",
+      envOverrides: {
+        HOME: home,
+        MAHORAGA_FREEFALL_APP: freefall.appPath,
+        MAHORAGA_LEVEL: "drive",
+        MAHORAGA_SETUP: "1",
+      },
+    });
+  const harness = await launch();
 
   try {
     const window = await harness.firstWindow();
@@ -154,28 +158,28 @@ test("the first message after Reopen has the screen tools, and Stop ends its wai
       expect(requestFor("Go on")).toBeUndefined();
       await rm(held);
       await expect(transcript).toContainText("Finished: Go on");
-      expect(requestFor("Go on")).toEqual({ tools: true, guide: true });
+      expect(requestFor("Go on")).toMatchObject({ tools: true, guide: true });
       const rows = transcript.locator(".timeline-tool__label");
       await expect(rows).toHaveCount(2);
       await expect(rows.last()).toHaveText(/click 20 11$/);
     });
 
-    await test.step("Stop ends the wait at once, and the next message goes on without the tools", async () => {
+    await test.step("Stop frees the chat at once, and the stopped message stays in the thread", async () => {
       await writeFile(held, "");
       await reconnect();
       await send("Delete it");
       await expect(button).toHaveAttribute("aria-label", "Stop run");
       await button.click();
       await expect(button).toHaveAttribute("aria-label", "Send message");
-      await send("Keep it");
-      await expect(transcript).toContainText("No screen for: Keep it");
-      expect(requestFor("Keep it")).toEqual({ tools: false, guide: false });
-      await window.screenshot({ path: join(ARTIFACTS, "stopped.png") });
       await rm(held);
-      await send("And now");
-      await expect(transcript).toContainText("Finished: And now");
-      expect(requestFor("And now")).toEqual({ tools: true, guide: true });
+      await send("Keep it");
+      await expect(transcript).toContainText(/(Finished|No screen for): Keep it/);
       expect(requestFor("Delete it")).toBeUndefined();
+      const { tools, guide, asked } = requestFor("Keep it")!;
+      expect(guide).toBe(tools);
+      expect(asked).toEqual(["Click it", "Go on", "Delete it", "Keep it"]);
+      await expect(transcript).toContainText("Delete it");
+      await window.screenshot({ path: join(ARTIFACTS, "stopped.png") });
     });
 
     await test.step("tools that never start are told in the thread, once", async () => {
@@ -189,7 +193,21 @@ test("the first message after Reopen has the screen tools, and Stop ends its wai
       expect(log).not.toContain("/mcp");
       await send("Anything");
       await expect(transcript).toContainText("No screen for: Anything");
-      expect(requestFor("Anything")).toEqual({ tools: false, guide: false });
+      expect(requestFor("Anything")).toMatchObject({ tools: false, guide: false });
+    });
+
+    await harness.close();
+    await test.step("the stopped message is still there after a restart", async () => {
+      const again = await launch();
+      try {
+        const reopened = await again.firstWindow();
+        await selectSession(reopened, "Screen thread");
+        const thread = reopened.getByTestId("transcript");
+        await expect(thread).toContainText("No screen for: Anything");
+        await expect(thread).toContainText("Delete it");
+      } finally {
+        await again.close();
+      }
     });
   } finally {
     await harness.close();

@@ -5,7 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import type { FreefallState } from "../../electron/freefall/companion";
 import { createFreefallExtension } from "../../electron/freefall/extension";
-import { StartReports } from "../../electron/freefall/start-reports";
+import { ScreenStarts } from "../../electron/freefall/screen-starts";
 
 const READY: FreefallState = {
   status: "ready",
@@ -23,10 +23,9 @@ async function load(initial: FreefallState) {
   const ctx = {
     hasUI: true,
     ui: { notify: (message: string) => notices.push(message) },
-    isIdle: () => true,
     sessionManager: { getSessionId: () => "chat" },
   };
-  const reports = new StartReports();
+  const screenStarts = new ScreenStarts();
   const now = {
     level: "drive" as PermissionLevel,
     runsTasks: true as boolean | Promise<boolean>,
@@ -42,7 +41,12 @@ async function load(initial: FreefallState) {
       active = names;
     },
     on: (event: string, handler: (event?: unknown, ctx?: unknown) => unknown) => {
-      handlers.set(event, handler);
+      const earlier = handlers.get(event);
+      const both = (...args: unknown[]) => {
+        earlier?.(...args);
+        return handler(...args);
+      };
+      handlers.set(event, earlier ? both : handler);
       return () => undefined;
     },
     registerMcpServer: (name: string, config: unknown) => {
@@ -64,7 +68,7 @@ async function load(initial: FreefallState) {
       },
     },
     () => now.level,
-    reports,
+    screenStarts,
   )(pi);
   return {
     now,
@@ -90,7 +94,7 @@ async function load(initial: FreefallState) {
     moveInTree: () => handlers.get("session_tree")?.(),
     close: (reason: "quit" | "reload") => handlers.get("session_shutdown")?.({ reason }),
     /** Whether Pi's report about the screen tools is not for the person. */
-    hidesReport: () => reports.takes("chat", REPORT),
+    hidesReport: () => screenStarts.takes("chat", REPORT),
     starts,
     /** Pi tells so once a start has ended, well or not. By default the newest one. */
     startEnds: async (start = starts.at(-1)) => {
@@ -99,7 +103,9 @@ async function load(initial: FreefallState) {
     },
     /** Pi's word that some start has ended, without saying which. */
     endStart: () => handlers.get("mcp_servers_change")?.({}, ctx),
-    send: (streamingBehavior?: "steer") => handlers.get("input")?.({ streamingBehavior }, ctx),
+    /** What the driver waits for before it gives Pi a message. */
+    wait: (stopped = new AbortController().signal) => screenStarts.wait("chat", stopped),
+    run: () => handlers.get("before_agent_start")?.({}, ctx),
     servers,
     listeners,
     set: (next: FreefallState) => {
@@ -376,18 +382,23 @@ test("practice mode sends people to Mahoraga's setup, never to Freefall", async 
   expect(session.notices[0]).not.toContain("in Freefall");
 });
 
-/** The host clock stands still, except for `pass`. No wait here depends on it. */
+/** A running chat that Freefall comes back to. The host clock stands still, except for `pass`. */
 async function starting(
   run: (
     session: Awaited<ReturnType<typeof load>>,
     pass: (ms: number) => Promise<void>,
     waits: (message: unknown) => Promise<boolean>,
   ) => Promise<void>,
+  { newChat = false } = {},
 ) {
-  mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  const session = await load(READY);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const session = await load(newChat ? READY : { status: "stopped" });
   try {
     session.startSession();
+    if (!newChat) {
+      await session.run();
+      session.set(READY);
+    }
     await run(
       session,
       async (ms) => {
@@ -409,29 +420,79 @@ async function starting(
   }
 }
 
-test("a message waits ten seconds at most for screen tools that are starting, and it is said once", () =>
+const STILL_STARTING =
+  "Freefall's screen tools are still starting, so the agent cannot use your screen yet.";
+
+test("a message waits at most until ten seconds after the start, and then it is said once", () =>
   starting(async (session, pass, waits) => {
     await pass(3_000);
-    const message = session.send();
+    const message = session.wait();
     await pass(6_999);
     expect(await waits(message)).toBe(true);
     expect(session.notices).toEqual([]);
     await pass(1);
     expect(await waits(message)).toBe(false);
-    expect(await message).toBeUndefined();
-    expect(await waits(session.send())).toBe(false);
-    expect(session.notices).toEqual([
-      "Freefall's screen tools are still starting, so the agent cannot use your screen yet.",
-    ]);
+    await session.run();
+    expect(await waits(session.wait())).toBe(false);
+    await session.run();
+    expect(session.notices).toEqual([STILL_STARTING]);
     // Freefall that comes back later gives the next message a wait of its own.
     session.set({ status: "stopped" });
     session.set(READY);
-    expect(await waits(session.send())).toBe(true);
+    expect(await waits(session.wait())).toBe(true);
   }));
+
+test("Stop ends the wait and says nothing, and the next message still waits for the tools", () =>
+  starting(async (session, _pass, waits) => {
+    const stop = new AbortController();
+    const message = session.wait(stop.signal);
+    expect(await waits(message)).toBe(true);
+    stop.abort();
+    expect(await waits(message)).toBe(false);
+    await session.run();
+    expect(session.notices).toEqual([]);
+    const next = session.wait();
+    expect(await waits(next)).toBe(true);
+    session.connect([screen("observe")]);
+    await session.startEnds();
+    expect(await waits(next)).toBe(false);
+    await session.run();
+    expect(session.notices).toEqual([]);
+  }));
+
+test("a run that begins without the tools says so, also when no message waited", () =>
+  starting(async (session) => {
+    await session.run();
+    await session.run();
+    expect(session.notices).toEqual([STILL_STARTING]);
+  }));
+
+test("in a new chat only Pi waits, and it alone says when that was not enough", () =>
+  starting(
+    async (session, pass, waits) => {
+      expect(await waits(session.wait())).toBe(false);
+      await pass(10_000);
+      await session.run();
+      expect(await waits(session.wait())).toBe(false);
+      await session.run();
+      expect(session.notices).toEqual([]);
+    },
+    { newChat: true },
+  ));
+
+test("the first message of a new chat says that the tools come later when their first start failed", () =>
+  starting(
+    async (session) => {
+      await session.startEnds();
+      await session.run();
+      expect(session.notices).toEqual([STILL_STARTING]);
+    },
+    { newChat: true },
+  ));
 
 test("screen tools that do not start get two more tries, each after a longer pause", () =>
   starting(async (session, pass, waits) => {
-    const message = session.send();
+    const message = session.wait();
     await session.startEnds();
     expect(session.servers.size).toBe(0);
     await pass(999);
@@ -448,7 +509,10 @@ test("screen tools that do not start get two more tries, each after a longer pau
     expect(session.notices).toEqual([]);
     await session.startEnds();
     expect(await waits(message)).toBe(false);
+    // Pi would report it again together with a server that fails later.
+    expect(session.servers.size).toBe(0);
     await pass(600_000);
+    await session.run();
     expect(session.starts).toHaveLength(3);
     expect(session.notices).toEqual([
       "Freefall's screen tools did not start, so the agent cannot use your screen. Start a new thread to try again, or reopen Mahoraga.",
@@ -492,10 +556,11 @@ test("a start that works, is given up or never happens hides nothing", async () 
     });
   }
   // Pi starts nothing when mcp.json has a server of this name, and answers at once.
-  await starting(async (session) => {
+  await starting(async (session, _pass, waits) => {
     session.starts[0]?.(() => session.endStart());
     await turn();
     expect(session.hidesReport()).toBe(false);
+    expect(await waits(session.wait())).toBe(false);
   });
 });
 
@@ -518,7 +583,7 @@ test("only the end of the newest start counts, not that of an earlier one or of 
   starting(async (session, pass, waits) => {
     const [first] = session.starts;
     session.set({ ...READY, port: 8766 });
-    const message = session.send();
+    const message = session.wait();
     session.endStart();
     await session.startEnds(first);
     await pass(5_000);
@@ -550,26 +615,29 @@ for (const [what, happen] of [
     }));
 }
 
-test("without Freefall, at Talk and in a running turn a message waits for nothing", () =>
+test("without Freefall and at Talk a message waits for nothing, and nothing is said", () =>
   starting(async (session, _pass, waits) => {
-    expect(await waits(session.send("steer"))).toBe(false);
     session.now.level = "talk";
-    expect(await waits(session.send())).toBe(false);
+    expect(await waits(session.wait())).toBe(false);
+    await session.run();
     session.now.level = "look";
     session.set({ status: "stopped" });
-    expect(await waits(session.send())).toBe(false);
+    expect(await waits(session.wait())).toBe(false);
+    await session.run();
     expect(session.notices).toEqual([]);
   }));
 
-test("a message that waits goes on in a chat that reloads, and not in one that closes", async () => {
-  for (const [reason, result] of [
-    ["reload", undefined],
-    ["quit", { action: "handled" }],
-  ] as const) {
-    await starting(async (session) => {
-      const message = session.send();
-      session.close(reason);
-      expect(await message).toEqual(result);
+test("a wait ends when Freefall is lost, and when the chat reloads or closes", async () => {
+  for (const end of [
+    (session) => session.set({ status: "stopped" }),
+    (session) => session.close("reload"),
+    (session) => session.close("quit"),
+  ] as const satisfies readonly ((session: Awaited<ReturnType<typeof load>>) => unknown)[]) {
+    await starting(async (session, _pass, waits) => {
+      const message = session.wait();
+      expect(await waits(message)).toBe(true);
+      await end(session);
+      expect(await waits(message)).toBe(false);
     });
   }
 });

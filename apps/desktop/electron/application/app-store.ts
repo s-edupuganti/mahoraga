@@ -197,6 +197,7 @@ export interface DesktopAppStoreOptions {
   readonly driverOptions?: Pick<
     PiSdkDriverConfig,
     | "agentName"
+    | "beforePrompt"
     | "builtinExtensions"
     | "desktopExtensions"
     | "onTurnCaptureBoundary"
