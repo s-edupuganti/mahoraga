@@ -27,9 +27,10 @@ const GENERIC_ACTIVE_LABEL = "Extension UI active";
 
 /**
  * Characters that draw nothing, or that move the text after them: controls, zero width and
- * direction marks, tags, private use, half a pair, and every space but the ordinary one.
+ * direction marks, tags, private use, half a pair, the place of a missing object, and every space
+ * but the ordinary one.
  */
-const UNSEEN = String.raw`[[\p{Zs}--\x20]\p{Zl}\p{Zp}\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800]`;
+const UNSEEN = String.raw`[[\p{Zs}--\x20]\p{Zl}\p{Zp}\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800\ufffc]`;
 /** Every character that is read from right to left, or that turns around the ones beside it. */
 const RIGHT_TO_LEFT = String.raw`[[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefe\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]--\p{Cf}--\p{Default_Ignorable_Code_Point}]`;
 /**
@@ -60,6 +61,8 @@ const LONG_GAP = 40;
 /** So many parts are drawn at a time, which is more than fits in a window. */
 const PIECE_PARTS = 1_000;
 const PIECE_CHARACTERS = 20_000;
+/** Characters as a person counts them: a letter with its accents, a flag, a family of four. */
+const CHARACTERS = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /** `text` is always as it was asked. A mark is only drawn beside it, so it is never copied. */
 interface AskedPart {
@@ -236,29 +239,56 @@ export function askedParts(text: string): readonly AskedPart[] {
   return parts;
 }
 
-/** The parts in pieces, each of them ending with a line where that is possible. */
-function inPieces(parts: readonly AskedPart[]): readonly (readonly AskedPart[])[] {
+/** Where to break a text that is longer than a piece: after a space, or else between characters. */
+function placeToBreak(text: string): number {
+  const start = text.slice(0, PIECE_CHARACTERS + 2);
+  const characters = CHARACTERS.segment(start);
+  const space = start.lastIndexOf(" ", PIECE_CHARACTERS - 1);
+  const wanted = space >= PIECE_CHARACTERS / 2 ? space + 1 : PIECE_CHARACTERS;
+  const place = characters.containing(wanted)?.index;
+  // One letter with thousands of accents has no such place. Its code points still stay whole.
+  return place || wanted - (/^[\udc00-\udfff]/.test(start.slice(wanted)) ? 1 : 0);
+}
+
+/**
+ * The parts in pieces, each of them ending with a line where that is possible. None is longer than
+ * a window can draw without a pause, even when all of the text is one line.
+ */
+export function inPieces(parts: readonly AskedPart[]): readonly (readonly AskedPart[])[] {
   const pieces: AskedPart[][] = [];
   let piece: AskedPart[] = [];
   let characters = 0;
-  for (const part of parts) {
+  const finish = () => {
+    if (piece.length > 0) pieces.push(piece);
+    piece = [];
+    characters = 0;
+  };
+  const add = (part: AskedPart) => {
+    if (characters + part.text.length > PIECE_CHARACTERS) finish();
     piece.push(part);
     characters += part.text.length;
     const full = Math.max(piece.length / PIECE_PARTS, characters / PIECE_CHARACTERS);
-    if (full >= 1 || (full >= 0.5 && part.text === "\n")) {
-      pieces.push(piece);
-      piece = [];
-      characters = 0;
+    if (full >= 1 || (full >= 0.5 && part.text === "\n")) finish();
+  };
+  for (const part of parts) {
+    let { text } = part;
+    // A mark says what all of its part is, so that one stays whole.
+    while (part.mark === undefined && text.length > PIECE_CHARACTERS) {
+      const place = placeToBreak(text);
+      add({ ...part, text: text.slice(0, place) });
+      text = text.slice(place);
     }
+    add({ ...part, text });
   }
-  if (piece.length > 0 || pieces.length === 0) pieces.push(piece);
-  return pieces;
+  finish();
+  return pieces.length > 0 ? pieces : [[]];
 }
 
 /** About how high a piece is, for the scrollbar, until it comes into view. */
 function linesOf(parts: readonly AskedPart[]): CSSProperties {
-  const lines = parts.filter(({ text }) => text === "\n").length;
-  return { "--lines": Math.max(1, lines) } as CSSProperties;
+  const ends = parts.filter(({ text }) => text === "\n").length;
+  const characters = parts.reduce((sum, { text }) => sum + text.length, 0);
+  return { "--lines": Math.max(ends, Math.ceil(characters / 80)) } as CSSProperties;
 }
 
 const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonly AskedPart[] }) {

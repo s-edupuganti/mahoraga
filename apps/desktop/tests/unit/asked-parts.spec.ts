@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { askedParts } from "../../src/features/extensions/extension-session-ui";
+import { askedParts, inPieces } from "../../src/features/extensions/extension-session-ui";
 
 /** Each part that is shown in a special way, with its mark, or else how it is shown. */
 const shown = (text: string) =>
@@ -45,6 +45,7 @@ test("what cannot be seen gets a mark", () => {
     ["\u3164", "U+3164"],
     ["\ufe0f", "U+FE0F"],
     ["\ufeff", "U+FEFF"],
+    ["\ufffc", "U+FFFC"],
     ["\ud800", "U+D800"],
     ["\u{e0041}", "U+E0041"],
   ] as const)
@@ -93,4 +94,50 @@ test("the parts together are the text itself, whatever it holds", () => {
       if (!kind) expect(plain).not.toMatch(/[\t\n\r\0\u202e\u2069א]/);
       else if (kind === "turned") expect(plain).toMatch(/^א+$/);
   }
+});
+
+test("a long text is cut into pieces between whole characters, and stays the same text", () => {
+  const LIMIT = 20_000;
+  const characters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const cut = (text: string) =>
+    inPieces(askedParts(text)).map((piece) => piece.map((part) => part.text).join(""));
+  for (const [name, unit] of Object.entries({
+    words: "a word ",
+    "no space": "x",
+    "a pair": "𝒳",
+    "a family": "👩‍👩‍👧‍👦",
+    flags: "🇩🇪🇫🇷",
+    accents: "e\u0301\u0323",
+    "a space with an accent": "ab \u0301",
+    "Korean by its letters": "\u1112\u1161\u11ab",
+    "an Arabic word": "بِسْمِ",
+    lines: "echo\n",
+    "Windows lines": "echo\r\n",
+    "everything unseen": "a\u200b\u202e\t",
+  }))
+    // So that a cut without any care would fall on every place inside the unit.
+    for (let before = 0; before < 8; before += 1) {
+      const text = "-".repeat(before) + unit.repeat(Math.ceil(41_000 / unit.length));
+      const pieces = cut(text);
+      expect(pieces.join("") === text, name).toBe(true);
+      expect(pieces.length, name).toBeGreaterThan(2);
+      expect(Math.max(...pieces.map(({ length }) => length)), name).toBeLessThanOrEqual(LIMIT);
+      const whole = characters.segment(text);
+      let place = 0;
+      for (const piece of pieces) {
+        // A mark stands between the two halves of a Windows line end in any case.
+        if (text[place] !== "\n") expect(whole.containing(place)?.index, name).toBe(place);
+        place += piece.length;
+      }
+    }
+  expect(cut("")).toEqual([""]);
+  expect(cut("ls\nrm x")).toEqual(["ls\nrm x"]);
+  // The words stay whole, and so does a mark with its number.
+  expect(cut("word ".repeat(10_000)).every((piece) => piece.endsWith("word "))).toBe(true);
+  expect(cut(`ls${"\u200b".repeat(50_000)}`)).toEqual(["ls", "\u200b".repeat(50_000)]);
+  // One letter with more accents than a piece can hold: its pairs still stay whole.
+  const heap = `a${"\u{1d167}".repeat(30_000)}`;
+  const pieces = cut(heap);
+  expect(pieces.join("") === heap && !pieces.some((piece) => /\p{Cs}/u.test(piece))).toBe(true);
+  expect(Math.max(...pieces.map(({ length }) => length))).toBeLessThanOrEqual(LIMIT);
 });
