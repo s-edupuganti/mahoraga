@@ -34,6 +34,15 @@ asarUnpack:
   - "**/node_modules/node-pty/**/*"
   - "**/node_modules/.pnpm/node-pty*/node_modules/node-pty/**/*"
 
+# Without these, any script can run as Mahoraga. scripts/electron-fuses.mjs checks the finished
+# package. Windows packages keep runAsNode, see scripts/package-windows.mjs.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+
 artifactName: ${productName}-${version}-${arch}.${ext}
 
 mac:
