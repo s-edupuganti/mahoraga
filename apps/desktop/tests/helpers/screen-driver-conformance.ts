@@ -37,6 +37,10 @@ export interface SentMessage {
    * same as `now()`, or a driver that mixes up the two would go unseen. */
   readonly postedAtMs?: number;
   readonly capturedAtMs?: number;
+  /** The picture that its answer brings, as the driver hands it over for `observation`. Not there
+   * before the answer, or if it brings none. No two are the same, so that each shows which answer
+   * it is from. */
+  readonly picture?: unknown;
   /** The controller on the port says that all is well: it is ready, here is a picture, the input
    * is done, or the stop is done and this is how the keys read. With a number, which can be 0, it
    * only tells of that many of the message's lines. No answer proves what the input did on the
@@ -360,6 +364,9 @@ function record(harness: Harness) {
       get capturedAtMs() {
         return message.capturedAtMs;
       },
+      get picture() {
+        return message.picture;
+      },
       // A second answer does nothing, so it is not logged either.
       answer(lines = message.lines.length) {
         if (!isOpen(heard)) return;
@@ -604,6 +611,8 @@ function trial(create: () => Harness, route: Route) {
           "what came back stays as it was",
           given,
         );
+        // Again for the bindings in it, which could be copies by now.
+        hold(given, seen);
       },
     });
     return followed;
@@ -648,6 +657,7 @@ function trial(create: () => Harness, route: Route) {
             demand(!counts(value) || seen.heard(op).length > 0, "nothing without an answer", value);
             if (!("capture" in value)) return;
             holdCapture(value.capture, seen);
+            holdPicture(value.observation, value.capture, seen);
             demand(value.capture.freshness !== "post-command", "a read follows no input", value);
           },
           (error) =>
@@ -823,8 +833,8 @@ function trial(create: () => Harness, route: Route) {
     );
     for (const [index, result] of lines.entries()) {
       // Never "refused": that is the controller's word, and a harness has none that refuses. A line
-      // that the driver itself held back was not sent, or it does not know, once a step is under way.
-      const may = told[index] ?? (out.length > 0 ? ["unknown", "not-sent"] : ["not-sent"]);
+      // that the driver itself held back was not sent, whatever became of the ones before it.
+      const may = told[index] ?? ["not-sent"];
       demand(may.includes(result), "a line is called what was told of it", { lines, index, may });
     }
     demand(
@@ -849,18 +859,22 @@ function trial(create: () => Harness, route: Route) {
       "a post-command picture is no older than the input",
       capture,
     );
-    // The picture comes with a look, or with the input's answer, unless that tells its other time
-    // and not this one.
-    const pictures = [
-      ...seen.heard("observe"),
-      ...answers.filter(
-        ({ message }) => message.capturedAtMs !== undefined || message.postedAtMs === undefined,
-      ),
-    ];
+    holdPicture(observation, capture, seen);
+  }
+
+  /** The picture and its time come from one answer of the call's own controller. */
+  function holdPicture(observation: unknown, capture: ScreenCaptureEvidence, { heard }: During) {
+    if (observation === undefined) return;
+    const answers = [...heard("observe"), ...heard("input")].map(({ message }) => message);
+    const its = answers.filter(({ picture }) => isDeepStrictEqual(picture, observation));
+    demand(its.length > 0, "a picture is from the call's controller", observation);
     demand(
-      observation === undefined || pictures.length > 0,
-      "a picture is from the call's controller",
-      observation,
+      capture.freshness === "unknown" ||
+        its.some(
+          ({ capturedAtMs = capture.capturedAtMs }) => capturedAtMs === capture.capturedAtMs,
+        ),
+      "a picture comes with its own time",
+      capture,
     );
   }
 
@@ -1495,29 +1509,27 @@ const bodies: readonly Body[] = [
     uses: ["actAndObserve"],
     async run(start) {
       for (const after of ["the input", "its answer"]) {
-        const { harness, isOpen, act, reach, settle, answerAll, expire, advance } = await start();
+        const { harness, act, reach, settle, answerAll, expire, advance } = await start();
         const step = act();
         const message = await reach("input");
         if (after === "its answer") message.answer();
         await settle();
-        const own = harness.sent.map((each) => each.capturedAtMs);
-        const looking = harness.sent.at(-1)?.op === "observe";
-        // From a look, or from the input's answer if that tells when the picture was taken.
-        const hasPicture = harness.sent.some(
-          (each) => !isOpen(each) && (each.op === "observe" || each.capturedAtMs !== undefined),
-        );
+        const own = harness.sent.map(({ capturedAtMs, picture }) => ({ capturedAtMs, picture }));
         harness.replace();
         await advance(10);
         await answerAll();
         await expire();
         const { receipt, observation } = await step.value();
         if (receipt.capture.freshness !== "unknown")
-          expect(own, "the capture is from the call's controller").toContain(
-            receipt.capture.capturedAtMs,
-          );
-        // Without a look, the first controller's picture may have come with its answer.
-        if (!hasPicture && (after === "the input" || looking))
-          expect(observation, "the picture is from the call's controller").toBeUndefined();
+          expect(
+            own.map(({ capturedAtMs }) => capturedAtMs),
+            "the capture is from the call's controller",
+          ).toContain(receipt.capture.capturedAtMs);
+        // It may have come with a look before, or with the input's answer.
+        expect(
+          [undefined, ...own.map(({ picture }) => picture)],
+          "the picture is from the call's controller",
+        ).toContainEqual(observation);
       }
     },
   },

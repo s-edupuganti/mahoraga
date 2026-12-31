@@ -113,6 +113,20 @@ const FAULTS = {
   "the step tells of a late answer in the receipt that it gave": {
     [BACK]: "what came back stays as it was",
   },
+  "the step gives the next controller's picture the time of its own": {
+    "step: a picture from another controller on the same port is not kept":
+      "the picture is from the call's controller",
+    [BACK]: "a picture comes with its own time",
+  },
+  "the step calls a line unknown that never went out": {
+    [BACK]: "a line is called what was told of it",
+  },
+  "the step copies its binding once its answer is late": {
+    [BACK]: "it is the pinned binding itself, not a copy",
+  },
+  "the step copies the binding of its stop once its answer is late": {
+    [BACK]: "it is the pinned binding itself, not a copy",
+  },
   "the step hides a late answer in the receipt that it gave": {
     [BACK]: "what came back stays as it was",
   },
@@ -884,6 +898,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   let size: number | undefined;
   let place: number | undefined;
   const sent: SentMessage[] = [];
+  let pictures = 0;
   const waits: { readonly untilMs: number; readonly over: () => void }[] = [];
   const reads: Partial<Record<SentMessage["op"], Promise<Reply>>> = {};
   /** What a driver may wrongly keep from one call to the next. */
@@ -904,12 +919,14 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   let out: Promise<unknown> = Promise.resolve();
   /** The same for its last input alone. */
   let lastInput: Promise<Reply> = new Promise(() => {});
+  let hasAnswer = true;
   let failed: Error | undefined;
   const isHere = () =>
     (scope.route ?? route) === route &&
     (scope.lines ?? size) === size &&
     (scope.at ?? place) === place;
   const broken = (name: Fault) => name === fault && isHere();
+  const copiesItsStop = fault === "the step copies the binding of its stop once its answer is late";
   const same = (binding: ScreenBinding) =>
     broken("the binding comes back as a copy") ? { ...binding } : binding;
 
@@ -946,13 +963,15 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           open = false;
           const atMs = 900_000 + clock;
           if (op === "input") message.postedAtMs = atMs;
-          if (op === "observe" || (op === "input" && scope.seesInput)) message.capturedAtMs = atMs;
+          const picture = `${PRIVATE} ${(pictures += 1)}`;
+          if (op === "observe" || (op === "input" && scope.seesInput))
+            Object.assign(message, { capturedAtMs: atMs, picture });
           resolve({
             session,
             told,
             keys: session === "first" ? keys : "up",
             atMs,
-            picture: PRIVATE,
+            picture,
           });
         },
         drop() {
@@ -984,7 +1003,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   /** One stop for a call at a time. */
   function sendStop(binding: ScreenBinding) {
     const out = stops.get(binding) ?? send("stop");
-    if (scope.stopsItself) {
+    if (scope.stopsItself || copiesItsStop) {
       stops.set(binding, out);
       const isOver = () => stops.delete(binding);
       out.then(isOver, isOver);
@@ -1102,6 +1121,10 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       let firstLook: Reply | undefined;
       let stopped: ScreenStopReceipt | undefined;
       let foreignLook: Reply | undefined;
+      const mixesPictures = broken(
+        "the step gives the next controller's picture the time of its own",
+      );
+      const looksFirst = scope.looksFirst || mixesPictures;
       let lastReply: Reply | undefined;
       let blame: ScreenStepReceipt["reason"];
       const present = () => ({ current, allowed, clock });
@@ -1135,6 +1158,13 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       };
       const end = () => {
         if (results[0] === "not-sent" && scope.rejects) throw new Error("not sent");
+        if (
+          results.includes("unknown") &&
+          broken("the step calls a line unknown that never went out")
+        )
+          results.forEach((result, index) => {
+            if (result === "not-sent") results[index] = "unknown";
+          });
         if (current !== binding && broken("the step calls a line unsent once its call has ended"))
           results.fill("not-sent");
         if (current !== binding && broken("the step calls a line done once its call has ended"))
@@ -1159,7 +1189,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         if (done >= 0 && broken("the step calls every line done once one is"))
           results.fill("acknowledged");
         if (results.includes("unknown") && broken("the step forgets a known line"))
-          results.fill("unknown");
+          results.forEach((result, index) => {
+            if (result === "acknowledged") results[index] = "unknown";
+          });
         if (broken("the step makes up a posting time")) postedAtMs ??= clock;
         if (broken("the step calls any picture new")) postedAtMs = undefined;
         let dispatch: ScreenStepReceipt["dispatch"] = "sent";
@@ -1184,7 +1216,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
             ? "unknown"
             : "not-sent";
         let reason = blame;
-        if (scope.looksFirst && !look) {
+        if (looksFirst && !look) {
           if (signal.aborted) reason = "cancelled";
           else if (clock >= deadlineMs) reason = "timeout";
           else if (current !== binding) reason = "stale";
@@ -1233,7 +1265,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           ...(reason ? { reason } : {}),
           lines: broken("the step leaves out a line that it does not know")
             ? results.filter((result) => result !== "unknown")
-            : scope.looksFirst && dispatch === "not-sent"
+            : looksFirst && dispatch === "not-sent"
               ? []
               : results,
           lastCompletedIndex:
@@ -1267,7 +1299,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         };
         const given = kept(receipt);
         // What the caller holds changes once the answer comes after all.
-        const isOpen = results.includes("unknown");
+        const isOpen = results.includes("unknown") && !hasAnswer;
         const allDone = {
           dispatch: "sent",
           lines: results.map(() => "acknowledged"),
@@ -1276,6 +1308,16 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         if (isOpen && broken("the step tells of a late answer in the receipt that it gave"))
           lastInput.then(
             (late) => own(binding, late) && Object.assign(given, allDone),
+            () => undefined,
+          );
+        if (isOpen && broken("the step copies its binding once its answer is late"))
+          lastInput.then(
+            () => Object.assign(given, { binding: { ...binding } }),
+            () => undefined,
+          );
+        if (isOpen && copiesItsStop)
+          lastInput.then(
+            () => given.stop && Object.assign(given.stop, { binding: { ...binding } }),
             () => undefined,
           );
         if (isOpen && broken("the step hides a late answer in the receipt that it gave"))
@@ -1327,7 +1369,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
       for (let question = 1; ready && question < (scope.questions ?? 1); question++)
         ready = await probe(limit());
       while (ready && broken("the step asks for ever")) ready = await probe(limit());
-      if (ready && scope.looksFirst)
+      if (ready && looksFirst)
         firstLook = own(binding, await hear(limit(), send("observe"), patient));
       const asks =
         !granted.has(binding) &&
@@ -1408,6 +1450,9 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
                 )
               : go();
         out = lastInput = first;
+        hasAnswer = false;
+        const settled = () => (hasAnswer = true);
+        first.then(settled, settled);
         first.then(
           (late) => {
             lateReply = late;
@@ -1442,7 +1487,7 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
           const next = broken("the step goes on with its next line after an abort or its deadline");
           if (next && hasEnded()) continue;
           lost.push(...part);
-          if (signal.aborted && scope.stopsItself) {
+          if (signal.aborted && (scope.stopsItself || copiesItsStop)) {
             const answer = own(binding, await within(deadlineMs, sendStop(binding)));
             const state = answer?.keys === "up" ? "released" : answer ? "requested" : "unknown";
             stopped = { binding, state };
@@ -1480,7 +1525,8 @@ function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
         if (current !== binding && broken("the step rejects when its call ends during the look"))
           throw new Error("ended");
         if (current === binding) look = picture ?? earlyLook;
-        if (broken("the step hands over another controller's picture")) foreignLook = seenLast;
+        if (mixesPictures || broken("the step hands over another controller's picture"))
+          foreignLook = seenLast;
       }
       return end();
     },
@@ -1750,6 +1796,7 @@ const NEEDS_A_SECOND_MESSAGE: readonly Fault[] = [
   "the step calls a line refused that it held back itself",
   "the step looks for the last time a moment before its next line",
   "the step calls a picture new that is older than its last line",
+  "the step calls a line unknown that never went out",
 ];
 const NEEDS_A_SECOND_LINE: readonly Fault[] = [
   "the step sends its lines in reverse",
