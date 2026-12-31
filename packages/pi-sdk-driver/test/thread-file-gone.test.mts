@@ -45,7 +45,8 @@ function inFile(file: string): readonly string[] {
 const BEFORE = ["finished", "All done.", "two", "Going on."];
 
 interface Open {
-  readonly session: AgentSession;
+  /** Undefined once the thread is closed. */
+  readonly session: AgentSession | undefined;
   readonly eventQueue: Promise<void>;
 }
 
@@ -74,7 +75,8 @@ async function openThread(t: TestContext) {
     ref,
     file,
     say,
-    session: () => record().session,
+    session: () => record().session!,
+    isOpen: () => record().session !== undefined,
     heartbeat: () => supervisor.refreshHeldLeases(),
     /** What the app does when its window comes to the front. Tells whether it still has the thread. */
     toFront: async () => {
@@ -200,6 +202,7 @@ await test("a deleted thread that cannot be saved anew says so, and is saved who
       t.after(() => chmodSync(dirname(thread.file), 0o700));
       await assert.rejects(thread.say("three"), toldOf(/no new one can be made/));
       assert.ok(!existsSync(thread.file));
+      assert.equal(await thread.toFront(), true, "what was said is only here, so it stays");
       chmodSync(dirname(thread.file), 0o700);
       await thread.say("four");
       assert.deepEqual(without("three", inFile(thread.file)), [...BEFORE, "four", "Going on."]);
@@ -276,7 +279,20 @@ await test("the lock comes back with the thread, and is this app's", async (t) =
     assert.ok(!existsSync(thread.file));
     assert.equal(readFileSync(lock, "utf8"), theirs);
     await thread.heartbeat();
+    assert.ok(!thread.isOpen(), "it is theirs now");
     assert.ok(!existsSync(thread.file));
+  });
+
+  await t.test("not when it was given back, because the app quits", async (t) => {
+    const thread = await openThread(t);
+    const running = thread.say("command");
+    await until(() => existsSync(join(thread.root, "workspace", "command.txt")));
+    rmSync(thread.file);
+    await thread.driver.releaseSessionLeases();
+    writeFileSync(join(thread.root, "workspace", "go.txt"), "");
+    await running;
+    assert.ok(!existsSync(sessionLeasePath(thread.file)));
+    assert.deepEqual(inFile(thread.file).slice(0, 5), [...BEFORE, "command"]);
   });
 });
 

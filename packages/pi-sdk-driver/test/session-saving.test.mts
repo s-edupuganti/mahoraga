@@ -659,7 +659,9 @@ await test("a deleted thread waits whole until there is room for it", async (t) 
       assert.equal(hasUnsavedEntries(manager), false);
       // From now on it is a file like any other.
       disk.room = 0;
-      assert.throws(() => manager.appendMessage(user("seven")), noRoom);
+      for (const text of ["seven", "eight"]) {
+        assert.throws(() => manager.appendMessage(user(text)), noRoom);
+      }
     });
   }
 });
