@@ -2747,6 +2747,47 @@ await test(
 );
 
 await test(
+  "switchSession restricts tools to the retired target before and after extension startup",
+  { timeout: 15000 },
+  async (t) => {
+    let file = "";
+    const starts: string[][] = [];
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.registerCommand("switch-target", {
+          description: "Switch to the retired thread",
+          handler: async (_, ctx) => {
+            await ctx.switchSession(file);
+          },
+        });
+        pi.on("session_start", async () => {
+          starts.push(pi.getActiveTools().sort());
+          if (starts.length === 3) pi.setActiveTools(["read", "write"]);
+        });
+      },
+      undefined,
+      ["read", "edit", "write"],
+    );
+    const target = h.currentSession();
+    file = target.sessionFile!;
+    assert.ok(file);
+    target.setActiveToolsByName(["edit", "read"]);
+    await retire(h);
+    const source = await h.driver.createSession({
+      workspaceId: h.ref.workspaceId,
+      path: h.workspacePath,
+    });
+    await h.driver.sendUserMessage(source.ref, { text: "/switch-target" });
+    assert.equal(h.currentSession().sessionId, h.ref.sessionId);
+    assert.deepEqual(starts[2], ["edit", "read"]);
+    assert.deepEqual(h.currentSession().getActiveToolNames(), ["read"]);
+    assert.ok((await h.driver.openSession(h.ref)).archivedAt);
+  },
+);
+
+await test(
   "archive retains tool restrictions without enabling newly disabled tools",
   { timeout: 15000 },
   async (t) => {
@@ -3387,6 +3428,104 @@ function pauseCatalogRead(t: TestContext, storage: JsonCatalogStore) {
   );
   return { read, resume };
 }
+
+for (const change of ["restore", "archive", "restore with legacy writer"]) {
+  await test(
+    `another writer's rename and close preserve a retired ${change}`,
+    { timeout: 15000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (m) => response(m, "unused"),
+        undefined,
+        (s) => (storage = s),
+      );
+      await retire(h);
+      if (change === "archive") await h.driver.unarchiveSession(h.ref);
+      if (change === "restore with legacy writer")
+        Object.defineProperty(storage.sessions, "updateSessionKeepingArchive", {
+          value: undefined,
+        });
+      const writer = h.restartedDriver(storage);
+      await writer.openSession(h.ref);
+      if (change === "archive") await h.driver.archiveSession(h.ref);
+      else await h.driver.unarchiveSession(h.ref);
+      const committed = (await storage.sessions.getSession(h.ref))?.archivedAt;
+      assert.equal(Boolean(committed), change === "archive");
+      await writer.renameSession(h.ref, "Current title");
+      const renamed = await storage.sessions.getSession(h.ref);
+      assert.equal(renamed?.title, "Current title");
+      assert.equal(renamed.archivedAt, committed);
+      assert.equal((await writer.openSession(h.ref)).archivedAt, committed);
+      await writer.closeSession(h.ref);
+      assert.equal((await storage.sessions.getSession(h.ref))?.archivedAt, committed);
+    },
+  );
+}
+
+await test(
+  "a delayed legacy rename cannot reverse a newer restore",
+  { timeout: 15000 },
+  async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (s) => (storage = s),
+    );
+    await retire(h);
+    await h.driver.openSession(h.ref);
+    Object.defineProperty(storage.sessions, "updateSessionKeepingArchive", { value: undefined });
+    const pause = pauseCatalogRead(t, storage);
+    const rename = h.driver.renameSession(h.ref, "Current name");
+    try {
+      await pause.read.promise;
+      await h.driver.unarchiveSession(h.ref);
+    } finally {
+      pause.resume.release();
+      await rename;
+    }
+    const entry = await storage.sessions.getSession(h.ref);
+    assert.equal(entry?.title, "Current name");
+    assert.equal(entry.archivedAt, undefined);
+  },
+);
+
+await test(
+  "legacy storage restores a retired thread only while its file is unclaimed",
+  { timeout: 15000 },
+  async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (s) => {
+        Object.defineProperty(s.sessions, "setArchivedAtForFile", { value: undefined });
+        Object.defineProperty(s.sessions, "updateSessionKeepingArchive", { value: undefined });
+        return (storage = s);
+      },
+    );
+    const writer = await openOtherWriter(h);
+    await writer.renameSession(h.ref, "Latest");
+    await assert.rejects(h.driver.unarchiveSession(h.ref), { code: "SESSION_LEASED" });
+    await writer.closeSession(h.ref);
+    const archived = await storage.sessions.getSession(h.ref);
+    assert.ok(archived?.archivedAt && archived.sessionFilePath);
+    await h.driver.unarchiveSession(h.ref);
+    delete archived.archivedAt;
+    assert.deepEqual(await storage.sessions.getSession(h.ref), archived);
+    assert.equal(archived.title, "Latest");
+    await assert.rejects(files.access(archived.sessionFilePath + ".lease"), { code: "ENOENT" });
+    const original = await readFile(archived.sessionFilePath, "utf8");
+    await writeFile(archived.sessionFilePath, original.replace(h.ref.sessionId, "other"));
+    await assert.rejects(h.driver.archiveSession(h.ref), /changed on disk/);
+    await assert.rejects(files.access(archived.sessionFilePath + ".lease"), { code: "ENOENT" });
+    assert.deepEqual(await storage.sessions.getSession(h.ref), archived);
+  },
+);
 
 for (const change of ["rename", "message", "reopening"]) {
   await test(
