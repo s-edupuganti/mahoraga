@@ -143,6 +143,21 @@ export function replayGuard() {
   const key = randomBytes(32);
   const digest = (text: string) => createHmac("sha256", key).update(text).digest("hex");
   const uncertain = new Map<string, number>();
+  // Another look can shift a suggested target slightly. Probe the circle
+  // around the rounded pixel, but count and settle only exact dispatches.
+  function nearbyClick(key: string) {
+    if (uncertain.has("click:*")) return true;
+    if (key === "click:*") return [...uncertain.keys()].some((other) => other.startsWith("click:"));
+    const [x, y] = key.slice("click:".length).split(" ").map(Number);
+    if (x === undefined || y === undefined) return true;
+    for (let dx = -4; dx <= 4; dx++) {
+      for (let dy = -4; dy <= 4; dy++) {
+        if (dx * dx + dy * dy <= 16 && uncertain.has("click:" + (x + dx) + " " + (y + dy)))
+          return true;
+      }
+    }
+    return false;
+  }
   // Pi passes the same validated arguments object to both hooks. A weak key
   // distinguishes reused IDs and releases the arguments even if no result arrives.
   const pending = new WeakMap<
@@ -160,7 +175,7 @@ export function replayGuard() {
         return ["click:" + (position(command) ?? "*")];
       if (verb === "type" || verb === "open")
         return payloads(args).map((value) =>
-          digest(verb + ":" + (verb === "open" ? value.toLowerCase() : value)),
+          digest(verb + ":" + (verb === "open" ? value.toLowerCase() : value.normalize("NFC"))),
         );
       if (verb === "press" || verb === "hold")
         return physicalKeys(verb, args).map((key) => digest("press:" + key));
@@ -174,13 +189,9 @@ export function replayGuard() {
       if (check?.reason || !uncertain.size) return check;
       const lines = actLines(event);
       if (!lines) return check;
-      const repeat = keys(lines).some((key) => {
-        if (uncertain.has(key)) return true;
-        if (!key.startsWith("click:")) return false;
-        if (key === "click:*")
-          return [...uncertain.keys()].some((other) => other.startsWith("click:"));
-        return uncertain.has("click:*");
-      });
+      const repeat = keys(lines).some(
+        (key) => uncertain.has(key) || (key.startsWith("click:") && nearbyClick(key)),
+      );
       return repeat
         ? { ...check, reason: "may repeat an earlier action whose result is unknown" }
         : check;

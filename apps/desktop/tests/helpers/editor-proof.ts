@@ -267,7 +267,8 @@ export function editorProof(start: Start) {
             // Even after one explicit yes to retry, the independent target guard
             // must still prevent a second insertion into the document.
             expect(pi.asked).toHaveLength(1);
-            expect(pi.asked[0]).toMatch(/repeat.*type/i);
+            expect(pi.asked[0]).toMatch(/repeat.*(?:\n\n)?type /i);
+            expect(pi.asked[0]).toContain(TYPE);
             expect(attempts.filter((line) => line === TYPE)).toHaveLength(2);
           } else expect(pi.asked).toEqual([]);
           const success = fault === "chooser" || fault === "existing";

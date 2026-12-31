@@ -2113,26 +2113,49 @@ test("uncertain clicks round signed ties to even on either axis", async () => {
     for (const sign of [-1, 1]) {
       for (const x of [false, true]) {
         const click = (n: number) => (x ? `click ${sign * n} 20` : `click 20 ${sign * n}`);
-        for (const [first, again] of [
-          [value, even],
-          [even, value],
-        ] as const) {
-          const h = await load("drive");
-          h.setAnswer(false);
-          const input = { lines: [click(first)] };
-          expect(await h.call(act, input)).toBeUndefined();
-          await h.result(act, input, "lost", true);
-          // The odd neighbor is a different target. Check before declining the retry.
-          expect
-            .soft(await acknowledged(h, [click(2 * value - even)]), click(value))
-            .toBeUndefined();
-          expect
-            .soft(isHeld(await h.call(act, { lines: [click(again)] })), click(first))
-            .toBe(true);
+        // Rounding to the odd neighbor would reverse both boundary decisions.
+        for (const offset of [4, -5]) {
+          const target = even + Math.sign(even - value) * offset;
+          for (const [first, again] of [
+            [value, target],
+            [target, value],
+          ] as const) {
+            const h = await load("drive");
+            h.setAnswer(false);
+            const input = { lines: [click(first)] };
+            expect(await h.call(act, input)).toBeUndefined();
+            await h.result(act, input, "lost", true);
+            expect
+              .soft(isHeld(await h.call(act, { lines: [click(again)] })), click(first))
+              .toBe(offset === 4);
+          }
         }
       }
     }
   }
+});
+
+test("only unresolved clicks protect nearby pixels and each attempt needs its own answer", async () => {
+  const h = await load("drive");
+  const act = screen("act");
+  expect(await acknowledged(h, ["click 100 200"])).toBeUndefined();
+  expect(await acknowledged(h, ["double 101 200"])).toBeUndefined();
+  for (const line of ["click 100 200", "double 108 200"]) {
+    const input = { lines: [line] };
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, "lost", true);
+  }
+  // Outside both circles even though both axes are within four pixels.
+  expect(await acknowledged(h, ["click 104 201"])).toBeUndefined();
+  expect(h.asked).toEqual([]);
+  // Approve one attempt where the circles meet. Both originals remain unresolved.
+  expect(await acknowledged(h, ["click 104 200"])).toBeUndefined();
+  expect(h.asked).toHaveLength(1);
+  h.setAnswer(false);
+  for (const line of ["double 103 198", "click 105 202"]) {
+    expect(isHeld(await h.call(act, { lines: [line] }))).toBe(true);
+  }
+  expect(h.asked).toHaveLength(3);
 });
 
 test("unclear act replies survive unrelated successful input and approval for one retry", async () => {
@@ -2218,6 +2241,12 @@ test("lost act recognizes Mac key names, punctuation, chords and escaped tabs", 
     ["press page_down", "keypress pgdn"],
     ["press spacebar", "press space"],
     ["press cmd++", "hotkey(⌘+plus)"],
+    ["press +", "key ="],
+    ["press equals", "keypress +"],
+    ["press ++", "hold ="],
+    ["press cmd++", "key cmd+="],
+    ['type "café"', "write cafe\u0301"],
+    ["type cafe\u0301", 'write "café"'],
     ["press command+;", "key cmd+semicolon"],
     ["press cmd+,", "key command+comma"],
     ["press cmd+grave", "key(⌘+`)"],
@@ -2235,6 +2264,8 @@ test("lost act recognizes Mac key names, punctuation, chords and escaped tabs", 
   expect(await h.call(act, { lines: ["press del"] })).toBeUndefined();
   expect(await h.call(act, { lines: ["press cmd+;"] })).toBeUndefined();
   expect(await h.call(act, { lines: ["press cmd+grave"] })).toBeUndefined();
+  expect(await h.call(act, { lines: ["type ①"] })).toBeUndefined();
+  expect(await h.call(act, { lines: ["type 1"] })).toBeUndefined();
 });
 
 test("replay compares the content inside the outer quotes and preserves ordinary on suffixes", async () => {
@@ -2579,7 +2610,7 @@ test("controller decimal digits match pixel pairs across scripts and fractional 
     const input = { lines: [localized[0]] };
     expect(await h.call(screen("act"), input)).toBeUndefined();
     await h.result(screen("act"), input, "lost", true);
-    expect.soft(await acknowledged(h, ["click 21 30"])).toBeUndefined();
-    expect.soft(isHeld(await h.call(screen("act"), { lines: [plain[0]] }))).toBe(true);
+    expect.soft(await acknowledged(h, ["click 25 30"])).toBeUndefined();
+    expect.soft(isHeld(await h.call(screen("act"), { lines: ["click 16 30"] }))).toBe(true);
   }
 });

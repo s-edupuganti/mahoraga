@@ -274,6 +274,7 @@ const TYPED_INTO =
   /^ \(ok, into (?:textfield|textarea|searchfield|combobox)(?: "((?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\["\\]){1,80})")?\)$/u;
 
 const GUIDE_REFUSED = " (refused: guide mode never acts)";
+const WINDOW_RAISED = " (ok, its window came to the front first)";
 
 function confirmed(
   lines: readonly string[],
@@ -320,8 +321,7 @@ function confirmed(
         );
       }
       if (status === " (ok)") return true;
-      if (status === " (ok, its window came to the front first)")
-        return /^(?:press|click)\s+#\d{1,6}$/i.test(line);
+      if (status === WINDOW_RAISED) return /^(?:press|click)\s+#\d{1,6}$/i.test(line);
       if (!typing) return false;
       const match = TYPED_INTO.exec(status);
       return match !== null && (match[1] === undefined || match[1].trim() === match[1]);
@@ -352,6 +352,24 @@ function replayEcho(text: string) {
   );
 }
 
+// Freefall commands.py accepts the press aliases but rejects right clicks
+// on elements. Test the command without comments, keeping the full echo
+// separate for matching the receipt. Decimal blocks run from 0 to 9.
+function raisedElement(command: string) {
+  const verb = /^(?:click|press|key|hotkey|keypress)\b/i.exec(command)?.[0];
+  if (!verb) return false;
+  const digits = /^#(\p{Nd}{1,6})$/u.exec(strip(command.slice(verb.length)))?.[1];
+  if (!digits) return false;
+  let id = 0;
+  for (const digit of digits) {
+    const code = digit.codePointAt(0)!;
+    let first = code;
+    while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
+    id = id * 10 + ((code - first) % 10);
+  }
+  return id >= 1 && id <= 100_000;
+}
+
 /** Use the same whole-command check for replay. Never accept an "ok" on another
  * action, or a mixture of simulation and live input, as an acknowledgement. */
 export function confirmedAct(lines: readonly string[], event: ToolResultEvent, mode?: ScreenMode) {
@@ -365,22 +383,22 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
     const full = replayEcho(text);
     const { echo, verb, args } = parseScreenCommandLine(text);
     const kept = full && part?.type === "text" && part.text.startsWith(full + " (");
-    return { verb, args, echo: kept ? full : echo };
+    return { verb, args, command: echo, echo: kept ? full : echo };
   });
   const expected = commands.map(({ echo }) => echo);
-  if (confirmed(expected, event.content)) return true;
   if ((mode === "guide" || mode === "dry-run") && confirmed(expected, event.content, mode))
     return true;
   // Freefall can also report what its menu did. Match
   // whole, known live replies only. These must never loosen the Return guard.
   return (
     event.content.length === lines.length &&
-    commands.every(({ echo, verb, args }, index) => {
+    commands.every(({ echo, command, verb, args }, index) => {
       const part = event.content[index];
-      if (part?.type !== "text") return false;
-      if (confirmed([echo], [part])) return true;
-      if (!part.text.startsWith(echo)) return false;
+      if (part?.type !== "text" || !part.text.startsWith(echo)) return false;
       const status = part.text.slice(echo.length);
+      if (status === WINDOW_RAISED)
+        return !/[\r\n\u2028\u2029]/.test(echo) && raisedElement(command);
+      if (confirmed([echo], [part])) return true;
       const suggestions =
         " (ok, its list of suggestions is open now: press the suggestion you want to pick it";
       if (verb === "type" && status.startsWith(suggestions)) {

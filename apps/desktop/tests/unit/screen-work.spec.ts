@@ -2370,6 +2370,31 @@ for (const route of ["direct", "delegated"]) {
 }
 
 for (const route of ["direct", "delegated"]) {
+  for (const retry of ["click 101 200", "click 103 198", "double 101 200"]) {
+    test(route + " Pi asks before nearby retry " + retry + " after a fresh look", async () => {
+      const first = "click 100 200";
+      const outside = "click 103 203";
+      const steps = [look, act(first), look, act(outside), act(retry)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        freefall: ([line]) => {
+          if (line === first) throw new Error("Lost receipt");
+        },
+        answer: async () => false,
+      });
+      try {
+        await pi.session.prompt("Check the target.");
+        expect(pi.steps.filter((line) => line !== "look")).toEqual([first, outside]);
+        expect(pi.asked).toHaveLength(1);
+        expect(pi.asked[0]).toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   test(`${route} Pi file selection cannot acknowledge a shortcut`, async () => {
     const first = "press cmd+s";
     const steps = [look, act(first), look, act("key command+s")];

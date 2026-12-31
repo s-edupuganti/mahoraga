@@ -39,6 +39,7 @@ export function physicalKeys(verb: string, args: string) {
     verb === "press" && keys.includes("+")
       ? keys
           .replace(/[\s\u0085\u001c-\u001f]/g, "")
+          .replace(/^\+{1,2}$/, "plus")
           .replace(/\+\+$/, "+plus")
           .split("+")
       : [/[^\p{White_Space}\u001c-\u001f,]+/u.exec(keys)?.[0] ?? ""];
