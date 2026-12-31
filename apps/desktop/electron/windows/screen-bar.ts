@@ -265,8 +265,10 @@ export class ScreenRuns {
 export interface ScreenBar {
   sessionEvent(event: SessionDriverEvent): void;
   stateChanged(state: DesktopAppState): void;
-  /** A window went to another thread or view, out of sight or away, or its page ended. */
+  /** A window went to another thread or view, out of sight or away. */
   windowsChanged(): void;
+  /** The page of this window crashed, so there is no Stop in it until a page asks again. */
+  pageEnded(window: BrowserWindow | null): void;
   /** The app quits: nothing opens or changes any more. */
   end(): void;
   /** What the page of this window asks at its start, which also tells that it runs. */
@@ -304,8 +306,10 @@ export function createScreenBar(options: {
 }): ScreenBar {
   const runs = new ScreenRuns();
   const bars = new Map<ScreenRun, Bar>();
-  /** Windows opened here whose page has not asked what to show yet, with the run each is for. */
-  const starting = new Map<BrowserWindow, ScreenRun>();
+  /** Windows whose page has asked what to show and has not ended. No other has a Stop in sight. */
+  const started = new WeakSet<BrowserWindow>();
+  /** The window that is being opened for a run, until it has started. There is none at first. */
+  const opening = new Map<ScreenRun, BrowserWindow | undefined>();
   let lastId = 0;
   let latest: DesktopAppState | undefined;
   let ended = false;
@@ -377,7 +381,7 @@ export function createScreenBar(options: {
   /**
    * The one way in which a window opened for a run is given up, whatever went wrong: its page ended,
    * did not load or never started, or it could not even be opened. The next one waits a little. A
-   * full window that has started is like any other, so `windowsChanged` tells when its page ends.
+   * full window that has started is like any other, so `pageEnded` tells when its page ends.
    */
   const giveUp = (
     run: ScreenRun,
@@ -387,11 +391,11 @@ export function createScreenBar(options: {
   ) => {
     const bar = bars.get(run);
     // One that went as it should, or has failed before, is none of these any more.
-    if (window && bar?.window !== window && !starting.has(window)) return;
+    if (window && bar?.window !== window && opening.get(run) !== window) return;
     options.log(`A ${kind} with the Stop of a thread failed, as ${reason}`);
     if (kind === "bar") run.usedUp += 1;
     run.paused = true;
-    if (window) starting.delete(window);
+    opening.delete(run);
     bars.delete(run);
     if (bar) bar.remove();
     else window?.destroy();
@@ -402,9 +406,10 @@ export function createScreenBar(options: {
     kind: "bar" | "full window",
     openWindow: (failed: (reason: string) => void) => BrowserWindow,
   ) => {
+    opening.set(run, undefined);
     try {
       const window = openWindow((reason) => update(() => giveUp(run, kind, reason, window)));
-      starting.set(window, run);
+      opening.set(run, window);
       return window;
     } catch (error) {
       giveUp(run, kind, `it could not be opened: ${String(error)}`);
@@ -480,11 +485,13 @@ export function createScreenBar(options: {
 
   /**
    * Where a run's bar belongs: the window that shows its thread, or one of its own when none can
-   * become it. None while its thread is open in full, as the Stop there does the same, unless it
+   * become it yet. None while its thread is open in full, as the Stop there does the same, unless it
    * has to say that a Stop did nothing. None either for a moment after one failed.
    */
   const placeFor = (run: ScreenRun, small: boolean): BrowserWindow | "own" | undefined => {
-    const showing = options.windowsShowing(run.sessionRef).filter((open) => !open.isDestroyed());
+    const showing = options
+      .windowsShowing(run.sessionRef)
+      .filter((open) => !open.isDestroyed() && started.has(open));
     const current = bars.get(run)?.window;
     if (small && current && showing.includes(current)) return current;
     const inSight = showing.filter((open) => !open.isMinimized());
@@ -519,7 +526,7 @@ export function createScreenBar(options: {
     run.paused = false;
   });
   const startInTime = afterEach(ANSWER_MS, (window: BrowserWindow) => {
-    const run = starting.get(window);
+    const run = [...opening.keys()].find((candidate) => opening.get(candidate) === window);
     if (!run) return;
     // One that hangs has cost enough time, so it is the last bar.
     run.usedUp = Math.max(run.usedUp, BARS - 1);
@@ -544,10 +551,10 @@ export function createScreenBar(options: {
       bars.delete(run);
       bar.remove();
     }
-    for (const [window, run] of starting) {
-      if (!window.isDestroyed() && !run.end) continue;
-      starting.delete(window);
-      if (!window.isDestroyed()) window.destroy();
+    for (const [run, window] of opening) {
+      if (!window || (!window.isDestroyed() && !started.has(window) && !run.end)) continue;
+      opening.delete(run);
+      if (!window.isDestroyed() && !started.has(window)) window.destroy();
     }
     for (const run of acting) {
       const place = places.get(run);
@@ -562,8 +569,7 @@ export function createScreenBar(options: {
       }
       const own = place === "own";
       if (own && run.usedUp >= BARS) {
-        // Whatever ends the page of a window that still starts, `giveUp` hears of it.
-        if (run.givenUp || [...starting.values()].includes(run)) continue;
+        if (run.givenUp || opening.has(run)) continue;
         if (run.usedUp < WINDOWS) openFull(run);
         else {
           stopUnseen(run).catch((error: unknown) => {
@@ -596,7 +602,7 @@ export function createScreenBar(options: {
       settleSoon(runs.unsettled);
       leaveSoon(runs.leaving);
       retrySoon(runs.paused);
-      startInTime([...starting.keys()]);
+      startInTime([...opening.values()].filter((window) => window !== undefined));
     }
   };
 
@@ -613,11 +619,14 @@ export function createScreenBar(options: {
       update(() => runs.stateChanged(next));
     },
     windowsChanged: refresh,
+    pageEnded: (window) => {
+      if (window) update(() => started.delete(window));
+    },
     end: () => {
       ended = true;
     },
     stateFor: (window) => {
-      if (window && starting.has(window)) update(() => starting.delete(window));
+      if (window && !started.has(window)) update(() => started.add(window));
       return barIn(window)?.state ?? null;
     },
     stop: async (window, id) => {

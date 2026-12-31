@@ -861,6 +861,30 @@ test("with every window closed the bar stays, and opening Mahoraga again brings 
   }
 });
 
+test("a window that opens the thread but never loads leaves the thread its bar", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  const { electronApp } = app.harness;
+  try {
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    const own = await ownBar(app.harness, "Screen thread");
+    await breakPages(app.harness, { how: "do not load", pages: "all" });
+    const windows = () =>
+      electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map(({ webContents }) => webContents.isLoadingMainFrame()),
+      );
+    await electronApp.evaluate(({ app: electron }) => electron.emit("activate"));
+    await expect.poll(windows).toEqual([false, false]);
+    await own.page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    expect(await app.log()).not.toContain("from=screen-bar");
+  } finally {
+    await app.close();
+  }
+});
+
 test("a thread keeps its bar when it is archived while it acts, and Stop still ends it", async () => {
   test.setTimeout(120_000);
   const app = await startHidden([LOOK, LIVE, ACT]);

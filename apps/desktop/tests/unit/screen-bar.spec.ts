@@ -381,7 +381,6 @@ function fakeWindow(opened: Rectangle = FULL) {
   let bounds = opened;
   let onTop = false;
   let destroyed = false;
-  let crashed = false;
   let fullScreen = false;
   let minimized = false;
   let overFullScreen: boolean | undefined;
@@ -422,7 +421,7 @@ function fakeWindow(opened: Rectangle = FULL) {
     destroy: () => close(),
     webContents: {
       isDestroyed: () => destroyed,
-      isCrashed: () => crashed,
+      isCrashed: () => false,
       getZoomFactor: () => 1,
       send: (channel: string, state: unknown) => {
         if (channel === desktopIpc.screenBarChanged) sent.push(state);
@@ -434,11 +433,6 @@ function fakeWindow(opened: Rectangle = FULL) {
     sent,
     now: () => ({ bounds, onTop }),
     isGone: () => destroyed,
-    /** The window owner leaves such a window out, as it shows nothing. */
-    isEmpty: () => destroyed || crashed,
-    crash: () => {
-      crashed = true;
-    },
     isOverFullScreen: () => overFullScreen,
     setFullScreen: (next: boolean) => {
       fullScreen = next;
@@ -474,7 +468,7 @@ function createBar(
   const bar = createScreenBar({
     windowsShowing: ({ sessionId }) => [
       ...windowsShowing(sessionId),
-      ...(sessionId === "one" ? full.filter((fake) => !fake.isEmpty()) : []).map(
+      ...(sessionId === "one" ? full.filter((fake) => !fake.isGone()) : []).map(
         ({ window }) => window,
       ),
     ],
@@ -534,13 +528,12 @@ function createBar(
 
 function setUp(showing = first, options: Parameters<typeof createBar>[1] = {}) {
   const fake = fakeWindow();
-  return {
-    ...fake,
-    ...createBar(
-      (sessionId) => (sessionId === showing.sessionId && !fake.isEmpty() ? [fake.window] : []),
-      options,
-    ),
-  };
+  const created = createBar(
+    (sessionId) => (sessionId === showing.sessionId && !fake.isGone() ? [fake.window] : []),
+    options,
+  );
+  created.start(fake);
+  return { ...fake, ...created };
 }
 
 test("the window shrinks on top and returns to its exact bounds, however often steps run", () => {
@@ -674,6 +667,20 @@ test("a bar of its own that someone closes comes back, unless the app quits", ()
   expect(ownOpen()).toEqual([]);
 });
 
+test("a window has its thread in sight only once its page has started", () => {
+  const { bar, act, ownOpen, open, start } = setUpTwo();
+  const late = fakeWindow();
+  open.clear();
+  act();
+  open.set(late, "one");
+  bar.windowsChanged();
+  expect(ownOpen()).toHaveLength(1);
+  expect(late.now()).toEqual(AT_REST);
+  start(late);
+  expect(ownOpen()).toEqual([]);
+  expect(late.now().onTop).toBe(true);
+});
+
 test("a bar says a new title of its thread", () => {
   const { bar, act, now, window, sent } = setUp();
   act();
@@ -696,9 +703,12 @@ function setUpTwo(options: Parameters<typeof createBar>[1] = {}) {
   ]);
   const showing = (sessionId: string) =>
     [...open]
-      .filter(([fake, shown]) => shown === sessionId && !fake.isEmpty())
+      .filter(([fake, shown]) => shown === sessionId && !fake.isGone())
       .map(([{ window }]) => window);
-  return { one, two, open, ...createBar(showing, options) };
+  const created = createBar(showing, options);
+  created.start(one);
+  created.start(two);
+  return { one, two, open, ...created };
 }
 const AT_REST = { bounds: FULL, onTop: false };
 
@@ -887,13 +897,16 @@ test("a Stop for a run that has ended says nothing about the next run of its thr
 });
 
 test("when the page of a window that is a bar ends, its thread gets a bar of its own at once", () => {
-  const { one, bar, act, ownOpen } = setUpTwo();
+  const { one, bar, act, ownOpen, start } = setUpTwo();
   act(first);
   const place = one.now();
-  one.crash();
-  bar.windowsChanged();
+  bar.pageEnded(one.window);
   expect(ownOpen().map((fake) => fake.now())).toEqual([place]);
   expect(one.now()).toEqual(AT_REST);
+  // Once a page is there again, the window is its bar as before.
+  start(one);
+  expect(ownOpen()).toEqual([]);
+  expect(one.now()).toEqual(place);
 });
 
 test("a minimized bar stays one, and no minimized window becomes one", () => {
@@ -1091,6 +1104,20 @@ test.describe("with a clock the test moves", () => {
     });
   }
 
+  test("a stop whose run ends a moment after the answer has worked", async () => {
+    const app = setUp(second, { stopThread: async () => undefined });
+    app.act();
+    loseEveryWindow(app);
+    await answers();
+    mock.timers.tick(999);
+    await answers();
+    app.bar.sessionEvent(stoppedRun());
+    mock.timers.tick(1);
+    await answers();
+    expect(app.said).toEqual([[first, expect.stringContaining("so it stopped the thread")]]);
+    expect(app.stoppedThreads).toEqual([first]);
+  });
+
   test("the thread is told that it was stopped, also when the app's state is first to know", async () => {
     const app = setUp(second, { stopThread: async () => undefined });
     app.act();
@@ -1177,8 +1204,7 @@ test.describe("with a clock the test moves", () => {
       start(full[index]!);
       mock.timers.tick(5_000);
       expect(full).toHaveLength(index + 1);
-      full[index]!.crash();
-      bar.windowsChanged();
+      bar.pageEnded(full[index]!.window);
       expect(stoppedThreads).toHaveLength(stops);
     }
     expect(full).toHaveLength(2);
@@ -1189,8 +1215,7 @@ test.describe("with a clock the test moves", () => {
     act();
     for (const windows of [own, own, own, full]) {
       const count = windows.length;
-      windows.at(-1)!.crash();
-      bar.windowsChanged();
+      bar.pageEnded(windows.at(-1)!.window);
       expect(windows).toHaveLength(count);
       failLast(windows);
       bar.windowsChanged();

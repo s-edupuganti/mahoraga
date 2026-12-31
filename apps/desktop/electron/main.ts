@@ -1114,8 +1114,11 @@ app
       log: (error) => writeLog("app.error", { from: "screen-bar", error }),
     });
     app.once("before-quit", screenBar.end);
-    // A window without its page shows no Stop, whichever window it is.
-    app.on("render-process-gone", () => setImmediate(screenBar.windowsChanged));
+    // A moment later, as Electron is still clearing the page away when it says so.
+    app.on("render-process-gone", (_event, contents) => {
+      const window = BrowserWindow.fromWebContents(contents);
+      setImmediate(() => screenBar.pageEnded(window));
+    });
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
