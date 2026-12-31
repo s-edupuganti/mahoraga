@@ -83,6 +83,8 @@ export class WindowOwner {
   private readonly windowIds = new WeakMap<BrowserWindow, number>();
   private readonly pages = new WeakMap<WebContents, CrashedPage>();
   private readonly sentToPages = new WeakMap<AppPage, SentToPage>();
+  /** The windows with something to send that had no ready page for it. */
+  private readonly heldBack = new WeakSet<BrowserWindow>();
   private readonly views = new Map<number, WindowViewState>();
   private readonly stopPublishing = new Map<number, () => void>();
   private readonly stopTrackingActivation = new Map<number, () => void>();
@@ -329,7 +331,7 @@ export class WindowOwner {
       return state;
     }
     const projected = this.projectAndRemember(window.webContents.id, state);
-    const page = this.readyPageOf(window);
+    const page = this.publishedPage(window);
     if (page) {
       this.sentTo(page).catalog = projected.runtimeByWorkspace;
       page.send(desktopIpc.stateChanged, stateForPush(projected));
@@ -394,6 +396,13 @@ export class WindowOwner {
     return projected;
   }
 
+  /** The page that is sent what changed. What comes while no page is ready waits for the next one. */
+  private publishedPage(window: BrowserWindow): AppPage | undefined {
+    const page = this.readyPageOf(window);
+    if (!page) this.heldBack.add(window);
+    return page;
+  }
+
   private sentTo(page: AppPage): SentToPage {
     const sent = this.sentToPages.get(page) ?? { startedReads: 0, newestRead: 0 };
     this.sentToPages.set(page, sent);
@@ -404,7 +413,7 @@ export class WindowOwner {
     window: BrowserWindow,
     state: DesktopAppState = this.stateOwner.snapshot(),
   ): void {
-    const page = this.readyPageOf(window);
+    const page = this.publishedPage(window);
     if (!page) {
       return;
     }
@@ -427,7 +436,7 @@ export class WindowOwner {
   }
 
   private async publishTranscript(window: BrowserWindow): Promise<void> {
-    const page = this.readyPageOf(window);
+    const page = this.publishedPage(window);
     if (!page) {
       return;
     }
@@ -478,7 +487,7 @@ export class WindowOwner {
   // The window could not apply a patch (it reloaded or missed one), so send it the whole transcript.
   resendSelectedTranscript(sender: WebContents): void {
     const window = this.windowOf(sender);
-    const page = window && this.readyPageOf(window);
+    const page = window && this.publishedPage(window);
     if (!page) {
       return;
     }
@@ -584,7 +593,7 @@ export class WindowOwner {
   private attachStatePublisher(window: BrowserWindow, page: CrashedPage): void {
     const stops = [
       this.stateOwner.subscribeToExtensionUi((update) => {
-        this.readyPageOf(window)?.send(desktopIpc.extensionUiChanged, update);
+        this.publishedPage(window)?.send(desktopIpc.extensionUiChanged, update);
       }),
       this.stateOwner.subscribe((state) => {
         this.publishState(window, state);
@@ -597,10 +606,12 @@ export class WindowOwner {
     });
     page.onChange((state) => {
       if (state === "app") {
-        // Nothing was sent to it before, so it starts with the whole.
-        this.publishState(window);
-        this.publishTranscriptSoon(window);
-        // What came while the page was away was not seen. In a window with the focus it is now.
+        // A page reads all when it starts. If something was held back meanwhile, it gets the whole.
+        if (this.heldBack.delete(window)) {
+          this.publishState(window);
+          this.publishTranscriptSoon(window);
+        }
+        // Nothing counted as seen without a ready page. In a window with the focus it does now.
         if (window.isFocused()) this.activate(window);
       }
       // An empty window shows no thread any more, and one that is back shows it again.

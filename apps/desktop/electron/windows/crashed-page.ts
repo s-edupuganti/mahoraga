@@ -15,7 +15,7 @@ const LIMIT_MS = 60_000;
  * | What happens                                   | The state then                         |
  * | ---------------------------------------------- | -------------------------------------- |
  * | A page takes the place of the one before       | `returning` until it is ready, then    |
- * |                                                | `app`, and it gets the whole thread    |
+ * |                                                | `app`, and it gets what was held back  |
  * | Somebody reloads the page                      | as before, until the next one is there |
  * | The app crashes, also while it loads           | `returning`: it is opened again        |
  * | The app crashes again within a minute          | `sentence`: a page with one button     |

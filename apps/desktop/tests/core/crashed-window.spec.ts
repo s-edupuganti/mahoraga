@@ -4,7 +4,6 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import type { SessionDriverEvent } from "@pi-gui/session-driver";
 import { desktopCommands, desktopIpc } from "../../contracts/ipc";
 import {
   actInWindow,
@@ -21,7 +20,11 @@ import {
   selectSidePanel,
   type DesktopHarness,
 } from "../helpers/electron-app";
-import { emitCompletedEvent, readOptionalLog } from "../helpers/notification-events";
+import {
+  emitAttentionRequest,
+  emitCompletedEvent,
+  readOptionalLog,
+} from "../helpers/notification-events";
 import { startScriptedOpenAiServer, type ScriptedReply } from "../helpers/scripted-openai-server";
 import { createThread } from "../helpers/session-event-test-helpers";
 
@@ -739,52 +742,42 @@ test("what the agent does between two pages is told, and the next page goes on w
     for (const how of ["reload", "crash"] as const) {
       await test.step(`after a ${how}`, async () => {
         const told = (await bodies()).length;
-        // Later than anything a person has seen so far.
-        const timestamp = new Date(Date.now() + 1_000).toISOString();
-        const at = { sessionRef: session.sessionRef, timestamp };
-        const snapshot = {
-          ref: session.sessionRef,
-          workspace: session.workspace,
-          title: session.title,
-          status: "idle",
-          updatedAt: timestamp,
-        } as const;
         const question = `Go on after the ${how}?`;
-        const events: SessionDriverEvent[] = [
-          { ...at, type: "runCompleted", runId: how, snapshot },
-          {
-            ...at,
-            type: "hostUiRequest",
-            request: {
-              kind: "confirm",
-              requestId: how,
-              title: question,
-              message: "Say yes or no.",
-            },
-          },
-        ];
-        await harness.electronApp.evaluate(
-          ({ BrowserWindow }, [leave, during]) => {
-            const { webContents } = BrowserWindow.fromId(1)!;
-            const { __PI_APP_TEST_HOOKS: hooks } = globalThis as unknown as {
-              __PI_APP_TEST_HOOKS: { emitSessionEvent: (event: unknown) => Promise<void> };
-            };
-            // The next page is there and not ready. Real Electron can still tell of the one before
-            // now: that it was ready, or that it broke off, also if it had the same address.
+        // The next page takes its place, and is not ready while its scripts are held back.
+        await harness.electronApp.evaluate(async ({ BrowserWindow }, leave) => {
+          const { webContents } = BrowserWindow.fromId(1)!;
+          const { webRequest } = webContents.session;
+          const held: (() => void)[] = [];
+          webRequest.onBeforeRequest(({ resourceType }, answer) => {
+            if (resourceType === "script") held.push(() => answer({}));
+            else answer({});
+          });
+          const letGo = () => {
+            webRequest.onBeforeRequest(null);
+            for (const go of held) go();
+          };
+          Object.assign(globalThis, { letGo });
+          await new Promise<void>((resolve) => {
             webContents.once("did-navigate", (_event, address) => {
+              // Real Electron can tell only now that the page before was ready, or that it broke
+              // off, also if it had the same address.
               const code = [-355, "ERR_INCOMPLETE_CHUNKED_ENCODING"] as const;
               webContents.emit("dom-ready", {});
               webContents.emit("did-fail-load", {}, ...code, address, true, 0, 0);
-              for (const event of during) hooks.emitSessionEvent(event).catch(console.error);
+              resolve();
             });
             if (leave === "reload") webContents.reload();
             else webContents.forcefullyCrashRenderer();
-          },
-          [how, events] as const,
-        );
+          });
+        }, how);
+        await emitAttentionRequest(harness, session, `Asks after ${how}`, question);
+        await emitCompletedEvent(harness, session, `Done after ${how}`);
         await expect
           .poll(async () => (await bodies()).slice(told).sort())
           .toEqual(["Agent finished responding", question]);
+        await harness.electronApp.evaluate(() =>
+          (globalThis as unknown as { letGo: () => void }).letGo(),
+        );
 
         await expect
           .poll(() => window.text("extension-dialog"), { timeout: 20_000 })
@@ -792,8 +785,9 @@ test("what the agent does between two pages is told, and the next page goes on w
         // A person sees the answer now, so it does not stay unread.
         await expect.poll(isUnread).toBe(false);
         await emitTestSessionEvent(harness, {
-          ...at,
           type: "assistantDelta",
+          sessionRef: session.sessionRef,
+          timestamp: new Date().toISOString(),
           text: `Still here after the ${how}.`,
         });
         await expect

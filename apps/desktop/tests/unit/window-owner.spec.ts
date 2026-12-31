@@ -333,6 +333,23 @@ test("an answer between two pages is not seen before the next one is ready, and 
   }
 });
 
+test("a page that missed nothing is sent nothing, and a person who is there sees it", async () => {
+  const { store, add } = open();
+  const page = add(1);
+  page.is.focused = true;
+  for (const leave of [() => page.start(APP), () => crash(page)]) {
+    await load(page);
+    await endReads(store);
+    const [sent, seen] = [page.sent.length, store.activations()];
+    await leave();
+    await load(page);
+    await endReads(store);
+    expect(page.sent).toHaveLength(sent);
+    expect(store.activations()).toBe(seen + 1);
+    page.start(APP);
+  }
+});
+
 test("a draft is asked for only where the app is, and not waited for once its page is gone", async () => {
   const { windows, add } = open();
   const page = add(1);
