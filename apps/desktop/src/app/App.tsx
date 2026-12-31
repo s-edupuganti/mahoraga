@@ -80,7 +80,7 @@ import { ChatHeaderActions } from "../features/threads/chat-header-actions";
 import { useNewThreadController } from "../features/threads/hooks/use-new-thread-controller";
 import {
   buildExtensionDockModel,
-  ExtensionDialog,
+  ExtensionQuestions,
   hasExtensionDockContent,
   useDismissibleExtensionDock,
 } from "../features/extensions/extension-session-ui";
@@ -339,7 +339,6 @@ export default function App() {
     selectedExtensionDock,
   );
   const displayedSessionTitle = selectedExtensionUi?.title ?? selectedSession?.title ?? "";
-  const activeExtensionDialog = selectedExtensionUi?.pendingDialogs[0];
   const selectedExtensionUiInstance =
     snapshot?.sessionExtensionUiBySession[selectedSessionKey]?.instanceId;
   const isSelectedExtensionDockExpanded =
@@ -838,13 +837,9 @@ export default function App() {
 
     void updateSnapshot(setSnapshot, () =>
       api.respondToHostUiRequest(selectedWorkspace.id, selectedSession.id, response),
-    )
-      .then(() => {
-        focusComposer();
-      })
-      .catch((error: unknown) => {
-        console.error("[renderer] updateSnapshot failed", error);
-      });
+    ).catch((error: unknown) => {
+      console.error("[renderer] updateSnapshot failed", error);
+    });
   };
 
   const handleToggleExtensionDock = () => {
@@ -1271,12 +1266,12 @@ export default function App() {
                 extensionNotices={selectedExtensionUi?.notices}
                 annotations={transcriptAnnotations}
               />
-              {activeExtensionDialog ? (
-                <ExtensionDialog
-                  dialog={activeExtensionDialog}
-                  onRespond={handleRespondToExtensionDialog}
-                />
-              ) : null}
+              <ExtensionQuestions
+                key={`questions:${selectedSessionKey}`}
+                ui={selectedExtensionUi}
+                onRespond={handleRespondToExtensionDialog}
+                onDone={focusComposer}
+              />
               {treeModalState.open ? (
                 <TreeModal
                   error={treeModalState.error}

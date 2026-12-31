@@ -360,6 +360,8 @@ export type HostUiRequest =
       /** pi closed the dialog with this `requestId` itself, such as a sign-in that finished. */
       readonly kind: "dismiss";
       readonly requestId: string;
+      /** Its time was up, so pi went on without an answer. */
+      readonly timedOut?: true;
     };
 
 export interface HostUiRequestEvent extends SessionEventBase {
@@ -424,7 +426,8 @@ export interface SessionDriver {
   getSessionCommands(
     sessionRef: SessionRef,
   ): Promise<readonly import("./runtime-types.js").RuntimeCommandRecord[]>;
-  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void>;
+  /** Whether the question still waited for this answer. One that has ended takes none. */
+  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<boolean>;
   subscribe(sessionRef: SessionRef, listener: SessionEventListener): Unsubscribe;
   closeSession(sessionRef: SessionRef): Promise<void>;
 }

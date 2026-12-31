@@ -397,6 +397,8 @@ export interface SessionExtensionUiStateRecord {
   readonly statuses: readonly SessionExtensionStatusRecord[];
   readonly widgets: readonly SessionExtensionWidgetRecord[];
   readonly pendingDialogs: readonly SessionExtensionDialogRecord[];
+  /** The last few that ended without an answer. A window says so of one that it has shown. */
+  readonly endedDialogs?: readonly Pick<SessionExtensionDialogRecord, "requestId" | "title">[];
   /** `ctx.ui.notify` toasts, newest last. Main caps and expires them; the renderer only draws them. */
   readonly notices: readonly SessionExtensionNoticeRecord[];
   readonly title?: string;

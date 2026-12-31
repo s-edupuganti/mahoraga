@@ -155,14 +155,14 @@ test("restores focus to a remaining extension dialog after the tree modal closes
     });
 
     const extensionDialog = window.getByTestId("extension-dialog");
-    const extensionCancel = extensionDialog.getByTestId("extension-dialog-cancel");
     await expect(extensionDialog).toBeVisible();
     await expect(window.getByTestId("tree-modal-search")).toBeFocused();
+    await expect(extensionDialog).toHaveAttribute("data-ready", "false");
 
     await treeModal.getByRole("button", { name: "Close tree modal" }).click();
     await expect(treeModal).toHaveCount(0);
     await expect(extensionDialog).toBeVisible();
-    await expect(extensionCancel).toBeFocused();
+    await expect(extensionDialog).toBeFocused();
   } finally {
     await harness.close();
   }

@@ -752,15 +752,16 @@ export class SessionSupervisor {
     return record.sessionCommands;
   }
 
-  async respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void> {
+  async respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<boolean> {
     const record = await this.ensureRecord(sessionRef);
     const pending = record.pendingHostUiRequests.get(response.requestId);
     if (!pending) {
-      return;
+      return false;
     }
 
     record.pendingHostUiRequests.delete(response.requestId);
     pending.resolve(response);
+    return true;
   }
 
   async createSession(
@@ -2307,6 +2308,7 @@ export class SessionSupervisor {
           timeoutId = setTimeout(() => {
             cleanup();
             resolve(defaultValue);
+            this.emitHostUiRequest(record, { kind: "dismiss", requestId, timedOut: true });
           }, timeoutMs);
         }
 
