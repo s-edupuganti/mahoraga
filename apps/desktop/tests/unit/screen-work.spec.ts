@@ -2395,6 +2395,46 @@ for (const route of ["direct", "delegated"]) {
     });
   }
 
+  const composed = 'open "Éditeur"';
+  const decomposed = 'open "e\u0301diteur"';
+  for (const [first, retry, report] of [
+    [composed, decomposed, undefined],
+    [decomposed, composed, undefined],
+    ["right_click #3", "click 30 50", "its window came to the front first, its menu closed"],
+    ["click #0", "click 30 50", "the file is selected now"],
+  ] as const) {
+    test(`${route} Pi retains an unresolved action after ${first}`, async () => {
+      const steps = [
+        look,
+        act(first),
+        look,
+        ...(report ? [] : [act('open "Editeur"')]),
+        act(retry),
+      ];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        answer: async () => false,
+        freefall: ([line]) => {
+          if (line !== first) return;
+          if (!report) throw new Error("Lost acknowledgement");
+          return [line + " (ok, " + report + ")"];
+        },
+      });
+      try {
+        await pi.session.prompt("Check the target.");
+        expect(pi.steps.filter((line) => line !== "look")).toEqual(
+          report ? [first] : [first, 'open "Editeur"'],
+        );
+        expect(pi.asked).toHaveLength(1);
+        expect(pi.asked[0]).toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   test(`${route} Pi file selection cannot acknowledge a shortcut`, async () => {
     const first = "press cmd+s";
     const steps = [look, act(first), look, act("key command+s")];

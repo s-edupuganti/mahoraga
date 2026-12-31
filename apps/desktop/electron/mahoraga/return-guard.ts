@@ -355,7 +355,8 @@ function replayEcho(text: string) {
 // Freefall commands.py accepts the press aliases but rejects right clicks
 // on elements. Test the command without comments, keeping the full echo
 // separate for matching the receipt. Decimal blocks run from 0 to 9.
-function raisedElement(command: string) {
+function elementPress(command: string, echo: string) {
+  if (/[\r\n\u2028\u2029]/.test(echo)) return false;
   const verb = /^(?:click|press|key|hotkey|keypress)\b/i.exec(command)?.[0];
   if (!verb) return false;
   const digits = /^#(\p{Nd}{1,6})$/u.exec(strip(command.slice(verb.length)))?.[1];
@@ -396,8 +397,7 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
       const part = event.content[index];
       if (part?.type !== "text" || !part.text.startsWith(echo)) return false;
       const status = part.text.slice(echo.length);
-      if (status === WINDOW_RAISED)
-        return !/[\r\n\u2028\u2029]/.test(echo) && raisedElement(command);
+      if (status === WINDOW_RAISED) return elementPress(command, echo);
       if (confirmed([echo], [part])) return true;
       const suggestions =
         " (ok, its list of suggestions is open now: press the suggestion you want to pick it";
@@ -416,7 +416,7 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
           status,
         );
       if (!report || (verb !== "press" && verb !== "click")) return false;
-      if (/^#\p{Nd}{1,6}$/u.test(args)) return true;
+      if (args.startsWith("#")) return elementPress(command, echo);
       const [, raised, menu] = report;
       return (
         verb === "click" &&

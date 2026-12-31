@@ -175,7 +175,7 @@ export function replayGuard() {
         return ["click:" + (position(command) ?? "*")];
       if (verb === "type" || verb === "open")
         return payloads(args).map((value) =>
-          digest(verb + ":" + (verb === "open" ? value.toLowerCase() : value.normalize("NFC"))),
+          digest(verb + ":" + (verb === "open" ? value.toLowerCase() : value).normalize("NFC")),
         );
       if (verb === "press" || verb === "hold")
         return physicalKeys(verb, args).map((key) => digest("press:" + key));

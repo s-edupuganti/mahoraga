@@ -69,6 +69,31 @@ test("a window receipt cannot acknowledge unrelated, mismatched or mixed evidenc
   }
 });
 
+test("combined element reports require an eligible command and an in-range ID", () => {
+  const menu = "its window came to the front first, its menu closed";
+  const selected = "the file is selected now";
+  const redraw = "the row's look changed after the press";
+  for (const [line, status, held] of [
+    ["right_click #3", menu, true],
+    ["rightclick #٣", selected, true],
+    ["right click #3", redraw, true],
+    ["click #0", selected, true],
+    ["press #١٠٠٠٠١", redraw, true],
+    ["keypress #000000", menu, true],
+    ["key #٣ // choose", menu, false],
+    ["click #١٠٠٠٠٠", selected, false],
+    ["press #000001", redraw, false],
+  ] as const) {
+    const guard = replayGuard();
+    const call = act(line);
+    guard.dispatched(call, "drive");
+    guard.received(result(call, line + " (ok, " + status + ")"), "drive");
+    expect
+      .soft(Boolean(guard.check(undefined, act("click 30 50"), "drive")?.reason), line)
+      .toBe(held);
+  }
+});
+
 test("an element report recognized for replay cannot release the stricter Return guard", () => {
   const guard = returnGuard();
   const call = act("click #2 // choose", "press return");
