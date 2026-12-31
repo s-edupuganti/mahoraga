@@ -237,7 +237,13 @@ test("a page that is back is sent the whole thread once, and then only what chan
   await endReads(store);
   await crash(page);
   const before = page.sent.length;
-  await load(page);
+  // It is there and does not listen yet, so what it was sent now would be lost.
+  page.commit();
+  store.goOn();
+  await endReads(store);
+  expect(page.sent).toHaveLength(before);
+  page.ready();
+  page.finish();
   await endReads(store);
   const states = page.sent
     .slice(before)
