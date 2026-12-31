@@ -27,6 +27,7 @@ const AS_ADMINISTRATOR = "Runs as administrator";
 const ACTS_IN_APP = "Acts in a live app";
 /** Found on the same walk through a command, but nothing that needs undoing. */
 const CAPTURES_SCREEN = "Captures the screen";
+const UNKNOWN_SCRIPT = "Runs a shell script with unknown effects";
 
 /** These undo marks do not by themselves require a fresh approval. */
 const ASKED_ONCE: ReadonlySet<string> = new Set([
@@ -39,6 +40,30 @@ const ASKED_ONCE: ReadonlySet<string> = new Set([
 
 const SHELL_KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
+const STANDARD_INPUT = /^\/dev\/(?:stdin|fd\/0)$/;
+/** A script of which nothing is on the line: `"$(cat steps)"`, `$STEPS`, or the `{}` of `xargs`. */
+const FILLED_IN = /^\s*"?(?:\$[\w@*{}]+|\{\}|%)?"?\s*$/;
+/** `bash|zsh)` in a `case` reads like two commands and is none. */
+const CASE_CHOICE =
+  /(?:\bcase\s[^\n;]{0,200}?\sin|;[;&]&?)\s*\(?[^\s'"`\\$();&|<>]+(?:\s*\|\s*[^\s'"`\\$();&|<>]+)*\s*\)/g;
+/** Nobody nests more shells than this, or gives more texts to them. */
+const TOO_MANY = 20;
+
+/** A shell line and what the commands in it can read. */
+interface Line {
+  readonly text: string;
+  readonly depth: number;
+  /** Whether a command in it can get input. Pi itself gives a line none. */
+  readonly isFed: boolean;
+  /** Whether it has `source <(…)`. */
+  readonly sourcesOutput: boolean;
+  /** Whether it has `eval "$(curl …)"`. */
+  readonly evalsDownload: boolean;
+  /** Whether a filled in script is a heredoc after all, as in `bash -c "$(cat <<'EOF' …)"`. */
+  readonly fillsInHeredoc: boolean;
+  /** What a shell does that takes its commands from its input. */
+  readonly inputReasons: () => Args;
+}
 
 /** Commands that run the command after them, with their options that take a value. */
 const WRAPPERS: Readonly<Record<string, Args>> = {
@@ -48,6 +73,7 @@ const WRAPPERS: Readonly<Record<string, Args>> = {
   timeout: ["-s", "-k"],
   nice: ["-n"],
   exec: ["-a"],
+  busybox: [],
   command: [],
   nohup: [],
   time: [],
@@ -157,7 +183,7 @@ function gitReason(words: Args): string | undefined {
   }
 }
 
-function findReason(args: Args, line: string): string | undefined {
+function findReason(args: Args, line: Line): string | undefined {
   if (args.includes("-delete")) return DELETES_FILES;
   const exec = args.findIndex((arg) => /^-(?:exec|ok)(?:dir)?$/.test(arg));
   return exec === -1 ? undefined : commandReason(args.slice(exec + 1), line);
@@ -201,40 +227,76 @@ function ghReason(args: Args): string | undefined {
   return verb !== undefined && GH_CHANGES.has(verb) ? "Changes something on GitHub" : undefined;
 }
 
-function wrappedReason(name: string, args: Args, line: string): string | undefined {
+function wrappedReason(name: string, args: Args, line: Line): string | undefined {
   if (name === "command" && hasFlag(args, "vV")) return undefined;
   const rest = skipOptions(args, WRAPPERS[name] ?? []);
-  const reason = commandReason(name === "timeout" ? rest.slice(1) : rest, line);
+  const isShell = name === "sudo" && rest.length === 0 && hasFlag(args, "si", "--shell", "--login");
+  const reason = isShell
+    ? shellReason([], line)
+    : commandReason(name === "timeout" ? rest.slice(1) : rest, line);
   return reason ?? (name === "sudo" ? AS_ADMINISTRATOR : undefined);
 }
 
-function screenUseReason(name: string, args: Args, line: string): string | undefined {
-  const use = commandScreenUse(name, args, () => shellTexts(line));
+function screenUseReason(name: string, args: Args, line: Line): string | undefined {
+  const use = commandScreenUse(name, args, () => shellTexts(line.text));
   return use && (use === "acts" ? ACTS_IN_APP : CAPTURES_SCREEN);
 }
 
-function shellReason(args: Args): string | undefined {
+function shellReason(args: Args, line: Line): string | undefined {
   // Options after the script belong to it. Never read or run the file to decide whether to ask.
+  let hasCommands = false;
+  let readsInput = false;
   let syntaxOnly = false;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? "";
-    if (arg === "--" && i + 1 === args.length) return undefined;
-    if (arg === "+n") {
-      syntaxOnly = false;
+  let at = 0;
+  for (; /^[-+]./.test(args[at] ?? "") && args[at] !== "--"; at++) {
+    const option = args[at] ?? "";
+    if (option === "--version" || option === "--help") return undefined;
+    if (option.startsWith("--")) {
+      if (option === "--noexec") syntaxOnly = true;
+      if (option === "--rcfile" || option === "--init-file") at++;
       continue;
     }
-    if (!arg.startsWith("-") || arg === "--") {
-      return syntaxOnly ? undefined : "Runs a shell script with unknown effects";
-    }
-    // Preserve the existing check of visible -c commands even when combined with other flags.
-    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) return joined(bashReasons(args[i + 1] ?? ""));
-    if (arg === "-n" || arg === "--noexec") syntaxOnly = true;
-    if (["-o", "-O", "--rcfile", "--init-file"].includes(arg)) i++;
+    if (option.includes("n")) syntaxOnly = option.startsWith("-");
+    hasCommands ||= /^-.*c/.test(option);
+    readsInput ||= /^-.*s/.test(option);
+    // Each `o` takes the name of an option from the words that follow.
+    at += option.replace(/[^oO]/g, "").length;
   }
-  return undefined;
+  if (args[at] === "-" || args[at] === "--") at++;
+  const script = args[at];
+  // A script that can be read is checked, whatever other options say.
+  if (hasCommands && !FILLED_IN.test(script ?? "")) return joined(bashReasons(script ?? "", line));
+  if (syntaxOnly) return undefined;
+  if (hasCommands) return line.fillsInHeredoc ? joined(line.inputReasons()) : UNKNOWN_SCRIPT;
+  if (!readsInput && script !== undefined && !STANDARD_INPUT.test(script)) return UNKNOWN_SCRIPT;
+  return line.isFed ? joined(line.inputReasons()) : undefined;
 }
 
-function pythonReason(args: Args, line: string): string | undefined {
+/**
+ * What a shell does that takes its commands from a pipe, a file, a heredoc or a string. Text that is
+ * on the line is read. All else is unknown, also when it cannot be told apart.
+ */
+function inputReasons(line: Line): Args {
+  const { text } = line;
+  // The names of files are in here too, but a heredoc ends its lines.
+  const given = shellTexts(text)
+    .slice(shellCommands(text).flat().length)
+    .filter((part) => /\s/.test(part));
+  const reasons = given.flatMap((part) => bashReasons(part, line));
+  const isKnown =
+    given.length > 0 &&
+    given.length < TOO_MANY &&
+    !getsOtherInput(given.reduce((rest, part) => rest.replace(part, () => ""), text)) &&
+    !given.some((part) => shellCommands(part).some(([name]) => FILLED_IN.test(name ?? "")));
+  return isKnown ? reasons : [...reasons, UNKNOWN_SCRIPT];
+}
+
+/** Whether there is a pipe, or a `<` that is no heredoc and no `<<<`. */
+function getsOtherInput(text: string): boolean {
+  return /\||(?<!<)<(?!<)/.test(text.replace(/\|\||<\s*\/dev\/null/g, " "));
+}
+
+function pythonReason(args: Args, { text: line }: Line): string | undefined {
   const inline = optionValue(args, "-c");
   const scripts = inline === undefined && line.includes("<<") ? shellTexts(line) : [inline ?? ""];
   return scripts.some((text) => /\b(?:rmtree|unlink|remove|rmdir|removedirs)\s*\(/.test(text))
@@ -282,13 +344,13 @@ function deploymentReason(name: string, args: Args): string | undefined {
 }
 
 /** `line` is the whole shell line the command is in. */
-function commandReason(words: Args, line: string): string | undefined {
+function commandReason(words: Args, line: Line): string | undefined {
   const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word) && !/^\w+\+?=/.test(word));
   if (start === -1) return undefined;
   const name = (words[start] ?? "").replace(/^.*\//, "");
   const args = words.slice(start + 1);
   if (Object.hasOwn(WRAPPERS, name)) return wrappedReason(name, args, line);
-  if (SHELLS.has(name)) return shellReason(args);
+  if (SHELLS.has(name)) return shellReason(args, line);
   if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) return pythonReason(args, line);
   if (name === "mkfs" || name.startsWith("mkfs.")) return "Overwrites a disk or file";
   switch (name) {
@@ -297,8 +359,18 @@ function commandReason(words: Args, line: string): string | undefined {
     case "unlink":
     case "shred":
       return DELETES_FILES;
-    case "eval":
-      return joined(bashReasons(args.join(" ")));
+    case "eval": {
+      const script = args.join(" ");
+      if (script.trim()) return joined(bashReasons(script, line));
+      // `eval "$(…)"` sets up many tools, so only a download, or text on the line, is judged.
+      if (line.evalsDownload) return UNKNOWN_SCRIPT;
+      return line.fillsInHeredoc ? joined(line.inputReasons()) : undefined;
+    }
+    case "source":
+    case ".":
+      return (args[0] === undefined ? line.sourcesOutput : STANDARD_INPUT.test(args[0]))
+        ? shellReason([], line)
+        : undefined;
     case "git":
       return gitReason(args);
     case "find":
@@ -328,7 +400,7 @@ function commandReason(words: Args, line: string): string | undefined {
       const use = screenUseReason(name, args, line);
       const scripts = args.includes("-e")
         ? args.filter((_, i) => args[i - 1] === "-e")
-        : shellTexts(line);
+        : shellTexts(line.text);
       return scripts.some((text) => /(?:^\s*|\b(?:to|then)\s+|\.)send\b/im.test(text))
         ? joined(use ? [use, SENDS_MESSAGE] : [SENDS_MESSAGE])
         : use;
@@ -375,9 +447,23 @@ function joined(reasons: Args): string | undefined {
   return reasons.length > 0 ? reasons.join("; ") : undefined;
 }
 
-function bashReasons(command: string): Args {
-  const reasons = shellCommands(command).flatMap(
-    (words) => commandReason(words, command)?.split("; ") ?? [],
+/** `outer` is the line that starts this one, as `bash -c` does. */
+function bashReasons(command: string, outer?: Line): Args {
+  const depth = (outer?.depth ?? 0) + 1;
+  if (depth > TOO_MANY) return [UNKNOWN_SCRIPT];
+  const text = command.replace(CASE_CHOICE, (choice) => choice.replace(/\b(?:ba|z|da)?sh\b/g, "*"));
+  let fromInput: Args | undefined;
+  const line: Line = {
+    text,
+    depth,
+    isFed: outer?.isFed || text.includes("<<") || getsOtherInput(text),
+    sourcesOutput: /(?:\bsource|\.)\s+<\(/.test(text),
+    evalsDownload: /\beval\s+"?(?:\$\(|`)\s*(?:curl|wget)\b/.test(text),
+    fillsInHeredoc: /(?:\$\(|`)\s*cat\s*<<(?!<)/.test(text),
+    inputReasons: () => (fromInput ??= inputReasons(line)),
+  };
+  const reasons = shellCommands(text).flatMap(
+    (words) => commandReason(words, line)?.split("; ") ?? [],
   );
   return [...new Set(reasons)];
 }
