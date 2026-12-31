@@ -13,13 +13,14 @@ export interface WorkerInput {
   /** A file in the app, so that the library is looked up there. */
   readonly appFile: string;
   readonly bytes: Uint8Array;
-  /** Only for the test of stopping. */
+  /** Only for the tests: decodes without end, or traps after the library took the picture. */
   readonly forever?: boolean;
+  readonly trapsLater?: boolean;
 }
 export interface WorkerReply {
   readonly library: string;
   readonly memoryBytes: number;
-  /** `null` says that the library refused the picture. */
+  /** `null` says that the library refused to take the picture. */
   readonly image: {
     readonly width: number;
     readonly height: number;

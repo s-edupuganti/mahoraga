@@ -162,6 +162,11 @@ function pin(maxAgeMs = 5_000): ScreenBinding {
   });
 }
 
+/** Time limits that wait for a test to let them pass. Clearing one ends it, as for any timer. */
+const held = new Map<unknown, () => void>();
+const { clearTimeout } = globalThis;
+globalThis.clearTimeout = (timer) => void (held.delete(timer) || clearTimeout(timer));
+
 type Source = Parameters<typeof createDriveObserve>[0];
 /** The real adapter, with one prepared reply in place of a connection to Freefall. */
 function adapter(name: string, decodeJpeg: Source["decodeJpeg"], binding = pin()) {
@@ -180,8 +185,12 @@ function adapter(name: string, decodeJpeg: Source["decodeJpeg"], binding = pin()
   const observe = (signal: AbortSignal) => {
     // The adapter sets its timer before it first waits, so nothing of the app runs meanwhile.
     const { setTimeout } = globalThis;
-    globalThis.setTimeout = ((pass: () => void, ms?: number) =>
-      void limits.push({ ms, pass })) as unknown as typeof setTimeout;
+    globalThis.setTimeout = ((over: () => void, ms?: number) => {
+      const timer = {};
+      held.set(timer, over);
+      limits.push({ ms, pass: () => held.get(timer)?.() });
+      return timer;
+    }) as unknown as typeof setTimeout;
     try {
       return run(binding, signal);
     } finally {
@@ -213,12 +222,13 @@ interface Outcome {
   readonly difference?: number;
 }
 /** How far each picture gets through the adapter and the decoder. */
-export async function outcomes(names: readonly string[]) {
+export async function outcomes(names: readonly string[], extra: { trapsLater?: true } = {}) {
   const found: Record<string, Outcome> = {};
   for (const name of names) {
     let outcome: Outcome = { stage: "adapter", workers: 0 };
     let workers = 0;
-    const decode = createDecodeJpeg(host({ onWorker: () => (workers += 1) }));
+    const input = { appFile, ...extra };
+    const decode = createDecodeJpeg(host({ input, onWorker: () => (workers += 1) }));
     const { observe } = adapter(name, async (...input) => {
       const { result, sizes: buffers } = buffersFor(() => decode(...input));
       const atOnce = !inspect(result).includes("<pending>");
@@ -350,6 +360,7 @@ export async function stopBusy(name: string, change: "cancelled" | "expired" | "
     stoppedAtOnce,
     byCaller,
     limits: limits.map(({ ms }) => ms),
+    limitsLeft: held.size,
     result,
     ...(second ? { secondGoesOn } : {}),
     decodes: await Promise.all(started.map(({ end }) => end)),

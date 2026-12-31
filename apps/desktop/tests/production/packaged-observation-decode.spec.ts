@@ -129,9 +129,17 @@ async function drawAll() {
     ],
   ];
   // Each still ends with an end marker, so the adapter takes it for a whole picture.
+  const atLimit: Picture[] = [
+    [
+      "8192x4096",
+      await sharp({ create: { width: 8192, height: 4096, channels: 3, background: "#369" } })
+        .jpeg()
+        .toBuffer(),
+    ],
+  ];
   const library: Picture[] = [
-    // Exactly at the limit, so it passes the check. There is far too little data for it.
-    ["8192x4096", sized(baseline, 8192, 4096)],
+    // The size of the one above, which decodes. This one has far too little data for it.
+    ["cut-8192x4096", sized(baseline, 8192, 4096)],
     ["cut-progressive", Buffer.concat([before(progressive, progressive.length / 2), EOI])],
     ["cut-last-bytes", Buffer.concat([before(baseline, baseline.length - 12), EOI])],
     ...Array.from({ length: 12 }, (_, index): Picture => {
@@ -148,7 +156,7 @@ async function drawAll() {
   const missed: Picture[] = [
     ["without-last-scan", Buffer.concat([progressive.subarray(0, lastScan), EOI])],
   ];
-  return { good, adapter, check, library, missed };
+  return { good, adapter, check, atLimit, library, missed };
 }
 
 test.describe("decoding a picture of the screen in the package", () => {
@@ -291,10 +299,20 @@ test.describe("decoding a picture of the screen in the package", () => {
     await expectStage(pictures.library, "library", 1);
     // Without the marks the library would have shown each of them, so it is not refused for
     // another fault.
-    for (const [name] of pictures.library.filter(([name]) => name.startsWith("cut")))
-      expect
-        .soft(await inApp("decodeUnchecked", name), name)
-        .toMatchObject({ size: `${WIDTH}x${HEIGHT}` });
+    for (const [name] of pictures.library)
+      expect.soft(await inApp("decodeUnchecked", name), name).toMatchObject({
+        size: name === "cut-8192x4096" ? "8192x4096" : `${WIDTH}x${HEIGHT}`,
+      });
+  });
+
+  test("a whole picture of the largest size allowed decodes", async () => {
+    const [[, end] = []] = await expectStage(pictures.atLimit, "decoded, shown", 1);
+    expect(end?.size).toBe("8192x4096");
+  });
+
+  test("a trap after the library took the picture is a failure, not a refusal", async () => {
+    const { baseline } = await inApp("outcomes", ["baseline"], { trapsLater: true });
+    expect(baseline?.stage).toBe("failed: RuntimeError: a trap after the picture was taken");
   });
 
   test("known gap: a progressive picture without its last scan is shown", async () => {
@@ -337,6 +355,7 @@ test.describe("decoding a picture of the screen in the package", () => {
         ...expected,
         busy: true,
         limits: Array(decoders).fill(3_000),
+        limitsLeft: 0,
         decodes: Array(decoders).fill("cancelled"),
         threads: Array(decoders).fill("ended"),
       });
