@@ -1,3 +1,4 @@
+import { renameSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,12 +14,15 @@ import {
 } from "../../electron/freefall/host";
 import { createFreefallLifecycle } from "../../electron/freefall/lifecycle";
 import { createScreenSetup } from "../../electron/freefall/setup";
+import { PICTURE } from "../helpers/picture";
 
 // What Mahoraga knows of Freefall's two screen permissions. Freefall writes about them when it opens
 // and when it asks for one. What it wrote can be missing, unreadable or older than a picture.
 
 /** A connected Freefall about whose permissions nothing is known. */
 const UNKNOWN = { status: "needs-permission", missing: [] } as const;
+/** One that wrote no to Accessibility. */
+const MISSING = { status: "needs-permission", missing: ["accessibility"] } as const;
 const NONE = { "screen-recording": false, accessibility: false, microphone: false };
 const BOTH = { "screen-recording": true, accessibility: true, microphone: false };
 const allows = (accessibility: boolean): FreefallReadiness => ({
@@ -55,12 +59,19 @@ async function connected(readiness: string | undefined) {
   await writeFile(python, "");
   const write = (text: string) => writeFile(join(support, "readiness.json"), text);
   if (readiness !== undefined) await write(readiness);
-  const mac = { sees: false, looks: 0, now: 0 };
+  const mac = {
+    sees: false,
+    looks: 0,
+    now: 0,
+    look: { mode: "drive", ...PICTURE } as unknown,
+    /** Runs once, right after the companion found the Freefall that answered a look still there. */
+    afterLook: undefined as (() => void) | undefined,
+  };
   const server = createServer((socket) => {
     socket.once("data", (line: Buffer) => {
       const { op } = JSON.parse(line.toString()) as { op: string };
       if (op === "observe") mac.looks += 1;
-      const look = mac.sees ? { value: { mode: "drive" } } : { error: "held" };
+      const look = mac.sees ? { value: mac.look } : { error: "held" };
       socket.end(`${JSON.stringify(op === "tasks" ? { value: [] } : look)}\n`);
     });
   });
@@ -69,12 +80,28 @@ async function connected(readiness: string | undefined) {
   );
   ends.push(() => server.close());
   const refuse = () => Promise.reject(new Error("Nothing here opens or closes Freefall"));
+  const host = createFreefallHost({ home, appPath });
+  const looks = new WeakSet<BrainReply>();
   const companion = new FreefallCompanion({
-    ...createFreefallHost({ home, appPath }),
+    ...host,
+    ask: async (request) => {
+      const reply = await host.ask(request);
+      if (request === "observe") looks.add(reply);
+      return reply;
+    },
+    replacedSince: (reply) => {
+      const gone = host.replacedSince?.(reply) === true;
+      if (!gone && looks.has(reply) && mac.afterLook) {
+        queueMicrotask(mac.afterLook);
+        mac.afterLook = undefined;
+      }
+      return gone;
+    },
     isRunning: () => Promise.resolve(true),
     launch: refuse,
     quit: refuse,
     now: () => mac.now,
+    choices: { ...host.choices, made: () => Promise.resolve(true) },
   });
   const seen: FreefallState["status"][] = [];
   companion.subscribe(({ status }) => seen.push(status));
@@ -84,7 +111,60 @@ async function connected(readiness: string | undefined) {
     mac.now += 2_000;
     return companion.state();
   };
-  return { mac, companion, seen, check, write };
+  return { home, mac, companion, seen, check, write };
+}
+
+const { seq, jpeg } = PICTURE;
+const cut = Buffer.from(jpeg, "base64").subarray(0, -2).toString("base64");
+for (const [name, look] of [
+  ["an empty object", {}],
+  ["an empty list", []],
+  ["a mode only", { mode: "drive" }],
+  ["a picture without its number", { mode: "drive", jpeg }],
+  ["a number without a picture", { mode: "drive", seq }],
+  ["an empty picture", { mode: "drive", seq, jpeg: "" }],
+  ["text in place of a picture", { mode: "drive", seq, jpeg: btoa("no picture") }],
+  ["half a picture", { mode: "drive", seq, jpeg: cut }],
+  ["a list with a picture in it", [PICTURE]],
+] as const) {
+  test(`an answer to a look proves nothing with ${name}`, async () => {
+    const denied = await connected(wrote(false));
+    Object.assign(denied.mac, { sees: true, look });
+    expect(await denied.check()).toEqual(MISSING);
+    expect(await denied.check()).toEqual(MISSING);
+    expect(denied.companion.allowed()).toEqual({ ...NONE, "screen-recording": true });
+
+    const unknown = await connected("");
+    Object.assign(unknown.mac, { sees: true, look });
+    expect(await unknown.check()).toEqual({ status: "starting" });
+    expect(await unknown.check()).toEqual(UNKNOWN);
+
+    // The same Freefall with a picture, so it was the answer that did not count.
+    for (const { mac, check } of [denied, unknown]) {
+      mac.look = PICTURE;
+      expect(await check()).toMatchObject({ status: "ready" });
+    }
+  });
+}
+
+for (const [name, change] of [
+  ["another Freefall took its place", (at: string) => renameSync(`${at}.next`, `${at}.token`)],
+  ["it was gone", (at: string) => rmSync(`${at}.sock`)],
+] as const) {
+  test(`a picture does not make a no old when ${name} before it was accepted`, async () => {
+    const { home, mac, companion, seen, check } = await connected(wrote(false));
+    const at = join(home, ".freefall", "control-8765");
+    await writeFile(`${at}.next`, "b".repeat(32), { mode: 0o600 });
+    mac.sees = true;
+    mac.afterLook = () => {
+      change(at);
+      mac.sees = false;
+    };
+    for (let turn = 0; turn < 3; turn += 1) expect(await check()).toEqual(MISSING);
+    expect(mac.afterLook).toBeUndefined();
+    expect(seen).toEqual(["needs-permission"]);
+    expect(companion.allowed()).toEqual({ ...NONE, "screen-recording": true });
+  });
 }
 
 for (const [name, text] of [
@@ -165,6 +245,10 @@ function standIn() {
     generation: 0,
     looks: 0,
     now: 0,
+    /** Set to hold back the answers to looks that begin from then on. */
+    held: undefined as Promise<void> | undefined,
+    /** Runs once, right after the companion found this Freefall still there. */
+    afterCheck: undefined as (() => void) | undefined,
   };
   const from = new WeakMap<BrainReply, number>();
   const host: FreefallHost = {
@@ -179,16 +263,24 @@ function standIn() {
       save: () => Promise.resolve(),
       runsTasks: () => Promise.resolve(true),
     },
-    ask: (request) => {
-      if (request === "observe") mac.looks += 1;
-      const good = mac.answers && (request === "tasks" || mac.sees);
+    ask: async (request) => {
+      const isLook = request === "observe";
+      if (isLook) mac.looks += 1;
+      const good = mac.answers && (!isLook || mac.sees);
       const reply: BrainReply = good
-        ? { kind: "value", port: mac.port }
+        ? { kind: "value", port: mac.port, ...(isLook ? { picture: true } : {}) }
         : { kind: "error", message: "busy" };
       from.set(reply, mac.generation);
-      return Promise.resolve(reply);
+      if (isLook) await mac.held;
+      return reply;
     },
-    replacedSince: (reply) => from.get(reply) !== mac.generation,
+    replacedSince: (reply) => {
+      if (mac.afterCheck && reply.kind === "error") {
+        queueMicrotask(mac.afterCheck);
+        mac.afterCheck = undefined;
+      }
+      return from.get(reply) !== mac.generation;
+    },
     now: () => mac.now,
   };
   const companion = new FreefallCompanion(host);
@@ -202,8 +294,6 @@ function standIn() {
   };
   return { mac, companion, seen, check };
 }
-
-const MISSING = { status: "needs-permission", missing: ["accessibility"] } as const;
 
 test("a picture makes an older no old, and a refused look afterwards takes nothing back", async () => {
   const { mac, companion, seen, check } = standIn();
@@ -258,6 +348,125 @@ test("a lost connection needs a new picture, and does not make an old no new aga
   expect(await check()).toEqual(UNKNOWN);
   expect(companion.allowed()).toEqual({ ...NONE, "screen-recording": true });
   expect(await check({ sees: true })).toMatchObject({ status: "ready" });
+});
+
+/** Ready by what it wrote, and then seen by a look for its mode, as while Setup is open. */
+async function seenForItsMode() {
+  const freefall = standIn();
+  expect(await freefall.check({ written: allows(true) })).toMatchObject({ status: "ready" });
+  await freefall.companion.refreshMode();
+  expect(freefall.mac.looks).toBe(1);
+  return freefall;
+}
+
+test("a picture taken for the mode counts for the connection too", async () => {
+  const { mac, seen, check } = await seenForItsMode();
+  for (let turn = 0; turn < 4; turn += 1)
+    expect(await check({ written: undefined, sees: false })).toMatchObject({ status: "ready" });
+  expect(seen).toEqual(["ready"]);
+  expect(mac.looks).toBe(1);
+});
+
+for (const [name, changes] of [
+  ["a Freefall on another port", { port: 8766 }],
+  ["one in its place on the same port", { generation: 1 }],
+] as const) {
+  test(`a picture taken for the mode does not speak for ${name}`, async () => {
+    const { check } = await seenForItsMode();
+    expect(await check({ ...changes, written: undefined, sees: false })).toEqual({
+      status: "starting",
+    });
+    expect(await check()).toEqual(UNKNOWN);
+  });
+}
+
+test("a new no ends what a picture taken for the mode has shown", async () => {
+  const { companion, check } = await seenForItsMode();
+  expect(await check({ written: allows(false), sees: false })).toEqual(MISSING);
+  // What it wrote is lost, and what counted before does not come back.
+  await check({ written: undefined });
+  expect(await check()).toEqual(UNKNOWN);
+  expect(companion.allowed()).toEqual(NONE);
+});
+
+for (const [name, late] of [
+  ["before the look", false],
+  ["during the look", true],
+] as const) {
+  test(`a no written ${name} for the mode is ${late ? "newer than its picture" : "old"}`, async () => {
+    const { mac, companion, check } = standIn();
+    await check({ written: allows(true) });
+    if (!late) mac.written = allows(false);
+    let answer = () => {};
+    mac.held = new Promise((done) => (answer = done));
+    const look = companion.refreshMode();
+    mac.held = undefined;
+    if (late) mac.written = allows(false);
+    answer();
+    await look;
+    const after = await check({ sees: false });
+    if (late) expect(after).toEqual(MISSING);
+    else expect(after).toMatchObject({ status: "ready" });
+  });
+}
+
+for (const [name, changes, counts] of [
+  ["the same Freefall", {}, true],
+  ["one that is no longer there", { generation: 1 }, false],
+] as const) {
+  test(`a picture that a newer look for the mode overtook counts for ${name}: ${counts}`, async () => {
+    const { mac, companion, check } = standIn();
+    await check({ written: allows(true) });
+    let answer = () => {};
+    mac.held = new Promise((done) => (answer = done));
+    const overtaken = companion.refreshMode();
+    Object.assign(mac, { held: undefined, sees: false });
+    await companion.refreshMode({ force: true });
+    Object.assign(mac, changes);
+    answer();
+    await overtaken;
+    mac.written = undefined;
+    await check();
+    const after = await check();
+    if (counts) expect(after).toMatchObject({ status: "ready" });
+    else expect(after).toEqual(UNKNOWN);
+  });
+}
+
+test("a refused look does not outweigh a picture that came while it was waiting", async () => {
+  const { mac, companion, seen, check } = standIn();
+  await check({ written: allows(true) });
+  let refuse = () => {};
+  Object.assign(mac, { written: allows(false), sees: false });
+  mac.held = new Promise((done) => (refuse = done));
+  const refused = companion.check();
+  await expect.poll(() => mac.looks).toBe(1);
+  Object.assign(mac, { held: undefined, sees: true });
+  await companion.refreshMode();
+  refuse();
+  await refused;
+  expect(companion.state()).toMatchObject({ status: "ready" });
+  expect(seen).toEqual(["ready"]);
+});
+
+for (const [name, changes] of [
+  ["on another port", { port: 8766 }],
+  ["in its place on the same port", { generation: 1 }],
+] as const) {
+  test(`the silence of one Freefall does not count for the next one ${name}`, async () => {
+    const { check } = standIn();
+    expect(await check({ written: undefined, sees: false })).toEqual({ status: "starting" });
+    expect(await check(changes)).toEqual({ status: "starting" });
+    expect(await check()).toEqual(UNKNOWN);
+  });
+}
+
+test("the silence of a Freefall that was replaced before it was accepted does not count", async () => {
+  const { mac, check } = standIn();
+  mac.afterCheck = () => (mac.generation += 1);
+  expect(await check({ written: undefined, sees: false })).toEqual({ status: "stopped" });
+  expect(await check()).toEqual({ status: "starting" });
+  expect(await check()).toEqual(UNKNOWN);
 });
 
 test("a clock that is set back does not keep an old yes", async () => {

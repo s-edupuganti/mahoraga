@@ -21,16 +21,24 @@ const UNSAID_MS = 2_000;
 /** Freefall allows its own brain 25 seconds to start. */
 const START_GRACE_MS = 40_000;
 
+/** How long the Freefall at one address has said nothing about its permissions. */
+interface Silence {
+  readonly since: number;
+  readonly port: number;
+  readonly replaced?: () => boolean;
+}
+
+/** What one check or look found. It counts only once its result is accepted. */
 interface PendingProbe {
   readonly checksAtStart: number;
   /** Last mode look when the first newer applied check began. */
   through?: number;
   /** Only a tasks answer that survives the final check proves setup. */
   answered?: boolean;
-  /** A picture came, which needs both permissions. */
-  pictured?: boolean;
+  /** A picture came, which needs both permissions, and what Freefall had written before it. */
+  pictured?: { readonly after: FreefallReadiness | undefined };
   /** Neither Freefall's writing nor a picture said anything about its permissions. */
-  unsaid?: boolean;
+  silence?: Silence;
   /** A retired listener cannot prove readiness or failure. */
   replaced?: () => boolean;
 }
@@ -75,7 +83,7 @@ export class FreefallCompanion implements ScreenCompanion {
   private pictured = false;
   /** What Freefall had written before a picture proved it wrong: only old, until it writes again. */
   private outdated: FreefallReadiness | undefined;
-  private unsaidSince: number | undefined;
+  private silence: Silence | undefined;
 
   constructor(private readonly host: FreefallHost) {}
 
@@ -237,6 +245,7 @@ export class FreefallCompanion implements ScreenCompanion {
     this.modePendingAt = now;
     const look = ++this.modeLook;
     const probe = this.beginProbe();
+    const written = this.host.readReadiness();
     let reply: BrainReply;
     try {
       reply = await this.host.ask("observe");
@@ -246,6 +255,8 @@ export class FreefallCompanion implements ScreenCompanion {
       if (look === this.modeLook) this.modePendingAt = undefined;
       this.retireReplacedReady();
     }
+    // Whatever becomes of the mode, a picture counts for the connection it was taken on.
+    if (state === this.current && hasPicture(reply, port)) this.believePicture(written);
     if (look !== this.modeLook || (reply.kind === "replaced" && probe.through !== undefined)) {
       // A newer mode read supersedes this look even before the next readiness check.
       if (reply.kind === "replaced") this.dropOldMode(state, look);
@@ -336,8 +347,8 @@ export class FreefallCompanion implements ScreenCompanion {
         this.startDelays = [];
       }
       this.set(next, probe.replaced, reconnected);
-      if (next.status === "ready") this.pictured ||= probe.pictured === true;
-      if (!probe.unsaid) this.unsaidSince = undefined;
+      if (next.status === "ready" && probe.pictured) this.believePicture(probe.pictured.after);
+      this.silence = probe.silence;
     } finally {
       this.pending.delete(probe);
       this.checking -= 1;
@@ -397,28 +408,30 @@ export class FreefallCompanion implements ScreenCompanion {
       // During startup the listener can still belong to the previous copy.
       // Wait for any required frame check before counting it as running.
       const written = this.host.readReadiness();
-      const unsaid = written === undefined || written === this.outdated;
-      const missing = unsaid ? [] : notAllowed(written);
-      const sure = unsaid ? this.pictured && this.isReadyOn(brain.port) : missing.length === 0;
+      const missing = () => (written === this.outdated ? [] : notAllowed(written));
+      const sure = () =>
+        written === undefined || written === this.outdated
+          ? this.pictured && this.isReadyOn(brain.port)
+          : missing().length === 0;
+      const settled = sure();
       if (probe.replaced()) return replaced();
-      if (sure || this.current.status !== "starting") this.seenRunning = true;
+      if (settled || this.current.status !== "starting") this.seenRunning = true;
       // Freefall writes about its permissions only when it opens or gets a request, so one granted
       // since then shows first as a screen it can read. A picture also settles what cannot be read.
-      if (!sure) {
+      if (!settled) {
         frame = await this.host.ask("observe");
         if (frame.kind === "replaced" || probe.replaced()) return replaced();
         if (outdated()) return undefined;
         this.seenRunning = true;
       }
       probe.answered = true;
-      if (frame && (frame.kind !== "value" || frame.port !== brain.port)) {
-        if (missing.length > 0) return { status: "needs-permission", missing };
-        probe.unsaid = true;
-        return this.unproven(brain.port);
-      }
-      if (frame) {
-        probe.pictured = true;
-        if (missing.length > 0) this.outdated = written;
+      if (frame && hasPicture(frame, brain.port)) {
+        probe.pictured = { after: written };
+      } else if (frame && !sure()) {
+        // Asked again, as another look can have brought a picture while this one was waiting.
+        const lacks = missing();
+        if (lacks.length > 0) return { status: "needs-permission", missing: lacks };
+        return this.unproven(brain.port, probe);
       }
       return {
         status: "ready",
@@ -495,11 +508,21 @@ export class FreefallCompanion implements ScreenCompanion {
     return this.current.status === "ready" && this.current.port === port && !this.readyReplaced?.();
   }
 
+  /** An accepted picture of the Freefall that is ready now, and what was written before it. */
+  private believePicture(after: FreefallReadiness | undefined): void {
+    this.pictured = true;
+    if (notAllowed(after).length > 0) this.outdated = after;
+  }
+
   /** Nothing current is written, and no picture came. What was known stands in for one check. */
-  private unproven(port: number): FreefallState {
+  private unproven(port: number, probe: PendingProbe): FreefallState {
     const now = this.host.now();
-    this.unsaidSince ??= now;
-    const silent = now - this.unsaidSince;
+    const before = this.silence;
+    probe.silence =
+      before?.port === port && !before.replaced?.()
+        ? before
+        : { since: now, port, replaced: probe.replaced };
+    const silent = now - probe.silence.since;
     if (silent >= 0 && silent < UNSAID_MS) {
       const known = this.isReadyOn(port) || this.current.status === "needs-permission";
       return known ? this.current : { status: "starting" };
@@ -519,6 +542,11 @@ export class FreefallCompanion implements ScreenCompanion {
     }
     return { status: "starting" };
   }
+}
+
+/** Whether a look brought a picture from the Freefall on this port. */
+function hasPicture(reply: BrainReply, port: number): boolean {
+  return reply.kind === "value" && reply.port === port && reply.picture === true;
 }
 
 /** The permissions Freefall wrote it does not have, of the two that it needs for the screen. */
