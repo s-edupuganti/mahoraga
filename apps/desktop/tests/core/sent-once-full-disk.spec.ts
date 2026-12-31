@@ -11,6 +11,7 @@ import {
   launchDesktop,
   makeWorkspace,
   seedAgentDir,
+  runOrchestrationRuntimeTool,
   selectSession,
   stubNextOpenDialog,
   writeTinyPng,
@@ -66,12 +67,13 @@ async function smallDisk() {
 }
 
 /** A thread in which one message was answered, with everything the app saves on a small disk. */
-async function openThread(extension?: string) {
+async function openThread(extension?: string, otherProject?: string) {
   const disk = await smallDisk();
   const userDataDir = join(disk.at, "app");
   const agentDir = join(userDataDir, "agent");
   await mkdir(userDataDir);
   const workspace = await makeWorkspace("sent-once-full-disk");
+  const workspaces = [workspace, ...(otherProject ? [await makeWorkspace(otherProject)] : [])];
   let whenAsked = async (): Promise<number> => LONG;
   const server = await startScriptedOpenAiServer(async ({ toolNames }) => {
     if (!toolNames.includes("bash")) return { text: "Thread title" };
@@ -103,7 +105,7 @@ async function openThread(extension?: string) {
   const launch = () =>
     launchDesktop(userDataDir, {
       agentDir,
-      initialWorkspaces: [workspace],
+      initialWorkspaces: workspaces,
       scrubProviderEnv: true,
       testMode: "background",
     });
@@ -114,10 +116,12 @@ async function openThread(extension?: string) {
   return {
     disk,
     rows: sentRows,
+    app: () => app,
     window: () => window,
     box,
-    /** A file on the disk with room, for an extension to look at. */
-    signal: join(workspace, "go"),
+    /** For the extension of `holds`. */
+    hold: () => writeFile(join(workspace, "hold"), ""),
+    goOn: () => writeFile(join(workspace, "go"), ""),
     /** How often the model was asked, and what it was told of the person's messages the last time. */
     asked: () => asked().length,
     told: () =>
@@ -161,13 +165,12 @@ async function openThread(extension?: string) {
       await expect(window.locator(".composer-attachment")).toHaveCount(2);
       await expect(sentRows()).toHaveText(rows.map((row) => new RegExp(`${row}$`)));
     },
-    /** Lets nobody add to the thread's file, or lets them again. */
+    /** Lets nobody add to the files of the threads, or lets them again. */
     allowMessages: async (allowed: boolean) => {
       const sessions = join(agentDir, "sessions");
       const files = await readdir(sessions, { recursive: true });
-      const [file, ...others] = files.filter((name) => name.endsWith(".jsonl"));
-      expect(others).toEqual([]);
-      await chmod(join(sessions, file!), allowed ? 0o644 : 0o444);
+      for (const file of files.filter((name) => name.endsWith(".jsonl")))
+        await chmod(join(sessions, file), allowed ? 0o644 : 0o444);
     },
     forceQuit: async () => {
       const process = app.electronApp.process();
@@ -415,32 +418,35 @@ test("of two messages with the same words at once, one is sent and the other sta
   }
 });
 
+/** An extension that forbids Pi to leave a message, and holds one moment until there is a file. */
+const holds = (moment: "before_agent_start" | "agent_settled") => `
+  const { existsSync } = require("node:fs");
+  module.exports = (pi) => {
+    pi.on("session_before_tree", () => ({ cancel: true }));
+    pi.on("${moment}", async (_event, { cwd }) => {
+      while (existsSync(cwd + "/hold") && !existsSync(cwd + "/go"))
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  };
+`;
+
 test("a message that was not sent comes back beside what was typed since", async () => {
   test.skip(process.platform !== "darwin", "Uses a small disk image");
-  // It holds the second message until there is a file, and forbids Pi to leave a message.
-  const thread = await openThread(`
-    const { existsSync } = require("node:fs");
-    module.exports = (pi) => {
-      pi.on("session_before_tree", () => ({ cancel: true }));
-      pi.on("before_agent_start", async ({ prompt }, { cwd }) => {
-        while (prompt.includes("Second") && !existsSync(cwd + "/go"))
-          await new Promise((resolve) => setTimeout(resolve, 20));
-      });
-    };
-  `);
+  const thread = await openThread(holds("before_agent_start"));
   try {
     const attached = () => thread.window().locator(".composer-attachment");
     await thread.askFirst();
     await thread.attach();
     await thread.box().fill("Second");
     await thread.allowMessages(false);
+    await thread.hold();
     await thread.box().press("Enter");
     await expect(thread.box()).toHaveValue("");
     await expect(attached()).toHaveCount(0);
     await thread.attach();
     await thread.box().fill("Later");
     await thread.boxIsSaved("Later");
-    await writeFile(thread.signal, "");
+    await thread.goOn();
     await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
     await expect(thread.box()).toHaveValue("Second\n\nLater");
     await expect(attached()).toHaveCount(4);
@@ -459,6 +465,123 @@ test("a message that was not sent comes back beside what was typed since", async
     await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
     expect(thread.asked()).toBe(2);
     expect(thread.told()).toEqual(["First", "Second"]);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("a waiting message that could not be saved is shown only where it waits, until it is sent", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread(holds("agent_settled"));
+  const waiting = () => thread.window().getByTestId("queued-composer-message");
+  try {
+    await thread.askFirst();
+    // The app shows the turn as running until the extension is done with its end.
+    await thread.hold();
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    await thread.box().fill("Third");
+    await thread.box().press("Enter");
+    await expect(waiting()).toContainText("Third");
+    await thread.allowMessages(false);
+    await thread.goOn();
+    await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expect(waiting()).toContainText("Third");
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
+    expect(thread.asked()).toBe(2);
+
+    await thread.allowMessages(true);
+    await thread.box().fill("Next");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 4.");
+    await expect(waiting()).toHaveCount(0);
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/, /Next$/, /Third$/]);
+    await idle(thread.window());
+    await thread.quit();
+    await thread.start();
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/, /Next$/, /Third$/]);
+    expect(thread.asked()).toBe(4);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("a message that was not sent comes back to its own thread when another one is open", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread(holds("before_agent_start"));
+  const attached = () => thread.window().locator(".composer-attachment");
+  const expectBoth = async () => {
+    await expect(thread.box()).toHaveValue("Other");
+    await expect(attached()).toHaveCount(0);
+    await selectSession(thread.window(), THREAD);
+    await expect(thread.box()).toHaveValue("Second\n\nLater");
+    await expect(attached()).toHaveCount(4);
+    await expect(thread.rows()).toHaveText([/First$/]);
+  };
+  try {
+    await thread.askFirst();
+    await createNamedThread(thread.window(), "Other thread");
+    await thread.box().fill("Other");
+    await thread.boxIsSaved("Other");
+    await selectSession(thread.window(), THREAD);
+    await thread.attach();
+    await thread.box().fill("Second");
+    await thread.allowMessages(false);
+    await thread.hold();
+    await thread.box().press("Enter");
+    await expect(thread.box()).toHaveValue("");
+    await thread.attach();
+    await thread.box().fill("Later");
+    await selectSession(thread.window(), "Other thread");
+    await thread.goOn();
+    await thread.boxIsSaved("Second\n\nLater");
+    await expectBoth();
+    await expect(thread.window().getByTestId("transcript")).toContainText("EACCES");
+
+    await thread.allowMessages(true);
+    await selectSession(thread.window(), "Other thread");
+    await thread.quit();
+    await thread.start();
+    await selectSession(thread.window(), "Other thread");
+    await expectBoth();
+    expect(thread.asked()).toBe(1);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("a thread shows what went wrong after it got a message from another project", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread(undefined, "other-project");
+  try {
+    await createNamedThread(thread.window(), "Sender", { workspaceName: "other-project" });
+    const from = await getDesktopState(thread.window());
+    await createNamedThread(thread.window(), THREAD, { workspaceName: "sent-once-full-disk" });
+    const to = await getDesktopState(thread.window());
+    await thread.box().fill("First");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 1.");
+    await idle(thread.window());
+    thread.whenAsked(async () => {
+      thread.disk.fill();
+      return LONG;
+    });
+    const result = await runOrchestrationRuntimeTool(thread.app(), {
+      toolName: "send_message_to_thread",
+      sessionRef: { workspaceId: from.selectedWorkspaceId, sessionId: from.selectedSessionId },
+      params: { thread_id: `${to.selectedWorkspaceId}:${to.selectedSessionId}`, message: "Second" },
+    });
+    // The other agent must not send it again.
+    expect(result.details?.error).toBeUndefined();
+    expect(thread.asked()).toBe(2);
+    await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    await expect(thread.rows()).toHaveCount(2);
+    // Opening a thread takes the banner away, and what went wrong is still there to read.
+    await selectSession(thread.window(), "Sender");
+    await selectSession(thread.window(), THREAD);
+    await expect(thread.window().getByTestId("transcript")).toContainText("ENOSPC");
   } finally {
     await thread.close();
   }

@@ -846,8 +846,11 @@ async function deliverBackgroundInstruction(
     // A caller that reports the failure and may retry must not leave an undelivered row.
     // A scheduled run keeps it, labelled with the run's error.
     if (!options.rollbackOnError) throw error;
-    // It must not retry this one. The thread it went to shows what went wrong.
-    if (isMessageSent(error)) return optimisticMessageId;
+    if (isMessageSent(error)) {
+      // It must not retry this one. The thread it went to shows what went wrong.
+      await store.withSessionError(sessionRef, error);
+      return optimisticMessageId;
+    }
     const transcript = store.conversationState.transcriptCache.get(key) ?? [];
     store.conversationState.transcriptCache.set(
       key,
