@@ -12,7 +12,7 @@ const READY = "Ready. Your chats can use the screen.";
 /** Mahoraga asks an open Freefall for its mode every 15 seconds. */
 const NEXT_LOOK = { timeout: 25_000 };
 
-/** Opens setup with a Freefall that has said it is in Drive. */
+/** Opens setup with a connected Freefall that says it is in Drive. */
 async function openInDrive() {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
@@ -58,16 +58,19 @@ async function openInDrive() {
   }, desktopIpc.getScreenSetup);
   const reads = () => main.evaluate((seen) => seen.reads);
   const mode = setup.getByTestId("setup-drive");
+  const badge = mode.getByRole("status");
   const step = (label: string) => setup.getByRole("img", { name: label, exact: true });
-  await expect(mode.getByRole("status")).toHaveText("Drive is on", { timeout: 20_000 });
-  await expect(setup.getByText(READY)).toBeVisible();
-  await expect(step("Step 3, done")).toBeVisible();
   return {
     setup,
-    badge: mode.getByRole("status"),
+    badge,
     step,
     use: (name: string) => mode.getByRole("button", { name }),
-    /** Answers each look from now on with this, until setup has shown what came of the next one. */
+    confirmDrive: async () => {
+      await expect(badge).toHaveText("Drive is on", { timeout: 20_000 });
+      await expect(setup.getByText(READY)).toBeVisible();
+      await expect(step("Step 3, done")).toBeVisible();
+    },
+    /** Answers every look with this from now on. Setup must show the first, and do no more. */
     answerNextLook: async (next: object) => {
       answer = next;
       const before = looks();
@@ -75,16 +78,14 @@ async function openInDrive() {
       // Setup reads again only after it showed the read before.
       const read = await reads();
       await expect.poll(reads).toBeGreaterThanOrEqual(read + 2);
-      // Freefall takes a picture for each look, so a lost mode must not bring more of them.
-      expect(looks()).toBe(before + 1);
-    },
-    /** Nobody clicked, so nothing was opened, restarted, saved, asked for or done on the screen. */
-    expectUntouched: async () => {
+      // Nobody clicked, so nothing was opened, restarted, saved, asked for or done on the screen.
       expect(existsSync(freefall.opened)).toBe(false);
       expect(await freefall.settings()).toEqual({});
       expect(await main.evaluate((seen) => seen.links)).toEqual([]);
       expect(await freefall.toolPorts()).toEqual([]);
       expect([...new Set(asked)].sort()).toEqual(["observe", "tasks"]);
+      // Freefall takes a picture for each look, so a lost mode must not bring more of them.
+      expect(looks()).toBe(before + 1);
     },
     close: async () => {
       await harness.close();
@@ -102,6 +103,7 @@ for (const [what, lost] of [
     const app = await openInDrive();
     const { setup, badge, step, use } = app;
     try {
+      await app.confirmDrive();
       await app.answerNextLook(lost);
       // Whether setup may still say Drive and Ready here is open (#382), so this claims neither.
       await expect(setup.getByText(/^(Background|Guide) is on$/)).toHaveCount(0);
@@ -114,7 +116,6 @@ for (const [what, lost] of [
       await expect(setup.getByText(READY)).toBeVisible();
       await expect(step("Step 3, done")).toBeVisible();
       await expect(use("Turn on Drive")).toBeEnabled();
-      await app.expectUntouched();
     } finally {
       await app.close();
     }
@@ -126,6 +127,7 @@ test("setup follows a Freefall that leaves Drive for practice, and then for Guid
   const app = await openInDrive();
   const { setup, badge, step, use } = app;
   try {
+    await app.confirmDrive();
     await app.answerNextLook({ value: { mode: "dry-run" } });
     await expect(setup.getByText(/^Freefall is in practice mode/)).toBeVisible();
     await expect(badge).toHaveText("");
@@ -140,7 +142,6 @@ test("setup follows a Freefall that leaves Drive for practice, and then for Guid
     await expect(step("Step 3, done")).toBeVisible();
     await expect(use("Turn on Drive")).toBeEnabled();
     await expect(use("Use Background")).toBeEnabled();
-    await app.expectUntouched();
   } finally {
     await app.close();
   }
