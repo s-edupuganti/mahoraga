@@ -11,6 +11,7 @@ import fs, {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver";
 import { OpenRuns, openRunPath } from "../dist/open-runs.js";
+import { buildOwnLease, sessionLeasePath } from "../dist/session-lease.js";
 import { openDriver, threadNames } from "./fixtures/unfinished-threads.mts";
 
 const LOST =
@@ -239,6 +241,55 @@ await test(
   },
 );
 
+await test("a thread that is lost while it is reopened never starts", LAUNCH, async (t) => {
+  const { open } = fsPromises;
+  const taken = { pid: process.pid, hostname: "h", machineId: "this-mac", token: "other-app" };
+  for (const [name, marked, change, refusal] of [
+    ["taken over", false, "lease", { code: "SESSION_LEASED" }],
+    ["taken over, with a lost step", true, "lease", { code: "SESSION_LEASED" }],
+    ["another thread's file", false, "file", /belongs to another chat now/],
+    ["another thread's file, with a lost step", true, "file", /belongs to another chat now/],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const app = openDriver(mkdtempSync(join(tmpdir(), "pi-reopen-")));
+      const ref = await app.create("finished");
+      await app.driver.sendUserMessage(ref, { text: "finished" });
+      const file = (await app.driver.getSessionFilePath(ref))!;
+      await app.driver.closeSession(ref);
+      if (marked) {
+        const leaf = SessionManager.open(file).getLeafId();
+        const mark = { pid: 999_999, machineId: "this-mac", owner: "gone", leaf };
+        writeFileSync(openRunPath(file), JSON.stringify({ ...mark, session: ref.sessionId }));
+      }
+      const started = app.runtimes();
+      let now = "";
+      const lease = JSON.stringify(buildOwnLease(taken, Date.now()));
+      t.mock.method(fsPromises, "open", (async (...args: Parameters<typeof open>) => {
+        const handle = await open(...args);
+        if (args[0] === file && !now) {
+          if (change === "lease") writeFileSync(sessionLeasePath(file), lease);
+          else writeFileSync(file, readFileSync(file, "utf8").replace(ref.sessionId, "another"));
+          now = readFileSync(file, "utf8");
+        }
+        return handle;
+      }) as typeof open);
+      syncBuiltinESMExports();
+      t.after(() => {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      });
+      await assert.rejects(app.driver.openSession(ref), refusal);
+      assert.ok(now, "it happened");
+      assert.equal(app.runtimes(), started, "no runtime was started");
+      assert.equal(readFileSync(file, "utf8"), now, "nothing was written to it");
+      assert.equal(existsSync(openRunPath(file)), marked);
+      if (change === "lease") {
+        assert.equal(readFileSync(sessionLeasePath(file), "utf8"), lease, "it stays the other's");
+      }
+    });
+  }
+});
+
 await test("the app killed after every single write of a run", LAUNCH, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-every-write-"));
   const app = openDriver(root);
@@ -277,8 +328,9 @@ await test("the app killed after every single write of a run", LAUNCH, async (t)
   assert.ok(moments.length > 15, `${moments.length} writes`);
   assert.equal(existsSync(openRunPath(watched)), false);
 
+  const self = { pid: 1, hostname: "", machineId: "this-mac", token: "later" };
   const later = new OpenRuns({
-    identity: async () => ({ pid: 1, hostname: "", machineId: "this-mac" }),
+    identity: async () => self,
     isPidAlive: () => false,
   });
   const messages = (thread: SessionManager) => thread.buildSessionContext().messages;
@@ -291,14 +343,15 @@ await test("the app killed after every single write of a run", LAUNCH, async (t)
       timestamp: 0,
     }));
     assert.equal(readFileSync(file, "utf8"), saved, "reading saves nothing");
-    const opened = messages(await later.settle(file));
+    writeFileSync(sessionLeasePath(file), JSON.stringify(buildOwnLease(self, 0)));
+    const opened = messages(await later.settle(file, ref.sessionId));
     assert.deepEqual(
       opened.map((message) => ({ ...message, timestamp: 0 })),
       reading,
     );
     const now = readFileSync(file, "utf8");
     assert.ok(now.startsWith(saved), "the file only grows");
-    await later.settle(file);
+    await later.settle(file, ref.sessionId);
     assert.equal(readFileSync(file, "utf8"), now, "opening it again adds nothing");
 
     // Right after an entry its mark is one behind for a moment. Then nothing may be said.

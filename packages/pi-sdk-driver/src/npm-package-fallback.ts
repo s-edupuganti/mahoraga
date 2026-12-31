@@ -11,6 +11,8 @@ import {
   type CreateAgentSessionRuntimeResult,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { fillGaps } from "./session-history.js";
+import { keepUnsavedEntries, type SessionHolder } from "./session-saving.js";
 
 export type PiResourceLoaderOptions = NonNullable<
   CreateAgentSessionServicesOptions["resourceLoaderOptions"]
@@ -20,6 +22,8 @@ export type PiResourceLoaderOptions = NonNullable<
 export type PiModelInfo = NonNullable<CreateAgentSessionOptions["model"]>;
 
 export interface PiCreateAgentSessionOptions extends CreateAgentSessionOptions {
+  /** Asked before anything that could not be saved at once is added to a session's file. */
+  readonly sessionHolder?: SessionHolder;
   readonly resourceLoaderOptions?: PiResourceLoaderOptions;
   /** Extension flag values, applied by pi once the services load the extensions that registered them. */
   readonly extensionFlagValues?: CreateAgentSessionServicesOptions["extensionFlagValues"];
@@ -127,6 +131,9 @@ async function createAgentSessionResultWithNpmFallback(
   sessionManager: SessionManager,
   options?: PiCreateAgentSessionOptions,
 ): Promise<CreateAgentSessionRuntimeResult> {
+  // Here every session passes, also those that Pi opens itself.
+  fillGaps(sessionManager);
+  keepUnsavedEntries(sessionManager, options?.sessionHolder);
   const services = await createAgentSessionServicesWithNpmFallback(cwd, agentDir, options);
   const model = options?.model ?? options?.resolveInitialModel?.(services.modelRuntime);
   return {

@@ -153,15 +153,19 @@ export async function readLeaseSnapshot(leasePath: string): Promise<LeaseSnapsho
 }
 
 /** Who holds a session right now, for a check that must not wait. */
-export function leaseHeldBy(sessionFile: string, self: LeaseIdentity): "us" | "other" | "nobody" {
+export function leaseHeldBy(
+  sessionFile: string,
+  self: LeaseIdentity,
+): "us" | "nobody" | "unknown" | LeaseInfo {
   let raw: string;
   try {
     raw = readFileSync(sessionLeasePath(sessionFile), "utf8");
   } catch (error) {
-    return isMissingFileError(error) ? "nobody" : "other";
+    return isMissingFileError(error) ? "nobody" : "unknown";
   }
   const info = parseLeaseInfo(raw);
-  return info && isSameHolder(info, self) ? "us" : "other";
+  if (!info) return "unknown";
+  return isSameHolder(info, self) ? "us" : info;
 }
 
 function parseLeaseInfo(raw: string): LeaseInfo | undefined {

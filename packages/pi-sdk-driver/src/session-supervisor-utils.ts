@@ -34,6 +34,7 @@ import {
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
 import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./open-runs.js";
+import { resultInText } from "./session-history.js";
 
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
 const FILE_ATTACHMENT_BLOCK_END = "</pi-gui-file-attachments>";
@@ -567,6 +568,8 @@ function displaySourcesFromSession(
       const item = transcriptItemFromPinEntry(entry);
       return item.kind === "custom" ? [{ kind: "card", item }] : [];
     }
+    const result = resultInText(entry);
+    if (result) return [{ kind: "message", message: { ...result, id: entry.id } }];
     // A retained range can contain older compactions. Only the latest one,
     // which Pi places first, contributes a summary (matching Pi's projection).
     if (entry.type === "compaction" && index > 0) return [];
@@ -726,11 +729,11 @@ function messageCreatedAt(message: Record<string, unknown>, fallback: string): s
   return fallback;
 }
 
-function stepNow(ended: ReturnType<StepsUnderWay["get"]>) {
-  if (!ended) return { status: "running" as const };
+function stepNow(outcome: NonNullable<ReturnType<StepsUnderWay["get"]>>["outcome"]) {
+  if (!outcome) return { status: "running" as const };
   return {
-    status: ended.isError ? ("error" as const) : ("success" as const),
-    output: persistedToolOutput(ended.result),
+    status: outcome.isError ? ("error" as const) : ("success" as const),
+    output: persistedToolOutput(outcome.result),
   };
 }
 
@@ -750,6 +753,7 @@ function appendToolCalls(
     if (!isRecord(part) || part.type !== "toolCall" || typeof part.id !== "string") {
       continue;
     }
+    const now = underWay?.get(part.id);
     toolIndexByCallId.set(part.id, transcript.length);
     transcript.push({
       kind: "tool",
@@ -757,9 +761,7 @@ function appendToolCalls(
       callId: part.id,
       toolName: typeof part.name === "string" ? part.name : "tool",
       // Replaced by the call's result, which every finished step has.
-      ...(underWay?.has(part.id)
-        ? stepNow(underWay.get(part.id))
-        : { status: "error" as const, output: UNREPORTED_OUTPUT }),
+      ...(now ? stepNow(now.outcome) : { status: "error" as const, output: UNREPORTED_OUTPUT }),
       ...(part.arguments !== undefined ? { input: part.arguments } : {}),
       createdAt,
     });

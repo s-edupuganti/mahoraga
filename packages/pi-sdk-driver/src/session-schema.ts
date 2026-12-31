@@ -1,4 +1,5 @@
 import type { SessionSchemaInfo } from "@pi-gui/session-driver";
+import { readSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
 
@@ -33,6 +34,12 @@ export function buildSessionSchemaInfo(fileSchemaVersion: number | undefined): S
   };
 }
 
+/**
+ * A session header is a single small JSON object on the first line; one bounded read covers it
+ * without parsing the rest of the file.
+ */
+const HEADER_BYTES = 16 * 1024;
+
 /** Extract the schema version from a parsed session header line. */
 export function schemaVersionFromHeaderLine(line: string): number | undefined {
   let parsed: unknown;
@@ -52,6 +59,17 @@ export function schemaVersionFromHeaderLine(line: string): number | undefined {
   return typeof header.version === "number" ? header.version : 1;
 }
 
+/** The ID in the header of an open session file, for a check that must not wait. */
+export function sessionIdIn(handle: number): string | undefined {
+  const start = Buffer.alloc(HEADER_BYTES);
+  const [line = ""] = start
+    .toString("utf8", 0, readSync(handle, start, 0, HEADER_BYTES, 0))
+    .split("\n");
+  if (schemaVersionFromHeaderLine(line) === undefined) return undefined;
+  const { id } = JSON.parse(line) as { readonly id?: unknown };
+  return typeof id === "string" ? id : undefined;
+}
+
 /**
  * Read just the header of a session JSONL and return its schema version. Cheap:
  * reads a single bounded chunk from the front, never the whole file (unlike
@@ -67,9 +85,7 @@ export async function readSessionFileSchemaVersion(filePath: string): Promise<nu
     return undefined;
   }
   try {
-    // A session header is a single small JSON object on the first line; one
-    // bounded read covers it without parsing the rest of the file.
-    const buffer = Buffer.allocUnsafe(16 * 1024);
+    const buffer = Buffer.allocUnsafe(HEADER_BYTES);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead === 0) {
       return undefined;

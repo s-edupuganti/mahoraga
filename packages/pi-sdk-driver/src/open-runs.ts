@@ -1,25 +1,21 @@
 import { execFile } from "node:child_process";
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 import {
-  SessionManager,
   sessionEntryToContextMessages,
   type AgentSession,
   type AgentSessionEvent,
   type ExtensionFactory,
   type SessionEntry,
+  type SessionManager,
 } from "@earendil-works/pi-coding-agent";
-import { addTogether, openForAdding, sessionInMemory } from "./compat/pi-session-additions.js";
-import { leaseHeldBy, type LeaseIdentity } from "./session-lease.js";
+import { isMissingFileError } from "@pi-gui/catalogs/node";
+import { openForAdding } from "./compat/pi-session-additions.js";
+import { openSession, viewSession } from "./session-history.js";
+import { leaseHeldBy, SessionLeasedError, type LeaseIdentity } from "./session-lease.js";
+import { hasUnsavedEntries, keepUnsavedEntries, type SessionHolder } from "./session-saving.js";
+import { sessionIdIn } from "./session-schema.js";
 
 /**
  * Says in a thread what was cut off when the app was gone in the middle of a run.
@@ -135,16 +131,21 @@ export function openRunPath(sessionFile: string): string {
   return `${sessionFile}.run`;
 }
 
-/** A step of the newest reply: how it ended, or undefined while it is not over. */
-type Outcome = Pick<
-  Extract<AgentSessionEvent, { type: "tool_execution_end" }>,
-  "isError" | "result"
->;
-export type StepsUnderWay = ReadonlyMap<string, Outcome | undefined>;
+/** The steps of the newest reply with one ID, which nearly always is a single one. */
+interface StepNow {
+  readonly calls: number;
+  over: number;
+  /** How it ended. Pi saves its result only once every step of the reply is over. */
+  outcome?: Pick<Extract<AgentSessionEvent, { type: "tool_execution_end" }>, "isError" | "result">;
+}
+export type StepsUnderWay = ReadonlyMap<string, StepNow>;
 
-const underWay = new WeakMap<object, Map<string, Outcome | undefined>>();
+const underWay = new WeakMap<object, Map<string, StepNow>>();
 
-/** The steps that an open thread still waits for in this app: none of them is lost. */
+/**
+ * The steps that an open thread still waits for in this app: none of them is lost. Two with one ID
+ * stay open until both are over, and then nobody can say which result belongs to which.
+ */
 export function stepsUnderWay(thread: object): StepsUnderWay | undefined {
   return underWay.get(thread);
 }
@@ -160,6 +161,8 @@ export class OpenRuns {
       readonly identity: () => Promise<LeaseIdentity>;
       readonly isPidAlive: (pid: number) => boolean;
       readonly processStart?: (pid: number) => Promise<string | undefined>;
+      /** Asked again before anything that had to wait is saved. */
+      readonly holder?: SessionHolder;
     },
   ) {}
 
@@ -215,7 +218,11 @@ export class OpenRuns {
           run.steps.clear();
           const { content } = event.message;
           const calls = content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
-          underWay.set(sessionManager, new Map(calls.map((id) => [id, undefined])));
+          const steps = new Map<string, StepNow>();
+          for (const id of calls) {
+            steps.set(id, { calls: (steps.get(id)?.calls ?? 0) + 1, over: 0 });
+          }
+          underWay.set(sessionManager, steps);
         }
         // Pi saves the entry right after this event, and starts its tools only after that.
         this.options
@@ -235,8 +242,13 @@ export class OpenRuns {
         return;
       case "tool_execution_end": {
         if (event.parentToolCallId !== undefined) return;
-        // Pi saves it only once every step of the reply is over.
-        underWay.get(sessionManager)?.set(event.toolCallId, event);
+        const now = underWay.get(sessionManager);
+        const step = now?.get(event.toolCallId);
+        if (step) {
+          step.over += 1;
+          if (step.calls === 1) step.outcome = event;
+          else if (step.over === step.calls) now?.delete(event.toolCallId);
+        }
         const state = run.steps.get(event.toolCallId);
         // Pi gives a duration only for a tool that it started.
         if (event.durationMs !== undefined) run.steps.set(event.toolCallId, "ended");
@@ -265,10 +277,12 @@ export class OpenRuns {
     const state = run.steps.get(id);
     run.steps.set(id, "running");
     if (state !== "waiting" || !run.self) return true;
-    // One of another owner says nothing about this step.
-    if (markOf(file, run.self) !== "ours") return true;
+    // Only a mark that was read, and is another's or gone, certainly says nothing about this step.
+    const mark = markOf(file, run.self);
+    if (mark === "none" || mark === "other") return true;
     // The mark must not come back after a power cut either.
-    if (this.save(thread, run, { flush: true }) || removeForGood(file)) return true;
+    if (this.save(thread, run, { flush: true })) return true;
+    if (mayTouch(file, run.self) && removeForGood(file)) return true;
     run.steps.set(id, "waiting");
     return false;
   }
@@ -330,17 +344,22 @@ export class OpenRuns {
     return (this.options.processStart ?? processStart)(pid);
   }
 
-  /** Opens a thread to go on with it, and adds what is missing. Only for the holder of its lease. */
-  async settle(file: string): Promise<SessionManager> {
+  /**
+   * Opens a thread to go on with it, and adds what is missing. Refuses unless this process holds its
+   * lease and the file is that thread's, before anything is written and again before it is returned:
+   * whoever gets it writes to it.
+   */
+  async settle(file: string, sessionId: string): Promise<SessionManager> {
     const self = await this.options.identity();
     const mark = await this.lostRun(file);
-    // That took a moment, in which another copy of the app can have taken the thread over.
-    if (!mark || leaseHeldBy(file, self) === "other") return SessionManager.open(file);
-    const opened = openForAdding(file);
-    // The file can have been replaced by that of another thread.
-    if (opened.getSessionId() !== mark.session) return opened;
-    const isUnsaved = addTogether(opened, () => addLostWords(opened, mark));
-    this.unsaved.set(file, isUnsaved);
+    checkOwner(file, sessionId, self);
+    const opened = await (mark ? openForAdding(file) : openSession(file));
+    checkOwner(file, sessionId, self);
+    if (opened.getSessionId() !== sessionId) throw new Error(ANOTHER_THREAD);
+    if (mark?.session !== sessionId) return opened;
+    keepUnsavedEntries(opened, this.options.holder);
+    addLostWords(opened, mark);
+    this.unsaved.set(file, () => hasUnsavedEntries(opened));
     if (!this.isUnsaved(file)) removeMark(file);
     return opened;
   }
@@ -348,9 +367,8 @@ export class OpenRuns {
   /** Opens a thread to read it, with the same words. Nothing is saved. */
   async read(file: string): Promise<SessionManager> {
     const mark = await this.lostRun(file);
-    if (!mark) return SessionManager.open(file);
-    const opened = sessionInMemory(file);
-    if (opened.getSessionId() === mark.session) addLostWords(opened, mark);
+    const opened = await viewSession(file);
+    if (opened.getSessionId() === mark?.session) addLostWords(opened, mark);
     return opened;
   }
 
@@ -421,7 +439,15 @@ function removeForGood(file: string): boolean {
 
 function readMark(file: string): RunMark | undefined {
   try {
-    const mark: unknown = JSON.parse(readFileSync(openRunPath(file), "utf8"));
+    return markIn(readFileSync(openRunPath(file), "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+function markIn(text: string): RunMark | undefined {
+  try {
+    const mark: unknown = JSON.parse(text);
     return isRunMark(mark) ? mark : undefined;
   } catch {
     return undefined;
@@ -455,10 +481,14 @@ function isTextList(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every(isText);
 }
 
-function markOf(file: string, self: LeaseIdentity): "ours" | "other" | "none" {
-  const owner = readMark(file)?.owner;
-  if (owner !== undefined && owner === self.token) return "ours";
-  return existsSync(openRunPath(file)) ? "other" : "none";
+function markOf(file: string, self: LeaseIdentity): "ours" | "other" | "none" | "unreadable" {
+  let text: string;
+  try {
+    text = readFileSync(openRunPath(file), "utf8");
+  } catch (error) {
+    return isMissingFileError(error) ? "none" : "unreadable";
+  }
+  return markIn(text)?.owner === self.token ? "ours" : "other";
 }
 
 /**
@@ -471,6 +501,26 @@ function mayTouch(file: string, self: LeaseIdentity): boolean {
   if (mark === "ours") return true;
   const holder = leaseHeldBy(file, self);
   return holder === "us" || (holder === "nobody" && mark === "none");
+}
+
+const ANOTHER_THREAD =
+  "This chat cannot go on, because its file belongs to another chat now. The file was left as it is.";
+
+/** Throws unless this process holds the thread, and its file is still that thread's. */
+function checkOwner(file: string, sessionId: string, self: LeaseIdentity): void {
+  const holder = leaseHeldBy(file, self);
+  if (typeof holder === "object") throw new SessionLeasedError(file, holder, self);
+  if (holder !== "us") {
+    throw new Error("This chat cannot go on, because its lock was lost. Open it again.");
+  }
+  const handle = openSync(file, "r");
+  try {
+    const id = sessionIdIn(handle);
+    // One without a readable start is refused by the reader, in its own words.
+    if (id !== undefined && id !== sessionId) throw new Error(ANOTHER_THREAD);
+  } finally {
+    closeSync(handle);
+  }
 }
 
 /** Safe to repeat after a crash at any point: it adds only what is not there yet. */
@@ -486,20 +536,31 @@ function addLostWords(thread: SessionManager, mark: RunMark): void {
   const lost = unansweredCalls(spoken);
   for (const call of lost) {
     const { text, details } = lostResult(call, mark);
-    thread.appendMessage({
-      role: "toolResult",
-      toolCallId: call.id,
-      toolName: call.name,
-      content: [{ type: "text", text }],
-      details,
-      isError: true,
-      timestamp: Date.now(),
-    });
+    add(() =>
+      thread.appendMessage({
+        role: "toolResult",
+        toolCallId: call.id,
+        toolName: call.name,
+        content: [{ type: "text", text }],
+        details,
+        isError: true,
+        timestamp: Date.now(),
+      }),
+    );
   }
   // A lost step already says it.
   if (lost.length === 0 && since.length === 0 && replyWasDue(spoken)) {
     const details: LostDetails = { unreported: true };
-    thread.appendCustomMessageEntry(SENDER, cutAnswer(mark), true, details);
+    add(() => thread.appendCustomMessageEntry(SENDER, cutAnswer(mark), true, details));
+  }
+}
+
+/** What does not fit on the disk is kept in the open thread, and saved before its next entry. */
+function add(words: () => void): void {
+  try {
+    words();
+  } catch (error) {
+    console.warn("[pi-sdk-driver] a thread is not up to date yet:", error);
   }
 }
 

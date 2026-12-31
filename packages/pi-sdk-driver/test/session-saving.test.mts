@@ -1,0 +1,252 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs, { copyFileSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { closeSaving, keepUnsavedEntries } from "../dist/session-saving.js";
+
+const user = (text: string) => ({ role: "user" as const, content: text, timestamp: 1 });
+
+/** A disk with this much room. As a real one, it writes what fits and then fails. */
+function smallDisk(t: TestContext) {
+  const real = { ...fs };
+  const disk = { room: Infinity, code: "ENOSPC" };
+  const write = (target: unknown, text: unknown, flag: string) => {
+    const bytes = Buffer.from(String(text));
+    const fits = bytes.subarray(0, disk.room);
+    if (disk.code === "ENOSPC") real.writeFileSync(target as string, fits, { flag });
+    disk.room -= fits.length;
+    if (fits.length === bytes.length) return;
+    throw Object.assign(new Error(`${disk.code}: no space left, write '/a/path'`), {
+      code: disk.code,
+    });
+  };
+  fs.appendFileSync = ((file: unknown, text: unknown) => write(file, text, "a")) as never;
+  fs.writeFileSync = ((file: unknown, text: unknown) => write(file, text, "w")) as never;
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.appendFileSync = real.appendFileSync;
+    fs.writeFileSync = real.writeFileSync;
+    syncBuiltinESMExports();
+  });
+  return disk;
+}
+
+function thread() {
+  const folder = mkdtempSync(join(tmpdir(), "saving-"));
+  const manager = SessionManager.create(folder, folder);
+  keepUnsavedEntries(manager);
+  return { folder, manager, file: manager.getSessionFile()! };
+}
+
+/** What Pi alone reads from a copy of the file, so a gap would show. */
+function inFile(file: string) {
+  copyFileSync(file, `${file}-copy`);
+  const manager = SessionManager.open(`${file}-copy`);
+  return {
+    entries: manager.getEntries().length,
+    texts: manager
+      .buildSessionContext()
+      .messages.map((message) => (message as { content: string }).content),
+  };
+}
+
+const noRoom = (error: Error) => {
+  assert.match(error.message, /^There is no room left on the disk, .*not saved yet/);
+  assert.doesNotMatch(error.message, /\/|ENOSPC/);
+  assert.equal((error.cause as NodeJS.ErrnoException).code, "ENOSPC");
+  return true;
+};
+
+for (const fits of [0, 1, 60, 145]) {
+  await test(`after ${fits} bytes of an entry fit, the next one saves both`, (t) => {
+    const disk = smallDisk(t);
+    const { manager, file } = thread();
+    manager.appendMessage(user("one"));
+    const before = readFileSync(file);
+    disk.room = fits;
+    assert.throws(() => manager.appendMessage(user("two ".repeat(50))), noRoom);
+    assert.equal(readFileSync(file).length, before.length + fits);
+    disk.room = Infinity;
+    manager.appendMessage(user("three"));
+    assert.deepEqual(inFile(file), { entries: 3, texts: ["one", "two ".repeat(50), "three"] });
+    assert.deepEqual(readFileSync(file).subarray(0, before.length), before);
+    manager.appendMessage(user("four"));
+    assert.equal(inFile(file).entries, 4);
+  });
+}
+
+await test("while the disk stays full every entry waits, and none is written twice", (t) => {
+  const disk = smallDisk(t);
+  const { manager, file } = thread();
+  manager.appendMessage(user("one"));
+  const length = readFileSync(file, "utf8").trim().split("\n").at(-1)!.length;
+  const words = ["two", "three", "four", "five", "six"];
+  for (const [index, word] of words.entries()) {
+    // Each try has room for one of those that wait and half of the next one.
+    disk.room = word === "two" ? length / 2 : length * 1.5;
+    assert.throws(() => manager.appendMessage(user(word)), noRoom);
+    // If the app were killed now, the file would hold the start of the thread without a gap.
+    disk.room = Infinity;
+    assert.deepEqual(inFile(file).texts, ["one", ...words].slice(0, index + 1));
+  }
+  disk.room = Infinity;
+  manager.appendMessage(user("seven"));
+  assert.deepEqual(inFile(file), { entries: 7, texts: ["one", ...words, "seven"] });
+});
+
+await test("an entry of which only the line's end is missing is not written twice", (t) => {
+  const disk = smallDisk(t);
+  const { manager, file } = thread();
+  manager.appendMessage(user("one"));
+  const line = readFileSync(file, "utf8").trim().split("\n").at(-1)!;
+  // The next line is as long, and its parent's id takes the place of null.
+  disk.room = line.length + '"12345678"'.length - "null".length;
+  assert.throws(() => manager.appendMessage(user("two")), noRoom);
+  disk.room = Infinity;
+  manager.appendMessage(user("three"));
+  assert.deepEqual(inFile(file), { entries: 3, texts: ["one", "two", "three"] });
+});
+
+await test("a thread whose very first save fails is saved whole later", (t) => {
+  const disk = smallDisk(t);
+  const { manager, file } = thread();
+  manager.appendSessionInfo("A name");
+  disk.room = 90;
+  assert.throws(() => manager.appendMessage(user("one")), noRoom);
+  disk.room = Infinity;
+  manager.appendMessage(user("two"));
+  assert.deepEqual(inFile(file), { entries: 3, texts: ["one", "two"] });
+});
+
+await test("a new thread that never had a file is saved when it is closed", (t) => {
+  const disk = smallDisk(t);
+  const { manager, file } = thread();
+  const { openSync } = fs;
+  fs.openSync = (() => {
+    throw Object.assign(new Error("ENOSPC: no space left, open"), { code: "ENOSPC" });
+  }) as never;
+  syncBuiltinESMExports();
+  assert.throws(() => manager.appendMessage(user("one")), noRoom);
+  assert.ok(!existsSync(file));
+  fs.openSync = openSync;
+  syncBuiltinESMExports();
+  disk.room = Infinity;
+  closeSaving(manager);
+  assert.deepEqual(inFile(file).texts, ["one"]);
+});
+
+await test("a file that may not be changed is said in plain words, and saved once it may", (t) => {
+  const disk = smallDisk(t);
+  const { manager, file } = thread();
+  manager.appendMessage(user("one"));
+  disk.code = "EACCES";
+  disk.room = 0;
+  assert.throws(
+    () => manager.appendMessage(user("two")),
+    /not saved yet, because its file may not be changed\.$/,
+  );
+  disk.room = Infinity;
+  disk.code = "ENOSPC";
+  manager.appendMessage(user("three"));
+  assert.deepEqual(inFile(file).texts, ["one", "two", "three"]);
+});
+
+await test("a new thread that got no lease on a full disk is saved while nothing else changed", async (t) => {
+  for (const [name, held, change, saved] of [
+    ["nothing happened", "nobody", undefined, true],
+    ["it got its lease since", "us", undefined, true],
+    ["another copy has it now", "other", undefined, false],
+    ["something was added", "nobody", (file: string) => fs.writeFileSync(file, "x"), false],
+  ] as const) {
+    for (const room of [undefined, 0, 90]) {
+      await t.test(`${name}, ${room ?? "no file and no"} bytes fit`, (t) => {
+        const disk = smallDisk(t);
+        let holder: "us" | "nobody" | "other" = "nobody";
+        const folder = mkdtempSync(join(tmpdir(), "saving-"));
+        const manager = SessionManager.create(folder, folder);
+        keepUnsavedEntries(manager, () => holder);
+        const file = manager.getSessionFile()!;
+        const { openSync } = fs;
+        if (room === undefined) {
+          fs.openSync = (() => {
+            throw Object.assign(new Error("ENOSPC: no space left, open"), { code: "ENOSPC" });
+          }) as never;
+          syncBuiltinESMExports();
+        } else disk.room = room;
+        assert.throws(() => manager.appendMessage(user("one")), noRoom);
+        fs.openSync = openSync;
+        syncBuiltinESMExports();
+        disk.room = Infinity;
+        holder = held;
+        change?.(file);
+        const before = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+        if (saved) {
+          manager.appendMessage(user("two"));
+          assert.deepEqual(inFile(file).texts, ["one", "two"]);
+        } else {
+          assert.throws(
+            () => manager.appendMessage(user("two")),
+            /another program changed its file/,
+          );
+          assert.equal(existsSync(file) ? readFileSync(file, "utf8") : undefined, before);
+        }
+      });
+    }
+  }
+});
+
+await test("another failure is passed on as it is", (t) => {
+  const disk = smallDisk(t);
+  const { manager } = thread();
+  manager.appendMessage(user("one"));
+  disk.code = "EIO";
+  disk.room = 0;
+  assert.throws(() => manager.appendMessage(user("two")), { code: "EIO" });
+});
+
+await test("closing a thread saves what waits; a disk that is still full only warns", (t) => {
+  const disk = smallDisk(t);
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const { manager, file } = thread();
+  manager.appendMessage(user("one"));
+  disk.room = 10;
+  assert.throws(() => manager.appendMessage(user("two")), noRoom);
+  disk.room = Infinity;
+  closeSaving(manager);
+  assert.deepEqual(inFile(file).texts, ["one", "two"]);
+  disk.room = 10;
+  assert.throws(() => manager.appendMessage(user("three")), noRoom);
+  disk.room = 0;
+  closeSaving(manager);
+  assert.equal(warn.mock.callCount(), 1);
+  disk.room = Infinity;
+  assert.deepEqual(inFile(file).texts, ["one", "two"]);
+});
+
+await test("the end of the app saves what waits", () => {
+  const { folder } = thread();
+  const script = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { SessionManager } from "@earendil-works/pi-coding-agent";
+    import { keepUnsavedEntries } from ${JSON.stringify(new URL("../dist/session-saving.js", import.meta.url).href)};
+    const manager = SessionManager.create(${JSON.stringify(folder)}, ${JSON.stringify(folder)});
+    keepUnsavedEntries(manager);
+    const say = (content) => manager.appendMessage({ role: "user", content, timestamp: 1 });
+    say("one");
+    const { appendFileSync } = fs;
+    fs.appendFileSync = () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); };
+    syncBuiltinESMExports();
+    try { say("two"); } catch {}
+    fs.appendFileSync = appendFileSync;
+    syncBuiltinESMExports();
+    console.log(manager.getSessionFile());
+  `;
+  const cwd = new URL("..", import.meta.url);
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], { cwd });
+  assert.deepEqual(inFile(out.toString().trim()).texts, ["one", "two"]);
+});

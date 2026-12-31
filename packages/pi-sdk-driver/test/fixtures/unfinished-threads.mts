@@ -151,11 +151,13 @@ export function openDriver(root: string) {
     else stream.push({ type: "done", reason, message });
     return stream;
   };
+  let runtimes = 0;
   const driver = new PiSdkDriver({
     agentDir,
     catalogFilePath: join(root, "catalogs.json"),
     readMachineId: async () => "this-mac",
     createAgentSessionRuntimeImpl: async (options) => {
+      runtimes += 1;
       const runtime = await createAgentSessionRuntimeWithNpmFallback({
         ...options,
         resourceLoaderOptions: {
@@ -180,6 +182,7 @@ export function openDriver(root: string) {
     driver,
     histories,
     file,
+    runtimes: () => runtimes,
     create,
     start: async (name: string): Promise<SessionRef> => {
       const ref = await create(name);

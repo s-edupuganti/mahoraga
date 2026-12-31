@@ -55,6 +55,8 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
+import { forkSession, openSession } from "./session-history.js";
+import { closeSaving, saveUnsavedEntries } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
   gatedBuiltinExtensions,
@@ -68,6 +70,7 @@ import {
   defaultIsPidAlive,
   DEFAULT_LEASE_HEARTBEAT_MS,
   DEFAULT_LEASE_TTL_MS,
+  leaseHeldBy,
   type LeaseIdentity,
   type LeaseStalenessOptions,
   refreshLeaseFile,
@@ -353,10 +356,12 @@ export class SessionSupervisor {
   private leasesClosed = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
   private readonly isPidAlive = defaultIsPidAlive;
+  private self: LeaseIdentity | undefined;
   private leaseHeartbeat: ReturnType<typeof setInterval> | undefined;
   private readonly openRuns = new OpenRuns({
     identity: () => this.getLeaseIdentity(),
     isPidAlive: this.isPidAlive,
+    holder: (file) => this.sessionHolder(file),
   });
 
   constructor(options: PiSdkDriverOptions = {}) {
@@ -396,6 +401,7 @@ export class SessionSupervisor {
     const createOptions: PiCreateAgentSessionOptions = {
       cwd: workspace.path,
       sessionManager,
+      sessionHolder: (file) => this.sessionHolder(file),
       ...(extensionFlagValues && Object.keys(extensionFlagValues).length > 0
         ? { extensionFlagValues: new Map(Object.entries(extensionFlagValues)) }
         : {}),
@@ -873,14 +879,14 @@ export class SessionSupervisor {
       branchedManager = SessionManager.create(targetWorkspace.path);
       branchedManager.newSession({ parentSession: sourceFile });
     } else if (sameWorkspace) {
-      const opened = SessionManager.open(sourceFile);
+      const opened = await openSession(sourceFile);
       const forkedPath = opened.createBranchedSession(targetLeafId);
       if (!forkedPath) {
         throw new Error(`Failed to create forked session from ${sessionKey(sourceRef)}.`);
       }
       branchedManager = opened;
     } else {
-      const forked = SessionManager.forkFrom(sourceFile, targetWorkspace.path);
+      const forked = forkSession(sourceFile, targetWorkspace.path);
       const fullForkPath = forked.getSessionFile();
       let forkedPath: string | undefined;
       try {
@@ -1135,10 +1141,17 @@ export class SessionSupervisor {
     // A card button's command is not something the user said, so it leaves the preview.
     if (!input.extensionCommandOnly) record.preview = truncate(input.text);
     try {
+      saveUnsavedEntries(session.sessionManager);
       await this.persistSnapshot(record);
       await this.emit(record, sessionUpdatedEvent(record));
     } catch (error) {
       record.promptStarting = false;
+      if (runId) {
+        // Nothing was sent, so the thread must not look busy.
+        record.runningRunId = undefined;
+        record.status = "failed";
+        await this.emit(record, sessionUpdatedEvent(record));
+      }
       throw error;
     }
 
@@ -1246,7 +1259,7 @@ export class SessionSupervisor {
       }
       record.updatedAt = nowIso();
       record.preview = error instanceof Error ? error.message : String(error);
-      await this.persistSnapshot(record);
+      await this.tryPersistSnapshot(record);
       await this.emit(record, {
         type: "runFailed",
         sessionRef: record.ref,
@@ -1779,7 +1792,7 @@ export class SessionSupervisor {
       runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(
           workspace,
-          await this.openRuns.settle(sessionFile),
+          await this.openRuns.settle(sessionFile, sessionRef.sessionId),
           this.extensionFlagValuesForSession?.(sessionRef),
         ),
       );
@@ -1897,6 +1910,7 @@ export class SessionSupervisor {
   private async disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
     const runtime = record.runtime;
     const session = record.session;
+    if (session) closeSaving(session.sessionManager);
     record.runtime = undefined;
     record.session = undefined;
     record.sessionCommands = [];
@@ -1927,7 +1941,17 @@ export class SessionSupervisor {
   }
 
   private getLeaseIdentity(): Promise<LeaseIdentity> {
-    return (this.leaseIdentity ??= this.readMachineId().then(currentLeaseIdentity));
+    return (this.leaseIdentity ??= this.readMachineId().then((machineId) => {
+      this.self = currentLeaseIdentity(machineId);
+      return this.self;
+    }));
+  }
+
+  private sessionHolder(sessionFile: string): "us" | "nobody" | "other" {
+    const holder = this.self ? leaseHeldBy(sessionFile, this.self) : "nobody";
+    // While the app quits its leases are gone already, and what waits is saved last.
+    if (holder === "nobody") return this.leasesClosed ? "us" : "nobody";
+    return holder === "us" ? "us" : "other";
   }
 
   private async leaseStaleness(): Promise<LeaseStalenessOptions> {
@@ -2736,7 +2760,7 @@ export class SessionSupervisor {
       record.eventQueue,
       async () => {
         if (options?.persistSnapshot !== false) {
-          await this.persistSnapshot(record);
+          await this.tryPersistSnapshot(record);
         }
         for (const event of events) {
           await this.emit(record, event);
@@ -3120,6 +3144,13 @@ export class SessionSupervisor {
         );
       }
     }
+  }
+
+  /** For news that the person has to see also while nothing can be saved. */
+  private async tryPersistSnapshot(record: ManagedSessionRecord): Promise<void> {
+    await this.persistSnapshot(record).catch((error: unknown) => {
+      console.warn(`[pi-sdk-driver] saving ${sessionKey(record.ref)} failed:`, error);
+    });
   }
 
   private async persistSnapshot(record: ManagedSessionRecord): Promise<void> {
