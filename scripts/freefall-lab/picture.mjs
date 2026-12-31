@@ -12,6 +12,9 @@ const { jpegjs } = createRequire(import.meta.url)("playwright-core/lib/utilsBund
 
 const MIN_MARK_PX = 8;
 const MAX_ERROR_PX = 2;
+// A fractional browser zoom can shift reported CSS edges slightly. Compare
+// the fixture layout with that tolerance, but fit the actual measured boxes.
+const nearCSS = (actual, expected) => Math.abs(actual - expected) <= 1 / 32;
 /** Pictures are in the display's own colours, which differ from the page's by this much. */
 const MAX_COLOR_ERROR = 90;
 /** As in fixture.html. */
@@ -88,22 +91,56 @@ function viewportOf(marks, series) {
   if (!Array.isArray(marks) || marks.length !== 4 || !Array.from(marks).every(validRect))
     throw new LabError("The page did not report four valid corners.");
   const [tl, tr, bl, br] = marks;
-  const compact = series && tl.width === 24;
+  const compact = series && nearCSS(tl.width, 24);
   const size = compact ? 24 : 40;
   const inset = compact ? 4 : 8;
   if (
-    !marks.every((mark) => mark.width === size && mark.height === size) ||
-    tl.x !== inset ||
-    tl.y !== inset ||
-    tr.x <= inset + size ||
-    tr.y !== inset ||
-    bl.y <= inset + size ||
-    bl.x !== inset ||
-    br.x !== tr.x ||
-    br.y !== bl.y
+    !marks.every((mark) => nearCSS(mark.width, size) && nearCSS(mark.height, size)) ||
+    !nearCSS(tl.x, inset) ||
+    !nearCSS(tl.y, inset) ||
+    !nearCSS(tr.y, inset) ||
+    !nearCSS(bl.x, inset) ||
+    !nearCSS(br.x, tr.x) ||
+    !nearCSS(br.y, bl.y) ||
+    tr.x <= tl.x + tl.width ||
+    bl.y <= tl.y + tl.height ||
+    br.x <= bl.x + bl.width ||
+    br.y <= tr.y + tr.height
   )
     throw new LabError("The corner marks do not describe the fixture's viewport.");
-  return { x: 0, y: 0, width: tr.x + size + inset, height: bl.y + size + inset };
+  return { x: 0, y: 0, width: tr.x + tr.width + inset, height: bl.y + bl.height + inset };
+}
+
+// A margin is plausible only if one scale and offset can put the entire
+// page inside the picture and every mark edge within half a pixel of its
+// observed position. This checks consistency, not actual native visibility.
+function canSnapInside(marks, found, axis, size, pageSize, pixels) {
+  const bounds = [
+    { at: 0, min: 0, max: pixels },
+    { at: pageSize, min: 0, max: pixels },
+  ];
+  for (const [index, mark] of marks.entries()) {
+    const seen = found[index];
+    for (const edge of [0, 1]) {
+      const at = mark[axis] + edge * mark[size];
+      const pixel = seen[axis] + (edge - 0.5) * seen[size];
+      bounds.push({ at, min: pixel - 0.5, max: pixel + 0.5 });
+    }
+  }
+  // For a common offset every lower bound minus scale * at must fit
+  // below every upper bound minus scale * at. Intersect those scale ranges.
+  let low = 0;
+  let high = Infinity;
+  for (const a of bounds) {
+    for (const b of bounds) {
+      const distance = b.at - a.at;
+      if (distance > 0) {
+        low = Math.max(low, (b.min - a.max) / distance);
+        high = Math.min(high, (b.max - a.min) / distance);
+      } else if (distance === 0 && a.min !== b.min) return false;
+    }
+  }
+  return high > 0 && low <= high;
 }
 
 /** Fit in continuous picture coordinates. Round only when sampling or aiming. */
@@ -152,7 +189,17 @@ function mapPage(picture, report, series = false) {
       throw new LabError("The rectangle is invalid or outside the page.");
     const { x: left, y: top } = toPicture(box);
     const { x: right, y: bottom } = toPicture({ x: box.x + box.width, y: box.y + box.height });
-    const inside = left >= 0 && right <= width && top >= 0 && bottom <= height;
+    // Snapping the marks to pixels can put the extrapolated viewport just
+    // beyond the image. Keep the raw edges and never relax a target or probe.
+    const inside =
+      (left >= 0 && right <= width && top >= 0 && bottom <= height) ||
+      (box === page &&
+        left >= -0.5 &&
+        right <= width + 0.5 &&
+        top >= -0.5 &&
+        bottom <= height + 0.5 &&
+        canSnapInside(report.marks, found, "x", "width", page.width, width) &&
+        canSnapInside(report.marks, found, "y", "height", page.height, height));
     // Each row and column of probes needs at least one picture pixel.
     if (!inside || !(right - left >= columns && bottom - top >= rows))
       throw new LabError("The rectangle is clipped or missing from Freefall's picture.");

@@ -7,7 +7,16 @@ const rect = (x, y, width, height) => ({ x, y, width, height });
 const magenta = [255, 0, 255];
 
 // Invent the page and its pixels separately so a bad report cannot move the ink.
-function scene({ left = 0, top = 0, zoom = 1, width = 384, height = 256, compact = false } = {}) {
+function scene({
+  left = 0,
+  top = 0,
+  zoom = 1,
+  width = 384,
+  height = 256,
+  pageWidth = 384,
+  pageHeight = 256,
+  compact = false,
+} = {}) {
   const data = new Uint8Array(width * height * 4).fill(128);
   const image = { width, height, data };
   function paint(box, color) {
@@ -20,20 +29,118 @@ function scene({ left = 0, top = 0, zoom = 1, width = 384, height = 256, compact
   }
   const inset = compact ? 4 : 8;
   const size = compact ? 24 : 40;
-  const marks = [inset, 256 - inset - size].flatMap((y) =>
-    [inset, 384 - inset - size].map((x) => rect(x, y, size, size)),
+  const marks = [inset, pageHeight - inset - size].flatMap((y) =>
+    [inset, pageWidth - inset - size].map((x) => rect(x, y, size, size)),
   );
   const input = rect(100.25, 147.5, 180.5, 40.5);
   const button = rect(100, 80, 180, 40);
   const parity = rect(172, 8, 40, 40);
   const report = { marks, input, button, parity, clicks: 1 };
-  for (const { x, y } of marks)
-    paint(rect(left + x * zoom, top + y * zoom, size * zoom, size * zoom), magenta);
-  paint(rect(left + 100 * zoom, top + 148 * zoom, 180 * zoom, 40 * zoom), picture.COLORS.input);
-  paint(rect(left + 100 * zoom, top + 80 * zoom, 180 * zoom, 40 * zoom), picture.COLORS.button);
-  paint(rect(left + 172 * zoom, top + 8 * zoom, 40 * zoom, 40 * zoom), [0, 0, 0]);
+  // Snap each edge separately, as a rasterizer does for fractional zoom.
+  function rasterize({ x, y, width, height }, color) {
+    const px = Math.round(x * zoom);
+    const py = Math.round(y * zoom);
+    paint(
+      rect(
+        left + px,
+        top + py,
+        Math.round((x + width) * zoom) - px,
+        Math.round((y + height) * zoom) - py,
+      ),
+      color,
+    );
+  }
+  for (const mark of marks) rasterize(mark, magenta);
+  rasterize(rect(100, 148, 180, 40), picture.COLORS.input);
+  rasterize(button, picture.COLORS.button);
+  rasterize(parity, [0, 0, 0]);
   return { image, report, paint };
 }
+
+const full = { pageWidth: 1000, pageHeight: 600, width: 1000, height: 600 };
+const scaled = { ...full, zoom: 0.9, width: 900, height: 540 };
+
+test("a fractional CSS layout keeps the measured mark centres", () => {
+  const { image, report } = scene(full);
+  report.marks[0].x += 0.012;
+  const measured = picture.measureField(image, report);
+  assert.equal(measured.scaleX, 944 / (972 - 28.012));
+  assert.ok(measured.origin.x < 0 && measured.origin.x > -0.02);
+  report.marks[1].height -= 0.012;
+  report.marks[2].width += 0.012;
+  report.marks[3].x -= 0.012;
+  assert.deepEqual(picture.aimAt(image, report, "button"), { x: 189, y: 100 });
+  report.marks[0].x += 0.05;
+  assert.throws(() => picture.measureField(image, report), LabError);
+});
+
+test("rounded marks can extrapolate just outside the picture without clipping the fit", () => {
+  const { image, report } = scene(scaled);
+  const fit = picture.measureField(image, report);
+  assert.equal(fit.scaleX, 850 / 944);
+  assert.equal(fit.scaleY, 490 / 544);
+  assert.equal(fit.viewport.left, 25 - 28 * fit.scaleX);
+  assert.equal(fit.viewport.top, 25 - 28 * fit.scaleY);
+  assert.ok(fit.viewport.left < 0 && fit.viewport.top < 0);
+  assert.ok(fit.viewport.right > 900 && fit.viewport.bottom > 540);
+  assert.deepEqual(picture.aimAt(image, report, "input"), { x: 171, y: 150 });
+  assert.ok(picture.showsNewestClick(image, report));
+});
+
+test("viewport uncertainty does not excuse clipping a pixel or any part of a target", () => {
+  // Marks round outwards at 90% and inwards at 110%.
+  for (const size of [scaled, { ...full, zoom: 1.1, width: 1100, height: 660 }]) {
+    for (const change of [
+      { left: -1 },
+      { top: -1 },
+      { width: size.width - 1 },
+      { height: size.height - 1 },
+    ]) {
+      const { image, report } = scene({ ...size, ...change });
+      assert.throws(() => picture.measureField(image, report), /clipped/);
+    }
+  }
+  const { image, report, paint } = scene(scaled);
+  paint(rect(0, 270, 90, 22), picture.COLORS.input);
+  const clipped = rect(0, 300, 100, 24);
+  assert.throws(() => picture.measureField(image, { ...report, input: clipped }), /clipped/);
+  assert.throws(() => picture.aimAt(image, { ...report, input: clipped }, "input"), /clipped/);
+  assert.throws(() => picture.showsNewestClick(image, { ...report, parity: clipped }), /clipped/);
+  assert.throws(() => picture.seriesView(image, { ...report, stamp: clipped }), /clipped/);
+});
+
+// The measured centres put the clipped edge only 0.468 pixels outside.
+// The marker edges still rule out a fully visible viewport.
+for (const [side, change] of Object.entries({
+  left: { left: -1 },
+  top: { top: -1 },
+  right: { width: 364 },
+  bottom: { height: 364 },
+})) {
+  test(`inward marker rounding cannot hide a pixel clipped at the ${side}`, () => {
+    const size = { pageWidth: 385, pageHeight: 385, width: 365, height: 365, zoom: 0.948 };
+    const visible = scene(size);
+    assert.doesNotThrow(() => picture.measureField(visible.image, visible.report));
+    const { image, report } = scene({ ...size, ...change });
+    assert.throws(() => picture.measureField(image, report), /clipped/);
+  });
+}
+
+test("fractional compact layout remains series-only", () => {
+  const { image, report, paint } = scene({ compact: true });
+  report.marks[0].width += 0.012;
+  const stamp = rect(50, 8, 275, 16);
+  paint(stamp, [255, 255, 255]);
+  const view = picture.seriesView(image, {
+    ...report,
+    stamp,
+    salt: 0,
+    targets: { fieldA: report.input },
+  });
+  assert.ok(view.matches(0, null));
+  assert.deepEqual(view.aim("fieldA"), { x: 190, y: 167 });
+  assert.throws(() => picture.measureField(image, report), LabError);
+});
 
 test("an input sample at image width cannot borrow a yellow pixel from the following row", () => {
   const { image, report, paint } = scene();
