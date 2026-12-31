@@ -37,29 +37,47 @@ export function requireScreenHelper(app = screenHelperApp) {
   }
 }
 
-async function driverArchive() {
-  const cached = path.join(nativeDir, "cache", screenDriver.archive);
-  if (await isDriverArchive(cached)) return cached;
-  const response = await fetch(screenDriver.url);
-  if (!response.ok) throw new Error(`Could not download ${screenDriver.url}: ${response.status}`);
+export async function driverArchive({
+  cached = path.join(nativeDir, "cache", screenDriver.archive),
+  driver = screenDriver,
+  download = fetch,
+} = {}) {
+  if (await isDriverArchive(cached, driver.sha256)) return cached;
+  const missing = `The screen driver ${driver.archive} is not in ${path.dirname(cached)}`;
+  const once = "The build needs it once: connect and build again, or put the file there yourself.";
+  const response = await Promise.resolve(download(driver.url)).catch((error) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `${missing}, and it could not be downloaded from ${driver.url}: ${reason}. ${once}`,
+    );
+  });
+  if (!response.ok) {
+    throw new Error(`${missing}, and ${driver.url} answered ${response.status}. ${once}`);
+  }
   const bytes = Buffer.from(await response.arrayBuffer());
-  if (sha256(bytes) !== screenDriver.sha256) {
-    throw new Error(`${screenDriver.archive} does not match its pinned checksum.`);
+  if (sha256(bytes) !== driver.sha256) {
+    throw new Error(
+      `${driver.archive} from ${driver.url} does not match its pinned checksum, so it is not used.`,
+    );
   }
   await mkdir(path.dirname(cached), { recursive: true });
   await writeFile(cached, bytes);
   return cached;
 }
 
-async function build() {
-  const macos = path.join(screenHelperApp, "Contents", "MacOS");
-  const resources = path.join(screenHelperApp, "Contents", "Resources");
-  await rm(screenHelperApp, { recursive: true, force: true });
+export async function buildScreenHelper({
+  app = screenHelperApp,
+  findDriver = driverArchive,
+} = {}) {
+  const archive = await findDriver();
+  const macos = path.join(app, "Contents", "MacOS");
+  const resources = path.join(app, "Contents", "Resources");
+  await rm(app, { recursive: true, force: true });
   await mkdir(macos, { recursive: true });
   await mkdir(resources, { recursive: true });
   await copyFile(
     path.join(desktopDir, "resources", "screen-helper.Info.plist"),
-    path.join(screenHelperApp, "Contents", "Info.plist"),
+    path.join(app, "Contents", "Info.plist"),
   );
   await copyFile(
     path.join(desktopDir, "resources", "icon.icns"),
@@ -81,16 +99,16 @@ async function build() {
     ],
     { cwd: desktopDir },
   );
-  await execFileAsync("tar", ["-xzf", await driverArchive(), "-C", macos, "cua-driver"]);
+  await execFileAsync("tar", ["-xzf", archive, "-C", macos, "cua-driver"]);
   await chmod(path.join(macos, "cua-driver"), 0o755);
-  requireScreenHelper();
-  console.log(`Built the screen helper at ${screenHelperApp}`);
+  requireScreenHelper(app);
+  console.log(`Built the screen helper at ${app}`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.platform === "darwin") {
-    build().catch((error) => {
-      console.error(error);
+    buildScreenHelper().catch((error) => {
+      console.error(error instanceof Error ? error.message : error);
       process.exitCode = 1;
     });
   } else {

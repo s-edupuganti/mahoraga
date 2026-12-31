@@ -63,6 +63,7 @@ import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
 import {
   builtInPermissionsFor,
+  isAutomatedRun,
   usesBuiltInScreenDriver,
 } from "./application/built-in-screen-driver";
 import {
@@ -1105,8 +1106,10 @@ app
           pushToWindows(desktopIpc.lostScreenChanged, lost),
         );
     if (!usesBuiltInScreen) screenCompanion.start();
+    const debugged = app.commandLine.hasSwitch("remote-debugging-port");
     const helperPath = builtInScreenHelperPath({
       packaged: app.isPackaged,
+      automated: isAutomatedRun(process.env, debugged),
       resourcesPath: process.resourcesPath,
       env: process.env,
     });
@@ -1147,7 +1150,7 @@ app
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
     const builtInPermissions = builtInPermissionsFor({
       env: process.env,
-      debugged: app.commandLine.hasSwitch("remote-debugging-port"),
+      debugged,
       helper: createHelperPermissions({
         helperPath,
         openExternal: (url) => shell.openExternal(url),

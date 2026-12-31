@@ -45,7 +45,7 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
-function helper(mode: string) {
+function helper(mode: string, timeoutMs = 30_000) {
   const folder = mkdtempSync(join(tmpdir(), "screen-permissions-"));
   const script = join(folder, "stand-in.cjs");
   const log = join(folder, "log.txt");
@@ -67,7 +67,7 @@ function helper(mode: string) {
       helperPath,
       openExternal: async (url) => void opened.push(url),
       onProblem: (message) => problems.push(message),
-      timeoutMs: 1_500,
+      timeoutMs,
     }),
     remove: () => rmSync(folder, { recursive: true, force: true }),
   };
@@ -114,7 +114,7 @@ test("reading starts the helper afresh each time and asks only for its permissio
 
 test("a helper that refuses, stays silent or is missing reads as not known, with the reason kept", async () => {
   const refuses = helper("refuses");
-  const silent = helper("silent");
+  const silent = helper("silent", 1_500);
   try {
     expect(await refuses.source.readScreenPermissions()).toEqual(NOTHING_KNOWN);
     expect(refuses.problems.join()).toContain("refused, because");

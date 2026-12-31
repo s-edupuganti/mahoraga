@@ -20,12 +20,14 @@ export interface BuiltInScreenDriver {
 
 export function builtInScreenHelperPath(options: {
   readonly packaged: boolean;
+  readonly automated: boolean;
   readonly resourcesPath: string;
   readonly env: Readonly<Record<string, string | undefined>>;
 }): string | undefined {
-  const { packaged, resourcesPath, env } = options;
-  if (!packaged) return env.MAHORAGA_SCREEN_HELPER_PATH?.trim() || undefined;
-  return path.join(
+  const { packaged, automated, resourcesPath, env } = options;
+  const named = env.MAHORAGA_SCREEN_HELPER_PATH?.trim() || undefined;
+  if (!packaged) return named;
+  const own = path.join(
     resourcesPath,
     "..",
     "Helpers",
@@ -34,6 +36,8 @@ export function builtInScreenHelperPath(options: {
     "MacOS",
     "mahoraga-screen",
   );
+  if (!automated) return own;
+  return named !== undefined && path.resolve(named) === own ? own : undefined;
 }
 
 export function createBuiltInScreenDriver(options: {

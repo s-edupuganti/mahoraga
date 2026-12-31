@@ -68,14 +68,35 @@ test("a packaged app uses only the helper inside itself, whatever the variable s
     "mahoraga-screen",
   );
   for (const env of [{}, { MAHORAGA_SCREEN_HELPER_PATH: "/elsewhere/mahoraga-screen" }]) {
-    expect(builtInScreenHelperPath({ packaged: true, resourcesPath, env })).toBe(inside);
+    expect(builtInScreenHelperPath({ packaged: true, automated: false, resourcesPath, env })).toBe(
+      inside,
+    );
   }
+});
+
+test("a run that a test starts or drives gets no helper unless it names the app's own", () => {
+  const resourcesPath = join("/Applications", "Mahoraga.app", "Contents", "Resources");
+  const inside = join(resourcesPath, "..", "Helpers", "Mahoraga Screen.app", "Contents", "MacOS");
+  const at = (packaged: boolean, value: string | undefined) =>
+    builtInScreenHelperPath({
+      packaged,
+      automated: true,
+      resourcesPath,
+      env: { MAHORAGA_SCREEN_HELPER_PATH: value },
+    });
+  for (const other of [undefined, "", "/elsewhere/mahoraga-screen", join(inside, "cua-driver")]) {
+    expect(at(true, other)).toBeUndefined();
+  }
+  expect(at(true, ` ${join(inside, "mahoraga-screen")} `)).toBe(join(inside, "mahoraga-screen"));
+  expect(at(false, undefined)).toBeUndefined();
+  expect(at(false, "/built/mahoraga-screen")).toBe("/built/mahoraga-screen");
 });
 
 test("an unpackaged app uses the variable without the spaces around it, or no helper", () => {
   const at = (value: string | undefined) =>
     builtInScreenHelperPath({
       packaged: false,
+      automated: false,
       resourcesPath: "/unused",
       env: { MAHORAGA_SCREEN_HELPER_PATH: value },
     });

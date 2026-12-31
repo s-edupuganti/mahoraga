@@ -40,9 +40,11 @@ export function builtInPermissionsFor(options: {
 }): BuiltInPermissionsSource {
   const { env, debugged, helper } = options;
   if (!usesBuiltInScreenDriver(env)) return notConnected;
-  const automated =
-    env.PI_APP_TEST_MODE !== undefined || env.PI_APP_TEST_LANE !== undefined || debugged;
-  return automated ? standIn() : helper;
+  return isAutomatedRun(env, debugged) ? standIn() : helper;
+}
+
+export function isAutomatedRun(env: Env, debugged: boolean): boolean {
+  return env.PI_APP_TEST_MODE !== undefined || env.PI_APP_TEST_LANE !== undefined || debugged;
 }
 
 function standIn(): StandInPermissions {
