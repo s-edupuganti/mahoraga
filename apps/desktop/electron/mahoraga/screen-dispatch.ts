@@ -12,10 +12,11 @@ type Line = ScreenStepReceipt["lines"][number];
 type Reason = ScreenStepReceipt["reason"];
 interface Hooks {
   now(): number;
-  /** Check live policy and any required target and observation references synchronously. */
+  /** Read live policy and required references synchronously, without waiting or changing state. */
   allowed(step: ScreenStep): boolean;
   approve(step: ScreenStep, signal: AbortSignal): Promise<boolean>;
-  /** One immediate Pi dispatch. Report normalized, ordered evidence as it arrives. */
+  /** One immediate Pi dispatch. Finish readiness work in approve before returning true.
+   * Report normalized, ordered evidence as it arrives. */
   dispatch(
     step: ScreenStep,
     signal: AbortSignal,
@@ -46,13 +47,10 @@ const attempted = new WeakSet<ScreenBinding>();
 function claim(binding: ScreenBinding, input: ScreenStep) {
   if (attempted.has(binding)) return false;
   attempted.add(binding);
-  let matches = false;
-  try {
-    matches = input.binding === binding;
-    return matches;
-  } finally {
-    if (!matches) attempted.delete(binding);
-  }
+  // A throwing getter cannot prove the step belongs to a different call.
+  if (input.binding === binding) return true;
+  attempted.delete(binding);
+  return false;
 }
 
 /** Dormant. The owner holds any possible dispatch until independent resolution.
@@ -64,16 +62,8 @@ export function createScreenDispatch(
 ): ScreenDriver<never>["actAndObserve"] {
   return async (input, signal) => {
     signal.throwIfAborted();
-    const claimed = owner.current().binding === binding && claim(binding, input);
-    const step = Object.freeze({
-      binding,
-      lines: Object.freeze([...input.lines] as const),
-      deadlineMs: input.deadlineMs,
-      targetRef: input.targetRef,
-      observationRef: input.observationRef,
-    });
-    const { deadlineMs, lines } = step;
-    const known: Line[] = lines.map(() => "unknown");
+    let deadlineMs: number;
+    let known: Line[] = [];
     const timeout = new AbortController();
     const until = AbortSignal.any([signal, lifetime, timeout.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -82,6 +72,7 @@ export function createScreenDispatch(
       interrupt = () => resolve(undefined);
     });
     let conflict = false;
+    let foreign = false;
     let sent = false;
     let closed = false;
     let previous = 0;
@@ -93,6 +84,13 @@ export function createScreenDispatch(
       timeout.abort();
       return clockFailure;
     };
+    const retired = (): Reason => {
+      const current = owner.current();
+      if (signal.aborted || (lifetime.aborted && lifetime.reason === "stop")) return "cancelled";
+      if (lifetime.aborted || current.binding !== binding) return "stale";
+      if (!sent && current.unresolvedAction !== undefined) return "unknown";
+      if (timeout.signal.aborted) return "timeout";
+    };
     const invalid = (): Reason => {
       if (clockFailure) return clockFailure;
       let clock: number;
@@ -103,16 +101,9 @@ export function createScreenDispatch(
       }
       // A report can reenter during now(). Never forget its first clock failure.
       if (clockFailure) return clockFailure;
-      const current = owner.current();
-      if (signal.aborted || (lifetime.aborted && lifetime.reason === "stop")) return "cancelled";
+      const changed = retired();
+      if (changed) return changed;
       if (
-        lifetime.aborted ||
-        current.binding !== binding ||
-        (!sent && current.unresolvedAction !== undefined)
-      )
-        return "stale";
-      if (
-        timeout.signal.aborted ||
         !Number.isFinite(clock) ||
         clock < previous ||
         !Number.isFinite(deadlineMs) ||
@@ -122,6 +113,7 @@ export function createScreenDispatch(
       }
       previous = clock;
     };
+    const allAcknowledged = () => known.every((x) => x === "acknowledged");
     const finish = (
       reason?: Reason,
       capture: ScreenCaptureEvidence = { freshness: "unknown" },
@@ -129,17 +121,18 @@ export function createScreenDispatch(
     ) => {
       if (!sent) signal.throwIfAborted();
       const last = known.lastIndexOf("acknowledged");
+      const complete = allAcknowledged();
       const receipt: ScreenStepReceipt = {
         binding,
         dispatch:
           !sent || confirmedUnsent
             ? "not-sent"
-            : last < 0
+            : last < 0 || ((conflict || foreign) && complete)
               ? "unknown"
-              : !conflict && known.every((x) => x === "acknowledged")
+              : complete
                 ? "sent"
                 : "partial",
-        lines: sent ? known.slice() : lines.map(() => "not-sent"),
+        lines: sent ? known.slice() : known.map(() => "not-sent"),
         lastCompletedIndex: last < 0 ? null : last,
         capture,
         effect: "unverified",
@@ -149,7 +142,18 @@ export function createScreenDispatch(
     };
 
     try {
-      if (!claimed) return finish(lifetime.reason === "stop" ? "cancelled" : "stale");
+      if (owner.current().binding !== binding || !claim(binding, input))
+        return finish(lifetime.reason === "stop" ? "cancelled" : "stale");
+      const lines = Object.freeze([...input.lines] as const);
+      known = lines.map(() => "unknown");
+      deadlineMs = input.deadlineMs;
+      const step = Object.freeze({
+        binding,
+        lines,
+        deadlineMs,
+        targetRef: input.targetRef,
+        observationRef: input.observationRef,
+      });
       const first = invalid();
       if (first) return finish(first);
       if (
@@ -175,27 +179,36 @@ export function createScreenDispatch(
       let next = 0;
       const report: Parameters<Hooks["dispatch"]>[2] = (source, index, outcome) => {
         if (closed || invalid()) return;
+        // A different binding invalidates the aggregate, but cannot advance
+        // or erase the ordered evidence for this binding.
+        if (source !== binding) {
+          foreign = true;
+          return;
+        }
         if (
-          source !== binding ||
           index !== next ||
           index >= known.length ||
           !["acknowledged", "refused", "not-sent", "unknown"].includes(outcome)
         ) {
           // After a duplicate, even the previously claimed completion of that
           // line is no longer reliable. Keep only the uncontradicted prefix.
-          if (source === binding && Number.isInteger(index) && index >= 0 && index < next)
-            known.fill("unknown", index);
+          if (Number.isInteger(index) && index >= 0 && index < next) known.fill("unknown", index);
           conflict = true;
           return;
         }
         if (!conflict) known[next++] = outcome;
       };
-      // No asynchronous gap or external callback between reservation and dispatch.
+      // The clock can revoke permission too. No injected callback between this
+      // final live policy read, local lifecycle checks and input reservation.
       const late = invalid();
-      if (late || !owner.beginInput(binding)) return finish(late ?? "stale");
+      if (late) return finish(late);
+      if (allowed(step) !== true) return finish("denied");
+      const changed = retired();
+      if (changed || !owner.beginInput(binding)) return finish(changed ?? "stale");
       sent = true;
       const end = await Promise.race([dispatch(step, until, report), interrupted]);
       const received = end?.binding === binding;
+      if (end && !received) foreign = true;
       let capture: ScreenCaptureEvidence | undefined;
       try {
         if (received && !clockFailure) capture = readCapture(end.capture);
@@ -206,13 +219,16 @@ export function createScreenDispatch(
       // Reading the final evidence can itself cross the deadline or retire the call.
       const reason = invalid();
       if (reason) return finish(reason);
-      if (!received || conflict) return finish("lost-ack");
+      if (!received || conflict || foreign) return finish("lost-ack");
       if (known.includes("unknown")) return finish("lost-ack", capture);
       const confirmedUnsent = known.every((x) => x === "not-sent");
       const outcome = known.includes("refused") ? "denied" : capture ? undefined : "unknown";
       return finish(outcome, capture, confirmedUnsent);
     } catch {
-      return finish(invalid() ?? (sent ? "lost-ack" : "unknown"));
+      if (!sent) return finish(retired() ?? "unknown");
+      const reason = invalid();
+      const lost = conflict || foreign || !allAcknowledged();
+      return finish(reason ?? (lost ? "lost-ack" : "unknown"));
     } finally {
       closed = true;
       clearTimeout(timer);
