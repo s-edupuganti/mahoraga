@@ -235,11 +235,11 @@ function readHistory(file: string): History {
     for (let entry = waiting.at(-1); entry; entry = waiting.at(-1)) {
       const { id, parentId } = entry;
       const parent = parentId && !placed.has(parentId) ? savedEntry(parentId) : undefined;
+      damaged ||= parent !== undefined;
       if (id !== undefined && placed.has(id)) {
         waiting.pop();
       } else if (parent && !waiting.includes(parent)) {
         waiting.push(parent);
-        damaged = true;
       } else if (parent) {
         // They follow each other in a circle, and Pi would never come to an end. The first of them
         // in the file cannot really follow a later one.
@@ -310,17 +310,20 @@ function tellResults(entries: FileEntry[]): void {
   for (const [index, entry] of entries.entries()) {
     if (entry.type === "session") continue;
     let open = openCalls.get(entry.parentId) ?? [];
-    if (isNote(entry)) open = [];
+    if (entry.type === "custom_message" || entry.type === "branch_summary") open = [];
     if (entry.type === "message") {
       const { message } = entry;
-      if (message.role === "user") open = [];
       if (message.role === "assistant") {
         const content = Array.isArray(message.content) ? message.content : [];
         open = content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
-      }
-      if (message.role === "toolResult") {
-        if (!open.includes(message.toolCallId)) entries[index] = resultAsText(entry, message);
+      } else if (message.role !== "toolResult") {
+        if (message.role !== "system") open = [];
+      } else if (open.includes(message.toolCallId)) {
         open = open.filter((id) => id !== message.toolCallId);
+      } else {
+        // As text it stands between a call and its other results too.
+        entries[index] = resultAsText(entry, message);
+        open = [];
       }
     }
     if (open.length > 0) openCalls.set(entry.id, open);
