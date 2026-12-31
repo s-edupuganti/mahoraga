@@ -63,13 +63,24 @@ function aside(manager: SessionManager) {
     () => manager.appendLabelChange(oneOf(manager.getBranch()).id, "here"),
   ])();
 }
+/** What a step can hold: something that looks like the next message of this thread, or nothing. */
+function held(manager: SessionManager): Record<string, unknown> {
+  if (below(2)) return {};
+  const parentId = oneOf([null, ...idsOf(manager.getEntries())]);
+  const message = { role: "user", content: "Not said", timestamp: 1 };
+  const lookalike = { type: "message", id: `held-${++number}`, parentId, timestamp: "", message };
+  return oneOf<Record<string, unknown>>([{ lookalike }, { list: [1, lookalike], more: "more" }]);
+}
 function answer(manager: SessionManager, calls: number) {
   const ids = Array.from({ length: calls }, () => `call-${++number}`);
   manager.appendMessage({
     role: "assistant",
     content: [
       { type: "text", text: `answer ${++number}` },
-      ...ids.map((id) => ({ type: "toolCall" as const, id, name: "look", arguments: {} })),
+      ...ids.map((id) => ({
+        ...{ type: "toolCall" as const, id, name: "look" },
+        arguments: held(manager),
+      })),
     ],
     ...{ api: "fixture", provider: "fixture", model: "fixture", usage, timestamp: 1 },
     stopReason: calls ? "toolUse" : "stop",
@@ -128,7 +139,10 @@ function damage(file: string): Set<string> {
       continue; // Already damaged.
     }
     lost.add(id);
-    const part = line.slice(0, 1 + below(line.length - 2));
+    // Often right behind something that a step holds.
+    const ends = [...line.matchAll(/\}\}(?=[\]}])/g)].map((end) => end.index + 2);
+    const cut = ends.length > 0 && below(2) ? oneOf(ends) : 1 + below(line.length - 2);
+    const part = line.slice(0, cut);
     lines[at] = oneOf(["", part, `${part}\n`, "\0".repeat(part.length), `{"type":"mess\n`]);
   }
   writeFileSync(file, lines.join(""));
@@ -215,9 +229,13 @@ await test(`${RUNS} damaged threads open, go on in every way, and open again`, a
       assert.deepEqual(viewSession(file).getEntries(), manager.getEntries());
       checkOrder(manager.getEntries());
       checkForModel(manager);
+      const isMadeUp = ({ id, type }: SessionEntry) => id.startsWith("held-") && type === "message";
+      assert.ok(!manager.getEntries().some(isMadeUp), "a part of a step became a message");
       const whole = idsOf(original.getEntries()).filter((id) => !lost.has(id));
+      // A note can have the ID of something that a step held.
+      const isKnown = (id: string) => !lost.has(id) && !id.startsWith("held-");
       assert.deepEqual(
-        idsOf(manager.getEntries()).filter((id) => !lost.has(id)),
+        idsOf(manager.getEntries()).filter(isKnown),
         whole,
         "every whole entry, in its order",
       );
@@ -228,7 +246,7 @@ await test(`${RUNS} damaged threads open, go on in every way, and open again`, a
             entry.type === "custom_message" && String(entry.content).includes("not certain"),
         );
         const real = idsOf(original.getBranch(id)).filter((each) => !lost.has(each));
-        const shown = idsOf(above).filter((each) => !lost.has(each));
+        const shown = idsOf(above).filter(isKnown);
         if (!unsure)
           assert.deepEqual(shown, real, "what is above it, or it says it is not certain");
       }
