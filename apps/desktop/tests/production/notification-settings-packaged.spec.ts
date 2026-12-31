@@ -117,11 +117,10 @@ test("shows what can be done once the first look failed and a later one does not
   try {
     const window = await harness.firstWindow();
     await openNotificationSettings(window);
-    await expect(window.locator(".settings-view")).toContainText("Checking…");
-    // The page's own look has ended by now, and found nothing.
-    expect(
-      await window.evaluate(() => globalThis.window.piApp.getNotificationPermissionStatus()),
-    ).toBe("unknown");
+    await expect(window.getByRole("button", { name: "Check again", exact: true })).toBeEnabled();
+    await expect(
+      window.getByRole("button", { name: "Open System Settings", exact: true }),
+    ).toBeEnabled();
     await writeFile(helperStatusFilePath, "default\n", "utf8");
     await expect(window.getByRole("button", { name: "Ask macOS", exact: true })).toBeEnabled();
     expect(await readSettingsLog(requestLogPath), "nothing was asked for").toBe("");

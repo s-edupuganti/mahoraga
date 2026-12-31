@@ -293,6 +293,7 @@ export const zhCN: Partial<Messages> = {
   "settings.notifications.access.turnedOff": "已关闭",
   "settings.notifications.access.notEnabled": "尚未启用",
   "settings.notifications.access.unavailable": "不可用",
+  "settings.notifications.access.notKnown": "未知",
   "settings.notifications.access.checking": "正在检查…",
   "settings.notifications.access.descriptionGranted":
     "macOS 将允许 Mahoraga 为后台会话更新显示桌面通知。",
@@ -300,6 +301,8 @@ export const zhCN: Partial<Messages> = {
     "Mahoraga 的 macOS 通知已关闭。请在系统设置中开启，以接收后台完成提醒。",
   "settings.notifications.access.descriptionDefault": "macOS 尚未收到你的答复。",
   "settings.notifications.access.descriptionUnsupported": "当前系统不支持桌面通知。",
+  "settings.notifications.access.descriptionUnknown":
+    "Mahoraga 无法从 macOS 得知自己是否可以显示通知。",
   "settings.notifications.access.descriptionChecking": "正在检查 Mahoraga 的 macOS 通知是否可用。",
   "settings.notifications.turnOn.title": "开启通知",
   "settings.notifications.turnOn.descriptionAsk":
@@ -308,6 +311,9 @@ export const zhCN: Partial<Messages> = {
     "Mahoraga 已向 macOS 申请，目前无法再次申请。如果询问已经消失，请在系统设置中开启通知。",
   "settings.notifications.turnOn.descriptionOpen":
     "Mahoraga 的 macOS 通知已被关闭。请打开系统设置重新开启。",
+  "settings.notifications.turnOn.descriptionUnknown":
+    "请再次检查，或在系统设置中查看通知是否已开启。",
+  "settings.notifications.turnOn.check": "再次检查",
   "settings.notifications.turnOn.ask": "向 macOS 申请",
   "settings.notifications.turnOn.openSettings": "打开系统设置",
   "settings.notifications.groupInApp": "应用内提醒",

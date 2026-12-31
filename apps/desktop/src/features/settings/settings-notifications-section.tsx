@@ -1,14 +1,24 @@
 import type { DesktopNotificationPermissionStatus } from "../../../contracts/ipc";
 import type { NotificationPreferences } from "../../../contracts/desktop-state";
-import { useTranslation, type Translate } from "../../i18n";
+import { useTranslation, type MessageKey, type Translate } from "../../i18n";
 import { SettingsSwitch } from "./settings-controls";
 import { SettingsGroup, SettingsRow } from "./settings-utils";
 
+/** What the person can do about each status. Where nothing is, there is nothing to do. */
+const TURN_ON: Partial<Record<DesktopNotificationPermissionStatus, MessageKey>> = {
+  default: "settings.notifications.turnOn.descriptionAsk",
+  asked: "settings.notifications.turnOn.descriptionAsked",
+  denied: "settings.notifications.turnOn.descriptionOpen",
+  unknown: "settings.notifications.turnOn.descriptionUnknown",
+};
+
 interface SettingsNotificationsSectionProps {
   readonly notificationPreferences: NotificationPreferences;
-  readonly notificationPermissionStatus: DesktopNotificationPermissionStatus;
+  /** Undefined before the first look at it has ended. */
+  readonly notificationPermissionStatus: DesktopNotificationPermissionStatus | undefined;
   readonly notificationPermissionPending: boolean;
   readonly onSetNotificationPreferences: (preferences: Partial<NotificationPreferences>) => void;
+  readonly onCheckNotificationPermission: () => void;
   readonly onRequestNotificationPermission: () => void;
   readonly onOpenSystemNotificationSettings: () => void;
 }
@@ -18,16 +28,16 @@ export function SettingsNotificationsSection({
   notificationPermissionStatus,
   notificationPermissionPending,
   onSetNotificationPreferences,
+  onCheckNotificationPermission,
   onRequestNotificationPermission,
   onOpenSystemNotificationSettings,
 }: SettingsNotificationsSectionProps) {
   const { t } = useTranslation();
-  const statusLabel = labelForPermissionStatus(t, notificationPermissionStatus);
-  const statusDescription = descriptionForPermissionStatus(t, notificationPermissionStatus);
-  const showAskMacOs = notificationPermissionStatus === "default";
-  const askingAgainShowsNothing = notificationPermissionStatus === "asked";
-  const showOpenSystemSettings =
-    showAskMacOs || askingAgainShowsNothing || notificationPermissionStatus === "denied";
+  const checking = notificationPermissionStatus === "unknown" && notificationPermissionPending;
+  const status = checking ? undefined : notificationPermissionStatus;
+  const statusLabel = labelForPermissionStatus(t, status);
+  const statusDescription = descriptionForPermissionStatus(t, status);
+  const turnOn = notificationPermissionStatus && TURN_ON[notificationPermissionStatus];
 
   return (
     <>
@@ -41,19 +51,20 @@ export function SettingsNotificationsSection({
         >
           <span className="settings-row__value">{statusLabel}</span>
         </SettingsRow>
-        {showOpenSystemSettings ? (
-          <SettingsRow
-            title={t("settings.notifications.turnOn.title")}
-            description={
-              showAskMacOs
-                ? t("settings.notifications.turnOn.descriptionAsk")
-                : askingAgainShowsNothing
-                  ? t("settings.notifications.turnOn.descriptionAsked")
-                  : t("settings.notifications.turnOn.descriptionOpen")
-            }
-          >
+        {turnOn ? (
+          <SettingsRow title={t("settings.notifications.turnOn.title")} description={t(turnOn)}>
             <div className="settings-row__actions">
-              {showAskMacOs ? (
+              {notificationPermissionStatus === "unknown" ? (
+                <button
+                  className="button button--secondary"
+                  disabled={notificationPermissionPending}
+                  type="button"
+                  onClick={onCheckNotificationPermission}
+                >
+                  {t("settings.notifications.turnOn.check")}
+                </button>
+              ) : null}
+              {notificationPermissionStatus === "default" ? (
                 <button
                   className="button button--secondary"
                   disabled={notificationPermissionPending}
@@ -117,7 +128,7 @@ export function SettingsNotificationsSection({
 
 function labelForPermissionStatus(
   t: Translate,
-  status: DesktopNotificationPermissionStatus,
+  status: DesktopNotificationPermissionStatus | undefined,
 ): string {
   switch (status) {
     case "granted":
@@ -129,6 +140,8 @@ function labelForPermissionStatus(
       return t("settings.notifications.access.notEnabled");
     case "unsupported":
       return t("settings.notifications.access.unavailable");
+    case "unknown":
+      return t("settings.notifications.access.notKnown");
     default:
       return t("settings.notifications.access.checking");
   }
@@ -136,7 +149,7 @@ function labelForPermissionStatus(
 
 function descriptionForPermissionStatus(
   t: Translate,
-  status: DesktopNotificationPermissionStatus,
+  status: DesktopNotificationPermissionStatus | undefined,
 ): string {
   switch (status) {
     case "granted":
@@ -148,6 +161,8 @@ function descriptionForPermissionStatus(
       return t("settings.notifications.access.descriptionDefault");
     case "unsupported":
       return t("settings.notifications.access.descriptionUnsupported");
+    case "unknown":
+      return t("settings.notifications.access.descriptionUnknown");
     default:
       return t("settings.notifications.access.descriptionChecking");
   }

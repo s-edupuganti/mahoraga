@@ -922,7 +922,8 @@ for (const [how, fails] of [
   });
 
 test("a status that can never be read is looked at for a minute from when a page was last opened", async () => {
-  const clock = onClock(() => Promise.resolve("unknown"));
+  let status: Status = "unknown";
+  const clock = onClock(() => Promise.resolve(status));
   try {
     await clock.service.refresh();
     await clock.pass(30_000);
@@ -931,6 +932,9 @@ test("a status that can never be read is looked at for a minute from when a page
     expect(clock.looks.at(-1), "a minute after the second").toBe(90_000);
     // Two looks in a second, never twice as many, and one by each page.
     expect(clock.looks.length).toBeLessThanOrEqual(2 * 90 + 2);
+    // Nothing looks any more now, so it is up to the person to check again.
+    status = "default";
+    expect(await clock.service.refresh()).toBe("default");
     expect(clock.asked()).toBe(0);
   } finally {
     clock.end();
