@@ -170,8 +170,17 @@ export function createScreenDispatch(
         lines.some((line) => typeof line !== "string" || !line.trim())
       )
         return finish("unsupported");
-      if (allowed(step) !== true) return finish("denied");
-      const before = invalid();
+      // Even a denial or a failed policy read can outlive the call or its deadline.
+      const checkPolicy = (): Reason => {
+        let failure: Reason;
+        try {
+          if (allowed(step) !== true) failure = "denied";
+        } catch {
+          failure = "unknown";
+        }
+        return invalid() ?? failure;
+      };
+      const before = checkPolicy();
       if (before) return finish(before);
       until.addEventListener("abort", interrupt, { once: true });
       timer = setTimeout(
@@ -181,7 +190,9 @@ export function createScreenDispatch(
       const approved = await Promise.race([approve(step, until), interrupted]);
       const after = invalid();
       if (after) return finish(after);
-      if (approved !== true || allowed(step) !== true) return finish("denied");
+      if (approved !== true) return finish("denied");
+      const afterApproval = checkPolicy();
+      if (afterApproval) return finish(afterApproval);
 
       let next = 0;
       const report: Parameters<Hooks["dispatch"]>[2] = (source, index, outcome) => {
@@ -205,13 +216,8 @@ export function createScreenDispatch(
         }
         if (!conflict) known[next++] = outcome;
       };
-      // Policy evaluation can cross the deadline before the timer can fire.
-      // The final clock read may itself revoke authorization. invalid() checks
-      // the latched signal after that read, with no further injected callbacks.
-      const late = invalid();
-      if (late) return finish(late);
-      if (allowed(step) !== true) return finish("denied");
-      const changed = invalid();
+      // No injected callbacks between the final lifecycle check and reservation.
+      const changed = checkPolicy();
       if (changed || !owner.beginInput(binding)) return finish(changed ?? "stale");
       sent = true;
       const end = await Promise.race([dispatch(step, until, report), interrupted]);

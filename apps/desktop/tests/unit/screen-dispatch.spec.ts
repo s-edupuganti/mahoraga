@@ -305,8 +305,8 @@ for (const route of ["direct", "delegated"] as const) {
   }
 }
 
-test("both policy checks require an explicit true", async () => {
-  for (const failAt of [1, 2]) {
+test("all three policy checks require an explicit true", async () => {
+  for (const failAt of [1, 2, 3]) {
     const f = fixture("direct");
     let calls = 0;
     const send = f.make({ allowed: () => (++calls === failAt ? (1 as unknown as boolean) : true) });
@@ -314,6 +314,54 @@ test("both policy checks require an explicit true", async () => {
     expect(f.sent).toHaveLength(0);
   }
 });
+
+for (const route of ["direct", "delegated"] as const) {
+  for (const failAt of [1, 2, 3]) {
+    for (const fault of ["denial", "exception"]) {
+      test(`${route} lifecycle wins over policy ${fault} at check ${failAt}`, async () => {
+        for (const [change, reason] of [
+          ["deadline", "timeout"],
+          ["stop", "cancelled"],
+          ["replacement", "stale"],
+          ["revocation", "stale"],
+          ["abort", undefined],
+          ["none", fault === "denial" ? "denied" : "unknown"],
+        ] as const) {
+          const f = fixture(route);
+          const abort = Error("withdrawn");
+          let checks = 0;
+          let approvals = 0;
+          const send = f.make({
+            allowed: () => {
+              if (++checks !== failAt) return true;
+              if (change === "deadline") f.state.time = f.step.deadlineMs;
+              if (change === "stop") f.owner.retire("stop");
+              if (change === "replacement") f.owner.begin(f.identity);
+              if (change === "revocation") f.revoke.abort();
+              if (change === "abort") f.caller.abort(abort);
+              if (fault === "exception") throw Error("private policy failure");
+              return false;
+            },
+            approve: async () => {
+              approvals++;
+              return true;
+            },
+          });
+          const result = send(f.step, f.caller.signal);
+          if (change === "abort") await expect(result).rejects.toBe(abort);
+          else
+            expect((await result).receipt, change).toMatchObject({ dispatch: "not-sent", reason });
+          expect(checks).toBe(failAt);
+          expect(approvals).toBe(failAt === 1 ? 0 : 1);
+          const retry = await f.make()(f.step, new AbortController().signal);
+          expect(retry.receipt.dispatch).toBe("not-sent");
+          expect(f.sent).toEqual([]);
+          expect(f.owner.current().unresolvedAction).toBeUndefined();
+        }
+      });
+    }
+  }
+}
 
 test("only the uncontradicted prefix survives duplicate or conflicting reports", async () => {
   for (const index of [0, 1]) {
