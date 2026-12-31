@@ -117,6 +117,7 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     try {
       const started = clock();
       const connection = source.connection(binding);
+      const retired = isRetired(binding);
       // Nothing comes between this and the stop: what was asked before can begin another call.
       if (!connection || !isTheirs(binding, connection) || !mayStop(binding)) return "unknown";
       const ceiling = new Promise<StopState>((resolve) => {
@@ -133,7 +134,10 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
         ceiling,
         // The timer can be late too, so the clock has the last word.
         answered.then((reply) =>
-          clock() - started < CEILING_MS && isTheirs(binding, connection)
+          retired &&
+          isRetired(binding) &&
+          clock() - started < CEILING_MS &&
+          isTheirs(binding, connection)
             ? judge(stopId, reply)
             : "unknown",
         ),
@@ -157,14 +161,24 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     return sent;
   }
 
+  function owner(): ReturnType<StopSource["current"]> | undefined {
+    try {
+      return source.current();
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Whether another call has the screen. Not knowing is no reason to let input go on. */
   function isTaken(binding: ScreenBinding): boolean {
-    try {
-      const active = source.current().binding;
-      return active !== undefined && active !== binding;
-    } catch {
-      return false;
-    }
+    const active = owner()?.binding;
+    return active !== undefined && active !== binding;
+  }
+
+  /** Whether nothing more of the call can be sent. Without that, a release proves nothing. */
+  function isRetired(binding: ScreenBinding): boolean {
+    const now = owner();
+    return now !== undefined && now.binding !== binding;
   }
 
   function mayStop(binding: ScreenBinding): boolean {
@@ -178,7 +192,7 @@ export function createDriveStop(source: StopSource): ScreenDriver<unknown>["stop
     try {
       source.invalidate(binding, reason);
     } catch {
-      // A listener that failed is no reason either.
+      // A listener that failed is no reason either. Whether the call is retired is looked up.
     }
     // Those listeners can begin the next call at once, and this stop would hit that one.
     return mayStop(binding);

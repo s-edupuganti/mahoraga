@@ -37,6 +37,12 @@ const connected = (
 const released = ({ stopId }: { readonly stopId: string }) =>
   Promise.resolve({ stopId, acknowledged: true, complete: true, inputs: UP } as const);
 
+/** The least that has the screen for one call, and gives it up when told. */
+function owning(binding: ScreenBinding) {
+  const state: { binding: ScreenBinding | undefined } = { binding };
+  return { current: () => state, invalidate: () => (state.binding = undefined) };
+}
+
 /** A controller that answers when the test says so, on a clock the test moves. */
 function fixture(binding: ScreenBinding | undefined = pin(), controller: object = {}) {
   const did: string[] = [];
@@ -238,8 +244,7 @@ test("a connection that has become another controller's by the time it answers p
   const binding = pin();
   const controller = { ...identity };
   const stop = createDriveStop({
-    current: () => ({ binding }),
-    invalidate: () => undefined,
+    ...owning(binding),
     connection: () =>
       connected((request) => {
         controller.session = "other";
@@ -299,8 +304,7 @@ test("an answer that waited behind a busy app past the deadline is late too", as
   const binding = pin();
   let clock = 0;
   const stop = createDriveStop({
-    current: () => ({ binding }),
-    invalidate: () => undefined,
+    ...owning(binding),
     connection: () =>
       connected((request) => {
         clock = 501;
@@ -422,13 +426,73 @@ test("nothing in the app can keep a stop from going out", async () => {
   expect(sent).toEqual(["stop"]);
 });
 
+for (const [what, state, invalidate] of [
+  ["throws before it retires the call", "unknown", "throw"],
+  ["does nothing", "unknown", "nothing"],
+  ["retires the call only once the stop is out", "unknown", "late"],
+  ["throws after it retired the call", "released", "retire and throw"],
+  ["retires the call", "released", "retire"],
+] as const) {
+  test(`when the owner ${what}, the stop goes out once and ends as ${state}`, async () => {
+    const binding = pin();
+    const owner = owning(binding);
+    let written = 0;
+    const stop = createDriveStop({
+      current: owner.current,
+      invalidate: () => {
+        if (invalidate.startsWith("retire")) owner.invalidate();
+        if (invalidate.endsWith("throw")) throw new Error("a listener failed");
+      },
+      connection: () =>
+        connected((request) => {
+          written += 1;
+          if (invalidate === "late") owner.invalidate();
+          return released(request);
+        }),
+      now: () => 0,
+    });
+    expect((await stop(binding, "stop", 500)).state).toBe(state);
+    expect(written).toBe(1);
+  });
+}
+
+test("a release does not count when the call has the screen again, or nobody can tell", async () => {
+  for (const after of ["again", "unknown"] as const) {
+    const binding = pin();
+    const owner = owning(binding);
+    let answered = false;
+    const stop = createDriveStop({
+      current: () => {
+        if (!answered) return owner.current();
+        if (after === "unknown") throw new Error("no owner");
+        return { binding };
+      },
+      invalidate: owner.invalidate,
+      connection: () =>
+        connected((request) => {
+          answered = true;
+          return released(request);
+        }),
+      now: () => 0,
+    });
+    expect((await stop(binding, "stop", 500)).state, after).toBe("unknown");
+  }
+});
+
+test("a release still counts when the next call has begun by the time it is known", async () => {
+  const { binding, sent, state, stop, now } = fixture();
+  const receipt = stop(binding, "stop", now() + 500);
+  state.binding = pin("next");
+  sent[0]?.answer();
+  expect((await receipt).state).toBe("released");
+});
+
 for (const how of ["at once", "later"] as const) {
   test(`a stop that failed ${how} does not stand in the way of the next one`, async () => {
     const binding = pin();
     let tries = 0;
     const stop = createDriveStop({
-      current: () => ({ binding }),
-      invalidate: () => undefined,
+      ...owning(binding),
       connection: () =>
         connected((request) => {
           tries += 1;
@@ -459,8 +523,7 @@ test("an answer after five seconds is late, whatever the caller would wait and t
   const answerAt = async (ms: number) => {
     clock = 0;
     const stop = createDriveStop({
-      current: () => ({ binding }),
-      invalidate: () => undefined,
+      ...owning(binding),
       connection: () =>
         connected((request) => {
           clock = ms;
@@ -510,8 +573,7 @@ test("a stop asked for again from inside the connection shares the one request",
   let requests = 0;
   let inner: ReturnType<typeof stop> | undefined;
   const stop: ReturnType<typeof createDriveStop> = createDriveStop({
-    current: () => ({ binding }),
-    invalidate: () => undefined,
+    ...owning(binding),
     connection: () =>
       connected((request) => {
         requests += 1;
@@ -534,8 +596,7 @@ async function onClock(...readings: readonly (number | undefined)[]) {
   let look = 0;
   let requests = 0;
   const stop = createDriveStop({
-    current: () => ({ binding }),
-    invalidate: () => undefined,
+    ...owning(binding),
     connection: () =>
       connected((request) => {
         requests += 1;
