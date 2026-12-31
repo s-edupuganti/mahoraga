@@ -284,7 +284,6 @@ function NewThreadComposerFooter({
   thinkingLevel,
   modelOnboarding,
   levelState,
-  onOpenLevel,
   hasContent,
   fileInputRef,
   onSelectEnvironment,
@@ -330,7 +329,7 @@ function NewThreadComposerFooter({
               onSetModel={onSetModel}
               onSetThinking={onSetThinking}
             />
-            <LevelButton state={levelState} onOpen={onOpenLevel} />
+            <LevelButton state={levelState} />
             <ExtensionFlagsSelector
               runtime={runtime}
               values={extensionFlags}
