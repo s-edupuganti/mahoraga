@@ -107,11 +107,11 @@ test("a saved thread uses the past tense only for a step that is not in doubt", 
   expect(label(failed(STOPPED), { parentCallId: "s" })).toBe("Ran bash: git push");
 });
 
-test("a step that worked counts as run, live and saved, whatever it printed", () => {
+test("a row says the same of a step live and reopened, and one that worked counts as run", () => {
   const sessionRef = { workspaceId: "w", sessionId: "s" };
   const at = "2026-12-30T12:00:00.000Z";
   const input = { command: "git push" };
-  const live = (success: boolean, output: unknown) => {
+  const live = (success: boolean, output: unknown, parent: object) => {
     const transcript = new Map<string, TranscriptMessage[]>();
     const state: Parameters<typeof applyTimelineEvent>[2] = {
       activeAssistantMessageBySession: new Map(),
@@ -120,7 +120,7 @@ test("a step that worked counts as run, live and saved, whatever it printed", ()
       runningSinceBySession: new Map(),
       runMetricsBySession: new Map(),
     };
-    const step = { sessionRef, timestamp: at, runId: "r", callId: "a" };
+    const step = { sessionRef, timestamp: at, runId: "r", callId: "a", ...parent };
     applyTimelineEvent(
       transcript,
       { ...step, type: "toolStarted", toolName: "bash", input },
@@ -129,24 +129,32 @@ test("a step that worked counts as run, live and saved, whatever it printed", ()
     applyTimelineEvent(transcript, { ...step, type: "toolFinished", success, output }, state);
     return [...transcript.values()][0]!;
   };
-  const saved = (success: boolean, output: unknown) =>
+  const saved = (success: boolean, output: unknown, parent: object) =>
     timelineFromDriverTranscript(
       [
         {
           ...{ kind: "tool", id: "a", callId: "a", toolName: "bash", input, output, createdAt: at },
           status: success ? "success" : "error",
+          ...parent,
         } as SessionTranscriptItem,
       ],
       new Map(),
     );
+  const REASONS = [userSaidNoReason("shell"), nobodyAnsweredReason("shell")];
   for (const rowsOf of [live, saved]) {
-    const label = (success: boolean, output: unknown) => {
-      const row = rowsOf(success, output).find(({ kind }) => kind === "tool");
-      return row?.kind === "tool" ? row.label : undefined;
-    };
-    for (const words of [STOPPED, userSaidNoReason("shell"), nobodyAnsweredReason("shell")]) {
-      expect(label(true, failed(words)), words).toBe("Ran bash: git push");
-      expect(label(false, failed(words, false)), words).toBe("Run bash: git push");
+    for (const parent of [{}, { parentCallId: "s" }]) {
+      const verb = (success: boolean, output: unknown) => {
+        const row = rowsOf(success, output, parent).find(({ kind }) => kind === "tool");
+        return row?.kind === "tool" ? row.label?.replace(" bash: git push", "") : undefined;
+      };
+      for (const words of [STOPPED, ...REASONS]) {
+        expect(verb(true, failed(words)), words).toBe("Ran");
+        expect(verb(false, failed(words, false)), words).toBe("Run");
+      }
+      expect(verb(false, failed(STOPPED, true))).toBe("Ran");
+      expect(verb(false, failed("exit code 1"))).toBe("Ran");
+      // Not known: only an inner step is given the past tense then, as too little is saved of it.
+      expect(verb(false, failed(STOPPED))).toBe("parentCallId" in parent ? "Ran" : "Run");
     }
   }
 });

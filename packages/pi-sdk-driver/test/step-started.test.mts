@@ -55,8 +55,13 @@ function failed(items: readonly SessionTranscriptItem[]) {
 
 const STOPPED = "Operation aborted";
 
-async function until(check: () => boolean): Promise<void> {
-  while (!check()) await new Promise((resolve) => setTimeout(resolve, 5));
+/** Fails when it takes longer than ten seconds or the test ends, so no timer outlives the test. */
+async function until(check: () => boolean, what: string, test: AbortSignal): Promise<void> {
+  const signal = AbortSignal.any([test, AbortSignal.timeout(10_000)]);
+  while (!check()) {
+    if (signal.aborted) throw new Error(`Never came: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 await test(
@@ -168,7 +173,11 @@ await test(
         await driver.cancelCurrentRun(ref);
       }
       await sent;
-      await until(() => calls.every(([id]) => live.has(id) || id === "fine" || id === "after"));
+      await until(
+        () => calls.every(([id]) => live.has(id) || id === "fine" || id === "after"),
+        `the end of ${calls.map(([id]) => id).join(", ")}`,
+        t.signal,
+      );
     };
     const push = { command: "echo pushed", ask: "wait" };
     await run([["question", "bash", push]], true);

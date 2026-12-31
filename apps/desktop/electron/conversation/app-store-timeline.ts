@@ -74,12 +74,7 @@ export function timelineFromDriverTranscript(
         item.toolName,
         item.status,
         extensionLabel === undefined
-          ? toolLabel(
-              item.toolName,
-              item.input,
-              item.status !== "error" ||
-                (!wasHeldBack(item.output) && stoppedStep(item) === undefined),
-            )
+          ? toolLabel(item.toolName, item.input, item.status !== "error" || !mayNotHaveRun(item))
           : extensionToolRowLabel(extensionLabel, item.input),
         {
           ...(item.parentCallId !== undefined ? { parentCallId: item.parentCallId } : {}),
@@ -301,7 +296,11 @@ export function applyTimelineEvent(
         event.success ? "success" : "error",
         hasOwnWords
           ? undefined
-          : toolLabel(row.toolName, row.input, event.success || !wasHeldBack(event.output)),
+          : toolLabel(
+              row.toolName,
+              row.input,
+              event.success || !mayNotHaveRun({ ...row, output: event.output }),
+            ),
         detailFromOutput(event.output),
         undefined,
         event.success && isFastToolLook(transcript, event.callId) ? undefined : event.output,
@@ -514,6 +513,11 @@ function clearRunState(key: string, sessionRef: SessionRef, state: TimelineRunti
 }
 
 /** A row's words, in the past tense only for a step that ran. "Read" is the same in both. */
+/** Whether a failed step was kept from running, or was stopped and may not have begun. */
+function mayNotHaveRun(step: Parameters<typeof stoppedStep>[0]): boolean {
+  return wasHeldBack(step.output) || stoppedStep(step) !== undefined;
+}
+
 function toolLabel(toolName: string, input: unknown, ran: boolean): string {
   const detail = toolInputSummary(input);
   if (toolName === createChildThreadToolName) {
