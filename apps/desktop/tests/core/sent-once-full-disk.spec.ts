@@ -342,3 +342,28 @@ test("a message that waits in the queue is sent once when the queue cannot be sa
     await thread.close();
   }
 });
+
+test("a message that the model has is not back in the box after a force quit", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread();
+  try {
+    await thread.askFirst();
+    await thread.attach();
+    await thread.box().fill("Second");
+    await thread.boxIsSaved("Second");
+    const quit = new Promise<void>((resolve, reject) => {
+      thread.whenAsked(async () => {
+        thread.forceQuit().then(resolve, reject);
+        return LONG;
+      });
+    });
+    await thread.box().press("Enter");
+    await quit;
+
+    await thread.start();
+    await thread.expectSent(["First", "Second"]);
+    expect(thread.asked()).toBe(2);
+  } finally {
+    await thread.close();
+  }
+});
