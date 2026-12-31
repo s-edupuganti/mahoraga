@@ -75,7 +75,7 @@ export function timelineFromDriverTranscript(
         item.toolName,
         item.status,
         extensionLabel === undefined
-          ? toolLabel(item.toolName, item.input, ran(item.output))
+          ? toolLabel(item.toolName, item.input, item.status !== "running" && ran(item.output))
           : extensionToolRowLabel(extensionLabel, item.input),
         {
           ...(item.parentCallId !== undefined ? { parentCallId: item.parentCallId } : {}),

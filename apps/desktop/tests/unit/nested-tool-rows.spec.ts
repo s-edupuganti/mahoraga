@@ -159,7 +159,7 @@ test("a row uses the past tense only for a step that ran", () => {
   h.finish("a", false, held);
   expect(label()).toBe("Run bash: make");
 
-  const reopened = (status: "success" | "error", output: unknown, toolName = "bash") =>
+  const reopened = (status: "running" | "success" | "error", output: unknown, toolName = "bash") =>
     timelineFromDriverTranscript(
       [
         {
@@ -177,6 +177,11 @@ test("a row uses the past tense only for a step that ran", () => {
     )[0];
   expect(reopened("error", held)).toMatchObject({ label: "Run bash: make" });
   expect(reopened("error", failed)).toMatchObject({ label: "Ran bash: make" });
+  // A thread can be opened for the first time while its step runs.
+  expect(reopened("running", undefined)).toMatchObject({
+    label: "Run bash: make",
+    status: "running",
+  });
   expect(reopened("error", held, "send_message_to_thread")).toMatchObject({
     label: "Send message to thread: make",
   });

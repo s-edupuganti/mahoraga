@@ -1,11 +1,13 @@
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  clickSession,
   createNamedThread,
+  createSessionViaIpc,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -22,6 +24,7 @@ import {
 
 const LOST =
   "Mahoraga closed before this step reported back. It may have run in full, in part or not at all, or still be running. Check before doing it again.";
+const NOT_RUN = "This requested step was not run, because it had not begun when Mahoraga closed.";
 const CUT = "Mahoraga closed before this answer was finished. Nothing was sent again.";
 const ACT = "mcp__freefall__freefall_act";
 
@@ -62,6 +65,7 @@ async function setUp(
   return {
     server,
     workspace,
+    agentDir,
     launch: () =>
       launchDesktop(userDataDir, {
         agentDir,
@@ -71,6 +75,14 @@ async function setUp(
         envOverrides: { MAHORAGA_LEVEL: "drive", ...env },
       }),
   };
+}
+
+/** What the driver keeps beside the threads that run now. */
+async function marksIn(agentDir: string) {
+  const folder = join(agentDir, "sessions");
+  const files = await readdir(folder, { recursive: true });
+  const marks = files.filter((file) => file.endsWith(".run"));
+  return (await Promise.all(marks.map((file) => readFile(join(folder, file), "utf8")))).join();
 }
 
 /** What Force Quit does. */
@@ -83,7 +95,9 @@ async function forceQuit(harness: DesktopHarness) {
 
 test("a command that was running at a normal quit is unclear, for the person and the model", async () => {
   test.skip(process.platform === "win32", "Uses a POSIX shell command");
-  const COMMAND = "truncate -s 0 old.txt; echo sent >> effect.txt; sleep 3";
+  // It runs until the test lets it go, whether the app is still there or not.
+  const wait = "for i in $(seq 300); do [ -e go.txt ] && break; sleep 0.1; done";
+  const COMMAND = `truncate -s 0 old.txt; echo sent >> effect.txt; ${wait}`;
   const { server, workspace, launch } = await setUp("lost-command", ({ messages }) =>
     messages.at(-1)?.content === "Send it"
       ? { tool: "bash", args: { command: COMMAND } }
@@ -98,11 +112,12 @@ test("a command that was running at a normal quit is unclear, for the person and
     const effect = join(workspace, "effect.txt");
     await expect.poll(() => existsSync(effect), { timeout: 20_000 }).toBe(true);
     await harness.close();
+    await writeFile(join(workspace, "go.txt"), "");
 
     harness = await launch();
     window = await harness.firstWindow();
     const row = window.locator(".timeline-tool");
-    await expect(row).toContainText(`Run bash: ${COMMAND}`);
+    await expect(row).toContainText("Run bash: truncate -s 0 old.txt");
     await expect(row).toContainText("bash · unclear");
     await expect(row).toContainText(LOST);
     await expect(row).toContainText("cannot be undone");
@@ -126,7 +141,7 @@ test("a command that was running at a normal quit is unclear, for the person and
   }
 });
 
-test("a screen step and an answer that a force quit cut off say so, once", async () => {
+test("after a force quit a screen step, a question and an answer say what became of them, once", async () => {
   test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
   test.setTimeout(120_000);
   const home = await mkdtemp(join(tmpdir(), "ls-"));
@@ -136,11 +151,12 @@ test("a screen step and an answer that a force quit cut off say so, once", async
     const file = join(freefall.markerDir, "tools.txt");
     return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
   };
-  const { server, launch } = await setUp(
+  const { server, workspace, agentDir, launch } = await setUp(
     "lost-screen-step",
     ({ messages, toolNames }) => {
       const said = messages.at(-1)?.content;
       if (said === "Tell me") return new Promise(() => {});
+      if (said === "Delete it") return { tool: "bash", args: { command: "rm kept.txt" } };
       if (said !== "Click it") return { text: `Heard: ${said}` };
       return toolNames.includes(ACT)
         ? { tool: ACT, args: { lines: ["click 10 10"] } }
@@ -159,7 +175,15 @@ test("a screen step and an answer that a force quit cut off say so, once", async
     await createNamedThread(window, "Cut answer");
     await send("Tell me");
     await expect.poll(() => server.requests.at(-1)?.messages.at(-1)?.content).toBe("Tell me");
-    await createNamedThread(window, "Lost screen step");
+    const kept = join(workspace, "kept.txt");
+    await writeFile(kept, "");
+    await createNamedThread(window, "Asked step");
+    await send("Delete it");
+    await expect(window.getByTestId("extension-dialog")).toContainText("rm kept.txt");
+    await expect.poll(() => marksIn(agentDir)).toContain("waiting");
+    await window.evaluate(() => globalThis.window.piApp?.setActiveView("threads"));
+    await createSessionViaIpc(window, workspace, "Lost screen step");
+    await clickSession(window, "Lost screen step");
     // Its tools reach a thread that is already open once Freefall was found.
     await expect
       .poll(() => window.evaluate(() => globalThis.window.piApp?.getScreenSetup()))
@@ -179,6 +203,11 @@ test("a screen step and an answer that a force quit cut off say so, once", async
       await expect(row).toContainText(LOST);
       await expect(row).toContainText("cannot be undone");
       await expect(row).not.toContainText("failed");
+      await selectSession(window, "Asked step");
+      await expect(row).toContainText(NOT_RUN);
+      await expect(row).toContainText("Run bash: rm kept.txt");
+      await expect(row).not.toContainText("cannot be undone");
+      expect(existsSync(kept)).toBe(true);
       await selectSession(window, "Cut answer");
       const line = window.getByTestId("timeline-custom-message");
       await expect(line).toHaveText(`Mahoraga${CUT}`);
