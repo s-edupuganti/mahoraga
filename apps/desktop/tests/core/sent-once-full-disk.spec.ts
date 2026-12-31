@@ -1,0 +1,277 @@
+import { execFileSync } from "node:child_process";
+import { rmSync, statfsSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import {
+  createNamedThread,
+  getDesktopState,
+  launchDesktop,
+  makeWorkspace,
+  seedAgentDir,
+  selectSession,
+  writeTinyPng,
+  type DesktopHarness,
+} from "../helpers/electron-app";
+import { stubNextOpenDialog } from "../helpers/native-input";
+import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+
+const THREAD = "Full disk";
+/** Markdown shows nothing of it. */
+const unseen = (bytes: number) => `\n\n[unseen]: https://example.com/${"a".repeat(bytes)}`;
+/** More than is left in the last block of a file when the disk is full. */
+const LONG = 6_000;
+
+/** A disk of its own that can really be full. It is not shown in Finder. */
+async function smallDisk() {
+  const folder = await mkdtemp(join(tmpdir(), "full-disk-"));
+  const image = join(folder, "small.dmg");
+  const at = join(folder, "disk");
+  const hdiutil = (...args: readonly string[]) => execFileSync("/usr/bin/hdiutil", args);
+  hdiutil("create", "-quiet", "-size", "80m", "-fs", "HFS+", "-volname", "small", image);
+  hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
+  const filler = join(at, "filler");
+  return {
+    at,
+    /** Leaves room for so many bytes. */
+    fill: (left = 0) => {
+      const { bavail, bsize } = statfsSync(at);
+      for (let size = bavail * bsize; size > 0; size -= bsize) {
+        try {
+          writeFileSync(filler, Buffer.alloc(size));
+          if (left > 0) writeFileSync(filler, Buffer.alloc(size - left));
+          return;
+        } catch {
+          rmSync(filler, { force: true });
+        }
+      }
+    },
+    free: () => rmSync(filler, { force: true }),
+    close: () => {
+      hdiutil("detach", "-quiet", "-force", at);
+      rmSync(image, { force: true });
+    },
+  };
+}
+
+/** A thread in which one message was answered, with everything the app saves on a small disk. */
+async function openThread() {
+  const disk = await smallDisk();
+  const userDataDir = join(disk.at, "app");
+  const agentDir = join(userDataDir, "agent");
+  await mkdir(userDataDir);
+  const workspace = await makeWorkspace("sent-once-full-disk");
+  let whenAsked = async (): Promise<number> => LONG;
+  const server = await startScriptedOpenAiServer(async ({ toolNames }) => {
+    if (!toolNames.includes("bash")) return { text: "Thread title" };
+    return { text: `Answer ${asked().length}.${unseen(await whenAsked())}` };
+  });
+  const asked = () => server.requests.filter(({ toolNames }) => toolNames.includes("bash"));
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  await writeFile(
+    join(agentDir, "settings.json"),
+    JSON.stringify({ defaultProvider: "scripted-test", defaultModel: "scripted" }),
+  );
+  await writeFile(
+    join(agentDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "scripted-test": {
+          baseUrl: server.baseUrl,
+          api: "openai-completions",
+          apiKey: "unused",
+          models: [{ id: "scripted", input: ["text", "image"] }],
+        },
+      },
+    }),
+  );
+  const launch = () =>
+    launchDesktop(userDataDir, {
+      agentDir,
+      initialWorkspaces: [workspace],
+      scrubProviderEnv: true,
+      testMode: "background",
+    });
+  let app: DesktopHarness = await launch();
+  let window: Page = await app.firstWindow();
+  const box = () => window.getByTestId("composer");
+  const sentRows = () => window.getByTestId("transcript").locator(".timeline-item--user");
+  return {
+    disk,
+    window: () => window,
+    box,
+    /** How often the model was asked, and what it was told of the person's messages the last time. */
+    asked: () => asked().length,
+    told: () =>
+      (asked().at(-1)?.messages ?? [])
+        .filter(({ role }) => role === "user")
+        .map(({ content }) => /(?:First|Second|Third)/.exec(content)?.[0]),
+    /** What happens while the model works on an answer, and how long that answer is. */
+    whenAsked: (then: () => Promise<number>) => {
+      whenAsked = then;
+    },
+    start: async () => {
+      await createNamedThread(window, THREAD);
+      await box().fill("First");
+      await box().press("Enter");
+      await expect(window.getByTestId("transcript")).toContainText("Answer 1.");
+      await idle(window);
+    },
+    attach: async () => {
+      const files = [join(workspace, "dot.png"), join(workspace, "note.txt")];
+      await writeTinyPng(files[0]!);
+      await writeFile(files[1]!, "note");
+      await stubNextOpenDialog(app, files);
+      await window.getByRole("button", { name: "Attach files" }).click();
+      await expect(window.locator(".composer-attachment")).toHaveCount(2);
+    },
+    /** The box once it is on the disk, so that a full one does not lose what was typed. */
+    boxIsSaved: async (text: string) => {
+      await expect
+        .poll(() => readFile(join(userDataDir, "ui-state.json"), "utf8"))
+        .toContain(JSON.stringify(text));
+    },
+    /** The last row has the picture and the file, and the box has nothing left. */
+    expectSent: async (rows: readonly string[]) => {
+      await expect(sentRows()).toHaveText(rows.map((row) => new RegExp(`${row}$`)));
+      await expect(sentRows().last().locator(".timeline-item__attachment")).toHaveCount(2);
+      await expect(box()).toHaveValue("");
+      await expect(window.locator(".composer-attachment")).toHaveCount(0);
+    },
+    expectInBox: async (text: string, rows: readonly string[]) => {
+      await expect(box()).toHaveValue(text);
+      await expect(window.locator(".composer-attachment")).toHaveCount(2);
+      await expect(sentRows()).toHaveText(rows.map((row) => new RegExp(`${row}$`)));
+    },
+    restart: async () => {
+      await app.close();
+      app = await launch();
+      window = await app.firstWindow();
+      await selectSession(window, THREAD);
+    },
+    close: async () => {
+      disk.free();
+      await app.close();
+      await server.close();
+      disk.close();
+    },
+  };
+}
+
+async function idle(window: Page) {
+  await expect
+    .poll(async () => {
+      const { workspaces, selectedSessionId } = await getDesktopState(window);
+      return workspaces
+        .flatMap(({ sessions }) => sessions)
+        .find(({ id }) => id === selectedSessionId)?.status;
+    })
+    .toBe("idle");
+}
+
+for (const [what, length] of [
+  ["its answer cannot be saved", LONG],
+  ["nothing but its answer can be saved", 0],
+] as const)
+  test(`a message is sent once when ${what}`, async () => {
+    test.skip(process.platform !== "darwin", "Uses a small disk image");
+    const thread = await openThread();
+    try {
+      await thread.start();
+      await thread.attach();
+      thread.whenAsked(async () => {
+        thread.disk.fill();
+        return length;
+      });
+      await thread.box().fill("Second");
+      await thread.box().press("Enter");
+      await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+      await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+      await thread.expectSent(["First", "Second"]);
+
+      thread.disk.free();
+      thread.whenAsked(async () => LONG);
+      await thread.restart();
+      await thread.expectSent(["First", "Second"]);
+      expect(thread.asked()).toBe(2);
+      await thread.box().fill("Third");
+      await thread.box().press("Enter");
+      await expect.poll(thread.asked).toBe(3);
+      expect(thread.told()).toEqual(["First", "Second", "Third"]);
+    } finally {
+      await thread.close();
+    }
+  });
+
+for (const [what, left, message] of [
+  ["nothing can be saved", 0, "Second"],
+  // Pi can still save its own note about the failure, and then reports none.
+  ["only the message has no room", 100_000, `Second${unseen(200_000)}`],
+] as const)
+  test(`a message stays in the box, and is sent once later, when ${what}`, async () => {
+    test.skip(process.platform !== "darwin", "Uses a small disk image");
+    const thread = await openThread();
+    try {
+      await thread.start();
+      await thread.attach();
+      await thread.box().fill(message);
+      await thread.boxIsSaved(message);
+      thread.disk.fill(left);
+      await thread.box().press("Enter");
+      await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+      await thread.expectInBox(message, ["First"]);
+
+      thread.disk.free();
+      await thread.restart();
+      await thread.expectInBox(message, ["First"]);
+      expect(thread.asked()).toBe(1);
+      await thread.box().press("Enter");
+      await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+      await thread.expectSent(["First", "Second"]);
+      expect(thread.asked()).toBe(2);
+      expect(thread.told()).toEqual(["First", "Second"]);
+    } finally {
+      await thread.close();
+    }
+  });
+
+test("a message that waits in the queue is sent once when the queue cannot be saved", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread();
+  try {
+    await thread.start();
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    thread.whenAsked(async () => {
+      await answered;
+      return LONG;
+    });
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect.poll(thread.asked).toBe(2);
+    await thread.attach();
+    await thread.box().fill("Third");
+    thread.disk.fill();
+    await thread.box().press("Enter");
+    const waiting = thread.window().getByTestId("queued-composer-message");
+    await expect(waiting).toContainText("Third");
+    await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+    await expect(thread.box()).toHaveValue("");
+
+    thread.disk.free();
+    answer();
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 3.");
+    await expect(waiting).toHaveCount(0);
+    await thread.expectSent(["First", "Second", "Third"]);
+    await idle(thread.window());
+    await thread.restart();
+    await thread.expectSent(["First", "Second", "Third"]);
+    expect(thread.asked()).toBe(3);
+    expect(thread.told()).toEqual(["First", "Second", "Third"]);
+  } finally {
+    await thread.close();
+  }
+});
