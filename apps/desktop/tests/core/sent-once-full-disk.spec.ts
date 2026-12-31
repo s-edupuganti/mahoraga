@@ -392,8 +392,7 @@ test("of two messages with the same words at once, one is sent and the other sta
       const { piApp } = window as unknown as {
         piApp: { submitComposer(text: string): Promise<unknown> };
       };
-      void piApp.submitComposer("Second");
-      void piApp.submitComposer("Second");
+      for (const text of ["Second", "Second"]) piApp.submitComposer(text).catch(console.error);
     });
     await expect
       .poll(async () => (await getDesktopState(thread.window())).composerDraft)

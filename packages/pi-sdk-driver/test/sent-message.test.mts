@@ -114,13 +114,12 @@ async function setUp(t: TestContext, extension?: ExtensionFactory) {
     agentDir,
     catalogFilePath: join(root, "catalogs.json"),
     createAgentSessionRuntimeImpl: async (options) => {
-      const { resourceLoaderOptions } = options;
       const runtime = await createAgentSessionRuntimeWithNpmFallback({
         ...options,
         resourceLoaderOptions: {
-          ...resourceLoaderOptions,
+          ...options.resourceLoaderOptions,
           extensionFactories: [
-            ...(resourceLoaderOptions?.extensionFactories ?? []),
+            ...(options.resourceLoaderOptions?.extensionFactories ?? []),
             ...(extension ? [extension] : []),
           ],
         },
