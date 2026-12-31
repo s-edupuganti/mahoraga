@@ -57,6 +57,7 @@ import {
   expectRemoveWorktreeInput,
   expectSendChildThreadFollowUpInput,
   expectSaveTaskWorkbenchTemplateInput,
+  expectRunTarget,
   expectSessionTarget,
   expectRecord,
   expectSetChildSupervisionLoopInput,
@@ -209,7 +210,7 @@ export interface DesktopIpcCapabilities {
   readonly screenSetup: ScreenSetupCapability;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
-  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor" | "stop">;
+  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor" | "stop" | "stopShown">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
@@ -881,11 +882,14 @@ export function registerDesktopIpc({
     },
   );
 
-  ipcMain.handle(desktopIpc.cancelCurrentRun, (event) => {
-    const target = windows.targetForSender(event.sender);
+  ipcMain.handle(desktopIpc.cancelCurrentRun, (event, rawTarget: unknown) => {
+    // What the page showed when Stop was pressed: the window can be at another thread by now.
+    const { runId, ...target } = expectRunTarget(rawTarget);
     // A long slash command can still own the serialized action queue.
     // Stop must bypass that queue and cancel the captured target immediately.
-    return immediate(event, () => owners.conversation.cancelCurrentRun(target));
+    return immediate(event, () =>
+      owners.conversation.cancelCurrentRun(target, runId, "Not stopped. Press Stop again."),
+    );
   });
   ipcMain.handle(desktopIpc.pickComposerAttachments, (event) =>
     runCatchingLimits(event, async () => {
@@ -1112,6 +1116,12 @@ export function registerDesktopIpc({
   ipcMain.handle(desktopIpc.stopScreenBar, (event, id: unknown) =>
     capabilities.screenBar.stop(BrowserWindow.fromWebContents(event.sender), id),
   );
+  ipcMain.on(desktopIpc.setShownStop, (event, rawRun: unknown) => {
+    capabilities.screenBar.stopShown(
+      BrowserWindow.fromWebContents(event.sender),
+      rawRun === null ? null : expectRunTarget(rawRun, "run"),
+    );
+  });
   ipcMain.handle(desktopIpc.getStoppedScreenStep, (event) => {
     windows.windowForSender(event.sender);
     return capabilities.stoppedScreen.callId();

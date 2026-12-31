@@ -207,4 +207,48 @@ await test("Stop pressed while Pi is still starting a run cancels that run", asy
   await fourth;
   await runtime.session.waitForIdle();
   assert.deepEqual(assistantReplies().at(-1), ["aborted", ""]);
+
+  // A Stop names the run it is for, so one that comes late leaves the next run alone.
+  const snapshots = () =>
+    events.flatMap((event) => (event.type === "sessionUpdated" ? [event.snapshot] : []));
+  const runIds = () => snapshots().flatMap(({ runningRunId }) => runningRunId ?? []);
+  const [firstRunId] = runIds();
+  armHold("before_agent_start");
+  const fifth = driver.sendUserMessage(ref, { text: "fifth" });
+  await reached;
+  assert.notEqual(runIds().at(-1), firstRunId);
+  assert.equal(await driver.cancelCurrentRun(ref, firstRunId), false);
+  release();
+  await fifth;
+  await runtime.session.waitForIdle();
+  assert.deepEqual(assistantReplies().at(-1), ["stop", "FULL ANSWER"]);
+
+  // The next run can begin while the Stop of the one before still waits for its end.
+  armHold("before_agent_start");
+  const sixth = driver.sendUserMessage(ref, { text: "sixth" });
+  await reached;
+  let letAbortEnd: (() => void) | undefined;
+  const abort = runtime.session.abort.bind(runtime.session);
+  const slowAbort = t.mock.method(runtime.session, "abort", async () => {
+    await abort();
+    await new Promise<void>((resolve) => {
+      letAbortEnd = resolve;
+    });
+  });
+  const stopping = driver.cancelCurrentRun(ref, runIds().at(-1));
+  release();
+  await sixth;
+  assert.deepEqual(assistantReplies().at(-1), ["aborted", ""]);
+  armHold("before_agent_start");
+  const seventh = driver.sendUserMessage(ref, { text: "seventh" });
+  await reached;
+  assert.ok(letAbortEnd, "the Stop still waits");
+  letAbortEnd();
+  assert.equal(await stopping, true);
+  slowAbort.mock.restore();
+  assert.equal(snapshots().at(-1)?.status, "running", "the next run still counts as running");
+  release();
+  await seventh;
+  await runtime.session.waitForIdle();
+  assert.deepEqual(assistantReplies().at(-1), ["stop", "FULL ANSWER"]);
 });

@@ -32,7 +32,7 @@ import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
 import { createScreenBar } from "./windows/screen-bar";
-import { onPageFailed, openScreenBarWindow } from "./windows/screen-bar-window";
+import { onPageEnded, openScreenBarWindow } from "./windows/screen-bar-window";
 import { StoppedScreen } from "./mahoraga/stopped-screen";
 import { SignInWindow } from "./windows/sign-in-window";
 import { windowChromeArguments, windowChromeOptions } from "./windows/window-chrome";
@@ -1088,37 +1088,34 @@ app
     screenCompanion.start();
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
+      // Background tests keep every window off the screen.
+      isVisible: (window) =>
+        !window.isMinimized() && (windowTestMode === "background" || window.isVisible()),
       workAreaOf: (bounds = windowOwner.active()?.getBounds()) =>
         (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea,
-      openOwn: (bounds, failed) =>
-        openScreenBarWindow(
-          bounds,
-          { appUrl: appRendererUrl(), hidden: windowTestMode === "background" },
-          failed,
-        ),
-      openFull: ({ workspaceId, sessionId }, failed) => {
-        const window = createAppWindow(
+      openOwn: (bounds) =>
+        openScreenBarWindow(bounds, {
+          appUrl: appRendererUrl(),
+          hidden: windowTestMode === "background",
+        }),
+      openFull: ({ workspaceId, sessionId }) =>
+        createAppWindow(
           {
             selectedWorkspaceId: workspaceId,
             selectedSessionId: sessionId,
             activeView: "threads",
           },
           false,
-        );
-        onPageFailed(window, failed);
-        return window;
-      },
+        ),
       openThread: async (sessionRef) => notificationManager?.openSession(sessionRef),
-      stopThread: (sessionRef) => store.cancelCurrentRun(sessionRef),
+      stopThread: (sessionRef, runId) => store.cancelCurrentRun(sessionRef, runId),
       tellThread: (sessionRef, message) => store.tellThread(sessionRef, message),
       log: (error) => writeLog("app.error", { from: "screen-bar", error }),
     });
     app.once("before-quit", screenBar.end);
-    // A moment later, as Electron is still clearing the page away when it says so.
-    app.on("render-process-gone", (_event, contents) => {
-      const window = BrowserWindow.fromWebContents(contents);
-      setImmediate(() => screenBar.pageEnded(window));
-    });
+    app.on("web-contents-created", (_event, contents) =>
+      onPageEnded(contents, screenBar.pageEnded),
+    );
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<

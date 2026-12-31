@@ -578,6 +578,7 @@ export default function App() {
   const {
     composerAttachments,
     submitComposerDraft,
+    stopTarget,
     stopCurrentRun,
     handlePickAttachments,
     handleRemoveAttachment,
@@ -1237,6 +1238,8 @@ export default function App() {
                 }
                 onSubmit={submitComposerDraft}
                 onStop={stopCurrentRun}
+                stopTarget={stopTarget}
+                onStopShown={api?.setShownStop}
                 selectedSession={selectedSession}
                 lastError={snapshot.lastError}
                 selectedSlashCommand={

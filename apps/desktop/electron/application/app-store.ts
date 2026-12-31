@@ -1235,13 +1235,21 @@ export class DesktopAppStore {
     return this.conversationOwner.steerQueuedComposerMessage(sessionRef, messageId);
   }
 
-  async cancelCurrentRun(sessionRef: SessionRef | undefined): Promise<DesktopAppState> {
+  async cancelCurrentRun(
+    sessionRef: SessionRef | undefined,
+    runId?: string,
+    whenLate?: string,
+  ): Promise<DesktopAppState> {
     await this.initialize();
-    if (!sessionRef || !this.sessionFromState(sessionRef)) {
+    const session = sessionRef && this.sessionFromState(sessionRef);
+    if (!session) {
       return this.emit();
     }
-    await this.orchestrationOwner.cancelChildRunsForParent(sessionRef);
-    return this.conversationOwner.cancelCurrentRun(sessionRef);
+    // The child threads that go on now are those of the run that goes on now.
+    if (runId === undefined || runId === (session.runId ?? runId)) {
+      await this.orchestrationOwner.cancelChildRunsForParent(sessionRef);
+    }
+    return this.conversationOwner.cancelCurrentRun(sessionRef, runId, whenLate);
   }
 
   async getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot> {
@@ -2620,6 +2628,7 @@ export class DesktopAppStore {
         this.sessionState.lastViewedAtBySession,
         this.sessionState.lastInteractedAtBySession,
         this.sessionState.pinnedAtBySession,
+        this.sessionState.runMetricsBySession,
       );
       const worktreesByWorkspace = buildWorktreeRecords(
         workspacesSnapshot.workspaces,

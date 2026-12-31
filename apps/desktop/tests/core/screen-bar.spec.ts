@@ -11,6 +11,7 @@ import {
   createNamedThread,
   fireDueScheduledTasks,
   getDesktopState,
+  installIpcInvokeControl,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -257,6 +258,8 @@ async function start(
     },
   };
 }
+
+type ActingApp = Awaited<ReturnType<typeof start>>;
 
 test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
 
@@ -881,6 +884,129 @@ test("a window that opens the thread but never loads leaves the thread its bar",
     await expect.poll(() => ownBars(app.harness).length).toBe(0);
     expect(await app.log()).not.toContain("from=screen-bar");
   } finally {
+    await app.close();
+  }
+});
+
+test("a window whose app does not come up leaves the thread its bar", async () => {
+  test.setTimeout(120_000);
+  const app = await start("drive", [LOOK, LIVE, ACT]);
+  const { electronApp } = app.harness;
+  try {
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    const own = await ownBar(app.harness, "Screen thread");
+    await installIpcInvokeControl(app.harness, desktopIpc.stateRequest, { mode: "reject" });
+    await electronApp.evaluate(({ app: electron }) => electron.emit("activate"));
+    await expect.poll(() => electronApp.windows().length).toBe(2);
+    const page = electronApp.windows().find((candidate) => candidate !== own.page)!;
+    await expect(page.getByTestId("shell-status-card")).toHaveAttribute("data-status", "failed");
+    // It has asked what bar it is long since, and still has no Stop.
+    expect(ownBars(app.harness)).toEqual([own.page]);
+
+    await installIpcInvokeControl(app.harness, desktopIpc.stateRequest, { mode: "passthrough" });
+    await page.getByTestId("hydrate-retry").click();
+    await expect(page.getByRole("button", { name: "Stop run", exact: true })).toBeVisible();
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The bar was clicked, so the thread is open in the full window while it goes on. */
+async function startInFull() {
+  const app = await start("drive", [LOOK, LIVE, ACT, ACT]);
+  await app.send("Open Calculator.");
+  await app.expectBar();
+  await app.bar.getByRole("button", { name: /Screen step: open Calculator/ }).click();
+  await app.expectBack();
+  await expect(app.page.getByRole("button", { name: "Stop run", exact: true })).toBeVisible();
+  await expect.poll(() => ownBars(app.harness).length).toBe(0);
+  return app;
+}
+
+test("while the message box has text and so no Stop, the thread has a bar beside its window", async () => {
+  test.setTimeout(120_000);
+  const app = await startInFull();
+  try {
+    await app.page.getByTestId("composer").fill("Use the other one.");
+    await expect(app.page.getByTestId("send")).toHaveAttribute("aria-label", "Send message");
+    await ownBar(app.harness, "Screen thread");
+    expect(await placeOf(app.harness)).toEqual(app.before);
+    await app.page.getByTestId("composer").fill("");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    await app.page.getByTestId("composer").fill("Use the other one.");
+    const { page } = await ownBar(app.harness, "Screen thread");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("idle");
+    await expect(app.page.getByTestId("composer")).toHaveValue("Use the other one.");
+  } finally {
+    await app.close();
+  }
+});
+
+const LOST_APPS: readonly (readonly [string, (app: ActingApp) => Promise<void>])[] = [
+  [
+    "whose app breaks down",
+    async ({ harness, page }) => {
+      await harness.electronApp.evaluate(({ BrowserWindow }, channel) => {
+        const { webContents } = BrowserWindow.getAllWindows()[0]!;
+        webContents.send(channel, { revision: Number.MAX_SAFE_INTEGER, workspaces: null });
+      }, desktopIpc.stateChanged);
+      await expect(page.getByTestId("shell-status-card")).toHaveAttribute("data-status", "crashed");
+    },
+  ],
+  [
+    "that is loaded again and does not come up",
+    async ({ harness, page }) => {
+      await installIpcInvokeControl(harness, desktopIpc.stateRequest, { mode: "reject" });
+      await page.reload();
+      await expect(page.getByTestId("shell-status-card")).toHaveAttribute("data-status", "failed");
+    },
+  ],
+  [
+    "whose page gives way to an error",
+    ({ harness }) =>
+      harness.electronApp.evaluate(async ({ BrowserWindow }) => {
+        const { webContents } = BrowserWindow.getAllWindows()[0]!;
+        await webContents.loadURL(`${webContents.getURL()}.missing`).catch(() => undefined);
+      }),
+  ],
+];
+for (const [what, lose] of LOST_APPS) {
+  test(`a window ${what} gives way to a bar`, async () => {
+    test.setTimeout(120_000);
+    const app = await startInFull();
+    try {
+      await lose(app);
+      const { page } = await ownBar(app.harness, "Screen thread");
+      await page.getByRole("button", { name: "Stop", exact: true }).click();
+      await expect.poll(() => ownBars(app.harness).length).toBe(0);
+      expect(await app.log()).not.toContain("from=screen-bar");
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test("opening a thread from its bar keeps what was just typed in the one before", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT]);
+  try {
+    const { page } = await ownBar(app.harness, "Hidden thread");
+    // The timer that saves a draft stands still, so only the way out of the thread can save it.
+    await app.page.clock.install();
+    await app.page.clock.pauseAt(Date.now() + 1_000);
+    await app.page.getByTestId("composer").pressSequentially("Not sent yet");
+    expect((await getDesktopState(app.page)).composerDraft).toBe("");
+    await page.getByRole("button", { name: /Screen step: open Calculator/ }).click();
+    await expect(app.page.locator(".chat-header__title")).toHaveText("Hidden thread");
+    await expect(app.page.getByTestId("composer")).toHaveValue("");
+    await selectSession(app.page, "Screen thread");
+    await expect(app.page.getByTestId("composer")).toHaveValue("Not sent yet");
+  } finally {
+    app.letReply();
     await app.close();
   }
 });

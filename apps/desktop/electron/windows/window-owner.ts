@@ -604,6 +604,8 @@ export class WindowOwner {
     const viewChanged = () => this.options.onViewChanged?.();
     const stop = () => {
       window.off("minimize", viewChanged);
+      window.off("hide", viewChanged);
+      window.off("show", viewChanged);
       window.off("restore", viewChanged);
       window.off("enter-full-screen", viewChanged);
       window.off("leave-full-screen", viewChanged);
@@ -613,6 +615,8 @@ export class WindowOwner {
       window.off("restore", handleActivation);
     };
     window.on("minimize", viewChanged);
+    window.on("hide", viewChanged);
+    window.on("show", viewChanged);
     window.on("restore", viewChanged);
     window.on("enter-full-screen", viewChanged);
     window.on("leave-full-screen", viewChanged);

@@ -19,9 +19,15 @@ const timestamp = "2026-12-27T00:00:00.000Z";
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
 const text = (value: string) => ({ content: [{ type: "text", text: value }] });
 
-const started = (toolName: string, callId = "c1", sessionRef = first): SessionDriverEvent => ({
+const started = (
+  toolName: string,
+  callId = "c1",
+  sessionRef = first,
+  runId?: string,
+): SessionDriverEvent => ({
   type: "toolStarted",
   sessionRef,
+  ...(runId === undefined ? {} : { runId }),
   timestamp,
   toolName,
   callId,
@@ -383,6 +389,7 @@ function fakeWindow(opened: Rectangle = FULL) {
   let destroyed = false;
   let fullScreen = false;
   let minimized = false;
+  let hidden = false;
   let overFullScreen: boolean | undefined;
   const closed = new Set<() => void>();
   const sent: unknown[] = [];
@@ -395,6 +402,7 @@ function fakeWindow(opened: Rectangle = FULL) {
   const window = {
     isDestroyed: () => destroyed,
     isMinimized: () => minimized,
+    isVisible: () => !hidden,
     isFullScreen: () => fullScreen,
     getBounds: () => bounds,
     getContentSize: () => [bounds.width, bounds.height],
@@ -440,11 +448,14 @@ function fakeWindow(opened: Rectangle = FULL) {
     setMinimized: (next: boolean) => {
       minimized = next;
     },
+    setHidden: (next: boolean) => {
+      hidden = next;
+    },
     close,
   };
 }
 
-type StopThread = (sessionRef: typeof first) => Promise<unknown>;
+type StopThread = (sessionRef: typeof first, runId?: string) => Promise<unknown>;
 
 /** `cannotOpen` is asked before each window, and `stopThread` ends the run unless it is given. */
 function createBar(
@@ -453,9 +464,8 @@ function createBar(
 ) {
   /** Every window that was opened only to be a bar. */
   const own: ReturnType<typeof fakeWindow>[] = [];
-  /** The full windows that threads got instead, and how to make the page of each window fail. */
+  /** The full windows that threads got instead. */
   const full: ReturnType<typeof fakeWindow>[] = [];
-  const fail = new Map<ReturnType<typeof fakeWindow>, (reason: string) => void>();
   const said: unknown[] = [];
   const log: string[] = [];
   const openedThreads: unknown[] = [];
@@ -472,28 +482,27 @@ function createBar(
         ({ window }) => window,
       ),
     ],
+    isVisible: (window) => window.isVisible() && !window.isMinimized(),
     workAreaOf: () => ({ x: 0, y: 25, width: 1512, height: 900 }),
-    openOwn: (bounds, failed) => {
+    openOwn: (bounds) => {
       open("bars");
       const fake = fakeWindow(bounds);
       own.push(fake);
-      fail.set(fake, failed);
       return fake.window;
     },
-    openFull: (sessionRef, failed) => {
+    openFull: (sessionRef) => {
       expect(sessionRef).toEqual(first);
       open("full");
       const fake = fakeWindow();
       full.push(fake);
-      fail.set(fake, failed);
       return fake.window;
     },
     tellThread: async (sessionRef, message) => void said.push([sessionRef, message]),
     log: (error) => log.push(error),
     openThread: async (sessionRef) => void openedThreads.push(sessionRef),
-    stopThread: async (sessionRef) => {
+    stopThread: async (sessionRef, runId) => {
       stoppedThreads.push(sessionRef);
-      if (stopThread) return stopThread(sessionRef);
+      if (stopThread) return stopThread(sessionRef, runId);
       bar.sessionEvent(stoppedRun(sessionRef));
     },
   });
@@ -510,19 +519,23 @@ function createBar(
   };
   bar.stateChanged(appState());
   const ownOpen = () => own.filter((fake) => !fake.isGone());
+  type Fake = Pick<ReturnType<typeof fakeWindow>, "window">;
   /** Its page asks what to show, as every page does at its start. */
-  const start = ({ window }: Pick<ReturnType<typeof fakeWindow>, "window">) => bar.stateFor(window);
+  const start = ({ window }: Fake) => bar.stateFor(window);
+  /** Its page has drawn this thread, with its Stop. */
+  const draw = ({ window }: Fake, sessionRef = first, runId?: string) =>
+    bar.stopShown(window, { ...sessionRef, runId });
   const failLast = (windows: typeof own, reason = "its page ended: crashed") => {
     const last = windows.at(-1)!;
-    fail.get(last)!(reason);
+    bar.pageEnded(last.window, reason);
     expect(last.isGone()).toBe(true);
     // A crash during a load is told of twice.
-    fail.get(last)!(reason);
+    bar.pageEnded(last.window, reason);
   };
   return {
     ...{ bar, act, own, ownOpen, openedThreads, stoppedThreads, press, threadIn },
-    ...{ full, said, log, start, failLast, opened },
-    tellLate: (fake: (typeof own)[number]) => fail.get(fake)!("its page did not load"),
+    ...{ full, said, log, start, draw, failLast, opened },
+    tellLate: ({ window }: Fake) => bar.pageEnded(window, "its page did not load"),
   };
 }
 
@@ -533,6 +546,7 @@ function setUp(showing = first, options: Parameters<typeof createBar>[1] = {}) {
     options,
   );
   created.start(fake);
+  created.draw(fake, showing);
   return { ...fake, ...created };
 }
 
@@ -706,8 +720,13 @@ function setUpTwo(options: Parameters<typeof createBar>[1] = {}) {
       .filter(([fake, shown]) => shown === sessionId && !fake.isGone())
       .map(([{ window }]) => window);
   const created = createBar(showing, options);
-  created.start(one);
-  created.start(two);
+  for (const [fake, thread] of [
+    [one, first],
+    [two, second],
+  ] as const) {
+    created.start(fake);
+    created.draw(fake, thread);
+  }
   return { one, two, open, ...created };
 }
 const AT_REST = { bounds: FULL, onTop: false };
@@ -764,7 +783,7 @@ test("opening one bar leaves the other thread's bar as it is", () => {
 });
 
 test("closing a window that is a bar moves its thread to a bar of its own, and no other thread", () => {
-  const { one, two, open, bar, act, ownOpen, threadIn } = setUpTwo();
+  const { one, two, open, bar, act, ownOpen, threadIn, draw } = setUpTwo();
   act(first);
   act(second);
   const below = two.now();
@@ -775,6 +794,7 @@ test("closing a window that is a bar moves its thread to a bar of its own, and n
   // Another window that shows the thread has its Stop. It was closed on purpose, so none shrinks.
   open.set(two, "one");
   bar.windowsChanged();
+  draw(two, first);
   expect(two.now()).toEqual(AT_REST);
   expect(ownOpen().map(threadIn)).toEqual(["T two"]);
   expect(() => bar.sessionEvent(failed(first))).not.toThrow();
@@ -900,7 +920,7 @@ test("when the page of a window that is a bar ends, its thread gets a bar of its
   const { one, bar, act, ownOpen, start } = setUpTwo();
   act(first);
   const place = one.now();
-  bar.pageEnded(one.window);
+  bar.pageEnded(one.window, "its page ended: crashed");
   expect(ownOpen().map((fake) => fake.now())).toEqual([place]);
   expect(one.now()).toEqual(AT_REST);
   // Once a page is there again, the window is its bar as before.
@@ -909,13 +929,76 @@ test("when the page of a window that is a bar ends, its thread gets a bar of its
   expect(one.now()).toEqual(place);
 });
 
-test("a minimized bar stays one, and no minimized window becomes one", () => {
+for (const [how, leave] of [
+  ["minimized", (fake: ReturnType<typeof fakeWindow>, on: boolean) => fake.setMinimized(on)],
+  ["hidden", (fake: ReturnType<typeof fakeWindow>, on: boolean) => fake.setHidden(on)],
+] as const) {
+  test(`a ${how} window has no Stop in sight, as a bar or in full, until it is back`, () => {
+    for (const full of [false, true]) {
+      const { one, bar, act, ownOpen, press } = setUpTwo();
+      act(first);
+      if (full) press(one).leave();
+      const before = one.now();
+      leave(one, true);
+      bar.windowsChanged();
+      expect(ownOpen()).toHaveLength(1);
+      expect(one.now()).toEqual(AT_REST);
+      leave(one, false);
+      bar.windowsChanged();
+      expect(ownOpen()).toEqual([]);
+      expect(one.now()).toEqual(before);
+    }
+  });
+}
+
+test("a window in full takes the bar away only once it shows the Stop of that very run", () => {
+  const { one, open, bar, act, ownOpen, press, draw } = setUpTwo();
+  bar.sessionEvent(started(screen("act"), "c1", first, "run-2"));
+  bar.sessionEvent(finished(true));
+  draw(one, first, "run-2");
+  press(one).leave();
+  expect(ownOpen()).toEqual([]);
+  for (const [thread, run, bars] of [
+    [first, "run-1", 1],
+    [second, "run-2", 1],
+    [first, "run-2", 0],
+    // The page does not always know the id. Its Stop is for whatever runs there then.
+    [second, undefined, 1],
+    [first, undefined, 0],
+  ] as const) {
+    draw(one, thread, run);
+    expect(ownOpen()).toHaveLength(bars);
+  }
+  bar.stopShown(one.window, null);
+  expect(ownOpen()).toHaveLength(1);
+  // It still can become a bar itself.
+  open.set(one, "other");
+  act(second);
+  expect(one.now()).toEqual(AT_REST);
+});
+
+test("a Stop names the run of its bar, and a run with a new id is a new one", async () => {
+  const named: unknown[] = [];
+  const stopThread = async (_thread: typeof first, runId?: string) => void named.push(runId);
+  const { one, bar, press } = setUpTwo({ stopThread });
+  bar.sessionEvent(started(screen("act"), "c1", first, "run-1"));
+  bar.sessionEvent(finished(true));
+  const late = press(one);
+  // Nothing was told of the end of the first run.
+  bar.sessionEvent(started(screen("act"), "c2", first, "run-2"));
+  bar.sessionEvent(finished(true, "c2"));
+  await late.stop();
+  expect(named).toEqual([]);
+  expect(bar.stateFor(one.window)?.missedStop).toBe(false);
+  press(one)
+    .stop()
+    .catch(() => undefined);
+  expect(named).toEqual(["run-2"]);
+});
+
+test("no minimized window becomes a bar", () => {
   const { one, two, open, bar, act, ownOpen } = setUpTwo();
   act(first);
-  one.setMinimized(true);
-  bar.windowsChanged();
-  expect(one.now().onTop).toBe(true);
-  expect(ownOpen()).toEqual([]);
   open.set(one, "other");
   open.set(two, "one");
   two.setMinimized(true);
@@ -950,7 +1033,7 @@ test.describe("with a clock the test moves", () => {
   });
 
   test("a bar whose page fails is tried three times with a pause, then its thread gets a full window", () => {
-    const { bar, act, own, ownOpen, full, log, failLast, stoppedThreads } = setUp(second);
+    const { act, own, ownOpen, full, log, draw, failLast, stoppedThreads } = setUp(second);
     act();
     for (let tries = 1; tries <= 3; tries += 1) {
       expect(own).toHaveLength(tries);
@@ -966,7 +1049,7 @@ test.describe("with a clock the test moves", () => {
     expect(log).toHaveLength(3);
     expect(log[0]).toContain("its page ended: crashed");
     // It stays full, and nothing else opens however long the thread goes on.
-    bar.stateFor(full[0]!.window);
+    draw(full[0]!);
     act(first, "later");
     mock.timers.tick(60_000);
     expect(full[0]!.now()).toEqual(AT_REST);
@@ -999,7 +1082,7 @@ test.describe("with a clock the test moves", () => {
     mock.timers.tick(1_000);
     expect(own).toHaveLength(1);
     expect(full).toHaveLength(1);
-    expect(log).toEqual([expect.stringContaining("did not start in time")]);
+    expect(log).toEqual([expect.stringContaining("did not show it in time")]);
   });
 
   test("a bar that went as it should is no failure, and a window that shows the thread needs none", () => {
@@ -1023,7 +1106,7 @@ test.describe("with a clock the test moves", () => {
   for (const lost of ["fails", "is closed"] as const) {
     test(`a thread whose full window ${lost} twice is stopped, and says why`, async () => {
       const app = setUp(second);
-      const { bar, act, own, full, said, stoppedThreads, start, failLast } = app;
+      const { bar, act, own, full, said, stoppedThreads, draw, failLast } = app;
       act();
       for (let tries = 0; tries < 3; tries += 1) {
         failLast(own);
@@ -1034,7 +1117,7 @@ test.describe("with a clock the test moves", () => {
         expect(stoppedThreads).toEqual([]);
         if (lost === "fails") failLast(full, "its page did not load");
         else {
-          start(full.at(-1)!);
+          draw(full.at(-1)!);
           full.at(-1)!.close();
           bar.windowsChanged();
         }
@@ -1194,20 +1277,53 @@ test.describe("with a clock the test moves", () => {
   });
 
   test("when the page of a full window ends after a good start, the thread gets the next one", () => {
-    const { bar, act, own, full, start, failLast, stoppedThreads } = setUp(second);
+    const { bar, act, own, full, draw, failLast, stoppedThreads } = setUp(second);
     act();
     for (let tries = 0; tries < 3; tries += 1) {
       failLast(own);
       mock.timers.tick(1_000);
     }
     for (const [index, stops] of [0, 1].entries()) {
-      start(full[index]!);
+      draw(full[index]!);
       mock.timers.tick(5_000);
       expect(full).toHaveLength(index + 1);
-      bar.pageEnded(full[index]!.window);
+      bar.pageEnded(full[index]!.window, "its page ended: crashed");
       expect(stoppedThreads).toHaveLength(stops);
     }
     expect(full).toHaveLength(2);
+  });
+
+  test("a full window that shows no Stop in time counts as failed, and stays if a person can use it", async () => {
+    const app = setUp(second);
+    const { bar, act, own, full, start, draw, failLast, stoppedThreads, said } = app;
+    act();
+    for (let tries = 0; tries < 3; tries += 1) {
+      failLast(own);
+      mock.timers.tick(1_000);
+    }
+    // Its page runs, but the app in it does not come up.
+    start(full[0]!);
+    mock.timers.tick(14_999);
+    expect(full).toHaveLength(1);
+    mock.timers.tick(1);
+    expect(full[0]!.isGone()).toBe(false);
+    mock.timers.tick(1_000);
+    expect(full).toHaveLength(2);
+    // The second never gets in sight, so nobody can use it either.
+    full[1]!.setHidden(true);
+    start(full[1]!);
+    draw(full[1]!);
+    mock.timers.tick(15_000);
+    expect(full[1]!.isGone()).toBe(true);
+    expect(stoppedThreads).toEqual([]);
+    // The first is up after all, and is enough.
+    draw(full[0]!);
+    mock.timers.tick(5_000);
+    expect(stoppedThreads).toEqual([]);
+    bar.stopShown(full[0]!.window, null);
+    await answers();
+    expect(stoppedThreads).toEqual([first]);
+    expect(said).toHaveLength(1);
   });
 
   test("a page that ends while its window still starts counts once, in whichever order it is told", () => {

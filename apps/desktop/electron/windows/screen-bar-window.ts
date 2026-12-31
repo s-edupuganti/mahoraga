@@ -1,26 +1,40 @@
 import path from "node:path";
-import { BrowserWindow, type Rectangle } from "electron";
+import { BrowserWindow, type Rectangle, type WebContents } from "electron";
+
+/** Chromium's code for a load that was stopped. A page that is there stays then. */
+const ABORTED = -3;
 
 /**
- * Tells when a window's page ends, cannot be loaded, or never came as its load was stopped. It can
- * tell of one failure twice, and always a moment later: Electron is still clearing the page away
- * when it says so.
+ * Tells when a window loses its page: it crashed, could not be loaded, never came as its load was
+ * stopped, or gave way to another one. It can tell of one failure twice, and always a moment later:
+ * Electron is still clearing the page away when it says so.
  */
-export function onPageFailed(window: BrowserWindow, failed: (reason: string) => void): void {
-  const { webContents } = window;
+export function onPageEnded(
+  contents: WebContents,
+  ended: (window: BrowserWindow, reason: string) => void,
+): void {
   let hasPage = false;
-  webContents.on("did-navigate", () => {
+  const tell = (reason: string) => {
+    hasPage = false;
+    setImmediate(() => {
+      // None for a page that is not that of a window, or once its window has closed.
+      const window = contents.isDestroyed() ? null : BrowserWindow.fromWebContents(contents);
+      if (window && !window.isDestroyed() && window.webContents === contents) ended(window, reason);
+    });
+  };
+  contents.on("did-navigate", () => {
+    if (hasPage) tell("another page took its place");
     hasPage = true;
   });
-  webContents.on("render-process-gone", (_event, { reason }) => {
-    setImmediate(() => failed(`its page ended: ${reason}`));
+  contents.on("render-process-gone", (_event, { reason }) => tell(`its page ended: ${reason}`));
+  contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+    if (isMainFrame && code !== ABORTED) tell("its page did not load");
   });
-  // Nothing else is told of a load that was stopped before its page came. A page that is there
-  // stays when a later load is stopped.
-  webContents.on("did-stop-loading", () => {
+  // Nothing else is told of a load that was stopped before its page came.
+  contents.on("did-stop-loading", () => {
     setImmediate(() => {
-      if (hasPage || webContents.isDestroyed() || webContents.isLoadingMainFrame()) return;
-      failed("its page did not load");
+      if (hasPage || contents.isDestroyed() || contents.isLoadingMainFrame()) return;
+      tell("its page did not load");
     });
   });
 }
@@ -33,7 +47,6 @@ export function onPageFailed(window: BrowserWindow, failed: (reason: string) => 
 export function openScreenBarWindow(
   bounds: Rectangle,
   { appUrl, hidden }: { readonly appUrl: string; readonly hidden: boolean },
-  failed: (reason: string) => void,
 ): BrowserWindow {
   const window = new BrowserWindow({
     ...bounds,
@@ -58,11 +71,10 @@ export function openScreenBarWindow(
   const { webContents } = window;
   webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   webContents.on("will-navigate", (event) => event.preventDefault());
-  onPageFailed(window, failed);
   window.once("ready-to-show", () => {
     if (!hidden) window.showInactive();
   });
-  // `onPageFailed` tells of a load that fails.
+  // `onPageEnded` tells of a load that fails.
   window.loadURL(new URL("screen-bar.html", appUrl).toString()).catch(() => undefined);
   return window;
 }

@@ -409,7 +409,11 @@ export interface SessionDriver {
     sessionRef: SessionRef,
     messages: readonly SessionQueuedMessage[],
   ): Promise<void>;
-  cancelCurrentRun(sessionRef: SessionRef): Promise<void>;
+  /**
+   * Stops what runs in the session, or with `runId` only that run: a Stop can be late, and the next
+   * run is not the one it was for. Resolves to false when that run no longer goes on.
+   */
+  cancelCurrentRun(sessionRef: SessionRef, runId?: RunId): Promise<boolean>;
   setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void>;
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<void>;
   renameSession(sessionRef: SessionRef, title: string): Promise<void>;

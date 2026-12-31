@@ -259,6 +259,7 @@ export const desktopIpc = {
   screenBarChanged: "pi-gui:screen-bar-changed",
   leaveScreenBar: "pi-gui:leave-screen-bar",
   stopScreenBar: "pi-gui:stop-screen-bar",
+  setShownStop: "pi-gui:set-shown-stop",
   getStoppedScreenStep: "pi-gui:get-stopped-screen-step",
   stoppedScreenStepChanged: "pi-gui:stopped-screen-step-changed",
   reopenStoppedScreen: "pi-gui:reopen-stopped-screen",
@@ -743,6 +744,11 @@ export function isCloseFocusedSurfaceShortcut(input: {
  */
 export const drawWindowControlsArgument = "--pi-draw-window-controls";
 
+/** What a Stop is for: this run, or while its id is not known, whatever runs in the thread. */
+export interface RunTarget extends WorkspaceSessionTarget {
+  readonly runId?: string;
+}
+
 export interface ScreenBarState {
   /**
    * New each time a window becomes a bar. The page sends it back with Stop and with a click on the
@@ -814,7 +820,7 @@ export interface PiDesktopApi {
   updateScheduledTask(id: string, patch: UpdateScheduledTaskInput): Promise<DesktopAppState>;
   deleteScheduledTask(id: string): Promise<DesktopAppState>;
   beginScheduledTaskInterview(): Promise<DesktopAppState>;
-  cancelCurrentRun(): Promise<DesktopAppState>;
+  cancelCurrentRun(target: RunTarget): Promise<DesktopAppState>;
   setActiveView(view: AppView): Promise<DesktopAppState>;
   setSidebarCollapsed(collapsed: boolean): Promise<DesktopAppState>;
   setThreadGrouping(grouping: ThreadGrouping): Promise<DesktopAppState>;
@@ -1015,6 +1021,8 @@ export interface PiDesktopApi {
   leaveScreenBar(id: number): void;
   /** Stops the thread of the bar with this id, and no other. */
   stopScreenBar(id: number): Promise<void>;
+  /** The run for which this page shows a Stop outside the bar, once it is drawn, or none. */
+  setShownStop(run: RunTarget | null): void;
   /** The call id of the step that last found Freefall stopped; null while it is not known to be. */
   getStoppedScreenStep(): Promise<string | null>;
   onStoppedScreenStepChanged(listener: (callId: string | null) => void): () => void;
