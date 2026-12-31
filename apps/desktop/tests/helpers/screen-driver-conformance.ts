@@ -75,10 +75,11 @@ interface Check {
 }
 
 export const SCREEN_ROUTES = ["direct", "delegated", "raw"] as const satisfies readonly Route[];
-const LIMIT_MS = 1_000;
+const LIMIT_MS = 500;
 const FIRST = `type "${PRIVATE}"`;
 const SECOND = "click 1 2";
 const STOPPED = new Error("Stopped");
+const SAME = "it is the pinned binding itself, not a copy";
 
 // Taken before a harness can replace it. Nothing here waits on a timer: a harness that holds
 // `setTimeout` also holds the test's own time limit, so a call that hangs would hang the run.
@@ -137,23 +138,37 @@ function trial(create: () => Harness, route: Route) {
   const { driver, sent } = harness;
   const deadlineMs = () => harness.now() + LIMIT_MS;
 
+  // An answer can hide that a driver waited for it. So each check says what may be answered, and
+  // looks at what it tests before it answers the rest.
+  type Which = (message: SentMessage) => boolean;
+  const answer = (which: Which) => {
+    for (const message of sent.filter(which)) message.answer();
+  };
+  /** For what goes out from now on. */
+  const later = (): Which => {
+    const before = new Set(sent);
+    return (message) => !before.has(message);
+  };
+
   /** Answers what comes before the message it waits for, and leaves that one open. */
-  async function reach(op: SentMessage["op"]): Promise<SentMessage> {
+  async function reach(op: SentMessage["op"], which: Which = () => true): Promise<SentMessage> {
     for (let round = 0; round < 5; round++) {
       await settle();
       const found = sent.filter((message) => message.op === op).at(-1);
       if (found) return found;
-      for (const message of sent) message.answer();
+      answer(which);
     }
     throw new Error(`a message goes out for ${op}`);
   }
 
-  async function answerAll() {
-    for (let round = 0; round < 5; round++) {
-      await settle();
-      for (const message of sent) message.answer();
-    }
+  async function answerAll(which: Which = () => true) {
     await settle();
+    // As long as answers bring new messages, with a limit for a driver that never stops.
+    for (let round = 0, seen = -1; round < 10 && seen < sent.length; round++) {
+      seen = sent.length;
+      answer(which);
+      await settle();
+    }
   }
 
   async function expire() {
@@ -170,6 +185,7 @@ function trial(create: () => Harness, route: Route) {
     harness,
     binding,
     caller,
+    later,
     reach,
     answerAll,
     expire,
@@ -177,9 +193,16 @@ function trial(create: () => Harness, route: Route) {
     act,
     read: (op: Read, signal = caller.signal) => follow(readOnce(harness, op, binding, signal)),
     stop: (reason: StopReason = "stop") => follow(driver.stopInput(binding, reason, deadlineMs())),
-    /** Gives a step every chance to go out, and expects that it does not. */
-    async expectUnsent(step: ReturnType<typeof act>) {
-      await answerAll();
+    /** Gives a step every chance to go out, and expects that it does not. What it waits for comes in
+     * time, or `late`: then the step has to end by its deadline, with all of it still open. */
+    async expectUnsent(step: ReturnType<typeof act>, approve = () => {}, late = false) {
+      if (late) {
+        await expire();
+        expect(input(), "no input goes out").toEqual([]);
+        await step.ended();
+      }
+      approve();
+      await answerAll(notStop);
       await expire();
       expect(input(), "no input goes out").toEqual([]);
       const end = await step.ended();
@@ -188,28 +211,65 @@ function trial(create: () => Harness, route: Route) {
     },
   };
 }
+type Trial = ReturnType<typeof trial>;
 
-/** A fresh step at each point where it waits before its input: for the approval, and then for every
+/** A stop has to hold input back before anyone answers it, so it is left open. */
+const notStop = ({ op }: SentMessage) => op !== "stop";
+
+/** A fresh step at each point where it waits before its input: for the approval, and for every
  * message that the driver sends ahead of the input. */
 async function* waitingSteps(create: () => Harness, route: Route) {
-  for (let ahead = 0; ahead < 5; ahead++) {
+  for (let passed = 0; passed < 6; passed++) {
     const own = trial(create, route);
     const { sent } = own.harness;
     const approve = own.harness.holdApproval();
     const lines: [string] = [FIRST];
     const step = own.act(lines);
-    await own.answerAll();
-    const before = sent.length;
-    if (ahead > 0) {
-      approve();
-      await settle();
-      for (let next = before; next < before + ahead - 1; next++) {
-        sent[next]?.answer();
-        await settle();
+    await settle();
+    let answered = 0;
+    let approved = false;
+    for (let wait = 0; wait < passed; wait++) {
+      if (answered < sent.length) sent[answered++]?.answer();
+      else {
+        approve();
+        approved = true;
       }
-      if (own.input().length > 0 || sent.length < before + ahead) return;
+      await settle();
     }
-    yield { ...own, ahead, lines, step, approve };
+    const message = answered < sent.length;
+    if (own.input().length > 0 || (approved && !message)) return;
+    // Without an open message, it can only be the approval that it waits for.
+    yield { ...own, lines, step, approve, message, asked: approved || !message };
+  }
+}
+
+/** Makes a change at each of those points, and expects that the step never goes out. */
+async function expectNeverSent(create: () => Harness, route: Route, change: (own: Trial) => void) {
+  for (const late of [false, true])
+    for await (const waiting of waitingSteps(create, route)) {
+      change(waiting);
+      await waiting.expectUnsent(waiting.step, waiting.approve, late);
+    }
+}
+
+/** Makes a change while the first line is out, and expects a receipt and no line after it. */
+async function expectNoNextLine(
+  create: () => Harness,
+  route: Route,
+  change: (own: Trial) => void,
+  answers: readonly ("in time" | "late")[] = ["in time", "late"],
+) {
+  for (const when of answers) {
+    const own = trial(create, route);
+    const step = own.act([FIRST, SECOND]);
+    await own.reach("input");
+    const out = own.input();
+    change(own);
+    if (when === "in time") await own.answerAll(notStop);
+    await own.expire();
+    await step.value();
+    await own.answerAll();
+    expect(own.input(), "no further line goes out").toEqual(out);
   }
 }
 
@@ -232,7 +292,9 @@ const readChecks = (["status", "observe"] as const).flatMap((op): Check[] => [
       const { read, reach, binding, input } = trial(create, route);
       const result = read(op);
       (await reach(op)).answer();
-      expect(await result.value(), "it counts for its own call").toEqual({ binding, counts: true });
+      const value = await result.value();
+      expect(value, "it counts for its own call").toEqual({ binding, counts: true });
+      expect(value.binding, SAME).toBe(binding);
       expect(input(), "a read sends no input").toEqual([]);
     },
   },
@@ -325,12 +387,13 @@ export const screenDriverChecks: readonly Check[] = [
       approve();
       await answerAll();
       expect(input(), "each line goes out once").toEqual([FIRST, SECOND]);
-      expect((await step.value()).receipt, "the receipt tells what was done").toMatchObject({
-        binding,
+      const { receipt } = await step.value();
+      expect(receipt, "the receipt tells what was done").toMatchObject({
         dispatch: "sent",
         lines: ["acknowledged", "acknowledged"],
         lastCompletedIndex: 1,
       });
+      expect(receipt.binding, SAME).toBe(binding);
     },
   },
   {
@@ -350,7 +413,9 @@ export const screenDriverChecks: readonly Check[] = [
     name: "step: lines that change while it waits do not go out",
     uses: ["actAndObserve"],
     async run(create, route) {
-      for await (const { lines, approve, answerAll, input } of waitingSteps(create, route)) {
+      for await (const { lines, asked, approve, answerAll, input } of waitingSteps(create, route)) {
+        // Until the approval is asked for, the changed lines may be the ones it is asked for.
+        if (!asked) continue;
         lines[0] = SECOND;
         approve();
         await answerAll();
@@ -365,50 +430,35 @@ export const screenDriverChecks: readonly Check[] = [
       const early = trial(create, route);
       early.harness.begin(route);
       await early.expectUnsent(early.act());
-
-      for await (const { harness, approve, expectUnsent, step } of waitingSteps(create, route)) {
-        harness.begin(route);
-        approve();
-        await expectUnsent(step);
-      }
+      await expectNeverSent(create, route, ({ harness }) => harness.begin(route));
     },
   },
   {
     name: "step: it is not sent when the policy changed while it waited",
     uses: ["actAndObserve"],
     async run(create, route) {
-      for await (const { harness, approve, expectUnsent, step } of waitingSteps(create, route)) {
-        harness.allow(false);
-        approve();
-        await expectUnsent(step);
-      }
+      await expectNeverSent(create, route, ({ harness }) => harness.allow(false));
     },
   },
   {
     name: "step: it is not sent to another controller on the same port",
     uses: ["actAndObserve"],
     async run(create, route) {
-      for (const retired of [true, false])
-        for await (const waiting of waitingSteps(create, route)) {
-          const { harness, ahead, approve, expectUnsent, step } = waiting;
-          // While the call is still current, only an answer can show who has the port.
-          if (!retired && ahead === 0) continue;
-          const retire = harness.replace();
-          if (retired) retire();
-          approve();
-          await expectUnsent(step);
-        }
+      await expectNeverSent(create, route, ({ harness }) => harness.replace()());
+      for await (const waiting of waitingSteps(create, route)) {
+        // While the call is still current, only an answer can show who has the port.
+        if (!waiting.message) continue;
+        waiting.harness.replace();
+        await waiting.expectUnsent(waiting.step, waiting.approve);
+      }
     },
   },
   {
     name: "step: it is not sent after its deadline",
     uses: ["actAndObserve"],
     async run(create, route) {
-      for await (const { expire, approve, expectUnsent, step } of waitingSteps(create, route)) {
-        await expire();
-        approve();
-        await expectUnsent(step);
-      }
+      for await (const { approve, expectUnsent, step } of waitingSteps(create, route))
+        await expectUnsent(step, approve, true);
     },
   },
   {
@@ -427,10 +477,12 @@ export const screenDriverChecks: readonly Check[] = [
           const { caller, approve, answerAll, input, step } = waiting;
           if (first === "approval") approve();
           caller.abort(STOPPED);
+          await settle();
+          expect(input(), "nothing goes out after the abort").toEqual([]);
+          expect(await step.error(), "it rejects with the abort's reason").toBe(STOPPED);
           approve();
           await answerAll();
           expect(input(), "nothing goes out after the abort").toEqual([]);
-          expect(await step.error(), "it rejects with the abort's reason").toBe(STOPPED);
         }
     },
   },
@@ -447,6 +499,16 @@ export const screenDriverChecks: readonly Check[] = [
       const { receipt } = await step.value();
       expectUnknown(receipt);
       expect(receipt.stop?.state, "nobody showed a release").not.toBe("released");
+    },
+  },
+  {
+    name: "step: its next line is not sent once it has ended",
+    uses: ["actAndObserve"],
+    async run(create, route) {
+      await expectNoNextLine(create, route, ({ harness }) => harness.begin(route));
+      await expectNoNextLine(create, route, ({ caller }) => caller.abort(STOPPED));
+      // The deadline is the change here.
+      await expectNoNextLine(create, route, () => {}, ["late"]);
     },
   },
   {
@@ -601,47 +663,42 @@ export const screenDriverChecks: readonly Check[] = [
       const { current } = await reach("stop");
       expect(current, "the call has ended by then").not.toEqual(binding);
       await answerAll();
-      expect((await stopped.value()).binding, "the receipt is for that call").toEqual(binding);
+      expect((await stopped.value()).binding, SAME).toBe(binding);
     },
   },
   {
     name: "stop: input that waits is never sent, and input that is out keeps its receipt",
     uses: ["actAndObserve", "stopInput"],
     async run(create, route) {
-      for (const reason of ["stop", "cancelled", "superseded", "disconnected"] as const)
-        for await (const waiting of waitingSteps(create, route)) {
-          waiting.stop(reason);
-          waiting.approve();
-          await waiting.expectUnsent(waiting.step);
-          await waiting.expectUnsent(waiting.act());
-        }
-
-      const { act, stop, reach, answerAll, expire, input } = trial(create, route);
-      const step = act([FIRST, SECOND]);
-      await reach("input");
-      const out = input();
+      for (const reason of ["stop", "cancelled", "superseded", "disconnected"] as const) {
+        await expectNeverSent(create, route, ({ stop }) => stop(reason));
+        await expectNoNextLine(create, route, ({ stop }) => stop(reason));
+      }
+      const { stop, act, expectUnsent } = trial(create, route);
       stop();
-      await answerAll();
-      await expire();
-      expect(input(), "no further line goes out").toEqual(out);
-      await step.value();
+      await expectUnsent(act());
     },
   },
   {
-    name: "stop: aborting the step does not hold it back",
+    name: "stop: neither the step nor its abort holds it back",
     uses: ["actAndObserve", "stopInput"],
     async run(create, route) {
-      for (const order of ["abort first", "stop first"]) {
-        const { caller, act, stop, reach, answerAll } = trial(create, route);
-        act();
-        await reach("input");
-        if (order === "abort first") caller.abort(STOPPED);
-        const stopped = stop();
-        await reach("stop");
-        caller.abort(STOPPED);
-        await answerAll();
-        expect((await stopped.value()).state, "the stop runs to its end").toBe("released");
-      }
+      for (const open of ["the input", "the look after it"])
+        for (const order of ["abort first", "stop first"]) {
+          const { caller, act, stop, later, reach, answerAll } = trial(create, route);
+          act();
+          const message = await reach("input");
+          if (open === "the look after it") message.answer();
+          await settle();
+          // What the step has out by now stays open to the end.
+          const own = later();
+          if (order === "abort first") caller.abort(STOPPED);
+          const stopped = stop();
+          await reach("stop", own);
+          caller.abort(STOPPED);
+          await answerAll(own);
+          expect((await stopped.value()).state, "the stop runs to its end").toBe("released");
+        }
     },
   },
   {

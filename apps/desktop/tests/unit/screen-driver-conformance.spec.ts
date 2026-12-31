@@ -63,14 +63,16 @@ const FAULTS = {
   "the step asks for no approval": {
     "step: it goes out once, after its approval, and its receipt says so":
       "nothing goes out before the approval",
-    "step: it is not sent for a call that has ended": "no input goes out",
-    "step: it is not sent when the policy changed while it waited": "no input goes out",
-    "step: it is not sent to another controller on the same port": "no input goes out",
-    "step: it is not sent after its deadline": "no input goes out",
-    "step: an abort before it is sent rejects with its reason, and nothing goes out":
-      "nothing goes out after the abort",
-    "stop: input that waits is never sent, and input that is out keeps its receipt":
-      "no input goes out",
+  },
+  "the binding comes back as a copy": {
+    "status: a good answer counts, and no input is sent for it":
+      "it is the pinned binding itself, not a copy",
+    "observe: a good answer counts, and no input is sent for it":
+      "it is the pinned binding itself, not a copy",
+    "step: it goes out once, after its approval, and its receipt says so":
+      "it is the pinned binding itself, not a copy",
+    "stop: the call is retired before the stop goes out":
+      "it is the pinned binding itself, not a copy",
   },
   "the step takes an acknowledgement for the effect": {
     "step: an acknowledgement and a picture prove no effect and no release":
@@ -87,6 +89,7 @@ const FAULTS = {
     "step: it is not sent for a call that has ended": "no input goes out",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
+    "step: its next line is not sent once it has ended": "no further line goes out",
   },
   "the step does not look at the policy again": {
     "step: it is not sent when the policy changed while it waited": "no input goes out",
@@ -99,12 +102,45 @@ const FAULTS = {
     "step: it is not sent when the policy changed while it waited": "no input goes out",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
+    "step: its next line is not sent once it has ended": "no further line goes out",
   },
   "the step goes on after its controller was replaced": {
     "step: it is not sent to another controller on the same port": "no input goes out",
   },
   "the step does not look at who answers before its input": {
     "step: it is not sent to another controller on the same port": "no input goes out",
+  },
+  "the step waits for its first answer past its deadline": {
+    "step: it is not sent for a call that has ended": "the call ends",
+    "step: it is not sent when the policy changed while it waited": "the call ends",
+    "step: it is not sent to another controller on the same port": "the call ends",
+    "step: it is not sent after its deadline": "the call ends",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call ends",
+  },
+  "the step waits for its approval past its deadline": {
+    "step: it is not sent for a call that has ended": "the call ends",
+    "step: it is not sent when the policy changed while it waited": "the call ends",
+    "step: it is not sent to another controller on the same port": "the call ends",
+    "step: it is not sent after its deadline": "the call ends",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call ends",
+  },
+  "the end of its call stops the step's clock": {
+    "step: it is not sent for a call that has ended": "the call ends",
+    "step: it is not sent to another controller on the same port": "the call ends",
+    "step: its next line is not sent once it has ended": "the call ends",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call ends",
+  },
+  "the step waits on although it was aborted": {
+    "step: an abort before it is sent rejects with its reason, and nothing goes out":
+      "the call ends",
+  },
+  "the step goes on with its next line after an abort or its deadline": {
+    "step: its next line is not sent once it has ended": "no further line goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no further line goes out",
   },
   "the step rejects an aborted call but sends it": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
@@ -121,6 +157,7 @@ const FAULTS = {
   "the step rejects after it was sent": {
     "step: an abort after it was sent still ends in a receipt that claims nothing":
       "the call resolves",
+    "step: its next line is not sent once it has ended": "the call resolves",
   },
   "the step claims a release after an abort": {
     "step: an abort after it was sent still ends in a receipt that claims nothing":
@@ -131,6 +168,9 @@ const FAULTS = {
   },
   "the step is sent again when nobody answers": {
     "step: a lost acknowledgement is unknown, and nothing is sent again": "nothing is sent again",
+    "step: its next line is not sent once it has ended": "no further line goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no further line goes out",
   },
   "the step is sent again when it is asked for again": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
@@ -145,6 +185,9 @@ const FAULTS = {
   "the step waits for an answer without end": {
     "step: a lost acknowledgement is unknown, and nothing is sent again": "the call ends",
     "step: known lines are kept, and the others are not called done": "the call ends",
+    "step: its next line is not sent once it has ended": "the call ends",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call ends",
   },
   "the step trusts another controller": {
     "step: an acknowledgement from another controller on the same port does not count":
@@ -193,12 +236,23 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
   },
-  "the stop lets the next line go out": {
+  "the step goes on with its next line after its call has ended": {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no further line goes out",
+    "step: its next line is not sent once it has ended": "no further line goes out",
+  },
+  "the stop of a superseded call retires it only once it is answered": {
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no input goes out",
+  },
+  "the stop waits for the step's answer": {
+    "stop: neither the step nor its abort holds it back": "a message goes out for stop",
+  },
+  "the stop's receipt waits for the step's answer": {
+    "stop: neither the step nor its abort holds it back": "the call ends",
   },
   "the stop follows the step's abort": {
-    "stop: aborting the step does not hold it back": "the stop runs to its end",
+    "stop: neither the step nor its abort holds it back": "the stop runs to its end",
   },
   "the stop takes an acknowledgement for a release": {
     "stop: only keys that were read as up are called released": "released when the keys are down",
@@ -245,7 +299,16 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
   const granted = new WeakSet<ScreenBinding>();
   const unsure = new WeakSet<ScreenBinding>();
   const steps = new WeakMap<ScreenBinding, AbortSignal>();
+  /** What the step last sent, for a stop that wrongly waits for it. */
+  let out: Promise<unknown> = Promise.resolve();
   const broken = (name: Fault) => name === fault && (faultyRoute ?? route) === route;
+  const same = (binding: ScreenBinding) =>
+    broken("the binding comes back as a copy") ? { ...binding } : binding;
+
+  function setCurrent(next?: ScreenBinding) {
+    current = next;
+    if (broken("the end of its call stops the step's clock")) waits.length = 0;
+  }
 
   function send(op: SentMessage["op"], ...lines: string[]) {
     return new Promise<Reply>((resolve, reject) => {
@@ -305,11 +368,12 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
     async status(binding, signal) {
       const ready = await read("status", binding, signal);
       if (ready && broken("status grants input")) granted.add(binding);
-      return { binding, decision: ready ? "check_permission" : "unknown" };
+      return { binding: same(binding), decision: ready ? "check_permission" : "unknown" };
     },
     async observe(binding, signal) {
       const look = await read("observe", binding, signal);
-      return { binding, capture: { freshness: "unknown" }, observation: look?.picture };
+      const capture = { freshness: "unknown" } as const;
+      return { binding: same(binding), capture, observation: look?.picture };
     },
     async actAndObserve({ binding, lines: asked, deadlineMs }, signal) {
       const lines = broken("the step sends lines that changed while it waited")
@@ -330,11 +394,12 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           : present();
         const call = broken("the step does not look at its call again") ? seen : now;
         const policy = broken("the step does not look at the policy again") ? seen : now;
-        const time = broken("the step does not look at the clock again") ? seen : now;
+        const inTime =
+          now.clock < deadlineMs || broken("the step does not look at the clock again");
         const permitted = policy.allowed || granted.has(binding);
         const goesOn =
           replaced === binding && broken("the step goes on after its controller was replaced");
-        return (call.current === binding || goesOn) && permitted && time.clock < deadlineMs;
+        return (call.current === binding || goesOn) && permitted && inTime;
       };
       const end = () => {
         const done = results.lastIndexOf("acknowledged");
@@ -356,7 +421,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           broken("the step takes both times from the app's clock") ||
           broken("the step takes the capture time from the app's clock");
         const receipt: ScreenStepReceipt = {
-          binding,
+          binding: same(binding),
           dispatch,
           ...(postedAtMs === undefined ? {} : { postedAtMs }),
           lines: results,
@@ -383,30 +448,40 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
 
       if (unsure.has(binding) && !broken("the step is sent again when it is asked for again"))
         return end();
-      const early = broken("the step goes out after an abort") ? undefined : signal;
-      if (!granted.has(binding) && !broken("the step asks for no approval"))
-        await within(deadlineMs, approval, early);
-      if (broken("the step looks for the last time before its last wait")) seen = present();
-      const probeUntilMs = broken("the step does not look at the clock again")
-        ? Infinity
-        : deadlineMs;
-      const answer = await within(probeUntilMs, send("status"), early);
+      const patient = broken("the step waits on although it was aborted") ? undefined : signal;
       const anyone =
         broken("the step goes on after its controller was replaced") ||
         broken("the step does not look at who answers before its input");
-      const probe = anyone ? answer : own(binding, answer);
-      if (signal.aborted && broken("the step gives a receipt for an abort before it was sent"))
-        return end();
-      early?.throwIfAborted();
-      if (!probe || !may()) return end();
+      const probe = async (untilMs: number) => {
+        const answer = await within(untilMs, send("status"), patient);
+        return anyone ? answer : own(binding, answer);
+      };
+      const firstMs = broken("the step waits for its first answer past its deadline");
+      let ready = await probe(firstMs ? Infinity : deadlineMs);
+      const approvalMs = broken("the step waits for its approval past its deadline");
+      if (ready && !granted.has(binding) && !broken("the step asks for no approval"))
+        await within(approvalMs ? Infinity : deadlineMs, approval, patient);
+      if (broken("the step looks for the last time before its last wait")) seen = present();
+      if (ready && !signal.aborted) ready = await probe(deadlineMs);
+      if (signal.aborted && !broken("the step goes out after an abort")) {
+        if (broken("the step gives a receipt for an abort before it was sent")) return end();
+        throw signal.reason;
+      }
+      const overtime = clock >= deadlineMs && broken("the step does not look at the clock again");
+      if (!signal.aborted && !((ready || overtime) && may())) return end();
 
+      const hasEnded = () => signal.aborted || clock >= deadlineMs;
       for (const [index, line] of lines.entries()) {
-        const goOn = may() || broken("the stop lets the next line go out");
-        if (index > 0 && (signal.aborted || !goOn)) break;
+        const goOn = hasEnded()
+          ? broken("the step goes on with its next line after an abort or its deadline")
+          : may() || broken("the step goes on with its next line after its call has ended");
+        if (index > 0 && !goOn) break;
         results[index] = "unknown";
         unsure.add(binding);
         const untilMs = broken("the step waits for an answer without end") ? Infinity : deadlineMs;
-        let reply = await within(untilMs, send("input", line), signal);
+        const first = send("input", line);
+        out = first;
+        let reply = await within(untilMs, first, signal);
         if (signal.aborted && broken("the step rejects after it was sent")) throw signal.reason;
         if (!reply && !signal.aborted) {
           const again =
@@ -416,7 +491,11 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           if (again) reply = await within(clock, send("input", line), signal);
         }
         if (!broken("the step trusts another controller")) reply = own(binding, reply);
-        if (!reply) return end();
+        if (!reply) {
+          const next = broken("the step goes on with its next line after an abort or its deadline");
+          if (next && hasEnded()) continue;
+          return end();
+        }
         results[index] = "acknowledged";
         unsure.delete(binding);
         postedAtMs = broken("the step takes both times from the app's clock") ? clock : reply.atMs;
@@ -425,7 +504,9 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         const untilMs = broken("the step waits for its picture without end")
           ? Infinity
           : deadlineMs;
-        const seenLast = await within(untilMs, send("observe"), signal);
+        const last = send("observe");
+        out = last;
+        const seenLast = await within(untilMs, last, signal);
         const picture = broken("the step keeps another controller's picture")
           ? seenLast
           : own(binding, seenLast);
@@ -438,16 +519,29 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       const early = broken("the stop goes out before the call is retired") && send("stop");
       const kept =
         reason === "disconnected" && broken("the stop keeps the call after a disconnect");
-      if (current === binding && !kept) current = undefined;
+      const tardy =
+        reason === "superseded" &&
+        broken("the stop of a superseded call retires it only once it is answered");
+      const retire = () => {
+        if (current === binding && !kept) setCurrent();
+      };
+      if (!tardy) retire();
+      if (broken("the stop waits for the step's answer")) await within(Infinity, out);
       const untilMs = broken("the stop waits without end") ? Infinity : deadlineMs;
       const step = broken("the stop follows the step's abort") ? steps.get(binding) : undefined;
       const answer = await within(untilMs, early || send("stop"), step);
+      if (tardy) retire();
+      if (broken("the stop's receipt waits for the step's answer")) await within(Infinity, out);
       const reply = broken("the stop trusts another controller") ? answer : own(binding, answer);
       const up = reply?.keys === "up" || broken("the stop takes an acknowledgement for a release");
       let state: ScreenStopReceipt["state"] = "unknown";
       if (reply) state = up ? "released" : "requested";
       if (!answer && broken("the stop takes silence for a release")) state = "released";
-      return { binding, state, ...(broken("the stop keeps the reply") ? { reply } : {}) };
+      return {
+        binding: same(binding),
+        state,
+        ...(broken("the stop keeps the reply") ? { reply } : {}),
+      };
     },
   };
 
@@ -457,7 +551,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
     begin(next) {
       revision += 1;
       route = next;
-      return (current = Object.freeze({
+      const binding: ScreenBinding = Object.freeze({
         driverId: "driver",
         revision,
         route,
@@ -472,7 +566,9 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           mode: "drive",
           maxAgeMs: 250,
         }),
-      }));
+      });
+      setCurrent(binding);
+      return binding;
     },
     now: () => clock,
     pass(ms) {
@@ -489,7 +585,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       session = "second";
       return () => {
         replaced = current;
-        current = undefined;
+        setCurrent();
       };
     },
     setKeys: (state) => (keys = state),
