@@ -309,11 +309,7 @@ export async function runLines(
   }
   const started = performance.now();
   const first = signal?.aborted ? undefined : await look();
-  if (
-    !needsLaterLook(lines) ||
-    (mode !== undefined && mode !== "drive") ||
-    screenOutcomeOf(reply) !== "ran"
-  ) {
+  if (!needsLaterLook(lines) || (mode !== undefined && mode !== "drive")) {
     return withLook(acted, content, first);
   }
 
@@ -330,6 +326,19 @@ export async function runLines(
       ],
       undefined,
     );
+  // A truncated batch may read as "partly" even when New Document was
+  // delivered. Do not expose the cached frame or hide a missing receipt
+  // behind a successful automatic wait.
+  const outcome = screenOutcomeOf(reply);
+  if (outcome !== "ran") {
+    if (
+      content.length !== lines.length ||
+      done.result.content.length !== paced.length ||
+      (outcome !== "stopped" && outcome !== "partly")
+    )
+      return unverified();
+    return withLook(acted, content, first);
+  }
   if (!first) return unverified();
   const seq = driveFrame(first);
   if (

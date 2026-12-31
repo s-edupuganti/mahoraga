@@ -2295,6 +2295,11 @@ test("incomplete, mixed or stale pointer lane reports leave the gesture uncertai
         " (pointer done, 2 steps, step median 12 ms, max 12 ms, inference median 4 ms, setup 9 ms)",
     ],
     [ok, ok, echo + " (pointer done)"],
+    [
+      "move 1 2 (ok)",
+      "move 2 3 (ok)",
+      echo + " (pointer done, inference median 9 ms, setup 12 ms)",
+    ],
     ["click 1 2 (ok, simulated)", done],
     ["click 1 2 (denied) (ok)", done],
     ["move 1 2 (ok)", ok, done],

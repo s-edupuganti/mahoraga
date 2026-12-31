@@ -2187,8 +2187,9 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 
-  for (const valid of [true, false]) {
-    test(`${route} Pi rechecks mixed New after typing only with a complete receipt, valid=${valid}`, async () => {
+  for (const receipt of ["complete", "contradictory", "truncated"]) {
+    const valid = receipt === "complete";
+    test(`${route} Pi rechecks mixed New after typing only with a complete receipt, ${receipt}`, async () => {
       const edit = 'type "draft"';
       const shortcut = "press cmd+n";
       const steps = [look, act(edit, shortcut), ...(valid ? [] : [act(edit)])];
@@ -2202,9 +2203,11 @@ for (const route of ["direct", "delegated"]) {
         answer: async () => false,
         freefall: () => [
           edit +
-            (valid ? ' (ok, into textfield "Title")' : ' (ok, into textfield "Title", denied: no)'),
+            (receipt === "contradictory"
+              ? ' (ok, into textfield "Title", denied: no)'
+              : ' (ok, into textfield "Title")'),
           "wait 100 (ok)",
-          shortcut + " (ok)",
+          ...(receipt === "truncated" ? [] : [shortcut + " (ok)"]),
         ],
         onLook: async (n) => (n === 1 ? initial : n === 2 ? intermediate : document),
       });

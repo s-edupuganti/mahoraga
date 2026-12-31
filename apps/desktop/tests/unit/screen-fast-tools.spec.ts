@@ -293,6 +293,8 @@ test("mixed New recheck requires the complete paced batch and action-specific re
   const wait = "wait 100 (ok)";
   const key = shortcut + " (ok)";
   for (const replies of [
+    [typed, wait],
+    [typed],
     [typed, key],
     [typed, wait, shortcut + ' (ok, into textfield "Title")'],
     [typed, wait, shortcut + " (ok, its window came to the front first)"],

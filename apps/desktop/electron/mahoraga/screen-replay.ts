@@ -155,8 +155,8 @@ function settledPointer(lines: string[], event: ToolResultEvent, mode?: ScreenMo
   const summary = SUMMARY.exec(status);
   if (!summary || mode === "guide" || INVALID_NUMBER.test(status)) return false;
   const [, outcome, steps, median, max, inference, firstPress] = summary;
-  // The short "pointer done" form has no count. Never credit extra rows on that alone.
-  if (!steps && !inference && rows.length !== 1) return false;
+  // An inference duration gives no evidence about the number of gestures.
+  if (!steps && rows.length !== 1) return false;
   if ((steps && Number(steps) < rows.length) || Number(median) > Number(max)) return false;
   let pressed = false;
   for (const row of rows) {
