@@ -149,7 +149,7 @@ test("another program at the other end is refused, also as a copy or with Mahora
   }
   const copy = join(folder, "elsewhere", "Mahoraga.app");
   mkdirSync(join(folder, "elsewhere"));
-  execFileSync("cp", ["-Rc", app, copy]);
+  execFileSync("cp", ["-R", app, copy]);
   expect(start(program(copy, "Mahoraga"), helper)).toEqual(refused(OTHER_PROGRAM));
   // A shell that stays between them started the helper, and Mahoraga is at the other end.
   expect(start(program(app, "Mahoraga"), "/bin/sh", ["-c", `"${helper}" mcp; exit $?`])).toEqual(
@@ -196,7 +196,7 @@ test("an app that was changed since it was signed is refused, and so is a helper
     rmSync(added);
   }
   const outside = join(folder, "Mahoraga Screen.app");
-  execFileSync("cp", ["-Rc", join(app, "Contents", "Helpers", "Mahoraga Screen.app"), outside]);
+  execFileSync("cp", ["-R", join(app, "Contents", "Helpers", "Mahoraga Screen.app"), outside]);
   expect(start(mahoraga, program(outside, "mahoraga-screen"))).toEqual(
     refused("it is not inside Mahoraga"),
   );
@@ -214,7 +214,7 @@ test("a helper built for a run from source takes commands from that checkout's E
   }
   const packed = join(folder, "Packed", "Mahoraga Screen.app");
   mkdirSync(join(folder, "Packed"));
-  execFileSync("cp", ["-Rc", join(folder, "checkout", "built", "Mahoraga Screen.app"), packed]);
+  execFileSync("cp", ["-R", join(folder, "checkout", "built", "Mahoraga Screen.app"), packed]);
   expect(start(electron, program(packed, "mahoraga-screen"))).toEqual(
     refused("there is no Electron in the checkout around it"),
   );
