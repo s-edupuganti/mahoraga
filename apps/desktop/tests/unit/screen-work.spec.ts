@@ -2067,3 +2067,39 @@ for (const delegated of [false, true]) {
     },
   );
 }
+
+for (const route of ["direct", "delegated"]) {
+  for (const truncated of [false, true]) {
+    test(`${route} Pi requires the literal backtick in a ${truncated ? "truncated" : "complete"} shortcut receipt`, async () => {
+      const issued = "hotkey(⌘+`)";
+      const alias = "press cmd+grave";
+      // A comment on the second line exercises the per-line fallback even
+      // for the successful batch. The backtick is a key, not markup.
+      const first = truncated ? [issued] : [issued, "press esc // close"];
+      const steps = [look, act(...first), look, act(alias)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        answer: async () => false,
+        freefall: ([line]) =>
+          line === alias
+            ? [alias + " (ok)"]
+            : truncated
+              ? ["hotkey ⌘+ (ok)"]
+              : ["hotkey ⌘+` (ok)", "press esc (ok)"],
+      });
+      try {
+        await pi.session.prompt("Use the shortcut.");
+        expect(pi.steps.filter((step) => step !== "look")).toEqual([
+          first.join("; "),
+          ...(truncated ? [] : [alias]),
+        ]);
+        expect(pi.asked).toHaveLength(truncated ? 1 : 0);
+        if (truncated) expect(pi.asked[0]).toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+}

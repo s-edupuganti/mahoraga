@@ -26,10 +26,12 @@ const READ_OR_STOP = new Set(["observe", "task_status", "tasks", "stop"]);
 
 // Freefall 0.4 commands.py _clean changes the issued line before echoing it.
 // Leave the receipt untouched, including all its punctuation and status text.
+function straightQuotes(line: string) {
+  return line.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
+}
+
 function commandEcho(line: string) {
-  return line
-    .replace(/[“”„]/g, '"')
-    .replace(/[‘’]/g, "'")
+  return straightQuotes(line)
     .trim()
     .replace(/^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)/u, "")
     .replace(/(?<!`)`+$/, "")
@@ -339,7 +341,9 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
     lines.every((line, index) => {
       const part = event.content[index];
       if (part?.type !== "text") return false;
-      const { echo, verb } = parseScreenCommandLine(commandEcho(line));
+      // Parse the original just once. After unwrapping a shortcut, a trailing
+      // backtick may be the actual key and must stay in the expected receipt.
+      const { echo, verb } = parseScreenCommandLine(straightQuotes(line));
       if (confirmed([echo], [part])) return true;
       if (!part.text.startsWith(echo)) return false;
       const status = part.text.slice(echo.length);
