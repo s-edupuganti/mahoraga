@@ -27,7 +27,7 @@ export default function dialogExtension(pi) {
     description: "Open a confirmation dialog that times out",
     handler: async (_args, ctx) => {
       // 100ms races hidden-window paint and Playwright's first poll on macOS CI.
-      const confirmed = await ctx.ui.confirm("Timeout confirm?", "This should close itself.", {
+      const confirmed = await ctx.ui.confirm("Timeout confirm?", "This should end by itself.", {
         timeout: 2_000,
       });
       ctx.ui.notify(confirmed ? "Timeout accepted" : "Timeout rejected", "info");
@@ -177,9 +177,12 @@ test("renders extension dialogs in the Electron surface and routes responses bac
     await expect(composer).toHaveValue("/dialog-confirm-timeout ");
     await composer.press("Enter");
     await expect(window.getByRole("dialog", { name: "Timeout confirm?" })).toBeVisible();
-    await expect(dialog).toContainText("This should close itself.");
-    await expect(dialog).toHaveCount(0, { timeout: 8_000 });
+    await expect(dialog).toContainText("This should end by itself.");
+    // The extension goes on at once. The question stays to say so.
+    await expect(dialog).toContainText("This question has ended.", { timeout: 8_000 });
     await expect(window.getByTestId("extension-notices")).toContainText("Timeout rejected");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
 
     await composer.fill("/dialog-select ");
     await composer.press("Enter");

@@ -397,6 +397,8 @@ export interface SessionExtensionUiStateRecord {
   readonly statuses: readonly SessionExtensionStatusRecord[];
   readonly widgets: readonly SessionExtensionWidgetRecord[];
   readonly pendingDialogs: readonly SessionExtensionDialogRecord[];
+  /** The question that ended before it was answered. It stays, to say so, until it is closed. */
+  readonly endedDialog?: SessionExtensionDialogRecord;
   /** `ctx.ui.notify` toasts, newest last. Main caps and expires them; the renderer only draws them. */
   readonly notices: readonly SessionExtensionNoticeRecord[];
   readonly title?: string;

@@ -3096,6 +3096,14 @@
   margin-left: auto;
 }
 
+/* A line of its own above the buttons, where somebody who wants to answer looks. */
+.extension-dialog__ended {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--text-sm);
+}
+
 /* A question that has only just come cannot get a yes yet. It looks like any button that is off. */
 .extension-dialog__buttons > .button--primary[aria-disabled="true"]:is(*, :hover:not(:disabled)) {
   border-color: var(--button-primary-disabled-border);

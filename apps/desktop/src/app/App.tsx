@@ -339,7 +339,9 @@ export default function App() {
     selectedExtensionDock,
   );
   const displayedSessionTitle = selectedExtensionUi?.title ?? selectedSession?.title ?? "";
-  const activeExtensionDialog = selectedExtensionUi?.pendingDialogs[0];
+  const endedExtensionDialog = selectedExtensionUi?.endedDialog;
+  const activeExtensionDialog = endedExtensionDialog ?? selectedExtensionUi?.pendingDialogs[0];
+  const answeredExtensionDialogRef = useRef(false);
   const selectedExtensionUiInstance =
     snapshot?.sessionExtensionUiBySession[selectedSessionKey]?.instanceId;
   const isSelectedExtensionDockExpanded =
@@ -388,6 +390,12 @@ export default function App() {
       composerRef.current?.focus();
     });
   };
+  // Not with the reply: until the question is off the page it would take the keyboard back.
+  useEffect(() => {
+    if (activeExtensionDialog || !answeredExtensionDialogRef.current) return;
+    answeredExtensionDialogRef.current = false;
+    focusComposer();
+  }, [activeExtensionDialog]);
   const handleViewFileInDiff = useCallback((path: string) => {
     const workspace = selectedWorkspaceRef.current;
     if (!workspace) return;
@@ -837,15 +845,12 @@ export default function App() {
       return;
     }
 
+    answeredExtensionDialogRef.current = true;
     void updateSnapshot(setSnapshot, () =>
       api.respondToHostUiRequest(selectedWorkspace.id, selectedSession.id, response),
-    )
-      .then(() => {
-        focusComposer();
-      })
-      .catch((error: unknown) => {
-        console.error("[renderer] updateSnapshot failed", error);
-      });
+    ).catch((error: unknown) => {
+      console.error("[renderer] updateSnapshot failed", error);
+    });
   };
 
   const handleToggleExtensionDock = () => {
@@ -1273,6 +1278,8 @@ export default function App() {
               {activeExtensionDialog ? (
                 <ExtensionDialog
                   dialog={activeExtensionDialog}
+                  hasEnded={endedExtensionDialog !== undefined}
+                  isNextWaiting={Boolean(selectedExtensionUi?.pendingDialogs.length)}
                   onRespond={handleRespondToExtensionDialog}
                 />
               ) : null}

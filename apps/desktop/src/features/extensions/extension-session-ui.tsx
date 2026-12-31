@@ -475,9 +475,9 @@ function useOwnPresses(
   /** The question that the run of clicks going on belongs to, and the last one it did not. */
   const clicksOf = useRef<string>(undefined);
   const clicksNotOf = useRef<string>(undefined);
-  const ready = settled?.id === requestId;
-  const since = ready ? settled.since : Infinity;
   const canBeRead = isThere && isInFront;
+  const ready = canBeRead && settled?.id === requestId;
+  const since = ready ? settled.since : Infinity;
   const waitAgain = useCallback(() => {
     setSettled(undefined);
     setRound((current) => current + 1);
@@ -573,9 +573,14 @@ function useOwnPresses(
 
 export function ExtensionDialog({
   dialog,
+  hasEnded,
+  isNextWaiting,
   onRespond,
 }: {
   readonly dialog: SessionExtensionDialogRecord;
+  /** Its time was up, or nobody waited for its answer any more. It takes none, and is closed. */
+  readonly hasEnded: boolean;
+  readonly isNextWaiting: boolean;
   readonly onRespond: (response: HostUiResponse) => void;
 }) {
   const [typed, setTyped] = useState<{ readonly id: string; readonly text: string }>();
@@ -669,6 +674,9 @@ export function ExtensionDialog({
     if (isInFront) takeKeyboard();
   }, [requestId, isInFront]);
   useLayoutEffect(() => fieldRef.current?.setSelectionRange(0, 0), [requestId]);
+  const endedRef = useRef<HTMLParagraphElement | null>(null);
+  // At four times the size it can be further down than the window shows.
+  useLayoutEffect(() => endedRef.current?.scrollIntoView({ block: "nearest" }), [hasEnded]);
 
   const blurFrame = useRef(0);
   const handleBlur = () => {
@@ -684,8 +692,9 @@ export function ExtensionDialog({
 
   const saysMore = scrolls !== "no";
 
-  // A yes, or a choice, is one to all that was asked. So all of it has to be on the page.
-  const isThere = there.requestId === requestId && there.count > textCount;
+  // A yes, or a choice, is one to all that was asked. So all of it has to be on the page. And
+  // nothing is asked any more once the question has ended.
+  const isThere = there.requestId === requestId && there.count > textCount && !hasEnded;
   const own = useOwnPresses(requestId, isThere, isInFront);
   /**
    * Whether the button of this click was there to be seen. A click with the mouse can only be on
@@ -849,6 +858,7 @@ export function ExtensionDialog({
               ref={fieldRef}
               className="skills-search"
               placeholder={dialog.placeholder ?? "Enter a value"}
+              readOnly={hasEnded}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
@@ -859,6 +869,7 @@ export function ExtensionDialog({
               key={dialog.requestId}
               ref={fieldRef}
               className="extension-dialog__editor"
+              readOnly={hasEnded}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
@@ -866,6 +877,12 @@ export function ExtensionDialog({
         </div>
 
         <div className="extension-dialog__actions">
+          {hasEnded ? (
+            <p className="extension-dialog__ended" ref={endedRef} role="alert">
+              This question has ended. No answer was taken.
+              {isNextWaiting ? " Another question is waiting." : null}
+            </p>
+          ) : null}
           <MoreSign scrolls={scrolls} words="More below" />
           <div className="extension-dialog__buttons" ref={buttonsRef}>
             <button
@@ -877,7 +894,7 @@ export function ExtensionDialog({
                 if (own.cancels(event) && wasInView(event)) respondWithCancel();
               }}
             >
-              Cancel
+              {hasEnded ? "Close" : "Cancel"}
             </button>
             {dialog.kind === "confirm" ? (
               <button

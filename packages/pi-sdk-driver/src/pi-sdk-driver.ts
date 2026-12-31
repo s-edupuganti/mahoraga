@@ -142,7 +142,7 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.getSessionCommands(sessionRef);
   }
 
-  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void> {
+  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<boolean> {
     return this.supervisor.respondToHostUiRequest(sessionRef, response);
   }
 

@@ -62,6 +62,7 @@ import {
   type SendChildThreadFollowUpInput,
   type SetChildSupervisionLoopInput,
   type SelectedTranscriptRecord,
+  type SessionExtensionDialogRecord,
   type SessionExtensionNoticeRecord,
   type SessionExtensionUiUpdate,
   type StartThreadInput,
@@ -178,13 +179,6 @@ type SessionEventListener = (
   event: SessionDriverEvent,
   state: DesktopAppState,
 ) => void | Promise<void>;
-type ExtensionUiDialogRequest = Extract<
-  SessionDriverEvent,
-  { type: "hostUiRequest" }
->["request"] & {
-  readonly requestId: string;
-  readonly timeoutMs?: number;
-};
 export interface DesktopAppStoreOptions {
   readonly userDataDir: string;
   readonly initialWorkspacePaths: readonly string[];
@@ -297,7 +291,7 @@ export class DesktopAppStore {
   private scheduledOrchestrationSupervisionRunAt: string | undefined;
   private scheduledTaskTimer: NodeJS.Timeout | undefined;
   private scheduledTaskWakeAt: string | undefined;
-  private readonly extensionDialogTimeoutTimers = new Map<string, NodeJS.Timeout>();
+  private readonly extensionNoticeTimers = new Map<string, NodeJS.Timeout>();
   private readonly restoredSelectedSessionKeysAwaitingSelection = new Set<string>();
   private initPromise: Promise<void> | undefined;
   private selectionEpoch = 0;
@@ -3212,7 +3206,6 @@ export class DesktopAppStore {
         requestId: dialog.requestId,
         cancelled: true,
       });
-      this.clearExtensionDialogTimeout(sessionRef, dialog.requestId);
     }
     this.state = this.syncDerivedSessionState(
       {
@@ -3258,12 +3251,21 @@ export class DesktopAppStore {
     sessionRef: SessionRef,
     response: HostUiResponse,
   ): Promise<DesktopAppState> {
-    this.activity?.questionAnswered(sessionRef, response);
-    this.removePendingExtensionDialog(sessionRef, response.requestId);
-    this.clearExtensionDialogTimeout(sessionRef, response.requestId);
+    const uiState = this.sessionState.extensionUiBySession.get(sessionKey(sessionRef));
+    const isCancel = "cancelled" in response;
+    if (uiState?.endedDialog?.requestId === response.requestId) {
+      // It takes no answer any more, and stays to say so. It can only be closed.
+      if (isCancel) this.setEndedExtensionDialog(sessionRef, undefined);
+      return this.emit();
+    }
+    const dialog = this.takePendingExtensionDialog(sessionRef, response.requestId);
 
     return this.withErrorHandling(async () => {
-      await this.driver.respondToHostUiRequest(sessionRef, response);
+      const wasTaken = await this.driver.respondToHostUiRequest(sessionRef, response);
+      if (wasTaken) this.activity?.questionAnswered(sessionRef, response);
+      // It had ended, and the news of that is still on its way.
+      else if (dialog && !isCancel) this.setEndedExtensionDialog(sessionRef, dialog);
+      this.emit();
       return this.refreshState({ clearLastError: true });
     });
   }
@@ -3382,7 +3384,7 @@ export class DesktopAppStore {
       return;
     }
 
-    this.clearExtensionDialogTimeoutsForSession(sessionRef);
+    this.clearExtensionNoticeTimers(sessionRef);
     this.sessionState.extensionUiBySession.delete(key);
     this.state = this.syncDerivedSessionState(this.state, sessionRef);
   }
@@ -3466,13 +3468,19 @@ export class DesktopAppStore {
   private applyHostUiRequest(event: Extract<SessionDriverEvent, { type: "hostUiRequest" }>): void {
     const key = sessionKey(event.sessionRef);
     if (event.request.kind === "reset") {
-      this.clearExtensionDialogTimeoutsForSession(event.sessionRef);
+      this.clearExtensionNoticeTimers(event.sessionRef);
       this.sessionState.extensionUiBySession.delete(key);
       return;
     }
     if (event.request.kind === "dismiss") {
-      this.clearExtensionDialogTimeout(event.sessionRef, event.request.requestId);
-      this.removePendingExtensionDialog(event.sessionRef, event.request.requestId);
+      const uiState = this.sessionState.extensionUiBySession.get(key);
+      // One that waits behind another was never there to be read, so it goes without a word.
+      const wasShown =
+        !uiState?.endedDialog && uiState?.pendingDialogs[0]?.requestId === event.request.requestId;
+      const dialog = this.takePendingExtensionDialog(event.sessionRef, event.request.requestId);
+      if (event.request.timedOut && wasShown)
+        this.setEndedExtensionDialog(event.sessionRef, dialog);
+      if (dialog) this.emit();
       return;
     }
 
@@ -3496,81 +3504,79 @@ export class DesktopAppStore {
       default:
         if (isExtensionUiDialogRequest(event.request)) {
           const dialog = event.request;
-          this.clearExtensionDialogTimeout(event.sessionRef, dialog.requestId);
           uiState.pendingDialogs = [
             ...uiState.pendingDialogs.filter((entry) => entry.requestId !== dialog.requestId),
             dialog,
           ];
-          this.scheduleExtensionDialogTimeout(event.sessionRef, dialog);
         }
         break;
     }
   }
 
-  private extensionDialogTimeoutKey(sessionRef: SessionRef, requestId: string): string {
+  private extensionNoticeTimerKey(sessionRef: SessionRef, requestId: string): string {
     return `${sessionKey(sessionRef)}:${requestId}`;
   }
 
-  private clearExtensionDialogTimeout(sessionRef: SessionRef, requestId: string): void {
-    const key = this.extensionDialogTimeoutKey(sessionRef, requestId);
-    const timer = this.extensionDialogTimeoutTimers.get(key);
+  private clearExtensionNoticeTimer(sessionRef: SessionRef, requestId: string): void {
+    const key = this.extensionNoticeTimerKey(sessionRef, requestId);
+    const timer = this.extensionNoticeTimers.get(key);
     if (!timer) {
       return;
     }
     clearTimeout(timer);
-    this.extensionDialogTimeoutTimers.delete(key);
+    this.extensionNoticeTimers.delete(key);
   }
 
-  private clearExtensionDialogTimeoutsForSession(sessionRef: SessionRef): void {
+  private clearExtensionNoticeTimers(sessionRef: SessionRef): void {
     const prefix = `${sessionKey(sessionRef)}:`;
-    for (const [key, timer] of this.extensionDialogTimeoutTimers) {
+    for (const [key, timer] of this.extensionNoticeTimers) {
       if (!key.startsWith(prefix)) {
         continue;
       }
       clearTimeout(timer);
-      this.extensionDialogTimeoutTimers.delete(key);
+      this.extensionNoticeTimers.delete(key);
     }
   }
 
-  private removePendingExtensionDialog(sessionRef: SessionRef, requestId: string): boolean {
-    const key = sessionKey(sessionRef);
-    const uiState = this.sessionState.extensionUiBySession.get(key);
-    if (!uiState) {
-      return false;
+  /** The question with this id, which from now on waits for no answer. */
+  private takePendingExtensionDialog(
+    sessionRef: SessionRef,
+    requestId: string,
+  ): SessionExtensionDialogRecord | undefined {
+    const uiState = this.sessionState.extensionUiBySession.get(sessionKey(sessionRef));
+    const dialog = uiState?.pendingDialogs.find((entry) => entry.requestId === requestId);
+    if (!uiState || !dialog) {
+      return undefined;
     }
 
-    const nextDialogs = uiState.pendingDialogs.filter((entry) => entry.requestId !== requestId);
-    if (nextDialogs.length === uiState.pendingDialogs.length) {
-      return false;
-    }
-
-    uiState.pendingDialogs = nextDialogs;
-    this.state = this.syncDerivedSessionState(
-      {
-        ...this.state,
-        revision: this.state.revision + 1,
-      },
-      sessionRef,
-    );
-    this.emit();
-    return true;
+    uiState.pendingDialogs = uiState.pendingDialogs.filter((entry) => entry !== dialog);
+    this.state = this.syncDerivedSessionState(this.state, sessionRef);
+    return dialog;
   }
 
-  /** Notices share the dialog timer map, so session reset and close clear both. */
+  private setEndedExtensionDialog(
+    sessionRef: SessionRef,
+    dialog: SessionExtensionDialogRecord | undefined,
+  ): void {
+    this.getOrCreateExtensionUiState(sessionRef).endedDialog = dialog;
+    this.state = this.syncDerivedSessionState(this.state, sessionRef);
+  }
+
+  /** Session reset and close clear the timers of these. */
   private addExtensionNotice(sessionRef: SessionRef, notice: SessionExtensionNoticeRecord): void {
     const dropped = appendExtensionNotice(this.getOrCreateExtensionUiState(sessionRef), notice);
     for (const entry of dropped) {
-      this.clearExtensionDialogTimeout(sessionRef, extensionNoticeTimerId(entry.id));
+      this.clearExtensionNoticeTimer(sessionRef, extensionNoticeTimerId(entry.id));
     }
     this.scheduleExtensionNoticeExpiry(sessionRef, notice.id);
   }
 
   private scheduleExtensionNoticeExpiry(sessionRef: SessionRef, noticeId: string): void {
     const timerId = extensionNoticeTimerId(noticeId);
-    this.clearExtensionDialogTimeout(sessionRef, timerId);
-    const timerKey = this.extensionDialogTimeoutKey(sessionRef, timerId);
+    this.clearExtensionNoticeTimer(sessionRef, timerId);
+    const timerKey = this.extensionNoticeTimerKey(sessionRef, timerId);
     const timer = setTimeout(() => {
-      this.extensionDialogTimeoutTimers.delete(timerKey);
+      this.extensionNoticeTimers.delete(timerKey);
       const uiState = this.sessionState.extensionUiBySession.get(sessionKey(sessionRef));
       if (!uiState || !removeExtensionNotice(uiState, noticeId)) {
         return;
@@ -3581,23 +3587,7 @@ export class DesktopAppStore {
       );
       this.emit();
     }, EXTENSION_NOTICE_TIMEOUT_MS);
-    this.extensionDialogTimeoutTimers.set(timerKey, timer);
-  }
-
-  private scheduleExtensionDialogTimeout(
-    sessionRef: SessionRef,
-    dialog: ExtensionUiDialogRequest,
-  ): void {
-    if (dialog.timeoutMs === undefined) {
-      return;
-    }
-
-    const timerKey = this.extensionDialogTimeoutKey(sessionRef, dialog.requestId);
-    const timer = setTimeout(() => {
-      this.extensionDialogTimeoutTimers.delete(timerKey);
-      this.removePendingExtensionDialog(sessionRef, dialog.requestId);
-    }, dialog.timeoutMs);
-    this.extensionDialogTimeoutTimers.set(timerKey, timer);
+    this.extensionNoticeTimers.set(timerKey, timer);
   }
 
   private async handleSessionEvent(
@@ -3689,7 +3679,7 @@ export class DesktopAppStore {
           this.reportExtensionCompatibilityIssue(event.sessionRef, event.issue, event.timestamp);
           break;
         case "sessionClosed":
-          this.clearExtensionDialogTimeoutsForSession(event.sessionRef);
+          this.clearExtensionNoticeTimers(event.sessionRef);
           this.sessionState.extensionUiBySession.delete(key);
           this.sessionState.sessionCommandsBySession.delete(key);
           this.sessionState.sessionUsageBySession.delete(key);

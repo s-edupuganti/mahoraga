@@ -68,11 +68,13 @@ const LONG = Array.from({ length: 120 }, (_, n) => `echo "line ${n} of the scrip
 let harness: DesktopHarness;
 let window: Page;
 let workspace: string;
+let logs: string;
 let closeServer: () => Promise<void>;
 
 test.beforeAll(async () => {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
+  logs = join(userDataDir, "logs");
   workspace = await makeWorkspace("question-window");
   await writeProjectExtension(workspace, "asking.ts", askingExtension);
   const server = await startScriptedOpenAiServer(({ messages, toolNames }) => {
@@ -119,6 +121,7 @@ test.beforeAll(async () => {
   });
   window = await harness.firstWindow();
   await takeTimers();
+  await takeTimeLimits();
   await createNamedThread(window, "Questions");
 });
 
@@ -1830,4 +1833,240 @@ test("Enter says only what can be seen to be meant", async () => {
         await window.keyboard.press("Escape");
         await expect(dialog()).toHaveCount(0);
       });
+});
+
+/** A limit of a question that the test ends, by its number. The driver keeps it in the app. */
+const TIME_LIMIT = 987_654;
+const takeTimeLimits = () =>
+  harness.electronApp.evaluate((_, limit) => {
+    const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
+    const limits = new Map<unknown, () => void>();
+    const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
+      const timer = set(then, ms, ...rest);
+      if (ms === limit) limits.set(timer, then);
+      return timer;
+    };
+    const forget = (timer: NodeJS.Timeout) => {
+      limits.delete(timer);
+      clear(timer);
+    };
+    const endFirst = () => {
+      const [first] = limits.values();
+      if (!first) throw new Error("No question has a time limit.");
+      first();
+    };
+    Object.assign(globalThis, { endFirst, setTimeout: later, clearTimeout: forget });
+  }, TIME_LIMIT);
+/** The time of the question that was asked first is up. */
+const endTime = () =>
+  harness.electronApp.evaluate(() =>
+    (globalThis as unknown as { endFirst: () => void }).endFirst(),
+  );
+
+async function readLog(): Promise<string> {
+  const [name] = await readdir(logs);
+  return readFile(join(logs, name!), "utf8");
+}
+const loggedSince = async (length: number) =>
+  [...(await readLog()).slice(length).matchAll(/ permission\.(asked|answered) /g)].map(
+    ([, what]) => what,
+  );
+
+const ended = () => dialog().getByText("This question has ended. No answer was taken.");
+const nextWaits = () => dialog().getByText("Another question is waiting.");
+
+test("a question whose time is up says so, and takes no answer any more", async () => {
+  await resize(1000, 800, 1);
+  const field = dialog().locator("input");
+  const choice = dialog().locator(".extension-dialog__option").first();
+  const submit = window.getByTestId("extension-dialog-submit");
+  for (const [kind, value, start, button, nothing] of [
+    ["confirm", "Go on?", dialog(), yes(), false],
+    ["select", ["Yes", "No"], dialog(), choice, null],
+    ["input", "Name", field, submit, null],
+  ] as const)
+    await test.step(kind, async () => {
+      await ask({ kind, title: "In time?", value, timeout: TIME_LIMIT });
+      await ready(true);
+      if (kind === "input") await window.keyboard.type("my long na");
+      await expect(ended()).toHaveCount(0);
+      const place = await middleOf(button);
+      await endTime();
+      // The keys that somebody goes on with do nothing, here or behind it.
+      await window.keyboard.type("me and more");
+      await expect(ended()).toBeVisible();
+      await window.keyboard.type("and more");
+      await expect(start).toBeFocused();
+      // The extension did not wait any longer than it said.
+      const wentOn = [["In time?", nothing]];
+      expect(await answers()).toEqual(wentOn);
+      await expectReachable(ended());
+      await expect(nextWaits()).toHaveCount(0);
+      await expectNotCounting();
+
+      await window.keyboard.press("ControlOrMeta+Enter");
+      for (const key of ["Enter", "Space"]) await button.press(key);
+      await clickAt(place);
+      await button.evaluate((element: HTMLElement) => element.click());
+      expect(await untilHeard()).toEqual([]);
+      expect(await answers()).toEqual(wentOn);
+      await expectNotCounting();
+      await expect(ended()).toBeVisible();
+      if (kind === "input") {
+        // It is not lost, and can be copied.
+        await expect(field).toHaveValue(/^my long na/);
+        await expect(field).not.toBeEditable();
+      }
+
+      if (kind === "confirm") await window.keyboard.press("Escape");
+      else await dialog().getByRole("button", { name: "Close" }).click();
+      await expect(dialog()).toHaveCount(0);
+      expect(await answers()).toEqual(wentOn);
+      await expect(window.getByTestId("composer")).toBeFocused();
+      await expect(window.getByTestId("composer")).toHaveValue("");
+    });
+
+  await test.step("also under another window of the app, once that is closed", async () => {
+    const palette = window.getByTestId("command-palette-input");
+    await ask({ kind: "input", title: "In time?", value: "Name", timeout: TIME_LIMIT });
+    await window.keyboard.press("ControlOrMeta+K");
+    await expect(palette).toBeFocused();
+    await endTime();
+    await expect(ended()).toBeAttached();
+    await untilDrawn();
+    await expect(palette).toBeFocused();
+    await window.keyboard.press("Escape");
+    await expect(palette).toHaveCount(0);
+    await expect(ended()).toBeVisible();
+    await expect(field).toBeFocused();
+    await window.keyboard.press("Escape");
+    await expect(dialog()).toHaveCount(0);
+  });
+
+  await test.step("and with an answer in time the limit means nothing", async () => {
+    await ask({ kind: "confirm", title: "In time?", value: "Go on?", timeout: TIME_LIMIT });
+    await ready(true);
+    await yes().press("Enter");
+    await expect(dialog()).toHaveCount(0);
+    expect(await answers()).toEqual([["In time?", true]]);
+    await expect(endTime()).rejects.toThrow("No question has a time limit.");
+  });
+});
+
+test("a limit too short for any answer still says that it is over", async () => {
+  await resize(1000, 800, 1);
+  // The real time. A yes takes more than any of these, and a no was never given.
+  await window.evaluate(() => void ((globalThis as WithTimers).timers.holdsWaits = false));
+  for (const timeout of [0, 1, 40, 400]) {
+    await ask({ kind: "confirm", title: "Quick?", value: "Go on?", timeout });
+    await expect(ended()).toBeVisible();
+    expect(await answers()).toEqual([["Quick?", false]]);
+    await window.keyboard.press("ControlOrMeta+Enter");
+    await untilHeard();
+    await expect(ended()).toBeVisible();
+    await window.keyboard.press("Escape");
+    await expect(dialog()).toHaveCount(0);
+    expect(await answers()).toEqual([["Quick?", false]]);
+  }
+  await window.evaluate(() => void ((globalThis as WithTimers).timers.holdsWaits = true));
+});
+
+test("a yes that comes too late is not lost quietly", async () => {
+  await resize(1000, 800, 1);
+  await test.step("the window has not heard yet that the time is up", async () => {
+    await ask({ kind: "confirm", title: "Too late?", value: "Go on?", timeout: TIME_LIMIT });
+    await ready(true);
+    await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      const { webContents } = BrowserWindow.getAllWindows()[0]!;
+      const send = webContents.send.bind(webContents);
+      webContents.send = () => undefined;
+      Object.assign(globalThis, { hearAgain: () => void (webContents.send = send) });
+    });
+    await endTime();
+    await expect.poll(answers).toEqual([["Too late?", false]]);
+    await expect(ended()).toHaveCount(0);
+    await yes().press("Enter");
+    await expect(ended()).toBeVisible();
+    await harness.electronApp.evaluate(() =>
+      (globalThis as unknown as { hearAgain: () => void }).hearAgain(),
+    );
+    await untilHeard();
+    await expect(ended()).toBeVisible();
+    await no().press("Enter");
+    await expect(dialog()).toHaveCount(0);
+    expect(await answers()).toEqual([["Too late?", false]]);
+  });
+
+  await test.step("nor has the app, but nobody waits for the answer any more", async () => {
+    const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(window);
+    const request = { requestId: "gone", title: "Allow this shell step?" } as const;
+    for (const [kind, press] of [
+      ["confirm", () => yes().press("Enter")],
+      ["input", () => window.keyboard.press("ControlOrMeta+Enter")],
+    ] as const) {
+      const before = (await readLog()).length;
+      await emitTestSessionEvent(harness, {
+        type: "hostUiRequest",
+        sessionRef: { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId },
+        timestamp: new Date().toISOString(),
+        request: kind === "confirm" ? { ...request, kind, message: "ls" } : { ...request, kind },
+      });
+      await expect(dialog()).toBeVisible();
+      if (kind === "input") await window.keyboard.type("my name");
+      await ready(true);
+      await press();
+      await expect(ended()).toBeVisible();
+      if (kind === "input") await expect(dialog().locator("input")).toHaveValue("my name");
+      // The log of the run tells of the question, and of no answer.
+      expect(await loggedSince(before)).toEqual(kind === "confirm" ? ["asked"] : []);
+      await window.keyboard.press("Escape");
+      await expect(dialog()).toHaveCount(0);
+    }
+  });
+});
+
+test("a question that has ended makes room for the next one only when it is closed", async () => {
+  await resize(1000, 800, 1);
+  const question = { kind: "confirm", value: "Go on?" } as const;
+  await ask(
+    { ...question, title: "First", timeout: TIME_LIMIT },
+    { ...question, title: "Second", timeout: TIME_LIMIT },
+    { ...question, title: "Third" },
+  );
+  await ready(true);
+  await endTime();
+  await expect(ended()).toBeVisible();
+  await expect(nextWaits()).toBeVisible();
+  // The one behind it was never there to be read, so nothing is said of it later.
+  await endTime();
+  await expect.poll(answers).toEqual([
+    ["First", false],
+    ["Second", false],
+  ]);
+  expect(await untilHeard()).toEqual(["Third"]);
+  await expect(window.getByRole("dialog", { name: "First" })).toBeVisible();
+  await expectNotCounting();
+  await window.keyboard.press("Escape");
+  await expect(window.getByRole("dialog", { name: "Third" })).toBeVisible();
+  await expect(ended()).toHaveCount(0);
+  await ready(false);
+  await expectNoAnswer("Third");
+  await yes().press("Enter");
+  await expect(dialog()).toHaveCount(0);
+  expect((await answers())[2]).toEqual(["Third", true]);
+});
+
+test("that a question has ended is in view at every size of the text", async () => {
+  for (const zoom of [1, 2, 3, 4]) {
+    await resize(560, 600, zoom);
+    await ask({ kind: "confirm", title: "In time?", value: LONG, timeout: TIME_LIMIT });
+    await endTime();
+    await expect(ended()).toBeVisible();
+    await expectBetweenTheSides(ended());
+    await expectReachable(ended());
+    await no().focus();
+    await expectReachable(no());
+    await window.keyboard.press("Enter");
+    await expect(dialog()).toHaveCount(0);
+  }
 });
