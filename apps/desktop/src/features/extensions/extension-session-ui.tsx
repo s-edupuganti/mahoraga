@@ -15,6 +15,7 @@ import {
 import type { HostUiResponse } from "@pi-gui/session-driver";
 import { trapDialogFocus } from "../../ui/dialog-focus";
 import { focusComposerAfter } from "./focus-composer";
+import { nextQuestion } from "./shown-question";
 import { ChevronDownIcon, ChevronRightIcon, CloseIcon } from "../../ui/icons";
 import type {
   SessionExtensionDialogRecord,
@@ -462,6 +463,7 @@ const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Fn", "
  * busy to show the question. Every such press starts the wait again.
  */
 function useOwnPresses(
+  dialogRef: RefObject<HTMLElement | null>,
   requestId: string,
   /** Whether all of the question is on the page. A very long one takes a while. */
   isThere: boolean,
@@ -470,6 +472,7 @@ function useOwnPresses(
   /** The question that can get a yes, and since when. */
   const [settled, setSettled] = useState<{ readonly id: string; readonly since: number }>();
   const [round, setRound] = useState(0);
+  /** When it began. One that began before its button was in view counts as older than any wait. */
   const mousePress = useRef<{ readonly at: number; readonly isOwn: boolean }>(undefined);
   const keyPressAt = useRef<number>(undefined);
   /** The question that the run of clicks going on belongs to, and the last one it did not. */
@@ -519,8 +522,19 @@ function useOwnPresses(
     keyPressAt.current = undefined;
   }, [requestId]);
 
+  const isSeen = useCallback(
+    (button: HTMLElement) => dialogRef.current !== null && isInView(button, dialogRef.current),
+    [dialogRef],
+  );
+
   useLayoutEffect(() => {
-    const noteMouseDown = ({ detail, timeStamp }: globalThis.MouseEvent) => {
+    /** When a press on this began, which is never for a button that is not in view. */
+    const beganAt = ({ target, timeStamp }: Event) => {
+      const button = target instanceof Element ? target.closest("button") : null;
+      return button && isSeen(button) ? timeStamp : -Infinity;
+    };
+    const noteMouseDown = (event: globalThis.MouseEvent) => {
+      const { detail, timeStamp } = event;
       const inTime = timeStamp >= since;
       // The Mac counts the clicks of a run, by the double-click speed the person has set.
       if (detail <= 1) clicksOf.current = isInFront ? requestId : undefined;
@@ -530,7 +544,7 @@ function useOwnPresses(
         clicksNotOf.current = requestId;
       }
       const isOwn = clicksOf.current === requestId;
-      mousePress.current = { at: timeStamp, isOwn };
+      mousePress.current = { at: beganAt(event), isOwn };
       if (!inTime || !isOwn) waitAgain();
     };
     const noteKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -538,7 +552,8 @@ function useOwnPresses(
       if (MODIFIER_KEYS.has(key)) return;
       if (timeStamp < since) waitAgain();
       const clicks = (key === "Enter" || key === " ") && !metaKey && !ctrlKey;
-      if (clicks && !repeat && target instanceof HTMLButtonElement) keyPressAt.current = timeStamp;
+      if (clicks && !repeat && target instanceof HTMLButtonElement)
+        keyPressAt.current = beganAt(event);
     };
     window.addEventListener("mousedown", noteMouseDown, true);
     window.addEventListener("keydown", noteKeyDown, true);
@@ -546,32 +561,91 @@ function useOwnPresses(
       window.removeEventListener("mousedown", noteMouseDown, true);
       window.removeEventListener("keydown", noteKeyDown, true);
     };
-  }, [requestId, isInFront, since, waitAgain]);
+  }, [requestId, isInFront, since, waitAgain, isSeen]);
 
-  return {
-    ready,
-    waitAgain,
-    /** Whether a press that began then may say yes. The app can hear of it much later. */
-    beganInTime: (at: number) => at >= since,
-    /** Whether the press that ends in this click may say yes. */
-    answers: ({ detail, timeStamp }: MouseEvent): boolean => {
-      // Without a mouse it comes from a key, or from VoiceOver, which clicks without any press.
-      const press =
-        detail === 0
-          ? { at: keyPressAt.current ?? timeStamp, isOwn: true }
-          : (mousePress.current ?? { at: 0, isOwn: false });
-      keyPressAt.current = undefined;
-      if (press.isOwn && press.at >= since) return true;
-      waitAgain();
-      return false;
-    },
-    /** Whether it may say no. That needs no wait, but it has to be a press of its own. */
-    cancels: ({ detail }: MouseEvent): boolean =>
-      detail === 0 || mousePress.current?.isOwn === true,
+  /**
+   * Whether this press on a button counts. This alone decides it, for the mouse, Enter, Space,
+   * VoiceOver and the shortcut. The button has to be in view, or else the press only brings it
+   * there. It has to be a press of its own. And a yes has to have begun after the wait, with the
+   * button in view, which a no does not need. The app can hear of a press much later than it was
+   * made. A key that is held down presses nothing again, and so never gets here.
+   */
+  const counts = (
+    button: HTMLElement,
+    { detail, timeStamp }: Pick<MouseEvent, "detail" | "timeStamp">,
+    isYes: boolean,
+  ): boolean => {
+    // Without a mouse it comes from a key, or from VoiceOver, which clicks without any press.
+    const press =
+      detail === 0
+        ? { at: keyPressAt.current ?? timeStamp, isOwn: true }
+        : (mousePress.current ?? { at: 0, isOwn: false });
+    keyPressAt.current = undefined;
+    const inView = isSeen(button);
+    if (inView && press.isOwn && (!isYes || press.at >= since)) return true;
+    if (!inView) button.scrollIntoView({ block: "nearest" });
+    waitAgain();
+    return false;
   };
+  return { ready, counts };
 }
 
-export function ExtensionDialog({
+/** The questions of one thread. What a window has shown of them is its own, so give it a key. */
+export function ExtensionQuestions({
+  ui,
+  onRespond,
+  onDone,
+}: {
+  readonly ui: SessionExtensionUiStateRecord | undefined;
+  readonly onRespond: (response: HostUiResponse) => void;
+  /** Called once the person has answered or closed the last one, and it is off the page. */
+  readonly onDone: () => void;
+}) {
+  const [before, setShown] = useState(() => nextQuestion(undefined, ui));
+  const shown = nextQuestion(before, ui);
+  if (shown !== before) setShown(shown);
+  const { dialog, hasEnded } = shown;
+  const requestId = dialog?.requestId;
+
+  useEffect(() => {
+    if (requestId === undefined) return undefined;
+    const noteSeen = () => {
+      if (document.visibilityState !== "visible") return;
+      setShown((now) =>
+        now.dialog?.requestId === requestId && !now.wasSeen ? { ...now, wasSeen: true } : now,
+      );
+    };
+    noteSeen();
+    document.addEventListener("visibilitychange", noteSeen);
+    return () => document.removeEventListener("visibilitychange", noteSeen);
+  }, [requestId]);
+
+  const hasResponded = useRef(false);
+  useEffect(() => {
+    // Until the question is off the page it would take the keyboard back.
+    if (requestId !== undefined || !hasResponded.current) return;
+    hasResponded.current = false;
+    onDone();
+  }, [requestId]);
+
+  if (!dialog) return null;
+  const respond = (response: HostUiResponse) => {
+    hasResponded.current = true;
+    if ("cancelled" in response) setShown((now) => ({ ...now, isClosed: true }));
+    // Nobody waits for an answer to one that is over.
+    if (!hasEnded) onRespond(response);
+  };
+  return (
+    <ExtensionDialog
+      dialog={dialog}
+      hasEnded={hasEnded}
+      isNextWaiting={Boolean(ui?.pendingDialogs.length)}
+      onRespond={respond}
+    />
+  );
+}
+
+function ExtensionDialog({
   dialog,
   hasEnded,
   isNextWaiting,
@@ -588,6 +662,7 @@ export function ExtensionDialog({
   const bodyId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const yesButtonRef = useRef<HTMLButtonElement | null>(null);
   const buttonsRef = useRef<HTMLDivElement | null>(null);
   const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const titleRef = useRef<HTMLDivElement | null>(null);
@@ -695,27 +770,16 @@ export function ExtensionDialog({
   // A yes, or a choice, is one to all that was asked. So all of it has to be on the page. And
   // nothing is asked any more once the question has ended.
   const isThere = there.requestId === requestId && there.count > textCount && !hasEnded;
-  const own = useOwnPresses(requestId, isThere, isInFront);
-  /**
-   * Whether the button of this click was there to be seen. A click with the mouse can only be on
-   * what is. One from a key or from VoiceOver first brings the button into view, and says nothing.
-   */
-  const wasInView = ({ detail, currentTarget }: MouseEvent<HTMLButtonElement>) => {
-    if (detail > 0 || (dialogRef.current && isInView(currentTarget, dialogRef.current)))
-      return true;
-    currentTarget.scrollIntoView({ block: "nearest" });
-    own.waitAgain();
-    return false;
-  };
-  const respondWithCancel = () => onRespond({ requestId: dialog.requestId, cancelled: true });
-  const respondWithSubmit = () => {
-    if (dialog.kind === "confirm") {
-      onRespond({ requestId: dialog.requestId, confirmed: true });
-      return;
-    }
-    if (dialog.kind === "input" || dialog.kind === "editor") {
-      onRespond({ requestId: dialog.requestId, value: draft });
-    }
+  const { ready, counts } = useOwnPresses(dialogRef, requestId, isThere, isInFront);
+  const no: HostUiResponse = { requestId, cancelled: true };
+  const yes: HostUiResponse = isText ? { requestId, confirmed: true } : { requestId, value: draft };
+  /** The way to every answer but Escape, which presses no button and can only say no. */
+  const press = (
+    button: HTMLElement,
+    event: Pick<MouseEvent, "detail" | "timeStamp">,
+    response: HostUiResponse,
+  ) => {
+    if (counts(button, event, response !== no)) onRespond(response);
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Escape and Enter belong to the word that is being put together, as in Chinese or Japanese.
@@ -748,7 +812,7 @@ export function ExtensionDialog({
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      respondWithCancel();
+      onRespond(no);
       return;
     }
     const title = titleRef.current;
@@ -785,7 +849,7 @@ export function ExtensionDialog({
     }
     if (submits && isYes) {
       event.preventDefault();
-      if (own.beganInTime(event.timeStamp)) respondWithSubmit();
+      if (yesButtonRef.current) press(yesButtonRef.current, event, yes);
     }
   };
 
@@ -796,7 +860,7 @@ export function ExtensionDialog({
         aria-labelledby={titleId}
         aria-modal="true"
         className="extension-dialog extension-dialog--bounded"
-        data-ready={own.ready}
+        data-ready={ready}
         data-testid="extension-dialog"
         ref={dialogRef}
         role="dialog"
@@ -841,11 +905,10 @@ export function ExtensionDialog({
                   className="extension-dialog__option extension-dialog__asked"
                   key={index}
                   type="button"
-                  aria-disabled={!own.ready}
-                  onClick={(event) => {
-                    if (own.answers(event) && wasInView(event))
-                      onRespond({ requestId: dialog.requestId, value: option });
-                  }}
+                  aria-disabled={!ready}
+                  onClick={(event) =>
+                    press(event.currentTarget, event, { requestId, value: option })
+                  }
                 >
                   <AskedText text={option} name={index} onDrawn={noteDrawn} />
                 </button>
@@ -890,38 +953,22 @@ export function ExtensionDialog({
               className="button button--secondary"
               data-testid="extension-dialog-cancel"
               type="button"
-              onClick={(event) => {
-                if (own.cancels(event) && wasInView(event)) respondWithCancel();
-              }}
+              onClick={(event) => press(event.currentTarget, event, no)}
             >
               {hasEnded ? "Close" : "Cancel"}
             </button>
-            {dialog.kind === "confirm" ? (
+            {dialog.kind === "select" ? null : (
               <button
+                ref={yesButtonRef}
                 className="button button--primary"
-                data-testid="extension-dialog-confirm"
+                data-testid={isText ? "extension-dialog-confirm" : "extension-dialog-submit"}
                 type="button"
-                aria-disabled={!own.ready}
-                onClick={(event) => {
-                  if (own.answers(event) && wasInView(event)) respondWithSubmit();
-                }}
+                aria-disabled={!ready}
+                onClick={(event) => press(event.currentTarget, event, yes)}
               >
-                Confirm
+                {isText ? "Confirm" : "Submit"}
               </button>
-            ) : null}
-            {dialog.kind === "input" || dialog.kind === "editor" ? (
-              <button
-                className="button button--primary"
-                data-testid="extension-dialog-submit"
-                type="button"
-                aria-disabled={!own.ready}
-                onClick={(event) => {
-                  if (own.answers(event) && wasInView(event)) respondWithSubmit();
-                }}
-              >
-                Submit
-              </button>
-            ) : null}
+            )}
           </div>
         </div>
       </div>

@@ -3251,20 +3251,13 @@ export class DesktopAppStore {
     sessionRef: SessionRef,
     response: HostUiResponse,
   ): Promise<DesktopAppState> {
-    const uiState = this.sessionState.extensionUiBySession.get(sessionKey(sessionRef));
-    const isCancel = "cancelled" in response;
-    if (uiState?.endedDialog?.requestId === response.requestId) {
-      // It takes no answer any more, and stays to say so. It can only be closed.
-      if (isCancel) this.setEndedExtensionDialog(sessionRef, undefined);
-      return this.emit();
-    }
     const dialog = this.takePendingExtensionDialog(sessionRef, response.requestId);
 
     return this.withErrorHandling(async () => {
       const wasTaken = await this.driver.respondToHostUiRequest(sessionRef, response);
       if (wasTaken) this.activity?.questionAnswered(sessionRef, response);
       // It had ended, and the news of that is still on its way.
-      else if (dialog && !isCancel) this.setEndedExtensionDialog(sessionRef, dialog);
+      else if (dialog) this.noteEndedExtensionDialog(sessionRef, dialog);
       this.emit();
       return this.refreshState({ clearLastError: true });
     });
@@ -3473,14 +3466,10 @@ export class DesktopAppStore {
       return;
     }
     if (event.request.kind === "dismiss") {
-      const uiState = this.sessionState.extensionUiBySession.get(key);
-      // One that waits behind another was never there to be read, so it goes without a word.
-      const wasShown =
-        !uiState?.endedDialog && uiState?.pendingDialogs[0]?.requestId === event.request.requestId;
       const dialog = this.takePendingExtensionDialog(event.sessionRef, event.request.requestId);
-      if (event.request.timedOut && wasShown)
-        this.setEndedExtensionDialog(event.sessionRef, dialog);
-      if (dialog) this.emit();
+      if (!dialog) return;
+      if (event.request.timedOut) this.noteEndedExtensionDialog(event.sessionRef, dialog);
+      this.emit();
       return;
     }
 
@@ -3554,11 +3543,14 @@ export class DesktopAppStore {
     return dialog;
   }
 
-  private setEndedExtensionDialog(
+  /** Only a window knows whether it has shown this question, and so has to say that it is over. */
+  private noteEndedExtensionDialog(
     sessionRef: SessionRef,
-    dialog: SessionExtensionDialogRecord | undefined,
+    { requestId, title }: SessionExtensionDialogRecord,
   ): void {
-    this.getOrCreateExtensionUiState(sessionRef).endedDialog = dialog;
+    const uiState = this.getOrCreateExtensionUiState(sessionRef);
+    // Every window hears of these long before there are so many more.
+    uiState.endedDialogs = [...uiState.endedDialogs.slice(-19), { requestId, title }];
     this.state = this.syncDerivedSessionState(this.state, sessionRef);
   }
 

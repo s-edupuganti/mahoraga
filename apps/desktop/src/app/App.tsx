@@ -80,7 +80,7 @@ import { ChatHeaderActions } from "../features/threads/chat-header-actions";
 import { useNewThreadController } from "../features/threads/hooks/use-new-thread-controller";
 import {
   buildExtensionDockModel,
-  ExtensionDialog,
+  ExtensionQuestions,
   hasExtensionDockContent,
   useDismissibleExtensionDock,
 } from "../features/extensions/extension-session-ui";
@@ -339,9 +339,6 @@ export default function App() {
     selectedExtensionDock,
   );
   const displayedSessionTitle = selectedExtensionUi?.title ?? selectedSession?.title ?? "";
-  const endedExtensionDialog = selectedExtensionUi?.endedDialog;
-  const activeExtensionDialog = endedExtensionDialog ?? selectedExtensionUi?.pendingDialogs[0];
-  const answeredExtensionDialogRef = useRef(false);
   const selectedExtensionUiInstance =
     snapshot?.sessionExtensionUiBySession[selectedSessionKey]?.instanceId;
   const isSelectedExtensionDockExpanded =
@@ -390,12 +387,6 @@ export default function App() {
       composerRef.current?.focus();
     });
   };
-  // Not with the reply: until the question is off the page it would take the keyboard back.
-  useEffect(() => {
-    if (activeExtensionDialog || !answeredExtensionDialogRef.current) return;
-    answeredExtensionDialogRef.current = false;
-    focusComposer();
-  }, [activeExtensionDialog]);
   const handleViewFileInDiff = useCallback((path: string) => {
     const workspace = selectedWorkspaceRef.current;
     if (!workspace) return;
@@ -845,7 +836,6 @@ export default function App() {
       return;
     }
 
-    answeredExtensionDialogRef.current = true;
     void updateSnapshot(setSnapshot, () =>
       api.respondToHostUiRequest(selectedWorkspace.id, selectedSession.id, response),
     ).catch((error: unknown) => {
@@ -1275,14 +1265,12 @@ export default function App() {
                 extensionNotices={selectedExtensionUi?.notices}
                 annotations={transcriptAnnotations}
               />
-              {activeExtensionDialog ? (
-                <ExtensionDialog
-                  dialog={activeExtensionDialog}
-                  hasEnded={endedExtensionDialog !== undefined}
-                  isNextWaiting={Boolean(selectedExtensionUi?.pendingDialogs.length)}
-                  onRespond={handleRespondToExtensionDialog}
-                />
-              ) : null}
+              <ExtensionQuestions
+                key={`questions:${selectedSessionKey}`}
+                ui={selectedExtensionUi}
+                onRespond={handleRespondToExtensionDialog}
+                onDone={focusComposer}
+              />
               {treeModalState.open ? (
                 <TreeModal
                   error={treeModalState.error}

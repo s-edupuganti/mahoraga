@@ -10,6 +10,7 @@ import {
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
+  selectSession,
   writeProjectExtension,
   type DesktopHarness,
 } from "../helpers/electron-app";
@@ -1333,9 +1334,16 @@ test("the other questions of an extension wait in the same way", async () => {
  * somebody goes on with something else, for as long as that takes.
  */
 async function askLater(question: Question) {
+  return holdQuestions([question], () => send("/ask "));
+}
+async function holdQuestions(
+  [first, ...others]: readonly [Question, ...Question[]],
+  start: () => Promise<void>,
+) {
   const held = join(workspace, "held.txt");
-  await writeFile(join(workspace, "ask.json"), JSON.stringify([{ ...question, isHeld: true }]));
-  await send("/ask ");
+  const questions = [{ ...first, isHeld: true }, ...others];
+  await writeFile(join(workspace, "ask.json"), JSON.stringify(questions));
+  await start();
   await expect.poll(() => existsSync(held)).toBe(true);
   await expect(window.getByTestId("composer")).toHaveValue("");
   return async () => {
@@ -1673,6 +1681,25 @@ test("a choice that cannot be seen is never picked", async () => {
   });
 });
 
+/**
+ * Clicks with the mouse on what is left of a button at the lower edge of the window, which is so
+ * little that none of its words can be seen.
+ */
+async function clickOnEdge(button: Locator) {
+  const { x, y, width } = (await button.boundingBox())!;
+  const around = (await dialog().boundingBox())!;
+  const edge = around.y + around.height - 1;
+  expect(edge - y).toBeGreaterThan(2);
+  expect(edge - y).toBeLessThan(8);
+  await button.evaluate((element: HTMLElement) => {
+    const note = ({ detail }: globalThis.MouseEvent) => Object.assign(globalThis, { hit: detail });
+    element.addEventListener("click", note, { once: true });
+  });
+  await clickAt([x + width / 2, (y + edge) / 2]);
+  // It was a click with the mouse, and on this button.
+  expect(await window.evaluate(() => (globalThis as unknown as { hit: number }).hit)).toBe(1);
+}
+
 test("what is cut off is never picked, however large the text is", async () => {
   const title = `The first line. ${"It goes on and on. ".repeat(60)}`;
   const alpha = dialog().getByRole("button", { name: "Alpha" });
@@ -1689,10 +1716,23 @@ test("what is cut off is never picked, however large the text is", async () => {
       question.scrollBy(0, top - edge + wanted);
       return edge - list.getBoundingClientRect().top;
     }, left);
+  /** The Space key scrolls the question by a page, which takes the window a while. */
+  const untilStill = () =>
+    alpha.evaluate(async (button) => {
+      const { nextFrame } = (globalThis as WithTimers).timers;
+      let [last, frames] = [NaN, 0];
+      while (frames < 5) {
+        await new Promise<void>((done) => nextFrame(done));
+        const { top } = button.getBoundingClientRect();
+        frames = top === last ? frames + 1 : 0;
+        last = top;
+      }
+    });
   for (const [zoom, left] of [
     [5, -4],
     [5, 0],
-    [5, 6],
+    [5, 10],
+    [4, 10],
     [4, 20],
   ] as const)
     await test.step(`${left} pixels of the list in the window, at ${zoom} times the size`, async () => {
@@ -1704,6 +1744,7 @@ test("what is cut off is never picked, however large the text is", async () => {
         ["Space", () => window.keyboard.press("Space")],
         // VoiceOver clicks it without a key or a mouse, wherever the keyboard is.
         ["VoiceOver", () => alpha.evaluate((button: HTMLElement) => button.click())],
+        ...(left === 10 ? ([["the mouse", () => clickOnEdge(alpha)]] as const) : []),
       ] as const)
         await test.step(way, async () => {
           await alpha.focus();
@@ -1713,25 +1754,104 @@ test("what is cut off is never picked, however large the text is", async () => {
           await expect(dialog()).toBeFocused();
           await press();
           await expectNoAnswer(title);
+          await untilStill();
         });
       // That brought it into view as far as there is room, and so a press can pick it now.
       await expect(alpha).toBeInViewport({ ratio: 0.5 });
-      await alpha.evaluate((button: HTMLElement) => button.click());
+      if (left === 10) await clickAt(await middleOf(alpha));
+      else await alpha.evaluate((button: HTMLElement) => button.click());
       await expect(dialog()).toHaveCount(0);
       expect(await answers()).toEqual([[title, "Alpha"]]);
     });
 
-  await test.step("and neither is a yes", async () => {
-    await resize(560, 600, 4);
-    await ask({ kind: "confirm", title: "Allow this shell step?", value: LONG });
-    await dialog().evaluate((element) => element.scrollTo(0, 0));
-    await expect(yes()).not.toBeInViewport();
+  await resize(560, 600, 4);
+  const submit = window.getByTestId("extension-dialog-submit");
+  const click = (button: Locator) => button.evaluate((element: HTMLElement) => element.click());
+  for (const [kind, value, button, answer] of [
+    ["confirm", LONG, yes(), true],
+    ["input", "Name", submit, ""],
+    ["editor", LONG, submit, LONG],
+  ] as const)
+    for (const [way, left, press, again] of [
+      ["VoiceOver", -1, () => click(button), () => click(button)],
+      ["the mouse", 6, () => clickOnEdge(button), async () => clickAt(await middleOf(button))],
+      ...([-1, 6] as const).map((left) => {
+        const press = () => window.keyboard.press("ControlOrMeta+Enter");
+        return ["the shortcut", left, press, press] as const;
+      }),
+    ] as const)
+      await test.step(`${kind}, ${way}, with ${left} pixels of its button`, async () => {
+        await ask({ kind, title: "Allow this shell step?", value });
+        await dialog().evaluate((element) => element.scrollTo(0, 0));
+        if (left > 0)
+          await button.evaluate((element, wanted) => {
+            const question = element.closest("[role=dialog]")!;
+            const edge = question.getBoundingClientRect().bottom - 1;
+            question.scrollBy(0, element.getBoundingClientRect().top - edge + wanted);
+          }, left);
+        else await expect(button).not.toBeInViewport();
+        await untilDrawn();
+        await ready(true);
+        await press();
+        await expectNoAnswer("Allow this shell step?");
+        await expectReachable(button);
+        await again();
+        await expect(dialog()).toHaveCount(0);
+        expect(await answers()).toEqual([["Allow this shell step?", answer]]);
+      });
+
+  await test.step("nor by a press that began before its button was in view", async () => {
+    for (const way of ["the mouse", "Space"])
+      await test.step(way, async () => {
+        await ask({ kind: "confirm", title: "Allow this shell step?", value: LONG });
+        await yes().focus();
+        await expectReachable(yes());
+        await ready(true);
+        const [x, y] = await middleOf(yes());
+        const { height } = (await yes().boundingBox())!;
+        if (way === "the mouse") {
+          await window.mouse.move(x, y + height * 0.4);
+          await dialog().evaluate((element, by) => {
+            element.scrollBy(0, -by);
+            element.addEventListener("mousedown", () => element.scrollBy(0, by), { once: true });
+          }, height * 0.7);
+          await window.mouse.down();
+          await expectReachable(yes());
+          await window.mouse.up();
+        } else
+          // In one go, before the window can have moved the keyboard.
+          await yes().evaluate((button: HTMLElement) => {
+            const question = button.closest("[role=dialog]")!;
+            question.scrollTo(0, 0);
+            button.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+            button.scrollIntoView({ block: "nearest" });
+            button.click();
+          });
+        await expectNoAnswer("Allow this shell step?");
+        await expectReachable(yes());
+        await clickAt(await middleOf(yes()));
+        await expect(dialog()).toHaveCount(0);
+      });
+  });
+
+  await test.step("a choice that is cut in half, at the usual size", async () => {
+    await resize(1000, 800, 1);
+    const value = Array.from({ length: 60 }, (_, n) => `Option ${n + 1}`);
+    await ask({ kind: "select", title: "Which?", value });
     await ready(true);
-    await yes().evaluate((button: HTMLElement) => button.click());
-    await expectNoAnswer("Allow this shell step?");
-    await expectReachable(yes());
-    await yes().evaluate((button: HTMLElement) => button.click());
+    const fifth = dialog().getByRole("button", { name: "Option 5", exact: true });
+    await fifth.evaluate((button) => {
+      const list = button.closest(".extension-dialog__content")!;
+      const { top, height } = button.getBoundingClientRect();
+      list.scrollBy(0, top + height / 2 - list.getBoundingClientRect().top);
+    });
+    const { x, y, width, height } = (await fifth.boundingBox())!;
+    await clickAt([x + width / 2, y + height * 0.75]);
+    await expectNoAnswer("Which?");
+    await expectReachable(fifth);
+    await clickAt(await middleOf(fifth));
     await expect(dialog()).toHaveCount(0);
+    expect(await answers()).toEqual([["Which?", "Option 5"]]);
   });
 });
 
@@ -2054,6 +2174,93 @@ test("a question that has ended makes room for the next one only when it is clos
   await yes().press("Enter");
   await expect(dialog()).toHaveCount(0);
   expect((await answers())[2]).toEqual(["Third", true]);
+});
+
+test("only a question that was on the screen stays there when it has ended", async () => {
+  test.setTimeout(90_000);
+  await resize(1000, 800, 1);
+  const question = { kind: "confirm", value: "Go on?" } as const;
+  const first = { ...question, title: "First", timeout: TIME_LIMIT } as const;
+  const live = { ...question, title: "Live" } as const;
+  await createNamedThread(window, "Elsewhere");
+  for (const others of [[live], []])
+    await test.step(`not in a thread that no window showed, with ${others.length} more`, async () => {
+      await selectSession(window, "Questions");
+      const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(window);
+      const key = `${selectedWorkspaceId}:${selectedSessionId}`;
+      const waiting = async () =>
+        (await getDesktopState(window)).sessionExtensionUiBySession[key]?.pendingDialogs.map(
+          ({ title }) => title,
+        );
+      const isRunning = async () =>
+        (await getDesktopState(window)).workspaces
+          .flatMap(({ sessions }) => sessions)
+          .some(({ id, status }) => id === selectedSessionId && status === "running");
+      // By the agent, because a window cannot go to another thread while a command asks.
+      const come = await holdQuestions([first, ...others], async () => {
+        await send("Ask me.");
+        await expect(dialog()).toBeVisible();
+        await ready(true);
+        await yes().press("Enter");
+      });
+      await selectSession(window, "Elsewhere");
+      await come();
+      const titles = others.map(({ title }) => title);
+      await expect.poll(waiting).toEqual(["First", ...titles]);
+      await endTime();
+      await expect.poll(waiting).toEqual(titles);
+      expect(await answers()).toEqual([["First", false]]);
+      await expect(dialog()).toHaveCount(0);
+
+      await selectSession(window, "Questions");
+      await untilDrawn();
+      if (others.length > 0) {
+        await expect(window.getByRole("dialog", { name: "Live" })).toBeVisible();
+        await expect(ended()).toHaveCount(0);
+        await ready(true);
+        await yes().press("Enter");
+      }
+      await expect(dialog()).toHaveCount(0);
+      expect(await untilHeard()).toEqual([]);
+      expect((await answers()).slice(1)).toEqual(others.map(({ title }) => [title, true]));
+      await expect.poll(isRunning).toBe(false);
+    });
+
+  await test.step("nor in a window that could not be seen", async () => {
+    await setVisibility("hidden");
+    await ask(first, live);
+    await endTime();
+    await expect(window.getByRole("dialog", { name: "Live" })).toBeVisible();
+    await expect(ended()).toHaveCount(0);
+    await setVisibility("visible");
+    await expectNoAnswer("Live");
+    await yes().press("Enter");
+    await expect(dialog()).toHaveCount(0);
+  });
+
+  await test.step("but that one stays, even when the one behind it ends with it", async () => {
+    const named = { kind: "input", title: "First", value: "Name", timeout: TIME_LIMIT } as const;
+    await ask(named, { ...first, title: "Second" });
+    await window.keyboard.type("my name");
+    await untilDrawn();
+    await harness.electronApp.evaluate(() => {
+      const { endFirst } = globalThis as unknown as { endFirst: () => void };
+      endFirst();
+      endFirst();
+    });
+    await expect(ended()).toBeVisible();
+    await expect.poll(answers).toEqual([
+      ["First", null],
+      ["Second", false],
+    ]);
+    await untilHeard();
+    await untilDrawn();
+    await expect(dialog().getByText("First")).toBeVisible();
+    await expect(dialog().locator("input")).toHaveValue("my name");
+    await expect(nextWaits()).toHaveCount(0);
+    await window.keyboard.press("Escape");
+    await expect(dialog()).toHaveCount(0);
+  });
 });
 
 test("that a question has ended is in view at every size of the text", async () => {
