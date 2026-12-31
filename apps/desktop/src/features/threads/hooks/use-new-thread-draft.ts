@@ -37,6 +37,7 @@ export function useNewThreadDraft(
   api: PiDesktopApi | undefined,
   page: NewThreadPage,
   pageRef: RefObject<NewThreadPage>,
+  tell: (problem: string) => void,
 ) {
   const draftRef = useRef<Draft | null>(null);
   draftRef.current ??= newDraft();
@@ -75,8 +76,9 @@ export function useNewThreadDraft(
         ...(same ? {} : { attachments }),
         ...(insteadOf ? { insteadOf } : {}),
       })
-      .then(() => {
+      .then((problem) => {
         draft.insteadOf = undefined;
+        if (problem && draftRef.current === draft) tell(problem);
       })
       .catch((error: unknown) => {
         // The next save has to bring everything, and to clear what may be there.
@@ -86,7 +88,7 @@ export function useNewThreadDraft(
       })
       .finally(() => savingRef.current.delete(saving));
     savingRef.current.add(saving);
-  }, [api, pageRef]);
+  }, [api, pageRef, tell]);
 
   useEffect(() => {
     if (isBlank(page) && !draftRef.current?.kept) return undefined;
@@ -151,19 +153,20 @@ export function useNewThreadDraft(
       /** A kept message that no window shows. `show` puts it on the page. */
       bringBack: async (
         from: Parameters<PiDesktopApi["takeNewThreadDraft"]>[0],
-        show: (kept: NewThreadPage, attachmentsUnread: boolean) => void,
+        show: (kept: NewThreadPage) => void,
       ): Promise<void> => {
         const question = (questionRef.current += 1);
         const kept = await api?.takeNewThreadDraft(from);
         // Something was typed, chosen or asked since. The next save gives this one back.
         if (!kept?.draftId || questionRef.current !== question || !isBlank(pageRef.current)) return;
-        const { draftId: id, prompt = "", attachments = [], ...rest } = kept;
-        // Also when none could be read: a save leaves out what is the same, so main keeps them.
+        const { draftId: id, prompt = "", attachments = [], problem, ...rest } = kept;
+        // A save leaves out what is the same, so main keeps also those that did not come back.
         draftRef.current = { id, kept: true, attachments };
         messageRef.current = {};
-        show({ ...rest, prompt, attachments }, kept.attachments === undefined);
+        show({ ...rest, prompt, attachments });
+        if (problem) tell(problem);
       },
     }),
-    [api, pageRef, save],
+    [api, pageRef, save, tell],
   );
 }

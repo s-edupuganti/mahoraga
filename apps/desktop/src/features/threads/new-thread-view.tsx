@@ -196,7 +196,12 @@ export function NewThreadView({
             <ComposerSurface
               lastError={
                 folderGone
-                  ? "The folder this was written for is no longer open here. Choose a folder to start the thread in."
+                  ? [
+                      "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
+                      lastError,
+                    ]
+                      .filter(Boolean)
+                      .join(" ")
                   : lastError
               }
               activeSlashCommand={activeSlashCommand}

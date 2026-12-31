@@ -85,7 +85,8 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     pageRef.current = next;
     setPageState(next);
   }, []);
-  const draft = useNewThreadDraft(api, page, pageRef);
+  const [composerError, setComposerError] = useState<string | undefined>();
+  const draft = useNewThreadDraft(api, page, pageRef, setComposerError);
   const {
     rootWorkspaceId,
     environment,
@@ -96,7 +97,6 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     thinkingLevel,
     extensionFlags: extensionFlagEdits,
   } = page;
-  const [composerError, setComposerError] = useState<string | undefined>();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const previousActiveViewRef = useRef<AppView | null>(null);
   // Set while an in-app open is switching to New thread, so its chosen folder
@@ -246,14 +246,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
   const bringBackDraft = useCallback(
     (folder: string | undefined, onlyThere: boolean) => {
       draft
-        .bringBack({ rootWorkspaceId: folder, onlyThere }, (kept, attachmentsUnread) => {
-          if (attachmentsUnread) {
-            setComposerError(
-              "The pictures and files that were here could not be read. Add them again if you need them.",
-            );
-          }
-          setPage({ ...BLANK, ...kept });
-        })
+        .bringBack({ rootWorkspaceId: folder, onlyThere }, (kept) => setPage({ ...BLANK, ...kept }))
         .catch((error: unknown) => {
           console.error("[renderer] bringing back a first message failed", error);
         });

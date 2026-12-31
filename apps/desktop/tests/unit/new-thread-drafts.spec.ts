@@ -45,11 +45,15 @@ const root = () => join(home, "new-thread-drafts");
 const onDisk = async () => (await readdir(root(), { recursive: true }).catch(() => [])).sort();
 const sessionFile = (sessionId: string) => join(home, `${sessionId}.jsonl`);
 /** Also as after the app was opened again: nothing is remembered but what is on disk. */
-const opened = () =>
-  new NewThreadDrafts(home, async ({ sessionId }) => {
-    reads += 1;
-    return sessionFile(sessionId);
-  });
+const opened = (thatFit = (all: readonly ComposerAttachment[]) => all) =>
+  new NewThreadDrafts(
+    home,
+    async ({ sessionId }) => {
+      reads += 1;
+      return sessionFile(sessionId);
+    },
+    thatFit,
+  );
 const written = (change: Partial<StartThreadInput> = {}) => ({
   draftId: randomUUID(),
   rootWorkspaceId: "folder",
@@ -154,7 +158,15 @@ async function arrivedUnseen() {
   before.removeArrived = () => Promise.resolve();
   await pi(before).say(given(SECRET, draft.attachments));
   const look = { file: async (): Promise<string | undefined> => undefined };
-  return { draft, drafts: new NewThreadDrafts(home, () => look.file()), look };
+  return {
+    draft,
+    drafts: new NewThreadDrafts(
+      home,
+      () => look.file(),
+      (all) => all,
+    ),
+    look,
+  };
 }
 /** Every draft that is there for an app that is opened now, each in a window of its own. */
 async function allKept() {
@@ -511,9 +523,11 @@ test("pictures that cannot be read are not passed over in silence, and stay", as
   const pictures = (await onDisk()).find((name) => name.includes("attachments"))!;
   await writeFile(join(root(), pictures), `["${SECRET}`);
   const drafts = opened();
-  const kept = await take(drafts);
-  expect(kept).toMatchObject({ prompt: SECRET });
-  expect(kept).not.toHaveProperty("attachments");
+  expect(await take(drafts)).toMatchObject({
+    prompt: SECRET,
+    attachments: [],
+    problem: expect.stringContaining("could not be read"),
+  });
   const { attachments: _none, ...words } = draft;
   await drafts.save({ ...words, prompt: "Only the words were changed" }, FIRST);
   await drafts.save({ ...draft, attachments: [picture("NEW")] }, FIRST);
@@ -529,6 +543,47 @@ test("pictures that cannot be read are not passed over in silence, and stay", as
   expect(left.map((name) => basename(name))).toEqual([basename(pictures)]);
   expect(await readFile(join(root(), left[0]!), "utf8")).toBe(`["${SECRET}`);
   expect(logged.mock.calls.flatMap(({ arguments: given }) => given).join()).not.toContain(SECRET);
+});
+
+test.describe("what is too large is named, and everything else is kept", () => {
+  const large: ComposerAttachment = { ...picture("LARGE"), name: "wide.png" };
+  const small = (all: readonly ComposerAttachment[]) =>
+    all.filter((each) => each.name !== "wide.png");
+
+  test("when it comes back", async () => {
+    const draft = written({ attachments: [picture(), large, file] });
+    await opened().save(draft, FIRST);
+    const drafts = opened(small);
+    expect(await take(drafts)).toEqual({
+      ...draft,
+      attachments: [picture(), file],
+      problem: "“wide.png” is too large and did not come back.",
+    });
+    // The page changes only the words, and then the pictures too.
+    const { attachments: _all, ...words } = draft;
+    await drafts.save({ ...words, prompt: "Newer words" }, FIRST);
+    expect(await take(opened())).toEqual({ ...draft, prompt: "Newer words" });
+    await drafts.save({ ...draft, attachments: [picture()] }, FIRST);
+    await opened(small).save({ ...draft, prompt: "", attachments: [] }, FIRST);
+    const left = (await onDisk()).filter((name) => name.endsWith(".json"));
+    expect(await Promise.all(left.map((name) => readFile(join(root(), name), "utf8")))).toEqual([
+      JSON.stringify(draft.attachments),
+    ]);
+  });
+
+  test("when it is saved", async () => {
+    const drafts = opened(small);
+    const draft = written({ attachments: [picture(), large, { ...large, id: "other" }] });
+    expect(await drafts.save(draft, FIRST)).toBe(
+      "“wide.png” and “wide.png” are too large to be kept here. The rest is saved.",
+    );
+    expect(await take(opened())).toEqual({ ...draft, attachments: [picture()] });
+    // Alone it is nothing to keep, but no reason to forget what was there.
+    const alone = { ...draft, prompt: "", attachments: [large] };
+    expect(await drafts.save(alone, FIRST)).toContain("too large");
+    expect(await take(opened())).toEqual({ ...draft, attachments: [picture()] });
+    expect(await drafts.save({ ...draft, attachments: [picture()] }, FIRST)).toBeUndefined();
+  });
 });
 
 test("the asked folder comes first, then the newest, and only there means only there", async () => {

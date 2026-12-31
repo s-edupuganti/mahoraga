@@ -353,8 +353,10 @@ export class DesktopAppStore {
     this.uiStateFilePath = join(options.userDataDir, "ui-state.json");
     this.scheduledTasksFilePath = join(options.userDataDir, "scheduled-tasks.json");
     this.attachmentStore = new AttachmentStore(options.userDataDir);
-    this.newThreadDrafts = new NewThreadDrafts(options.userDataDir, (thread) =>
-      this.sessionFilePath(thread).catch(() => undefined),
+    this.newThreadDrafts = new NewThreadDrafts(
+      options.userDataDir,
+      (thread) => this.sessionFilePath(thread).catch(() => undefined),
+      (attachments) => quarantinePersistedComposerAttachments(attachments).kept,
     );
     this.initialWorkspacePaths = options.initialWorkspacePaths;
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };

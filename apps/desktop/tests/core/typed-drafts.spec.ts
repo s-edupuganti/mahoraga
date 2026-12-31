@@ -1,6 +1,8 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import sharp from "sharp";
+import type { ComposerImageAttachment } from "../../contracts/desktop-state";
 import {
   clickSession,
   commitAllInGitRepo,
@@ -27,6 +29,7 @@ const badge = (window: Page, index: number) =>
   window.locator(".new-thread__hint .model-selector__badge").nth(index);
 
 interface Kept {
+  readonly draftId: string;
   readonly prompt: string;
   readonly attachmentsIn?: string;
   readonly savedAt: number;
@@ -84,6 +87,7 @@ async function mac(...names: readonly string[]) {
     /** Everything kept of new threads that were not started. */
     kept: () =>
       readdir(join(userDataDir, "new-thread-drafts"), { recursive: true }).catch(() => []),
+    inDraft: (...names: string[]) => join(userDataDir, "new-thread-drafts", ...names),
     /** Those that are whole. A folder can be on its way in or out while this looks. */
     drafts: async () => {
       const root = join(userDataDir, "new-thread-drafts");
@@ -149,6 +153,17 @@ async function holdDecoding(window: Page): Promise<() => Promise<void>> {
     };
   });
   return () => window.evaluate(() => (globalThis as unknown as { goOn: () => void }).goOn());
+}
+
+/** To the one that is kept there, as if its limit had been another one before. */
+async function addLargePicture(file: string) {
+  const [picture] = JSON.parse(await readFile(file, "utf8")) as [ComposerImageAttachment];
+  const wide = sharp({ create: { width: 8193, height: 1, channels: 3, background: "red" } });
+  const data = (await wide.png().toBuffer()).toString("base64");
+  const large = { ...picture, id: "large", name: "wide.png", data };
+  const both = JSON.stringify([picture, large]);
+  await writeFile(file, both);
+  return { picture, large, both };
 }
 
 async function kill(harness: DesktopHarness): Promise<void> {
@@ -396,7 +411,7 @@ test("two windows keep a first message each", async () => {
 
 test("a first message whose folder is gone waits for a person to choose another", async () => {
   test.setTimeout(120_000);
-  const { folders, open, drafts } = await mac("stays", "goes");
+  const { folders, open, drafts, inDraft } = await mac("stays", "goes");
   const text = "Written for a folder that goes";
   let harness = await open();
   let window = await harness.firstWindow();
@@ -431,9 +446,12 @@ test("a first message whose folder is gone waits for a person to choose another"
     expect(now).toEqual({ ...before, savedAt: now!.savedAt });
   }
 
+  await addLargePicture(inDraft(before!.draftId, before!.attachmentsIn!));
   harness = await open([folders[0]!]);
   window = await harness.firstWindow();
   await openNewThread(window);
+  // Choosing a folder takes the message away, so it says both at once.
+  await expect(window.locator(".new-thread")).toContainText(/written for.*“wide.png” is too large/);
   await window.locator(".new-thread__workspace").selectOption({ label: "stays" });
   await expect(window.locator(".new-thread")).not.toContainText("folder this was written for");
   await expect(fresh(window)).toHaveValue(text);
@@ -688,6 +706,47 @@ for (const how of ["changed", "cleared", "changed, and the page left"] as const)
       await harness.close();
     }
   });
+
+test("a picture that is too large is named, and everything else is kept", async () => {
+  const { open, kept, drafts, inDraft } = await mac("too-large");
+  const page = (window: Page) => window.locator(".new-thread");
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    await openNewThread(window);
+    await pasteTinyPng(window, "shot.png", "new-thread-composer");
+    await fresh(window).fill("Look at this");
+    await harness.close();
+    const [{ draftId, attachmentsIn }] = (await drafts()) as [Kept];
+    const { picture, large, both } = await addLargePicture(inDraft(draftId, attachmentsIn!));
+
+    harness = await open();
+    window = await harness.firstWindow();
+    await openNewThread(window);
+    await expect(fresh(window)).toHaveValue("Look at this");
+    await expect(page(window)).toContainText("“wide.png” is too large and did not come back.");
+    await expect(window.locator(".composer-attachment")).toHaveCount(1);
+    await fresh(window).fill("");
+    await window.getByRole("button", { name: "Remove shot.png" }).click();
+    await expect.poll(drafts).toEqual([]);
+    const left = (await kept()).find((name) => name.endsWith(attachmentsIn!))!;
+    expect(await readFile(inDraft(left), "utf8")).toBe(both);
+
+    // The page checks pictures itself, so only main's own check is asked here.
+    const start = { rootWorkspaceId: "folder", environment: "local", draftId } as const;
+    const said = await window.evaluate(
+      (draft) => globalThis.window.piApp!.saveNewThreadDraft(draft),
+      { ...start, prompt: "Saved", attachments: [picture, large] },
+    );
+    expect(said).toBe("“wide.png” is too large to be kept here. The rest is saved.");
+    const [saved] = (await drafts()) as [Kept];
+    expect(saved).toMatchObject({ prompt: "Saved" });
+    const pictures = await readFile(inDraft(draftId, saved.attachmentsIn!), "utf8");
+    expect(JSON.parse(pictures)).toEqual([picture]);
+  } finally {
+    await harness.close();
+  }
+});
 
 test("a picked folder that is ready late does not take a kept message along", async () => {
   const { folders, open, drafts } = await mac("first", "picked");

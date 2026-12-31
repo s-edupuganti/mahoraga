@@ -4,7 +4,11 @@ import { mkdir, open, readdir, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver/types";
-import type { ComposerAttachment, StartThreadInput } from "../../contracts/desktop-state";
+import type {
+  ComposerAttachment,
+  KeptThreadInput,
+  StartThreadInput,
+} from "../../contracts/desktop-state";
 import { readJsonWithBackup, writeFileAtomicQueued } from "./atomic-file-write";
 import { decodeAttachments } from "./attachment-store";
 
@@ -15,7 +19,7 @@ type Saved = Omit<StartThreadInput, "attachments"> & {
   readonly draftId: string;
   /** Every set of attachments has a file of its own, so words are never paired with another's. */
   readonly attachmentsIn?: string;
-  /** Files of attachments that could not be read. They stay whatever happens. */
+  /** Files of attachments that did not all come back. They stay whatever happens. */
   readonly unread?: readonly string[];
   readonly savedAt: number;
   /** The thread it was sent to, until that thread is known to have it on disk. */
@@ -68,22 +72,30 @@ export class NewThreadDrafts {
   constructor(
     userDataDir: string,
     private readonly fileOf: (thread: SessionRef) => Promise<string | undefined>,
+    /** Those that are not too large, as for every other way into the app. */
+    private readonly thatFit: (attachments: Attachments) => Attachments,
   ) {
     this.root = path.join(userDataDir, "new-thread-drafts");
   }
 
-  /** Resolves once it is on disk. One without text or attachments is removed. */
+  /**
+   * Resolves once it is on disk, with what the person has to know. One without text or attachments
+   * is removed.
+   */
   async save(
     {
-      attachments,
+      attachments: given,
       insteadOf,
       ...rest
     }: StartThreadInput & { readonly draftId: string; readonly insteadOf?: string },
     windowId: number,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     await this.load();
     const id = rest.draftId;
-    if (this.sent.has(id)) return;
+    if (this.sent.has(id)) return undefined;
+    const attachments = given && this.thatFit(given);
+    const tooLarge = namesOfOthers(given, attachments);
+    const problem = tooLarge && `${tooLarge} too large to be kept here. The rest is saved.`;
     const { attachmentsIn: before, unread } = this.drafts.get(id) ?? {};
     const attachmentsIn = !attachments
       ? before
@@ -91,9 +103,11 @@ export class NewThreadDrafts {
         ? `attachments-${randomUUID()}.json`
         : undefined;
     if (!rest.prompt?.trim() && !attachmentsIn) {
+      // Nothing of it can be kept, but the person has not cleared it either.
+      if (problem) return problem;
       await this.remove(id);
       if (insteadOf) await this.replace(insteadOf, windowId);
-      return;
+      return undefined;
     }
     this.show(id, windowId);
     const saved: Saved = {
@@ -107,11 +121,12 @@ export class NewThreadDrafts {
     await this.change(saved);
     // Not before the newer words are on disk.
     if (insteadOf) await this.replace(insteadOf, windowId);
+    return problem;
   }
 
   /**
    * The newest one that no open window shows: of the given folder, or else of any. The window that
-   * asks gives up the one it had. Without `attachments` it had some that cannot be read.
+   * asks gives up the one it had.
    */
   async take(
     {
@@ -120,7 +135,7 @@ export class NewThreadDrafts {
     }: { readonly rootWorkspaceId?: string; readonly onlyThere: boolean },
     windowId: number,
     isOpen: (windowId: number) => boolean,
-  ): Promise<StartThreadInput | undefined> {
+  ): Promise<KeptThreadInput | undefined> {
     await this.load();
     this.show(undefined, windowId);
     const free = [...this.drafts.values()]
@@ -136,12 +151,12 @@ export class NewThreadDrafts {
     if (!found) return undefined;
     this.show(found.draftId, windowId);
     const { attachmentsIn, unread: _un, savedAt: _at, sentTo: _to, sentAs: _as, ...draft } = found;
-    const attachments = attachmentsIn
+    const back = attachmentsIn
       ? await this.readAttachments(draft.draftId, attachmentsIn)
-      : [];
+      : { attachments: [] };
     // The window asked for another meanwhile, and shows that one.
     if (this.shownIn.get(found.draftId) !== windowId) return undefined;
-    return { ...draft, ...(attachments ? { attachments } : {}) };
+    return { ...draft, ...back };
   }
 
   /** Starts one thread for each draft. Meanwhile the draft is not offered to another page. */
@@ -325,19 +340,29 @@ export class NewThreadDrafts {
       await rm(this.file(id, before), { force: true });
   }
 
-  private async readAttachments(id: string, name: string): Promise<Attachments | undefined> {
+  /** Those that can be on a page. If that is not all of them, the file stays whatever happens. */
+  private async readAttachments(
+    id: string,
+    name: string,
+  ): Promise<{ readonly attachments: Attachments; readonly problem?: string }> {
     await this.writing.get(id)?.catch(() => undefined);
+    let attachments: Attachments = [];
+    let problem = "The pictures and files that were here could not be read.";
     try {
-      return decodeAttachments((await readJsonWithBackup(this.file(id, name))).value);
+      const saved = decodeAttachments((await readJsonWithBackup(this.file(id, name))).value);
+      attachments = this.thatFit(saved);
+      const tooLarge = namesOfOthers(saved, attachments);
+      if (!tooLarge) return { attachments };
+      problem = `${tooLarge} too large and did not come back.`;
     } catch {
       console.error(`[new-thread-drafts] the attachments of ${id} cannot be read, and stay`);
-      const draft = this.drafts.get(id);
-      if (draft?.attachmentsIn === name && !draft.unread?.includes(name))
-        await this.change({ ...draft, unread: [...(draft.unread ?? []), name] }).catch(() => {
-          console.error(`[new-thread-drafts] ${id} could not be noted as such`);
-        });
-      return undefined;
     }
+    const draft = this.drafts.get(id);
+    if (draft?.attachmentsIn === name && !draft.unread?.includes(name))
+      await this.change({ ...draft, unread: [...(draft.unread ?? []), name] }).catch(() => {
+        console.error(`[new-thread-drafts] ${id} could not be noted as such`);
+      });
+    return { attachments, problem };
   }
 
   private async readAll(): Promise<void> {
@@ -373,6 +398,13 @@ function isSame(sent: ForPi, { text, images }: ForPi): boolean {
         images[index]?.data === data && images[index].mimeType === mimeType,
     )
   );
+}
+
+/** As in “a.png” is, or “a.png” and “b.png” are. */
+function namesOfOthers(all: Attachments = [], some: Attachments = []): string | undefined {
+  const names = all.filter((each) => !some.includes(each)).map(({ name }) => `“${name}”`);
+  if (names.length === 0) return undefined;
+  return `${new Intl.ListFormat("en").format(names)} ${names.length === 1 ? "is" : "are"}`;
 }
 
 async function renameIfThere(from: string, to: string): Promise<boolean> {
