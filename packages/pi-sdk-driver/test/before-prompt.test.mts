@@ -101,6 +101,7 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
   let holding = false;
   let compaction = Promise.resolve();
   let compacting = false;
+  let onStart: (() => Promise<void>) | undefined;
   let runtime!: AgentSessionRuntime;
   const driver = new PiSdkDriver({
     agentDir,
@@ -128,6 +129,7 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
             ...(options?.resourceLoaderOptions?.extensionFactories ?? []),
             (pi) => {
               pi.on("session_shutdown", () => held?.letGo());
+              pi.on("before_agent_start", () => onStart?.());
               pi.on("session_before_compact", async ({ preparation }) => {
                 compacting = true;
                 await compaction;
@@ -178,6 +180,10 @@ async function thread(t: TestContext, beforePrompt?: () => Promise<void>) {
     letGo: () => {
       holding = false;
       held?.letGo();
+    },
+    /** Runs while pi prepares a run. */
+    whenStarting: (act: () => Promise<void>) => {
+      onStart = act;
     },
     /** Once, as the driver says that the thread runs and before the message goes further. */
     whenRunning: (act: () => Promise<void>) => {
@@ -240,6 +246,22 @@ await test("a message stopped while it waits stays in the thread, and the next o
     ["user: The long task", "user: Go on without it"],
   );
   assert.equal(all.failures(), 0);
+});
+
+await test("Stop is over only once the message is saved, so the next one cannot get ahead of it", async (t) => {
+  const all = await thread(t);
+  const sent = all.hold("The long task");
+  await until(all.isHeld, "the wait");
+  let stopped = false;
+  let tooEarly = false;
+  all.whenStarting(async () => {
+    await new Promise((done) => setTimeout(done, 100));
+    tooEarly = stopped;
+  });
+  await all.driver.cancelCurrentRun(all.ref).then(() => (stopped = true));
+  assert.equal(tooEarly, false);
+  assert.deepEqual(users(all.session().messages as Message[]), ["The long task"]);
+  await sent;
 });
 
 await test("a message stopped before its wait begins does not wait at all", async (t) => {
