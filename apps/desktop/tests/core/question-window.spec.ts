@@ -154,9 +154,10 @@ async function resize(width: number, height: number, zoom: number) {
     },
     { width, height, zoom },
   );
+  // The window rounds a part of a pixel either way.
   await expect
-    .poll(() => window.evaluate(() => globalThis.innerWidth))
-    .toBe(Math.round(width / zoom));
+    .poll(async () => Math.abs((await window.evaluate(() => globalThis.innerWidth)) - width / zoom))
+    .toBeLessThan(1);
 }
 
 /** Where each of these words is drawn, in the order given. */
@@ -414,6 +415,113 @@ test("a title that is too long can be read to its end from the keyboard", async 
   }
 });
 
+test("the next question gets the keyboard, wherever it was in the one before", async () => {
+  await resize(560, 600, 1);
+  const name = `The first line. ${"It goes on and on. ".repeat(60)}The last line.`;
+  const title = dialog().locator(".extension-dialog__title");
+  const field = dialog().locator("input, textarea");
+  const text = body();
+  const submit = window.getByTestId("extension-dialog-submit");
+  const option = (text: string) => dialog().getByRole("button", { name: text });
+  // The same kind of question again keeps its parts on the page, and with them the keyboard.
+  for (const [kind, value, first, others] of [
+    ["confirm", LONG, no(), [title, text, yes()]],
+    ["input", "Name", field, [title, submit, no()]],
+    ["editor", "Text", field, [title, submit, no()]],
+    ["select", ["Alpha", "Beta"], option("Alpha"), [title, option("Beta"), no()]],
+  ] as const) {
+    const places = [first, ...others, undefined];
+    await ask(...[...places, first].map((_, n) => ({ kind, title: `${n} ${name}`, value })));
+    for (const [n, place] of places.entries()) {
+      await expect(dialog().getByText(`${n} The first line.`)).toBeVisible();
+      await expect(first).toBeFocused();
+      if (place === title) await window.keyboard.press("Shift+Tab");
+      else if (place === text) await text.click({ position: { x: 20, y: 20 } });
+      else if (place) await place.focus();
+      // Not on anything, as after a click beside the question.
+      else await first.blur();
+      if (place && place !== text) await expect(place).toBeFocused();
+      if (place && n % 2) await window.keyboard.press("Escape");
+      else await no().evaluate((button: HTMLElement) => button.click());
+    }
+    await expect(dialog().getByText(`${places.length} The first line.`)).toBeVisible();
+    await expect(first).toBeFocused();
+    await window.keyboard.press("Escape");
+    await expect(dialog()).toHaveCount(0);
+  }
+
+  await test.step("and also after a question of another kind", async () => {
+    const values = { confirm: LONG, input: "Name", editor: "Text", select: ["Alpha"] };
+    const kinds = ["confirm", "input", "confirm", "editor", "input", "select", "editor"] as const;
+    const first = { confirm: no(), input: field, editor: field, select: option("Alpha") };
+    await ask(...kinds.map((kind, n) => ({ kind, title: `${n} ${name}`, value: values[kind] })));
+    for (const [n, kind] of kinds.entries()) {
+      await expect(dialog().getByText(`${n} The first line.`)).toBeVisible();
+      await expect(first[kind]).toBeFocused();
+      await window.keyboard.press("Shift+Tab");
+      await expect(title).toBeFocused();
+      await window.keyboard.press("Escape");
+    }
+    await expect(dialog()).toHaveCount(0);
+  });
+});
+
+/** Whether a part is drawn inside the dialog and the window from side to side. */
+async function expectBetweenTheSides(part: Locator) {
+  const box = (await part.boundingBox())!;
+  const around = (await dialog().boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(around.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(around.x + around.width);
+  expect(around.x).toBeGreaterThanOrEqual(0);
+  expect(around.x + around.width).toBeLessThanOrEqual(
+    await window.evaluate(() => globalThis.innerWidth),
+  );
+}
+
+test("the buttons and the sign for more have room at every size of the text", async () => {
+  const question = { kind: "confirm", title: "Allow this shell step?", value: LONG } as const;
+  const parts = [dialog().getByText("Allow this shell step?"), more(), no(), yes()];
+  for (const zoom of [1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]) {
+    await resize(560, 600, zoom);
+    await ask(question);
+    for (const part of parts) await expectBetweenTheSides(part);
+    await expectReachable(...parts);
+    await expect(no()).toBeFocused();
+    await no().click();
+    await expect(dialog()).toHaveCount(0);
+  }
+
+  await test.step("four times as large it no longer fits at once, but all of it can be reached", async () => {
+    await resize(560, 600, 4);
+    await ask(question);
+    for (const part of parts) await expectBetweenTheSides(part);
+    await expectReachable(no());
+    await window.keyboard.press("Tab");
+    await expectReachable(yes());
+    for (const part of parts) {
+      await part.scrollIntoViewIfNeeded();
+      await expectReachable(part);
+    }
+    await no().click();
+    await expect(dialog()).toHaveCount(0);
+  });
+
+  await test.step("larger text in a window that is not zoomed", async () => {
+    await resize(560, 600, 1);
+    for (const size of [20, 28, 42]) {
+      const style = await window.addStyleTag({
+        content: `.extension-dialog, .extension-dialog * { font-size: ${size}px !important; }`,
+      });
+      await ask(question);
+      for (const part of parts) await expectBetweenTheSides(part);
+      await expectReachable(...parts);
+      await no().click();
+      await expect(dialog()).toHaveCount(0);
+      await style.evaluate((element: HTMLElement) => element.remove());
+    }
+  });
+});
+
 test("a title that fits is no stop for the keyboard", async () => {
   await ask({ kind: "confirm", title: "Allow this?", value: "Go on?" });
   await expect(no()).toBeFocused();
@@ -456,8 +564,11 @@ test("the other questions of an extension stay whole in a small window", async (
     await yes().click();
     const name = dialog().getByPlaceholder("Name");
     await name.pressSequentially("Zoë");
+    await window.keyboard.press("Shift+Tab");
+    await expect(window.getByTestId("extension-dialog-submit")).toBeFocused();
     await window.evaluate(() => globalThis.window.piApp?.setThemeMode("light"));
     await expect(window.locator("html")).toHaveCSS("color-scheme", "light");
+    await expect(window.getByTestId("extension-dialog-submit")).toBeFocused();
     await expect(name).toHaveValue("Zoë");
     await name.press("ControlOrMeta+Enter");
     await expect(window.getByTestId("extension-notices")).toContainText('Answer: "Zoë"');

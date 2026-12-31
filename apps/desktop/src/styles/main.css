@@ -3063,11 +3063,28 @@
   font-size: var(--text-xs);
 }
 
+/* Each breaks by the room there is, whether the window, the zoom or the text made it small. First
+ * the sign for more goes to a line of its own, and only then the buttons go below each other. */
+.extension-dialog--bounded > .extension-dialog__actions,
+.extension-dialog__buttons {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.extension-dialog__buttons {
+  max-width: 100%;
+  margin-left: auto;
+}
+
 .extension-dialog__more {
   display: inline-flex;
+  flex: 1 1 0;
   align-items: center;
   gap: var(--space-1);
-  margin-right: auto;
+  min-width: min-content;
   color: var(--muted-strong);
   font-size: var(--text-sm);
 }
@@ -3094,10 +3111,35 @@
   }
 }
 
-/* Text four times as large: the buttons no longer fit side by side. */
-@media (max-width: 160px) {
-  .extension-dialog--bounded > .extension-dialog__actions {
-    flex-wrap: wrap;
+/* The smallest window with the text two and a half times, and then up to three times, as large. */
+@media (max-width: 240px) {
+  .extension-dialog--bounded > .extension-dialog__title {
+    font-size: var(--text-lg);
+  }
+}
+
+@media (max-width: 210px) {
+  .extension-dialog--bounded {
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .extension-dialog--bounded > .extension-dialog__title {
+    font-size: var(--text-base);
+  }
+
+  .extension-dialog__content {
+    margin-inline: -8px;
+    padding-inline: 8px;
+  }
+
+  .extension-dialog--bounded > .extension-dialog__actions,
+  .extension-dialog__buttons {
+    gap: 4px 6px;
+  }
+
+  .extension-dialog__buttons > .button {
+    padding-inline: 8px;
   }
 }
 

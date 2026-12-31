@@ -267,13 +267,14 @@ export function ExtensionDialog({
   readonly dialog: SessionExtensionDialogRecord;
   readonly onRespond: (response: HostUiResponse) => void;
 }) {
-  const [draft, setDraft] = useState("");
+  const [typed, setTyped] = useState<{ readonly id: string; readonly text: string }>();
   const titleId = useId();
   const bodyId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const firstOptionButtonRef = useRef<HTMLButtonElement | null>(null);
+  const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const titleRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [titleScrolls, setTitleScrolls] = useState(false);
@@ -303,23 +304,35 @@ export function ExtensionDialog({
     return () => observer.disconnect();
   }, [dialog.requestId, measure]);
 
-  // Once for each question. The app sends the same one again with all its other news, which must
-  // not take away what was typed or move the keyboard.
-  const initialDraft =
-    dialog.kind === "input" || dialog.kind === "editor" ? (dialog.initialValue ?? "") : "";
-  useEffect(() => {
-    setDraft(initialDraft);
-  }, [dialog.requestId, initialDraft]);
+  // What was typed belongs to one question. The app sends the same one again with all its other
+  // news, which must not take it away or move the keyboard.
+  const draft =
+    typed?.id === dialog.requestId
+      ? typed.text
+      : dialog.kind === "input" || dialog.kind === "editor"
+        ? (dialog.initialValue ?? "")
+        : "";
+  const setDraft = (text: string) => setTyped({ id: dialog.requestId, text });
 
   useEffect(() => {
-    if (dialog.kind === "confirm") {
-      cancelButtonRef.current?.focus();
-      return;
-    }
-    if (dialog.kind === "select") {
-      firstOptionButtonRef.current?.focus();
-    }
+    // Wherever the keyboard was in the question before, such as on its title.
+    const first = {
+      confirm: cancelButtonRef,
+      select: firstOptionButtonRef,
+      input: fieldRef,
+      editor: fieldRef,
+    }[dialog.kind];
+    first.current?.focus();
+    fieldRef.current?.setSelectionRange(0, 0);
   }, [dialog.requestId, dialog.kind]);
+
+  const saysMore = scrolls !== "no";
+  useEffect(() => {
+    // With very large text the line for more can push the button that has the keyboard out of view.
+    const active = document.activeElement;
+    if (saysMore && dialogRef.current?.contains(active))
+      active?.scrollIntoView({ block: "nearest" });
+  }, [dialog.requestId, saysMore]);
 
   const respondWithCancel = () => onRespond({ requestId: dialog.requestId, cancelled: true });
   const respondWithSubmit = () => {
@@ -353,7 +366,7 @@ export function ExtensionDialog({
     // The keyboard stays on Cancel, so the text is moved from here. A title that is too long is
     // moved once the keyboard is on it.
     const onTitle = titleScrolls && title !== null && document.activeElement === title;
-    const inText = dialog.kind === "confirm" && scrolls !== "no";
+    const inText = dialog.kind === "confirm" && saysMore;
     const scroller = onTitle ? title : inText ? contentRef.current : null;
     const top = scroller && !modified ? scrollTarget(event.key, scroller) : undefined;
     if (scroller && top !== undefined) {
@@ -421,7 +434,7 @@ export function ExtensionDialog({
 
           {dialog.kind === "input" ? (
             <input
-              autoFocus
+              ref={fieldRef}
               className="skills-search"
               placeholder={dialog.placeholder ?? "Enter a value"}
               value={draft}
@@ -431,7 +444,7 @@ export function ExtensionDialog({
 
           {dialog.kind === "editor" ? (
             <textarea
-              autoFocus
+              ref={fieldRef}
               className="extension-dialog__editor"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
@@ -440,7 +453,7 @@ export function ExtensionDialog({
         </div>
 
         <div className="extension-dialog__actions">
-          {scrolls === "no" ? null : (
+          {saysMore ? (
             <span
               aria-hidden="true"
               className="extension-dialog__more"
@@ -449,37 +462,39 @@ export function ExtensionDialog({
               <ChevronDownIcon />
               More below
             </span>
-          )}
-          <button
-            ref={cancelButtonRef}
-            className="button button--secondary"
-            data-testid="extension-dialog-cancel"
-            type="button"
-            onClick={respondWithCancel}
-          >
-            Cancel
-          </button>
-          {dialog.kind === "confirm" ? (
-            <button
-              ref={confirmButtonRef}
-              className="button button--primary"
-              data-testid="extension-dialog-confirm"
-              type="button"
-              onClick={respondWithSubmit}
-            >
-              Confirm
-            </button>
           ) : null}
-          {dialog.kind === "input" || dialog.kind === "editor" ? (
+          <div className="extension-dialog__buttons">
             <button
-              className="button button--primary"
-              data-testid="extension-dialog-submit"
+              ref={cancelButtonRef}
+              className="button button--secondary"
+              data-testid="extension-dialog-cancel"
               type="button"
-              onClick={respondWithSubmit}
+              onClick={respondWithCancel}
             >
-              Submit
+              Cancel
             </button>
-          ) : null}
+            {dialog.kind === "confirm" ? (
+              <button
+                ref={confirmButtonRef}
+                className="button button--primary"
+                data-testid="extension-dialog-confirm"
+                type="button"
+                onClick={respondWithSubmit}
+              >
+                Confirm
+              </button>
+            ) : null}
+            {dialog.kind === "input" || dialog.kind === "editor" ? (
+              <button
+                className="button button--primary"
+                data-testid="extension-dialog-submit"
+                type="button"
+                onClick={respondWithSubmit}
+              >
+                Submit
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>
