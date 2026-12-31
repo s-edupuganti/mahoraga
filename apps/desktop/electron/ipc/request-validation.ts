@@ -32,6 +32,7 @@ import {
   type SubmitOptions,
 } from "../../contracts/desktop-state";
 import type {
+  DraftTarget,
   CustomProviderConfig,
   CustomProviderProbeInput,
   McpServerScope,
@@ -512,11 +513,12 @@ export function expectComposerAttachments(
   return assertComposerAttachmentsAccepted([], attachments);
 }
 
-export function expectOptionalNonce(value: unknown, name: string): number | undefined {
-  if (value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0)) {
-    return value === undefined ? undefined : Number(value);
+export function expectDraftTarget(value: unknown): DraftTarget {
+  const { seen } = expectRecord(value, "target");
+  if (seen !== undefined && (typeof seen !== "number" || !Number.isSafeInteger(seen))) {
+    throw new TypeError("target.seen must be a whole number");
   }
-  throw new TypeError(`${name} must be a whole number`);
+  return { ...expectSessionTarget(value), seen };
 }
 
 export function expectSubmitOptions(value: unknown): SubmitOptions {

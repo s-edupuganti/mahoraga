@@ -51,7 +51,6 @@ import {
   expectNavigateSessionTreeOptions,
   expectNonEmptyString,
   expectNotificationPreferences,
-  expectOptionalNonce,
   expectOptionalString,
   expectOptionalThinkingLevel,
   expectRemoveWorktreeInput,
@@ -74,6 +73,7 @@ import {
   expectThreadGrouping,
   expectThinkingLevel,
   expectWorkspaceFileListOptions,
+  expectDraftTarget,
   expectExtensionActionRequest,
 } from "./request-validation";
 import { runExtensionAction, type AppOperationHost } from "../extensions/app-operations";
@@ -962,12 +962,11 @@ export function registerDesktopIpc({
     (raw) => {
       const input = expectRecord(raw, "composer draft");
       return {
-        target: expectSessionTarget(input.target),
+        target: expectDraftTarget(input.target),
         draft: expectString(input.draft, "draft"),
-        seen: expectOptionalNonce(input.seen, "seen"),
       };
     },
-    async ({ target, draft, seen }, { event, window }) => {
+    async ({ target, draft }, { event, window }) => {
       const state = await owners.state.getStateForView(windows.viewForWindow(window));
       if (
         !state.workspaces.some(
@@ -979,7 +978,7 @@ export function registerDesktopIpc({
         throw new Error("The draft's task is unavailable");
       }
       await windows.withComposerDraftPersistOrigin(event.sender, () =>
-        owners.conversation.updateComposerDraft(target, draft, seen),
+        owners.conversation.updateComposerDraft(target, draft, target.seen),
       );
     },
   );
@@ -992,20 +991,16 @@ export function registerDesktopIpc({
     },
     (requestId, { contents }) => owners.composerDraftFlush.acknowledge(contents, requestId),
   );
-  ipcMain.handle(
-    desktopIpc.updateComposerDraft,
-    (event, rawDraft: unknown, rawTarget: unknown, rawSeen: unknown) => {
-      // A debounced write can arrive after the window selected another task, so it names its own.
-      const target = expectSessionTarget(rawTarget);
-      const draft = expectString(rawDraft, "composerDraft");
-      const seen = expectOptionalNonce(rawSeen, "seen");
-      return run(event, () =>
-        windows.withComposerDraftPersistOrigin(event.sender, () =>
-          owners.conversation.updateComposerDraft(target, draft, seen),
-        ),
-      );
-    },
-  );
+  ipcMain.handle(desktopIpc.updateComposerDraft, (event, rawDraft: unknown, rawTarget: unknown) => {
+    // A debounced write can arrive after the window selected another task, so it names its own.
+    const target = expectDraftTarget(rawTarget);
+    const draft = expectString(rawDraft, "composerDraft");
+    return run(event, () =>
+      windows.withComposerDraftPersistOrigin(event.sender, () =>
+        owners.conversation.updateComposerDraft(target, draft, target.seen),
+      ),
+    );
+  });
   ipcMain.handle(desktopIpc.submitComposer, (event, rawText: unknown, rawOptions: unknown) => {
     const target = windows.targetForSender(event.sender);
     const text = expectString(rawText, "text");

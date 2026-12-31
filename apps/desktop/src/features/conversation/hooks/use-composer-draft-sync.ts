@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { SessionRef } from "@pi-gui/session-driver/types";
 import type { ComposerDraftSyncSource, DesktopAppState } from "../../../../contracts/desktop-state";
-import type { PiDesktopApi } from "../../../../contracts/ipc";
+import type { DraftTarget, PiDesktopApi } from "../../../../contracts/ipc";
 import { withBoxChange } from "../../../../contracts/composer-commands";
 
 /** Persist/state/command restore saved or submitted text. They must not overwrite a newer local edit. */
@@ -26,8 +26,7 @@ interface PendingComposerDraftWrite {
   readonly draft: string;
   readonly generation: number;
   readonly sessionKey: string;
-  readonly target: SessionRef;
-  readonly seen: number;
+  readonly target: DraftTarget;
 }
 
 /**
@@ -133,7 +132,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
     if (!api) {
       return;
     }
-    const completion = api.updateComposerDraft(write.draft, write.target, write.seen).then(
+    const completion = api.updateComposerDraft(write.draft, write.target).then(
       (state) => {
         inFlightComposerDraftWritesRef.current.delete(write);
         const hasOtherWriteForSession = [...inFlightComposerDraftWritesRef.current.keys()].some(
@@ -186,8 +185,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
       draft: composerDraft,
       generation,
       sessionKey: selectedSessionKey,
-      target: selectedSession,
-      seen: seenBoxChangeRef.current,
+      target: { ...selectedSession, seen: seenBoxChangeRef.current },
     } satisfies PendingComposerDraftWrite;
     pendingComposerDraftRef.current = pendingWrite;
     const timeout = window.setTimeout(() => {
@@ -270,8 +268,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
           draft: composerDraftRef.current,
           generation: localEditGenerationRef.current,
           sessionKey,
-          target,
-          seen: seenBoxChangeRef.current,
+          target: { ...target, seen: seenBoxChangeRef.current },
         };
         const earlierWrites = [...inFlightComposerDraftWritesRef.current.entries()]
           .filter(([write]) => write.sessionKey === sessionKey)
@@ -281,10 +278,14 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
         cancelPendingWrite();
         const generation = localEditGenerationRef.current;
         const draft = composerDraftRef.current;
-        const seen = seenBoxChangeRef.current;
-        const pendingWrite = { draft, generation, sessionKey, target, seen };
+        const pendingWrite = {
+          draft,
+          generation,
+          sessionKey,
+          target: { ...target, seen: seenBoxChangeRef.current },
+        };
         pendingComposerDraftRef.current = pendingWrite;
-        const completion = api.persistComposerDraft({ target, draft, seen });
+        const completion = api.persistComposerDraft({ target: pendingWrite.target, draft });
         inFlightComposerDraftWritesRef.current.set(pendingWrite, completion);
         try {
           await completion;
