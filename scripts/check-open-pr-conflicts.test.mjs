@@ -2413,11 +2413,13 @@ test("check run ordering selects current execution/attempt by workflow ordering 
     startedAt: "2026-12-31T02:02:00Z",
     completedAt: "2026-12-31T02:04:00Z",
   });
-  for (const runs of [
-    [olderRerunFailed, newerRunFailed],
-    [newerRunFailed, olderRerunFailed],
+  for (const [page1, page2] of [
+    [[olderRerunFailed, newerRunFailed], []],
+    [[newerRunFailed, olderRerunFailed], []],
+    [[olderRerunFailed], [newerRunFailed]],
+    [[newerRunFailed], [olderRerunFailed]],
   ]) {
-    const pulls = parseSingle(runs);
+    const pulls = parseSingle(page1, page2);
     assert.equal(pulls[0].conflictCheckState, "failed");
     const res = classifyConflicts(pulls, overlap, earlierOwn);
     assert.deepEqual(res.errors, []);
@@ -2425,7 +2427,7 @@ test("check run ordering selects current execution/attempt by workflow ordering 
   }
 
   // Older rerun failed (check 53) beside a passing current execution (run 22 check 52) stays
-  // blocking in both input orders.
+  // blocking in both input orders and across split pages.
   const newerRunPassed = makeCheckRun({
     pullNumber: 20,
     branchName: "later-pr",
@@ -2437,14 +2439,43 @@ test("check run ordering selects current execution/attempt by workflow ordering 
     startedAt: "2026-12-31T02:02:00Z",
     completedAt: "2026-12-31T02:04:00Z",
   });
-  for (const runs of [
-    [olderRerunFailed, newerRunPassed],
-    [newerRunPassed, olderRerunFailed],
+  for (const [page1, page2] of [
+    [[olderRerunFailed, newerRunPassed], []],
+    [[newerRunPassed, olderRerunFailed], []],
+    [[olderRerunFailed], [newerRunPassed]],
+    [[newerRunPassed], [olderRerunFailed]],
   ]) {
-    const pulls = parseSingle(runs);
+    const pulls = parseSingle(page1, page2);
     assert.equal(pulls[0].conflictCheckState, "passed");
     const res = classifyConflicts(pulls, overlap, earlierOwn);
     assert.equal(res.errors.length, 1);
+  }
+
+  // Older rerun PASSED (run 21 attempt 2 check 53) beside a failed newer execution (run 22
+  // attempt 1 check 52): workflow order and check-ID order disagree on a potentially qualifying
+  // passing check, so keep the conflict gate blocking in both input orders and across split pages.
+  const olderRerunPassed = makeCheckRun({
+    pullNumber: 20,
+    branchName: "later-pr",
+    workflowRunId: 5021,
+    runNumber: 21,
+    runAttempt: 2,
+    databaseId: 53,
+    conclusion: "SUCCESS",
+    startedAt: "2026-12-31T02:10:00Z",
+    completedAt: "2026-12-31T02:12:00Z",
+  });
+  for (const [page1, page2] of [
+    [[olderRerunPassed, newerRunFailed], []],
+    [[newerRunFailed, olderRerunPassed], []],
+    [[olderRerunPassed], [newerRunFailed]],
+    [[newerRunFailed], [olderRerunPassed]],
+  ]) {
+    const pulls = parseSingle(page1, page2);
+    assert.equal(pulls[0].conflictCheckState, "ambiguous");
+    const res = classifyConflicts(pulls, overlap, earlierOwn);
+    assert.equal(res.errors.length, 1);
+    assert.deepEqual(res.warnings, []);
   }
 
   // Pending older rerun (check 53) beside a failed newer execution (run 22 check 52) stays
@@ -2536,7 +2567,9 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
         'if (mode === "spaced-cwd") {',
         "  process.stderr.write(",
         '    "fatal: cannot access " + process.cwd() + "/.git/objects " +',
-        '    "and config " + process.env.HOME + "/.gitconfig\\n",',
+        '    "and config " + process.env.HOME + "/.gitconfig " +',
+        '    "GIT_DIR=" + process.env.HOME + "/.git " +',
+        '    "GIT_WORK_TREE=" + process.cwd() + "\\n",',
         "  );",
         "  process.exit(128);",
         "}",
@@ -2604,7 +2637,7 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
     assert.ok(spacedError instanceof Error);
     assert.equal(
       spacedError.message,
-      "git merge-tree failed (exit 128): fatal: cannot access <path> and config <path>",
+      "git merge-tree failed (exit 128): fatal: cannot access <path> and config <path> <env> <env>",
     );
     for (const forbidden of [
       dir,
@@ -2614,6 +2647,9 @@ test("conflictedFiles preserves merge-tree diagnostics as bounded safe reasons w
       "Smith",
       ".gitconfig",
       ".git/objects",
+      "/.git",
+      "GIT_DIR",
+      "GIT_WORK_TREE",
     ]) {
       assert.equal(
         spacedError.message.includes(forbidden),

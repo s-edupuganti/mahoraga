@@ -170,9 +170,6 @@ function escapeRegExp(value) {
 function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
   let text = stripAnsiAndControlChars(raw)
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1<redacted>@")
-    .replace(/\b[A-Z][A-Z0-9_]{2,}=\S+/g, "<env>")
-    .replace(/\bBearer\s+\S+/gi, "Bearer <redacted>")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, "<redacted>")
     .replace(/(['"`])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^'"`]+\1/g, "$1<path>$1");
   const sensitivePaths = new Set();
   if (typeof cwd === "string" && cwd.length >= 3) {
@@ -185,7 +182,7 @@ function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
       // Directory may not exist (for example synthetic unit test paths).
     }
   }
-  for (const key of ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"]) {
+  for (const key of ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "GIT_DIR", "GIT_WORK_TREE"]) {
     const value = env?.[key];
     if (typeof value === "string" && value.length >= 3) {
       sensitivePaths.add(value);
@@ -196,6 +193,9 @@ function sanitizeDiagnosticText(raw, { cwd, env } = {}) {
     text = text.replace(pattern, "<path>");
   }
   text = text
+    .replace(/\b[A-Z][A-Z0-9_]{2,}=\S+/g, "<env>")
+    .replace(/\bBearer\s+\S+/gi, "Bearer <redacted>")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, "<redacted>")
     .replace(/\bfile:\/\/[^\s'"`),;:]+/gi, "<path>")
     .replace(/(^|[\s(=:,])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)[^\s'"`),;:]+/g, "$1<path>")
     .replace(/\s+/g, " ")
@@ -459,7 +459,28 @@ function classifyCheckRuns(contexts, target) {
       latest = entry;
     }
   }
-  return FAILED_CHECK_CONCLUSIONS.has(latest.run.conclusion) ? "failed" : "passed";
+  if (!FAILED_CHECK_CONCLUSIONS.has(latest.run.conclusion)) {
+    return "passed";
+  }
+  // If an older workflow execution was re-run after the newest workflow execution (higher
+  // checkRunId) and its latest attempt passed, workflow order and check-ID order disagree on a
+  // potentially qualifying passing check — fail closed as ambiguous.
+  const latestPerWorkflow = new Map();
+  for (const entry of orderedRuns) {
+    const prev = latestPerWorkflow.get(entry.order.workflowRunId);
+    if (!prev || isNewerRunOrder(entry.order, prev.order)) {
+      latestPerWorkflow.set(entry.order.workflowRunId, entry);
+    }
+  }
+  for (const entry of latestPerWorkflow.values()) {
+    if (
+      entry.order.checkRunId > latest.order.checkRunId &&
+      !FAILED_CHECK_CONCLUSIONS.has(entry.run.conclusion)
+    ) {
+      return "ambiguous";
+    }
+  }
+  return "failed";
 }
 
 function validateContextsConnection(contexts, prNumber) {
