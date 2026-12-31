@@ -19,6 +19,8 @@ const appPath = app.getAppPath();
 const appFile = join(appPath, "package.json");
 const fromApp = createRequire(appFile);
 const never = new AbortController().signal;
+/** Buffers count here. In Electron `arrayBuffers` is always 0. */
+const memory = () => process.memoryUsage().external;
 const picture = (name: string) => readFileSync(join(__dirname, `${name}.jpg`));
 const host = (extra: Partial<DecoderHost> = {}): DecoderHost => ({
   workerFile: join(__dirname, "worker.js"),
@@ -48,6 +50,13 @@ export function packageFacts() {
     electron: process.versions.electron,
     node: process.versions.node,
   };
+}
+
+/** A control for `bytes` below: how much of a buffer of this size the count sees. */
+export function seenOfBuffer(size: number) {
+  const before = memory();
+  const buffer = Buffer.alloc(size);
+  return buffer.length && memory() - before;
 }
 
 /** The library with neither check in front of it. */
@@ -121,14 +130,14 @@ export async function outcomes(names: readonly string[]) {
     const decode = createDecodeJpeg(host({ onWorker: () => (stage = "library") }));
     const { observe } = adapter(name, async (...input) => {
       stage = "check";
-      const before = process.memoryUsage().arrayBuffers;
+      const before = memory();
       try {
         const image = await decode(...input);
         const size = `${image.width}x${image.height}`;
         details = { size, difference: difference(name, image.rgba) };
         return image;
       } finally {
-        details = { ...details, bytes: process.memoryUsage().arrayBuffers - before };
+        details = { ...details, bytes: memory() - before };
       }
     });
     if ((await observe(never)).observation) stage = "shown";
@@ -156,7 +165,8 @@ export async function decodeLate(name: string, change: "cancelled" | "expired" |
     ({ observation }) => (observation ? "shown" : "nothing"),
     () => "nothing, cancelled",
   );
-  const size = await late;
+  // Or its result, when the picture could not be decoded at all.
+  const size = await Promise.race([late, result]);
   if (change === "cancelled") controller.abort();
   if (change === "expired") state.time = 5_000;
   if (change === "retired") state.binding = pin();
@@ -189,7 +199,7 @@ export async function stopBusy(name: string, change: "cancelled" | "expired" | "
     ({ observation }) => (observation ? "shown" : "nothing"),
     () => "nothing, cancelled",
   );
-  if (change !== "expired") await busy;
+  if (change !== "expired") await Promise.race([busy, result]);
   let second: Promise<unknown> | undefined;
   if (change === "superseded") second = observe(controller.signal).catch(() => undefined);
   if (change === "cancelled") controller.abort();

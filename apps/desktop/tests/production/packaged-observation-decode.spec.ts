@@ -57,7 +57,7 @@ async function drawStrips() {
   const data = scan + 2 + strips[0]!.readUInt16BE(scan + 2);
   const interval = Buffer.from([0xff, 0xdd, 0, 4, 0, WIDTH / STRIP]);
   const head = [strips[0]!.subarray(0, scan), interval, strips[0]!.subarray(scan, data)];
-  const join = (rows: readonly Buffer[]) =>
+  const assemble = (rows: readonly Buffer[]) =>
     Buffer.concat([
       sized(Buffer.concat(head), WIDTH, HEIGHT),
       ...rows.flatMap((row, index) => [
@@ -67,10 +67,10 @@ async function drawStrips() {
     ]);
   const rows = strips.map((strip) => strip.subarray(data, -2));
   return {
-    whole: join(rows),
+    whole: assemble(rows),
     /** The same with the second half of one strip missing. */
     cut: (index: number) =>
-      join(rows.map((row, at) => (at === index ? before(row, row.length / 2) : row))),
+      assemble(rows.map((row, at) => (at === index ? before(row, row.length / 2) : row))),
   };
 }
 
@@ -152,7 +152,6 @@ async function drawAll() {
 }
 
 test.describe("decoding a picture of the screen in the package", () => {
-  test.describe.configure({ timeout: 120_000 });
   let harness: DesktopHarness | undefined;
   let folder: string;
   let userDataDir: string;
@@ -266,8 +265,10 @@ test.describe("decoding a picture of the screen in the package", () => {
   });
 
   test("a wrong size is refused before the library starts, which would take it", async () => {
+    const megabyte = 1024 * 1024;
+    expect(await inApp("seenOfBuffer", 16 * megabyte)).toBeGreaterThan(8 * megabyte);
     for (const [name, { bytes }] of await expectStage(pictures.check, "check"))
-      expect.soft(bytes, name).toBeLessThan(1024 * 1024);
+      expect.soft(bytes, name).toBeLessThan(megabyte);
     // Without the check the library makes room for the size that the picture claims.
     const { memoryBytes } = await inApp("decodeUnchecked", "8193x8193-progressive");
     expect(memoryBytes).toBeGreaterThan(8193 * 8193 * 3);
