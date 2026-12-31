@@ -1,13 +1,10 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, renameSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server } from "node:net";
-import { basename, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { notOurs } from "../../../../scripts/temporary-folder.mjs";
-
-const execFileAsync = promisify(execFile);
 
 const MCP_FIXTURE = resolve(
   __dirname,
@@ -198,7 +195,7 @@ export async function makeFreefall(
       const file = join(preferences, "ai.freefall.app.plist");
       if (!existsSync(file)) return {};
       const args = ["-convert", "json", "-o", "-", file];
-      const { stdout } = await execFileAsync("/usr/bin/plutil", args);
+      const { stdout } = await promisify(execFile)("/usr/bin/plutil", args);
       return JSON.parse(stdout) as Record<string, unknown>;
     },
     quit,
@@ -216,40 +213,10 @@ export async function packFreefall(home: string, appPath: string) {
   const image = join(home, "Freefall-macOS.dmg");
   // Unlike `create`, this mounts nothing while it works, so a test that is killed leaves nothing
   // mounted.
-  await execFileAsync("/usr/bin/hdiutil", [
+  await promisify(execFile)("/usr/bin/hdiutil", [
     ...["makehybrid", "-quiet", "-hfs", "-hfs-volume-name", "Freefall", "-o", image, folder],
   ]);
   const bytes = await readFile(image);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return { bytes, release: { bytes: bytes.byteLength, sha256 } };
-}
-
-/** The path without links. For a file that is gone, that of the nearest folder still there counts. */
-async function withoutLinks(path: string): Promise<string> {
-  const parent = dirname(path);
-  return realpath(path).catch(async () =>
-    parent === path ? path : join(await withoutLinks(parent), basename(path)),
-  );
-}
-
-/**
- * Detaches what a test left mounted in the folder that it made with `temporaryFolder`. Only when
- * both the image and every place it is mounted at lie in that folder. Anything else is left alone.
- */
-export async function detachImages(
-  folder: string,
-  run: (file: string, args: string[]) => Promise<{ stdout: string }> = execFileAsync,
-): Promise<void> {
-  if (notOurs(folder)) return;
-  const inside = `${await realpath(folder)}/`;
-  const { stdout } = await run("/usr/bin/hdiutil", ["info"]);
-  for (const image of stdout.split(/^=+$/m)) {
-    const file = /^image-path\s*: (\/.*)$/m.exec(image)?.[1];
-    const mounts = [...image.matchAll(/^\/dev\/disk\d.*\t(\/.*)$/gm)].map(([, at]) => at!);
-    if (!file || !mounts.length) continue;
-    const paths = await Promise.all([file, ...mounts].map(withoutLinks));
-    if (!paths.every((path) => path.startsWith(inside))) continue;
-    // By its place in the test's folder. The number of a disk can go to another one by now.
-    await run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", paths[1]!]);
-  }
 }

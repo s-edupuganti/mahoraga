@@ -8,7 +8,8 @@ import {
   freefallInstallerFor,
 } from "../../electron/freefall/install";
 import { freefallPython } from "../../electron/freefall/host";
-import { detachImages, makeFreefall, packFreefall } from "../helpers/freefall";
+import { detachImages } from "../helpers/disk-images";
+import { makeFreefall, packFreefall } from "../helpers/freefall";
 import { temporaryFolder, useTemporaryFolder } from "../helpers/temporary-folder";
 
 test.skip(process.platform !== "darwin", "Freefall is installed only on a Mac");
