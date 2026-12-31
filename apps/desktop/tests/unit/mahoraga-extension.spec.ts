@@ -2435,3 +2435,46 @@ test("only a single Drive denial before delivery retires its own pending edit", 
       .toBe(fault !== "none");
   }
 });
+
+test("an overlapping call with a reused ID cannot lend its mode to a lost Drive step", async () => {
+  const simulated = "press tab (ok, simulated)";
+  const guided = "press tab (refused: guide mode never acts)";
+  for (const [first, second, receipt, held] of [
+    ["drive", "dry-run", simulated, true],
+    ["drive", "guide", guided, true],
+    ["guide", "dry-run", simulated, true],
+    ["dry-run", "guide", guided, true],
+    ["guide", "guide", guided, false],
+    ["dry-run", "dry-run", simulated, false],
+    ["drive", "guide", "press tab (ok)", false],
+  ] as const) {
+    const h = await load("drive");
+    const mode = (value: string) =>
+      h.result(screen("observe"), {}, JSON.stringify({ mode: value }), false, "look");
+    const act = screen("act");
+    const original = { lines: ["press tab"] };
+    await mode(first);
+    expect(await h.call(act, original)).toBeUndefined();
+    await mode(second);
+    // Both calls use t1. The first receipt arrives while the other is pending.
+    expect(await h.call(act, { lines: ["press esc"] })).toBeUndefined();
+    await h.result(act, original, receipt);
+    await mode("drive");
+    h.setAnswer(false);
+    expect
+      .soft(isHeld(await h.call(act, { lines: ["press tab"] }, false)), first + " to " + second)
+      .toBe(held);
+    expect.soft(isHeld(await h.call(act, { lines: ["press esc"] }, false))).toBe(true);
+    expect(h.asked).toEqual([]);
+  }
+});
+
+test("a lost release never needs approval to release again, even without a UI", async () => {
+  for (const key of ["tab", "cmd", "mouse", "all"]) {
+    const h = await load("drive");
+    const release = { lines: ["release " + key] };
+    expect(await h.call(screen("act"), release, false)).toBeUndefined();
+    expect.soft(await h.call(screen("act"), { ...release }, false), key).toBeUndefined();
+    expect(h.asked).toEqual([]);
+  }
+});

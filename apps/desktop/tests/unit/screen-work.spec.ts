@@ -2153,6 +2153,40 @@ for (const route of ["direct", "delegated"]) {
     });
   }
 
+  test(`${route} Pi permits repeated key release after losing a hold and release batch`, async () => {
+    const release = "release tab";
+    const steps = [
+      look,
+      act("hold tab", release),
+      look,
+      act(release),
+      act(release),
+      act("press tab"),
+    ];
+    let sent = 0;
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: steps }
+        : { chat: steps }),
+      answer: async () => false,
+      freefall: () => {
+        if (++sent <= 2) throw new Error("Lost receipt");
+      },
+    });
+    try {
+      await pi.session.prompt("Release the key.");
+      expect(pi.steps.filter((step) => step !== "look")).toEqual([
+        "hold tab; release tab",
+        release,
+        release,
+      ]);
+      expect(pi.asked).toHaveLength(1);
+      expect(pi.asked[0]).toContain("repeat");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+
   const esc = "press esc // close";
   const simulated = "press esc (ok, simulated)";
   const refused = "press esc (refused: guide mode never acts)";
@@ -2202,6 +2236,8 @@ for (const route of ["direct", "delegated"]) {
     ["missing key", "dry-run", [esc], ["press (ok, simulated)"], true],
     ["hard refusal with later reply", "guide", [esc, "wait 10"], [refused, "wait 10 (ok)"], true],
     ["wrong mode", "dry-run", [esc], [refused], true],
+    ["Drive with simulation", "drive", [esc], [simulated], true],
+    ["Drive with Guide", "drive", [esc], [refused], true],
     [
       "nonterminal Guide error",
       "guide",

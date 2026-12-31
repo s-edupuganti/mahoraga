@@ -198,25 +198,23 @@ export function replayGuard() {
   // distinguishes reused IDs and releases the arguments even if no result arrives.
   const pending = new WeakMap<
     object,
-    { id: string; parent?: string; drive: boolean; issued: string; keys: string[] }
+    { id: string; parent?: string; mode: ScreenMode | undefined; issued: string; keys: string[] }
   >();
   function keys(lines: readonly string[]) {
     return lines.flatMap((line) => {
       const command = parseScreenCommandLine(line);
       const { verb, args, display } = command;
-      if (display) return [];
+      // Always leave a release available, even if its own reply was lost.
+      // It neither repeats nor clears the batch's uncertain key down.
+      if (display || verb === "release") return [];
       if (isClick(verb) || (verb === "press" && args.startsWith("#")))
         return ["click:" + (position(command) ?? "*")];
       if (verb === "type" || verb === "open")
         return payloads(args).map((value) =>
           digest(verb + ":" + (verb === "open" ? value.toLowerCase() : value)),
         );
-      if (verb === "press" || verb === "hold" || verb === "release") {
-        // Both press and hold send a key down. A release must remain
-        // available without clearing the unresolved down.
-        const effect = verb === "hold" ? "press" : verb;
-        return physicalKeys(verb, args).map((key) => digest(effect + ":" + key));
-      }
+      if (verb === "press" || verb === "hold")
+        return physicalKeys(verb, args).map((key) => digest("press:" + key));
       // A lost drag or scroll cannot be located reliably from a later picture.
       return [digest(verb)];
     });
@@ -247,7 +245,7 @@ export function replayGuard() {
       pending.set(event.input, {
         id: event.toolCallId,
         parent: event.parentToolCallId,
-        drive: mode === "drive",
+        mode,
         issued: digest(JSON.stringify(lines)),
         keys: actions,
       });
@@ -265,12 +263,12 @@ export function replayGuard() {
         call.issued !== digest(JSON.stringify(lines))
       )
         return;
+      // The result hook's mode can belong to another call with this ID.
+      // Only a whole live acknowledgment is independent of the dispatch mode.
+      const matchingMode = call.mode === mode ? mode : undefined;
       const notSent =
-        call.drive &&
-        mode === "drive" &&
-        !event.isError &&
-        deniedBeforeTyping(lines, event.content);
-      if (!notSent && !confirmedAct(lines, event, mode)) return;
+        matchingMode === "drive" && !event.isError && deniedBeforeTyping(lines, event.content);
+      if (!notSent && !confirmedAct(lines, event, matchingMode)) return;
       for (const key of call.keys) {
         const count = uncertain.get(key);
         if (count === 1) uncertain.delete(key);
