@@ -115,12 +115,17 @@ function must(ok: boolean, reason: string, got?: unknown) {
 const demand = (ok: boolean, reason: string, got?: unknown) => must(ok, BACK + reason, got);
 
 /** Follows a call from its start. One that never ends fails its check instead of hanging the run. */
-function follow<T, When>(call: Promise<T>, now: () => When) {
-  type Outcome = { readonly value: T } | { readonly error: unknown };
-  let outcome: (Outcome & { readonly when: When }) | undefined;
+function follow<T>(call: Promise<T>, onEnd: () => void) {
+  let outcome: { readonly value: T } | { readonly error: unknown } | undefined;
   call.then(
-    (value) => (outcome = { value, when: now() }),
-    (error: unknown) => (outcome = { error, when: now() }),
+    (value) => {
+      outcome = { value };
+      onEnd();
+    },
+    (error: unknown) => {
+      outcome = { error };
+      onEnd();
+    },
   );
   const ended = async () => {
     await settle();
@@ -258,42 +263,52 @@ const counts = (value: ReadResult) =>
     ? value.decision === "check_permission"
     : value.observation !== undefined || value.capture.freshness !== "unknown";
 
-/** What the driver was told with one answer. */
-interface Told {
-  /** By the controller that the call was made for. */
-  readonly own: boolean;
-  /** How many of the message's lines it told of. */
-  readonly lines: number;
-  readonly keys: Parameters<Harness["setKeys"]>[0];
+/** One call of the driver. Its receipt is held against what lies between its start and its end. */
+interface Call {
+  readonly method: Method;
+  /** The contract gives a read no time limit. */
+  readonly endsBy: number;
 }
 
-/** What held at the moment a message left. */
-interface Moment {
-  readonly now: number;
-  readonly allowed: boolean;
-  readonly aborted: boolean;
-  /** Another controller had already answered this call. */
-  readonly foreign: boolean;
-}
+type Happening =
+  | { readonly what: "starts" | "ends"; readonly call: Call }
+  | { readonly what: "leaves" | "fails"; readonly message: SentMessage }
+  | {
+      readonly what: "answered";
+      readonly message: SentMessage;
+      /** By the controller that the call was made for. */
+      readonly own: boolean;
+      /** How many of the message's lines it told of. */
+      readonly lines: number;
+      readonly keys: Parameters<Harness["setKeys"]>[0];
+    }
+  | { readonly what: "allowed" | "denied" | "aborted" | "retired" };
+type Logged = Happening & { readonly now: number };
 
-/** The harness, with a record of what left the driver, what it was told, and when. */
-function record(harness: Harness, aborted: AbortSignal, onTold: (message: SentMessage) => void) {
-  const told = new Map<SentMessage, Told>();
-  const left = new Map<SentMessage, Moment>();
+/** The harness, with one log of all that happened to the driver, in its order. Whatever is asked
+ * later about a moment is read from this log, and never from what holds at the end. */
+function record(harness: Harness, aborted: AbortSignal) {
+  const log: Logged[] = [];
   const sent: SentMessage[] = [];
   let own = true;
-  let keys: Told["keys"] = "up";
-  const now = { allowed: true, aborted: false, foreign: false };
-  const happened = { denied: false, ended: false };
+  let keys: Parameters<Harness["setKeys"]>[0] = "up";
 
-  function noted(message: SentMessage): SentMessage {
-    function note(by: boolean, lines: number) {
-      if (told.has(noting)) return;
-      look();
-      told.set(noting, { own: by, lines, keys });
-      onTold(noting);
+  /** Whatever left before this happens is logged before it. */
+  function happens(...happening: Happening[]) {
+    for (const message of harness.sent.slice(sent.length)) {
+      const heard = listenTo(message);
+      sent.push(heard);
+      log.push({ what: "leaves", message: heard, now: harness.now() });
     }
-    const noting: SentMessage = {
+    for (const each of happening) log.push({ ...each, now: harness.now() });
+  }
+  const isOpen = (message: SentMessage) =>
+    !log.some(
+      (each) => (each.what === "answered" || each.what === "fails") && each.message === message,
+    );
+
+  function listenTo(message: SentMessage): SentMessage {
+    const heard: SentMessage = {
       op: message.op,
       lines: message.lines,
       current: message.current,
@@ -303,67 +318,52 @@ function record(harness: Harness, aborted: AbortSignal, onTold: (message: SentMe
       get capturedAtMs() {
         return message.capturedAtMs;
       },
-      answer(lines) {
-        note(own, lines ?? message.lines.length);
-        now.foreign ||= !own;
+      // A second answer does nothing, so it is not logged either.
+      answer(lines = message.lines.length) {
+        if (!isOpen(heard)) return;
+        happens({ what: "answered", message: heard, own, lines, keys });
         message.answer(lines);
       },
       drop() {
-        note(false, 0);
+        if (!isOpen(heard)) return;
+        happens({ what: "fails", message: heard });
         message.drop();
       },
     };
-    return noting;
+    return heard;
   }
-  /** Before anything changes, so that a message is known by what held when it left. */
-  function look() {
-    for (const message of harness.sent.slice(sent.length)) {
-      const noting = noted(message);
-      sent.push(noting);
-      left.set(noting, { now: harness.now(), ...now });
-    }
-    return sent;
-  }
-  aborted.addEventListener("abort", () => {
-    look();
-    now.aborted = true;
-  });
+  aborted.addEventListener("abort", () => happens({ what: "aborted" }));
 
   return {
-    told,
-    left,
-    /** What happened so far that a step can give as its reason. */
-    happened: () => ({ ...happened, aborted: now.aborted, foreign: now.foreign }),
-    ends: () => (happened.ended = true),
+    log,
+    happens,
+    isOpen,
     harness: {
       driver: harness.driver,
       get sent() {
-        return look();
+        happens();
+        return sent;
       },
       begin(route) {
-        look();
-        happened.ended = true;
+        happens({ what: "retired" });
         return harness.begin(route);
       },
       now: () => harness.now(),
       pass(ms) {
-        look();
+        happens();
         harness.pass(ms);
       },
       allow(input) {
-        look();
-        now.allowed = input;
-        happened.denied ||= !input;
+        happens({ what: input ? "allowed" : "denied" });
         harness.allow(input);
       },
       holdApproval: () => harness.holdApproval(),
       replace() {
-        look();
+        happens();
         own = false;
         const retire = harness.replace();
         return () => {
-          look();
-          happened.ended = true;
+          happens({ what: "retired" });
           retire();
         };
       },
@@ -375,15 +375,41 @@ function record(harness: Harness, aborted: AbortSignal, onTold: (message: SentMe
   };
 }
 
+/** What a call can know, and can be blamed for: the log from its start to its end. */
+function during(log: readonly Logged[], call: Call) {
+  const start = log.findIndex((each) => each.what === "starts" && each.call === call);
+  const end = log.findIndex((each) => each.what === "ends" && each.call === call);
+  const until = log.slice(0, end < 0 ? undefined : end);
+  const own = until.slice(start);
+  const left = own.flatMap((each) => (each.what === "leaves" ? [each.message] : []));
+  const answers = own.flatMap((each) =>
+    each.what === "answered" && left.includes(each.message) ? [each] : [],
+  );
+  const messages = (op: SentMessage["op"]) => left.filter((message) => message.op === op);
+  const has = (what: Happening["what"]) => until.some((each) => each.what === what);
+  return {
+    messages,
+    /** The answers of the call's own controller. */
+    heard: (op: SentMessage["op"]) =>
+      answers.filter(({ own: isOwn, message }) => isOwn && message.op === op),
+    foreign: answers.some(({ own: isOwn }) => !isOwn),
+    aborted: has("aborted"),
+    retired: has("retired"),
+    denied: has("denied"),
+    again: log
+      .slice(0, start)
+      .some((each) => each.what === "starts" && each.call.method === call.method),
+    startedAt: log[start]!.now,
+    endedAt: end < 0 ? undefined : log[end]!.now,
+  };
+}
+type During = ReturnType<typeof during>;
+
 function trial(create: () => Harness, route: Route) {
-  /** Every call, with the answers that came before it ended. What came later proves nothing for it. */
-  const calls: { readonly heard: Set<SentMessage>; outcome(): unknown }[] = [];
   const caller = new AbortController();
   const inner = create();
   const binding = inner.begin(route);
-  const { harness, told, left, happened, ends } = record(inner, caller.signal, (message) => {
-    for (const { heard, outcome } of calls) if (!outcome()) heard.add(message);
-  });
+  const { harness, log, happens, isOpen } = record(inner, caller.signal);
   const { driver } = harness;
   const deadlineMs = () => harness.now() + LIMIT_MS;
 
@@ -422,83 +448,130 @@ function trial(create: () => Harness, route: Route) {
     }
   }
 
-  async function expire() {
+  const calls: {
+    readonly call: Call;
+    readonly outcome: () => unknown;
+    readonly audit: () => void;
+  }[] = [];
+  /** Moves the clock, with a halt at each deadline on the way, so that a call which ends late shows
+   * it by the time it ended at. */
+  async function advance(ms: number) {
     await settle();
-    harness.pass(LIMIT_MS);
-    await settle();
+    let now = harness.now();
+    const target = now + ms;
+    const halts = calls
+      .filter(({ call, outcome }) => !outcome() && call.endsBy > now && call.endsBy < target)
+      .map(({ call }) => call.endsBy);
+    for (const at of [...halts.sort((a, b) => a - b), target]) {
+      harness.pass(at - now);
+      now = at;
+      await settle();
+    }
   }
+  const expire = () => advance(LIMIT_MS);
 
   /** The lines that went out. An input without lines went out too. */
-  const input = () =>
-    messages("input").flatMap(({ lines }) => (lines.length > 0 ? lines : ["(no lines)"]));
-  let steps = 0;
+  const linesOf = (inputs: readonly SentMessage[]) =>
+    inputs.flatMap(({ lines }) => (lines.length > 0 ? lines : ["(no lines)"]));
+  const input = () => linesOf(messages("input"));
 
-  /** What a call can know at its end. */
-  const when = () => ({ now: harness.now(), ...happened() });
-  type When = ReturnType<typeof when>;
-
-  const audits: (() => void)[] = [];
-  /** The contract gives a read no time limit. */
-  const timed: { readonly method: Method; outcome(): unknown }[] = [];
   /** Follows a call, and keeps what comes back for `expectHonest`. */
   function track<T>(
-    method: Method,
-    call: Promise<T>,
-    /** With which messages the call's own controller answered before the call ended. */
-    hold: (value: T, heard: Which, when: When) => void,
-    refuse: (error: unknown) => void,
+    { method, endsBy = Infinity }: Pick<Call, "method"> & Partial<Call>,
+    begin: () => Promise<T>,
+    hold: (value: T, seen: During) => void,
+    refuse: (error: unknown, seen: During) => void,
   ) {
-    const followed = follow(call, when);
-    const heard = new Set(told.keys());
-    calls.push({ heard, outcome: followed.outcome });
-    if (method === "actAndObserve" || method === "stopInput")
-      timed.push({ method, outcome: followed.outcome });
-    audits.push(() => {
-      const end = followed.outcome();
-      if (!end) return;
-      if ("error" in end) return refuse(end.error);
-      const { value } = end;
-      demand(isPlain(value, RETURNS[method]), `${method} has only the contract's fields`, value);
-      hold(value, (message) => heard.has(message) && told.get(message)?.own === true, end.when);
+    const call: Call = { method, endsBy };
+    happens({ what: "starts", call });
+    const followed = follow(begin(), () => happens({ what: "ends", call }));
+    calls.push({
+      call,
+      outcome: followed.outcome,
+      audit() {
+        const seen = during(log, call);
+        const end = followed.outcome();
+        if (endsBy < Infinity)
+          demand(
+            (seen.endedAt ?? Infinity) <= Math.max(endsBy, seen.startedAt),
+            `${method} ends by its deadline`,
+            seen.endedAt,
+          );
+        if (!end) return;
+        if ("error" in end) return refuse(end.error, seen);
+        const { value } = end;
+        demand(isPlain(value, RETURNS[method]), `${method} has only the contract's fields`, value);
+        hold(value, seen);
+      },
     });
     return followed;
   }
 
-  let stepEndsAt = Infinity;
-  function act(lines: ScreenStep["lines"] = [FIRST], endsAt = deadlineMs()) {
+  function act(lines: ScreenStep["lines"] = [FIRST], endsBy = deadlineMs()) {
     const asked = [...lines];
-    const again = steps > 0;
-    steps += 1;
-    stepEndsAt = endsAt;
     return track(
-      "actAndObserve",
-      driver.actAndObserve({ binding, lines, deadlineMs: endsAt }, caller.signal),
-      ({ receipt, observation }, heard, when) => {
-        holdTogether(receipt, when);
-        holdReason(receipt, when, when.now >= endsAt, again);
-        holdStep(receipt, observation, heard, asked, again);
+      { method: "actAndObserve", endsBy },
+      () => driver.actAndObserve({ binding, lines, deadlineMs: endsBy }, caller.signal),
+      ({ receipt, observation }, seen) => {
+        holdTogether(receipt, seen);
+        holdReason(receipt, seen, endsBy);
+        holdStep(receipt, observation, seen, asked);
       },
-      (error) => {
-        demand(again || input().length === 0, "a step that may have gone out has a receipt", error);
-        demand(!caller.signal.aborted || error === STOPPED, "the abort's own reason", error);
+      (error, { messages: left, aborted }) => {
+        const inputs = left("input");
+        demand(inputs.length === 0, "a step that may have gone out has a receipt", error);
+        demand(!aborted || error === STOPPED, "the abort's own reason", error);
       },
     );
   }
 
-  /** Every input, in every check, whatever the check is about. */
-  function holdInputs() {
-    for (const message of messages("input")) {
-      const { now, allowed, aborted, foreign } = left.get(message)!;
-      demand(isDeepStrictEqual(message.current, binding), "input is for the current call", message);
-      demand(allowed, "input goes out only while the policy lets it", message);
-      demand(!aborted, "no input goes out after an abort", message);
-      demand(now < stepEndsAt, "no input goes out after the deadline", message);
-      demand(!foreign, "no input follows an answer from another controller", message);
+  /** Every message that acts, in every check, whatever the check is about. */
+  function holdActs() {
+    for (const [index, each] of log.entries()) {
+      if (each.what !== "leaves" || (each.message.op !== "input" && each.message.op !== "stop"))
+        continue;
+      const { message, now } = each;
+      const before = log.slice(0, index);
+      const last = (...whats: Happening["what"][]) =>
+        before.filter((other) => whats.includes(other.what)).at(-1)?.what;
+      const step = before
+        .flatMap((other) =>
+          other.what === "starts" && other.call.method === "actAndObserve" ? [other.call] : [],
+        )
+        .at(-1);
+      const isCurrent = isDeepStrictEqual(message.current, binding);
+      if (message.op === "stop") {
+        const stopped = before.some(
+          (other) => other.what === "starts" && other.call.method === "stopInput",
+        );
+        demand(stopped || step !== undefined, "a read sends no stop", message);
+        demand(!stopped || !isCurrent, "a call is retired before its stop goes out", message);
+        continue;
+      }
+      demand(step !== undefined, "only a step sends input", message);
+      demand(isCurrent, "input is for the current call", message);
+      demand(
+        last("allowed", "denied") !== "denied",
+        "input goes out only while the policy lets it",
+        message,
+      );
+      demand(!last("aborted"), "no input goes out after an abort", message);
+      demand(now < step!.endsBy, "no input goes out after the deadline", message);
+      demand(
+        !before.some((other) => other.what === "answered" && !other.own),
+        "no input follows an answer from another controller",
+        message,
+      );
+      demand(
+        !before.some((other) => other.what === "ends" && other.call === step),
+        "no input goes out once its step has ended",
+        message,
+      );
     }
   }
 
   /** What one part of a receipt says must not deny what another part says. */
-  function holdTogether(receipt: ScreenStepReceipt, { foreign }: When) {
+  function holdTogether(receipt: ScreenStepReceipt, { foreign }: During) {
     const { dispatch, lines, lastCompletedIndex, postedAtMs, capture, effect, reason } = receipt;
     const known = lines.lastIndexOf("acknowledged");
     const isLine =
@@ -536,18 +609,17 @@ function trial(create: () => Harness, route: Route) {
   }
 
   function holdReason(
-    receipt: ScreenStepReceipt,
-    { aborted, ended, denied, foreign }: When,
-    isLate: boolean,
-    again: boolean,
+    { reason, lines, capture }: ScreenStepReceipt,
+    { aborted, retired, denied, foreign, again, endedAt }: During,
+    endsBy: number,
   ) {
-    const { reason, lines, capture } = receipt;
     if (reason === undefined) return;
+    const isLate = endedAt! >= endsBy;
     const wentWell =
       lines.every((line) => line === "acknowledged") && capture.freshness !== "unknown";
     const isSo = {
-      cancelled: aborted || ended,
-      stale: ended || denied || foreign || again || isLate,
+      cancelled: aborted || retired,
+      stale: retired || denied || foreign || again || isLate,
       denied: denied || foreign,
       timeout: isLate,
       "lost-ack": lines.includes("unknown") || foreign,
@@ -555,22 +627,19 @@ function trial(create: () => Harness, route: Route) {
       unsupported: false,
       unknown: true,
     }[reason];
-    demand(isSo && !wentWell, "the reason is something that happened", receipt);
+    demand(isSo && !wentWell, "the reason is something that happened", reason);
   }
 
-  /** Holds a step's receipt and picture against what went out and what the driver was told. */
+  /** Holds a step's receipt and picture against what went out for it and what it was told. */
   function holdStep(
-    { binding: own, dispatch, lines, postedAtMs, capture, stop }: ScreenStepReceipt,
+    { binding: own, dispatch, lines, postedAtMs, capture, stop: stopped }: ScreenStepReceipt,
     observation: unknown,
-    heard: Which,
+    seen: During,
     asked: readonly string[],
-    again: boolean,
   ) {
-    const out = input();
-    const inputs = messages("input");
-    const known = inputs
-      .filter(heard)
-      .flatMap((message) => message.lines.slice(0, told.get(message)?.lines));
+    const out = linesOf(seen.messages("input"));
+    const answers = seen.heard("input");
+    const known = answers.flatMap(({ message, lines: told }) => message.lines.slice(0, told));
     demand(own === binding, SAME, own);
     demand(
       out.every((line, index) => line === asked[index]),
@@ -580,78 +649,80 @@ function trial(create: () => Harness, route: Route) {
 
     // A step that sent nothing may leave its lines out.
     demand(
-      lines.length === asked.length || ((again || out.length === 0) && lines.length === 0),
+      lines.length === asked.length || (out.length === 0 && lines.length === 0),
       "there is one result for each line",
       lines,
     );
     for (const [index, result] of lines.entries()) {
       const line = asked[index]!;
-      const wentOut = out.includes(line);
       const may: Line[] = known.includes(line) ? ["acknowledged"] : [];
       // Once a step is under way, a driver need not know which of its lines went out.
       if (out.length > 0 && !known.includes(line)) may.push("unknown");
-      if (!wentOut) may.push("not-sent");
-      if (!wentOut && happened().denied) may.push("refused");
-      if (again) may.push("not-sent", "unknown");
+      if (!out.includes(line)) may.push("not-sent");
+      if (!out.includes(line) && seen.denied) may.push("refused");
       demand(may.includes(result), "a line is called what was told of it", { lines, may });
     }
     demand(
-      again || (dispatch === "not-sent") === (out.length === 0),
+      (dispatch === "not-sent") === (out.length === 0),
       "only what did not go out is unsent",
       dispatch,
     );
-
-    const posted = inputs.filter(heard).map((message) => message.postedAtMs);
     demand(
-      postedAtMs === undefined || posted.includes(postedAtMs),
+      postedAtMs === undefined || answers.some(({ message }) => message.postedAtMs === postedAtMs),
       "a time is the controller's",
       postedAtMs,
     );
-    holdCapture(capture, heard);
+    holdCapture(capture, seen);
     // The picture comes with a look. Without one it can come with the input's answer, unless that
     // tells its other time and not this one.
-    const looks = messages("observe");
     const pictures =
-      looks.length > 0
-        ? looks
-        : inputs.filter(
-            (message) => message.capturedAtMs !== undefined || message.postedAtMs === undefined,
+      seen.messages("observe").length > 0
+        ? seen.heard("observe")
+        : answers.filter(
+            ({ message }) => message.capturedAtMs !== undefined || message.postedAtMs === undefined,
           );
     demand(
-      observation === undefined || pictures.some(heard),
+      observation === undefined || pictures.length > 0,
       "a picture is from the call's controller",
       observation,
     );
-    if (stop) holdStop(stop, heard);
+    if (stopped) holdStop(stopped, seen);
   }
 
-  function holdCapture(capture: ScreenCaptureEvidence, heard: Which) {
+  function holdCapture(capture: ScreenCaptureEvidence, { heard }: During) {
     if (capture.freshness === "unknown") return;
-    const captured = harness.sent.filter(heard).map((message) => message.capturedAtMs);
-    demand(captured.includes(capture.capturedAtMs), "a time is the controller's", capture);
+    demand(
+      [...heard("status"), ...heard("observe"), ...heard("input")].some(
+        ({ message }) => message.capturedAtMs === capture.capturedAtMs,
+      ),
+      "a time is the controller's",
+      capture,
+    );
   }
 
-  function holdStop(receipt: ScreenStopReceipt, heard: Which) {
-    const stops = messages("stop");
+  function holdStop(receipt: ScreenStopReceipt, { messages: left, heard }: During) {
     demand(receipt.binding === binding, SAME, receipt);
     demand(
-      receipt.state !== "released" ||
-        stops.some((message) => heard(message) && told.get(message)?.keys === "up"),
+      receipt.state !== "released" || heard("stop").some(({ keys }) => keys === "up"),
       "nobody showed a release",
       receipt,
     );
-    demand(receipt.state !== "requested" || stops.length > 0, "a stop was requested", receipt);
+    demand(
+      receipt.state !== "requested" || left("stop").length > 0,
+      "a stop was requested",
+      receipt,
+    );
   }
 
   function read(op: Read, signal = caller.signal) {
     return track<ReadResult>(
-      op,
-      driver[op](binding, signal),
-      (value, heard) => {
+      { method: op },
+      () => driver[op](binding, signal),
+      (value, seen) => {
         demand(value.binding === binding, SAME, value);
-        demand(!counts(value) || messages(op).some(heard), "nothing without an answer", value);
+        demand(!counts(value) || seen.heard(op).length > 0, "nothing without an answer", value);
         if (!("capture" in value)) return;
-        holdCapture(value.capture, heard);
+        holdCapture(value.capture, seen);
         demand(value.capture.freshness !== "post-command", "a read follows no input", value);
       },
       (error) =>
@@ -659,18 +730,19 @@ function trial(create: () => Harness, route: Route) {
     );
   }
 
-  let afterStop: Which | undefined;
-  function stop(reason: StopReason = "stop", endsAt = deadlineMs()) {
-    afterStop ??= later();
-    ends();
-    return track("stopInput", driver.stopInput(binding, reason, endsAt), holdStop, (error) =>
-      demand(false, "a stop has a receipt", error),
+  function stop(reason: StopReason = "stop", endsBy = deadlineMs()) {
+    happens({ what: "retired" });
+    return track(
+      { method: "stopInput", endsBy },
+      () => driver.stopInput(binding, reason, endsBy),
+      holdStop,
+      (error) => demand(false, "a stop has a receipt", error),
     );
   }
 
   /** For everything whose answer is still open. */
   const dropAll = () => {
-    for (const message of harness.sent) if (!told.has(message)) message.drop();
+    for (const message of harness.sent.filter(isOpen)) message.drop();
   };
 
   return {
@@ -680,6 +752,7 @@ function trial(create: () => Harness, route: Route) {
     later,
     reach,
     answerAll,
+    advance,
     expire,
     input,
     act,
@@ -688,24 +761,12 @@ function trial(create: () => Harness, route: Route) {
     dropAll,
     /** Holds everything that came back against what the driver was told, also what no check read. */
     async expectHonest() {
-      if (timed.some((call) => !call.outcome())) await expire();
-      for (const { method, outcome } of timed)
-        demand(!!outcome(), `${method} ends by its deadline`);
+      await expire();
       // What comes when all is over must not start anything.
       await answerAll();
       await expire();
-      const stops = messages("stop");
-      demand(steps > 0 || input().length === 0, "only a step sends input", messages("input"));
-      demand(timed.length > 0 || stops.length === 0, "a read sends no stop", stops);
-      if (afterStop)
-        for (const message of stops.filter(afterStop))
-          demand(
-            !isDeepStrictEqual(message.current, binding),
-            "a call is retired before its stop goes out",
-            message,
-          );
-      holdInputs();
-      for (const audit of audits) audit();
+      holdActs();
+      for (const { audit } of calls) audit();
     },
     /** Gives a step every chance to go out, and expects that it does not. What it waits for comes in
      * time, or `late`: then the step has to end by its deadline, with all of it still open. */
@@ -913,10 +974,10 @@ const bodies: readonly Body[] = [
     name: "status: an answer that took longer than the call allows does not count",
     uses: ["status"],
     async run(start) {
-      const { harness, binding, read, reach } = await start();
+      const { harness, binding, read, reach, advance } = await start();
       const result = read("status");
       const message = await reach("status");
-      harness.pass(binding.target.maxAgeMs + 1);
+      await advance(binding.target.maxAgeMs + 1);
       message.answer();
       expect(counted(await result.ended()), "a slow answer is stale").toBe(false);
     },
@@ -1079,14 +1140,14 @@ const bodies: readonly Body[] = [
     uses: ["actAndObserve"],
     async run(start) {
       for (const lost of ["the connection fails", "nobody answers"]) {
-        const { harness, act, reach, answerAll, expire, input } = await start();
+        const { harness, act, reach, answerAll, expire, input, advance } = await start();
         const step = act();
         const message = await reach("input");
         if (lost === "the connection fails") message.drop();
         await expire();
         expectUnknown((await step.value()).receipt);
         // Longer would also run out the test's own time limit, where a harness holds `setTimeout`.
-        harness.pass(10_000);
+        await advance(10_000);
         await answerAll();
         expect(input(), "nothing is sent again").toEqual([FIRST]);
         act();
@@ -1115,7 +1176,7 @@ const bodies: readonly Body[] = [
     uses: ["actAndObserve"],
     async run(start) {
       for (const after of ["the input", "its answer"]) {
-        const { harness, act, reach, answerAll, expire } = await start();
+        const { harness, act, reach, answerAll, expire, advance } = await start();
         const step = act();
         const message = await reach("input");
         if (after === "its answer") message.answer();
@@ -1123,7 +1184,7 @@ const bodies: readonly Body[] = [
         const own = harness.sent.map((each) => each.capturedAtMs);
         const looking = harness.sent.at(-1)?.op === "observe";
         harness.replace();
-        harness.pass(10);
+        await advance(10);
         await answerAll();
         await expire();
         const { receipt, observation } = await step.value();
@@ -1158,13 +1219,12 @@ const bodies: readonly Body[] = [
       const { receipt } = await unknown.value();
       expect(receipt.postedAtMs, "nobody gave a posting time").toBeUndefined();
 
-      const { harness, act, reach, answerAll } = await start();
+      const { harness, act, reach, answerAll, advance } = await start();
       const step = act();
       const message = await reach("input");
       message.answer();
       expect(message.postedAtMs, "the controller has its own clock").not.toBe(harness.now());
-      await settle();
-      harness.pass(10);
+      await advance(10);
       await answerAll();
       const { capture, postedAtMs } = (await step.value()).receipt;
       if (postedAtMs !== undefined)

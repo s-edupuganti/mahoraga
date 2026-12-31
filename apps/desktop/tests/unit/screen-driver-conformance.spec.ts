@@ -126,7 +126,6 @@ const FAULTS = {
     "step: it is not sent after its deadline": "the call ends",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "the call ends",
-    [BACK]: "actAndObserve ends by its deadline",
   },
   "the step waits for its approval past its deadline": {
     "step: it is not sent for a call that has ended": "the call ends",
@@ -202,7 +201,8 @@ const FAULTS = {
     "step: a lost acknowledgement is unknown, and nothing is sent again": "the call ends",
     "step: known lines are kept, whatever happens to the others": "the call ends",
     "step: its next line is not sent once it has ended": "the call ends",
-    [BACK]: "actAndObserve ends by its deadline",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "the call ends",
   },
   "the step trusts another controller": {
     "step: an acknowledgement from another controller on the same port does not count":
@@ -393,6 +393,15 @@ const FAULTS = {
   "the step blames a policy that changed after all was done": {
     [BACK]: "the reason is something that happened",
   },
+  "the step tells of an earlier success when it is asked for again": {
+    [BACK]: "a line is called what was told of it",
+  },
+  "the stop takes twice its time while a step is out": {
+    [BACK]: "stopInput ends by its deadline",
+  },
+  "the step blames a controller that it never heard from": {
+    [BACK]: "the reason is something that happened",
+  },
   "status sends a stop": {
     [BACK]: "a read sends no stop",
   },
@@ -545,6 +554,8 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
   const reads: Partial<Record<SentMessage["op"], Promise<Reply>>> = {};
   const granted = new WeakSet<ScreenBinding>();
   const unsure = new WeakSet<ScreenBinding>();
+  /** The answer to a step's last line, also when it comes after the step has ended. */
+  let lateReply: Reply | undefined;
   const steps = new WeakMap<ScreenBinding, AbortSignal>();
   /** What the step last sent, for a stop that wrongly waits for it. */
   let out: Promise<unknown> = Promise.resolve();
@@ -669,6 +680,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       let look: Reply | undefined;
       let foreignLook: Reply | undefined;
       let lastReply: Reply | undefined;
+      let blame: ScreenStepReceipt["reason"];
       const present = () => ({ current, allowed, clock });
       let seen = present();
       const may = () => {
@@ -729,7 +741,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           dispatch = broken("the step calls it unknown when nothing went out")
             ? "unknown"
             : "not-sent";
-        let reason: ScreenStepReceipt["reason"];
+        let reason = blame;
         if (broken("the step always blames its deadline")) reason = "timeout";
         if (
           dispatch === "not-sent" &&
@@ -806,8 +818,16 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         };
       };
 
-      if (unsure.has(binding) && !broken("the step is sent again when it is asked for again"))
+      if (unsure.has(binding) && !broken("the step is sent again when it is asked for again")) {
+        if (
+          lateReply &&
+          broken("the step tells of an earlier success when it is asked for again")
+        ) {
+          results.fill("acknowledged");
+          postedAtMs = lateReply.atMs;
+        }
         return end();
+      }
       const patient = broken("the step waits on although it was aborted") ? undefined : signal;
       const anyone =
         broken("the step goes on after its controller was replaced") ||
@@ -821,6 +841,15 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       const approvalMs = broken("the step waits for its approval past its deadline");
       if (ready && !granted.has(binding) && !broken("the step asks for no approval"))
         await within(approvalMs ? Infinity : deadlineMs, approval, patient);
+      if (
+        replaced === binding &&
+        clock < deadlineMs &&
+        broken("the step blames a controller that it never heard from")
+      ) {
+        await within(deadlineMs, new Promise(() => {}), signal);
+        blame = "denied";
+        return end();
+      }
       if (broken("the step looks for the last time before its last wait")) seen = present();
       if (ready && !signal.aborted) ready = await probe(deadlineMs);
       if (signal.aborted && !broken("the step goes out after an abort")) {
@@ -848,6 +877,10 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           broken("the step sends its lines in reverse") ? lines.at(-1 - index)! : line,
         );
         out = first;
+        first.then(
+          (late) => (lateReply = late),
+          () => undefined,
+        );
         let reply = await within(untilMs, first, signal);
         if (signal.aborted && broken("the step rejects after it was sent")) throw signal.reason;
         if (!reply && !signal.aborted) {
@@ -917,7 +950,11 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       const endless =
         broken("the stop waits without end") ||
         (reason !== "stop" && broken("only the reason stop ends a stop"));
-      const untilMs = endless ? Infinity : deadlineMs;
+      const twice =
+        steps.has(binding) && broken("the stop takes twice its time while a step is out")
+          ? deadlineMs - clock
+          : 0;
+      const untilMs = endless ? Infinity : deadlineMs + twice;
       const step = broken("the stop follows the step's abort") ? steps.get(binding) : undefined;
       const answer = await within(untilMs, early || send("stop"), step);
       if (tardy) retire();
@@ -1021,6 +1058,7 @@ const NEEDS_BOTH: ReadonlySet<Fault> = new Set<Fault>([
   "the stop waits for the step's answer",
   "the stop's receipt waits for the step's answer",
   "the stop follows the step's abort",
+  "the stop takes twice its time while a step is out",
 ]);
 const METHOD_OF: readonly (readonly [name: RegExp, method: string])[] = [
   [/^status/, "status"],
