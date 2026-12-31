@@ -191,6 +191,8 @@ async function setUp(t: TestContext, extension?: ExtensionFactory) {
     /** Waiting messages that started, could not be sent and wait again. */
     returned,
     snapshot: () => snapshot,
+    /** As the list of threads shows it. */
+    listed: async () => (await driver.listSessions()).sessions.map(({ status }) => status),
     /** What the person was told about failures. */
     errors,
     /** What happens when the thread's state is saved outside its file. */
@@ -542,6 +544,7 @@ await test("a waiting message waits again when its thread cannot be saved, and t
   assert.deepEqual(waiting(), ["Third"]);
   assert.equal(snapshot()?.status, "failed");
   assert.equal(snapshot()?.runningRunId, undefined);
+  assert.deepEqual(await thread.listed(), ["failed"]);
   assert.equal(asked.length, 2);
 
   whenSaved(async () => undefined);
@@ -611,10 +614,11 @@ await test("a Stop for a message that could not start does not stop a later turn
 });
 
 await test("a thread is told as idle after its turn, also while its state cannot be saved", async (t) => {
-  const { send, whenAsked, whenSaved, snapshot, said } = await setUp(t);
+  const { send, whenAsked, whenSaved, snapshot, listed, said } = await setUp(t);
   whenAsked(async () => whenSaved(noRoom));
   assert.equal(await send("First"), "sent");
   await until(() => snapshot()?.status === "idle");
+  assert.deepEqual(await listed(), ["idle"]);
   assert.deepEqual(said(), ["First", "Answer 1"]);
   whenSaved(async () => undefined);
 });

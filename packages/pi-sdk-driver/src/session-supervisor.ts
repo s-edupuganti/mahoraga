@@ -480,8 +480,15 @@ export class SessionSupervisor {
     return this.catalogs.workspaces.listWorkspaces();
   }
 
-  listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
-    return this.catalogs.sessions.listSessions(workspaceId);
+  /** With what an open thread does now, which can be more than could be saved. */
+  async listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
+    const { sessions } = await this.catalogs.sessions.listSessions(workspaceId);
+    return {
+      sessions: sessions.map((entry) => {
+        const status = this.records.get(sessionKey(entry.sessionRef))?.status;
+        return status ? { ...entry, status } : entry;
+      }),
+    };
   }
 
   async registerWorkspace(path: string, displayName?: string): Promise<WorkspaceRef> {
