@@ -975,14 +975,26 @@ for (const [name, bytes, missedAt] of [
   });
 }
 
-test("a listener that stays silent for five seconds missed the question", async () => {
-  await listen(8765, () => setImmediate(() => mock.timers.tick(5_000)));
+test("five silent seconds count as missed only from a listener that took the connection", async () => {
+  const asked = await listen(8765, () => undefined);
   const host = createFreefallHost({ home });
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    const reply = await host.ask("tasks");
-    expect(reply).toMatchObject({ message: "Freefall did not answer in time" });
-    expect(host.missedAt?.(reply)).toBe(8765);
+    for (const request of ["tasks", "observe"] as const) {
+      const before = asked.length;
+      const early = host.ask(request);
+      // Nothing has connected yet: that needs a turn of the event loop.
+      mock.timers.tick(5_000);
+      expect(await early).toEqual({ kind: "error", message: "Freefall did not answer in time" });
+      expect(host.missedAt?.(await early)).toBeUndefined();
+      expect(asked).toHaveLength(before);
+
+      const late = host.ask(request);
+      while (asked.length === before) await new Promise((done) => setImmediate(done));
+      mock.timers.tick(5_000);
+      expect(await late).toEqual({ kind: "error", message: "Freefall did not answer in time" });
+      expect(host.missedAt?.(await late)).toBe(8765);
+    }
   } finally {
     mock.timers.reset();
   }

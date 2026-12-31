@@ -13,6 +13,7 @@ const ASK_TIMEOUT_MS = 5_000;
 // The lab's control client allows a picture of this size too.
 const MAX_REPLY_BYTES = 32 * 1024 * 1024;
 const UNREADABLE = "Freefall sent an unreadable answer";
+const LATE = "Freefall did not answer in time";
 /** The port of each reply that stands for an answer that never came whole. */
 const missed = new WeakMap<BrainReply, number>();
 // The reply object owns the endpoint check, including for malformed answers.
@@ -72,8 +73,8 @@ export interface FreefallHost {
   /** Negative evidence for an overlapping reply already delivered to the companion. */
   replacedSince?(reply: BrainReply): boolean;
   /**
-   * The port whose listener took the request but sent nothing, half an answer or an unreadable one.
-   * A refusal is an answer, so it has none.
+   * The port whose listener took the connection but sent nothing, half an answer or an unreadable
+   * one. A refusal is an answer, so it has none. Nor has a listener that was never reached in time.
    */
   missedAt?(reply: BrainReply): number | undefined;
   now(): number;
@@ -295,7 +296,7 @@ function askBrain(
       socket.destroy();
       resolve(replaced() ? { kind: "replaced" } : reply);
     };
-    const cancel = () => finish(miss(port, "Freefall did not answer in time"));
+    const cancel = () => finish(connected ? miss(port, LATE) : { kind: "error", message: LATE });
     signal.addEventListener("abort", cancel);
     socket.once("connect", () => {
       connected = true;
