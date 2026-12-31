@@ -309,8 +309,44 @@ test("physical typing does not merge distinct keys, navigation, shortcuts or unr
   }
 });
 
+test("a literal comma and its key name protect each other without turning a shortcut into text", () => {
+  for (const [first, second, held] of [
+    ["press ,", "key comma", true],
+    ["hotkey(,)", "keypress comma", true],
+    ["press , // punctuation", 'type ","', true],
+    ["press cmd+,", "key comma+command", true],
+    ["press ,+cmd", "key cmd+comma", true],
+    ["press ,+cmd", 'type ","', false],
+    ["press cmd+,", "press comma", false],
+    ["press ,", "press period", false],
+    // Freefall takes the first nonempty token outside a chord.
+    ["press ,a", "press a", true],
+    ["press ,a", "press comma", false],
+    ["press a,b", "press comma", false],
+  ] as const) {
+    for (const [issued, retry] of [
+      [first, second],
+      [second, first],
+    ] as const) {
+      const guard = replayGuard();
+      guard.dispatched(act(issued), "drive");
+      const reason = guard.check(undefined, act(retry), "drive")?.reason;
+      expect.soft(Boolean(reason), issued + " then " + retry).toBe(held);
+    }
+  }
+});
+
 test("a combined retry compares contiguous edits that can share a field", () => {
   for (const [lines, retry, held] of [
+    [['type "Dear "', 'note "progress"', 'type "Sam"'], "Dear Sam", true],
+    [['type "Dear "', 'say "progress"', 'type "Sam"'], "Dear Sam", true],
+    [['type "Dear "', "inspect 10 20 60 30", 'type "Sam"'], "Dear Sam", true],
+    [['type #3 "Dear "', "point #4", "point 30 40", 'type #3 "Sam"'], "Dear Sam", true],
+    [["press shift+h", "box 10 20 30 40", "clear", "press i"], "Hi", true],
+    [['type "Dear "', 'point "Click the other field"', 'type "Sam"'], "Dear Sam", false],
+    [['type #3 "Dear "', 'note "progress"', 'type #4 "Sam"'], "Dear Sam", false],
+    [['type "Dear "', "point #4", "press #4", 'type "Sam"'], "Dear Sam", false],
+    [['type "Dear "', 'note "progress"', 'type "Sam"'], "Dear Pat", false],
     [['type "prefix"', 'type "Dear "', 'write("Sam")', 'type "end"'], "dearSAM.", true],
     [['type #٣ "Dear "', "wait 100", 'write #03 "Sam"'], "Dear Sam", true],
     [['type #3 "Dear "', 'type "Sam"'], "Dear Sam", true],
@@ -374,6 +410,7 @@ test("only the complete original acknowledgement retires its related edit claims
     [["press shift+h", "press i"], 'type "Hi"'],
     [["hold a", "release a", "press b"], 'type "ab"'],
     [['type "Dear "', 'type "Sam"'], 'type "Dear Sam"'],
+    [['type "Dear "', 'note "progress"', 'type "Sam"'], 'type "Dear Sam"'],
   ] as const) {
     const guard = replayGuard();
     const first = act(...lines);

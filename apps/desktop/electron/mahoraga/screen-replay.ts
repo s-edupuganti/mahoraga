@@ -411,6 +411,8 @@ export function replayGuard() {
     const keys = lines.flatMap((line, i) => {
       const command = parseScreenCommandLine(line);
       const { verb, args, display } = command;
+      // A note, wait or overlay neither edits the field nor moves focus.
+      if (display) return [];
       // A matching key-up adds no text and does not move focus. Only join
       // across printable holds seen in this batch, never a mouse release.
       if (verb === "release") {
@@ -422,7 +424,7 @@ export function replayGuard() {
       if (!physical && verb !== "type" && verb !== "wait") edits.length = 0;
       // Always leave a release available, even if its own reply was lost.
       // It neither repeats nor clears the batch's uncertain key down.
-      if (display || verb === "release") return [];
+      if (verb === "release") return [];
       if (verb === "point") {
         if (!pointerInstruction(command)) return [];
         pointer = true;
@@ -460,10 +462,6 @@ export function replayGuard() {
           const main = /^(?:alt\+)?(?:shift\+)?(.|space)$/u.exec(key)?.[1];
           if (!main) {
             joinable = false;
-            if (args.startsWith(",")) {
-              if (retry) keys.push("edit:printable");
-              else if (!key) keys.push(...whole(","));
-            }
             continue;
           }
           if (retry) {

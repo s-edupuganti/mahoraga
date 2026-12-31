@@ -35,6 +35,9 @@ export function physicalKeys(verb: string, args: string) {
   // A trailing ++ is a literal plus. The shortcut used to recognize document
   // transitions strips punctuation and truncates long chords, so use args here.
   const keys = args.toLowerCase().normalize("NFKC").replace(/[‘’]/g, "'");
+  // Compare a lone comma with its key name even if the parser rejects
+  // the spelling. Within a list, commas still separate tokens.
+  if (keys === ",") return [","];
   const chord =
     verb === "press" && keys.includes("+")
       ? keys
