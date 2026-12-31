@@ -372,8 +372,18 @@ test("a run that goes on, a question and another window", async () => {
       // Leaving a thread takes back its question, so it leaves before there is one.
       await second.evaluate(() => globalThis.window.piApp!.setActiveView("new-thread"));
       await expect(second.getByTestId("new-thread-composer")).toBeVisible();
+      const release = model.hold("three.txt");
       await ask(window, "three.txt");
+      await expect(stop).toBeVisible();
+      await menu.button.click();
+      await expect(menu.root).toBeVisible();
+      // A window in the background hears nothing of the focus moving to the question.
+      await window.evaluate(() => {
+        globalThis.window.addEventListener("focusin", (event) => event.stopPropagation(), true);
+      });
+      release();
       await expect(dialog).toContainText("“touch three.txt” needs the write level");
+      await expect(menu.root).toHaveCount(0);
       await there.button.click();
       await there.choice("Talk").click();
       await expect(there.button).toHaveText("Talk: only chats");
@@ -514,7 +524,8 @@ async function expectFits(window: Page) {
   const fits = await menu.root.evaluate((root) => {
     const box = root.getBoundingClientRect();
     const bar = document.querySelector(".topbar")!.getBoundingClientRect();
-    const opener = document.querySelector(".level-button")!.getBoundingClientRect();
+    const opener = document.querySelector(".level-button")!;
+    const right = (element: Element | null) => element!.getBoundingClientRect().right;
     const pressable = [...root.querySelectorAll<HTMLElement>("button")].filter((button) => {
       button.scrollIntoView({ block: "center" });
       const { left, top, width, height } = button.getBoundingClientRect();
@@ -528,7 +539,9 @@ async function expectFits(window: Page) {
         box.top >= bar.bottom &&
         box.right <= document.documentElement.clientWidth &&
         box.bottom <= document.documentElement.clientHeight,
-      openerInside: opener.left >= 0 && opener.right <= document.documentElement.clientWidth,
+      openerInside:
+        right(opener) <= right(opener.parentElement) + 1 &&
+        right(opener.closest(".composer__surface")) <= document.documentElement.clientWidth,
       // Shown whole, or with room for at least a choice and a half.
       roomy: box.height > Math.min(root.scrollHeight, 120),
       sideways: root.scrollWidth > root.clientWidth,
