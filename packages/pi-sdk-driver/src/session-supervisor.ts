@@ -287,6 +287,8 @@ interface ManagedSessionRecord {
   reloadPending: boolean;
   /** The reload running now, and any queued behind it; reloads of one session never overlap. */
   reloadInFlight: Promise<void> | undefined;
+  /** Reload snapshots are delivered in order, independently of runtime work. */
+  reloadNotifications?: Promise<void>;
   /** Extension commands (such as `/mcp login`) still running; a reload would end them. */
   extensionCommandsRunning: number;
 }
@@ -681,13 +683,22 @@ export class SessionSupervisor {
   }
 
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
-    const record = this.records.get(sessionKey(sessionRef));
+    const key = sessionKey(sessionRef);
+    const record = this.records.get(key);
     if (record && record.session && !record.closed) {
-      const diskMtimeMs = record.session.isStreaming
-        ? undefined
-        : await this.statMtimeMs(record.sessionFile);
+      const { session, sessionFile } = record;
+      const diskMtimeMs = session.isStreaming ? undefined : await this.statMtimeMs(sessionFile);
+      // The stat may outlive the runtime (archive) or even its record (rebind).
+      if (
+        record.closed ||
+        record.session !== session ||
+        record.sessionFile !== sessionFile ||
+        this.records.get(key) !== record
+      ) {
+        return this.readTranscriptFromDisk(sessionRef);
+      }
       const tail = shouldTailFromDisk({
-        isStreaming: record.session.isStreaming,
+        isStreaming: session.isStreaming,
         diskMtimeMs,
         baselineMtimeMs: record.transcriptDiskMtimeMs,
       });
@@ -695,7 +706,7 @@ export class SessionSupervisor {
         record.transcriptDiskMtimeMs = diskMtimeMs;
         return this.readTranscriptFromDisk(sessionRef);
       }
-      return transcriptFromSession(record.session.sessionManager, record.updatedAt);
+      return transcriptFromSession(session.sessionManager, record.updatedAt);
     }
     return this.readTranscriptFromDisk(sessionRef);
   }
@@ -1658,9 +1669,15 @@ export class SessionSupervisor {
       if (record.reloadInFlight === reload) record.reloadInFlight = undefined;
     });
     record.reloadInFlight = reload;
-    // Listeners may await removal, which drains the next reload. Serialize the
-    // reloads and catalog writes, but never make one wait on a listener.
-    return reload.then(() => this.emit(record, sessionUpdatedEvent(record)));
+    // A listener can await removal, which drains the next reload. Capture each
+    // snapshot now, but keep ordered listener delivery outside that drain.
+    return reload.then(() => {
+      const event = sessionUpdatedEvent(record);
+      const previousDelivery = record.reloadNotifications ?? Promise.resolve();
+      const delivery = previousDelivery.then(() => this.emit(record, event));
+      record.reloadNotifications = delivery.catch(() => undefined);
+      return delivery;
+    });
   }
 
   async getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
@@ -3343,9 +3360,12 @@ export class SessionSupervisor {
     record.closed = true;
     record.unsubscribeAgent?.();
     record.unsubscribeAgent = undefined;
-    record.archiveShutdown = this.trackRuntimeWork(record.ref.workspaceId, () =>
-      this.disposeRecordRuntimeSafely(record),
-    );
+    record.archiveShutdown = this.trackRuntimeWork(record.ref.workspaceId, async () => {
+      await this.disposeRecordRuntimeSafely(record);
+      // Shutdown hooks can write UI too. Clear their final state and notify
+      // retained subscribers before a reopened runtime can publish new UI.
+      this.resetExtensionUi(record);
+    });
     await record.archiveShutdown;
     delete record.archiveShutdown;
   }

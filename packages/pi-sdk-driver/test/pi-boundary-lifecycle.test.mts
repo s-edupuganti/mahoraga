@@ -812,3 +812,124 @@ await test(
     assert.deepEqual((await h.driver.listSessions(h.ref.workspaceId)).sessions, []);
   },
 );
+
+await test(
+  "an archive during a transcript stat returns the saved conversation",
+  { timeout: 15_000 },
+  async (t) => {
+    const h = await fixture(t, (model) => response(model, "Saved response"));
+    await h.driver.sendUserMessage(h.ref, { text: "Save this turn" });
+    await h.until(() => h.completions().length === 1);
+    const expected = await h.driver.getTranscript(h.ref);
+    assert.equal(expected.length, 2);
+    const reading = gate();
+    const resume = gate();
+    const { supervisor } = h.driver as unknown as {
+      supervisor: { statMtimeMs: () => Promise<number | undefined> };
+    };
+    t.mock.method(supervisor, "statMtimeMs", async () => {
+      reading.release();
+      await resume.promise;
+      return undefined;
+    });
+    const transcript = h.driver.getTranscript(h.ref);
+    await reading.promise;
+    await h.driver.archiveSession(h.ref);
+    resume.release();
+    assert.deepEqual(await transcript, expected);
+  },
+);
+
+await test(
+  "consecutive reload notifications reach all subscribers in order even with a slow listener",
+  { timeout: 15_000 },
+  async (t) => {
+    const entered = gate();
+    const release = gate();
+    const lastLoad = gate();
+    let starts = 0;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_start", () => {
+          if (++starts === 4) lastLoad.release();
+        });
+      },
+    );
+    const first: SessionDriverEvent[] = [];
+    const second: SessionDriverEvent[] = [];
+    let armed = false;
+    t.after(
+      h.driver.subscribe(h.ref, async (event) => {
+        if (!armed || event.type !== "sessionUpdated") return;
+        first.push(event);
+        if (first.length === 1) {
+          entered.release();
+          await release.promise;
+        }
+      }),
+    );
+    t.after(
+      h.driver.subscribe(h.ref, (event) => {
+        if (armed && event.type === "sessionUpdated") second.push(event);
+      }),
+    );
+    armed = true;
+    const one = h.driver.reloadSession(h.ref);
+    await entered.promise;
+    const two = h.driver.reloadSession(h.ref);
+    const three = h.driver.reloadSession(h.ref);
+    // Once the third reload starts, the second has already persisted. Its listener
+    // delivery must still be queued, but the loads themselves must keep moving.
+    await lastLoad.promise;
+    release.release();
+    await Promise.all([one, two, three]);
+    assert.equal(first.length, 3);
+    assert.equal(second.length, 3);
+    first.forEach((event, index) => assert.equal(second[index], event));
+  },
+);
+
+await test(
+  "idle archive resets extension UI for current and future subscribers after shutdown",
+  { timeout: 15_000 },
+  async (t) => {
+    let starts = 0;
+    let editorOnReopen: string | undefined;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_start", (_event, ctx) => {
+          if (++starts === 1) {
+            ctx.ui.setStatus("fixture", "Old status");
+            ctx.ui.setWidget("fixture", ["Old widget"]);
+            ctx.ui.setTitle("Old title");
+            ctx.ui.setEditorText("Old extension text");
+          } else {
+            editorOnReopen = ctx.ui.getEditorText();
+          }
+        });
+        pi.on("session_shutdown", (_event, ctx) => {
+          ctx.ui.setStatus("closing", "Shutting down");
+        });
+      },
+    );
+    const kinds = (events: SessionDriverEvent[]) =>
+      events.flatMap((event) => (event.type === "hostUiRequest" ? [event.request.kind] : []));
+    assert.deepEqual(kinds(h.events), ["status", "widget", "title", "editorText"]);
+    await h.driver.archiveSession(h.ref);
+    await h.driver.unarchiveSession(h.ref);
+    await h.driver.openSession(h.ref);
+    const replay: SessionDriverEvent[] = [];
+    t.after(
+      h.driver.subscribe(h.ref, (event) => {
+        replay.push(event);
+      }),
+    );
+    assert.equal(kinds(h.events).at(-1), "reset");
+    assert.equal(editorOnReopen, "");
+    assert.deepEqual(kinds(replay), []);
+  },
+);
