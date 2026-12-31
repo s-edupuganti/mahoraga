@@ -1161,10 +1161,23 @@ test("expired replay evidence or a Stop while asking cannot release input", asyn
   }
 });
 
+/** Successful controller round trips, unlike a lost answer after dispatch. */
+async function acknowledged(harness: Harness, lines: string[]) {
+  const input = { lines };
+  const held = await harness.call(screen("act"), input);
+  if (!held)
+    await harness.result(
+      screen("act"),
+      input,
+      lines.map((line) => line + " (ok)"),
+    );
+  return held;
+}
+
 test("replay checks leave ordinary navigation, dense controls and separate threads alone", async () => {
   const harness = await load("drive");
   await harness.result(screen("observe"), {}, '{"mode":"drive"}');
-  const send = (lines: string[]) => harness.call(screen("act"), { lines });
+  const send = (lines: string[]) => acknowledged(harness, lines);
   for (let i = 0; i < 3; i++) {
     await send(["click 30 30"]);
     await send(["press esc"]);
@@ -1187,7 +1200,7 @@ test("replay checks leave ordinary navigation, dense controls and separate threa
 test("replay guards mixed New Document, but not reused element numbers or ordinary toolbar visits", async () => {
   const harness = await load("drive");
   await harness.result(screen("observe"), {}, '{"mode":"drive"}');
-  const send = (lines: string[]) => harness.call(screen("act"), { lines });
+  const send = (lines: string[]) => acknowledged(harness, lines);
   await send(["click #1", "click #2", "click #3"]);
   await harness.result(screen("observe"), {}, '{"mode":"drive","seq":5}');
   await send(["click #3"]);
@@ -1265,8 +1278,8 @@ test("replay after a lost chooser reply cannot rely on a frame-local element num
 test("a live mode change cannot authorize a pending Drive replay", async () => {
   const harness = await load("drive");
   await harness.result(screen("observe"), {}, '{"mode":"background"}');
-  await harness.call(screen("act"), burst);
-  await harness.call(screen("act"), burst);
+  await acknowledged(harness, burst.lines);
+  await acknowledged(harness, burst.lines);
   expect(harness.asked).toEqual([]);
   await harness.result(screen("observe"), {}, '{"mode":"drive"}');
   await harness.call(screen("act"), burst);
@@ -2043,4 +2056,254 @@ test("a late receipt after a denied Return cannot release the hold", async () =>
   expect(await h.call(screen("act"), input)).toBeUndefined();
   await h.result(screen("act"), input, "press return (ok)");
   expect(await h.call(screen("act"), { lines: ["click 1 2"] })).toBeUndefined();
+});
+
+test("an unanswered act cannot be repeated under another spelling, even after a new frame", async () => {
+  for (const [lines, again] of [
+    [["click １０ ２０"], ["double click(10, 20)"]],
+    [["click 20 30", "click 80 30"], ["click ８０,３０"]],
+    [burst.lines, ["click(80,30)", "click 160 30"]],
+    [["click #٣"], ["keypress #4"]],
+    [["press #3"], ["click 10 20"]],
+    [["click 10 20"], ["click #1"]],
+    [['type "draft"'], ["write 'draft'"]],
+    [["press cmd+s"], ["1. hotkey(s+⌘)"]],
+    [["press ctrl+option+k"], ["key k + ⌥ + ⌃"]],
+    [["press tab"], ["keypress tab, twice"]],
+    [["key esc"], ["press escape"]],
+    [['type #3: "draft"'], ["write draft"]],
+    [['type #3 "draft" on textfield "Title"'], ["write draft"]],
+    [["open TextEdit"], ['open "textedit"']],
+    [["open TextEdit"], ["open TextEdit"]],
+    [["scroll down 3"], ["scroll down 3"]],
+  ] as const) {
+    const h = await load("drive");
+    h.setAnswer(false);
+    await h.result(screen("observe"), {}, '{"mode":"drive"}');
+    expect(await h.call(screen("act"), { lines })).toBeUndefined();
+    await h.result(screen("observe"), {}, '{"mode":"drive","seq":2}');
+    expect(isHeld(await h.call(screen("act"), { lines: again })), lines.join()).toBe(true);
+    expect(h.asked).toHaveLength(1);
+    expect(h.asked[0]).toContain("repeat");
+  }
+});
+
+test("unclear act replies survive unrelated successful input and approval for one retry", async () => {
+  for (const result of [
+    [],
+    ["click 20 30 (ok)"],
+    ["click 20 30 (ok)", "click 81 30 (ok)"],
+    ["click 20 30 (ok)", "click 80 30 (ok, denied: not confirmed)"],
+    ["click 20 30 (ok)", "click 80 30 (ok)", "click 80 30 (error: lost)"],
+  ]) {
+    const h = await load("drive");
+    const first = { lines: ["click 20 30", "click 80 30"] };
+    const other = { lines: ["click 1 2"] };
+    const last = { lines: ["click 80 30"] };
+    await h.call(screen("act"), first);
+    await h.result(screen("act"), first, result);
+    await h.call(screen("act"), other);
+    await h.result(screen("act"), other, "click 1 2 (ok)");
+    expect(h.asked).toEqual([]);
+    expect(await h.call(screen("act"), last)).toBeUndefined();
+    await h.result(screen("act"), last, "click 80 30 (ok)");
+    h.setAnswer(false);
+    expect(isHeld(await h.call(screen("act"), last))).toBe(true);
+    expect(h.asked).toHaveLength(2);
+    await h.say();
+    expect(await h.call(screen("act"), last)).toBeUndefined();
+  }
+});
+
+test("clear act replies and unrelated typed content do not add replay questions", async () => {
+  const h = await load("drive");
+  const send = async (line: string, reply: string) => {
+    const input = { lines: [line] };
+    expect(await h.call(screen("act"), input)).toBeUndefined();
+    await h.result(screen("act"), input, reply);
+  };
+  for (let i = 0; i < 2; i++) {
+    await send("click 10 20", "click 10 20 (ok)");
+    await send("click 2 3", "click 2 3 (ok, its menu is open now: press an item of it)");
+    await send("press tab", "press tab (ok)");
+    await send("press esc // close", "press esc (ok)");
+    await send('type "draft"', 'type "draft" (ok, into textfield "Title")');
+  }
+  await send('type "draft"', 'type "draft" (error: lost)');
+  await send('type "different"', 'type "different" (ok)');
+  await send("press esc", "press esc (ok)");
+  expect(h.asked).toEqual([]);
+  expect(isHeld(await h.call(screen("act"), { lines: ['write("draft")'] }, false))).toBe(true);
+});
+
+test("a stale or conflicting act result cannot release a retry, even with a reused ID", async () => {
+  const act = screen("act");
+  const input = { lines: ["press tab"] };
+  for (const wrong of ["other command", "late success", "contradiction", "lost"]) {
+    const h = await load("drive");
+    await h.call(act, input);
+    if (wrong === "other command") await h.result(act, { lines: ["press esc"] }, "press esc (ok)");
+    if (wrong === "late success") {
+      await h.result(act, input, "lost", true);
+      await h.result(act, input, "press tab (ok)");
+    }
+    if (wrong === "contradiction")
+      await h.result(act, input, "press tab (ok, its menu closed, denied)");
+    if (wrong === "lost") await h.result(act, input, "press tab (ok)", true);
+    await h.result(screen("observe"), {}, '{"mode":"guide"}');
+    h.setAnswer(false);
+    expect(isHeld(await h.call(act, input)), wrong).toBe(true);
+    expect(h.asked).toHaveLength(1);
+  }
+});
+
+test("lost act recognizes Mac key names, punctuation, chords and escaped tabs", async () => {
+  const act = screen("act");
+  const h = await load("drive");
+  h.setAnswer(false);
+  for (const [issued, retry] of [
+    ["press arrowleft", "key left"],
+    ["hold up", "hold arrowup"],
+    ["press backspace", "press delete"],
+    ["press bksp", "press backspace"],
+    ["key del", "press forwarddelete"],
+    ["press pgup", "key pageup"],
+    ["press page_down", "keypress pgdn"],
+    ["press spacebar", "press space"],
+    ["press cmd++", "hotkey(⌘+plus)"],
+    ["press command+;", "key cmd+semicolon"],
+    ["press cmd+,", "key command+comma"],
+    ["press cmd+grave", "key(⌘+`)"],
+    ["press cmd+shift+ctrl+opt+p", "hotkey(⌥+⌃+⇧+p+⌘)"],
+    ['type "left\\tright"', 'write "left\tright"'],
+  ] as const) {
+    await h.say();
+    const input = { lines: [issued] };
+    expect(await h.call(act, input)).toBeUndefined();
+    await h.result(act, input, "lost", true);
+    expect.soft(isHeld(await h.call(act, { lines: [retry] })), retry).toBe(true);
+  }
+  await h.say();
+  expect(await h.call(act, { lines: ["press delete"] })).toBeUndefined();
+  expect(await h.call(act, { lines: ["press del"] })).toBeUndefined();
+  expect(await h.call(act, { lines: ["press cmd+;"] })).toBeUndefined();
+  expect(await h.call(act, { lines: ["press cmd+grave"] })).toBeUndefined();
+});
+
+test("replay compares the content inside the outer quotes and preserves ordinary on suffixes", async () => {
+  const act = screen("act");
+  for (const [first, again] of [
+    ["type 'don't'", 'write "don\'t"'],
+    ["type ‘don’t’", 'write "don\'t"'],
+    ['type "first" on "second"', "type 'first\" on \"second'"],
+    ['type "first" on textfield "Title"', "type 'first\" on textfield \"Title'"],
+  ] as const) {
+    const h = await load("drive");
+    h.setAnswer(false);
+    await h.call(act, { lines: [first] });
+    expect.soft(isHeld(await h.call(act, { lines: [again] })), first).toBe(true);
+  }
+});
+
+test("only complete raised-menu and typed-suggestion answers clear the act", async () => {
+  const menu = "its window came to the front first, its menu is open now: press an item of it";
+  const suggestions =
+    "its list of suggestions is open now: press the suggestion you want to pick it";
+  for (const [line, status, retry] of [
+    ["press #2", menu, "click 80 50"],
+    ['type "City"', suggestions, 'type "City"'],
+    ['type "City"', suggestions + ', into combobox "From"', 'type "City"'],
+  ] as const) {
+    for (const suffix of ["", ", denied: not confirmed"]) {
+      const h = await load("drive");
+      const input = { lines: [line] };
+      h.setAnswer(false);
+      await h.call(screen("act"), input);
+      await h.result(screen("act"), input, line + " (ok, " + status + suffix + ")");
+      expect
+        .soft(isHeld(await h.call(screen("act"), { lines: [retry] })), status)
+        .toBe(Boolean(suffix));
+    }
+  }
+});
+
+test("overlapping copies of an act stay uncertain until each one has its own receipt", async () => {
+  const act = screen("act");
+  const h = await load("drive");
+  const first = { lines: ["press tab"] };
+  const second = { lines: ["press tab"] };
+  await h.call(act, first);
+  await h.call(act, second);
+  expect(h.asked).toHaveLength(1);
+  await h.result(act, first, "press tab (ok)");
+  h.setAnswer(false);
+  expect(isHeld(await h.call(act, { ...first }))).toBe(true);
+  await h.result(act, second, "press tab (ok)");
+  expect(await h.call(act, { ...first })).toBeUndefined();
+});
+
+test("a lost chord protects each main key in either order, including repeated modifiers", async () => {
+  const act = screen("act");
+  for (const [batch, single] of [
+    ["press tab+tab", "key tab"],
+    ["press esc+tab", "press tab"],
+    ["press esc+tab", "press escape"],
+    ["press command+cmd+n", "press cmd+n"],
+    ["press ctrl+cmd+a+control+s", "press s+⌘+⌃"],
+    ["press command+cmd", "press cmd"],
+  ] as const) {
+    for (const [sent, retry] of [
+      [batch, single],
+      [single, batch],
+    ] as const) {
+      const h = await load("drive");
+      h.setAnswer(false);
+      const input = { lines: [sent] };
+      expect(await h.call(act, input)).toBeUndefined();
+      await h.result(act, input, "lost", true);
+      expect
+        .soft(isHeld(await h.call(act, { lines: [retry] })), sent + " then " + retry)
+        .toBe(true);
+    }
+  }
+});
+
+test("an acknowledged New still protects the document across equivalent chords", async () => {
+  const act = screen("act");
+  for (const key of ["press command+cmd+n", "press n+tab+rightcmd"]) {
+    for (const [sent, retry] of [
+      [key, "press cmd+n"],
+      ["press cmd+n", key],
+    ] as const) {
+      const h = await load("drive");
+      h.setAnswer(false);
+      await acknowledged(h, [sent]);
+      expect
+        .soft(isHeld(await h.call(act, { lines: [retry] })), sent + " then " + retry)
+        .toBe(true);
+      expect.soft(h.asked[0]).toContain("repeat New Document");
+      expect.soft(isHeld(await h.call(act, { lines: ["click 10 20"] }))).toBe(true);
+    }
+  }
+});
+
+test("new-document and format changes in chords still need a separate look before typing", async () => {
+  const h = await load("drive");
+  for (const line of ["press command+cmd+n", "key n+tab+cmd", "press ⇧+shift+⌘+t"]) {
+    expect
+      .soft(isHeld(await h.call(screen("act"), { lines: [line, 'type "draft"'] })), line)
+      .toBe(true);
+  }
+  expect(h.asked).toEqual([]);
+});
+
+test("ordinary acknowledged chords and distinct modifiers do not need another approval", async () => {
+  const h = await load("drive");
+  h.setAnswer(false);
+  await acknowledged(h, ["press tab+tab", "press esc"]);
+  await acknowledged(h, ["press tab", "press esc"]);
+  await acknowledged(h, ["press tab+esc"]);
+  await h.call(screen("act"), { lines: ["press cmd+shift+n", "press ctrl+tab"] });
+  expect(await h.call(screen("act"), { lines: ["press tab", "click 1 2"] })).toBeUndefined();
+  expect(h.asked).toEqual([]);
 });

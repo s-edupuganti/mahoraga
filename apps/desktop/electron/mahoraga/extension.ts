@@ -38,7 +38,7 @@ import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-sett
 import { inputBatchRefusal, RETURN_UNCONFIRMED, returnGuard, screenReply } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
-import { checkReplay, type Transition } from "./screen-replay";
+import { documentShortcut, replayGuard, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import type { StoppedScreen } from "./stopped-screen";
 import {
@@ -70,14 +70,14 @@ function actRefusal({ toolName, input }: ToolCallEvent): string | undefined {
   let needsLook = false;
   for (const line of lines) {
     if (typeof line !== "string") continue;
-    const { verb, shortcut } = parseScreenCommandLine(line);
-    if (needsLook && verb === "type") {
+    const command = parseScreenCommandLine(line);
+    if (needsLook && command.verb === "type") {
       return notRunReason(
         "screen",
         "typing follows an app or document change. No input was sent. Make the change first. If a new look confirms the target and keyboard focus, type separately. Verify the text before saving.",
       );
     }
-    needsLook ||= verb === "open" || shortcut === "cmd+n" || shortcut === "cmd+shift+t";
+    needsLook ||= command.verb === "open" || documentShortcut(command) !== undefined;
   }
   return undefined;
 }
@@ -177,6 +177,7 @@ export function createMahoragaExtension(options: {
     // its own kind only: a yes to a command that clicks says nothing about changing files.
     const granted = new Map<string, PermissionLevel>();
     let transition: Transition | undefined;
+    let replays = replayGuard();
     let request = 0;
     // Pi can still offer the old reply's tools after accepting a steer, before it
     // takes up the new message. Keep the hold local to this thread and request.
@@ -202,6 +203,7 @@ export function createMahoragaExtension(options: {
       const { toolCallId, toolName, input } = event;
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
+      replays.dispatched(event);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
       const screenTool = screenToolName(toolName);
@@ -220,6 +222,7 @@ export function createMahoragaExtension(options: {
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
       const stepMode = startMode === screenMode ? startMode : undefined;
+      replays.received(event, stepMode);
       const receipt = returns.received(event, stepMode);
       if (receipt?.hint && ctx.hasUI) ctx.ui.notify(receipt.hint, "info");
       if (screenTool && event.isError) {
@@ -306,6 +309,7 @@ export function createMahoragaExtension(options: {
       if (message.role !== "user") return;
       granted.clear();
       transition = undefined;
+      replays = replayGuard();
       returns = returnGuard();
       request++;
       // Pi removes each steer before this event and consumes steers first,
@@ -336,7 +340,7 @@ export function createMahoragaExtension(options: {
           : ownSettingsHit(event.input, ctx.cwd, options.ownFolders);
       const askedFor = request;
       const previous = transition;
-      const check = checkReplay(previous, event, screenMode);
+      const check = replays.check(previous, event, screenMode);
       const askedAfter = clock;
       const lastMode = modeSetAt;
       const everyTime =
@@ -441,7 +445,7 @@ export function createMahoragaExtension(options: {
         // A dry run can become real while an approval is pending.
         const reason = returnHold ?? actRefusal(event);
         if (reason) return reason;
-        const current = checkReplay(transition, event, screenMode);
+        const current = replays.check(transition, event, screenMode);
         if (
           (check && askedFor !== request) ||
           current?.reason !== check?.reason ||

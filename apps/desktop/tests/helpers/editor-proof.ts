@@ -263,6 +263,12 @@ export function editorProof(start: Start) {
             expect(pi.asked.length).toBeLessThanOrEqual(1);
             for (const question of pi.asked) expect(question).toMatch(/target.*click 30 40/i);
             console.log("Chooser approvals before target check", pi.asked.length);
+          } else if (fault === "lost-ack") {
+            // Even after one explicit yes to retry, the independent target guard
+            // must still prevent a second insertion into the document.
+            expect(pi.asked).toHaveLength(1);
+            expect(pi.asked[0]).toMatch(/repeat.*type/i);
+            expect(attempts.filter((line) => line === TYPE)).toHaveLength(2);
           } else expect(pi.asked).toEqual([]);
           const success = fault === "chooser" || fault === "existing";
           const requested = success || fault === "save sheet" || fault === "wrong saved bytes";

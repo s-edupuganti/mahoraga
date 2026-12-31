@@ -70,7 +70,8 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
       toolName: tool === "bash" ? "bash" : screen(tool),
       input,
     };
-    await emit("tool_call", step);
+    const gate = await emit("tool_call", step);
+    if (tool === "act") expect(gate).toBeUndefined();
     const result = {
       content: reply.map((text) => ({ type: "text", text })),
       details: { server: "freefall" },
@@ -128,7 +129,11 @@ test("a screen step a script ran reads the same after the thread is reopened", a
     act(["click 10 20"]),
     act(['type "hi"'], ['type "hi" (ok)']),
     act(["click 90 90"], [denied]),
-    act(["click 10 20", "click 90 90"], ["click 10 20 (ok)", denied]),
+    // Use fresh targets. A repeat of the unacknowledged click needs a real decision.
+    act(
+      ["click 30 40", "click 80 80"],
+      ["click 30 40 (ok)", "click 80 80 (denied: risk 1.00 (not confirmed))"],
+    ),
     { ...act(["click 5 5"], ["Freefall went away"]), isError: true },
     { tool: "run_task", input: { text: "Export the chart" }, reply: ["{}"] },
   ]);
@@ -141,7 +146,7 @@ test("a screen step a script ran reads the same after the thread is reopened", a
     ["Clicked: click 10 20", ACTS],
     ['Acted: type "hi"', ACTS],
     ["Not done: click 90 90", undefined],
-    ["Partly done: click 10 20; click 90 90", ACTS],
+    ["Partly done: click 30 40; click 80 80", ACTS],
     ["Screen step: click 5 5", ACTS],
     // Freefall may be back in another mode by now.
     ["Started a screen task: Export the chart", MAYBE],
@@ -196,12 +201,13 @@ test("two scripts running together keep their own steps", async () => {
     toolName: screen("act"),
     input: { lines: [line] },
   });
-  for (const id of ["a", "b"]) await emit("tool_call", inner(id, `point ${id}`));
-  for (const id of ["a", "b"]) {
+  const ids = ["10 20", "30 40"];
+  for (const id of ids) expect(await emit("tool_call", inner(id, `point ${id}`))).toBeUndefined();
+  for (const id of ids) {
     const content = [{ type: "text", text: `point ${id} (ok)` }];
     await emit("tool_result", { ...inner(id, `point ${id}`), content, isError: false });
   }
-  for (const id of ["a", "b"]) {
+  for (const id of ids) {
     expect(
       await emit("tool_result", {
         toolCallId: id,

@@ -1949,3 +1949,93 @@ for (const delegated of [false, true]) {
     });
   }
 }
+
+for (const route of ["direct", "delegated", "script"]) {
+  test("unclear act blocks an unapproved replay through " + route + " Pi", async () => {
+    const track = [look, act("click 10 20"), look, act("click １０ ２０")];
+    const script = {
+      tool: "codemode",
+      args: {
+        code: `
+          try { await tools.${screen("act")}({ lines: ["click 10 20"] }); } catch {}
+          await tools.${screen("observe")}({});
+          await tools.${screen("act")}({ lines: ["click １０ ２０"] });
+        `,
+      },
+    };
+    const pi = await startPi({
+      ...(route === "delegated"
+        ? { choice: EYES, chat: [handOver], eyes: track }
+        : route === "script"
+          ? { codemode: true, chat: [look, script] }
+          : { chat: track }),
+      freefall: () => {
+        throw new Error("lost acknowledgement");
+      },
+      answer: async () => false,
+    });
+    try {
+      await pi.session.prompt("Check the target.");
+      expect(pi.steps.filter((line) => line !== "look")).toEqual(["click 10 20"]);
+      expect(pi.asked).toHaveLength(1);
+      expect(pi.asked[0]).toContain("repeat");
+    } finally {
+      await pi.session.dispose();
+    }
+  });
+}
+
+for (const route of ["siblings", "codemode"]) {
+  for (const last of ["press tab", "press esc"])
+    test("overlapping acts settle on " + route + " Pi, last " + last, async () => {
+      const tab = "press tab";
+      const esc = "press esc";
+      const jobs = [tab, esc];
+      const parallel: Reply =
+        route === "siblings"
+          ? { calls: jobs.map((line) => act(line)) }
+          : {
+              tool: "codemode",
+              args: {
+                code: `await Promise.all(${JSON.stringify(jobs)}.map(async line => {
+            await tools.${screen("act")}({ lines: [line] });
+            await tools.${screen("observe")}({});
+          }));`,
+              },
+            };
+      let begin!: () => void;
+      let arrived = 0;
+      const both = new Promise<void>((done) => {
+        begin = done;
+      });
+      let resume!: () => void;
+      const afterFirstResult = new Promise<void>((done) => {
+        resume = done;
+      });
+      const pi = await startPi({
+        codemode: route === "codemode",
+        chat: [parallel, rawType(tab), rawType(esc)],
+        answer: async () => false,
+        freefall: async ([line]) => {
+          if (++arrived === 2) begin();
+          await both;
+          if (line === last) await afterFirstResult;
+        },
+        onLook: async () => {
+          resume();
+        },
+      });
+      try {
+        const run = pi.session.prompt("Move the focus and close the menu.");
+        await until(() => arrived >= 2);
+        await run;
+        expect(pi.steps.slice(0, 2)).toEqual(jobs);
+        expect(pi.asked).toEqual([]);
+        expect(pi.steps.filter((line) => line !== "look")).toEqual([...jobs, ...jobs]);
+      } finally {
+        begin();
+        resume();
+        await pi.session.dispose();
+      }
+    });
+}

@@ -324,6 +324,45 @@ function confirmed(
   );
 }
 
+/** Use the same whole-command check for replay. Never accept an "ok" on another
+ * action, or a mixture of simulation and live input, as an acknowledgement. */
+export function confirmedAct(lines: readonly string[], event: ToolResultEvent, mode?: ScreenMode) {
+  if (event.isError) return false;
+  const echoes = lines.map(commandEcho);
+  if (confirmed(echoes, event.content)) return true;
+  if ((mode === "guide" || mode === "dry-run") && confirmed(echoes, event.content, mode))
+    return true;
+  // Freefall can strip a key/click comment or report what its menu did. Match
+  // whole, known live replies only. These must never loosen the Return guard.
+  return (
+    event.content.length === lines.length &&
+    lines.every((line, index) => {
+      const part = event.content[index];
+      if (part?.type !== "text") return false;
+      const { echo, verb } = parseScreenCommandLine(commandEcho(line));
+      if (confirmed([echo], [part])) return true;
+      if (!part.text.startsWith(echo)) return false;
+      const status = part.text.slice(echo.length);
+      const suggestions =
+        " (ok, its list of suggestions is open now: press the suggestion you want to pick it";
+      if (verb === "type" && status.startsWith(suggestions)) {
+        const tail = status.slice(suggestions.length);
+        return (
+          tail === ")" ||
+          (tail.startsWith(", into ") &&
+            confirmed([echo], [{ type: "text", text: echo + " (ok" + tail }]))
+        );
+      }
+      return (
+        (verb === "click" || verb === "double" || verb === "press") &&
+        /^ \(ok, (?:its window came to the front first, )?(?:its menu is open now(?:: press an item of it)?|its menu closed|no menu showed|the file is selected now|the row's look changed after the press)\)$/.test(
+          status,
+        )
+      );
+    })
+  );
+}
+
 /** A refusal can end the batch early. Every earlier command still needs its own receipt. */
 function alignedRefusal(lines: readonly string[], event: ToolResultEvent) {
   const { content } = event;
