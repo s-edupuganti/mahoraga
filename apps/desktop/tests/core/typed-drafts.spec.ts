@@ -227,7 +227,7 @@ test("a draft is saved while an answer is streaming", async () => {
 });
 
 test("a first message whose thread cannot be started stays, and says why", async () => {
-  const { open } = await mac("no-repository");
+  const { open, drafts } = await mac("no-repository");
   const harness = await open();
   try {
     const window = await harness.firstWindow();
@@ -238,6 +238,11 @@ test("a first message whose thread cannot be started stays, and says why", async
     await window.getByRole("button", { name: "Start thread" }).click();
     await expect(window.locator(".new-thread .composer__error")).toBeVisible();
     await expect(fresh(window)).toHaveValue("Not to be lost");
+    // It is still the same message when it is changed.
+    await fresh(window).fill("Not to be lost, or doubled");
+    await expect
+      .poll(drafts)
+      .toEqual([expect.objectContaining({ prompt: "Not to be lost, or doubled" })]);
   } finally {
     await harness.close();
   }

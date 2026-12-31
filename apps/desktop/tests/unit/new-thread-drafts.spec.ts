@@ -341,6 +341,26 @@ test("words that are saved after their pictures failed bring the pictures along"
   expect((await onDisk()).filter((name) => name.includes("attachments"))).toHaveLength(1);
 });
 
+test("what is on disk never names pictures that are not there, however fast it changes", async () => {
+  const drafts = opened();
+  const draft = written();
+  const rename = files.rename;
+  let checked = 0;
+  mock.method(files, "rename", async (from: string, to: string) => {
+    await rename(from, to);
+    if (basename(to) !== "draft.json") return;
+    checked += 1;
+    const { attachmentsIn } = JSON.parse(await readFile(to, "utf8")) as { attachmentsIn: string };
+    expect(await readdir(join(to, ".."))).toContain(attachmentsIn);
+  });
+  const saves = ["ONE", "TWO", "THREE"].map((name) =>
+    drafts.save({ ...draft, prompt: name, attachments: [picture(name)] }, FIRST),
+  );
+  await Promise.all(saves);
+  expect(checked).toBeGreaterThan(0);
+  expect(await take(opened())).toMatchObject({ prompt: "THREE", attachments: [picture("THREE")] });
+});
+
 test("a thread's file that cannot be read is no proof, and does not stop the rest", async () => {
   const logged = mock.method(console, "error", () => {});
   const drafts = opened();
