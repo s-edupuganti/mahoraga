@@ -4,6 +4,7 @@ export {
   isExtensionUiDialogRequest,
 } from "./extension-ui-state.js";
 export type {
+  ConfirmDialogOptions,
   ExtensionUiDialogRequest,
   ExtensionUiState,
   ExtensionUiWidgetState,
