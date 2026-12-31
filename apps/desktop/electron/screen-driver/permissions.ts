@@ -41,10 +41,31 @@ export function permissionsFromDriver(answer: unknown): BuiltInPermissions {
   };
 }
 
-function run(helperPath: string, args: readonly string[], timeoutMs: number): Promise<void> {
+class HelperRefused extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`Mahoraga’s screen helper refused, because ${reason}.`);
+    this.reason = reason;
+  }
+}
+
+/** What the helper said at its end, or that it said nothing. */
+function endedWith(said: string, code: number | null): Error {
+  const refused = /^mahoraga-screen: refused, because (.+)$/m.exec(said)?.[1];
+  if (refused) return new HelperRefused(refused);
+  return new Error(said.trim() || `Mahoraga’s screen helper ended with code ${code}.`);
+}
+
+/**
+ * The word goes over the helper's standard input, like the driver's commands: the helper looks at
+ * who is at the other end of it. It stays open until the helper has ended, or nobody is there.
+ */
+function request(helperPath: string, word: string, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(helperPath, [...args], { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(helperPath, ["request"], { stdio: ["pipe", "ignore", "pipe"] });
     let said = "";
+    child.stdin.on("error", () => undefined);
+    child.stdin.write(`${word}\n`);
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
       said = `${said}${chunk}`.slice(-400);
@@ -57,10 +78,10 @@ function run(helperPath: string, args: readonly string[], timeoutMs: number): Pr
       clearTimeout(timer);
       reject(error);
     });
-    child.on("exit", (code) => {
+    child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new Error(said.trim() || `Mahoraga’s screen helper ended with code ${code}.`));
+      else reject(endedWith(said, code));
     });
   });
 }
@@ -91,11 +112,8 @@ function askDriver(helperPath: string, tool: string, timeoutMs: number): Promise
       said = `${said}${chunk}`.slice(-400);
     });
     child.on("error", (error) => finish(() => reject(error)));
-    child.on("exit", (code) =>
-      finish(() =>
-        reject(new Error(said.trim() || `Mahoraga’s screen helper ended with code ${code}.`)),
-      ),
-    );
+    // Not "exit": what the helper said last may still be on its way then.
+    child.on("close", (code) => finish(() => reject(endedWith(said, code))));
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       buffer += chunk;
@@ -152,11 +170,13 @@ export function createHelperPermissions(options: {
         return permissionsFromDriver(await askDriver(installed(), "check_permissions", timeoutMs));
       } catch (error) {
         onProblem?.(error instanceof Error ? error.message : String(error));
-        return NOTHING_KNOWN;
+        return error instanceof HelperRefused
+          ? { ...NOTHING_KNOWN, refused: error.reason }
+          : NOTHING_KNOWN;
       }
     },
     async askFor(which) {
-      await run(installed(), ["request", REQUEST_WORD[which]], timeoutMs);
+      await request(installed(), REQUEST_WORD[which], timeoutMs);
       await openSettingsFor(which);
     },
     openSettingsFor,

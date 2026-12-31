@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } fr
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
 import { CheckIcon } from "../../ui/icons";
+import { DriveStep, isHeldPress } from "./drive-step";
 import { levelChoices } from "./permission-levels";
 
 export type LevelMenuView = "everyday" | "all" | "to-drive";
@@ -16,11 +17,6 @@ interface LevelMenuProps {
   readonly onPick: (level: PermissionLevel) => void;
   readonly onMore: () => void;
   readonly onClose: () => void;
-}
-
-/** A key held down repeats its press. Only the first one is meant. */
-export function isHeldPress(event: KeyboardEvent): boolean {
-  return event.repeat && (event.key === "Enter" || event.key === " ");
 }
 
 /** The levels to choose from, or the step before Drive. `data-start` is where the keyboard starts. */
@@ -65,45 +61,12 @@ export function LevelMenu({
       className="level-menu"
       data-testid="level-menu"
       ref={menuRef}
-      onClickCapture={(event) => {
-        // The second half of a double click is for what was here before it. So is a click made
-        // before this was shown, which a busy window hands over late.
-        if (event.detail > 1 || event.timeStamp < shownAt.current) event.stopPropagation();
-      }}
       onKeyDown={handleKeyDown}
       // A click leaves the focus where the person writes.
       onMouseDown={(event) => event.preventDefault()}
     >
       {toDrive ? (
-        <div
-          aria-describedby={`${id}-means ${id}-applies`}
-          aria-labelledby={`${id}-title`}
-          className="level-menu__step"
-          role="dialog"
-        >
-          <p className="level-menu__name" id={`${id}-title`}>
-            {t("permissionLevel.toDrive.title")}
-          </p>
-          <p id={`${id}-means`}>{t("setup.level.drive")}</p>
-          <p id={`${id}-applies`}>{t("permissionLevel.applies")}</p>
-          <div className="level-menu__answers">
-            <button
-              className="button button--secondary"
-              data-start
-              type="button"
-              onClick={() => onPick(level)}
-            >
-              {t("permissionLevel.toDrive.keep", { level: t(`permissionLevel.${level}`) })}
-            </button>
-            <button
-              className="button button--primary"
-              type="button"
-              onClick={() => onPick("drive")}
-            >
-              {t("permissionLevel.toDrive.confirm")}
-            </button>
-          </div>
-        </div>
+        <DriveStep level={level} onPick={onPick} />
       ) : (
         <>
           <p className="level-menu__note" id={`${id}-note`}>
@@ -111,7 +74,16 @@ export function LevelMenu({
               ? t("permissionLevel.locked", { level: t(`permissionLevel.${forced}`) })
               : t("permissionLevel.applies")}
           </p>
-          <div aria-describedby={`${id}-note`} aria-label={t("permissionLevel.title")} role="menu">
+          <div
+            aria-describedby={`${id}-note`}
+            aria-label={t("permissionLevel.title")}
+            role="menu"
+            onClickCapture={(event) => {
+              // The second half of a double click is for what was here before it. So is a click
+              // made before this was shown, which a busy window hands over late.
+              if (event.detail > 1 || event.timeStamp < shownAt.current) event.stopPropagation();
+            }}
+          >
             {levelChoices(level, view).map((choice) => (
               <button
                 aria-checked={choice.level === level}
@@ -139,7 +111,7 @@ export function LevelMenu({
             ))}
             {levelChoices(level, view).length < levelChoices(level, "all").length ? (
               <button
-                className="level-menu__item level-menu__more"
+                className="level-menu__item"
                 role="menuitem"
                 tabIndex={-1}
                 type="button"

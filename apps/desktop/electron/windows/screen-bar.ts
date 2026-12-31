@@ -123,6 +123,11 @@ const mayAct = (step: Step) =>
 
 export class ScreenRuns {
   private readonly runs = new Map<string, ScreenRun>();
+  /**
+   * The id of the run that each thread last had in full. The app can read that a run is over while
+   * its last steps are still to be told here. They bring the run back, so this has to outlast it.
+   */
+  private readonly inFull = new Map<string, string | undefined>();
 
   /** The runs that need a bar, oldest first: those that use the screen or missed a Stop. */
   get acting(): readonly ScreenRun[] {
@@ -185,7 +190,7 @@ export class ScreenRuns {
           wentWrong: false,
           leaving: false,
           asking: false,
-          dismissed: false,
+          dismissed: runId !== undefined && this.inFull.get(key) === runId,
           words: undefined,
           namedCall: undefined,
           end: undefined,
@@ -278,6 +283,7 @@ export class ScreenRuns {
   dismiss(run: ScreenRun): void {
     run.dismissed = true;
     run.missedStop = false;
+    this.inFull.set(sessionKey(run.sessionRef), run.runId);
   }
 }
 

@@ -615,6 +615,43 @@ test("clicking the bar gives the window back while the run goes on", () => {
   expect(openedThreads).toEqual([]);
 });
 
+/** The app reads that a run is over while its last steps are still to be told, and they are then. */
+function endKnownFirst(bar: ReturnType<typeof createScreenBar>) {
+  bar.stateChanged(appState({ status: "idle" }));
+  bar.stateChanged(appState());
+}
+
+test("a click on the bar holds for the last steps of the run, though the app knows of its end first", () => {
+  const { bar, now, window, press } = setUp();
+  const act = (callId: string, runId: string) => {
+    bar.sessionEvent(started(screen("act"), callId, first, runId));
+    bar.sessionEvent(finished(true, callId));
+  };
+  act("c1", "run-1");
+  press({ window }).leave();
+  for (const callId of ["c2", "c3"]) {
+    endKnownFirst(bar);
+    act(callId, "run-1");
+    expect(now()).toEqual(AT_REST);
+  }
+  bar.sessionEvent(completed());
+
+  // The click was for that run and for no later one.
+  act("c4", "run-2");
+  expect(now().onTop).toBe(true);
+});
+
+test("a run that the app took for ended too early is small again, unless someone clicked its bar", () => {
+  const { bar, now } = setUp();
+  for (const callId of ["c1", "c2"]) {
+    bar.sessionEvent(started(screen("act"), callId, first, "run-1"));
+    bar.sessionEvent(finished(true, callId));
+    expect(now().onTop).toBe(true);
+    endKnownFirst(bar);
+    expect(now()).toEqual(AT_REST);
+  }
+});
+
 test("a full-screen window is not shrunk, and its thread has a bar beside it", () => {
   const { act, now, setFullScreen, ownOpen, bar } = setUp();
   setFullScreen(true);

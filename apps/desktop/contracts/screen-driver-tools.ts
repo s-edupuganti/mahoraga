@@ -71,9 +71,9 @@ export function builtInScreenTool(toolName: string): string | undefined {
   return toolName.startsWith(TOOL_PREFIX) ? toolName.slice(TOOL_PREFIX.length) : undefined;
 }
 
-type Input = Readonly<Record<string, unknown>>;
+export type Input = Readonly<Record<string, unknown>>;
 
-function isRecord(value: unknown): value is Input {
+export function isRecord(value: unknown): value is Input {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -81,14 +81,19 @@ function given(value: unknown): boolean {
   return value !== undefined && value !== null;
 }
 
-function takesOver(input: Input): boolean {
-  const { delivery_mode: mode, foreground_fallback: fallback, scope, target } = input;
+function takesForeground({ delivery_mode: mode, foreground_fallback: fallback }: Input): boolean {
+  return (given(mode) && mode !== "background") || (given(fallback) && fallback !== false);
+}
+
+export function takesDesktop({ scope, target }: Input): boolean {
   return (
-    (given(mode) && mode !== "background") ||
-    (given(fallback) && fallback !== false) ||
     (given(scope) && scope !== "window") ||
     (given(target) && !(isRecord(target) && target.kind === "window"))
   );
+}
+
+function takesOver(input: Input): boolean {
+  return takesForeground(input) || takesDesktop(input);
 }
 
 function highest(kinds: readonly BuiltInScreenStepKind[]): BuiltInScreenStepKind {
@@ -104,7 +109,7 @@ function oneStepKind(tool: string, input: Input, batch: Input = {}): BuiltInScre
   return kind ?? "drive";
 }
 
-function batchStep(step: unknown): readonly [tool: string, input: Input] | undefined {
+export function batchStep(step: unknown): readonly [tool: string, input: Input] | undefined {
   if (!isRecord(step)) return undefined;
   if ("tool" in step) {
     if (typeof step.tool !== "string") return undefined;
@@ -133,4 +138,32 @@ export function builtInScreenStepKind(tool: string, input: unknown): BuiltInScre
       return read ? oneStepKind(read[0], read[1], input) : "drive";
     }),
   ]);
+}
+
+export function builtInScreenTakeover(
+  tool: string,
+  input: unknown,
+): { readonly foreground: boolean; readonly desktop: boolean } {
+  if (!isRecord(input)) return { foreground: false, desktop: false };
+  const batch = tool === BUILT_IN_SCREEN_BATCH_TOOL;
+  const steps: readonly unknown[] = batch && Array.isArray(input.steps) ? input.steps : [];
+  const inputs: readonly Input[] = [
+    input,
+    ...(batch && isRecord(input.observe) ? [input.observe] : []),
+    ...steps.map((step) => batchStep(step)?.[1] ?? {}),
+  ];
+  return {
+    foreground: tool === "bring_to_front" || inputs.some(takesForeground),
+    desktop: inputs.some(takesDesktop),
+  };
+}
+
+const PICTURE_FIELDS: ReadonlySet<string> = new Set(["screenshot_out_file", "debug_image_out"]);
+
+export function builtInScreenPictures(input: unknown): readonly string[] {
+  if (Array.isArray(input)) return input.flatMap(builtInScreenPictures);
+  if (!isRecord(input)) return [];
+  return Object.entries(input).flatMap(([key, value]) =>
+    PICTURE_FIELDS.has(key) && typeof value === "string" ? [value] : builtInScreenPictures(value),
+  );
 }
