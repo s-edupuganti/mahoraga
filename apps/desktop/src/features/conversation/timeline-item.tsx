@@ -360,7 +360,7 @@ function TimelineToolCallItem({
                 cannot be undone<span className="sr-only">({undoMark})</span>
               </span>
             ) : null}
-            {stoppedShort || practised ? null : (
+            {screenStatus !== undefined || practised ? null : (
               <span className="timeline-tool__status-pip" aria-hidden="true" />
             )}
             {practised
