@@ -964,6 +964,38 @@ test("nothing looks any more once the service is closed, also when its question 
   }
 });
 
+test("a page that is closed while it is asked holds up no later question", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  // Electron never ends what a page was asked once its window is closed.
+  let answer: () => Promise<string> = () => new Promise(() => undefined);
+  const webContents = { isDestroyed: () => false, executeJavaScript: () => answer() };
+  const window = { isDestroyed: () => false, webContents } as unknown as BrowserWindow;
+  const service = new NotificationPermissionService(() => window);
+  try {
+    const ended: unknown[] = [];
+    for (const work of [
+      service.getCurrentStatus(),
+      service.requestPermission(),
+      service.askBeforeNotifying(() => true),
+    ])
+      work.then(
+        (status) => ended.push(status),
+        (error: unknown) => ended.push(error),
+      );
+    for (let ms = 0; ms < 30_000; ms += 1_000) {
+      await turn();
+      mock.timers.tick(1_000);
+    }
+    await turn();
+    expect(ended).toHaveLength(3);
+    answer = () => Promise.resolve("granted");
+    expect(await service.requestPermission()).toBe("granted");
+  } finally {
+    service.dispose();
+    mock.timers.reset();
+  }
+});
+
 test("in the packaged app only macOS says what the person chose, also while its helper is missing", async () => {
   test.skip(process.platform !== "darwin", "Only the Mac app has the helper");
   const contents = join(await mkdtemp(join(tmpdir(), "notification-helper-")), "Contents");

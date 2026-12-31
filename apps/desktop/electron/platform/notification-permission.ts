@@ -37,6 +37,21 @@ const LOOK_MS = 3_000;
 /** The helper itself gives up after five seconds. One that runs for longer than this hangs. */
 const HELPER_LIMIT = { timeout: 10_000, killSignal: "SIGKILL" } as const;
 
+/** Undefined when it takes longer than that. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const over = new Promise<undefined>((resolve) => (timer = setTimeout(resolve, ms)));
+  try {
+    return await Promise.race([work, over]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What a page says. Electron never answers once its window was closed, so that has an end too. */
+const askPage = (window: BrowserWindow, code: string): Promise<unknown> =>
+  within(HELPER_LIMIT.timeout, window.webContents.executeJavaScript(code, true));
+
 let testPermissionStatus = normalizePermissionStatus(process.env[TEST_STATUS_ENV]);
 
 export class NotificationPermissionService {
@@ -150,13 +165,7 @@ export class NotificationPermissionService {
 
   /** What is known after one more look. One that hangs still reports what it finds in the end. */
   private async glance(ms: number): Promise<DesktopNotificationPermissionStatus> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const over = new Promise((resolve) => (timer = setTimeout(resolve, ms)));
-    try {
-      await Promise.race([this.getCurrentStatus(), over]);
-    } finally {
-      clearTimeout(timer);
-    }
+    await within(ms, this.getCurrentStatus());
     return this.newest.status;
   }
 
@@ -379,12 +388,13 @@ async function requestNotificationPermissionInternal(
   }
 
   try {
-    const value: unknown = await window.webContents.executeJavaScript(
+    const value = await askPage(
+      window,
       override
         ? `globalThis.Notification ? Promise.resolve(${JSON.stringify(override)}) : Promise.resolve("unsupported")`
         : `globalThis.Notification ? Notification.requestPermission() : Promise.resolve("unsupported")`,
-      true,
     );
+    if (value === undefined) return "unknown";
     const normalized = normalizePermissionStatus(value) ?? "unknown";
     if (override) {
       testPermissionStatus = normalized;
@@ -457,10 +467,7 @@ async function readRendererNotificationPermission(
   }
 
   try {
-    const value: unknown = await window.webContents.executeJavaScript(
-      `globalThis.Notification?.permission ?? "unsupported"`,
-      true,
-    );
+    const value = await askPage(window, `globalThis.Notification?.permission ?? "unsupported"`);
     return normalizePermissionStatus(value) ?? "unknown";
   } catch {
     return "unknown";
