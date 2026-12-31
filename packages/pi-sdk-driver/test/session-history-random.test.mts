@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages";
 import { convertToLlm, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { openSession, viewSession } from "../dist/session-history.js";
@@ -30,6 +37,15 @@ const usage = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 let number = 0;
+/** One folder for all threads of a test. Each one's files go as soon as it passed. */
+function makeFolder(t: TestContext): string {
+  const folder = mkdtempSync(join(tmpdir(), "session-history-random-"));
+  t.after(() => {
+    // After a failure the thread that failed is still in it.
+    if (readdirSync(folder).length === 0) rmdirSync(folder);
+  });
+  return folder;
+}
 
 function ask(manager: SessionManager) {
   manager.appendMessage({ role: "user", content: `question ${++number}`, timestamp: 1 });
@@ -175,11 +191,11 @@ const waysOn: readonly ((manager: SessionManager) => void)[] = [
   summarize,
 ];
 
-await test(`${RUNS} damaged threads open, go on in every way, and open again`, async () => {
+await test(`${RUNS} damaged threads open, go on in every way, and open again`, async (t) => {
+  const folder = makeFolder(t);
   let notes = 0;
   for (let run = 0; run < RUNS; run += 1) {
     const where = `run ${run}`;
-    const folder = mkdtempSync(join(tmpdir(), "random-"));
     const original = SessionManager.create(folder, folder);
     for (let turns = 2 + below(4); turns > 0; turns -= 1) {
       turn(original);
@@ -252,6 +268,8 @@ await test(`${RUNS} damaged threads open, go on in every way, and open again`, a
       const copy = SessionManager.open(copied.getSessionFile()!);
       checkOrder(copy.getEntries());
       checkForModel(copy);
+      unlinkSync(copied.getSessionFile()!);
+      unlinkSync(file);
     } catch (error) {
       throw new Error(`${where}: ${(error as Error).message}`, { cause: error });
     }
@@ -268,9 +286,9 @@ function outOfOrder(lines: readonly string[]): boolean {
   });
 }
 
-await test("any tangle of parents opens with every entry once, and opens again the same", async () => {
+await test("any tangle of parents opens with every entry once, and opens again the same", async (t) => {
+  const folder = makeFolder(t);
   for (let run = 0; run < 200; run += 1) {
-    const folder = mkdtempSync(join(tmpdir(), "random-"));
     const original = SessionManager.create(folder, folder);
     for (let turns = 0; turns < 3; turns += 1) turn(original);
     const file = original.getSessionFile()!;
@@ -295,5 +313,6 @@ await test("any tangle of parents opens with every entry once, and opens again t
     keepUnsavedEntries(manager);
     turn(manager);
     assert.deepEqual(saved(await openSession(file)), saved(manager), `run ${run}`);
+    unlinkSync(file);
   }
 });
