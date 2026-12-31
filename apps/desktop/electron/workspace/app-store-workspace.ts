@@ -57,7 +57,7 @@ export interface WorkspaceOwnerHost {
     draftId: string,
     thread: SessionRef,
     message: SessionMessageInput,
-  ) => Promise<() => void>;
+  ) => () => void;
   readonly catalogStore: JsonCatalogStore;
   readonly worktreeManager: GitWorktreeManager;
   readonly worktreeRoot: string;

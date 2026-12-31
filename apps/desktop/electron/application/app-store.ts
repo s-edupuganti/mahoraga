@@ -355,7 +355,6 @@ export class DesktopAppStore {
     this.attachmentStore = new AttachmentStore(options.userDataDir);
     this.newThreadDrafts = new NewThreadDrafts(
       options.userDataDir,
-      (thread) => this.sessionFilePath(thread).catch(() => undefined),
       (attachments) => quarantinePersistedComposerAttachments(attachments).kept,
     );
     this.initialWorkspacePaths = options.initialWorkspacePaths;
@@ -818,14 +817,16 @@ export class DesktopAppStore {
   async flushPersistence(): Promise<void> {
     this.streamingUiPublisher.clear();
     await this.initialize();
-    await this.newThreadDrafts.settled();
-    if (this.persistUiStateTimer) {
-      clearTimeout(this.persistUiStateTimer);
-      this.persistUiStateTimer = undefined;
+    // A thread that is being started can take longer than quitting may, so nothing waits for it.
+    const drafts = this.newThreadDrafts.settled();
+    try {
+      await this.persistUiState();
+      await this.persistScheduledTasks();
+    } finally {
+      await drafts;
     }
-
-    await this.persistUiState();
-    await this.persistScheduledTasks();
+    // One that did start has changed the state since.
+    if (this.persistUiStateTimer) await this.persistUiState();
   }
 
   releaseSessionLeases(): Promise<void> {

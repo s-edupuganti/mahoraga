@@ -17,17 +17,30 @@ const isSame = (one: Message, other: Message) =>
 
 interface Draft {
   readonly id: string;
+  /** Whether main may have something of it. */
   kept: boolean;
   /** Those that main has already. */
   attachments?: unknown;
-  /** What a thread was being started with when this was written instead. */
-  insteadOf?: string | undefined;
 }
-const newDraft = (insteadOf?: string): Draft => ({
-  id: crypto.randomUUID(),
-  kept: false,
-  insteadOf,
-});
+const newDraft = (): Draft => ({ id: crypto.randomUUID(), kept: false });
+
+/** What a thread is being started with. */
+interface Started {
+  readonly draft: Draft;
+  readonly page: NewThreadPage;
+  /** Whether anything else was written since. If not, an empty page means that this was cleared. */
+  hasOther: boolean;
+}
+
+/** Whether the page has only what was there before, as when somebody deletes it bit by bit. */
+function isRestOf(before: Message, page: Message): boolean {
+  let at = 0;
+  for (const letter of page.prompt) {
+    at = before.prompt.indexOf(letter, at) + 1;
+    if (at === 0) return false;
+  }
+  return page.attachments.every((each) => before.attachments.includes(each));
+}
 
 /**
  * Keeps what is on the New thread page until it is sent or cleared. Everything here reads
@@ -44,59 +57,76 @@ export function useNewThreadDraft(
   /** Another object for each message on the page, for whatever takes a while to know its own. */
   const messageRef = useRef({});
   const questionRef = useRef(0);
-  /** What a thread is being started with. Only what is written on since then is still a draft. */
-  const startedRef = useRef<Message | undefined>(undefined);
+  const startedRef = useRef<Started | undefined>(undefined);
+  /** The page as main has it. */
+  const savedRef = useRef<NewThreadPage | undefined>(undefined);
   const unsavedSinceRef = useRef<number | undefined>(undefined);
   const timerRef = useRef<number | undefined>(undefined);
   const savingRef = useRef(new Set<Promise<void>>());
 
+  /** From here on main has it, also when the disk does not take it. */
+  const give = useCallback(
+    (draft: Draft, { attachments, ...rest }: NewThreadPage) => {
+      const blank = isBlank({ ...rest, attachments });
+      if (!api || (blank && !draft.kept)) return;
+      // A cleared one names even no attachments, for main can have some that did not come back.
+      const same = !blank && draft.attachments === attachments;
+      draft.kept = !blank;
+      draft.attachments = attachments;
+      const saving = api
+        .saveNewThreadDraft({ ...rest, draftId: draft.id, ...(same ? {} : { attachments }) })
+        .catch((error: unknown) => {
+          // The next save has to bring everything, and to clear what may be there.
+          draft.kept = true;
+          draft.attachments = undefined;
+          if (draftRef.current === draft) savedRef.current = undefined;
+          console.error("[renderer] keeping the first message of a new thread failed", error);
+          return "A first message could not be kept. Copy it before you close Mahoraga.";
+        })
+        .then((problem) => {
+          // Also when the page has another message by now, for this is about losing one.
+          if (problem) tell(problem);
+        })
+        .finally(() => savingRef.current.delete(saving));
+      savingRef.current.add(saving);
+    },
+    [api, tell],
+  );
+
   const save = useCallback(() => {
     window.clearTimeout(timerRef.current);
-    if (!api || unsavedSinceRef.current === undefined) return;
-    const { attachments, ...rest } = pageRef.current;
-    if (!rest.rootWorkspaceId) return;
+    const page = pageRef.current;
+    const saved = savedRef.current;
+    if (page === saved || !page.rootWorkspaceId) return;
+    // One of which nothing but a problem came back is not cleared by a choice on the blank page.
+    if (saved && isBlank(page) && isSame(saved, page)) return;
+    savedRef.current = page;
     unsavedSinceRef.current = undefined;
-    if (startedRef.current) {
-      if (isSame(startedRef.current, { ...rest, attachments })) return;
-      // The first one goes once it is sent, and must not take this with it.
-      startedRef.current = undefined;
-      draftRef.current = newDraft(draftRef.current!.id);
+    const started = startedRef.current;
+    if (started && isBlank(page)) {
+      if (!started.hasOther) give(started.draft, page);
+    } else if (started && isSame(started.page, page)) {
+      // The same again, as after undoing what was written since. That needs no draft of its own.
+      if (draftRef.current !== started.draft)
+        give(draftRef.current!, { ...page, prompt: "", attachments: [] });
+      draftRef.current = started.draft;
+    } else if (started) {
+      if (draftRef.current === started.draft) draftRef.current = newDraft();
+      started.hasOther ||= !isRestOf(started.page, page);
+      // The first one was only cleared to write this.
+      if (!started.draft.kept) give(started.draft, started.page);
     }
-    const draft = draftRef.current!;
-    const blank = isBlank({ ...rest, attachments });
-    const { insteadOf } = draft;
-    if (blank && !draft.kept && !insteadOf) return;
-    const same = draft.attachments === attachments;
-    draft.kept = !blank;
-    draft.attachments = attachments;
-    const saving = api
-      .saveNewThreadDraft({
-        ...rest,
-        draftId: draft.id,
-        ...(same ? {} : { attachments }),
-        ...(insteadOf ? { insteadOf } : {}),
-      })
-      .then((problem) => {
-        draft.insteadOf = undefined;
-        if (problem && draftRef.current === draft) tell(problem);
-      })
-      .catch((error: unknown) => {
-        // The next save has to bring everything, and to clear what may be there.
-        draft.kept = true;
-        draft.attachments = undefined;
-        console.error("[renderer] keeping the first message of a new thread failed", error);
-      })
-      .finally(() => savingRef.current.delete(saving));
-    savingRef.current.add(saving);
-  }, [api, pageRef, tell]);
+    give(draftRef.current!, page);
+  }, [give, pageRef]);
 
   useEffect(() => {
-    if (isBlank(page) && !draftRef.current?.kept) return undefined;
-    const since = (unsavedSinceRef.current ??= performance.now());
-    if (isBlank(page)) {
+    if (page === savedRef.current) return undefined;
+    // What is cleared goes at once, and what was only cleared to write this comes back at once.
+    if (isBlank(page) || startedRef.current?.draft.kept === false) {
       save();
       return undefined;
     }
+    const since = (unsavedSinceRef.current ??= performance.now());
     timerRef.current = window.setTimeout(save, draftSaveDelay(since));
     return () => window.clearTimeout(timerRef.current);
   }, [page, save]);
@@ -105,36 +135,29 @@ export function useNewThreadDraft(
   useEffect(
     () =>
       api?.onPendingComposerDraftFlush(async () => {
-        unsavedSinceRef.current ??= performance.now();
         save();
         await Promise.allSettled(savingRef.current);
       }),
     [api, save],
   );
 
-  return useMemo(
-    () => ({
+  return useMemo(() => {
+    return {
       save,
-      /** Returns the id of what a thread is being started with. */
-      start: (sent: Message): string => {
-        if (isSame(sent, pageRef.current)) save();
-        startedRef.current = sent;
-        return draftRef.current!.id;
-      },
-      /** The page is a draft like any other again. Saved now, so that main drops older words. */
-      notStarted: () => {
-        if (startedRef.current && isSame(startedRef.current, pageRef.current))
-          startedRef.current = undefined;
-        unsavedSinceRef.current ??= performance.now();
+      /** Returns the id of what is on the page, with which a thread is being started. */
+      start: (): string => {
         save();
+        const draft = draftRef.current!;
+        startedRef.current = { draft, page: pageRef.current, hasOther: false };
+        return draft.id;
+      },
+      /** Returns whether the page has another message by now, which is a draft of its own. */
+      startIsOver: (): boolean => {
+        save();
+        const started = startedRef.current;
         startedRef.current = undefined;
-      },
-      /** Whether the page has more than the thread was started with. If so, that is kept. */
-      keepMore: (): boolean => {
-        if (startedRef.current && isSame(startedRef.current, pageRef.current)) return false;
-        unsavedSinceRef.current ??= performance.now();
-        save();
-        return true;
+        const page = pageRef.current;
+        return !isBlank(page) && !(started && isSame(started.page, page));
       },
       message: (): object => messageRef.current,
       /** What is on the page from now on is another message. */
@@ -164,9 +187,9 @@ export function useNewThreadDraft(
         draftRef.current = { id, kept: true, attachments };
         messageRef.current = {};
         show({ ...rest, prompt, attachments });
+        savedRef.current = pageRef.current;
         if (problem) tell(problem);
       },
-    }),
-    [api, pageRef, save, tell],
-  );
+    };
+  }, [api, pageRef, save, tell]);
 }

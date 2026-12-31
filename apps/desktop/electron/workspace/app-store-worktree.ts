@@ -189,16 +189,15 @@ export async function startThread(
       activeView: "threads",
     });
 
-    const sendIsOver = input.draftId
-      ? await store.markNewThreadSent(input.draftId, session.ref, {
-          text: prompt,
-          attachments: toSessionAttachments(attachments),
-        })
-      : undefined;
-
     // Fire message in background — assistantDelta events flow through
     // handleSessionEvent → emit() and update React while on the thread view
     if (prompt || attachments.length > 0) {
+      const sendIsOver = input.draftId
+        ? store.markNewThreadSent(input.draftId, session.ref, {
+            text: prompt,
+            attachments: toSessionAttachments(attachments),
+          })
+        : undefined;
       void store
         .sendMessageToSession(session.ref, prompt, attachments, {
           rollbackOptimisticMessageOnError: false,

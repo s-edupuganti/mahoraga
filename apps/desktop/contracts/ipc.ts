@@ -954,13 +954,9 @@ export interface PiDesktopApi {
   }): Promise<void>;
   /**
    * Keeps a start that is only written so far, or forgets it when it is empty. Attachments that
-   * are the same as in its last save can be left out. `insteadOf` names the one that a thread is
-   * being started with, when its words were changed since: if that start fails, only this one stays.
-   * Resolves with what of it could not be kept, in words for the person.
+   * are the same as in its last save can be left out. Resolves with what the person has to know.
    */
-  saveNewThreadDraft(
-    draft: StartThreadInput & { readonly insteadOf?: string },
-  ): Promise<string | undefined>;
+  saveNewThreadDraft(draft: StartThreadInput): Promise<string | undefined>;
   /** The newest kept one that no window shows, best of this folder. This window shows it then. */
   takeNewThreadDraft(from: {
     readonly rootWorkspaceId?: string;

@@ -48,6 +48,9 @@ const BLANK: Omit<NewThreadPage, "rootWorkspaceId"> = {
   extensionFlags: undefined,
 };
 
+const FIRST_IS_KEPT =
+  "The message it was for is kept. It comes back when you open New thread while this page is empty.";
+
 interface UseNewThreadControllerParams {
   readonly api: PiDesktopApi | undefined;
   readonly snapshot: DesktopAppState | null;
@@ -386,6 +389,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     if (!api || startingGenerationRef.current === generation) {
       return;
     }
+    const { rootWorkspaceId, environment, prompt, attachments } = pageRef.current;
     if (!rootWorkspaceId || folderGone || (!prompt.trim() && attachments.length === 0)) {
       return;
     }
@@ -410,7 +414,11 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       modelId: resolvedModelId,
       thinkingLevel: resolvedThinkingLevel,
       ...(Object.keys(extensionFlags).length > 0 ? { extensionFlags } : {}),
-      draftId: draft.start({ prompt, attachments }),
+      draftId: draft.start(),
+    };
+    const notStarted = (why = "The thread could not be started.") => {
+      const isOther = draft.startIsOver();
+      setComposerError(isOther ? `${why} ${FIRST_IS_KEPT}` : why);
     };
     startingGenerationRef.current = generation;
     void updateSnapshot(setSnapshot, () => api.startThread(input))
@@ -420,18 +428,16 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
         }
         // Main reports a thread it could not start in the state, and stays on this page.
         if (state.activeView === "new-thread") {
-          draft.notStarted();
-          setComposerError(state.lastError);
+          notStarted(state.lastError);
           return;
         }
-        if (draft.keepMore()) return;
+        if (draft.startIsOver()) return;
         draft.startAnother();
         setPage(BLANK);
       })
       .catch((error: unknown) => {
         if (surfaceGenerationRef.current !== generation) return;
-        draft.notStarted();
-        setComposerError(error instanceof Error ? error.message : String(error));
+        notStarted(error instanceof Error ? error.message : String(error));
       })
       .finally(() => {
         if (startingGenerationRef.current === generation) {
@@ -440,17 +446,13 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       });
   }, [
     api,
-    attachments,
     draft,
-    environment,
     extensionFlags,
     folderGone,
     modelOnboarding.requiresModelSelection,
-    prompt,
     resolvedModelId,
     resolvedProvider,
     resolvedThinkingLevel,
-    rootWorkspaceId,
     setPage,
     setSnapshot,
   ]);
