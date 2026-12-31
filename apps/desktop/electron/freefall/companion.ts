@@ -181,7 +181,8 @@ export class FreefallCompanion implements ScreenCompanion {
         if (this.tasksAsked === asked) this.tasksAsked = undefined;
       });
     }
-    return (await this.tasksAsked.answer) && this.current === connection;
+    // The listener can disappear before the next check, even on a cache hit.
+    return (await this.tasksAsked.answer) && this.current === connection && !this.readyReplaced?.();
   }
 
   private retireChangedMode(): void {

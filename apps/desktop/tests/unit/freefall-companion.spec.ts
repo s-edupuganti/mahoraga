@@ -413,6 +413,25 @@ test("only a proven replacement resets the same-port connection and both caches"
   expect(await companion.runsTasks()).toBe(false);
 });
 
+for (const timing of ["cached", "pending"]) {
+  test(`a ${timing} model lookup cannot offer whole tasks after the listener changes`, async () => {
+    const { host, mac, companion, hold } = await ready();
+    if (timing === "cached") expect(await companion.runsTasks()).toBe(true);
+    const release = timing === "pending" ? hold("runsTasks") : undefined;
+    const lookup = companion.runsTasks();
+    const previous = mac.tasks;
+    host.replacedSince = (reply) => reply === previous;
+    release?.();
+    expect(await lookup).toBe(false);
+    expect(await companion.runsTasks()).toBe(false);
+    expect(mac.did).toEqual(["ask for a model"]);
+    mac.tasks = { kind: "value", port: 8765 };
+    await companion.check();
+    expect(await companion.runsTasks()).toBe(true);
+    expect(mac.did).toEqual(["ask for a model", "ask for a model"]);
+  });
+}
+
 test("a pending model lookup cannot offer whole tasks for a replacement", async () => {
   const { mac, companion, host, hold } = await ready();
   const release = hold("runsTasks");
