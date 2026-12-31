@@ -1214,13 +1214,16 @@ export class SessionSupervisor {
           source: "interactive",
         });
       } else {
-        const prompt = sendOnce(
-          session,
-          promptText,
-          { ...(images && images.length > 0 ? { images } : {}), source: "interactive" },
-          () => {
-            record.startedPrompt = prompt;
-          },
+        // Begun a moment later, so that `prompt` is there also if pi starts the turn at once.
+        const prompt = Promise.resolve().then(() =>
+          sendOnce(
+            session,
+            promptText,
+            { ...(images && images.length > 0 ? { images } : {}), source: "interactive" },
+            () => {
+              record.startedPrompt = prompt;
+            },
+          ),
         );
         try {
           await prompt;
@@ -1452,6 +1455,12 @@ export class SessionSupervisor {
             await record.eventQueue;
             record.updatedAt = nowIso();
             await this.tryPersistSnapshot(record);
+            await this.emit(record, {
+              type: "queuedMessageReturned",
+              sessionRef: record.ref,
+              timestamp: record.updatedAt,
+              message: starting,
+            });
             await this.emit(record, sessionUpdatedEvent(record));
           }
           throw error;

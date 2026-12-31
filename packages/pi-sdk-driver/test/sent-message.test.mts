@@ -391,6 +391,39 @@ for (const [what, refuse] of [
       assert.deepEqual(await saved(), said());
     });
 
+await test("a message that was not sent is gone also when Pi noted nothing after it", async (t) => {
+  const { asked, send, session, refuseNextMessage, said, saved } = await setUp(t);
+  assert.equal(await send("First"), "sent");
+  refuseNextMessage();
+  const manager = session().sessionManager;
+  const append = manager.appendMessage.bind(manager);
+  manager.appendMessage = (message) => {
+    if (message.role !== "assistant") return append(message);
+    manager.appendMessage = append;
+    // The message is the last entry, where Pi has nothing to leave.
+    assert.equal(manager.getBranch().at(-1)?.type, "message");
+    assert.equal(said().at(-1), "Second");
+    throw new Error("no room for the note");
+  };
+  assert.equal(await send("Second"), "not sent");
+  assert.deepEqual(said(), ["First", "Answer 1"]);
+  assert.equal(await send("Second"), "sent");
+  assert.deepEqual(asked, [["First"], ["First", "Second"]]);
+  assert.deepEqual(await saved(), said());
+});
+
+await test("a turn that Pi starts at once is followed like any other", async (t) => {
+  const { asked, send, session } = await setUp(t);
+  assert.equal(await send("First"), "sent");
+  const prompt = session().prompt.bind(session());
+  session().prompt = (text, options) => {
+    options?.preflightResult?.("started");
+    return prompt(text, options);
+  };
+  assert.equal(await send("Second"), "sent");
+  assert.deepEqual(asked.at(-1), ["First", "Second"]);
+});
+
 await test("a message that was not sent is not left in a summary that is being made", async (t) => {
   const [settling, summing] = [pause(t), pause(t)];
   let hold = false;

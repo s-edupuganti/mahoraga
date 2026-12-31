@@ -230,6 +230,12 @@ export interface QueuedMessageStartedEvent extends SessionEventBase {
   readonly message: SessionQueuedMessage;
 }
 
+/** It could not be sent after it started, and waits in the queue again. */
+export interface QueuedMessageReturnedEvent extends SessionEventBase {
+  readonly type: "queuedMessageReturned";
+  readonly message: SessionQueuedMessage;
+}
+
 export interface ToolStartedEvent extends SessionEventBase {
   readonly type: "toolStarted";
   readonly toolName: string;
@@ -385,6 +391,7 @@ export type SessionDriverEvent =
   | AssistantMessagePersistedEvent
   | TranscriptItemAppendedEvent
   | QueuedMessageStartedEvent
+  | QueuedMessageReturnedEvent
   | ToolStartedEvent
   | ToolUpdatedEvent
   | ToolFinishedEvent
