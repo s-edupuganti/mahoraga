@@ -10,9 +10,9 @@ import {
   screenToolName,
   type ScreenMode,
 } from "../../contracts/screen-tools";
+import { StartReports } from "./start-reports";
 import { surfaceOf } from "../../contracts/tool-surface";
 import type { FreefallCompanion, FreefallState } from "./companion";
-import { StartReports } from "./start-reports";
 
 const PRACTISING =
   "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, go to Settings > General > Open setup and choose Turn on Drive.";
