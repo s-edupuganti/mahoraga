@@ -256,22 +256,29 @@ export const en = {
   "settings.notifications.access.turnedOff": "Turned off",
   "settings.notifications.access.notEnabled": "Not enabled yet",
   "settings.notifications.access.unavailable": "Unavailable",
+  "settings.notifications.access.notKnown": "Not known",
   "settings.notifications.access.checking": "Checking…",
   "settings.notifications.access.descriptionGranted":
     "macOS will allow Mahoraga to show desktop notifications for background thread updates.",
   "settings.notifications.access.descriptionDenied":
     "macOS notifications are turned off for Mahoraga. Enable them in System Settings to receive background completion alerts.",
-  "settings.notifications.access.descriptionDefault":
-    "Mahoraga has not asked macOS for desktop notification access yet.",
+  "settings.notifications.access.descriptionDefault": "macOS has no answer from you yet.",
   "settings.notifications.access.descriptionUnsupported":
     "Desktop notifications are unavailable on this system.",
+  "settings.notifications.access.descriptionUnknown":
+    "Mahoraga could not find out from macOS whether it may show notifications.",
   "settings.notifications.access.descriptionChecking":
     "Checking whether macOS notifications are available for Mahoraga.",
   "settings.notifications.turnOn.title": "Turn on notifications",
   "settings.notifications.turnOn.descriptionAsk":
-    "Mahoraga asks macOS when active work first moves into the background. You can also ask now.",
+    "Mahoraga asks when work first goes on in the background. You can also ask now, and then answer in System Settings too.",
+  "settings.notifications.turnOn.descriptionAsked":
+    "Mahoraga has asked macOS and cannot ask again right now. If the question is gone, turn notifications on in System Settings.",
   "settings.notifications.turnOn.descriptionOpen":
     "macOS notifications are already turned off for Mahoraga. Open System Settings to enable them again.",
+  "settings.notifications.turnOn.descriptionUnknown":
+    "Check again, or see in System Settings whether they are on.",
+  "settings.notifications.turnOn.check": "Check again",
   "settings.notifications.turnOn.ask": "Ask macOS",
   "settings.notifications.turnOn.openSettings": "Open System Settings",
   "settings.notifications.groupInApp": "In-app alerts",

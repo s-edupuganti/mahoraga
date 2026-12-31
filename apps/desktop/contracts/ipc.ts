@@ -55,8 +55,9 @@ import type {
   UpdateScheduledTaskInput,
 } from "./desktop-state";
 
+/** "asked" is "default" once asking again would show nothing until the app is reopened. */
 export type DesktopNotificationPermissionStatus =
-  "granted" | "denied" | "default" | "unsupported" | "unknown";
+  "granted" | "denied" | "default" | "asked" | "unsupported" | "unknown";
 
 export interface CustomProviderModelConfig {
   readonly id: string;

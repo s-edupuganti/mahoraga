@@ -13,9 +13,22 @@ const MAX_COMPLETED_RUN_KEYS = 500;
 // An extension that throws on a frequent event repeats the same error notice; notify once per window.
 const REPEATED_NOTICE_WINDOW_MS = 30_000;
 
+/**
+ * A Mac always has notifications. To answer there, Electron connects the app to macOS's notification
+ * system, and on a Mac that has not seen the app before that alone shows the permission prompt.
+ */
+const canNotify = () => process.platform === "darwin" || Notification.isSupported();
+
+/** One notification, while it waits for macOS and then while it is on the screen. */
+interface Delivery {
+  readonly event: SessionDriverEvent;
+  shown?: Electron.Notification;
+}
+
 export class NotificationManager {
   private readonly completedRunKeys = new Set<string>();
-  private readonly activeBySession = new Map<string, Electron.Notification>();
+  /** The oldest first. One that is over is not in here any more, whatever ended it. */
+  private readonly deliveries = new Set<Delivery>();
   private readonly lastNoticeBySession = new Map<string, { notice: string; at: number }>();
   private latestState: DesktopAppState | undefined;
   private trackedWindow: BrowserWindow | null = null;
@@ -23,6 +36,7 @@ export class NotificationManager {
   private lastActivelyViewedSession: SessionRef | undefined;
   private backgroundCandidateSessions: SessionRef[] = [];
   private permissionRequestPending = false;
+  private stopped = false;
 
   constructor(
     private readonly store: DesktopAppStore,
@@ -34,23 +48,8 @@ export class NotificationManager {
   start(): () => void {
     const stopState = this.store.subscribe((state) => {
       this.latestState = state;
-      const selectedSession = getSelectedSession(state);
-      const window = this.getWindow();
-      if (
-        selectedSession &&
-        isSessionActivelyViewed(
-          state,
-          {
-            workspaceId: state.selectedWorkspaceId,
-            sessionId: state.selectedSessionId,
-          },
-          window,
-        )
-      ) {
-        this.dismissForSession({
-          workspaceId: state.selectedWorkspaceId,
-          sessionId: state.selectedSessionId,
-        });
+      for (const delivery of this.deliveries) {
+        if (!this.store.hasSession(delivery.event.sessionRef)) this.end(delivery);
       }
       void this.reevaluateOnboardingState().catch((error: unknown) => {
         console.error("[notification-manager] reevaluateOnboardingState failed", error);
@@ -66,6 +65,8 @@ export class NotificationManager {
       });
     });
     return () => {
+      this.stopped = true;
+      this.deliveries.clear();
       stopState();
       stopEvents();
       this.trackWindow(null);
@@ -125,7 +126,7 @@ export class NotificationManager {
     if (event.type === "sessionClosed") {
       this.lastNoticeBySession.delete(sessionKey(event.sessionRef));
     }
-    if (!Notification.isSupported()) {
+    if (!canNotify()) {
       return;
     }
     if (!this.shouldNotify(event)) {
@@ -147,17 +148,13 @@ export class NotificationManager {
         }
         this.completedRunKeys.delete(oldest);
       }
-      await this.showNotification(
-        event.sessionRef,
-        event.snapshot.title,
-        "Agent finished responding",
-      );
+      await this.showNotification(event, event.snapshot.title, "Agent finished responding");
       return;
     }
 
     if (event.type === "runFailed") {
       await this.showNotification(
-        event.sessionRef,
+        event,
         this.titleForSession(event.sessionRef),
         event.error.message,
       );
@@ -169,7 +166,7 @@ export class NotificationManager {
         return;
       }
       await this.showNotification(
-        event.sessionRef,
+        event,
         this.titleForSession(event.sessionRef),
         hostUiBody(event, this.store.scheduledTaskBehind(event.sessionRef.sessionId)),
       );
@@ -189,8 +186,10 @@ export class NotificationManager {
     }
     const now = Date.now();
     const notice = `${event.request.level ?? "info"}:${event.request.message}`;
-    const last = this.lastNoticeBySession.get(key);
-    if (last?.notice === notice && now - last.at < REPEATED_NOTICE_WINDOW_MS) {
+    for (const [other, { at }] of this.lastNoticeBySession) {
+      if (now - at >= REPEATED_NOTICE_WINDOW_MS) this.lastNoticeBySession.delete(other);
+    }
+    if (this.lastNoticeBySession.get(key)?.notice === notice) {
       return false;
     }
     this.lastNoticeBySession.set(key, { notice, at: now });
@@ -203,6 +202,9 @@ export class NotificationManager {
       event.type !== "runFailed" &&
       event.type !== "hostUiRequest"
     ) {
+      return false;
+    }
+    if (!this.store.hasSession(event.sessionRef)) {
       return false;
     }
 
@@ -229,7 +231,7 @@ export class NotificationManager {
     if (syncWindow && this.syncWindowTracking()) {
       return;
     }
-    if (!Notification.isSupported()) {
+    if (!canNotify()) {
       this.lastActivelyViewedSession = undefined;
       this.backgroundCandidateSessions = [];
       return;
@@ -254,6 +256,11 @@ export class NotificationManager {
       this.enqueueBackgroundCandidate(previousActivelyViewedSession);
     }
     if (nextActivelyViewedSession) {
+      for (const delivery of this.deliveries) {
+        if (sameSessionRef(delivery.event.sessionRef, nextActivelyViewedSession)) {
+          this.end(delivery);
+        }
+      }
       this.backgroundCandidateSessions = this.backgroundCandidateSessions.filter(
         (candidateSessionRef) => !sameSessionRef(candidateSessionRef, nextActivelyViewedSession),
       );
@@ -266,10 +273,6 @@ export class NotificationManager {
     state: DesktopAppState,
     window: BrowserWindow | null,
   ): Promise<void> {
-    if (!this.notificationPreferencesEnabled(state)) {
-      return;
-    }
-
     this.backgroundCandidateSessions = this.backgroundCandidateSessions.filter(
       (candidateSessionRef) => {
         if (isSessionActivelyViewed(state, candidateSessionRef, window)) {
@@ -278,11 +281,17 @@ export class NotificationManager {
         return Boolean(this.sessionFromLatestState(candidateSessionRef));
       },
     );
+    if (!this.notificationPreferencesEnabled(state)) {
+      return;
+    }
 
-    const nextRunnableCandidate = this.backgroundCandidateSessions.find((candidateSessionRef) => {
-      const candidateSession = this.sessionFromLatestState(candidateSessionRef);
-      return candidateSession?.status === "running";
-    });
+    const runnableCandidate = () =>
+      this.backgroundCandidateSessions.find(
+        (candidateSessionRef) =>
+          this.sessionFromLatestState(candidateSessionRef)?.status === "running" &&
+          this.store.hasSession(candidateSessionRef),
+      );
+    const nextRunnableCandidate = runnableCandidate();
     if (!nextRunnableCandidate) {
       return;
     }
@@ -292,10 +301,20 @@ export class NotificationManager {
     }
 
     this.permissionRequestPending = true;
+    let wanted = true;
     try {
-      await this.notificationPermissionService.ensurePermission();
+      await this.notificationPermissionService.ensurePermission(() => {
+        // When its thread was removed, another one can have moved to the background meanwhile.
+        wanted =
+          !this.stopped &&
+          (this.store.hasSession(nextRunnableCandidate) || runnableCandidate() !== undefined) &&
+          this.latestState !== undefined &&
+          this.notificationPreferencesEnabled(this.latestState);
+        return wanted;
+      });
     } finally {
-      this.backgroundCandidateSessions = [];
+      // One that waits here can still become a reason when nothing was asked for it.
+      if (wanted) this.backgroundCandidateSessions = [];
       this.permissionRequestPending = false;
     }
   }
@@ -312,30 +331,72 @@ export class NotificationManager {
   }
 
   private async showNotification(
-    sessionRef: SessionRef,
+    event: SessionDriverEvent,
     title: string,
     body: string,
   ): Promise<void> {
-    this.dismissForSession(sessionRef);
-    await this.logNotification(sessionRef, title, body);
-    if (process.env.PI_APP_TEST_MODE) {
-      return;
+    const delivery: Delivery = { event };
+    this.deliveries.add(delivery);
+    try {
+      if (process.platform === "darwin") {
+        const wasOpen = this.isOpenQuestion(event);
+        // Everything that can change while macOS is asking.
+        const wanted = () =>
+          this.deliveries.has(delivery) &&
+          (!wasOpen || this.isOpenQuestion(event)) &&
+          this.shouldNotify(event);
+        await this.notificationPermissionService
+          .askBeforeNotifying(wanted)
+          .catch((error: unknown) => {
+            console.error("[notification-manager] askBeforeNotifying failed", error);
+          });
+        if (!wanted()) return;
+      }
+      // Nothing is waited for from here until it is on the screen.
+      for (const older of this.deliveries) {
+        if (older === delivery) break;
+        if (sameSessionRef(older.event.sessionRef, event.sessionRef)) this.end(older);
+      }
+      if (!process.env.PI_APP_TEST_MODE) this.present(delivery, title, body);
+    } finally {
+      if (!delivery.shown) this.end(delivery);
     }
+    await this.logNotification(event.sessionRef, title, body);
+  }
+
+  private present(delivery: Delivery, title: string, body: string): void {
     const notification = new Notification({
       title,
       body,
       silent: false,
     });
     notification.on("click", () => {
-      void this.openSession(sessionRef).catch((error: unknown) => {
-        console.error("[notification-manager] openSession failed", error);
-      });
+      const { sessionRef } = delivery.event;
+      // A click can come late. The store would open another thread in place of a removed one.
+      if (!this.store.hasSession(sessionRef)) return;
+      this.openSession(sessionRef)
+        .then(() => this.end(delivery))
+        .catch((error: unknown) => {
+          console.error("[notification-manager] openSession failed", error);
+        });
     });
     notification.on("close", () => {
-      this.activeBySession.delete(sessionKey(sessionRef));
+      this.deliveries.delete(delivery);
     });
-    this.activeBySession.set(sessionKey(sessionRef), notification);
     notification.show();
+    delivery.shown = notification;
+  }
+
+  private end(delivery: Delivery): void {
+    this.deliveries.delete(delivery);
+    delivery.shown?.close();
+  }
+
+  private isOpenQuestion(event: SessionDriverEvent): boolean {
+    if (event.type !== "hostUiRequest") return false;
+    const { requestId } = event.request;
+    const ui = this.latestState?.sessionExtensionUiBySession[sessionKey(event.sessionRef)];
+    return ui?.pendingDialogs.some((dialog) => dialog.requestId === requestId) ?? false;
   }
 
   private async logNotification(
@@ -371,14 +432,6 @@ export class NotificationManager {
     }
     window.show();
     window.focus();
-    this.dismissForSession(sessionRef);
-  }
-
-  private dismissForSession(sessionRef: SessionRef): void {
-    const key = sessionKey(sessionRef);
-    const existing = this.activeBySession.get(key);
-    existing?.close();
-    this.activeBySession.delete(key);
   }
 
   private sessionFromLatestState(sessionRef: SessionRef) {

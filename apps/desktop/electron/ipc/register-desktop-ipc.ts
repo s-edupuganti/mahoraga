@@ -823,7 +823,7 @@ export function registerDesktopIpc({
 
   ipcMain.handle(desktopIpc.getNotificationPermissionStatus, (event) => {
     windows.windowForSender(event.sender);
-    return capabilities.notificationPermission()?.getCurrentStatus() ?? Promise.resolve("unknown");
+    return capabilities.notificationPermission()?.refresh() ?? Promise.resolve("unknown");
   });
   ipcMain.handle(desktopIpc.requestNotificationPermission, (event) => {
     windows.windowForSender(event.sender);
