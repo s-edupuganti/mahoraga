@@ -2640,6 +2640,34 @@ for (const route of ["direct", "delegated"]) {
 }
 
 for (const route of ["direct", "delegated"]) {
+  for (const [echo, held] of [
+    ["press #43", false],
+    ["press #42", true],
+  ] as const) {
+    test(`${route} Pi keeps the edge skip visible and checks the exact echo ${echo}`, async () => {
+      const first = "press #43";
+      const next = "click 30 50";
+      const receipt = echo + " (skipped: on the edge of the page's visible area)";
+      const steps = [look, act(first), look, act(next)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        answer: async () => false,
+        freefall: ([line]) => (line === first ? [receipt] : undefined),
+      });
+      try {
+        await pi.session.prompt("Check the next control.");
+        const requests = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+        expect(requests[2]?.text).toContain(receipt);
+        expect(pi.steps.filter((step) => step !== "look")).toEqual(held ? [first] : [first, next]);
+        expect(pi.asked).toEqual(held ? [expect.stringContaining("repeat")] : []);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   for (const [kind, first, retry] of [
     ["split edit", ['type "Dear Sam"'], ['type "Dear "', 'write "Sam"']],
     ["modified edit", ['type "Dear Sam"'], ['type "DEAR sam."']],
@@ -2647,6 +2675,8 @@ for (const route of ["direct", "delegated"]) {
     ["edit after key", ["press a"], ['type "a"']],
     ["edit after letters", ["press a", "press b"], ['type "ab"']],
     ["edit after capital", ["press shift+h", "press i"], ['type "Hi"']],
+    ["edit after shifted space", ["press shift+a+space+b"], ['type "A B"']],
+    ["shifted space after edit", ['type "A B"'], ["press shift+a+space+b"]],
     ["edit after release", ["hold a", "release a", "press b"], ['type "ab"']],
     ["combined edit", ['type "Dear "', 'write "Sam"'], ['type "Dear Sam"']],
     ["combined prefix", ['type "Dear "', 'write "Sam"'], ['type "Dear S"']],

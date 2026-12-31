@@ -25,6 +25,79 @@ function result(call: ReturnType<typeof act>, ...replies: string[]) {
 }
 
 const backgroundRefusal = " (refused: background mode)";
+const edge = " (skipped: on the edge of the page's visible area)";
+
+test("a Drive edge skip retires only the matching element press, never as a success", () => {
+  for (const line of ["press #1", "press #43", "press #99999", "press #100000"]) {
+    const guard = replayGuard();
+    const lost = act("press #7");
+    const skipped = act(line);
+    const check = () => guard.check(undefined, act("click 30 50"), "drive")?.reason;
+    guard.dispatched(lost, "drive");
+    guard.dispatched(skipped, "drive");
+    const receipt = result(skipped, line + edge);
+    expect(confirmedAct([line], receipt, "drive")).toBe(false);
+    guard.received(receipt, "drive");
+    guard.received(receipt, "drive");
+    expect(check()).toContain("unknown");
+    guard.received(result(lost, "press #7 (ok)"), "drive");
+    expect.soft(check(), line).toBeUndefined();
+  }
+});
+
+test("an edge skip requires a single exact Drive receipt and a canonical element press", () => {
+  const key = "press #43";
+  const receipt = key + edge;
+  for (const [line, replies] of [
+    [key, []],
+    [key, [receipt, receipt]],
+    [key, ["press #42" + edge]],
+    [key, [receipt + " (ok)"]],
+    [key, [receipt + "\n"]],
+    [key, [key + " (skipped: offscreen)"]],
+    ...[
+      "press #0",
+      "press #043",
+      "press #100001",
+      "press #４３",
+      "press #43 # note",
+      "press #43 ",
+      "press #43\n",
+      "press  #43",
+      "key #43",
+      "click #43",
+      "click 30 50",
+      "press return",
+    ].map((line) => [line, [line + edge]] as const),
+  ] as const) {
+    const guard = replayGuard();
+    const call = act(line);
+    guard.dispatched(call, "drive");
+    guard.received(result(call, ...replies), "drive");
+    expect.soft(guard.check(undefined, act(line), "drive")?.reason, line).toContain("unknown");
+  }
+  const guard = replayGuard();
+  const call = act(key);
+  guard.dispatched(call, "drive");
+  guard.received(
+    { ...result(call), content: [{ type: "image", data: receipt, mimeType: "image/jpeg" }] },
+    "drive",
+  );
+  expect(guard.check(undefined, act(key), "drive")?.reason).toContain("unknown");
+  for (const mode of ["background", "guide", "dry-run", undefined] as const) {
+    for (const [start, finish] of [
+      [mode, mode],
+      [mode, "drive"],
+      ["drive", mode],
+    ] as const) {
+      const guard = replayGuard();
+      const call = act(key);
+      guard.dispatched(call, start);
+      guard.received(result(call, receipt), finish);
+      expect(guard.check(undefined, act("click 30 50"), "drive")?.reason).toContain("unknown");
+    }
+  }
+});
 
 test("a literal Background shortcut refusal retires only its own attempted press", () => {
   for (const line of [
@@ -94,27 +167,31 @@ test("ambiguous Background refusals never settle replay", () => {
   }
 });
 
-test("a Background refusal requires the same single act, input, call and parent", () => {
-  const key = "press cmd+tab";
-  for (const fault of ["batch", "error", "call", "parent", "tool", "copy", "changed"]) {
-    const guard = replayGuard();
-    const call = { ...act(key), parentToolCallId: "outer" };
-    if (fault === "batch") call.input.lines.push("wait 100");
-    guard.dispatched(call, "background");
-    const echo = fault === "changed" ? "press cmd+space" : key;
-    if (fault === "changed") call.input.lines[0] = echo;
-    const receipt = result(call, echo + backgroundRefusal);
-    if (fault === "error") receipt.isError = true;
-    if (fault === "call") receipt.toolCallId = "other";
-    if (fault === "tool") receipt.toolName = freefallToolName("point");
-    if (fault === "copy") receipt.input = { lines: [key] };
-    guard.received(
-      { ...receipt, parentToolCallId: fault === "parent" ? "other" : "outer" },
-      "background",
-    );
-    expect.soft(guard.check(undefined, act(key), "drive")?.reason, fault).toContain("unknown");
-  }
-});
+for (const [mode, key, alternate, status] of [
+  ["background", "press cmd+tab", "press cmd+space", backgroundRefusal],
+  ["drive", "press #43", "press #42", edge],
+] as const) {
+  test(`a ${mode} refusal requires the same single act, input, call and parent`, () => {
+    for (const fault of ["batch", "error", "call", "parent", "tool", "copy", "changed"]) {
+      const guard = replayGuard();
+      const call = { ...act(key), parentToolCallId: "outer" };
+      if (fault === "batch") call.input.lines.push("wait 100");
+      guard.dispatched(call, mode);
+      const echo = fault === "changed" ? alternate : key;
+      if (fault === "changed") call.input.lines[0] = echo;
+      const receipt = result(call, echo + status);
+      if (fault === "error") receipt.isError = true;
+      if (fault === "call") receipt.toolCallId = "other";
+      if (fault === "tool") receipt.toolName = freefallToolName("point");
+      if (fault === "copy") receipt.input = { lines: [key] };
+      guard.received(
+        { ...receipt, parentToolCallId: fault === "parent" ? "other" : "outer" },
+        mode,
+      );
+      expect.soft(guard.check(undefined, act(key), "drive")?.reason, fault).toContain("unknown");
+    }
+  });
+}
 
 test("a standalone window receipt for an element releases the hold on unrelated clicks", () => {
   for (const [line, echo] of [
@@ -695,6 +772,29 @@ test("a combined retry compares contiguous edits that can share a field", () => 
   }
 });
 
+test("shifted spaces join equivalent edits in both directions until the receipt arrives", () => {
+  for (const keys of [
+    ["press shift+a+space+b"],
+    ["keypress rightshift+a+spacebar+b"],
+    ["key ⇧+a", "press shift+space", "press shift+b"],
+    ["press a", "hotkey rightshift+spacebar", "press b"],
+  ]) {
+    const typed = ['type "A B"'];
+    for (const [first, second] of [
+      [keys, typed],
+      [typed, keys],
+    ] as const) {
+      const guard = replayGuard();
+      const lost = act(...first);
+      const check = () => guard.check(undefined, act(...second), "drive")?.reason;
+      guard.dispatched(lost, "drive");
+      expect.soft(check(), first.join()).toContain("unknown");
+      guard.received(result(lost, ...first.map((line) => line + " (ok)")), "drive");
+      expect.soft(check(), first.join()).toBeUndefined();
+    }
+  }
+});
+
 test("navigation within one chord separates the printable edits on each side", () => {
   for (const [line, held, unrelated] of [
     ["press a+b+tab", ["ab"], ["ba"]],
@@ -704,6 +804,11 @@ test("navigation within one chord separates the printable edits on each side", (
     ["keypress a+spacebar+b+home+c+slash+d", ["a b", "c/d"], ["a bc/d"]],
     ["press a+b+rightshift+tab+c+d", ["AB", "CD"], ["ABCD"]],
     ["press shift+a+b+1+c+d", ["AB", "CD"], ["AB1CD", "ABCD"]],
+    ["press shift+a+space+b+tab+c+space+d", ["A B", "C D"], ["ABCD", "BC"]],
+    ["press shift+a+b+space+c+d", ["AB", "CD", "AB CD"], ["BC", "AC"]],
+    ["press shift+a+space+1+b", [], ["A B", "A 1B"]],
+    ["press shift+a+slash+b", [], ["A B", "A/B"]],
+    ["press option+shift+a+space+b", [], ["A B"]],
     ["press a+b+command+tab+c+d", [], ["ab", "cd"]],
     ["press control+a+b+tab", [], ["ab"]],
     ["press option+a+b+tab", [], ["ab"]],

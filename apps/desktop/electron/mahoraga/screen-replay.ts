@@ -167,20 +167,30 @@ function actLines(event: ToolCallEvent | ToolResultEvent): string[] | undefined 
   if (lines?.every((line): line is string => typeof line === "string")) return lines;
 }
 
-// Freefall 0.4.0 refuses these Background shortcuts before sending the
-// press. It can still release held keys, so retire only this one claim.
-function refusedShortcut(lines: readonly string[], event: ToolResultEvent) {
+// Freefall 0.4.0 refuses these presses before dispatch. It can still
+// release held keys, so retire only this one claim, never a whole batch.
+function refusedPress(lines: readonly string[], event: ToolResultEvent, mode?: ScreenMode) {
   const [line] = lines;
   const [reply] = event.content;
+  if (
+    lines.length !== 1 ||
+    !line ||
+    event.isError !== false ||
+    event.content.length !== 1 ||
+    reply?.type !== "text"
+  )
+    return false;
+  if (mode === "drive")
+    return (
+      /^press #(?:[1-9]\d{0,4}|100000)$/.test(line) &&
+      reply.text === `${line} (skipped: on the edge of the page's visible area)`
+    );
   return (
-    lines.length === 1 &&
+    mode === "background" &&
     (line === "press cmd+tab" ||
       line === "press cmd+shift+tab" ||
       line === "press cmd+space" ||
       line === "press cmd+option+space") &&
-    event.isError === false &&
-    event.content.length === 1 &&
-    reply?.type === "text" &&
     reply.text === `${line} (refused: background mode)`
   );
 }
@@ -514,9 +524,10 @@ export function replayGuard() {
     return keys;
   }
 
-  function claims(lines: readonly string[], retry: boolean) {
+  function claims(lines: readonly string[], retry: boolean, joinShiftSpace = false) {
     let pointer = false;
-    // Keep at most four readings per contiguous edit. The two possible
+    let shiftedSpace = false;
+    // Keep at most four readings per contiguous edit per pass. The two possible
     // element echoes are independent of the Plus key's fallback to Equal.
     // Apply each interpretation across the batch, never branch per line.
     const edits: { field: number | undefined; forms: string[] }[] = [];
@@ -624,7 +635,10 @@ export function replayGuard() {
           if (main === "=" || main === "+") keys.push(...whole(main === "=" ? "+" : "="));
           if (main !== "space") keys.push("edit:layout");
           if (key !== main) keys.push("edit:modified");
-          if (key === main || /^shift\+[a-z]$/.test(key)) printable.set(key, glyph);
+          if (key === "shift+space") {
+            shiftedSpace = true;
+            if (joinShiftSpace) printable.set(key, glyph);
+          } else if (key === main || /^shift\+[a-z]$/.test(key)) printable.set(key, glyph);
         }
         if (verb === "hold") {
           // The controller sends no second key-down until a release.
@@ -668,7 +682,7 @@ export function replayGuard() {
       // A lost drag or scroll cannot be located reliably from a later picture.
       return [digest(verb)];
     });
-    return { keys, pointer };
+    return { keys, pointer, shiftedSpace };
   }
   return {
     current,
@@ -749,7 +763,12 @@ export function replayGuard() {
       }
       const lines = actLines(event);
       if (!lines) return;
-      const { keys: actions, pointer } = claims(lines, false);
+      const { keys, pointer, shiftedSpace } = claims(lines, false);
+      // Shift+Space can insert a space. Keep both the joined edit and the
+      // existing runs on either side, with at most one extra pass per batch.
+      const actions = shiftedSpace
+        ? [...new Set([...keys, ...claims(lines, false, true).keys])]
+        : keys;
       if (!actions.length) return;
       for (const key of actions) uncertain.set(key, (uncertain.get(key) ?? 0) + 1);
       const reserved = mode === "guide" || mode === "dry-run" ? next : undefined;
@@ -838,7 +857,7 @@ export function replayGuard() {
       const matchingMode = call.mode === mode ? mode : undefined;
       const notSent =
         (matchingMode === "drive" && !event.isError && deniedBeforeTyping(lines, event.content)) ||
-        (matchingMode === "background" && refusedShortcut(lines, event));
+        refusedPress(lines, event, matchingMode);
       if (call.pointer) {
         if (!settledPointer(lines, event, matchingMode)) return;
       } else if (!notSent && !confirmedAct(lines, event, matchingMode)) return;
