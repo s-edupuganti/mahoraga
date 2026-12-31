@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type JSHandle, type Page } from "@playwright/test";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
 import {
@@ -62,8 +62,8 @@ async function ownBar(harness: DesktopHarness, thread: string) {
   await expect.poll(() => ownBars(harness).length).toBe(1);
   const page = ownBars(harness)[0]!;
   await expect(page.getByTestId("screen-bar")).toContainText(thread);
-  const id = await (await harness.electronApp.browserWindow(page)).evaluate((window) => window.id);
-  return { page, id };
+  const window: JSHandle<{ readonly id: number }> = await harness.electronApp.browserWindow(page);
+  return { page, id: await window.evaluate(({ id }) => id) };
 }
 
 const statusOf = async (page: Page, thread: string) =>
