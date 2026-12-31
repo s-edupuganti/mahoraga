@@ -209,7 +209,7 @@ export interface DesktopIpcCapabilities {
   readonly screenSetup: ScreenSetupCapability;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
-  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor" | "threadIn">;
+  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor" | "stop">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
@@ -1101,18 +1101,17 @@ export function registerDesktopIpc({
   ipcMain.on(desktopIpc.closeWindow, (event) => {
     senderWindow(windows, event).close();
   });
-  // A bar can be a window of its own, which is none of `windows`. These three do nothing for a
-  // window that is no bar, and act only for the thread whose bar it is.
+  // A bar can be a window of its own, which is none of `windows`. The bar itself checks that the
+  // window still is the one the page shows.
   ipcMain.handle(desktopIpc.getScreenBar, (event) =>
     capabilities.screenBar.stateFor(BrowserWindow.fromWebContents(event.sender)),
   );
-  ipcMain.on(desktopIpc.leaveScreenBar, (event) => {
-    capabilities.screenBar.leave(BrowserWindow.fromWebContents(event.sender));
+  ipcMain.on(desktopIpc.leaveScreenBar, (event, id: unknown) => {
+    capabilities.screenBar.leave(BrowserWindow.fromWebContents(event.sender), id);
   });
-  ipcMain.handle(desktopIpc.stopScreenBar, async (event) => {
-    const thread = capabilities.screenBar.threadIn(BrowserWindow.fromWebContents(event.sender));
-    if (thread) await owners.conversation.cancelCurrentRun(thread);
-  });
+  ipcMain.handle(desktopIpc.stopScreenBar, (event, id: unknown) =>
+    capabilities.screenBar.stop(BrowserWindow.fromWebContents(event.sender), id),
+  );
   ipcMain.handle(desktopIpc.getStoppedScreenStep, (event) => {
     windows.windowForSender(event.sender);
     return capabilities.stoppedScreen.callId();

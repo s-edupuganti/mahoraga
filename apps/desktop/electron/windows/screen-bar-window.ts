@@ -12,6 +12,8 @@ export function openScreenBarWindow(
 ): BrowserWindow {
   const window = new BrowserWindow({
     ...bounds,
+    // On a Mac only a panel shows over other apps in full screen without hiding the Dock icon.
+    ...(process.platform === "darwin" ? { type: "panel" } : {}),
     frame: false,
     resizable: false,
     minimizable: false,

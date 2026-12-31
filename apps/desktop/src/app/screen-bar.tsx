@@ -51,16 +51,19 @@ export function ScreenBarFrame({
       >
         {children}
       </div>
-      {api && bar ? <ScreenBar api={api} words={bar.words} thread={bar.thread} /> : null}
+      {/* A new bar gets new buttons, so a press that began on the one before ends on none. */}
+      {api && bar ? <ScreenBar key={bar.id} api={api} bar={bar} /> : null}
     </>
   );
 }
 
 function ScreenBar({
   api,
-  words,
-  thread,
-}: Pick<ScreenBarState, "words" | "thread"> & { readonly api: PiDesktopApi }) {
+  bar: { id, words, thread, missedStop },
+}: {
+  readonly api: PiDesktopApi;
+  readonly bar: ScreenBarState;
+}) {
   const { t } = useTranslation();
   const threadId = useId();
 
@@ -80,7 +83,7 @@ function ScreenBar({
         type="button"
         className="screen-bar__open"
         title={t("screenBar.open")}
-        onClick={() => api.leaveScreenBar()}
+        onClick={() => api.leaveScreenBar(id)}
       >
         <LoadingWheel />
         <span className="screen-bar__text">
@@ -89,7 +92,13 @@ function ScreenBar({
               {thread}
             </span>
           )}
-          <span className="screen-bar__words">{words ?? t("screenBar.working")}</span>
+          {missedStop ? (
+            <span className="screen-bar__words screen-bar__words--missed" role="alert">
+              {t("screenBar.missedStop")}
+            </span>
+          ) : (
+            <span className="screen-bar__words">{words ?? t("screenBar.working")}</span>
+          )}
         </span>
       </button>
       <button
@@ -97,7 +106,7 @@ function ScreenBar({
         className="screen-bar__stop"
         aria-describedby={threadId}
         onClick={() => {
-          api.stopScreenBar().catch((error: unknown) => {
+          api.stopScreenBar(id).catch((error: unknown) => {
             console.error("[renderer] stopScreenBar failed", error);
           });
         }}

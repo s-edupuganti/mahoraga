@@ -1096,6 +1096,7 @@ app
           hidden: windowTestMode === "background",
         }),
       openThread: async (sessionRef) => notificationManager?.openSession(sessionRef),
+      stopThread: (sessionRef) => store.cancelCurrentRun(sessionRef),
     });
     app.once("before-quit", screenBar.end);
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);

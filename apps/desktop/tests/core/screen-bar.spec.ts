@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { desktopIpc } from "../../contracts/ipc";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
 import {
@@ -467,6 +468,78 @@ test("a thread that no window shows has a small bar of its own, and each Stop st
     expect(await app.actions()).toBe(4);
     await selectSession(app.page, "Hidden thread");
     await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
+  } finally {
+    app.letReply();
+    await app.close();
+  }
+});
+
+test("Stop from a page that still shows an earlier bar stops no other thread, and says so", async () => {
+  test.setTimeout(120_000);
+  const app = await startHidden([LOOK, LIVE, ACT]);
+  const { electronApp } = app.harness;
+  try {
+    await ownBar(app.harness, "Hidden thread");
+    await app.send("Open Calculator.");
+    await app.expectBar();
+    await expect(app.bar).toContainText("Screen thread");
+    // The window goes to the other thread, and its page hears of the new bar only later.
+    const windowId = await electronApp.evaluate(({ BrowserWindow }, channel) => {
+      const window = BrowserWindow.getAllWindows().find(
+        ({ webContents }) => !webContents.getURL().includes("screen-bar.html"),
+      )!;
+      const { webContents } = window;
+      const send = webContents.send.bind(webContents);
+      const late: [string, ...unknown[]][] = [];
+      webContents.send = (...message) => {
+        if (message[0] === channel) late.push(message as [string, ...unknown[]]);
+        else send(...message);
+      };
+      Object.assign(globalThis, {
+        __sendLateBars: () => {
+          webContents.send = send;
+          for (const message of late) send(...message);
+        },
+      });
+      return window.id;
+    }, desktopIpc.screenBarChanged);
+    const hidden = (await getDesktopState(app.page)).workspaces
+      .flatMap(({ id, sessions }) => sessions.map((session) => ({ ...session, workspaceId: id })))
+      .find(({ title }) => title === "Hidden thread")!;
+    await app.page.evaluate((target) => globalThis.window.piApp?.selectSession(target), {
+      workspaceId: hidden.workspaceId,
+      sessionId: hidden.id,
+    });
+    // Now the window is the hidden thread's bar, and the first thread has one of its own.
+    const own = await ownBar(app.harness, "Screen thread");
+    await expect(app.bar).toContainText("Screen thread");
+
+    await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
+    const missed = own.page.getByRole("alert");
+    await expect(missed).toHaveText("Not stopped. Press Stop again.");
+    expect(await statusOf(app.page, "Hidden thread")).toBe("running");
+    expect(await statusOf(app.page, "Screen thread")).toBe("running");
+    await own.page.screenshot({ path: picture("screen-bar-not-stopped") });
+
+    // A late click on the name does not open the other thread's bar either.
+    await app.bar.locator(".screen-bar__open").click();
+    // Nor does a press that began on the old bar and ends on the new one.
+    await app.bar.getByRole("button", { name: "Stop", exact: true }).hover();
+    await app.page.mouse.down();
+    await electronApp.evaluate(() =>
+      (globalThis as unknown as { __sendLateBars: () => void }).__sendLateBars(),
+    );
+    await expect(app.bar).toContainText("Hidden thread");
+    await app.page.mouse.up();
+    expect(await placeOf(app.harness, windowId)).toMatchObject({ onTop: true });
+
+    // Each Stop that shows the bar it belongs to works at once.
+    await own.page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("idle");
+    expect(await statusOf(app.page, "Hidden thread")).toBe("running");
+    await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
+    await app.expectBack();
   } finally {
     app.letReply();
     await app.close();

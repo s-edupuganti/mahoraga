@@ -669,8 +669,8 @@ contextBridge.exposeInMainWorld("piApp", {
   getScreenBar: () => ipcRenderer.invoke(desktopIpc.getScreenBar) as Promise<ScreenBarState | null>,
   onScreenBarChanged: (listener: (state: ScreenBarState | null) => void) =>
     subscribeIpc(desktopIpc.screenBarChanged, listener),
-  leaveScreenBar: () => ipcRenderer.send(desktopIpc.leaveScreenBar),
-  stopScreenBar: () => ipcRenderer.invoke(desktopIpc.stopScreenBar) as Promise<void>,
+  leaveScreenBar: (id: number) => ipcRenderer.send(desktopIpc.leaveScreenBar, id),
+  stopScreenBar: (id: number) => ipcRenderer.invoke(desktopIpc.stopScreenBar, id) as Promise<void>,
   getStoppedScreenStep: () =>
     ipcRenderer.invoke(desktopIpc.getStoppedScreenStep) as Promise<string | null>,
   onStoppedScreenStepChanged: (listener: (callId: string | null) => void) =>

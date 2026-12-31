@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { BrowserWindow, Rectangle } from "electron";
 import { sessionKey, type SessionDriverEvent, type SessionRef } from "@pi-gui/session-driver";
 import type { DesktopAppState } from "../../contracts/desktop-state";
@@ -52,12 +53,16 @@ interface ScreenRun {
   leaving: boolean;
   asking: boolean;
   dismissed: boolean;
+  /** Stops that are on their way. */
+  stops: number;
+  /** A Stop came from an outdated bar and did nothing. */
+  missedStop: boolean;
   /** The last action's words and call; a look at its result does not replace them. */
   words: string | undefined;
   namedCall: string | undefined;
 }
 
-type ActingRun = Readonly<Pick<ScreenRun, "sessionRef" | "words">>;
+type ActingRun = Readonly<Pick<ScreenRun, "sessionRef" | "words" | "missedStop">>;
 
 const isActing = (run: ScreenRun) => run.acted && !run.asking;
 const makesRoom = (run: ScreenRun) => isActing(run) && !run.wentWrong && !run.dismissed;
@@ -76,9 +81,9 @@ const looks = (step: { readonly toolName: string; readonly input: unknown }) =>
 export class ScreenRuns {
   private readonly runs = new Map<string, ScreenRun>();
 
-  /** The runs that use the screen, oldest first. */
+  /** The runs that need a bar, oldest first: those that use the screen or missed a Stop. */
   get acting(): readonly ActingRun[] {
-    return [...this.runs.values()].filter(isActing);
+    return [...this.runs.values()].filter((run) => isActing(run) || run.missedStop);
   }
 
   /** Those of them that want their window small. */
@@ -115,6 +120,8 @@ export class ScreenRuns {
           leaving: false,
           asking: false,
           dismissed: false,
+          stops: 0,
+          missedStop: false,
           words: undefined,
           namedCall: undefined,
         };
@@ -204,7 +211,26 @@ export class ScreenRuns {
   /** The person wants the full window for the rest of this run. */
   dismiss(sessionRef: SessionRef): void {
     const run = this.runs.get(sessionKey(sessionRef));
-    if (run) run.dismissed = true;
+    if (!run) return;
+    run.dismissed = true;
+    run.missedStop = false;
+  }
+
+  /** Returns what to call once the Stop has ended the run or failed. */
+  stopSent(sessionRef: SessionRef): () => void {
+    const run = this.runs.get(sessionKey(sessionRef));
+    if (!run) return () => undefined;
+    run.stops += 1;
+    run.missedStop = false;
+    return () => {
+      run.stops -= 1;
+    };
+  }
+
+  /** Not news for a run that another Stop is ending already. */
+  stopMissed(sessionRef: SessionRef): void {
+    const run = this.runs.get(sessionKey(sessionRef));
+    if (run && run.stops === 0) run.missedStop = true;
   }
 }
 
@@ -216,10 +242,13 @@ export interface ScreenBar {
   /** The app quits: nothing opens or changes any more. */
   end(): void;
   stateFor(window: BrowserWindow | null): ScreenBarState | null;
-  /** The thread whose bar this window is. */
-  threadIn(window: BrowserWindow | null): SessionRef | undefined;
-  /** The person wants to see the thread of this bar. */
-  leave(window: BrowserWindow | null): void;
+  /**
+   * Stops the thread of this bar. When the window is another bar by now, or none, it stops nothing,
+   * and the bar of the thread that was meant says so while its run goes on.
+   */
+  stop(window: BrowserWindow | null, id: unknown): Promise<void>;
+  /** The person wants to see the thread of this bar. Does nothing when the window is another. */
+  leave(window: BrowserWindow | null, id: unknown): void;
 }
 
 interface Bar {
@@ -238,9 +267,12 @@ export function createScreenBar(options: {
   readonly workAreaOf: (bounds?: Rectangle) => Rectangle;
   readonly openOwn: (bounds: Rectangle) => BrowserWindow;
   readonly openThread: (sessionRef: SessionRef) => Promise<void>;
+  readonly stopThread: (sessionRef: SessionRef) => Promise<unknown>;
 }): ScreenBar {
   const runs = new ScreenRuns();
   const bars = new Map<string, Bar>();
+  /** The thread of every bar there has been, by its id. */
+  const threads: SessionRef[] = [];
   let latest: DesktopAppState | undefined;
   let ended = false;
 
@@ -255,24 +287,29 @@ export function createScreenBar(options: {
       .find(({ id }) => id === workspaceId)
       ?.sessions.find(({ id }) => id === sessionId)?.title;
 
-  const freePlace = (area: Rectangle) =>
-    barBounds(
-      area,
-      [...bars.values()].map(({ window }) => window.getBounds()),
-    );
-
-  const setBarBehaviour = (window: BrowserWindow, on: boolean) => {
+  /** A window of its own also shows over full screen: its thread may be nowhere else in sight. */
+  const setBarBehaviour = (window: BrowserWindow, on: boolean, own = false) => {
     window.setAlwaysOnTop(on, "floating");
-    window.setVisibleOnAllWorkspaces(on, { skipTransformProcessType: true });
+    window.setVisibleOnAllWorkspaces(on, {
+      visibleOnFullScreen: own,
+      skipTransformProcessType: true,
+    });
     window.setFullScreenable(!on);
     if (process.platform === "darwin") window.setWindowButtonVisibility(!on);
   };
 
-  const closed = () => update(() => undefined);
+  const refresh = () => update(() => undefined);
 
-  const shrink = ({ sessionRef, words }: ActingRun, window: BrowserWindow) => {
+  const stateOf = ({ sessionRef, words, missedStop }: ActingRun) => ({
+    words,
+    thread: titleOf(sessionRef),
+    missedStop,
+  });
+  const newId = (sessionRef: SessionRef) => threads.push(sessionRef) - 1;
+
+  const shrink = (run: ActingRun, window: BrowserWindow, place: Rectangle) => {
+    const { sessionRef } = run;
     const bounds = window.getBounds();
-    const place = freePlace(options.workAreaOf(bounds));
     const [width = bounds.width, height = bounds.height] = window.getContentSize();
     const zoom = window.webContents.getZoomFactor();
     const minimumSize = window.getMinimumSize();
@@ -281,48 +318,55 @@ export function createScreenBar(options: {
       window,
       own: false,
       remove: () => {
-        window.off("closed", closed);
+        window.off("closed", refresh);
         setBarBehaviour(window, false);
         window.setBounds(reachableBounds(bounds, options.workAreaOf(bounds)));
         window.setMinimumSize(minimumSize[0] ?? 0, minimumSize[1] ?? 0);
         publish(window, null);
       },
-      state: { words, thread: titleOf(sessionRef), width: width / zoom, height: height / zoom },
+      state: {
+        id: newId(sessionRef),
+        ...stateOf(run),
+        width: width / zoom,
+        height: height / zoom,
+      },
     };
     bars.set(sessionKey(sessionRef), bar);
-    window.once("closed", closed);
+    window.once("closed", refresh);
     publish(window, bar.state);
     window.setMinimumSize(0, 0);
     window.setBounds(place);
     setBarBehaviour(window, true);
   };
 
-  const open = ({ sessionRef, words }: ActingRun) => {
-    const window = options.openOwn(freePlace(options.workAreaOf()));
+  const open = (run: ActingRun, place: Rectangle) => {
+    const { sessionRef } = run;
+    const window = options.openOwn(place);
     bars.set(sessionKey(sessionRef), {
       sessionRef,
       window,
       own: true,
       remove: () => {
-        window.off("closed", closed);
+        window.off("closed", refresh);
         window.destroy();
       },
-      state: { words, thread: titleOf(sessionRef), ...SCREEN_BAR_SIZE },
+      state: { id: newId(sessionRef), ...stateOf(run), ...SCREEN_BAR_SIZE },
     });
-    window.once("closed", closed);
-    setBarBehaviour(window, true);
+    window.once("closed", refresh);
+    setBarBehaviour(window, true, true);
   };
 
   /**
    * Where a run's bar belongs: the window that shows its thread, or one of its own when none can
-   * become it. None while its thread is open in full, as the Stop there does the same.
+   * become it. None while its thread is open in full, as the Stop there does the same, unless it
+   * has to say that a Stop did nothing.
    */
   const placeFor = (run: ActingRun, small: boolean): BrowserWindow | "own" | undefined => {
     const showing = options.windowsShowing(run.sessionRef).filter((open) => !open.isDestroyed());
     const current = bars.get(sessionKey(run.sessionRef))?.window;
     if (small && current && showing.includes(current)) return current;
     const inSight = showing.filter((open) => !open.isMinimized());
-    if (!small) return inSight.length > 0 ? undefined : "own";
+    if (!small) return inSight.length > 0 && !run.missedStop ? undefined : "own";
     return inSight.find((open) => !open.isFullScreen()) ?? "own";
   };
 
@@ -363,9 +407,13 @@ export function createScreenBar(options: {
       const places = new Map(
         acting.map((run) => [sessionKey(run.sessionRef), placeFor(run, shown.includes(run))]),
       );
-      // First all that end, so that a window is free, and its place too, before another needs it.
+      // First all that end, so that a window is free before another thread needs it. A thread that
+      // only changes its window keeps its place, so that no other's Stop comes under the pointer.
+      const kept = new Map<string, Rectangle>();
       for (const [key, bar] of bars) {
-        if (places.get(key) === (bar.own ? "own" : bar.window)) continue;
+        const place = places.get(key);
+        if (place === (bar.own ? "own" : bar.window)) continue;
+        if (place) kept.set(key, bar.window.getBounds());
         bars.delete(key);
         bar.remove();
       }
@@ -375,15 +423,22 @@ export function createScreenBar(options: {
         if (!place) continue;
         const bar = bars.get(key);
         if (!bar) {
-          if (place === "own") open(run);
-          else shrink(run, place);
+          const own = place === "own";
+          const taken = [...bars.values()].map(({ window }) => window.getBounds());
+          const bounds =
+            kept.get(key) ??
+            barBounds(options.workAreaOf(own ? undefined : place.getBounds()), [
+              ...taken,
+              ...kept.values(),
+            ]);
+          if (own) open(run, bounds);
+          else shrink(run, place, bounds);
           continue;
         }
-        const { words } = run;
-        const thread = titleOf(run.sessionRef);
-        if (bar.state.words === words && bar.state.thread === thread) continue;
-        bar.state = { ...bar.state, words, thread };
-        publish(bar.window, bar.state);
+        const next = { ...bar.state, ...stateOf(run) };
+        if (isDeepStrictEqual(next, bar.state)) continue;
+        bar.state = next;
+        publish(bar.window, next);
       }
     } catch (error) {
       console.error("[screen-bar] could not update the window", error);
@@ -392,6 +447,11 @@ export function createScreenBar(options: {
 
   const barIn = (window: BrowserWindow | null) =>
     [...bars.values()].find((bar) => bar.window === window);
+  /** Only while the window still is the bar that its page showed when it was pressed. */
+  const pressed = (window: BrowserWindow | null, id: unknown) => {
+    const bar = barIn(window);
+    return bar?.state.id === id ? bar : undefined;
+  };
 
   return {
     sessionEvent: (event) => update(() => runs.sessionEvent(event)),
@@ -399,14 +459,28 @@ export function createScreenBar(options: {
       latest = next;
       update(() => runs.stateChanged(next));
     },
-    windowsChanged: closed,
+    windowsChanged: refresh,
     end: () => {
       ended = true;
     },
     stateFor: (window) => barIn(window)?.state ?? null,
-    threadIn: (window) => barIn(window)?.sessionRef,
-    leave: (window) => {
-      const bar = barIn(window);
+    stop: async (window, id) => {
+      const bar = pressed(window, id);
+      if (!bar) {
+        const meant = typeof id === "number" ? threads[id] : undefined;
+        if (meant) update(() => runs.stopMissed(meant));
+        return;
+      }
+      const done = runs.stopSent(bar.sessionRef);
+      refresh();
+      try {
+        await options.stopThread(bar.sessionRef);
+      } finally {
+        done();
+      }
+    },
+    leave: (window, id) => {
+      const bar = pressed(window, id);
       if (!bar) return;
       update(() => runs.dismiss(bar.sessionRef));
       if (!bar.own) return;

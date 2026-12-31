@@ -59,6 +59,10 @@
   font-size: var(--text-sm);
 }
 
+.screen-bar__words--missed {
+  color: var(--error-ink);
+}
+
 .screen-bar__stop {
   flex: none;
   height: 32px;

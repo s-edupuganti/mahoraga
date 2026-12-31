@@ -744,9 +744,16 @@ export function isCloseFocusedSurfaceShortcut(input: {
 export const drawWindowControlsArgument = "--pi-draw-window-controls";
 
 export interface ScreenBarState {
+  /**
+   * New each time a window becomes a bar. The page sends it back with Stop and with a click on the
+   * name, so that one meant for an earlier bar in the same window never reaches another thread.
+   */
+  readonly id: number;
   readonly words: string | undefined;
   /** The title of the thread that uses the screen. */
   readonly thread: string | undefined;
+  /** A Stop for this thread came from an outdated bar, so it did nothing. */
+  readonly missedStop: boolean;
   readonly width: number;
   readonly height: number;
 }
@@ -1004,9 +1011,10 @@ export interface PiDesktopApi {
   onWindowFocused(listener: () => void): () => void;
   getScreenBar(): Promise<ScreenBarState | null>;
   onScreenBarChanged(listener: (state: ScreenBarState | null) => void): () => void;
-  leaveScreenBar(): void;
-  /** Stops the thread whose bar this window is, and no other. */
-  stopScreenBar(): Promise<void>;
+  /** Shows the thread of the bar with this id, while that is what this window is. */
+  leaveScreenBar(id: number): void;
+  /** Stops the thread of the bar with this id, and no other. */
+  stopScreenBar(id: number): Promise<void>;
   /** The call id of the step that last found Freefall stopped; null while it is not known to be. */
   getStoppedScreenStep(): Promise<string | null>;
   onStoppedScreenStepChanged(listener: (callId: string | null) => void): () => void;
