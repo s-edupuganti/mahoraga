@@ -1072,28 +1072,27 @@ test("quitting an app that is not open ends without an error on a real Mac", asy
 
 test.describe("macOS's own programs", () => {
   // Small scripts stand in for them, so the real Freefall and its settings are never touched. The
-  // clock is the test's own; the scripts are real programs that end only when told or killed.
+  // clock is the test's own. The scripts are real programs, and those that hang end with the
+  // test's folder.
   // The runner's own time limit runs on that clock too, so it has to be longer than ours.
   test.describe.configure({ timeout: 600_000 });
   test.beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
   test.afterEach(() => {
     mock.timers.reset();
     mock.restoreAll();
-    for (const { pid } of ran()) if (isAlive(pid)) process.kill(pid, "SIGKILL");
   });
 
   const YES = "echo 1";
   const NO = "exit 1";
-  const HANGS = "exec sleep 600";
-  const IGNORES_THE_END = "trap '' TERM; exec sleep 600";
+  const HANGS = 'while [ -d "$HERE" ]; do sleep 0.05; done; exit 9';
+  const IGNORES_THE_END = `trap '' TERM; ${HANGS}`;
   const later = (answer: string) => `while [ ! -e "$HERE/go" ]; do sleep 0.02; done; ${answer}`;
   const go = () => writeFile(join(home, "go"), "");
-  /** What was started, in order. */
+  /** What was started, in order. The file is there a moment before its first line. */
   function ran() {
     const file = join(home, "ran");
-    if (!existsSync(file)) return [];
-    const lines = readFileSync(file, "utf8").trim().split("\n");
-    return lines.map((line) => {
+    const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
+    return lines.filter(Boolean).map((line) => {
       const [name = "", pid, what = "", , key = ""] = line.split(" ");
       return { name, pid: Number(pid), what: name === "defaults" ? `${what} ${key}` : name };
     });
@@ -1226,7 +1225,7 @@ test.describe("macOS's own programs", () => {
   }
 
   test("only pgrep's own no means that Freefall is not open", async () => {
-    const answers = { [YES]: true, [NO]: false };
+    const answers: Record<string, boolean> = { [YES]: true, [NO]: false };
     const odd = ["exit 3", "kill -KILL $$", "exec yes"];
     for (const does of [...Object.keys(answers), ...odd]) {
       const { host, appPath } = await mac({ pgrep: does });
@@ -1260,7 +1259,9 @@ test.describe("macOS's own programs", () => {
   });
 
   test("nothing more is saved after a part that macOS did not confirm", async () => {
-    const { host } = await mac({ defaults: `[ "$1 $3" = "write mode" ] && ${HANGS}\n${YES}` });
+    const { host } = await mac({
+      defaults: `if [ "$1 $3" = "write mode" ]; then ${HANGS}; fi; ${YES}`,
+    });
     const followed = follow(host.choices.save("drive"));
     await until(() => ran().at(-1)?.what === "write mode");
     mock.timers.tick(10_000);
