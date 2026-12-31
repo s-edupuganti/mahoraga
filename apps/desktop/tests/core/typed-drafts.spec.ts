@@ -458,25 +458,32 @@ test("a first message is only in its thread after the app is killed while it ans
   }
 });
 
-test("what is written while a thread is starting is not cleared with it", async () => {
-  const { open } = await mac("written-on");
-  const harness = await open();
-  try {
-    const window = await harness.firstWindow();
-    await openNewThread(window);
-    await fresh(window).fill("Start with this");
-    await fresh(window).evaluate((box: HTMLTextAreaElement) => {
-      document.querySelector<HTMLButtonElement>('[aria-label="Start thread"]')!.click();
-      // Before main can have answered.
-      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-      set.call(box, "Start with this, and one thing more");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await expect(window.getByTestId("composer")).toBeVisible();
-    await expect(window.getByTestId("transcript")).toContainText("Start with this");
-    await openNewThread(window);
-    await expect(fresh(window)).toHaveValue("Start with this, and one thing more");
-  } finally {
-    await harness.close();
-  }
-});
+for (const leaves of [false, true]) {
+  test(`what is written while a thread is starting is kept${leaves ? ", also when the page is left before" : ""}`, async () => {
+    const { open } = await mac("written-on");
+    const harness = await open();
+    try {
+      const window = await harness.firstWindow();
+      await openNewThread(window);
+      await fresh(window).fill("Start with this");
+      await fresh(window).evaluate((box: HTMLTextAreaElement, leaves) => {
+        document.querySelector<HTMLButtonElement>('[aria-label="Start thread"]')!.click();
+        // Before main can have answered.
+        const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+        set.call(box, "Start with this, and one thing more");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        if (leaves)
+          [...document.querySelectorAll<HTMLButtonElement>(".sidebar button")]
+            .find((button) => button.textContent?.trim() === "New thread")!
+            .click();
+      }, leaves);
+      await expect(window.getByTestId("composer")).toBeVisible();
+      await expect(window.getByTestId("transcript")).toContainText("Start with this");
+      await expect(window.getByTestId("transcript")).not.toContainText("one thing more");
+      await openNewThread(window);
+      await expect(fresh(window)).toHaveValue("Start with this, and one thing more");
+    } finally {
+      await harness.close();
+    }
+  });
+}

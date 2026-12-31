@@ -9,7 +9,11 @@ export type NewThreadPage = Omit<StartThreadInput, "draftId"> & {
   readonly attachments: readonly ComposerAttachment[];
 };
 
-const isBlank = (page: NewThreadPage) => !page.prompt.trim() && page.attachments.length === 0;
+type Message = Pick<NewThreadPage, "prompt" | "attachments">;
+
+const isBlank = (page: Message) => !page.prompt.trim() && page.attachments.length === 0;
+const isSame = (one: Message, other: Message) =>
+  one.prompt === other.prompt && one.attachments === other.attachments;
 
 /**
  * Keeps what is on the New thread page until it is sent or cleared. `latest` is read when it is
@@ -24,17 +28,25 @@ export function useNewThreadDraft(
   draftRef.current ??= { id: crypto.randomUUID(), kept: false };
   const latestRef = useRef(latest);
   latestRef.current = latest;
+  /** What a thread is being started with. Only what is written on since then is still a draft. */
+  const startedRef = useRef<Message | undefined>(undefined);
   const unsavedSinceRef = useRef<number | undefined>(undefined);
   const timerRef = useRef<number | undefined>(undefined);
   const savingRef = useRef(new Set<Promise<void>>());
 
   const save = useCallback(() => {
     window.clearTimeout(timerRef.current);
-    const draft = draftRef.current;
-    if (!api || !draft || unsavedSinceRef.current === undefined) return;
+    if (!api || unsavedSinceRef.current === undefined) return;
     const { attachments, ...rest } = latestRef.current();
     if (!rest.rootWorkspaceId) return;
     unsavedSinceRef.current = undefined;
+    if (startedRef.current) {
+      if (isSame(startedRef.current, { ...rest, attachments })) return;
+      // The first one goes once it is sent, and must not take this with it.
+      startedRef.current = undefined;
+      draftRef.current = { id: crypto.randomUUID(), kept: false };
+    }
+    const draft = draftRef.current!;
     const blank = isBlank({ ...rest, attachments });
     if (blank && !draft.kept) return;
     const same = draft.attachments === attachments;
@@ -77,17 +89,28 @@ export function useNewThreadDraft(
   return useMemo(
     () => ({
       save,
-      /** Keeps what is on the page now, whether or not it changed since the last save. */
-      saveAll: () => {
+      /** Returns the id of what a thread is being started with. */
+      start: (sent: Message): string => {
+        if (isSame(sent, latestRef.current())) save();
+        startedRef.current = sent;
+        return draftRef.current!.id;
+      },
+      notStarted: () => {
+        startedRef.current = undefined;
+      },
+      /** Whether the page has more than the thread was started with. If so, that is kept. */
+      keepMore: (): boolean => {
+        if (startedRef.current && isSame(startedRef.current, latestRef.current())) return false;
         unsavedSinceRef.current ??= performance.now();
         save();
+        return true;
       },
-      id: () => draftRef.current!.id,
       isBlank: () => isBlank(latestRef.current()),
       /** What is on the page from now on is another message. */
       startAnother: () => {
         window.clearTimeout(timerRef.current);
         unsavedSinceRef.current = undefined;
+        startedRef.current = undefined;
         draftRef.current = { id: crypto.randomUUID(), kept: false };
       },
       /** A kept message that no window shows. `show` puts it on the page. */

@@ -153,8 +153,6 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       extensionFlagEdits,
     ],
   );
-  const pageRef = useRef(page);
-  pageRef.current = page;
   const draft = useNewThreadDraft(api, page, () => ({ ...page, prompt: promptRef.current }));
 
   const addAttachments = useCallback(
@@ -235,7 +233,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
         .bringBack({ rootWorkspaceId: folder, onlyThere }, (kept, attachmentsUnread) => {
           if (attachmentsUnread) {
             setComposerError(
-              "The pictures and files that were here could not be read. They are still on this Mac.",
+              "The pictures and files that were here could not be read. Add them again if you need them.",
             );
           }
           setRootWorkspaceId(kept.rootWorkspaceId);
@@ -411,10 +409,9 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       modelId: resolvedModelId,
       thinkingLevel: resolvedThinkingLevel,
       ...(Object.keys(extensionFlags).length > 0 ? { extensionFlags } : {}),
-      draftId: draft.id(),
+      draftId: draft.start({ prompt, attachments }),
     };
     startingGenerationRef.current = generation;
-    draft.save();
     void updateSnapshot(setSnapshot, () => api.startThread(input))
       .then((state) => {
         if (surfaceGenerationRef.current !== generation) {
@@ -425,12 +422,8 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
           setComposerError(state.lastError);
           return;
         }
+        if (draft.keepMore()) return;
         draft.startAnother();
-        if (promptRef.current !== prompt || pageRef.current.attachments !== attachments) {
-          // Written on while the thread was starting, so it is not all in there.
-          draft.saveAll();
-          return;
-        }
         setPrompt("");
         setAttachments([]);
         setProvider(undefined);
@@ -444,6 +437,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       })
       .finally(() => {
         if (startingGenerationRef.current === generation) {
+          draft.notStarted();
           startingGenerationRef.current = undefined;
         }
       });
