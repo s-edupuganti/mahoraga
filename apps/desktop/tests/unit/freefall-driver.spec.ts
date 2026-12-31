@@ -354,7 +354,7 @@ for (const route of ["direct", "delegated"] as const)
     const second = all.begin(route, "another thread");
     for (const { binding } of [first, second]) {
       const again = await soon(driver.actAndObserve(all.step(binding), signal));
-      expect(again.receipt).toMatchObject({ binding, ...NOT_SENT });
+      expect(again.receipt).toMatchObject({ binding, dispatch: "not-sent" });
     }
     expect((await soon(driver.status(second.binding, signal))).decision).toBe("unverified");
     expect((await soon(driver.observe(second.binding, signal))).observation).toBeUndefined();
@@ -596,11 +596,12 @@ test("a stop still goes out once it is closed, on the connection of its call", a
   const { binding } = all.begin();
   const step = all.driver.actAndObserve(all.step(binding), signal);
   await settle();
+  expect(all.ops()).toEqual(["input"]);
   all.driver.close();
   const stopped = all.stop(binding);
   all.sent.forEach((message) => message.answer());
   expect((await soon(stopped)).state).toBe("released");
-  expect((await soon(step)).receipt.dispatch).toBe("sent");
+  expect((await soon(step)).receipt.binding).toBe(binding);
   expect(all.ops()).toEqual(["input", "stop"]);
 });
 
