@@ -340,26 +340,39 @@ export function replayGuard() {
     }
   >();
 
+  function folded(value: string) {
+    return value
+      .toUpperCase()
+      .normalize("NFC")
+      .replace(/[\p{White_Space}\u001c-\u001f\p{Sentence_Terminal},;:…]/gu, "");
+  }
+  const part = (s: string) => digest("edit:" + s);
+  function whole(value: string, text = folded(value)) {
+    const keys = [digest("type:" + value.normalize("NFC"))];
+    if (text) keys.push(part(text));
+    return keys;
+  }
+
   // Compare a retry's whole edit with the earlier edit or either end of it.
   // Bound the index, including for a large paste. Longer fragments compare
   // by their first or last 16 scalars. Never index individual characters.
   function typing(value: string, retry: boolean) {
-    const keys = [digest("type:" + value.normalize("NFC"))];
+    const text = folded(value);
+    const keys = whole(value, text);
     if (!value) return keys;
-    const text = value
-      .toUpperCase()
-      .normalize("NFC")
-      .replace(/[\p{White_Space}\u001c-\u001f\p{Sentence_Terminal},;:…]/gu, "");
     const chars = Array.from(text);
     const limit = 16;
-    const part = (s: string) => digest("edit:" + s);
-    if (text) keys.push(part(text));
     if (chars.length > limit) {
       keys.push(digest("start:" + chars.slice(0, limit).join("")));
       keys.push(digest("end:" + chars.slice(-limit).join("")));
     }
     if (retry) {
       if (chars.length < 2) keys.push("edit:split");
+      const glyph = value.normalize("NFC");
+      if (/^.\p{M}*$/u.test(glyph)) {
+        keys.push("edit:modified");
+        if (/\P{ASCII}/u.test(glyph)) keys.push("edit:layout");
+      }
       return keys;
     }
     keys.push("edit:printable");
@@ -376,9 +389,37 @@ export function replayGuard() {
 
   function claims(lines: readonly string[], retry: boolean) {
     let pointer = false;
+    // Within this one batch, index each contiguous run that could edit one
+    // field. Keep both interpretations of element echoes in lockstep, never
+    // a Cartesian product. At most 12 lines, only digests leave this call.
+    const edits: { field: number | undefined; short: string; full: string }[] = [];
+    const held = new Set<string>();
+    function combine(keys: string[], short: string, full = short, field?: number) {
+      const edit = { field, short, full };
+      for (let j = edits.length - 1; j >= 0; j--) {
+        const previous = edits[j]!;
+        if (field !== undefined && previous.field !== undefined && field !== previous.field) break;
+        field ??= previous.field;
+        short = previous.short + short;
+        full = previous.full + full;
+        keys.push(...whole(short));
+        if (full !== short) keys.push(...whole(full));
+      }
+      edits.push(edit);
+    }
+
     const keys = lines.flatMap((line, i) => {
       const command = parseScreenCommandLine(line);
       const { verb, args, display } = command;
+      // A matching key-up adds no text and does not move focus. Only join
+      // across printable holds seen in this batch, never a mouse release.
+      if (verb === "release") {
+        const [key] = physicalKeys(verb, args);
+        if (key && held.delete(key)) return [];
+        if (key === "all") held.clear();
+      }
+      const physical = (verb === "press" && !args.startsWith("#")) || verb === "hold";
+      if (!physical && verb !== "type" && verb !== "wait") edits.length = 0;
       // Always leave a release available, even if its own reply was lost.
       // It neither repeats nor clears the batch's uncertain key down.
       if (display || verb === "release") return [];
@@ -389,16 +430,24 @@ export function replayGuard() {
       }
       if (isClick(verb) || (verb === "press" && args.startsWith("#")))
         return ["click:" + (position(command) ?? "*")];
-      if (verb === "type") return payloads(args).flatMap((value) => typing(value, retry));
+      if (verb === "type") {
+        const values = payloads(args);
+        const keys = values.flatMap((value) => typing(value, retry));
+        const id = /^#(\p{Nd}{1,6})/u.exec(args)?.[1];
+        const field = id ? Number(id.replace(/\p{Nd}/gu, decimalDigit)) : undefined;
+        combine(keys, values[0]!, values[1], field);
+        return keys;
+      }
       if (verb === "open")
         return payloads(args).map((value) =>
           digest("open:" + value.toLowerCase().normalize("NFC")),
         );
       // A drag starts with a mouse down even if the cursor never moves.
       if (verb === "drag") return [digest(verb), "click:" + (pixelPair(args) ?? "*")];
-      if (verb === "press" || verb === "hold") {
+      if (physical) {
         const presses = physicalKeys(verb, args);
-        const keys = presses.map((key) => digest("press:" + key));
+        const distinct = new Set(presses);
+        const keys = [...distinct].map((key) => digest("press:" + key));
         if (verb === "hold" && presses.includes("mouse")) {
           // Only a move immediately before the hold in this batch gives us
           // an intended pixel. A separate call has no reliable cursor position.
@@ -406,13 +455,43 @@ export function replayGuard() {
           const point = before.verb === "move" ? pixelPair(before.args) : undefined;
           keys.push("click:" + (point ?? "*"));
         }
-        // A physical key doesn't identify the glyph on this keyboard layout.
-        if (
-          retry &&
-          (args.startsWith(",") ||
-            presses.some((key) => /^(?:alt\+)?(?:shift\+)?(?:.|space)$/u.test(key)))
-        )
-          keys.push("edit:printable");
+        let joinable = !retry;
+        for (const key of distinct) {
+          const main = /^(?:alt\+)?(?:shift\+)?(.|space)$/u.exec(key)?.[1];
+          if (!main) {
+            joinable = false;
+            if (args.startsWith(",")) {
+              if (retry) keys.push("edit:printable");
+              else if (!key) keys.push(...whole(","));
+            }
+            continue;
+          }
+          if (retry) {
+            keys.push("edit:printable");
+            break;
+          }
+          // Freefall resolves characters on the active layout, with an ASCII
+          // fallback. Neither that fallback nor an extra Shift/Option layer
+          // establishes the actual glyph. Command and Control are shortcuts.
+          keys.push(...whole(main === "space" ? " " : main));
+          if (main === "=") keys.push(...whole("+"));
+          if (main !== "space") keys.push("edit:layout");
+          if (key !== main) {
+            if (!/^shift\+[a-z]$/.test(key)) joinable = false;
+            keys.push("edit:modified");
+          }
+        }
+        if (joinable) {
+          if (verb === "hold") held.add(presses[0]!);
+          // One contribution per line, even for a long list of repeated keys.
+          const text = presses
+            .map((key) => (key === "space" ? " " : key.replace(/^shift\+/, "")))
+            .join("");
+          if (presses.length > 1) keys.push(...whole(text));
+          combine(keys, text);
+        } else {
+          edits.length = 0;
+        }
         return keys;
       }
       // A lost drag or scroll cannot be located reliably from a later picture.

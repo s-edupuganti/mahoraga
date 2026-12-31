@@ -252,3 +252,144 @@ test("a dispatch acknowledgement cannot resolve an older lost reply or release R
     expect(guard.heldBy(call.toolCallId)).toBe(true);
   }
 });
+
+for (const { lost, retry } of [
+  { lost: ["press a"], retry: 'type "a"' },
+  { lost: ['type "Dear "', 'type "Sam"'], retry: 'type "Dear Sam"' },
+]) {
+  test("a typed retry of unresolved " + lost.join(" then ") + " waits for confirmation", () => {
+    const guard = replayGuard();
+    guard.dispatched(act(...lost), "drive");
+    expect(guard.check(undefined, act(retry), "drive")?.reason).toContain("unknown");
+  });
+}
+
+test("unanswered printable keys protect typed retries in either direction", () => {
+  for (const [key, value] of [
+    ["press a", "A"],
+    ["hold a", "a"],
+    ["key shift+s", "S"],
+    ["keypress spacebar", " "],
+    ["press comma", ","],
+    ["press ++", "+"],
+    ["hotkey(⇧+1)", "!"],
+    ["press option+s", "ß"],
+    ["press a", "ф"],
+  ] as const) {
+    const text = 'write #2 "' + value + '"';
+    for (const [issued, retry] of [
+      [key, text],
+      [text, key],
+    ] as const) {
+      const guard = replayGuard();
+      guard.dispatched(act(issued), "drive");
+      expect.soft(guard.check(undefined, act(retry), "drive")?.reason, issued).toContain("unknown");
+    }
+  }
+});
+
+test("physical typing does not merge distinct keys, navigation, shortcuts or unrelated edits", () => {
+  for (const [issued, retry] of [
+    ["press a", 'type "b"'],
+    ["press a", "press b"],
+    ["press a", 'type "another"'],
+    ["hold a", "release a"],
+    ["press option+s", 'type "sample"'],
+    ["press spacebar", 'type "s"'],
+    ["press cmd+s", 'type "s"'],
+    ["press ,+cmd", 'type ","'],
+    ["press ctrl+a", 'type "a"'],
+    ["press tab", 'type "t"'],
+    ["press left", 'type "L"'],
+    ["press #3", 'type "3"'],
+  ] as const) {
+    const guard = replayGuard();
+    guard.dispatched(act(issued), "drive");
+    expect.soft(guard.check(undefined, act(retry), "drive")?.reason, issued).toBeUndefined();
+  }
+});
+
+test("a combined retry compares contiguous edits that can share a field", () => {
+  for (const [lines, retry, held] of [
+    [['type "prefix"', 'type "Dear "', 'write("Sam")', 'type "end"'], "dearSAM.", true],
+    [['type #٣ "Dear "', "wait 100", 'write #03 "Sam"'], "Dear Sam", true],
+    [['type #3 "Dear "', 'type "Sam"'], "Dear Sam", true],
+    [['type "Dear "', 'type #3 "Sam"'], "Dear Sam", true],
+    [['type "x"', 'type "y"', 'type "z"'], "xyz", true],
+    [["press a", "hold b"], "ab", true],
+    [["press a", "key spacebar", "keypress b"], "A b", true],
+    [["press a+b", "key c"], "abc", true],
+    [["press a+b"], "ab", true],
+    [["press shift+h", "press i"], "Hi", true],
+    [["hotkey(⇧+h+i)", "key j"], "hij", true],
+    [["press shift+h", "press i"], "Ho", false],
+    [["press shift+1", "key i"], "1i", false],
+    [["press option+shift+h", "key i"], "Hi", false],
+    [["press cmd+shift+h", "key i"], "Hi", false],
+    [["press ctrl+shift+h", "key i"], "Hi", false],
+    [["press shift+h", "press tab", "key i"], "Hi", false],
+    [["hold a", "release a", "press b"], "ab", true],
+    [["hold a", "wait 20", "release A", "press b"], "ab", true],
+    [["hold a", "release mouse", "press b"], "ab", false],
+    [["hold a", "release c", "press b"], "ab", false],
+    [["hold a", "focus #4", "release a", "press b"], "ab", false],
+    [['type "De"', "wait 100", "press a", "key r"], "dear", true],
+    [["press a", "press b"], "ac", false],
+    [["press a", "press tab", "press b"], "ab", false],
+    [["press a+tab+b"], "ab", false],
+    [["press cmd+a+b"], "ab", false],
+    [["press a", "press ctrl+r", "press b"], "ab", false],
+    [['type "Cafe"', 'type "\u0301!"'], "Café!", true],
+    [['type #3: "Dear " on textfield "Title"', 'type #3 "Sam"'], "Dear Sam", true],
+    [['type #3 "Dear "', 'type #4 "Sam"'], "Dear Sam", false],
+    [['type #3 "Dear "', 'type "Sam"', 'type #4 "Smith"'], "Dear Sam Smith", false],
+    [['type "Dear "', "press tab", 'type "Sam"'], "Dear Sam", false],
+    [['type "Dear "', "focus #4", 'type "Sam"'], "Dear Sam", false],
+    [['type "Dear "', "click 30 50", 'type "Sam"'], "Dear Sam", false],
+    [['type "Dear "', 'type "Sam"'], "Dear Pat", false],
+  ] as const) {
+    const guard = replayGuard();
+    guard.dispatched(act(...lines), "drive");
+    const next = guard.check(undefined, act('type "' + retry + '"'), "drive");
+    expect.soft(Boolean(next?.reason), lines.join(", ")).toBe(held);
+  }
+});
+
+test("a long repeated chord keeps key order without manufacturing every substring", () => {
+  const guard = replayGuard();
+  const chars = "ab".repeat(800);
+  const call = act("press " + chars.split("").join("+"), "press c");
+  guard.dispatched(call, "drive");
+  const retry = (text: string) => guard.check(undefined, act('type "' + text + '"'), "drive");
+  expect(retry(chars + "c")?.reason).toContain("unknown");
+  expect(retry("abab")?.reason).toBeUndefined();
+  guard.received(result(call, ...call.input.lines.map((line) => line + " (ok)")), "drive");
+  expect(retry(chars + "c")?.reason).toBeUndefined();
+});
+
+test("only the complete original acknowledgement retires its related edit claims", () => {
+  for (const [lines, retry] of [
+    [["press a"], 'type "A"'],
+    [["press a", "key b"], 'type "ab"'],
+    [["press shift+h", "press i"], 'type "Hi"'],
+    [["hold a", "release a", "press b"], 'type "ab"'],
+    [['type "Dear "', 'type "Sam"'], 'type "Dear Sam"'],
+  ] as const) {
+    const guard = replayGuard();
+    const first = act(...lines);
+    const again = act(...lines);
+    const replies = lines.map((line) => line + " (ok)");
+    const held = () => guard.check(undefined, act(retry), "drive")?.reason;
+    guard.dispatched(first, "drive");
+    guard.dispatched(again, "drive");
+    guard.received(result(again, ...replies), "drive");
+    expect(held()).toContain("unknown");
+    guard.received(result(first, ...replies), "drive");
+    expect(held()).toBeUndefined();
+    const lost = act(...lines);
+    guard.dispatched(lost, "drive");
+    guard.received(result(lost, ...replies.slice(1)), "drive");
+    guard.received(result(lost, ...replies), "drive");
+    expect(held()).toContain("unknown");
+  }
+});
