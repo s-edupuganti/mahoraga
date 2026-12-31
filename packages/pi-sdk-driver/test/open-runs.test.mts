@@ -306,18 +306,14 @@ await test("a line that cannot be saved is not kept in memory either", async (t)
     manager.appendMessage(user("Do both"));
     manager.appendMessage(assistant(["a", "b"]));
   });
-  const append = SessionManager.prototype.appendMessage;
-  const save = t.mock.method(
-    SessionManager.prototype,
-    "appendMessage",
-    function (this: SessionManager, message: Parameters<typeof append>[0]) {
-      if (save.mock.callCount() === 0) return append.call(this, message);
-      // What Pi does on a full disk: it keeps the entry, and half a line reaches the file.
-      (this as unknown as { fileEntries: unknown[] }).fileEntries.push({ id: "unsaved" });
-      appendFileSync(file, '{"type":"mess');
-      throw new Error("ENOSPC: no space left on device");
-    },
-  );
+  const pi = SessionManager.prototype as unknown as { _persist(entry: unknown): void };
+  const persist = pi._persist;
+  const save = t.mock.method(pi, "_persist", function (this: typeof pi, entry: unknown) {
+    if (save.mock.callCount() === 0) return persist.call(this, entry);
+    // On a full disk half a line reaches the file, and Pi has the whole entry in memory already.
+    appendFileSync(file, '{"type":"mess');
+    throw new Error("ENOSPC: no space left on device");
+  });
   t.mock.method(console, "warn", () => undefined);
   const opened = await runs.settle(file);
   save.mock.restore();
