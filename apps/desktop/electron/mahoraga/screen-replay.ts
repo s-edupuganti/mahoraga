@@ -171,6 +171,21 @@ function actLines(event: ToolCallEvent | ToolResultEvent): string[] | undefined 
   if (lines?.every((line): line is string => typeof line === "string")) return lines;
 }
 
+// Freefall 0.4.0 refuses these Background shortcuts before sending the
+// press. It can still release held keys, so retire only this one claim.
+function refusedShortcut(lines: readonly string[], event: ToolResultEvent) {
+  const [line] = lines;
+  const [reply] = event.content;
+  return (
+    lines.length === 1 &&
+    (line === "press cmd+tab" || line === "press cmd+space") &&
+    event.isError === false &&
+    event.content.length === 1 &&
+    reply?.type === "text" &&
+    reply.text === `${line} (refused: background mode)`
+  );
+}
+
 function printable(text: string) {
   return !/(?! )[\p{C}\p{Z}]/u.test(text);
 }
@@ -714,7 +729,8 @@ export function replayGuard() {
       // Only a whole live acknowledgment is independent of the dispatch mode.
       const matchingMode = call.mode === mode ? mode : undefined;
       const notSent =
-        matchingMode === "drive" && !event.isError && deniedBeforeTyping(lines, event.content);
+        (matchingMode === "drive" && !event.isError && deniedBeforeTyping(lines, event.content)) ||
+        (matchingMode === "background" && refusedShortcut(lines, event));
       if (call.pointer) {
         if (!settledPointer(lines, event, matchingMode)) return;
       } else if (!notSent && !confirmedAct(lines, event, matchingMode)) return;

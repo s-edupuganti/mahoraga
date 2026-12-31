@@ -24,6 +24,84 @@ function result(call: ReturnType<typeof act>, ...replies: string[]) {
   };
 }
 
+const backgroundRefusal = " (refused: background mode)";
+
+test("a literal Background shortcut refusal retires only its own attempted press", () => {
+  for (const line of ["press cmd+space", "press cmd+tab"]) {
+    const guard = replayGuard();
+    const lost = act(line);
+    const refused = act(line);
+    const check = () => guard.check(undefined, act(line), "drive")?.reason;
+    guard.dispatched(lost, "drive");
+    guard.dispatched(refused, "background");
+    const receipt = result(refused, line + backgroundRefusal);
+    expect(confirmedAct([line], receipt, "background")).toBe(false);
+    guard.received(receipt, "background");
+    expect(check()).toContain("unknown");
+    expect(guard.check(undefined, act("release all"), "drive")?.reason).toBeUndefined();
+    guard.received(result(lost, line + " (ok)"), "drive");
+    expect.soft(check(), line).toBeUndefined();
+  }
+});
+
+test("ambiguous Background refusals never settle replay", () => {
+  const key = "press cmd+space";
+  const refusal = key + backgroundRefusal;
+  for (const [line, replies] of [
+    [key, []],
+    [key, [refusal, refusal]],
+    [key, [refusal + " (ok)"]],
+    [key, [refusal + "\n"]],
+    [key, [key + " (denied: background mode)"]],
+    [key, [key + " (skipped: background mode)"]],
+    [key, ["press cmd+tab" + backgroundRefusal]],
+    ...["hotkey cmd+space", "press cmd+space # note", "press cmd+s", "press return"].map(
+      (line) => [line, [line + backgroundRefusal]] as const,
+    ),
+  ] as const) {
+    const guard = replayGuard();
+    const call = act(line);
+    guard.dispatched(call, "background");
+    guard.received(result(call, ...replies), "background");
+    expect.soft(guard.check(undefined, act(line), "drive")?.reason, line).toContain("unknown");
+  }
+  for (const [start, finish] of [
+    ["drive", "background"],
+    ["background", "drive"],
+    [undefined, "background"],
+    ["background", undefined],
+    [undefined, undefined],
+  ] as const) {
+    const guard = replayGuard();
+    const call = act(key);
+    guard.dispatched(call, start);
+    guard.received(result(call, refusal), finish);
+    expect(guard.check(undefined, act(key), "drive")?.reason).toContain("unknown");
+  }
+});
+
+test("a Background refusal requires the same single act, input, call and parent", () => {
+  const key = "press cmd+tab";
+  for (const fault of ["batch", "error", "call", "parent", "tool", "copy", "changed"]) {
+    const guard = replayGuard();
+    const call = { ...act(key), parentToolCallId: "outer" };
+    if (fault === "batch") call.input.lines.push("wait 100");
+    guard.dispatched(call, "background");
+    const echo = fault === "changed" ? "press cmd+space" : key;
+    if (fault === "changed") call.input.lines[0] = echo;
+    const receipt = result(call, echo + backgroundRefusal);
+    if (fault === "error") receipt.isError = true;
+    if (fault === "call") receipt.toolCallId = "other";
+    if (fault === "tool") receipt.toolName = freefallToolName("point");
+    if (fault === "copy") receipt.input = { lines: [key] };
+    guard.received(
+      { ...receipt, parentToolCallId: fault === "parent" ? "other" : "outer" },
+      "background",
+    );
+    expect.soft(guard.check(undefined, act(key), "drive")?.reason, fault).toContain("unknown");
+  }
+});
+
 test("a standalone window receipt for an element releases the hold on unrelated clicks", () => {
   for (const [line, echo] of [
     ["click #2 // choose", "click #2 // choose"],

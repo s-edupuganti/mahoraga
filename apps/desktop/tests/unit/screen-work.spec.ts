@@ -2340,6 +2340,40 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 
+  for (const [line, status, level, question] of [
+    ["press cmd+tab", "refused: background mode", "drive", undefined],
+    ["press cmd+space", "refused: background mode", "drive", undefined],
+    ["press cmd+tab", "denied: background mode", "drive", "repeat"],
+    ["press cmd+tab", "refused: background mode", "act", "needs the drive level"],
+  ] as const) {
+    test(`${route} Pi keeps the Background refusal visible for ${line} (${status}) at ${level}`, async () => {
+      const steps = [look, act(line), look, act(line)];
+      const receipt = `${line} (${status})`;
+      let calls = 0;
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        level,
+        mode: (index) => (index === 1 ? "background" : "drive"),
+        answer: async () => false,
+        freefall: () => (++calls === 1 ? [receipt] : [line + " (ok)"]),
+      });
+      try {
+        await pi.session.prompt("Check the shortcut.");
+        const requests = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+        expect(requests[2]?.text).toContain(receipt);
+        expect(pi.steps.filter((step) => step !== "look")).toEqual(
+          question ? [line] : [line, line],
+        );
+        expect(pi.asked).toEqual(question ? [expect.stringContaining(question)] : []);
+        if (level === "act") expect(pi.asked[0]).not.toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   for (const count of [6, 7]) {
     test(`${route} Pi checks the stroke limit before retiring an all-ok batch of ${count}`, async () => {
       const retry = "press tab";
