@@ -129,10 +129,10 @@ export async function buildScreenHelper({
     "xcrun",
     [
       "swiftc",
-      path.join(desktopDir, "resources", "screen-helper.swift"),
-      "-O",
       "-target",
       `arm64-apple-macosx${await oldestMacOS(app)}`,
+      path.join(desktopDir, "resources", "screen-helper.swift"),
+      "-O",
       "-module-cache-path",
       path.join(nativeDir, "module-cache"),
       "-o",
