@@ -1,0 +1,275 @@
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { mock } from "node:test";
+import { promisify } from "node:util";
+import { expect, test } from "@playwright/test";
+import {
+  inspectFolder,
+  makeFolder,
+  removeFolder,
+  removeQuietFolders,
+} from "../../../../scripts/temporary-folder.mjs";
+
+const exec = promisify(execFile);
+const root = resolve(__dirname, "../../../..");
+const system = process.env.TMPDIR;
+
+// The temporary folder of these tests is one of their own, so that whatever the helper removes, it
+// is something they made. They remove that one themselves.
+let own: string;
+test.beforeEach(async () => {
+  own = await mkdtemp(join(tmpdir(), "clean-up-"));
+  process.env.TMPDIR = own;
+});
+test.afterEach(async () => {
+  mock.restoreAll();
+  syncBuiltinESMExports();
+  if (system === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = system;
+  await rm(own, { recursive: true, force: true });
+});
+
+/** Another program that writes to the folder. */
+const writeFromOutside = (path: string) =>
+  exec(process.execPath, ["-e", `require("fs").appendFileSync(${JSON.stringify(path)}, "more")`]);
+
+test("a folder nobody uses any more is removed with all in it, but not what its links lead to", () => {
+  const folder = makeFolder("done-");
+  mkdirSync(join(folder.path, "deep/er"), { recursive: true });
+  writeFileSync(join(folder.path, "deep/er/file"), "x");
+  const elsewhere = join(own, "elsewhere");
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, "theirs"), "x");
+  symlinkSync(elsewhere, join(folder.path, "link"));
+  removeQuietFolders([folder]);
+  expect(existsSync(folder.path)).toBe(false);
+  expect(readdirSync(elsewhere)).toEqual(["theirs"]);
+});
+
+test.describe("a folder stays", () => {
+  /** What a test does to its folder, and why the folder then stays. `kept` is what must be left. */
+  const cases: Record<string, (path: string) => { why: string; prefix?: string; kept?: string }> = {
+    "when a link has taken its place": (path) => {
+      renameSync(path, join(own, "moved"));
+      symlinkSync(join(own, "moved"), path);
+      return { why: "it is not a folder", kept: join(own, "moved/file") };
+    },
+    "when another folder has taken its place": (path) => {
+      renameSync(path, join(own, "moved"));
+      mkdirSync(path);
+      writeFileSync(join(path, "theirs"), "x");
+      return { why: "it is another folder", kept: join(path, "theirs") };
+    },
+    "when it is on another disk": (path) => {
+      const { lstatSync } = fs;
+      mock.method(fs, "lstatSync", ((at: string, options: { bigint: true }) => {
+        const stats = lstatSync(at, options);
+        if (at === path) stats.dev += 1n;
+        return stats;
+      }) as typeof lstatSync);
+      syncBuiltinESMExports();
+      return { why: "it is another folder" };
+    },
+    "when another disk is mounted in it": (path) => {
+      const { lstatSync } = fs;
+      mock.method(fs, "lstatSync", ((at: string, options: { bigint: true }) => {
+        const stats = lstatSync(at, options);
+        if (at === join(path, "file")) stats.dev += 1n;
+        return stats;
+      }) as typeof lstatSync);
+      syncBuiltinESMExports();
+      return { why: "another disk is mounted in it" };
+    },
+    "when it lies outside the temporary folder": () => {
+      mkdirSync(join(own, "now-this-one"));
+      process.env.TMPDIR = join(own, "now-this-one");
+      return { why: "it is not in the temporary folder" };
+    },
+    "when it does not have the expected name": () => ({
+      why: "it has another name",
+      prefix: "other-",
+    }),
+    "when the name only begins like the expected one": () => ({
+      why: "it has another name",
+      prefix: "mi-",
+    }),
+    "when it is gone": (path) => {
+      renameSync(path, join(own, "moved"));
+      return { why: "ENOENT", kept: join(own, "moved/file") };
+    },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    test(name, () => {
+      const folder = makeFolder("mi-ne-");
+      writeFileSync(join(folder.path, "file"), "x");
+      const before = inspectFolder(folder);
+      expect(before).toHaveProperty("state");
+      const { why, prefix = folder.prefix, kept = join(folder.path, "file") } = change(folder.path);
+      expect(removeFolder({ ...folder, prefix }, before)).toContain(why);
+      // Also when it was like that from the start.
+      removeQuietFolders([{ ...folder, prefix }]);
+      expect(readFileSync(kept, "utf8")).toBe("x");
+    });
+  }
+
+  test("when another process made it", async () => {
+    const script = `process.stdout.write(require("fs").mkdtempSync(${JSON.stringify(join(own, "mine-"))}))`;
+    const { stdout: path } = await exec(process.execPath, ["-e", script]);
+    const folder = { path, prefix: "mine-" };
+    expect(removeFolder(folder, { state: "" })).toBe("it was not made here");
+    removeQuietFolders([folder]);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  test("while something still writes to it: a new file, or more in an old one", async () => {
+    for (const name of ["new", "file"]) {
+      const folder = makeFolder("mine-");
+      writeFileSync(join(folder.path, "file"), "x");
+      const before = inspectFolder(folder);
+      await writeFromOutside(join(folder.path, name));
+      expect(removeFolder(folder, before)).toBe("something still writes to it");
+      expect(readFileSync(join(folder.path, name), "utf8")).toContain("more");
+      // The same once it is quiet.
+      expect(removeFolder(folder, inspectFolder(folder))).toBeUndefined();
+    }
+  });
+
+  test("while a program keeps on writing at the end of the run", async () => {
+    const folder = makeFolder("mine-");
+    const file = join(folder.path, "log");
+    const writer = spawn(process.execPath, [
+      "-e",
+      `const fs = require("fs"); for (;;) fs.appendFileSync(${JSON.stringify(file)}, "more");`,
+    ]);
+    await expect.poll(() => existsSync(file)).toBe(true);
+    removeQuietFolders([folder]);
+    expect(existsSync(file)).toBe(true);
+    writer.kill("SIGKILL");
+    await once(writer, "exit");
+  });
+});
+
+test("a name that leads elsewhere is refused before anything is made", () => {
+  for (const prefix of ["", "-", "../up-", "a/b-", "/abs-", "no-dash", "*-"]) {
+    expect(() => makeFolder(prefix), prefix).toThrow("Not a name for a temporary folder");
+  }
+  expect(readdirSync(own)).toEqual([]);
+});
+
+/** The names of the folders that the helper made and left, without what mkdtemp added. */
+const left = () =>
+  readdirSync(own)
+    .flatMap((name) => /^([a-z]+)-\w{6}$/.exec(name)?.[1] ?? [])
+    .sort();
+const KEEP = { PI_APP_TEST_KEEP_FOLDERS: "1" };
+
+/** Runs small specs with Playwright, in a process of its own. */
+function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) {
+  const specs = join(own, "specs");
+  mkdirSync(specs);
+  const helper = JSON.stringify(join(__dirname, "../helpers/temporary-folder"));
+  const library = JSON.stringify(require.resolve("@playwright/test"));
+  for (const [name, body] of Object.entries(files)) {
+    writeFileSync(
+      join(specs, `${name}.spec.ts`),
+      `import { existsSync, readdirSync, writeFileSync } from "node:fs";
+       import { expect, test } from ${library};
+       import { temporaryFolder } from ${helper};
+       ${body}`,
+    );
+  }
+  writeFileSync(
+    join(specs, "playwright.config.ts"),
+    `export default { testDir: ".", workers: 1, outputDir: "results" };`,
+  );
+  const cli = require.resolve("@playwright/test/cli");
+  const child = spawn(process.execPath, [cli, "test", "-c", specs, "--reporter=line"], {
+    cwd: root,
+    env: { ...process.env, PI_APP_TEST_KEEP_FOLDERS: "", ...env },
+    stdio: "ignore",
+  });
+  return { child, ended: once(child, "exit").then(([code]) => code as number | null) };
+}
+
+const SPECS = {
+  a: `test("passes", () => { writeFileSync(temporaryFolder("passed-") + "/file", "x"); });
+      test("is as it should be", () => { test.fail(); temporaryFolder("expected-"); expect(1).toBe(2); });
+      test("still has the folders of its own file", () => {
+        temporaryFolder("later-");
+        expect(readdirSync(process.env.TMPDIR).some((name) => name.startsWith("passed-"))).toBe(true);
+      });
+      test("fails", () => { writeFileSync(temporaryFolder("failed-") + "/file", "x"); expect(1).toBe(2); });`,
+  b: `test("passes", () => { temporaryFolder("other-"); });`,
+  c: `test("finds those of files that are done gone", async () => {
+        temporaryFolder("one-");
+        await new Promise((done) => setTimeout(done, 150));
+        temporaryFolder("two-");
+        expect(readdirSync(process.env.TMPDIR).filter((name) => /^(passed|other)-/.test(name))).toEqual([]);
+      });`,
+};
+
+test("in Playwright, only the folder of the test that failed is left", async () => {
+  expect(await playwright(SPECS).ended).toBe(1);
+  expect(left()).toEqual(["failed"]);
+});
+
+test("in Playwright, all folders are left when someone wants to look at them", async () => {
+  const { a, b } = SPECS;
+  await playwright({ a, b }, KEEP).ended;
+  expect(left()).toEqual(["expected", "failed", "later", "other", "passed"]);
+});
+
+test("a run that is killed leaves the folder it was using", async () => {
+  const { child, ended } = playwright({
+    a: `test("hangs", async () => {
+          writeFileSync(temporaryFolder("cut-") + "/worker", String(process.pid));
+          await new Promise(() => undefined);
+        });`,
+  });
+  const cut = () => readdirSync(own).find((name) => name.startsWith("cut-"));
+  await expect.poll(() => cut() && existsSync(join(own, cut()!, "worker"))).toBe(true);
+  const worker = Number(readFileSync(join(own, cut()!, "worker"), "utf8"));
+  child.kill("SIGKILL");
+  await ended;
+  const alive = () => {
+    try {
+      return process.kill(worker, 0);
+    } catch {
+      return false;
+    }
+  };
+  await expect.poll(alive, { timeout: 40_000 }).toBe(false);
+  expect(cut()).toBeDefined();
+});
+
+/** Runs one file with `node --test`. */
+async function nodeTest(body: string, env: NodeJS.ProcessEnv = {}) {
+  const file = join(own, "x.test.mjs");
+  const helper = JSON.stringify(join(root, "scripts/temporary-folder.mjs"));
+  writeFileSync(
+    file,
+    `import test from "node:test";
+     import { temporaryFolder } from ${helper};
+     ${body}`,
+  );
+  // A test that itself runs under `node --test` would report to that one.
+  const { NODE_TEST_CONTEXT: _, ...outer } = process.env;
+  const clean = { ...outer, PI_APP_TEST_KEEP_FOLDERS: "", ...env };
+  await exec(process.execPath, ["--test", file], { env: clean }).catch(() => undefined);
+  return left();
+}
+
+test("in node --test, the folders go when the whole file passed", async () => {
+  const good = `test("a", () => { temporaryFolder("first-"); }); test("b", () => { temporaryFolder("second-"); });`;
+  const bad = `${good} test("c", () => { throw new Error("no"); });`;
+  expect(await nodeTest(good)).toEqual([]);
+  expect(await nodeTest(good, KEEP)).toEqual(["first", "second"]);
+  for (const name of readdirSync(own)) rmSync(join(own, name), { recursive: true });
+  expect(await nodeTest(bad)).toEqual(["first", "second"]);
+});
