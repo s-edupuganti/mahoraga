@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { DesktopNotificationPermissionStatus } from "../../contracts/ipc";
-import { requestFromMacOs } from "./macos-notification-request";
+import { isDecision, requestFromMacOs } from "./macos-notification-request";
 
 const execFileAsync = promisify(execFile);
 const TEST_STATUS_ENV = "PI_APP_TEST_NOTIFICATION_PERMISSION_STATUS";
@@ -27,6 +27,10 @@ export class NotificationPermissionService {
   private stopTrackingWindow: (() => void) | undefined;
   private readonly listeners = new Set<(status: DesktopNotificationPermissionStatus) => void>();
   private lastPublishedStatus: DesktopNotificationPermissionStatus = "unknown";
+  /** Looks at the status can overlap. The one that began last counts. */
+  private looks = 0;
+  private newest: { readonly order: number; readonly status: DesktopNotificationPermissionStatus } =
+    { order: 0, status: "unknown" };
   private reconciliationBaselineStatus: DesktopNotificationPermissionStatus | null = null;
   private reconciliationPollTimer: ReturnType<typeof setTimeout> | undefined;
   private reconciliationPollCount = 0;
@@ -36,7 +40,13 @@ export class NotificationPermissionService {
     });
   };
 
-  constructor(private readonly getWindow: () => BrowserWindow | null) {
+  constructor(
+    private readonly getWindow: () => BrowserWindow | null,
+    private readonly macOs = {
+      read: readNotificationPermissionStatus,
+      request: requestNotificationPermissionInternal,
+    },
+  ) {
     app.on("activate", this.handleAppReactivation);
     app.on("browser-window-focus", this.handleAppReactivation);
   }
@@ -90,15 +100,21 @@ export class NotificationPermissionService {
   }
 
   async getCurrentStatus(): Promise<DesktopNotificationPermissionStatus> {
-    const status = await readNotificationPermissionStatus(this.getWindow());
-    this.publish(status);
-    return status;
+    const order = ++this.looks;
+    const status = await this.macOs.read(this.getWindow());
+    // A look that began later has ended already, so this one is out of date.
+    if (order < this.newest.order) return this.newest.status;
+    return this.learn(order, status);
   }
 
   async requestPermission(): Promise<DesktopNotificationPermissionStatus> {
-    const status = await requestNotificationPermissionInternal(this.getWindow());
-    this.publish(status);
-    return status;
+    const order = ++this.looks;
+    const status = await this.macOs.request(this.getWindow());
+    // The person can answer while this waits, and a look since then has seen it.
+    const { newest } = this;
+    if (status === "default" && newest.order > order && isDecision(newest.status))
+      return newest.status;
+    return this.learn(++this.looks, status);
   }
 
   async ensurePermission(): Promise<DesktopNotificationPermissionStatus> {
@@ -171,6 +187,15 @@ export class NotificationPermissionService {
     clearTimeout(this.reconciliationPollTimer);
     this.reconciliationPollTimer = undefined;
     this.reconciliationPollCount = 0;
+  }
+
+  private learn(
+    order: number,
+    status: DesktopNotificationPermissionStatus,
+  ): DesktopNotificationPermissionStatus {
+    this.newest = { order, status };
+    this.publish(status);
+    return status;
   }
 
   private publish(status: DesktopNotificationPermissionStatus): void {

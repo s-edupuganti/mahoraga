@@ -4,6 +4,9 @@ const POLL_MS = 500;
 /** For the whole wait, however slow each read of the status is. */
 const WAIT_MS = 5_000;
 
+export const isDecision = (status: DesktopNotificationPermissionStatus | undefined) =>
+  status === "granted" || status === "denied";
+
 export interface MacOsNotifications {
   /** Asks through the status helper; undefined when there is none. */
   readonly ask: () => Promise<DesktopNotificationPermissionStatus | undefined>;
@@ -29,6 +32,6 @@ export async function requestFromMacOs(
     const status = await Promise.race([over, macOs.status().catch(() => undefined)]);
     if (status === "over") return "default";
     // A status that cannot be read says nothing: the question may still be on the screen.
-    if (status === "granted" || status === "denied") return status;
+    if (isDecision(status)) return status;
   }
 }
