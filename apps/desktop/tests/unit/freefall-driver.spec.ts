@@ -440,6 +440,35 @@ test("a stop for a call that another one followed is not sent, as it would stop 
   expect(all.sent).toEqual([]);
 });
 
+for (const [where, change] of [
+  ["the same connection", undefined],
+  ["a new connection to the same controller", {}],
+  ["another controller", { session: "second" }],
+] as const)
+  test(`a late stop sends nothing to the next call on ${where}, which works on as before`, async () => {
+    const all = assemble();
+    const older = all.begin().binding;
+    const own = change ? all.take(change)[1] : undefined;
+    if (own) all.end("replaced");
+    const { binding } = all.begin();
+    for (const reason of ["stop", "cancelled", "superseded"] as const)
+      expect(await soon(all.stop(older, reason))).toEqual({ binding: older, state: "unknown" });
+    expect(all.sent).toEqual([]);
+
+    const reads = readBoth(all, binding);
+    all.sent.forEach((message) => message.answer());
+    expect(await soon(reads)).toEqual(good(binding));
+    const step = all.driver.actAndObserve(all.step(binding), signal);
+    await settle();
+    all.sent.at(-1)!.answer();
+    expect((await soon(step)).receipt).toMatchObject({ binding, dispatch: "sent" });
+    const stopped = all.stop(binding);
+    all.sent.at(-1)!.answer();
+    expect(await soon(stopped)).toEqual({ binding, state: "released" });
+    expect(all.ops()).toEqual(["status", "observe", "input", "stop"]);
+    if (own) expect(own.written).toEqual(all.ops());
+  });
+
 test("stopping a call while the next one begins leaves the next one alone", async () => {
   const all = assemble();
   const first = all.begin();
