@@ -92,6 +92,20 @@ async function start() {
       expect
         .poll(() => server.requests.some(({ messages }) => messages.at(-1)?.content.includes(name)))
         .toBe(true),
+    /** The run has gone on past this command, so nobody stopped it. */
+    wentOn: (name: string) =>
+      expect
+        .poll(() =>
+          server.requests.some(
+            ({ messages }) =>
+              messages.at(-1)?.role === "tool" &&
+              messages
+                .filter(({ role }) => role === "user")
+                .at(-1)
+                ?.content.includes(`Run ${name}.`),
+          ),
+        )
+        .toBe(true),
     close: async () => {
       await harness.close();
       await server.close();
@@ -227,16 +241,16 @@ test("a Stop in the message box for a run that has ended leaves the next one alo
       params: { prompt: "Run child." },
     });
     await app.runs("child");
-    const child = (await getDesktopState(app.page)).orchestrationChildren[0]!;
-    const childRef = { workspaceId: thread.workspaceId, sessionId: child.childSessionId! };
+    await app.finish("let-child-go");
     await app.stop.click();
     await expect
       .poll(async () => (await getDesktopState(app.page)).lastError)
       .toBe("Not stopped. Press Stop again.");
     expect(await statusOf(app.page, thread)).toBe("running");
-    expect(await statusOf(app.page, childRef)).toBe("running");
+    // The child thread is one of the run that goes on.
+    await app.finish("child");
+    await app.wentOn("child");
     await letNewsGo();
-    await app.finish("let-child-go");
     await expect(app.page.getByText("Not stopped. Press Stop again.")).toBeVisible();
 
     // The Stop that is there now is the one of this run.

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import type { BrowserWindow } from "electron";
+import type { BrowserWindow, WebContents } from "electron";
 import { desktopIpc } from "../../contracts/ipc";
 import { SCREEN_MCP_SERVER_NAME } from "../../contracts/mahoraga";
 import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
@@ -888,6 +888,30 @@ test("a window that opens the thread but never loads leaves the thread its bar",
   }
 });
 
+/** No page is told the state of the app, asked for or not, until the returned function is called. */
+async function holdBackState(harness: DesktopHarness) {
+  const { electronApp } = harness;
+  await installIpcInvokeControl(harness, desktopIpc.stateRequest, { mode: "reject" });
+  await electronApp.evaluate(({ app, BrowserWindow }, channel) => {
+    const held = { back: true };
+    const hold = (contents: WebContents) => {
+      const send = contents.send.bind(contents);
+      contents.send = (...message) => {
+        if (!held.back || message[0] !== channel) send(...message);
+      };
+    };
+    for (const { webContents } of BrowserWindow.getAllWindows()) hold(webContents);
+    app.on("web-contents-created", (_event, contents) => hold(contents));
+    Object.assign(globalThis, { __heldState: held });
+  }, desktopIpc.stateChanged);
+  return async () => {
+    await electronApp.evaluate(() => {
+      (globalThis as unknown as { __heldState: { back: boolean } }).__heldState.back = false;
+    });
+    await installIpcInvokeControl(harness, desktopIpc.stateRequest, { mode: "passthrough" });
+  };
+}
+
 test("a window whose app does not come up leaves the thread its bar", async () => {
   test.setTimeout(120_000);
   const app = await start("drive", [LOOK, LIVE, ACT]);
@@ -897,7 +921,7 @@ test("a window whose app does not come up leaves the thread its bar", async () =
     await app.expectBar();
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
     const own = await ownBar(app.harness, "Screen thread");
-    await installIpcInvokeControl(app.harness, desktopIpc.stateRequest, { mode: "reject" });
+    const letStateGo = await holdBackState(app.harness);
     await electronApp.evaluate(({ app: electron }) => electron.emit("activate"));
     await expect.poll(() => electronApp.windows().length).toBe(2);
     const page = electronApp.windows().find((candidate) => candidate !== own.page)!;
@@ -905,7 +929,7 @@ test("a window whose app does not come up leaves the thread its bar", async () =
     // It has asked what bar it is long since, and still has no Stop.
     expect(ownBars(app.harness)).toEqual([own.page]);
 
-    await installIpcInvokeControl(app.harness, desktopIpc.stateRequest, { mode: "passthrough" });
+    await letStateGo();
     await page.getByTestId("hydrate-retry").click();
     await expect(page.getByRole("button", { name: "Stop run", exact: true })).toBeVisible();
     await expect.poll(() => ownBars(app.harness).length).toBe(0);
@@ -960,7 +984,7 @@ const LOST_APPS: readonly (readonly [string, (app: ActingApp) => Promise<void>])
   [
     "that is loaded again and does not come up",
     async ({ harness, page }) => {
-      await installIpcInvokeControl(harness, desktopIpc.stateRequest, { mode: "reject" });
+      await holdBackState(harness);
       await page.reload();
       await expect(page.getByTestId("shell-status-card")).toHaveAttribute("data-status", "failed");
     },
