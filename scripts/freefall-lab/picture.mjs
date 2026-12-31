@@ -61,7 +61,7 @@ function findMarks({ width, height, data }) {
     }
     const [w, h] = [right - left, bottom - top];
     if (Math.min(w, h) >= MIN_MARK_PX && Math.abs(w - h) <= 3 && area > 0.8 * w * h) {
-      marks.push({ x: (left + right) / 2, y: (top + bottom) / 2, size: w });
+      marks.push({ x: (left + right) / 2, y: (top + bottom) / 2, width: w, height: h });
     }
   }
   const byRow = marks.toSorted((one, other) => one.y - other.y);
@@ -71,8 +71,54 @@ function findMarks({ width, height, data }) {
 
 const middleOf = ({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 });
 
-/** Where in the picture a place on the page is. */
-function mapPage(picture, report) {
+function validRect(box) {
+  return (
+    box &&
+    [box.x, box.y, box.width, box.height].every(Number.isFinite) &&
+    box.x >= 0 &&
+    box.y >= 0 &&
+    box.width > 0 &&
+    box.height > 0
+  );
+}
+
+// Both pages pin the same four squares to the viewport. The compact series
+// fixture in the protocol tests has smaller squares and a smaller inset.
+function viewportOf(marks, series) {
+  if (!Array.isArray(marks) || marks.length !== 4 || !Array.from(marks).every(validRect))
+    throw new LabError("The page did not report four valid corners.");
+  const [tl, tr, bl, br] = marks;
+  const compact = series && tl.width === 24;
+  const size = compact ? 24 : 40;
+  const inset = compact ? 4 : 8;
+  if (
+    !marks.every((mark) => mark.width === size && mark.height === size) ||
+    tl.x !== inset ||
+    tl.y !== inset ||
+    tr.x <= inset + size ||
+    tr.y !== inset ||
+    bl.y <= inset + size ||
+    bl.x !== inset ||
+    br.x !== tr.x ||
+    br.y !== bl.y
+  )
+    throw new LabError("The corner marks do not describe the fixture's viewport.");
+  return { x: 0, y: 0, width: tr.x + size + inset, height: bl.y + size + inset };
+}
+
+/** Fit in continuous picture coordinates. Round only when sampling or aiming. */
+function mapPage(picture, report, series = false) {
+  const { width, height, data } = picture ?? {};
+  if (
+    !Number.isSafeInteger(width) ||
+    width <= 0 ||
+    !Number.isSafeInteger(height) ||
+    height <= 0 ||
+    !(data instanceof Uint8Array || data instanceof Uint8ClampedArray) ||
+    data.length !== width * height * 4
+  )
+    throw new LabError("The lab needs a complete RGBA picture.");
+  const page = viewportOf(report?.marks, series);
   const found = findMarks(picture);
   if (found.length !== 4) {
     throw new LabError(
@@ -86,35 +132,80 @@ function mapPage(picture, report) {
     x: found[0].x + (x - marks[0].x) * scaleX,
     y: found[0].y + (y - marks[0].y) * scaleY,
   });
-  const fits = marks.every((mark, index) => {
+  const residuals = marks.map((mark, index) => {
     const at = toPicture(mark);
-    return (
-      Math.abs(at.x - found[index].x) <= MAX_ERROR_PX &&
-      Math.abs(at.y - found[index].y) <= MAX_ERROR_PX &&
-      Math.abs(found[index].size - report.marks[index].width * scaleX) <= MAX_ERROR_PX
-    );
+    return {
+      x: found[index].x - at.x,
+      y: found[index].y - at.y,
+      width: found[index].width - report.marks[index].width * scaleX,
+      height: found[index].height - report.marks[index].height * scaleY,
+    };
   });
-  if (!fits || Math.abs(scaleX / scaleY - 1) > 0.03) {
+  const fits = residuals.every((errors) =>
+    Object.values(errors).every((error) => Math.abs(error) <= MAX_ERROR_PX),
+  );
+  if (!fits || !(scaleX > 0 && scaleY > 0) || Math.abs(scaleX / scaleY - 1) > 0.03) {
     throw new LabError("The page in Freefall's picture does not have the shape the page reports.");
   }
-  return (at) => {
-    const { x, y } = toPicture(at);
+  const project = (box, columns = 1, rows = 1) => {
+    if (!validRect(box) || box.x + box.width > page.width || box.y + box.height > page.height)
+      throw new LabError("The rectangle is invalid or outside the page.");
+    const { x: left, y: top } = toPicture(box);
+    const { x: right, y: bottom } = toPicture({ x: box.x + box.width, y: box.y + box.height });
+    const inside = left >= 0 && right <= width && top >= 0 && bottom <= height;
+    // Each row and column of probes needs at least one picture pixel.
+    if (!inside || !(right - left >= columns && bottom - top >= rows))
+      throw new LabError("The rectangle is clipped or missing from Freefall's picture.");
+    return { left, top, right, bottom };
+  };
+  const at = (point) => {
+    const { x, y } = toPicture(point);
     return { x: Math.floor(x), y: Math.floor(y) };
+  };
+  return {
+    origin: toPicture(page),
+    scaleX,
+    scaleY,
+    residuals,
+    viewport: project(page),
+    at,
+    project,
   };
 }
 
-function hasColor({ width, data }, { x, y }, color) {
+function hasColor({ width, height, data }, { x, y }, color) {
+  // Flattening first would let a horizontal overrun read an adjacent row.
+  if (
+    !Number.isSafeInteger(x) ||
+    !Number.isSafeInteger(y) ||
+    x < 0 ||
+    x >= width ||
+    y < 0 ||
+    y >= height
+  )
+    throw new LabError("The sample is outside Freefall's picture.");
   const from = (y * width + x) * 4;
   return color.every((value, channel) => Math.abs(data[from + channel] - value) <= MAX_COLOR_ERROR);
 }
 
 /** The picture's pixel in the middle of the page's `target`, which is "button" or "input". */
 export function aimAt(picture, report, target) {
-  const at = mapPage(picture, report);
-  return targetCenter(picture, at, report[target], COLORS[target], target);
+  if (target !== "button" && target !== "input") throw new LabError("Unknown lab target.");
+  const fit = mapPage(picture, report);
+  return targetInPicture(picture, fit, report[target], COLORS[target], target).center;
 }
 
-function targetCenter(picture, at, box, color, target) {
+/** Offline geometry only. Residuals are observed minus predicted in picture
+ * pixels, in page corner order. No proof of native identity or permission. */
+export function measureField(picture, report) {
+  const fit = mapPage(picture, report);
+  const { origin, scaleX, scaleY, residuals, viewport } = fit;
+  const { edges: field } = targetInPicture(picture, fit, report.input, COLORS.input, "input");
+  return { origin, scaleX, scaleY, residuals, viewport, field };
+}
+
+function targetInPicture(picture, { at, project }, box, color, target) {
+  const edges = project(box, 2, 2);
   const { x, y, width, height } = box;
   // Freefall's picture shows the mouse pointer, which rests in the middle after a click.
   const clear = [0.25, 0.75].every((right) =>
@@ -123,34 +214,39 @@ function targetCenter(picture, at, box, color, target) {
     ),
   );
   if (!clear) throw new LabError(`Something covers the page's ${target} in Freefall's picture.`);
-  return at(middleOf(box));
+  return { center: at(middleOf(box)), edges };
 }
 
 /** Whether the picture is from after the newest click in `report`, by the page's black or white square. */
 export function showsNewestClick(picture, report) {
-  const point = mapPage(picture, report)(middleOf(report.parity));
+  const { at, project } = mapPage(picture, report);
+  project(report.parity);
+  const point = at(middleOf(report.parity));
   return hasColor(picture, point, report.clicks % 2 === 1 ? [0, 0, 0] : [255, 255, 255]);
 }
 
 /** A 25-cell receipt identifies this tab, action number and actual target, even after
  * two changes that would leave the old fixture's parity square the same colour. */
 export function seriesView(picture, report) {
-  const at = mapPage(picture, report);
+  const fit = mapPage(picture, report, true);
+  fit.project(report.stamp, 25);
   const { x, y, width, height } = report.stamp;
   return {
     matches(count, hit) {
       const code = (report.salt << 9) | (count << 4) | (SERIES_TARGETS.indexOf(hit) + 1);
       for (let bit = 0; bit < 25; bit += 1) {
-        const pixel = at({ x: x + (width * (bit + 0.5)) / 25, y: y + height / 2 });
+        const pixel = fit.at({ x: x + (width * (bit + 0.5)) / 25, y: y + height / 2 });
         if (!hasColor(picture, pixel, code & (1 << bit) ? [0, 0, 0] : [255, 255, 255]))
           return false;
       }
       return true;
     },
     aim(id) {
-      const box = report.targets[id];
+      if (!SERIES_TARGETS.includes(id)) throw new LabError("Unknown series target.");
+      const box = report.targets?.[id];
       const [tl, tr, bl] = report.marks;
       if (
+        !validRect(box) ||
         box.width < 32 ||
         box.height < 32 ||
         box.x < tl.x + tl.width ||
@@ -161,7 +257,7 @@ export function seriesView(picture, report) {
         throw new LabError("The target is outside the usable area. Enlarge the browser.");
       }
       const color = id.startsWith("field") ? COLORS.input : COLORS.button;
-      return targetCenter(picture, at, box, color, id);
+      return targetInPicture(picture, fit, box, color, id).center;
     },
   };
 }
