@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { AgentSession, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -11,18 +10,18 @@ const routes = ["prompt", "extension", "followUp", "steer", "removed"] as const;
 // background requests interactive too. A source tag is never authorization.
 for (const route of routes) {
   test(`Pi request evidence when identical words arrive again via ${route}`, async () => {
-    const home = await mkdtemp(join(tmpdir(), "pi-request-"));
+    const home = test.info().outputPath("pi-request");
     const agentDir = join(home, "agent");
     const cwd = join(home, "project");
     const previous = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     try {
+      await mkdir(home);
       await Promise.all([mkdir(agentDir), mkdir(cwd)]);
       await traceRequests(route, agentDir, cwd);
     } finally {
       if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = previous;
-      await rm(home, { recursive: true, force: true });
     }
   });
 }
