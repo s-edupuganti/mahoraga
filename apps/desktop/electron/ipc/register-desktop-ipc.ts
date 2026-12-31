@@ -818,8 +818,9 @@ export function registerDesktopIpc({
     });
   });
 
+  // A lower level must not wait for what else the app is busy with, such as a new worktree.
   ipcMain.handle(desktopIpc.setPermissionLevel, (event, rawLevel: unknown) =>
-    run(event, () => owners.settings.setPermissionLevel(expectPermissionLevel(rawLevel))),
+    immediate(event, () => owners.settings.setPermissionLevel(expectPermissionLevel(rawLevel))),
   );
 
   ipcMain.handle(desktopIpc.setScreenModel, (event, rawModel: unknown) =>

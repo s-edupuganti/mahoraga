@@ -206,6 +206,9 @@ export interface DesktopAppStoreOptions {
 /** The selected permission level can change, but the extension enforcing it must always load. */
 export const PERMISSION_LEVELS_EXTENSION = "mahoraga-levels";
 
+const LEVEL_NOT_SAVED =
+  "The new permission level counts from now on, but it could not be saved. The old one may be back after a restart.";
+
 export class DesktopAppStore {
   private state = createEmptyDesktopAppState();
   private readonly listeners = new Set<StateListener>();
@@ -1572,8 +1575,25 @@ export class DesktopAppStore {
       lastError: undefined,
       revision: this.state.revision + 1,
     };
-    await this.persistUiState();
-    return this.emit();
+    // Every step is checked against it from here on, so the windows say so before it is saved.
+    this.emit();
+    try {
+      await this.persistUiState();
+    } catch (error) {
+      console.error("[app-store] saving the permission level failed", error);
+      // Not withError, which saves as well before it says anything.
+      const sessionRef = this.selectedSessionRef();
+      if (sessionRef) {
+        this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), LEVEL_NOT_SAVED);
+      }
+      this.state = { ...this.state, lastError: LEVEL_NOT_SAVED };
+      return this.emit();
+    }
+    // Saved again, no thread may go on saying that it was not.
+    const errors = this.sessionState.sessionErrorsBySession;
+    const outdated = [...errors].filter(([, message]) => message === LEVEL_NOT_SAVED);
+    for (const [key] of outdated) errors.delete(key);
+    return outdated.length > 0 ? this.emit() : structuredClone(this.state);
   }
 
   screenModel(): SessionModelSelection | undefined {

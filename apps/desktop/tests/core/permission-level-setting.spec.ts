@@ -10,18 +10,13 @@ import {
   makeWorkspace,
   seedAgentDir,
 } from "../helpers/electron-app";
-import {
-  startScriptedOpenAiServer,
-  type ScriptedChatRequest,
-  type ScriptedReply,
-} from "../helpers/scripted-openai-server";
+import { filesAskedFor, scriptedApp } from "../helpers/scripted-app";
+import type { ScriptedChatRequest, ScriptedReply } from "../helpers/scripted-openai-server";
 
 function scriptAgent(request: ScriptedChatRequest): ScriptedReply {
   if (!request.toolNames.includes("bash")) return { text: "Thread title" };
   const last = request.messages[request.messages.length - 1];
-  const ask =
-    [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "";
-  const file = /Create (\w+\.txt)/.exec(ask)?.[1];
+  const [file] = filesAskedFor(request);
   if (last?.role === "tool") {
     return { text: last.content.includes("said no") ? `Left ${file} alone.` : `Created ${file}.` };
   }
@@ -40,55 +35,11 @@ async function closeSettings(window: Page) {
   await expect(window.getByTestId("settings-surface")).toHaveCount(0);
 }
 
-async function scriptedApp() {
-  const userDataDir = await makeUserDataDir();
-  const agentDir = join(userDataDir, "agent");
-  const workspace = await makeWorkspace("permission-level-setting");
-  const server = await startScriptedOpenAiServer(scriptAgent);
-  await seedAgentDir(agentDir, {
-    withOpenAiAuth: false,
-    withDefaultModel: false,
-    enabledModels: ["scripted-test/scripted"],
-  });
-  await writeFile(
-    join(agentDir, "settings.json"),
-    JSON.stringify({
-      defaultProvider: "scripted-test",
-      defaultModel: "scripted",
-      enabledModels: ["scripted-test/scripted"],
-    }),
-  );
-  await writeFile(
-    join(agentDir, "models.json"),
-    JSON.stringify({
-      providers: {
-        "scripted-test": {
-          baseUrl: server.baseUrl,
-          api: "openai-completions",
-          apiKey: "unused",
-          models: [{ id: "scripted" }],
-        },
-      },
-    }),
-  );
-  const launch = (level?: string) =>
-    launchDesktop(userDataDir, {
-      agentDir,
-      initialWorkspaces: [workspace],
-      scrubProviderEnv: true,
-      testMode: "background",
-      envOverrides: { MAHORAGA_LEVEL: level },
-    });
-  const ask = async (window: Page, file: string) => {
-    const composer = window.getByTestId("composer");
-    await composer.fill(`Create ${file}`);
-    await composer.press("Enter");
-  };
-  return { userDataDir, workspace, server, launch, ask };
-}
-
 test("the Permission levels extension stays on through legacy preferences, direct changes, reload and restart", async () => {
-  const { userDataDir, workspace, server, launch, ask } = await scriptedApp();
+  const { userDataDir, workspace, server, launch, ask } = await scriptedApp(
+    "permission-level-setting",
+    scriptAgent,
+  );
   const statePath = join(userDataDir, "ui-state.json");
   const levelPath = "<inline:mahoraga-levels>";
   await writeFile(
@@ -163,7 +114,10 @@ test("the Permission levels extension stays on through legacy preferences, direc
 
 test("the level chosen in Settings applies to the next step of an open chat and is kept", async () => {
   test.setTimeout(120_000);
-  const { userDataDir, workspace, server, launch, ask } = await scriptedApp();
+  const { userDataDir, workspace, server, launch, ask } = await scriptedApp(
+    "permission-level-setting",
+    scriptAgent,
+  );
   const expectRunsWithoutAsking = async (window: Page, file: string) => {
     await ask(window, file);
     // A step that asked would wait for an answer, so the reply only comes if it did not.
@@ -188,8 +142,7 @@ test("the level chosen in Settings applies to the next step of an open chat and 
         await window.screenshot({ path: test.info().outputPath(`level-${theme}.png`) });
       }
       await expectRunsWithoutAsking(window, "zero.txt");
-      await level.click();
-      const levels = window.getByRole("radiogroup", { name: "Permission level" });
+      const levels = await openGeneralSettings(window);
       await expect(levels.getByRole("radio", { name: "Drive" })).toBeChecked();
       await levels.getByRole("radio", { name: "Look" }).click();
       await closeSettings(window);
