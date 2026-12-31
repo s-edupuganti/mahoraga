@@ -175,6 +175,13 @@ await test("a file that may not be changed is said in plain words, and saved onc
   assert.deepEqual(inFile(file).texts, ["one", "two", "three"]);
 });
 
+/** All of another thread's file. */
+function anotherThread() {
+  const { manager, file } = thread();
+  manager.appendMessage(user("Another thread"));
+  return readFileSync(file, "utf8");
+}
+
 await test("a new thread that got no lease on a full disk is saved while nothing else changed", async (t) => {
   for (const [name, held, change, saved] of [
     ["nothing happened", "nobody", undefined, true],
@@ -187,10 +194,20 @@ await test("a new thread that got no lease on a full disk is saved while nothing
       (file: string) => fs.writeFileSync(file, "x"),
       false,
     ],
+    [
+      "another thread was written into it, and it has its lease",
+      "us",
+      (file: string) => fs.writeFileSync(file, anotherThread()),
+      false,
+    ],
+    [
+      "another thread was added to it, and it has its lease",
+      "us",
+      (file: string) => fs.appendFileSync(file, `\n${anotherThread()}`),
+      false,
+    ],
   ] as const) {
     for (const room of [undefined, 0, 90]) {
-      // While it holds the thread, what others add behind its own part is fine.
-      if (held === "us" && change && room !== undefined) continue;
       await t.test(`${name}, ${room ?? "no file and no"} bytes fit`, (t) => {
         const disk = smallDisk(t);
         let holder: "us" | "nobody" | "other" = "nobody";
@@ -391,6 +408,45 @@ await test("what waited is not saved into a file that changed or was taken over 
     assert.equal(read(file), theirs);
     assert.ok(hasUnsavedEntries(manager), "it does not count as saved");
   });
+});
+
+await test("no file stays open when it cannot be read before a late write", async (t) => {
+  for (const step of ["fstatSync", "readSync"] as const) {
+    await t.test(step, (t) => {
+      const { manager, file } = waitingThread(t);
+      const { openSync, closeSync } = fs;
+      const open = new Set<number>();
+      t.mock.method(fs, "openSync", (...args: Parameters<typeof openSync>) => {
+        const handle = openSync(...args);
+        open.add(handle);
+        return handle;
+      });
+      t.mock.method(fs, "closeSync", (handle: number) => {
+        closeSync(handle);
+        open.delete(handle);
+      });
+      const failed = t.mock.method(fs, step, () => {
+        throw Object.assign(new Error("EIO"), { code: "EIO" });
+      });
+      syncBuiltinESMExports();
+      const before = readFileSync(file, "utf8");
+      for (let time = 0; time < 5; time += 1) {
+        assert.throws(() => manager.appendMessage(user(`more ${time}`)), { code: "EIO" });
+      }
+      assert.equal(open.size, 0);
+      assert.ok(failed.mock.callCount() >= 5);
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      assert.equal(readFileSync(file, "utf8"), before);
+      manager.appendMessage(user("three"));
+      const { texts } = inFile(file);
+      assert.deepEqual(texts.slice(1), [
+        "two",
+        ...[0, 1, 2, 3, 4].map((n) => `more ${n}`),
+        "three",
+      ]);
+    });
+  }
 });
 
 await test("what is saved late never follows what was said since, and one copy at a time can wait", (t) => {

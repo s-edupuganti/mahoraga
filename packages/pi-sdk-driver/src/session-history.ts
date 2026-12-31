@@ -1,5 +1,7 @@
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
   copyFileSync,
   existsSync,
   fsyncSync,
@@ -15,13 +17,19 @@ import {
 import {
   type CustomMessageEntry,
   type FileEntry,
+  migrateSessionEntries,
   type SessionEntry,
   SessionManager,
   type SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
-import { setPiSessionEntries } from "./compat/pi-session-entries.js";
+import { branchPiSessionFrom, setPiSessionEntries } from "./compat/pi-session-entries.js";
 import { cannotGoOn } from "./disk-errors.js";
-import { readSessionFileSchemaVersion, RUNTIME_SCHEMA_VERSION } from "./session-schema.js";
+import {
+  HEADER_BYTES,
+  readSessionFileSchemaVersion,
+  RUNTIME_SCHEMA_VERSION,
+  schemaVersionFromHeaderLine,
+} from "./session-schema.js";
 
 /**
  * Opens threads whose file lost something, for example while the disk was full.
@@ -39,6 +47,8 @@ const STEP_RESULT = "Step result";
 const LOST = "Something here could not be saved, so a message or a step may be missing.";
 const DAMAGED_START =
   "This chat cannot go on, because the start of its file is damaged. The file was left as it is.";
+const WRITTEN_MEANWHILE =
+  "This chat was not opened, because another program was writing to it. Try again.";
 const LOST_UNSURE = `${LOST} It is not certain that what follows belongs right after what comes before.`;
 
 /** What a damaged line still says about an entry that is lost. */
@@ -59,22 +69,19 @@ const ENTRY_START =
 const ENTRY_PLACE = /"id":"([^"\\]+)","parentId":(?:"([^"\\]+)"|null)/;
 const NEWLINE = 10;
 
-/** The thread in this file for reading only, also when nothing can be written. */
-export async function viewSession(file: string): Promise<SessionManager> {
-  // An older file gets its entries' ids here, so they stay the same from then on.
-  await upgradeOlderFile(file).catch((error: unknown) => {
-    console.warn("[pi-sdk-driver] an older session was not brought up to date:", error);
-  });
+/** The thread in this file for reading only. It is in memory, and the file is never written to. */
+export function viewSession(file: string): SessionManager {
   return sessionInMemory(file);
 }
 
 /**
  * The thread in this file for going on with it. New entries are added at the end of the file.
- * Opening can write to it too, so `check` is called right before that. It throws to prevent it.
+ * Opening can write to it too, so `check` is called right before that. It throws unless the caller
+ * holds the file.
  */
-export async function openSession(file: string, check?: () => void): Promise<SessionManager> {
+export async function openSession(file: string, check: () => void): Promise<SessionManager> {
   await upgradeOlderFile(file, check);
-  check?.();
+  check();
   let manager: SessionManager;
   try {
     manager = SessionManager.open(file);
@@ -88,34 +95,43 @@ export async function openSession(file: string, check?: () => void): Promise<Ses
   return manager;
 }
 
-function sessionInMemory(file: string): SessionManager {
+function sessionInMemory(file: string, cwd?: string): SessionManager {
   try {
-    return SessionManager.inMemory(undefined, undefined, readHistory(file).entries);
+    return SessionManager.inMemory(cwd, undefined, historyIn(readFileSync(file)).entries);
   } catch (error) {
     throw cannotGoOn(error);
   }
 }
 
-/** A copy of the whole thread for another folder. */
-export function forkSession(file: string, targetCwd: string): SessionManager {
-  const manager = SessionManager.forkFrom(file, targetCwd);
-  fillGaps(manager, file);
+/**
+ * Copies the thread up to this entry into a new file. The thread's own file is only read, whoever
+ * holds it.
+ */
+export function copySession(
+  file: string,
+  upTo: string,
+  cwd: string,
+  folder: string,
+): SessionManager {
+  const manager = sessionInMemory(file, cwd);
+  branchPiSessionFrom(manager, file, folder);
+  manager.createBranchedSession(upTo);
   return manager;
 }
 
 const filled = new WeakMap<SessionManager, string>();
 
-/** Puts back what Pi left out of an open thread. `source` is the file its entries came from. */
-export function fillGaps(manager: SessionManager, source = manager.getSessionFile()): void {
+/** Puts back what Pi left out of an open thread. */
+export function fillGaps(manager: SessionManager): void {
+  const source = manager.getSessionFile();
   if (!source || !manager.isPersisted() || filled.get(manager) === source) return;
   if (!existsSync(source)) return;
   filled.set(manager, source);
   const header = manager.getHeader();
   if (!header || isWhole(manager, source)) return;
-  const { entries, unreadable } = readHistory(source);
+  const { entries, unreadable } = historyIn(readFileSync(source));
   setPiSessionEntries(manager, [header, ...entries.filter((entry) => entry.type !== "session")]);
-  // A copy for another folder is written from memory, so its own file has everything.
-  if (source === manager.getSessionFile()) unreadableIn.set(manager, unreadable);
+  unreadableIn.set(manager, unreadable);
 }
 
 /** The entries of an open thread that Pi would not find in its file. */
@@ -181,8 +197,9 @@ interface History {
   readonly unreadable: Map<string, SessionEntry>;
 }
 
-function readHistory(file: string): History {
-  const pieces = piecesOf(readFileSync(file));
+function historyIn(bytes: Buffer): History {
+  const pieces = piecesOf(bytes);
+  bringUpToDate(pieces.flatMap((piece) => ("entry" in piece ? [piece.entry] : [])));
   const savedAt = new Map<string, number>();
   const lostAt = new Map<string, { readonly at: number; readonly parentId: string | null }>();
   const unreadable = new Map<string, SessionEntry>();
@@ -419,51 +436,98 @@ function entryIn(text: string): FileEntry | undefined {
 }
 
 /**
+ * Brings the entries of an older file up to date, in memory. Pi gives those of a version 1 file
+ * random ids. Here they come from what is in the file, so they are the same every time it is read.
+ */
+function bringUpToDate(entries: readonly FileEntry[]): void {
+  const header = entries.find((entry) => entry.type === "session");
+  if (!header) return;
+  const version = header.version ?? 1;
+  if (version >= RUNTIME_SCHEMA_VERSION) return;
+  const texts = entries.map((entry) => JSON.stringify(entry));
+  migrateSessionEntries([...entries]);
+  if (version > 1) return;
+  const ids = new Map<string, string>();
+  const used = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    if (entry.type === "session") continue;
+    let id = "";
+    for (let salt = 0; id === "" || used.has(id); salt += 1) {
+      id = createHash("sha256")
+        .update(`${index} ${salt} ${texts[index]}`)
+        .digest("hex")
+        .slice(0, 8);
+    }
+    used.add(id);
+    ids.set(entry.id, id);
+  }
+  const idOf = (id: string) => ids.get(id) ?? id;
+  for (const entry of entries) {
+    if (entry.type === "session") continue;
+    entry.id = idOf(entry.id);
+    entry.parentId = entry.parentId && idOf(entry.parentId);
+    if (entry.type === "compaction") entry.firstKeptEntryId = idOf(entry.firstKeptEntryId);
+  }
+}
+
+/**
  * Pi brings an older file up to date in place, without the lines it cannot read. A full disk or a
  * kill at that moment would lose the thread. So the new file is written next to it and takes its
- * place only when it is whole, and the original stays under a name that Pi does not list.
+ * place only when it is whole, and the original stays under a name that Pi does not list. Only the
+ * holder of the file does this, and only if nobody else has written to it until then.
  */
-async function upgradeOlderFile(file: string, check?: () => void): Promise<void> {
+async function upgradeOlderFile(file: string, check: () => void): Promise<void> {
   const version = await readSessionFileSchemaVersion(file);
   if (version === undefined || version >= RUNTIME_SCHEMA_VERSION) return;
-  check?.();
-  const { entries } = readHistory(file);
-  // Another opening can have done it during the wait. From here on, nothing waits.
-  if (entries[0]?.type !== "session" || (entries[0].version ?? 1) !== version) return;
-  const upgraded = SessionManager.inMemory(undefined, undefined, entries);
-  const next = `${file}.new`;
+  check();
+  // From here on, nothing waits.
+  const source = readFileSync(file);
+  // Another opening can have done it before.
+  const [first = ""] = source.toString("utf8", 0, HEADER_BYTES).split("\n");
+  if (schemaVersionFromHeaderLine(first) !== version) return;
   const { mode, mtimeMs } = statSync(file);
+  const next = `${file}.${randomUUID()}.new`;
+  const original = `${file}.v${version}-${Math.floor(mtimeMs)}`;
+  let made = false;
   try {
-    const handle = openSync(next, "w", mode);
+    const handle = openSync(next, "wx", mode);
     try {
-      for (const entry of [upgraded.getHeader(), ...upgraded.getEntries()]) {
+      for (const entry of historyIn(source).entries) {
         writeFileSync(handle, `${JSON.stringify(entry)}\n`);
       }
       fsyncSync(handle);
     } finally {
       closeSync(handle);
     }
-    keepOriginal(file, `${file}.v${version}-${Math.floor(mtimeMs)}`);
+    made = keepOriginal(file, original);
+    check();
+    if (!readFileSync(file).equals(source)) throw new Error(WRITTEN_MEANWHILE);
     renameSync(next, file);
   } catch (error) {
+    // Its name is random, so it is this attempt's own.
     rmSync(next, { force: true });
+    if (made) rmSync(original, { force: true });
     throw cannotGoOn(error);
   }
 }
 
-/** A second name for the same bytes needs no room. A disk without such names gets a copy. */
-function keepOriginal(file: string, original: string): void {
-  if (existsSync(original)) return;
+/**
+ * A second name for the same bytes needs no room. A disk without such names gets a copy. Says whether
+ * it was made now.
+ */
+function keepOriginal(file: string, original: string): boolean {
+  if (existsSync(original)) return false;
   try {
     linkSync(file, original);
   } catch {
-    const copy = `${original}.new`;
+    const copy = `${original}.${randomUUID()}.new`;
     try {
-      copyFileSync(file, copy);
+      copyFileSync(file, copy, constants.COPYFILE_EXCL);
       renameSync(copy, original);
     } catch (error) {
       rmSync(copy, { force: true });
       throw error;
     }
   }
+  return true;
 }

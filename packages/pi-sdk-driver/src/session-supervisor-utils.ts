@@ -420,6 +420,9 @@ function transcriptFromSources(
     const role = message.role;
     const createdAt = messageCreatedAt(message, fallbackTimestamp);
 
+    // A result belongs to the newest reply. After the next message it belongs to one that is lost.
+    if (role === "user" || role === "assistant") toolIndexByCallId.clear();
+
     if (role === "toolResult") {
       const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt);
       if (parent) {

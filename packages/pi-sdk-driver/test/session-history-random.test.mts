@@ -12,8 +12,11 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages";
 import { convertToLlm, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
-import { openSession, viewSession } from "../dist/session-history.js";
+import { openSession as openHeld, viewSession } from "../dist/session-history.js";
 import { keepUnsavedEntries } from "../dist/session-saving.js";
+
+/** For the one that holds the file. */
+const openSession = (file: string) => openHeld(file, () => undefined);
 
 /**
  * Threads as Pi writes them, damaged at random, opened, gone on with in every way, and opened again.
@@ -209,7 +212,7 @@ await test(`${RUNS} damaged threads open, go on in every way, and open again`, a
 
     try {
       const manager = await openSession(file);
-      assert.deepEqual((await viewSession(file)).getEntries(), manager.getEntries());
+      assert.deepEqual(viewSession(file).getEntries(), manager.getEntries());
       checkOrder(manager.getEntries());
       checkForModel(manager);
       const whole = idsOf(original.getEntries()).filter((id) => !lost.has(id));
@@ -268,7 +271,7 @@ await test(`${RUNS} damaged threads open, go on in every way, and open again`, a
         JSON.parse(JSON.stringify(thread.getBranch(id))) as unknown;
       writeFileSync(file, after.subarray(0, damaged.length + below(after.length - damaged.length)));
       const stopped = await openSession(file);
-      assert.deepEqual((await viewSession(file)).getEntries(), stopped.getEntries());
+      assert.deepEqual(viewSession(file).getEntries(), stopped.getEntries());
       checkOrder(stopped.getEntries());
       checkForModel(stopped);
       for (const id of whole) assert.deepEqual(above(stopped, id), above(manager, id));

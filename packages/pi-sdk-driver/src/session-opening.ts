@@ -11,8 +11,7 @@ const ANOTHER_THREAD =
 
 /**
  * Opens a thread to go on with it. Refuses unless this process holds its lease and the file is that
- * thread's, right before anything is written and again before it is returned: whoever gets it writes
- * to it.
+ * thread's. That is checked at the last moment before anything is written.
  */
 export async function openHeldSession(
   file: string,
@@ -21,9 +20,7 @@ export async function openHeldSession(
 ): Promise<SessionManager> {
   // What an earlier copy could not save belongs before this one reads the file.
   closeOthers(file);
-  const check = () => checkOwner(file, sessionId, self);
-  const opened = await openSession(file, check);
-  check();
+  const opened = await openSession(file, () => checkOwner(file, sessionId, self));
   if (opened.getSessionId() !== sessionId) throw new Error(ANOTHER_THREAD);
   return opened;
 }

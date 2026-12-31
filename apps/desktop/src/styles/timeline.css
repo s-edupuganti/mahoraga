@@ -292,18 +292,10 @@
   overflow-wrap: anywhere;
 }
 
-/* It waits, because a message that was just sent is there a moment before its run is. */
 .timeline-unanswered {
   margin: 8px 0 0;
   color: var(--muted-soft);
   font-size: 13px;
-  animation: timeline-unanswered 0s 1s backwards;
-}
-
-@keyframes timeline-unanswered {
-  from {
-    visibility: hidden;
-  }
 }
 
 .timeline-activity--error {

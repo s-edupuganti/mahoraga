@@ -8,7 +8,12 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver";
-import { UNREPORTED_OUTPUT, withUnreported } from "../dist/unreported-steps.js";
+import {
+  followSteps,
+  stepsUnderWay,
+  UNREPORTED_OUTPUT,
+  withUnreported,
+} from "../dist/unreported-steps.js";
 import { asSent, fullDisk, resultsOf } from "./fixtures/full-disk.mts";
 import { openDriver, threadNames } from "./fixtures/unfinished-threads.mts";
 
@@ -178,6 +183,45 @@ await test("two steps with one ID stay open until both are over", LAUNCH, async 
   assert.equal(after.filter((row) => row.startsWith("same success: ")).length, 2);
 });
 
+await test(
+  "a step whose reply found no room does not run, and does not look as if it did",
+  LAUNCH,
+  async (t) => {
+    const app = openDriver(mkdtempSync(join(tmpdir(), "pi-no-reply-")));
+    const ref = await app.create("two steps");
+    const disk = fullDisk(t, (text) => (text.includes('"stopReason":"toolUse"') ? 0 : undefined));
+    await assert.rejects(app.driver.sendUserMessage(ref, { text: "two steps" }), /no room left/);
+    assert.equal(existsSync(app.file("both.txt")), false);
+    const unknown = ["one", "two"].map((id) => `${id} unclear: ${UNKNOWN}`);
+    assert.deepEqual((await rows(app, ref)).slice(0, 2), unknown);
+    disk.free();
+    await app.driver.closeSession(ref);
+  },
+);
+
+await test("only the steps of the reply itself are followed, each once", () => {
+  const thread = {};
+  const event = (type: string, more: object = {}) =>
+    followSteps({ sessionManager: thread } as never, { type, ...more } as never);
+  const open = () => [...(stepsUnderWay(thread) ?? [])].map(([id, { outcome }]) => [id, !outcome]);
+  event("message_end", { message: reply(["a", "same", "same"]) });
+  event("tool_execution_end", { toolCallId: "a", parentToolCallId: "script" });
+  event("tool_execution_end", { toolCallId: "other" });
+  const all = [
+    ["a", true],
+    ["same", true],
+  ];
+  assert.deepEqual(open(), all, "a step inside a script says nothing about one of the reply");
+  event("tool_execution_end", { toolCallId: "same" });
+  assert.deepEqual(open(), all);
+  event("tool_execution_end", { toolCallId: "same" });
+  assert.deepEqual(open(), [["a", true]], "both are over, and neither has a result of its own");
+  event("tool_execution_end", { toolCallId: "a" });
+  assert.deepEqual(open(), [["a", false]]);
+  event("agent_settled");
+  assert.deepEqual(open(), []);
+});
+
 /** A thread as it was in the middle of its step. */
 async function cutThread() {
   const root = mkdtempSync(join(tmpdir(), "pi-cut-"));
@@ -246,6 +290,21 @@ await test(
       assert.ok(!told.includes(UNKNOWN));
       await app.driver.closeSession(ref);
     });
+    await t.test("but it is of a later step with the same ID that has none", async () => {
+      const { app, ref, file } = await finished();
+      const manager = SessionManager.open(file);
+      const [first] = manager
+        .getEntries()
+        .flatMap((entry) =>
+          entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
+        );
+      manager.appendMessage({ role: "user", content: "Again", timestamp: Date.now() });
+      manager.appendMessage({ ...first!, timestamp: Date.now() });
+      await app.driver.sendUserMessage(ref, { text: "Go on" });
+      const told = resultsOf(app.histories.get("two steps")!).map(({ text }) => text);
+      assert.deepEqual(told, ["(no output)", "(no output)", UNKNOWN, UNKNOWN]);
+      await app.driver.closeSession(ref);
+    });
     await t.test("the thread is damaged, so it is told as text", async () => {
       const { app, ref, file } = await finished();
       const lines = readFileSync(file, "utf8").split("\n");
@@ -255,6 +314,8 @@ await test(
       await app.driver.sendUserMessage(ref, { text: "Go on" });
       const told = asSent(app.histories.get("two steps")!);
       assert.ok(told.includes("Result of the tool bash:"));
+      const steps = (await rows(app, ref)).filter((row) => /^(?:one|two) /.test(row));
+      assert.deepEqual(steps, [`one unclear: ${UNKNOWN}`, "two success: (no output)"]);
       assert.equal(told.split(UNKNOWN).length - 1, 1, "only of the one that is really lost");
       await app.driver.closeSession(ref);
     });
@@ -270,6 +331,88 @@ await test("also in a thread that an extension switches to by itself", LAUNCH, a
   assert.deepEqual(resultsOf(app.histories.get("command")!), [{ id: "command", text: UNKNOWN }]);
   await app.driver.closeSession(ref);
 });
+
+await test(
+  "a later step with the same ID says nothing about the one before it",
+  LAUNCH,
+  async (t) => {
+    for (const [name, lost] of [
+      ["the later reply is lost", true],
+      ["nothing of it is lost", false],
+    ] as const) {
+      await t.test(name, async () => {
+        const { root, ref, file } = await cutThread();
+        const manager = SessionManager.open(file);
+        const asked = manager
+          .getEntries()
+          .flatMap((entry) =>
+            entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
+          )[0]!;
+        manager.appendMessage({ role: "user", content: "Again", timestamp: 1 });
+        // Even within the same moment.
+        const later = manager.appendMessage(asked);
+        manager.appendMessage({
+          role: "toolResult",
+          toolCallId: "command",
+          toolName: "bash",
+          content: [{ type: "text", text: "It ran the second time" }],
+          isError: false,
+          timestamp: 2,
+        });
+        if (lost) {
+          const lines = readFileSync(file, "utf8").split("\n");
+          const at = lines.findIndex((line) => line.includes(`"id":"${later}"`));
+          lines[at] = lines[at]!.slice(0, 150);
+          writeFileSync(file, lines.join("\n"));
+        }
+        const app = openDriver(root);
+        const steps = (await rows(app, ref)).filter((row) => row.startsWith("command "));
+        assert.deepEqual(steps, [
+          `command unclear: ${UNKNOWN}`,
+          "command success: It ran the second time",
+        ]);
+        await app.driver.sendUserMessage(ref, { text: "Go on" });
+        const told = app.histories.get("command")!;
+        const second = lost ? [] : [{ id: "command", text: "It ran the second time" }];
+        assert.deepEqual(resultsOf(told), [{ id: "command", text: UNKNOWN }, ...second]);
+        assert.ok(asSent(told).includes("It ran the second time"));
+        await app.driver.closeSession(ref);
+      });
+    }
+  },
+);
+
+await test(
+  "a damaged thread is whole again too when an extension switches to it by itself",
+  LAUNCH,
+  async () => {
+    const app = openDriver(mkdtempSync(join(tmpdir(), "pi-damaged-")));
+    const ref = await app.create("finished");
+    await app.driver.sendUserMessage(ref, { text: "finished" });
+    const file = (await app.driver.getSessionFilePath(ref))!;
+    await app.driver.closeSession(ref);
+    const lines = readFileSync(file, "utf8").split("\n");
+    const answer = lines.findIndex((line) => line.includes("All done."));
+    const { id } = JSON.parse(lines[answer]!) as { id: string };
+    // What was said after the answer hangs on it, and the answer itself is damaged.
+    const next = { type: "message", id: "next", parentId: id, timestamp: "" };
+    lines.splice(
+      answer,
+      1,
+      lines[answer]!.slice(0, 150),
+      JSON.stringify({ ...next, message: { ...user, content: "Then this", timestamp: 1 } }),
+    );
+    writeFileSync(file, lines.join("\n"));
+    await app.create("finished");
+    await app.switchTo(file);
+    await app.driver.sendUserMessage(ref, { text: "Go on" });
+    const told = asSent(app.histories.get("finished")!);
+    for (const text of ["finished", "Something here could not be saved", "Then this", "Go on"]) {
+      assert.ok(told.includes(text), text);
+    }
+    await app.driver.closeSession(ref);
+  },
+);
 
 await test("also while another copy of the app still runs the step", LAUNCH, async (t) => {
   const { root, ref, file } = await cutThread();

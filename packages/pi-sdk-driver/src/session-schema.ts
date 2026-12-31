@@ -38,7 +38,7 @@ export function buildSessionSchemaInfo(fileSchemaVersion: number | undefined): S
  * A session header is a single small JSON object on the first line; one bounded read covers it
  * without parsing the rest of the file.
  */
-const HEADER_BYTES = 16 * 1024;
+export const HEADER_BYTES = 16 * 1024;
 
 /** Extract the schema version from a parsed session header line. */
 export function schemaVersionFromHeaderLine(line: string): number | undefined {

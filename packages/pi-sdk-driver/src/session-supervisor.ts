@@ -1,5 +1,5 @@
-import { access, realpath, stat, unlink } from "node:fs/promises";
-import { resolve } from "node:path";
+import { access, realpath, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import {
   ModelRegistry,
   ModelRuntime,
@@ -55,7 +55,7 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
-import { forkSession, openSession, viewSession } from "./session-history.js";
+import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession } from "./session-opening.js";
 import { closeSaving, hasUnsavedEntries, saveUnsavedEntries } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
@@ -693,7 +693,7 @@ export class SessionSupervisor {
       throw new Error(`Session ${sessionKey(sessionRef)} has no tracked session file.`);
     }
 
-    const sessionManager = await viewSession(sessionFile);
+    const sessionManager = viewSession(sessionFile);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
@@ -877,28 +877,11 @@ export class SessionSupervisor {
       // Forking before the first user message: start a fresh empty session in the target.
       branchedManager = SessionManager.create(targetWorkspace.path);
       branchedManager.newSession({ parentSession: sourceFile });
-    } else if (sameWorkspace) {
-      const opened = await openSession(sourceFile);
-      const forkedPath = opened.createBranchedSession(targetLeafId);
-      if (!forkedPath) {
-        throw new Error(`Failed to create forked session from ${sessionKey(sourceRef)}.`);
-      }
-      branchedManager = opened;
     } else {
-      const forked = forkSession(sourceFile, targetWorkspace.path);
-      const fullForkPath = forked.getSessionFile();
-      let forkedPath: string | undefined;
-      try {
-        forkedPath = forked.createBranchedSession(targetLeafId);
-        if (!forkedPath) {
-          throw new Error(`Failed to create forked session from ${sessionKey(sourceRef)}.`);
-        }
-      } catch (error) {
-        await removeIntermediateForkSession(fullForkPath, undefined);
-        throw error;
-      }
-      await removeIntermediateForkSession(fullForkPath, forkedPath);
-      branchedManager = forked;
+      const folder = sameWorkspace
+        ? dirname(sourceFile)
+        : SessionManager.create(targetWorkspace.path).getSessionDir();
+      branchedManager = copySession(sourceFile, targetLeafId, targetWorkspace.path, folder);
     }
 
     const forkConfig = deriveSessionConfig(branchedManager);
@@ -3448,22 +3431,6 @@ function findBranchEntryForRenderedMessageIndex(
     branchStartIndex = branchIndex + 1;
   }
   return undefined;
-}
-
-async function removeIntermediateForkSession(
-  sessionFile: string | undefined,
-  keepSessionFile: string | undefined,
-): Promise<void> {
-  if (!sessionFile || (keepSessionFile && resolve(sessionFile) === resolve(keepSessionFile))) {
-    return;
-  }
-  try {
-    await unlink(sessionFile);
-  } catch (error) {
-    if (!isMissingFileError(error)) {
-      throw error;
-    }
-  }
 }
 
 function clampThinkingLevel(level: string, availableLevels: readonly string[]): string {

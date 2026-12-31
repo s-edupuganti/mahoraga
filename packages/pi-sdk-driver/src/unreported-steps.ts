@@ -32,25 +32,32 @@ export const unreportedStepsExtension: ExtensionFactory = (pi) => {
   }));
 };
 
-/** An ID can be used again in a later reply. */
-const stepOf = (id: string, reply: { readonly timestamp: number } | undefined) =>
-  `${reply?.timestamp} ${id}`;
+/** An ID can be used again in a later reply, even within one moment. */
+const stepOf = (id: string, reply: AssistantMessage) => `${reply.timestamp} ${id}`;
+/** For each such step, in the order of the thread, whether it has a result there. */
+type SavedSteps = ReadonlyMap<string, readonly boolean[]>;
 
 /**
  * The steps whose results are in the thread. The model may not see them there: an extension can leave
- * one out, and in a damaged thread it can be told as text.
+ * one out, and in a damaged thread it can be told as text. A result belongs to the newest reply. After
+ * the next message of the person it belongs to a reply that is lost.
  */
-function savedSteps(branch: readonly SessionEntry[]): ReadonlySet<string> {
-  const askedIn = new Map<string, AssistantMessage>();
-  const saved = new Set<string>();
+function savedSteps(branch: readonly SessionEntry[]): SavedSteps {
+  const saved = new Map<string, boolean[]>();
+  let open = new Map<string, () => void>();
   for (const entry of branch) {
     const message = entry.type === "message" ? entry.message : resultInText(entry);
+    if (message?.role === "assistant" || message?.role === "user") open = new Map();
     if (message?.role === "assistant") {
       for (const part of message.content) {
-        if (part.type === "toolCall") askedIn.set(part.id, message);
+        if (part.type !== "toolCall") continue;
+        const steps = saved.get(stepOf(part.id, message)) ?? [];
+        const at = steps.push(false) - 1;
+        saved.set(stepOf(part.id, message), steps);
+        open.set(part.id, () => (steps[at] = true));
       }
     } else if (message?.role === "toolResult") {
-      saved.add(stepOf(message.toolCallId, askedIn.get(message.toolCallId)));
+      open.get(message.toolCallId)?.();
     }
   }
   return saved;
@@ -63,8 +70,9 @@ function savedSteps(branch: readonly SessionEntry[]): ReadonlySet<string> {
  */
 export function withUnreported(
   messages: readonly AgentMessage[],
-  saved: ReadonlySet<string> = new Set(),
+  saved: SavedSteps = new Map(),
 ): AgentMessage[] {
+  const isSaved = inThread(messages, saved);
   const told: AgentMessage[] = [];
   let open: { readonly id: string; readonly name: string }[] = [];
   const close = () => {
@@ -89,19 +97,37 @@ export function withUnreported(
       close();
     }
     told.push(message);
+    if (message.role !== "assistant") continue;
+    const missing = message.content.flatMap((part) =>
+      part.type === "toolCall" && !isSaved(part.id, message) ? [part] : [],
+    );
     // Pi leaves out a reply that was stopped or failed, with its calls. A result would be alone.
-    if (
-      message.role === "assistant" &&
-      message.stopReason !== "aborted" &&
-      message.stopReason !== "error"
-    ) {
-      open = message.content.flatMap((part) =>
-        part.type === "toolCall" && !saved.has(stepOf(part.id, message)) ? [part] : [],
-      );
-    }
+    if (message.stopReason !== "aborted" && message.stopReason !== "error") open = missing;
   }
   close();
   return told;
+}
+
+/**
+ * Finds the steps of a request in the thread. A request can begin later than the thread, so they are
+ * matched from the end. It is asked for each step once, in order.
+ */
+function inThread(messages: readonly AgentMessage[], saved: SavedSteps) {
+  const left = new Map<string, number>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.content) {
+      if (part.type !== "toolCall") continue;
+      const step = stepOf(part.id, message);
+      left.set(step, (left.get(step) ?? 0) + 1);
+    }
+  }
+  return (id: string, reply: AssistantMessage): boolean => {
+    const step = stepOf(id, reply);
+    const fromEnd = left.get(step) ?? 0;
+    left.set(step, fromEnd - 1);
+    return saved.get(step)?.at(-fromEnd) ?? false;
+  };
 }
 
 /** The steps of the newest reply with one ID, which nearly always is a single one. */

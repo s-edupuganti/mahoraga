@@ -64,14 +64,16 @@ export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHold
       const from = fstatSync(handle).size;
       // The last entry decides what is shown of a thread. So what comes late must not follow anything
       // that was said since. Only a line end can be there, from opening the file.
-      if (late || heldBy === "nobody") {
+      // And as long as not even our header is there, nothing tells that the file became this thread's.
+      const headerWaits = waiting[0]?.type === "session";
+      if (late || heldBy === "nobody" || headerWaits) {
         const since = left === "none" ? 0 : left?.size;
         if (since === undefined || readFrom(handle, since).trim() !== "") {
           throw new Error(CHANGED_MEANWHILE);
         }
       }
-      // Before the first entry is there, the header waits too.
-      if (waiting[0]?.type !== "session" && sessionIdIn(handle) !== manager.getSessionId()) {
+      const id = sessionIdIn(handle);
+      if (id !== manager.getSessionId() && !(headerWaits && id === undefined)) {
         throw new Error(CHANGED_MEANWHILE);
       }
       const lines = waiting.map((entry) => `${JSON.stringify(entry)}\n`).join("");
@@ -239,17 +241,21 @@ function openAsLeft(file: string, left: FileState | "none" | undefined): number 
       : cannotSave(error);
   }
   if (left === "none" || left === undefined) return handle;
-  const { size, end } = left;
-  const now = fstatSync(handle);
-  if (
-    now.dev === left.dev &&
-    now.ino === left.ino &&
-    now.size >= size &&
-    bytesOf(handle, size - end.length, end.length).equals(end)
-  )
-    return handle;
-  closeSync(handle);
-  throw new Error(CHANGED_MEANWHILE);
+  try {
+    const { size, end } = left;
+    const now = fstatSync(handle);
+    if (
+      now.dev === left.dev &&
+      now.ino === left.ino &&
+      now.size >= size &&
+      bytesOf(handle, size - end.length, end.length).equals(end)
+    )
+      return handle;
+    throw new Error(CHANGED_MEANWHILE);
+  } catch (error) {
+    closeSync(handle);
+    throw error;
+  }
 }
 
 function withFile<T>(file: string, read: (handle: number) => T): T {

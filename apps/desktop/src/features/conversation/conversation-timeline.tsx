@@ -78,14 +78,16 @@ export function ConversationTimeline({
   platform,
 }: ConversationTimelineProps) {
   const { t } = useTranslation();
-  // Told by the thread itself: it ends with the person's message, and nothing is under way.
+  // Told by the thread itself: it ends with the person's message, and nothing is under way. Only one
+  // that was read from the file has a saved ID, so this is never one that is just being sent.
   const last = transcript.at(-1);
   const unanswered =
     !running &&
     !isTranscriptLoading &&
     !transcriptFailed &&
     last?.kind === "message" &&
-    last.role === "user";
+    last.role === "user" &&
+    last.sourceMessageId !== undefined;
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const annotationSelection = useAnnotationSelection({
     paneRef: surfaceRef,

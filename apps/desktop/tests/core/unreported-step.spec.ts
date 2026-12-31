@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -64,6 +64,7 @@ async function setUp(
   return {
     server,
     workspace,
+    agentDir,
     launch: () =>
       launchDesktop(userDataDir, {
         agentDir,
@@ -88,7 +89,7 @@ test("a command that was running at a normal quit is unclear, for the person and
   // It runs until the test lets it go, whether the app is still there or not.
   const wait = "for i in $(seq 300); do [ -e go.txt ] && break; sleep 0.1; done";
   const COMMAND = `truncate -s 0 old.txt; echo sent >> effect.txt; ${wait}`;
-  const { server, workspace, launch } = await setUp("lost-command", ({ messages }) =>
+  const { server, workspace, agentDir, launch } = await setUp("lost-command", ({ messages }) =>
     messages.at(-1)?.content === "Send it"
       ? { tool: "bash", args: { command: COMMAND } }
       : { text: "I will check first." },
@@ -99,19 +100,8 @@ test("a command that was running at a normal quit is unclear, for the person and
     await createNamedThread(window, "Lost command");
     await window.getByTestId("composer").fill("Send it");
     await window.getByTestId("composer").press("Enter");
-    // The line about a missing answer is not for a message whose run is just beginning.
-    const seen = window.evaluate(async () => {
-      for (const until = Date.now() + 3_000; Date.now() < until;) {
-        const line = document.querySelector("[data-testid=timeline-unanswered]");
-        if (line && getComputedStyle(line).visibility === "visible") return true;
-        await new Promise(requestAnimationFrame);
-      }
-      return false;
-    });
     const effect = join(workspace, "effect.txt");
     await expect.poll(() => existsSync(effect), { timeout: 20_000 }).toBe(true);
-    expect(await seen).toBe(false);
-    await expect(window.getByTestId("timeline-unanswered")).toHaveCount(0);
     await harness.close();
     await writeFile(join(workspace, "go.txt"), "");
 
@@ -136,6 +126,26 @@ test("a command that was running at a normal quit is unclear, for the person and
     const told = server.requests.at(-1)!.messages.filter(({ role }) => role === "tool");
     expect(told.map(({ content }) => content)).toEqual([UNKNOWN]);
     expect(await readFile(effect, "utf8")).toBe("sent\n");
+
+    // When its extensions start slowly, a message stands there for a while before its run begins.
+    await harness.close();
+    await mkdir(join(agentDir, "extensions"), { recursive: true });
+    await writeFile(
+      join(agentDir, "extensions", "slow.ts"),
+      `export default (pi) => {
+        pi.on("session_start", () => new Promise((go) => setTimeout(go, 6_000)));
+      };`,
+    );
+    harness = await launch();
+    window = await harness.firstWindow();
+    await window.getByTestId("composer").fill("And now?");
+    await window.getByTestId("composer").press("Enter");
+    const transcript = window.getByTestId("transcript");
+    await expect(transcript).toContainText("And now?");
+    for (let look = 0; look < 15; look += 1) {
+      expect(await window.getByTestId("timeline-unanswered").count(), `look ${look}`).toBe(0);
+      await window.waitForTimeout(200);
+    }
   } finally {
     await harness.close();
     await server.close();
