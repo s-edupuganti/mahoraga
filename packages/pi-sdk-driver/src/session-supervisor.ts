@@ -1454,6 +1454,37 @@ export class SessionSupervisor {
     }
   }
 
+  /** pi does not have it: it waits in front again, and nothing starts until the person acts. */
+  private async returnQueuedMessage(
+    record: ManagedSessionRecord,
+    message: SessionQueuedMessage,
+  ): Promise<void> {
+    const returned = { ...message, mode: "followUp" as const };
+    let waits = false;
+    await this.queueStep(record, async (session) => {
+      waits = true;
+      record.queuedStartFailed = true;
+      record.queuedMessages = [
+        returned,
+        ...record.queuedMessages.filter((other) => other !== message),
+      ];
+      await this.fillPiQueue(record, session);
+    });
+    // The step is skipped when the session closed.
+    if (!waits) return;
+    // What pi told of its start is still on its way, and shows the queue without it.
+    await record.eventQueue;
+    record.updatedAt = nowIso();
+    await this.tryPersistSnapshot(record);
+    await this.emit(record, {
+      type: "queuedMessageReturned",
+      sessionRef: record.ref,
+      timestamp: record.updatedAt,
+      message: returned,
+    });
+    await this.emit(record, sessionUpdatedEvent(record));
+  }
+
   /**
    * pi reads its queue only during a turn and empties it before the turn settles, so a message
    * queued after that (the app still showed the turn running) waits for a turn nobody starts.
@@ -1525,37 +1556,6 @@ export class SessionSupervisor {
         // A message queued as the started turn ended is now the next one's.
         if (started || record.queuedStartRecheck) this.startQueuedMessageWhenIdle(record);
       });
-  }
-
-  /** pi does not have it: it waits in front again, and nothing starts until the person acts. */
-  private async returnQueuedMessage(
-    record: ManagedSessionRecord,
-    message: SessionQueuedMessage,
-  ): Promise<void> {
-    const returned = { ...message, mode: "followUp" as const };
-    let waits = false;
-    await this.queueStep(record, async (session) => {
-      waits = true;
-      record.queuedStartFailed = true;
-      record.queuedMessages = [
-        returned,
-        ...record.queuedMessages.filter((other) => other !== message),
-      ];
-      await this.fillPiQueue(record, session);
-    });
-    // The step is skipped when the session closed.
-    if (!waits) return;
-    // What pi told of its start is still on its way, and shows the queue without it.
-    await record.eventQueue;
-    record.updatedAt = nowIso();
-    await this.tryPersistSnapshot(record);
-    await this.emit(record, {
-      type: "queuedMessageReturned",
-      sessionRef: record.ref,
-      timestamp: record.updatedAt,
-      message: returned,
-    });
-    await this.emit(record, sessionUpdatedEvent(record));
   }
 
   async cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
