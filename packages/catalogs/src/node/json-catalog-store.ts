@@ -181,14 +181,15 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
       sessionRef: SessionRef,
       sessionFile: string | undefined,
       archivedAt: string | undefined,
-      options?: { readonly allowIndex?: boolean },
+      options?: { readonly allowIndex?: boolean; readonly snapshot?: SessionCatalogEntry },
     ): Promise<SessionCatalogEntry | undefined> => {
       let current: SessionCatalogEntry | undefined;
       // Same-path stores share a queue in this process. Reload completed disk
       // changes too, but this is not a lock against simultaneous external writes.
       await this.mutateState((state) => {
         const key = sessionKey(sessionRef);
-        const entry = state.sessions.find((session) => sessionKey(session.sessionRef) === key);
+        const index = state.sessions.findIndex((session) => sessionKey(session.sessionRef) === key);
+        const entry = state.sessions[index];
         if (!entry || entry.workspaceId !== sessionRef.workspaceId) return false;
         const promote = entry.sessionFilePath !== sessionFile;
         if (promote) {
@@ -199,13 +200,17 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
             state.sessionFiles[key] !== sessionFile
           )
             return false;
-          entry.sessionFilePath = sessionFile;
         }
-        const changed = promote || entry.archivedAt !== archivedAt;
-        if (archivedAt === undefined) delete entry.archivedAt;
-        else entry.archivedAt = archivedAt;
-        current = withStoppedReply(entry, state);
-        if (!changed) return false;
+        const next = archiveEntry(entry, sessionFile, archivedAt, options?.snapshot);
+        if (!next) return false;
+        current = withStoppedReply(next, state);
+        if (
+          areSessionEntriesEqual(entry, next) &&
+          (!options?.snapshot || state.sessionFiles[key] === sessionFile)
+        )
+          return false;
+        state.sessions[index] = next;
+        if (options?.snapshot && sessionFile) state.sessionFiles[key] = sessionFile;
       });
       return current;
     },
@@ -272,12 +277,17 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
       sessionRef: SessionRef,
       archivedAt: string,
       newestReplyId: string | undefined,
-      expected?: { readonly file: string | undefined; readonly allowIndex?: boolean },
+      expected?: {
+        readonly file: string | undefined;
+        readonly allowIndex?: boolean;
+        readonly snapshot?: SessionCatalogEntry;
+      },
     ): Promise<boolean> => {
       let archived = false;
       await this.mutateState((state) => {
         const key = sessionKey(sessionRef);
-        const entry = state.sessions.find((session) => sessionKey(session.sessionRef) === key);
+        const index = state.sessions.findIndex((session) => sessionKey(session.sessionRef) === key);
+        const entry = state.sessions[index];
         const mark = state.stoppedReplies[key];
         if (
           !entry ||
@@ -292,10 +302,17 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
             (entry.sessionFilePath ?? indexed) !== expected.file)
         )
           return false;
+        const file = expected?.file ?? entry.sessionFilePath;
+        const next = archiveEntry(entry, file, archivedAt, expected?.snapshot);
+        if (!next) return false;
         archived = true;
-        if (expected && indexed !== undefined) entry.sessionFilePath = indexed;
-        else if (entry.archivedAt === archivedAt) return false;
-        entry.archivedAt = archivedAt;
+        if (
+          areSessionEntriesEqual(entry, next) &&
+          (!expected?.snapshot || state.sessionFiles[key] === file)
+        )
+          return false;
+        state.sessions[index] = next;
+        if (expected?.snapshot && file) state.sessionFiles[key] = file;
       });
       return archived;
     },
@@ -439,6 +456,28 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
     this.loadPromise = undefined;
     this.loadGeneration = -1;
   }
+}
+
+function archiveEntry(
+  entry: SessionCatalogEntry,
+  file: string | undefined,
+  archivedAt: string | undefined,
+  snapshot?: SessionCatalogEntry,
+): SessionCatalogEntry | undefined {
+  if (
+    snapshot &&
+    (!file ||
+      snapshot.sessionFilePath !== file ||
+      snapshot.workspaceId !== entry.workspaceId ||
+      snapshot.sessionRef.workspaceId !== entry.sessionRef.workspaceId ||
+      snapshot.sessionRef.sessionId !== entry.sessionRef.sessionId)
+  )
+    return;
+  const next = entryWithoutStoppedReply(snapshot ?? entry);
+  if (file) next.sessionFilePath = file;
+  if (archivedAt === undefined) delete next.archivedAt;
+  else next.archivedAt = archivedAt;
+  return next;
 }
 
 function keepingArchive(

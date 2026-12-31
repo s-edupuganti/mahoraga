@@ -26,13 +26,14 @@ export interface CatalogStorage {
     /**
      * Recheck the file and merge archivedAt into the latest entry in one
      * serialized mutation. Only a runtime opened via the legacy index may
-     * promote that matching path into the row. Return undefined on mismatch.
+     * promote that matching path into the row. A live writer may include its
+     * metadata in this same commit. Return undefined on mismatch.
      */
     setArchivedAtForFile?(
       sessionRef: SessionRef,
       sessionFile: string | undefined,
       archivedAt: string | undefined,
-      options?: { readonly allowIndex?: boolean },
+      options?: { readonly allowIndex?: boolean; readonly snapshot?: SessionCatalogEntry },
     ): Promise<SessionCatalogEntry | undefined>;
     /** Update the same existing file and its index together, keeping archive and Stop marks. */
     updateSessionKeepingArchive?(
@@ -53,13 +54,18 @@ export interface CatalogStorage {
      * reply the caller is about to count as completed, or when the session has no entry
      * in its workspace. If supplied, the file (including its absence) must still
      * match. Only a runtime opened via the legacy index may adopt that index
-     * into a row with no file. Omission is reserved for legacy callers.
+     * into a row with no file. Optional metadata is written in this same commit.
+     * Omission is reserved for legacy callers.
      */
     archiveSessionUnlessStopped(
       sessionRef: SessionRef,
       archivedAt: string,
       newestReplyId: string | undefined,
-      expected?: { readonly file: string | undefined; readonly allowIndex?: boolean },
+      expected?: {
+        readonly file: string | undefined;
+        readonly allowIndex?: boolean;
+        readonly snapshot?: SessionCatalogEntry;
+      },
     ): Promise<boolean>;
     deleteSession(sessionRef: SessionRef): Promise<void>;
   };

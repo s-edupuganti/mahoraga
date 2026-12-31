@@ -4170,6 +4170,346 @@ for (const change of ["delete", "redirect", "legacy delete", "legacy redirect"])
   }
 }
 
+for (const change of ["rename", "redirect", "delete", "restore"]) {
+  await test(`legacy archive still verifies its file after concurrent ${change}`, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (s) => (storage = s),
+    );
+    if (change === "restore") {
+      await retire(h);
+      await h.driver.openSession(h.ref);
+    }
+    const entry = await storage.sessions.getSession(h.ref);
+    assert.ok(entry?.sessionFilePath);
+    Object.defineProperty(storage.sessions, "setArchivedAtForFile", { value: undefined });
+    Object.defineProperty(storage.sessions, "updateSessionKeepingArchive", { value: undefined });
+    const pause = pauseCatalogRead(t, storage);
+    const archive =
+      change === "restore" ? h.driver.unarchiveSession(h.ref) : h.driver.archiveSession(h.ref);
+    try {
+      await pause.read.promise;
+      await h.driver.renameSession(h.ref, "New title");
+      if (change === "delete") await storage.sessions.deleteSession(h.ref);
+      if (change === "redirect")
+        await storage.sessions.upsertSession({
+          ...entry,
+          sessionFilePath: join(h.root, "elsewhere.jsonl"),
+        });
+      const before = await storage.sessions.getSession(h.ref);
+      pause.resume.release();
+      if (change === "rename" || change === "restore") {
+        await archive;
+        const stored = await storage.sessions.getSession(h.ref);
+        assert.equal(Boolean(stored?.archivedAt), change !== "restore");
+        assert.equal(stored?.title, "New title");
+        if (change === "rename")
+          assert.equal(await h.driver.reloadSessionWhenIdle(h.ref), "deferred");
+      } else {
+        await assert.rejects(archive, /catalog|changed/);
+        assert.deepEqual(await storage.sessions.getSession(h.ref), before);
+        assert.equal((await h.driver.openSession(h.ref)).archivedAt, undefined);
+      }
+    } finally {
+      pause.resume.release();
+      if (change !== "rename" && change !== "restore") {
+        await storage.sessions.upsertSession(entry);
+        await storage.setSessionFile(h.ref, entry.sessionFilePath);
+      }
+    }
+  });
+}
+
+for (const operation of ["archive", "idle", "queue"]) {
+  await test(`catalog ${operation} commits archive and metadata without a second mutation`, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (s) => (storage = s),
+    );
+    if (operation === "queue") {
+      await retire(h);
+      await h.driver.openSession(h.ref);
+    }
+    const before = await storage.sessions.getSession(h.ref);
+    assert.ok(before);
+    await storage.sessions.upsertSession({ ...before, title: "Stale catalog title" });
+    await storage.sessions.setStoppedReplyId(h.ref, "kept");
+    const busy = t.mock.getter(h.currentSession(), "isCompacting", () => operation === "queue");
+    const split = t.mock.method(storage.sessions, "updateSessionKeepingArchive", async () => {
+      throw new Error("partial commit");
+    });
+    try {
+      if (operation === "archive") await h.driver.archiveSession(h.ref);
+      else if (operation === "idle") await h.driver.archiveSessionIfIdle(h.ref);
+      else {
+        const session = h.currentSession();
+        const now = new Date().toISOString();
+        await h.driver.replaceQueuedMessages(h.ref, [
+          {
+            id: "new",
+            mode: "followUp",
+            text: "New",
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]);
+        assert.deepEqual(session.getFollowUpMessages(), ["New"]);
+      }
+      const stored = await storage.sessions.getSession(h.ref);
+      assert.ok(stored?.sessionFilePath);
+      assert.equal(Boolean(stored.archivedAt), operation !== "queue");
+      assert.equal(stored.title, before.title);
+      assert.equal(stored.stoppedReplyId, "kept");
+      if (operation !== "queue")
+        assert.equal(await h.driver.reloadSessionWhenIdle(h.ref), "deferred");
+      assert.equal(split.mock.callCount(), 0);
+    } finally {
+      split.mock.restore();
+      busy.mock.restore();
+    }
+  });
+}
+
+for (const outcome of ["resolve", "reject", "streaming send"]) {
+  await test(`stop fences queue dispatch before slow abort on catalog ${outcome}`, async (t) => {
+    let storage!: JsonCatalogStore;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      undefined,
+      (s) => (storage = s),
+    );
+    const session = h.currentSession();
+    const busy = t.mock.getter(session, "isCompacting", () => true);
+    const now = new Date().toISOString();
+    const old = {
+      id: "old",
+      mode: "followUp" as const,
+      text: "Old",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await h.driver.replaceQueuedMessages(h.ref, [old]);
+    const enqueue = t.mock.method(session, "followUp");
+    const writing = gate(),
+      resume = gate(),
+      stopping = gate(),
+      finish = gate();
+    const commit = storage.sessions.setArchivedAtForFile;
+    t.mock.method(
+      storage.sessions,
+      "setArchivedAtForFile",
+      async (...args: Parameters<typeof commit>) => {
+        writing.release();
+        await resume.promise;
+        if (outcome === "reject") throw new Error("rejected write");
+        return commit(...args);
+      },
+      { times: 1 },
+    );
+    t.mock.method(
+      session,
+      "abort",
+      async () => {
+        stopping.release();
+        await finish.promise;
+      },
+      { times: 1 },
+    );
+    const stream =
+      outcome === "streaming send" ? t.mock.getter(session, "isStreaming", () => true) : undefined;
+    const pending = stream
+      ? h.driver.sendUserMessage(h.ref, { text: "New", deliverAs: "followUp" })
+      : h.driver.replaceQueuedMessages(h.ref, [old, { ...old, id: "new", text: "New" }]);
+    await writing.promise;
+    const stop = h.driver.cancelCurrentRun(h.ref);
+    try {
+      await stopping.promise;
+      resume.release();
+      const [result] = await Promise.allSettled([pending]);
+      assert.equal(enqueue.mock.callCount(), 0);
+      if (!stream) assert.deepEqual(session.getFollowUpMessages(), []);
+      assert.equal(result.status, "rejected");
+    } finally {
+      finish.release();
+      await stop;
+      stream?.mock.restore();
+      busy.mock.restore();
+    }
+  });
+}
+
+await test("idle archive retires after a failed postcommit read", async (t) => {
+  let storage!: JsonCatalogStore;
+  const h = await fixture(
+    t,
+    (m) => response(m, "unused"),
+    undefined,
+    (s) => (storage = s),
+  );
+  const guard = storage.sessions.archiveSessionUnlessStopped;
+  t.mock.method(
+    storage.sessions,
+    "archiveSessionUnlessStopped",
+    async (...args: Parameters<typeof guard>) => {
+      const result = await guard(...args);
+      t.mock.method(
+        storage.sessions,
+        "getSession",
+        async () => {
+          throw new Error("postcommit read failed");
+        },
+        { times: 1 },
+      );
+      return result;
+    },
+  );
+  await h.driver.archiveSessionIfIdle(h.ref);
+  assert.equal(await h.driver.reloadSessionWhenIdle(h.ref), "deferred");
+  const current = await storage.sessions.getSession(h.ref);
+  assert.ok(current?.archivedAt);
+});
+
+await test("stop fences queue dispatch until every pending abort finishes", async (t) => {
+  const h = await fixture(t, (m) => response(m, "unused"));
+  const session = h.currentSession();
+  const busy = t.mock.getter(session, "isCompacting", () => true);
+  const now = new Date().toISOString();
+  const started = gate(),
+    resume = gate();
+  let aborts = 0;
+  t.mock.method(session, "abort", async () => {
+    if (++aborts !== 1) return;
+    started.release();
+    await resume.promise;
+  });
+  const slow = h.driver.cancelCurrentRun(h.ref);
+  try {
+    await started.promise;
+    await h.driver.cancelCurrentRun(h.ref);
+    await assert.rejects(
+      h.driver.replaceQueuedMessages(h.ref, [
+        {
+          id: "new",
+          mode: "followUp",
+          text: "New",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]),
+      /stopping|stopped/,
+    );
+    assert.deepEqual(session.getFollowUpMessages(), []);
+  } finally {
+    resume.release();
+    await slow;
+    busy.mock.restore();
+  }
+});
+
+await test(
+  "stop fences queue dispatch when an idle start fails after abort",
+  { timeout: 15000 },
+  async (t) => {
+    let storage!: JsonCatalogStore;
+    let calls = 0;
+    const h = await fixture(
+      t,
+      (m) => {
+        calls++;
+        return response(m, "unwanted");
+      },
+      undefined,
+      (s) => (storage = s),
+    );
+    const session = h.currentSession();
+    const now = new Date().toISOString();
+    const writing = gate(),
+      fail = gate(),
+      recovered = gate();
+    t.mock.method(console, "warn", (text: unknown) => {
+      if (String(text).includes("starting a queued message failed")) recovered.release();
+    });
+    t.mock.method(
+      storage.sessions,
+      "updateSessionKeepingArchive",
+      async () => {
+        writing.release();
+        await fail.promise;
+        throw new Error("delayed failure");
+      },
+      { times: 1 },
+    );
+    await h.driver.replaceQueuedMessages(h.ref, [
+      {
+        id: "new",
+        mode: "followUp",
+        text: "New",
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    try {
+      await writing.promise;
+      await h.driver.cancelCurrentRun(h.ref);
+    } finally {
+      fail.release();
+    }
+    await recovered.promise;
+    await nextEventLoopTurn();
+    assert.equal(calls, 0);
+    assert.deepEqual(session.getFollowUpMessages(), []);
+    const { supervisor } = h.driver as unknown as {
+      supervisor: { records: Map<string, { queuedMessages: unknown[] }> };
+    };
+    assert.deepEqual([...supervisor.records.values()][0]?.queuedMessages, []);
+  },
+);
+
+await test("stop fences queue dispatch between follow-ups", async (t) => {
+  const h = await fixture(t, (m) => response(m, "unused"));
+  const session = h.currentSession();
+  const busy = t.mock.getter(session, "isCompacting", () => true);
+  const now = new Date().toISOString();
+  const old = { id: "old", mode: "followUp" as const, text: "Old", createdAt: now, updatedAt: now };
+  const writing = gate(),
+    resume = gate(),
+    stopping = gate(),
+    finish = gate();
+  const enqueue = t.mock.method(session, "followUp", async () => {
+    writing.release();
+    await resume.promise;
+  });
+  t.mock.method(
+    session,
+    "abort",
+    async () => {
+      stopping.release();
+      await finish.promise;
+    },
+    { times: 1 },
+  );
+  const pending = h.driver.replaceQueuedMessages(h.ref, [old, { ...old, id: "new", text: "New" }]);
+  await writing.promise;
+  const stop = h.driver.cancelCurrentRun(h.ref);
+  try {
+    await stopping.promise;
+    resume.release();
+    await assert.rejects(pending, /stopped/);
+    assert.equal(enqueue.mock.callCount(), 1);
+  } finally {
+    finish.release();
+    await stop;
+    busy.mock.restore();
+  }
+});
+
 for (const action of ["edit", "remove", "replace"]) {
   await test(`a queue ${action} withdraws the old follow-up before slow persistence`, async (t) => {
     let storage!: JsonCatalogStore;
@@ -4193,17 +4533,33 @@ for (const action of ["edit", "remove", "replace"]) {
     assert.deepEqual(session.getFollowUpMessages(), ["Old"]);
     const writing = gate(),
       resume = gate();
-    const save = storage.sessions.updateSessionKeepingArchive;
-    t.mock.method(
-      storage.sessions,
-      "updateSessionKeepingArchive",
-      async (...args: Parameters<typeof save>) => {
-        writing.release();
-        await resume.promise;
-        return save(...args);
-      },
-      { times: 1 },
-    );
+    const pause = async () => {
+      writing.release();
+      await resume.promise;
+    };
+    if (action === "replace") {
+      const commit = storage.sessions.setArchivedAtForFile;
+      t.mock.method(
+        storage.sessions,
+        "setArchivedAtForFile",
+        async (...args: Parameters<typeof commit>) => {
+          await pause();
+          return commit(...args);
+        },
+        { times: 1 },
+      );
+    } else {
+      const save = storage.sessions.updateSessionKeepingArchive;
+      t.mock.method(
+        storage.sessions,
+        "updateSessionKeepingArchive",
+        async (...args: Parameters<typeof save>) => {
+          await pause();
+          return save(...args);
+        },
+        { times: 1 },
+      );
+    }
     const next =
       action === "remove" ? [] : [{ ...old, id: action === "edit" ? old.id : "new", text: "New" }];
     const pending = h.driver.replaceQueuedMessages(h.ref, next);

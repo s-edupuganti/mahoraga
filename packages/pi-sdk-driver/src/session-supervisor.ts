@@ -244,6 +244,8 @@ interface ManagedSessionRecord {
   sessionFile: string | undefined;
   /** An existing catalog file. Replaced on write so delayed archive reads cannot win. */
   catalogBinding?: { file: string; allowIndex?: boolean } | undefined;
+  /** Ordinary metadata writes must not supersede an explicit archive or restore. */
+  archiveWrite?: { before: string | undefined };
   /** A second guarded archive must never save a tentative timestamp for rollback. */
   idleArchivePending?: boolean;
   status: SessionStatus;
@@ -253,6 +255,8 @@ interface ManagedSessionRecord {
   config: SessionConfig | undefined;
   runningRunId: string | undefined;
   cancellationRequested: boolean;
+  /** Changes before awaiting Pi's abort, including when Stop races a queued write. */
+  queueStop?: { pending: number };
   /** A prompt is in Pi's pre-run steps (input handlers, auth, before_agent_start). */
   promptStarting: boolean;
   /**
@@ -1323,7 +1327,12 @@ export class SessionSupervisor {
         expect.lastRunOutcome === "completed"
           ? newestReplyEntryId(session.sessionManager.getBranch())
           : undefined,
-        record.catalogBinding ?? { file: sessionFile },
+        {
+          ...(record.catalogBinding ?? { file: sessionFile }),
+          ...(sessionFile && this.catalogs.sessions.updateSessionKeepingArchive
+            ? { snapshot: catalogMetadata(record) }
+            : {}),
+        },
       );
     } catch {
       // No acknowledgement is a refusal, never a reason to write a snapshot.
@@ -1343,10 +1352,20 @@ export class SessionSupervisor {
     }
     // A successful archive promoted the old index to a file on the row.
     // Do not let a replacement row inherit ownership through that index.
-    if (sessionFile && this.catalogs.sessions.updateSessionKeepingArchive)
+    if (sessionFile && this.catalogs.sessions.updateSessionKeepingArchive) {
       record.catalogBinding = { file: sessionFile };
-    if (sessionFile || !this.catalogs.sessions.updateSessionKeepingArchive)
+      // The guard already committed the archive. A second metadata write could
+      // fail independently, leaving a hidden thread with its tools running.
+      // Still reject a confirmed rebind. A failed refresh, however, does not
+      // undo the store's earlier acknowledgement or cancel retirement.
+      const current = await this.catalogs.sessions.getSession(ref).catch(() => null);
+      if (current !== null) {
+        if (current?.sessionFilePath !== sessionFile) throw changed;
+        if (record.archivedAt === archivedAt) record.archivedAt = current.archivedAt;
+      }
+    } else if (!this.catalogs.sessions.updateSessionKeepingArchive) {
       await this.persistSnapshot(record);
+    }
     await this.emit(record, sessionUpdatedEvent(record));
     await this.retireArchivedRuntime(record, session, archivedAt);
   }
@@ -1365,13 +1384,16 @@ export class SessionSupervisor {
   async sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void> {
     const key = sessionKey(sessionRef);
     const manualClose = this.records.get(key)?.manualClose;
+    const stop = this.records.get(key)?.queueStop;
+    if (input.deliverAs && stop?.pending) throw new Error("The thread is stopping.");
     const record = await this.ensureRecord(sessionRef);
     const checkOwner = () => {
       this.assertWorkspaceAvailable(sessionRef.workspaceId);
       if (
         this.records.get(key) !== record ||
         sessionKey(record.ref) !== key ||
-        record.manualClose !== manualClose
+        record.manualClose !== manualClose ||
+        (input.deliverAs && (record.queueStop !== stop || stop?.pending))
       ) {
         throw new Error("The thread was closed or changed before sending.");
       }
@@ -1434,6 +1456,7 @@ export class SessionSupervisor {
     isExtensionCommand: boolean,
   ): Promise<void> {
     const isQueuedMessage = session.isStreaming && !isExtensionCommand && Boolean(input.deliverAs);
+    const stop = record.queueStop;
     const runId = isQueuedMessage || isExtensionCommand ? undefined : crypto.randomUUID();
     const before = {
       status: record.status,
@@ -1505,6 +1528,8 @@ export class SessionSupervisor {
         const entry = queuedMessageFromInput(input, record.updatedAt);
         let queued = false;
         await this.queueStep(record, async (current) => {
+          if (record.queueStop !== stop || stop?.pending)
+            throw new Error("The thread stopped before sending.");
           if (!current.isStreaming) throw finished();
           record.queuedMessages = [...record.queuedMessages, entry];
           try {
@@ -1614,11 +1639,15 @@ export class SessionSupervisor {
     sessionRef: SessionRef,
     messages: readonly SessionQueuedMessage[],
   ): Promise<void> {
+    const stop = this.records.get(sessionKey(sessionRef))?.queueStop;
+    if (stop?.pending) throw new Error("The thread is stopping.");
     const record = await this.ensureRecord(sessionRef);
     this.checkInputReady(record);
     this.requireSession(record);
     let accepted = false;
     await this.queueStep(record, async (session) => {
+      if (stop !== record.queueStop || stop?.pending)
+        throw new Error("The thread stopped before sending.");
       // The app's list can still hold messages pi has delivered; they must not go back to pi.
       forgetDeliveredQueuedMessages(record, session);
       const next = messages
@@ -1633,12 +1662,15 @@ export class SessionSupervisor {
       if (accepted) {
         record.queuedMessages = retained;
         const current = () =>
-          record.session === session && !record.closed && record.queuedMessages === retained;
+          record.queueStop === stop &&
+          record.session === session &&
+          !record.closed &&
+          record.queuedMessages === retained;
         try {
           await this.persistSnapshot(record, this.beginArchiveWrite(record, undefined));
         } catch (error) {
           // Keep the previous queue, minus cancellations. Stop supersedes it.
-          if (current()) await this.queueWithPi(session, retained);
+          if (current()) await this.queueWithPi(record, session, retained);
           throw error;
         }
         if (!current()) throw new Error("The thread stopped or changed before sending.");
@@ -1646,7 +1678,7 @@ export class SessionSupervisor {
       record.queuedMessages = next;
       record.queuedStartFailed = false;
       for (const message of record.queuedMessages) record.acceptedQueuedMessageIds.add(message.id);
-      await this.queueWithPi(session, record.queuedMessages);
+      await this.queueWithPi(record, session, record.queuedMessages);
     });
 
     if (!accepted) await this.persistSnapshot(record);
@@ -1668,7 +1700,7 @@ export class SessionSupervisor {
       // An update that changed nothing returns false, and pi's queue is left as it is.
       if (update(session) === false) return;
       session.clearQueue();
-      await this.queueWithPi(session, record.queuedMessages);
+      await this.queueWithPi(record, session, record.queuedMessages);
     });
   }
 
@@ -1693,10 +1725,14 @@ export class SessionSupervisor {
   }
 
   private async queueWithPi(
+    record: ManagedSessionRecord,
     session: AgentSession,
     messages: readonly SessionQueuedMessage[],
   ): Promise<void> {
+    const stop = record.queueStop;
     for (const message of messages) {
+      if (record.queueStop !== stop || stop?.pending || record.session !== session || record.closed)
+        throw new Error("The thread stopped or changed before sending.");
       const images = message.attachments?.flatMap(
         (attachment: NonNullable<SessionQueuedMessage["attachments"]>[number]) =>
           attachment.kind === "image"
@@ -1729,6 +1765,7 @@ export class SessionSupervisor {
     }
     // Held until the started turn ends, so idle points inside it don't start another.
     record.queuedStartScheduled = true;
+    const stop = record.queueStop;
     record.queuedStartRecheck = false;
     let started = false;
     record.eventQueue
@@ -1737,7 +1774,13 @@ export class SessionSupervisor {
         let first: SessionQueuedMessage | undefined;
         let sent: Promise<void> | undefined;
         await this.changeQueue(record, (session) => {
-          if (record.queuedStartFailed || isRecordBusy(record)) return false;
+          if (
+            record.queueStop !== stop ||
+            stop?.pending ||
+            record.queuedStartFailed ||
+            isRecordBusy(record)
+          )
+            return false;
           if (record.reloadPending || record.reloadInFlight) {
             record.queuedStartRecheck = true;
             return false;
@@ -1767,9 +1810,10 @@ export class SessionSupervisor {
           await sent;
         } catch (error) {
           const neverStarted = record.startingQueuedMessage === starting;
-          if (neverStarted && !record.closed) {
+          if (neverStarted && !record.closed && record.queueStop === stop) {
             // pi never took it: back to the front, and no more starts until the person acts.
             await this.changeQueue(record, () => {
+              if (record.queueStop !== stop) return false;
               record.startedQueuedMessageIds.delete(starting.id);
               record.queuedStartFailed = true;
               record.queuedMessages = [starting, ...record.queuedMessages];
@@ -1802,6 +1846,9 @@ export class SessionSupervisor {
       return;
     }
 
+    // Each Stop invalidates earlier queue operations. Keep all outstanding
+    // aborts counted even if the last one to arrive finishes first.
+    record.queueStop = { pending: (record.queueStop?.pending ?? 0) + 1 };
     record.cancellationRequested = true;
     if (record.runAwaitingSettle) record.stopBeforeSettle = true;
     if (record.promptStarting && !record.session.isStreaming) {
@@ -1821,6 +1868,7 @@ export class SessionSupervisor {
     // the SDK's own "clear the queue when the user aborts" convention.
     record.session?.clearQueue();
     record.queuedMessages = [];
+    record.queueStop.pending -= 1;
     // Again after queue changes already on their way, so none of them refills it.
     this.changeQueue(record, () => {
       record.queuedMessages = [];
@@ -3933,29 +3981,25 @@ export class SessionSupervisor {
   private beginArchiveWrite(record: ManagedSessionRecord, archivedAt: string | undefined) {
     // An accepted send supersedes even a provisional restore with the same value.
     this.coldArchiveWrites.delete(sessionKey(record.ref));
-    const before = record.archivedAt;
+    const write = { before: record.archivedAt };
     record.archivedAt = archivedAt;
-    return { before };
+    return write;
   }
 
   private async persistSnapshot(
     record: ManagedSessionRecord,
     archive?: { before: string | undefined },
+    refreshed = false,
   ): Promise<void> {
     const key = sessionKey(record.ref);
     const previous = record.catalogBinding;
-    if (previous && previous.file !== record.sessionFile)
+    const session = record.session;
+    if (previous && previous.file !== record.sessionFile) {
+      if (archive) record.archivedAt = archive.before;
       throw new Error("The thread changed in the catalog.");
+    }
     const snapshot = buildSnapshot(record);
-    const entry = {
-      sessionRef: snapshot.ref,
-      workspaceId: snapshot.ref.workspaceId,
-      title: snapshot.title,
-      updatedAt: snapshot.updatedAt,
-      status: snapshot.status,
-      ...(snapshot.preview !== undefined ? { previewSnippet: snapshot.preview } : {}),
-      ...(record.sessionFile ? { sessionFilePath: record.sessionFile } : {}),
-    };
+    const entry = catalogMetadata(record, snapshot);
     // A rename or other independent snapshot must not commit an optimistic
     // archive, nor overwrite one that committed while its answer was pending.
     const adopted = this.coldArchiveWrites.get(key)?.adopted;
@@ -3976,47 +4020,57 @@ export class SessionSupervisor {
     const sessions = this.catalogs.sessions;
     let archivedAt = snapshot.archivedAt;
     let promoted = false;
+    if (archive) record.archiveWrite = archive;
     try {
       if (previous) {
-        const explicit = archive && sessions.setArchivedAtForFile;
-        const atomic = (!archive || explicit) && sessions.updateSessionKeepingArchive;
-        if (explicit) {
-          const current = await explicit.call(
-            sessions,
+        if (archive && sessions.setArchivedAtForFile) {
+          const current = await sessions.setArchivedAtForFile(
             entry.sessionRef,
             previous.file,
             archivedAt,
-            previous,
+            { ...previous, snapshot: entry },
           );
           if (current?.sessionFilePath !== previous.file)
             throw new Error("The catalog could not update this thread safely.");
-          promoted = true;
-          if (binding !== record.catalogBinding) return;
+          return;
         }
-        if (atomic && !(await atomic.call(sessions, entry, promoted ? undefined : previous)))
+        const atomic = !archive && sessions.updateSessionKeepingArchive;
+        if (atomic && !(await atomic.call(sessions, entry, previous)))
           throw new Error("The catalog could not update this thread safely.");
         if (atomic) promoted = true;
-        // A newer snapshot can already own this record. Reading its catalog
-        // state here would delay the older event behind unrelated disk I/O.
-        if (binding !== record.catalogBinding) return;
-        // Legacy stores only have whole-row writes. Refresh the committed
-        // binding under the writer lease before passing them the snapshot.
+        if (!archive && binding !== record.catalogBinding) return;
         const current = await sessions.getSession(
           entry.sessionRef,
           atomic ? undefined : { fresh: true },
         );
-        if (binding !== record.catalogBinding) return;
-        if (!current || current.workspaceId !== entry.workspaceId)
-          throw new Error("The thread changed in the catalog.");
         const file =
-          current.sessionFilePath ??
-          (!promoted && previous.allowIndex
+          current?.sessionFilePath ??
+          (current && !promoted && previous.allowIndex
             ? await this.catalogs.getSessionFile(entry.sessionRef)
             : undefined);
-        if (binding !== record.catalogBinding) return;
+        if (binding !== record.catalogBinding) {
+          if (!archive || record.archiveWrite !== archive) return;
+          // Rebuild the snapshot with a concurrent rename and check its file
+          // again. A second overlap cannot be verified by a whole-row store.
+          if (
+            refreshed ||
+            record.closed ||
+            record.catalogBinding?.file !== previous.file ||
+            record.sessionFile !== previous.file ||
+            record.session !== session ||
+            sessionKey(record.ref) !== key
+          )
+            throw new Error("The thread changed in the catalog.");
+          return await this.persistSnapshot(record, archive, true);
+        }
+        if (!current || current.workspaceId !== entry.workspaceId)
+          throw new Error("The thread changed in the catalog.");
         if (file !== previous.file) throw new Error("The thread changed in the catalog.");
         if (record.archivedAt !== snapshot.archivedAt || this.coldArchiveWrites.has(key)) return;
-        if (!archive || explicit) record.archivedAt = archivedAt = current.archivedAt;
+        if (!archive) {
+          archivedAt = current.archivedAt;
+          if (!record.archiveWrite) record.archivedAt = archivedAt;
+        }
         if (atomic) return;
       }
       await sessions.upsertSession({
@@ -4026,11 +4080,13 @@ export class SessionSupervisor {
     } catch (error) {
       // A rejected promotion still owns the original index. Invalidate
       // delayed readers, but never grant index access to a newer writer.
-      if (!promoted && record.catalogBinding === binding) {
-        if (previous?.allowIndex) record.catalogBinding = { ...previous };
-        if (archive && record.archivedAt === archivedAt) record.archivedAt = archive.before;
-      }
+      if (!promoted && record.catalogBinding === binding && previous?.allowIndex)
+        record.catalogBinding = { ...previous };
+      if (archive && record.archiveWrite === archive && record.archivedAt === archivedAt)
+        record.archivedAt = archive.before;
       throw error;
+    } finally {
+      if (archive && record.archiveWrite === archive) delete record.archiveWrite;
     }
     // An existing file already owns its index. Writing the index again
     // after the row risks undoing an intervening deletion or rebind.
@@ -4487,6 +4543,18 @@ export class SessionSupervisor {
     if (archivedAt && !intent.adopted?.replacement)
       await this.retireArchivedRuntime(record, session, archivedAt);
   }
+}
+
+function catalogMetadata(record: ManagedSessionRecord, snapshot = buildSnapshot(record)) {
+  return {
+    sessionRef: snapshot.ref,
+    workspaceId: snapshot.ref.workspaceId,
+    title: snapshot.title,
+    updatedAt: snapshot.updatedAt,
+    status: snapshot.status,
+    ...(snapshot.preview !== undefined ? { previewSnippet: snapshot.preview } : {}),
+    ...(record.sessionFile ? { sessionFilePath: record.sessionFile } : {}),
+  };
 }
 
 function applyCatalogFields(
