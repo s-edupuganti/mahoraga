@@ -72,7 +72,7 @@ test("the package runs no script as itself, and its thread, Pi and terminal work
   test.setTimeout(120_000);
 
   const server = await startScriptedOpenAiServer(({ messages, toolNames }) => {
-    const result = messages.findLast(({ role }) => role === "tool");
+    const result = messages.filter(({ role }) => role === "tool").at(-1);
     if (result) return { text: `Pi read ${result.content.trim()}` };
     if (!toolNames.includes("bash")) return { text: "As shipped" };
     return { tool: "bash", args: { command: "echo pi-$((40 + 2))" } };
