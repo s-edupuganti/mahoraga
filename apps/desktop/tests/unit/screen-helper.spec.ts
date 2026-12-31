@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { buildSync } from "esbuild";
 import { NOTHING_KNOWN } from "../../contracts/built-in-permissions";
@@ -93,9 +93,15 @@ test.beforeAll(async () => {
   test.skip(compiler.status !== 0, "swiftc is not available");
   folder = realpathSync(mkdtempSync(join(tmpdir(), "screen-helper-")));
   writeFileSync(join(folder, "start.cjs"), START);
-  writeFileSync(join(folder, "cua-driver"), DRIVER, { mode: 0o755 });
+  const { buildScreenHelper, driverNotices, driverPrograms } =
+    await import("../../scripts/build-screen-helper.mjs");
+  for (const { archived } of [...driverPrograms, ...driverNotices]) {
+    const file = join(folder, "driver", archived);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, archived.endsWith("cua-driver") ? DRIVER : "#!/bin/sh\n", { mode: 0o755 });
+  }
   const archive = join(folder, "driver.tar.gz");
-  execFileSync("tar", ["-czf", archive, "-C", folder, "cua-driver"]);
+  execFileSync("tar", ["-czf", archive, "-C", folder, "driver"]);
 
   app = join(folder, "Mahoraga.app");
   helper = join(app, "Contents", "Helpers", HELPER);
@@ -112,7 +118,6 @@ test.beforeAll(async () => {
   mkdirSync(join(folder, "checkout", "node_modules"), { recursive: true });
   symlinkSync(ELECTRON, join(folder, "checkout", "node_modules", "electron"));
 
-  const { buildScreenHelper } = await import("../../scripts/build-screen-helper.mjs");
   const findDriver = () => Promise.resolve(archive);
   const inside = join(app, "Contents", "Helpers", "Mahoraga Screen.app");
   const fromSource = join(folder, "checkout", "built", "Mahoraga Screen.app");
