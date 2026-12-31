@@ -1,4 +1,5 @@
 import { SCREEN_MCP_SERVER_NAME, type Surface } from "./mahoraga";
+import { builtInScreenTool } from "./screen-driver-tools";
 import { isOwnScreenTool } from "./screen-tools";
 
 const SHELL_TOOLS = {
@@ -14,7 +15,11 @@ const SHELL_TOOLS = {
 const SCREEN_TOOL_PREFIX = `mcp__${SCREEN_MCP_SERVER_NAME}__`;
 
 export function surfaceOf(toolName: string): Surface {
-  if (toolName.startsWith(SCREEN_TOOL_PREFIX) || isOwnScreenTool(toolName)) {
+  if (
+    toolName.startsWith(SCREEN_TOOL_PREFIX) ||
+    builtInScreenTool(toolName) !== undefined ||
+    isOwnScreenTool(toolName)
+  ) {
     return "screen";
   }
   return shellStepKind(toolName) === undefined ? "chat" : "shell";
