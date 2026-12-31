@@ -3866,6 +3866,82 @@ function pauseCatalogRead(t: TestContext, storage: JsonCatalogStore) {
   return { read, resume };
 }
 
+for (const refresh of ["commands", "configuration"]) {
+  await test(`restoring without selecting keeps tools closed during ${refresh} refresh`, async (t) => {
+    let starts = 0;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      (pi) => {
+        pi.on("session_start", () => {
+          starts++;
+        });
+      },
+    );
+    const file = h.currentSession().sessionManager.getSessionFile();
+    assert.ok(file);
+    await retire(h);
+    await h.driver.unarchiveSession(h.ref);
+    if (refresh === "commands") assert.deepEqual(await h.driver.getSessionCommands(h.ref), []);
+    else assert.equal(await h.driver.reloadSessionWhenIdle(h.ref), "deferred");
+    assert.equal(starts, 1);
+    await assert.rejects(files.access(file + ".lease"), { code: "ENOENT" });
+    assert.equal((await h.driver.openSession(h.ref)).archivedAt, undefined);
+    assert.equal(starts, 2);
+    await files.access(file + ".lease");
+  });
+}
+
+await test("a live restore clears another supervisor's committed archive only", async (t) => {
+  let storage!: JsonCatalogStore;
+  const h = await fixture(
+    t,
+    (m) => response(m, "unused"),
+    undefined,
+    (s) => (storage = s),
+  );
+  await retire(h);
+  await h.driver.unarchiveSession(h.ref);
+  const writer = h.restartedDriver();
+  assert.equal((await writer.openSession(h.ref)).archivedAt, undefined);
+  await h.driver.archiveSession(h.ref);
+  const entry = await storage.sessions.getSession(h.ref, { fresh: true });
+  assert.ok(entry?.archivedAt);
+  const newer = { ...entry, title: "Changed in the catalog" };
+  await storage.sessions.upsertSession(newer);
+  await writer.unarchiveSession(h.ref);
+  delete newer.archivedAt;
+  assert.deepEqual(await storage.sessions.getSession(h.ref, { fresh: true }), newer);
+  await writer.renameSession(h.ref, "Next title");
+  assert.equal((await storage.sessions.getSession(h.ref, { fresh: true }))?.archivedAt, undefined);
+});
+
+await test("a delayed snapshot cannot restore the archive after a live restore", async (t) => {
+  let storage!: JsonCatalogStore;
+  const h = await fixture(
+    t,
+    (m) => response(m, "unused"),
+    undefined,
+    (s) => (storage = s),
+  );
+  await retire(h);
+  await h.driver.unarchiveSession(h.ref);
+  const writer = h.restartedDriver(storage);
+  await writer.openSession(h.ref);
+  await h.driver.archiveSession(h.ref);
+  const pause = pauseCatalogRead(t, storage);
+  const rename = writer.renameSession(h.ref, "Current name");
+  try {
+    await pause.read.promise;
+    await writer.unarchiveSession(h.ref);
+  } finally {
+    pause.resume.release();
+    await rename;
+  }
+  assert.equal((await writer.openSession(h.ref)).archivedAt, undefined);
+  assert.equal((await storage.sessions.getSession(h.ref))?.archivedAt, undefined);
+});
+
 for (const change of ["restore", "archive", "restore with legacy writer"]) {
   await test(
     `another writer's rename and close preserve a retired ${change}`,

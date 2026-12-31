@@ -952,9 +952,10 @@ export class SessionSupervisor {
   }
 
   async getSessionCommands(sessionRef: SessionRef): Promise<readonly RuntimeCommandRecord[]> {
-    // A trailing command refresh from the archive update must not reopen the tools.
+    // Both archive and restore notify subscribers. Neither selects the thread.
     const cached = this.records.get(sessionKey(sessionRef));
-    if (cached?.archivedAt && !cached.session) return cached.sessionCommands;
+    if ((cached?.archivedAt || cached?.retiredSelection) && !cached.session)
+      return cached.sessionCommands;
     const record = await this.ensureRecord(sessionRef);
     return record.sessionCommands;
   }
@@ -1902,7 +1903,7 @@ export class SessionSupervisor {
     // Configuration broadcasts still reach subscribed archives. A fresh runtime
     // will load the new configuration on reopen without starting tools here.
     const cached = this.records.get(sessionKey(sessionRef));
-    if (cached?.archivedAt && !cached.session) return "deferred";
+    if ((cached?.archivedAt || cached?.retiredSelection) && !cached.session) return "deferred";
     const record = await this.ensureRecord(sessionRef);
     if (isRecordBusy(record)) {
       record.reloadPending = true;
@@ -4225,7 +4226,19 @@ export class SessionSupervisor {
     let record = this.records.get(key);
     const retired = record?.closed && !record.session ? record.retiredSelection : undefined;
     if (record && !retired) {
-      if (!superseded && record.archivedAt === archivedAt) return;
+      if (!superseded && record.archivedAt === archivedAt) {
+        // A retired supervisor can archive this file even while we own its
+        // runtime lease. Restore only that flag, never our stale snapshot.
+        const { sessions } = this.catalogs;
+        const file = record.catalogBinding?.file;
+        if (archivedAt === undefined && record.session && file && sessions.setArchivedAtForFile) {
+          // Invalidate an earlier snapshot's pending read of the old flag.
+          record.catalogBinding = { file };
+          if (!(await sessions.setArchivedAtForFile(sessionRef, file, undefined)))
+            throw new Error("The catalog could not update this archived thread safely.");
+        }
+        return;
+      }
     } else {
       this.coldArchiveWrites.set(key, intent);
       try {
