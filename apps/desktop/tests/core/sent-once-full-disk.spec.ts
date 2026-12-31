@@ -250,6 +250,8 @@ for (const [what, left, message] of [
       thread.disk.fill(left);
       await thread.box().press("Enter");
       await expect(thread.window().getByTestId("composer-error-banner")).toBeVisible();
+      // The thread keeps the error, so it is not only in this window.
+      expect((await getDesktopState(thread.window())).lastError).toBeTruthy();
       await thread.expectInBox(message, ["First"]);
 
       thread.disk.free();
