@@ -545,6 +545,35 @@ for (const source of ["tasks", "mode"]) {
   }
 }
 
+test("retiring the Ready listener invalidates a check already waiting on its replacement", async () => {
+  const { mac, host, companion, hold, seen } = await driving();
+  const original = mac.tasks;
+  // A new listener can answer on the same port before the old Ready is retired.
+  // Its delayed answer is valid in isolation, but the check predates retirement.
+  mac.tasks = { kind: "value", port: 8765 };
+  const release = hold("tasks");
+  const pending = companion.check();
+  host.replacedSince = (reply) => reply === original;
+  await companion.refreshMode();
+  expect(mac.observed).toBe(1);
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(companion.mode()).toBeUndefined();
+
+  release();
+  await pending;
+  expect(seen).toEqual([READY, { status: "stopped" }]);
+  expect(companion.state()).toEqual({ status: "stopped" });
+  expect(companion.mode()).toBeUndefined();
+
+  mac.tasks = { kind: "value", port: 8765 };
+  mac.observe = { kind: "value", port: 8765, mode: "guide" };
+  await companion.check();
+  await companion.refreshMode();
+  expect(companion.state()).toEqual(READY);
+  expect(companion.mode()).toBe("guide");
+  expect(mac.did).toEqual([]);
+});
+
 test("a mode probe that detects replacement retires overlapping readiness checks", async () => {
   const { mac, companion, hold } = await driving();
   const release = hold("tasks");
