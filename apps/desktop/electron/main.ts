@@ -1156,6 +1156,7 @@ app
       getWindow: () => mainWindow,
       shouldKeepSessionDialogs: (sessionRef) =>
         windowOwner?.isSessionVisibleInAnotherWindow(sessionRef) ?? false,
+      hasOtherWindows: () => (windowOwner?.allWindows().length ?? 0) > 1,
       activity: {
         questionAnswered: activity.questionAnswered,
         sessionEvent: (event) => {

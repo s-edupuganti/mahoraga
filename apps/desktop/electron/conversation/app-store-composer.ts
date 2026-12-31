@@ -93,6 +93,7 @@ interface ConversationOwnerHost {
   ):
     { readonly workspaceName: string; readonly title: string; readonly status: string } | undefined;
   isSelectedSession(sessionRef: SessionRef): boolean;
+  hasOtherWindows(): boolean;
   clearConversationError(): void;
   publishComposerAttachments(sessionRef: SessionRef): void;
   applyLocalSessionUpdate(
@@ -536,7 +537,9 @@ function takeDraft(store: ComposerStore, key: string): void {
   const { boxChangesBySession: changes, composerDraftsBySession: drafts } = store.conversationState;
   const text = drafts.get(key);
   drafts.delete(key);
-  if (text) changes.set(key, [{ text, taken: true, nonce: ++newestBoxChange }]);
+  // Every state carries this text, which can be long, so only where another page could show it.
+  const isShownElsewhere = text && store.hasOtherWindows();
+  changes.set(key, isShownElsewhere ? [{ text, taken: true, nonce: ++newestBoxChange }] : []);
 }
 
 /**

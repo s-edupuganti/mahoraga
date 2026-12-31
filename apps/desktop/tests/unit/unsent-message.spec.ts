@@ -35,6 +35,8 @@ function box(on: {
   readonly sending?: () => void | Promise<void>;
   readonly queueing?: () => void | Promise<void>;
   readonly holding?: () => void | Promise<void>;
+  /** The app is not told of changes to what waits. */
+  readonly untold?: boolean;
   /** Pi has the message that is on its way. */
   readonly begun?: boolean;
   readonly saving?: () => void | Promise<void>;
@@ -54,6 +56,7 @@ function box(on: {
     createdAt: "",
     updatedAt: "",
   }));
+  const atFirst = waiting;
   const shown: string[] = [];
   let editing: QueuedComposerEditState | undefined;
   const owner = createConversationOwner({
@@ -105,8 +108,9 @@ function box(on: {
       shown.push(draft);
     },
     clearConversationError: () => undefined,
+    hasOtherWindows: () => false,
     getQueuedComposerMessages: () =>
-      waiting.map((message) => ({
+      (on.untold ? atFirst : waiting).map((message) => ({
         ...message,
         attachments: (message.attachments ?? []).map((each) => ({ ...each, id: each.name })),
       })),
@@ -128,6 +132,7 @@ function box(on: {
     returned: () => (changes.get(key) ?? []).flatMap(({ text, taken }) => (taken ? [] : [text])),
     /** What waits, and a star for one that is not sent before the person is done with it. */
     waiting: () => waiting.map(({ text, held }) => (held ? `${text}*` : text)),
+    modes: () => waiting.map(({ mode }) => mode),
     /** What a page was told to show in its box instead of what it shows. */
     shown,
     editing: () => editing?.messageId,
@@ -322,8 +327,10 @@ test("a change that is not taken is still a change of that message", async () =>
 test("only one waiting message is changed at a time, and it is not sent as it was", async () => {
   const thread = await changing();
   await thread.owner.editQueuedComposerMessage(sessionRef, "Other");
+  await thread.owner.editQueuedComposerMessage(sessionRef, "Mine");
   await thread.owner.steerQueuedComposerMessage(sessionRef, "Mine");
   expect(thread.waiting()).toEqual(["Mine*", "Other"]);
+  expect(thread.modes()).toEqual(["followUp", "followUp"]);
   expect(thread.editing()).toBe("Mine");
   expect(thread.drafts.get(key)).toBe("Mine");
 });
@@ -361,7 +368,7 @@ test("a message that is just being sent is not changed, and the person is told",
 });
 
 test("a message is changed as it is by now, also if the app was not told of that yet", async () => {
-  const thread = await changing();
+  const thread = await changing({ untold: true });
   const answer = thread.owner.submitComposer(sessionRef, "Changed", { editing: "Mine" });
   await thread.owner.editQueuedComposerMessage(sessionRef, "Mine");
   await answer;

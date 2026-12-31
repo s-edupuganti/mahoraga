@@ -196,6 +196,8 @@ export interface DesktopAppStoreOptions {
   readonly permissionLevelOverride?: PermissionLevel;
   readonly getWindow?: () => BrowserWindow | null;
   readonly shouldKeepSessionDialogs?: (sessionRef: SessionRef) => boolean;
+  /** More than one is open. */
+  readonly hasOtherWindows?: () => boolean;
   readonly activity?: Pick<ActivityLog, "sessionEvent" | "questionAnswered">;
   readonly driverOptions?: Pick<
     PiSdkDriverConfig,
@@ -384,6 +386,7 @@ export class DesktopAppStore {
       isSelectedSession: (sessionRef) =>
         this.state.selectedWorkspaceId === sessionRef.workspaceId &&
         this.state.selectedSessionId === sessionRef.sessionId,
+      hasOtherWindows: options.hasOtherWindows ?? (() => false),
       clearConversationError: () => {
         const selected = this.selectedSessionRef();
         if (selected) {
