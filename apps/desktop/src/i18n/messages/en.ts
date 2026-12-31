@@ -165,6 +165,8 @@ export const en = {
   "lostScreen.stopped": "Freefall is closed, so the agent cannot use your screen.",
   "lostScreen.needs-permission":
     "Freefall is waiting for a permission from macOS, so the agent cannot use your screen.",
+  "lostScreen.unproven":
+    "Freefall is connected, but has not shown yet that it may use your screen, so the agent cannot use it.",
   "lostScreen.dismiss": "Dismiss",
   "secondarySurface.backToApp": "Back to app",
   "secondarySurface.sectionsLabel": "{title} sections",
@@ -403,6 +405,8 @@ export const en = {
     "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, pick a mode below.",
   "setup.screen.unconfirmed":
     "Freefall is connected, but has not said which mode it is in, so your chats may not be able to use the screen. If this stays, pick a mode below.",
+  "setup.screen.unproven":
+    "Freefall is connected, but has not shown yet that it may use your screen. Check that it is on for Screen Recording and Accessibility.",
   "setup.screen.mode": "Freefall’s mode",
   "setup.screen.mode.why":
     "Drive (recommended) uses your real mouse and keyboard; Esc twice stops it. Background leaves them to you, but does not work in every app.",

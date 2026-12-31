@@ -216,6 +216,8 @@ export const zhCN: Partial<Messages> = {
   "setup.screen.update": "获取 Freefall {wanted}",
   "setup.screen.unconfirmed":
     "Freefall 已连接，但尚未告知它处于哪种模式，因此你的对话可能无法使用屏幕。如果一直如此，请在下方选择一种模式。",
+  "setup.screen.unproven":
+    "Freefall 已连接，但尚未表明它可以使用你的屏幕。请检查是否已为它开启“屏幕录制”和“辅助功能”。",
   "setup.screen.mode": "Freefall 的模式",
   "setup.screen.mode.why":
     "Drive（推荐）会使用你真实的鼠标和键盘，连按两次 Esc 即可停止。Background（后台）不占用它们，但并非在所有应用中都有效。",
@@ -410,5 +412,6 @@ export const zhCN: Partial<Messages> = {
   "lostScreen.failed": "Freefall 未连接，智能体无法使用你的屏幕。",
   "lostScreen.stopped": "Freefall 已关闭，智能体无法使用你的屏幕。",
   "lostScreen.needs-permission": "Freefall 正在等待 macOS 授权，智能体无法使用你的屏幕。",
+  "lostScreen.unproven": "Freefall 已连接，但尚未表明它可以使用你的屏幕，因此智能体无法使用屏幕。",
   "lostScreen.dismiss": "关闭提示",
 };

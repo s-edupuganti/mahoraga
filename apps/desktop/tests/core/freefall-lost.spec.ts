@@ -19,6 +19,7 @@ const CLOSED = "Freefall is closed, so the agent cannot use your screen.";
 const NOT_CONNECTED = "Freefall is not connected, so the agent cannot use your screen.";
 const NEEDS_PERMISSION =
   "Freefall is waiting for a permission from macOS, so the agent cannot use your screen.";
+const UNPROVEN = "Freefall is connected, but has not shown yet that it may use your screen";
 
 test.skip(process.platform === "win32", "Freefall's control socket is a Unix socket");
 
@@ -242,6 +243,41 @@ test("a missing permission shows with the next message, and leads to setup", asy
     await freefall.allow();
     await screenIs("ready");
     await saysNothing();
+  } finally {
+    await close();
+    await freefall.quit();
+  }
+});
+
+test("a chat and setup say the same when Freefall's permissions are not known", async () => {
+  test.setTimeout(120_000);
+  const home = await mkdtemp(join(tmpdir(), "fl-"));
+  const freefall = await makeFreefall(home);
+  await freefall.allow();
+  freefall.refuseLooks(true);
+  // Written by a Freefall that Mahoraga does not know yet, so it tells nothing.
+  await writeFile(
+    join(home, "Library", "Application Support", "Freefall", "readiness.json"),
+    JSON.stringify({ version: 2 }),
+  );
+  const { window, notice, saysNothing, send, screenIs, close } = await openApp(
+    "freefall-lost-unproven",
+    home,
+    freefall.appPath,
+  );
+  try {
+    await createNamedThread(window, "Unproven thread");
+    await screenIs("needs-permission");
+    await saysNothing();
+    await send("Look at my screen");
+    await expect(notice.getByRole("status")).toHaveText(`${UNPROVEN}, so the agent cannot use it.`);
+    await photograph(window, "unproven");
+    await notice.getByRole("button", { name: "Open setup" }).click();
+    await expect(window.getByTestId("setup").getByText(UNPROVEN)).toBeVisible();
+    freefall.refuseLooks(false);
+    await screenIs("ready");
+    await saysNothing();
+    expect(existsSync(freefall.opened)).toBe(false);
   } finally {
     await close();
     await freefall.quit();
