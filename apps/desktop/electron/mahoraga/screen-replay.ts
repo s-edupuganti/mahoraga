@@ -11,6 +11,13 @@ import { coordinatePair, deniedBeforeTyping, MAX_ACT_LINES } from "./screen-fast
 
 export { documentShortcut } from "./screen-keys";
 
+// One possible layout for a shifted key, never a claim about the user's layout.
+const US_SHIFT = new Map(
+  "1! 2@ 3# 4$ 5% 6^ 7& 8* 9( 0) -_ =+ ++ [{ ]} \\| ;: '\" ,< .> /? `~"
+    .split(" ")
+    .map((pair) => ["shift+" + pair[0], pair[1]!]),
+);
+
 /** Only the last risky step in this request. No pictures, typed text or saved approval. */
 export type Transition = { readonly clicks: readonly string[] } | { readonly newDocument: true };
 
@@ -467,8 +474,9 @@ export function replayGuard() {
       .replace(/[\p{White_Space}\u001c-\u001f\p{Sentence_Terminal},;:…]/gu, "");
   }
   const part = (s: string) => digest("edit:" + s);
+  const exact = (value: string) => digest("type:" + value.normalize("NFC"));
   function whole(value: string, text = folded(value)) {
-    const keys = [digest("type:" + value.normalize("NFC"))];
+    const keys = [exact(value)];
     if (text) keys.push(part(text));
     return keys;
   }
@@ -524,9 +532,14 @@ export function replayGuard() {
     return keys;
   }
 
-  function claims(lines: readonly string[], retry: boolean, joinShiftSpace = false) {
+  function claims(
+    lines: readonly string[],
+    retry: boolean,
+    reading: "base" | "space" | "us" = "base",
+  ) {
     let pointer = false;
     let shiftedSpace = false;
+    let shiftedSymbol = false;
     // Keep at most four readings per contiguous edit per pass. The two possible
     // element echoes are independent of the Plus key's fallback to Equal.
     // Apply each interpretation across the batch, never branch per line.
@@ -537,6 +550,8 @@ export function replayGuard() {
     // A joined edit adds only fragments crossing a line boundary. Do not
     // invent substrings inside a physical chord or broaden a retry's keys.
     function joined(value: string, first: string, last: string) {
+      // A guessed punctuation mark must never disappear in folding or a fragment.
+      if (reading === "us") return [exact(value)];
       return retry
         ? whole(value)
         : typing(value, false, { first: folded(first), last: folded(last) });
@@ -620,6 +635,8 @@ export function replayGuard() {
         // when counting actual key-downs and joining text below.
         const keys = [...distinct].map((key) => digest("press:" + key.replace(/\+$/, "=")));
         const printable = new Map<string, string>();
+        const shortcutHeld =
+          held.has("cmd") || held.has("ctrl") || held.has("alt") || held.has("fn");
         for (const key of distinct) {
           const main = /^(?:alt\+)?(?:shift\+)?(.|space)$/u.exec(key)?.[1];
           if (!main) continue;
@@ -635,10 +652,16 @@ export function replayGuard() {
           if (main === "=" || main === "+") keys.push(...whole(main === "=" ? "+" : "="));
           if (main !== "space") keys.push("edit:layout");
           if (key !== main) keys.push("edit:modified");
-          if (key === "shift+space") {
+          const symbol = !shortcutHeld && US_SHIFT.get(key);
+          if (symbol) {
+            shiftedSymbol = true;
+            if (reading === "us") printable.set(key, symbol);
+          } else if (key === "shift+space") {
             shiftedSpace = true;
-            if (joinShiftSpace) printable.set(key, glyph);
-          } else if (key === main || /^shift\+[a-z]$/.test(key)) printable.set(key, glyph);
+            if (reading !== "base") printable.set(key, glyph);
+          } else if (key === main) printable.set(key, glyph);
+          else if (/^shift\+[a-z]$/.test(key))
+            printable.set(key, reading === "us" ? glyph.toUpperCase() : glyph);
         }
         if (verb === "hold") {
           // The controller sends no second key-down until a release.
@@ -659,10 +682,11 @@ export function replayGuard() {
           if (!run.length) return;
           const text = run.join("");
           // Keep the ANSI fallback alongside the requested glyphs.
-          const fallback = text.replaceAll("+", "=");
+          const fallback = reading === "us" ? text : text.replaceAll("+", "=");
           if (run.length > 1 && !seen.has(text)) {
             seen.add(text);
-            keys.push(...whole(text));
+            if (reading === "us") keys.push(exact(text));
+            else keys.push(...whole(text));
             if (fallback !== text) keys.push(...whole(fallback));
           }
           combine(keys, [text, text, fallback, fallback]);
@@ -682,7 +706,7 @@ export function replayGuard() {
       // A lost drag or scroll cannot be located reliably from a later picture.
       return [digest(verb)];
     });
-    return { keys, pointer, shiftedSpace };
+    return { keys, pointer, shiftedSpace, shiftedSymbol };
   }
   return {
     current,
@@ -763,12 +787,13 @@ export function replayGuard() {
       }
       const lines = actLines(event);
       if (!lines) return;
-      const { keys, pointer, shiftedSpace } = claims(lines, false);
-      // Shift+Space can insert a space. Keep both the joined edit and the
-      // existing runs on either side, with at most one extra pass per batch.
-      const actions = shiftedSpace
-        ? [...new Set([...keys, ...claims(lines, false, true).keys])]
-        : keys;
+      const { keys, pointer, shiftedSpace, shiftedSymbol } = claims(lines, false);
+      // Preserve the original runs and the Shift+Space reading. Add at most
+      // one US interpretation of the entire batch, never branch per symbol.
+      const spaces = shiftedSpace ? claims(lines, false, "space").keys : [];
+      const symbols = shiftedSymbol ? claims(lines, false, "us").keys : [];
+      const actions =
+        shiftedSpace || shiftedSymbol ? [...new Set(keys.concat(spaces, symbols))] : keys;
       if (!actions.length) return;
       for (const key of actions) uncertain.set(key, (uncertain.get(key) ?? 0) + 1);
       const reserved = mode === "guide" || mode === "dry-run" ? next : undefined;

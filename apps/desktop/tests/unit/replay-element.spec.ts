@@ -795,6 +795,52 @@ test("shifted spaces join equivalent edits in both directions until the receipt 
   }
 });
 
+test("shifted punctuation protects the exact US edit without removing the symbol", () => {
+  for (const [keys, text, unrelated] of [
+    [["press shift+a+1+b"], "A!B", ["AB", "A1B", "A?B"]],
+    [["press shift+a+2+b"], "A@B", ["AB", "A2B"]],
+    [["press shift+a+slash+b"], "A?B", ["AB", "A/B"]],
+    [["press shift+a+b+1+c+d"], "AB!CD", ["ABCD", "AB1CD"]],
+    [["press shift+a", "press shift+1", "press shift+b"], "A!B", ["AB", "A1B"]],
+    [["key rightshift+a+spacebar+1", "keypress ⇧+b"], "A !B", ["A B", "A 1B"]],
+    [['type "Hi"', "press shift+1", "key i"], "Hi!i", ["Hii", "Hi1i"]],
+    [["press shift+a+equals+b"], "A+B", ["A=B", "AB"]],
+    [["press shift+a+2+slash+3+b"], "A@?#B", ["A@#B", "A2/3B"]],
+    [["press shift+1+2+3+4+5+6+7+8+9+0"], "!@#$%^&*()", ["1234567890"]],
+  ] as const) {
+    const typed = [`type "${text}"`];
+    for (const [first, retry] of [
+      [keys, typed],
+      [typed, keys],
+    ] as const) {
+      const guard = replayGuard();
+      const lost = act(...first);
+      const check = () => guard.check(undefined, act(...retry), "drive")?.reason;
+      guard.dispatched(lost, "drive");
+      expect.soft(check(), first.join()).toContain("unknown");
+      if (first === keys)
+        for (const other of unrelated)
+          expect
+            .soft(guard.check(undefined, act(`type "${other}"`), "drive")?.reason, other)
+            .toBeUndefined();
+      guard.received(result(lost, ...first.map((line) => line + " (ok)")), "drive");
+      expect.soft(check(), first.join()).toBeUndefined();
+    }
+  }
+});
+
+test("shifted punctuation is not an edit under a held shortcut modifier", () => {
+  for (const key of ["command", "ctrl", "option", "fn"]) {
+    const guard = replayGuard();
+    const line = "press shift+a+1+b";
+    const check = () => guard.check(undefined, act('type "A!B"'), "drive")?.reason;
+    guard.dispatched(act("hold " + key, line), "drive");
+    expect.soft(check(), key).toBeUndefined();
+    guard.dispatched(act("hold " + key, "release " + key, line), "drive");
+    expect(check()).toContain("unknown");
+  }
+});
+
 test("navigation within one chord separates the printable edits on each side", () => {
   for (const [line, held, unrelated] of [
     ["press a+b+tab", ["ab"], ["ba"]],
@@ -809,6 +855,10 @@ test("navigation within one chord separates the printable edits on each side", (
     ["press shift+a+space+1+b", [], ["A B", "A 1B"]],
     ["press shift+a+slash+b", [], ["A B", "A/B"]],
     ["press option+shift+a+space+b", [], ["A B"]],
+    ["press shift+a+1+b+tab+c+slash+d", ["A!B", "C?D"], ["A!BC?D", "ABCD"]],
+    ["press option+shift+a+1+b", [], ["A!B"]],
+    ["press command+shift+a+1+b", [], ["A!B"]],
+    ["press ctrl+shift+a+slash+b", [], ["A?B"]],
     ["press a+b+command+tab+c+d", [], ["ab", "cd"]],
     ["press control+a+b+tab", [], ["ab"]],
     ["press option+a+b+tab", [], ["ab"]],
