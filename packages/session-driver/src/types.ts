@@ -151,8 +151,8 @@ export interface SessionMessageInput {
   readonly extensionCommandOnly?: boolean;
   /**
    * Keeps the message until its thread has it: when the app is killed before, it is among those that
-   * wait. Called once it is kept, before pi gets it, and not sent if this throws. `forget` is for a
-   * message that is somewhere else again.
+   * wait. Called once it is kept, before pi gets it, and not sent if this throws. When it was not
+   * sent, it stays kept until `forget` is called, which is for when it is somewhere else again.
    */
   readonly onKept?: (forget: () => void) => void | Promise<void>;
 }

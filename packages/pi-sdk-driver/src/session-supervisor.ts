@@ -1104,7 +1104,7 @@ export class SessionSupervisor {
     record.sendsSettling += 1;
     const { onKept } = input;
     const kept = onKept && queuedMessageFromInput(input, nowIso());
-    let sending: Promise<void> | undefined;
+    let sending: Promise<void>;
     try {
       if (kept) await this.keepSentMessage(record, kept, onKept);
       await this.settleReloadsBeforeSend(record);
@@ -1118,10 +1118,16 @@ export class SessionSupervisor {
       sending = this.sendReadyMessage(record, { ...input, kept, revivesArchived: true });
     } finally {
       record.sendsSettling -= 1;
-      if (kept && !sending) this.forgetMessage(record, kept);
     }
-    // By then the thread has it, or whoever sent it is told that it was not sent.
-    return kept ? sending.finally(() => this.forgetMessage(record, kept)) : sending;
+    if (!kept) return sending;
+    // One that was not sent is kept until whoever sent it has it again.
+    return sending.then(
+      () => this.forgetMessage(record, kept),
+      (error: unknown) => {
+        if (isMessageSent(error)) this.forgetMessage(record, kept);
+        throw error;
+      },
+    );
   }
 
   /** Before pi gets it, and before it is gone from where it was. */
@@ -1134,7 +1140,12 @@ export class SessionSupervisor {
     // A command is no message, and its thread does not tell whether it ran.
     if (!this.isExtensionCommand(this.requireSession(record), message.text)) {
       record.leavingMessages = [...record.leavingMessages, message];
-      this.keepMessages(record);
+      try {
+        this.keepMessages(record);
+      } catch (error) {
+        this.forgetMessage(record, message);
+        throw error;
+      }
     }
     await onKept(() => this.forgetMessage(record, message));
   }

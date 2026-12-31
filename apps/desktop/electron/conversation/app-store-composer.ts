@@ -623,8 +623,11 @@ async function stopSending(store: ComposerStore): Promise<void> {
   const unsent = [...store.conversationState.messagesOnTheirWay].filter(
     ({ sessionRef }) => !begun.has(sessionKey(sessionRef)),
   );
-  for (const { sessionRef, text, attachments } of unsent)
-    putInFront(store, sessionRef, text, attachments);
+  for (const message of unsent) {
+    // Its send fails now, and must not forget it: its box can fail to be saved.
+    store.conversationState.messagesOnTheirWay.delete(message);
+    putInFront(store, message.sessionRef, message.text, message.attachments);
+  }
   for (const { sessionRef, forget } of unsent) {
     try {
       await saveAttachments(store, sessionKey(sessionRef));
@@ -690,6 +693,7 @@ async function submitComposerToSession(
   const isRunning = selectedSession?.status === "running";
   // From then on a failure is about something else, such as saving, and the message is not returned.
   let sent = false;
+  let forget: (() => void) | undefined;
   try {
     if (resolvedRuntimeSlashCommand) {
       const learnedCompatibility = store.getLearnedRuntimeCommandCompatibility(
@@ -754,7 +758,9 @@ async function submitComposerToSession(
       await sendExtensionCommand(store, sessionRef, text);
     } else {
       const { messagesOnTheirWay } = store.conversationState;
-      const onItsWay = options.leaveBox ? undefined : { sessionRef, text: textInput, attachments };
+      const onItsWay: MessageOnItsWay | undefined = options.leaveBox
+        ? undefined
+        : { sessionRef, text: textInput, attachments };
       if (onItsWay) messagesOnTheirWay.add(onItsWay);
       try {
         await sendMessageToSession(store, sessionRef, text, attachments, {
@@ -762,7 +768,7 @@ async function submitComposerToSession(
           onItsWay,
         });
       } finally {
-        if (onItsWay) messagesOnTheirWay.delete(onItsWay);
+        if (onItsWay && messagesOnTheirWay.delete(onItsWay)) forget = onItsWay.forget;
       }
     }
     sent = true;
@@ -803,7 +809,11 @@ async function submitComposerToSession(
       putInFront(store, sessionRef, restoreDraft, restoreAttachments);
       await store.driver.holdQueuedMessage(sessionRef, messageId, false).catch(() => undefined);
     }
-    return returnToBox(store, sessionRef, textInput, attachments, error, editingState?.messageId);
+    const editing = editingState?.messageId;
+    const state = await returnToBox(store, sessionRef, textInput, attachments, error, editing);
+    // Its box has it again, and is saved if there is room.
+    forget?.();
+    return state;
   }
 }
 

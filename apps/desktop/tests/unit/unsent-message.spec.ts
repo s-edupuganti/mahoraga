@@ -486,16 +486,29 @@ for (const begun of [false, true])
 
 test("a message stays kept beside its thread when its box cannot be saved as the app quits", async () => {
   let full = false;
+  let refuse: (error: Error) => void = () => {};
   const thread = box({
-    sending: () => new Promise(() => undefined),
+    sending: () => new Promise((_resolve, reject) => (refuse = reject)),
     saving: () => (full ? fail() : undefined),
   });
-  thread.owner.submitComposer(sessionRef, "Second").catch(() => undefined);
+  const sending = thread.owner.submitComposer(sessionRef, "Second");
   await expect.poll(() => thread.kept).toContain("sent");
   full = true;
   await thread.owner.stopSending();
   expect(thread.kept).not.toContain("forgotten");
   expect(thread.drafts.get(key)).toBe("Second");
+  // The driver refuses it a moment later.
+  refuse(new Error("Mahoraga is quitting, so this was not sent."));
+  await sending;
+  expect(thread.kept).not.toContain("forgotten");
+});
+
+test("a message that was refused stays kept beside its thread until its box is saved with it", async () => {
+  const thread = box({ sending: fail });
+  thread.attachments.set(key, [picture("a")]);
+  await thread.owner.submitComposer(sessionRef, "Second");
+  expect(thread.drafts.get(key)).toBe("Second");
+  expect(thread.kept).toEqual(["kept", "empty box saved", "sent", "box saved", "forgotten"]);
 });
 
 test("one that was left over is sent as it is, and any other that waits steers", async () => {

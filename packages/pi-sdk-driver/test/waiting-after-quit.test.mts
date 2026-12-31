@@ -379,19 +379,26 @@ await test("a message that is in the box again, or was refused, does not wait as
   await thread.second;
   await thread.idle();
   const full = fullDisk(t);
-  await assert.rejects(fromBox(thread, "Third").sent, /no room left on the disk/);
+  const third = fromBox(thread, "Third");
+  await assert.rejects(third.sent, /no room left on the disk/);
+  // Nobody else has it until it is in the box again.
+  assert.equal((await thread.beside()).length, 1);
+  third.forget();
   assert.deepEqual(await thread.beside(), []);
   full.free();
   // The box could not be emptied.
+  let forget = () => {};
   await assert.rejects(
     thread.driver().sendUserMessage(thread.ref, {
       text: "Third",
-      onKept: () => {
+      onKept: (then) => {
+        forget = then;
         throw new Error("no room for the box");
       },
     }),
     /no room for the box/,
   );
+  forget();
   assert.deepEqual(await thread.beside(), []);
   assert.equal(thread.asked.length, 2);
   hold = true;
@@ -401,6 +408,28 @@ await test("a message that is in the box again, or was refused, does not wait as
   fourth.forget();
   await thread.restart();
   assert.deepEqual(thread.left(), []);
+});
+
+await test("a message that a quit stops is still kept when its box was not saved", async (t) => {
+  const starting = pause(t);
+  const thread = await setUp(t, (pi) => {
+    pi.on("before_agent_start", ({ prompt }) =>
+      prompt === "Second" ? starting.here() : undefined,
+    );
+  });
+  assert.equal(await thread.send("First"), "sent");
+  const second = fromBox(thread, "Second");
+  await starting.arrived;
+  thread.driver().stopSending();
+  // Pi goes on until the app has saved everything, and its box cannot be saved.
+  starting.release();
+  await assert.rejects(second.sent, /is quitting/);
+  await thread.restart();
+  assert.deepEqual(
+    thread.snapshot()?.queuedMessages?.map(({ text }) => text),
+    ["Second"],
+  );
+  assert.equal(thread.asked.length, 1);
 });
 
 for (const gone of ["file", "folder"])
