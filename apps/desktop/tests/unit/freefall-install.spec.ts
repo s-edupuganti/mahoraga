@@ -1,7 +1,8 @@
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import {
   FREEFALL_RELEASE,
@@ -9,12 +10,26 @@ import {
   freefallInstallerFor,
 } from "../../electron/freefall/install";
 import { freefallPython } from "../../electron/freefall/host";
-import { makeFreefall, packFreefall } from "../helpers/freefall";
+import { detachImages, makeFreefall, packFreefall } from "../helpers/freefall";
+import { temporaryFolder } from "../helpers/temporary-folder";
 
 test.skip(process.platform !== "darwin", "Freefall is installed only on a Mac");
 
+const systemFolder = process.env.TMPDIR;
+let homes: string[] = [];
+
+test.afterEach(async () => {
+  if (systemFolder === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = systemFolder;
+  for (const home of homes) await detachImages(home);
+  homes = [];
+});
+
 async function setUp() {
-  const home = await mkdtemp(join(tmpdir(), "ffi-"));
+  const home = temporaryFolder("ffi-");
+  homes.push(home);
+  // The installer works in the temporary folder. This keeps the image it mounts in the test's own.
+  process.env.TMPDIR = home;
   const freefall = await makeFreefall(home);
   await freefall.quit();
   const { bytes, release } = await packFreefall(home, freefall.appPath);
@@ -135,6 +150,27 @@ test("a failed copy is what the person reads, even when the image does not unmou
     console.error = error;
   }
   expect(await readdir(mac.applications)).toEqual([]);
+});
+
+test("only the images in a test's own folder are detached at its end", async () => {
+  const exec = promisify(execFile);
+  const mount = async (home: string) => {
+    const freefall = await makeFreefall(home);
+    await freefall.quit();
+    await packFreefall(home, freefall.appPath);
+    const at = join(home, "mount");
+    await mkdir(at);
+    const image = join(home, "Freefall-macOS.dmg");
+    await exec("/usr/bin/hdiutil", [
+      ...["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", at, image],
+    ]);
+    return at;
+  };
+  homes.push(temporaryFolder("ffi-"), temporaryFolder("ffi-"));
+  const [mine, other] = [await mount(homes[0]!), await mount(homes[1]!)];
+  await detachImages(homes[0]!);
+  expect(await readdir(mine)).toEqual([]);
+  expect(await readdir(other)).toContain("Freefall.app");
 });
 
 test("a Mac too old for Freefall downloads nothing", async () => {

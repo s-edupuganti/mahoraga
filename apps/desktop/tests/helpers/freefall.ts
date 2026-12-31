@@ -1,10 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, renameSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const MCP_FIXTURE = resolve(
   __dirname,
@@ -195,7 +197,7 @@ export async function makeFreefall(
       const file = join(preferences, "ai.freefall.app.plist");
       if (!existsSync(file)) return {};
       const args = ["-convert", "json", "-o", "-", file];
-      const { stdout } = await promisify(execFile)("/usr/bin/plutil", args);
+      const { stdout } = await execFileAsync("/usr/bin/plutil", args);
       return JSON.parse(stdout) as Record<string, unknown>;
     },
     quit,
@@ -211,10 +213,25 @@ export async function packFreefall(home: string, appPath: string) {
   await mkdir(folder);
   await rename(appPath, join(folder, "Freefall.app"));
   const image = join(home, "Freefall-macOS.dmg");
-  await promisify(execFile)("/usr/bin/hdiutil", [
-    ...["create", "-quiet", "-volname", "Freefall", "-srcfolder", folder, image],
+  // Unlike `create`, this mounts nothing while it works, so a test that is killed leaves nothing
+  // mounted.
+  await execFileAsync("/usr/bin/hdiutil", [
+    ...["makehybrid", "-quiet", "-hfs", "-hfs-volume-name", "Freefall", "-o", image, folder],
   ]);
   const bytes = await readFile(image);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return { bytes, release: { bytes: bytes.byteLength, sha256 } };
+}
+
+/** Detaches the disk images that lie in this folder, and no other. For the end of a test, which may
+ * have failed while one was mounted. */
+export async function detachImages(folder: string): Promise<void> {
+  const inside = `${await realpath(folder)}/`;
+  const { stdout } = await execFileAsync("/usr/bin/hdiutil", ["info"]);
+  for (const image of stdout.split(/^=+$/m)) {
+    const file = /^image-path\s*: (.*)$/m.exec(image)?.[1];
+    const disk = /^\/dev\/disk\d+/m.exec(image)?.[0];
+    if (!file || !disk || !(await realpath(file).catch(() => file)).startsWith(inside)) continue;
+    await execFileAsync("/usr/bin/hdiutil", ["detach", "-quiet", "-force", disk]);
+  }
 }
