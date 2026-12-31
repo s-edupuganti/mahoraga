@@ -691,3 +691,124 @@ await test(
     );
   },
 );
+
+await test(
+  "archiving during a turn lets it finish and idle archive restores the completed transcript",
+  { timeout: 15_000 },
+  async (t) => {
+    const entered = gate();
+    const finish = gate();
+    let shutdowns = 0;
+    const h = await fixture(
+      t,
+      async (model) => {
+        entered.release();
+        await finish.promise;
+        return response(model, "Saved reply");
+      },
+      (pi) => {
+        pi.on("session_shutdown", () => {
+          shutdowns++;
+        });
+      },
+    );
+    const sending = h.driver.sendUserMessage(h.ref, { text: "Keep this message" });
+    try {
+      await entered.promise;
+      await h.driver.archiveSession(h.ref);
+      assert.equal(shutdowns, 0);
+      assert.ok((await h.driver.openSession(h.ref)).archivedAt);
+    } finally {
+      finish.release();
+      await sending;
+    }
+    await h.until(() => h.completions().length === 1);
+    const transcript = await h.driver.getTranscript(h.ref);
+    assert.equal(transcript.length, 2);
+    await h.driver.unarchiveSession(h.ref);
+    await h.driver.archiveSessionIfIdle(h.ref, { lastRunOutcome: "completed" });
+    assert.equal(shutdowns, 1);
+    assert.deepEqual(await h.driver.getTranscript(h.ref), transcript);
+    await h.driver.unarchiveSession(h.ref);
+    const opened = await h.driver.openSession(h.ref);
+    assert.equal(opened.lastRunOutcome, "completed");
+    assert.deepEqual(await h.driver.getTranscript(h.ref), transcript);
+  },
+);
+
+await test(
+  "removal from the first catalog read drains a reopen before it touches the workspace",
+  { timeout: 15_000 },
+  async (t) => {
+    let onRead: (() => void) | undefined;
+    let shutdowns = 0;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_shutdown", () => {
+          shutdowns++;
+        });
+      },
+      (catalog) => {
+        const read = catalog.sessions.getSession;
+        t.mock.method(catalog.sessions, "getSession", (ref: Parameters<typeof read>[0]) => {
+          onRead?.();
+          return read(ref);
+        });
+        return catalog;
+      },
+    );
+    await h.driver.closeSession(h.ref);
+    let removal: Promise<void> | undefined;
+    onRead = () => {
+      onRead = undefined;
+      removal = h.driver.removeWorkspace(h.ref.workspaceId);
+    };
+    const reopening = h.driver.openSession(h.ref);
+    assert.ok(removal);
+    await Promise.all([reopening, removal]);
+    assert.equal(shutdowns, 2);
+    assert.deepEqual((await h.driver.listSessions(h.ref.workspaceId)).sessions, []);
+  },
+);
+
+await test(
+  "archive shutdown finishes before reopening or deleting the workspace",
+  { timeout: 15_000 },
+  async (t) => {
+    const entered = gate();
+    const finish = gate();
+    let reads = () => 0;
+    const h = await fixture(
+      t,
+      (model) => response(model, "unused"),
+      (pi) => {
+        pi.on("session_shutdown", async () => {
+          entered.release();
+          await finish.promise;
+        });
+      },
+      (catalog) => {
+        const read = t.mock.method(catalog.sessions, "getSession");
+        reads = () => read.mock.callCount();
+        return catalog;
+      },
+    );
+    const archive = h.driver.archiveSession(h.ref);
+    await entered.promise;
+    const before = reads();
+    const reopen = h.driver.openSession(h.ref);
+    const removal = h.driver.removeWorkspace(h.ref.workspaceId);
+    await nextEventLoopTurn();
+    const during = reads();
+    finish.release();
+    await Promise.all([archive, reopen, removal]);
+    assert.equal(
+      during,
+      before,
+      "reopening started before the archived runtime finished shutting down",
+    );
+    assert.deepEqual((await h.driver.listSessions(h.ref.workspaceId)).sessions, []);
+  },
+);

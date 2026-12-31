@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -197,3 +197,182 @@ await test("switching code mode Always on reaches an open thread when it reloads
     "pi's reload turns on a tool newly added to defaultTools",
   );
 });
+
+// Only query the disposable fixture's own PIDs. Signal 0 checks existence without
+// sending a signal. Reconnection on reload is allowed to start another process.
+async function toolSessions(t: test.TestContext, onStart?: () => Promise<void>) {
+  const { root, agentDir, workspace } = await setup(t);
+  const marker = join(root, "initialized.txt");
+  await writeFile(
+    join(agentDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: { fixture: { command: process.execPath, args: [MCP_SERVER_FIXTURE, root] } },
+    }),
+  );
+  const driver = new PiSdkDriver({
+    agentDir,
+    catalogFilePath: join(agentDir, "catalogs.json"),
+    createAgentSessionRuntimeImpl: async (options) => {
+      const runtime = await createAgentSessionRuntimeWithNpmFallback({
+        ...options,
+        tools: [],
+        resourceLoaderOptions: {
+          ...options?.resourceLoaderOptions,
+          extensionFactories: [
+            ...(options?.resourceLoaderOptions?.extensionFactories ?? []),
+            (pi) => {
+              pi.on("session_start", async () => {
+                await onStart?.();
+              });
+            },
+          ],
+        },
+      });
+      t.after(() => runtime.dispose());
+      return runtime;
+    },
+  });
+  const live = () =>
+    existsSync(marker)
+      ? readFileSync(marker, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .filter((line) => {
+            const pid = Number(line);
+            assert.ok(Number.isSafeInteger(pid) && pid > 0);
+            try {
+              return process.kill(pid, 0);
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+              throw error;
+            }
+          }).length
+      : 0;
+  const count = (expected: number) =>
+    waitFor(() => live() === expected, `${expected} live fixture servers`);
+  return { driver, workspace, count };
+}
+
+await test(
+  "both idle archives release a thread's tool server and reopen without losing history",
+  { timeout: 30_000 },
+  async (t) => {
+    const { driver, workspace, count } = await toolSessions(t);
+    const { ref } = await driver.createSession(workspace);
+    await count(1);
+    await driver.renameSession(ref, "Keep this title");
+    const transcript = await driver.getTranscript(ref);
+    const events: string[] = [];
+    const unsubscribe = driver.subscribe(ref, (event) => {
+      events.push(event.type);
+    });
+    t.after(unsubscribe);
+    for (const guarded of [false, true]) {
+      if (guarded) await driver.archiveSessionIfIdle(ref);
+      else await driver.archiveSession(ref);
+      // A trailing desktop refresh must not spawn another server.
+      assert.deepEqual(await driver.getSessionCommands(ref), []);
+      assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
+      await count(0);
+      assert.deepEqual(await driver.getTranscript(ref), transcript);
+      assert.ok(!events.includes("sessionClosed"));
+      await driver.unarchiveSession(ref);
+      const reopened = await driver.openSession(ref);
+      assert.equal(reopened.title, "Keep this title");
+      assert.equal(reopened.archivedAt, undefined);
+      assert.deepEqual(await driver.getTranscript(ref), transcript);
+      assert.equal(events.at(-1), "sessionOpened");
+      await count(1);
+    }
+  },
+);
+
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
+for (const operation of ["create", "reopen", "reload"]) {
+  await test(
+    `workspace removal drains a slow ${operation} before closing its tool servers`,
+    { timeout: 30_000 },
+    async (t) => {
+      const entered = gate();
+      const release = gate();
+      let paused = false;
+      const { driver, workspace, count } = await toolSessions(t, async () => {
+        if (paused) {
+          entered.open();
+          await release.promise;
+        }
+      });
+      const { ref } = await driver.createSession(workspace);
+      await count(1);
+      if (operation === "reopen") {
+        await driver.closeSession(ref);
+        await count(0);
+      }
+      paused = true;
+      const loading =
+        operation === "reload"
+          ? driver.reloadSession(ref)
+          : operation === "create"
+            ? driver.createSession(workspace)
+            : driver.openSession(ref);
+      await entered.promise;
+      await count(operation === "create" ? 2 : 1);
+      let early = false;
+      const removal = driver.removeWorkspace(workspace.workspaceId).then(() => {
+        early = paused;
+      });
+      try {
+        await assert.rejects(driver.openSession(ref), /being removed/);
+        await assert.rejects(driver.createSession(workspace), /being removed/);
+        await assert.rejects(driver.reloadSession(ref), /being removed/);
+      } finally {
+        paused = false;
+        release.open();
+      }
+      await Promise.all([loading, removal]);
+      assert.equal(early, false, "removal returned before extension start completed");
+      await count(0);
+      assert.deepEqual((await driver.listSessions(workspace.workspaceId)).sessions, []);
+      await assert.rejects(driver.openSession(ref), /not in the catalog/);
+    },
+  );
+}
+
+await test(
+  "a reload listener can remove a workspace with another reload queued",
+  { timeout: 30_000 },
+  async (t) => {
+    let starts = 0;
+    const release = gate();
+    const { driver, workspace, count } = await toolSessions(t, async () => {
+      if (++starts === 2) await release.promise;
+    });
+    const { ref } = await driver.createSession(workspace);
+    await count(1);
+    let removal: Promise<void> | undefined;
+    const unsubscribe = driver.subscribe(ref, async (event) => {
+      if (event.type === "sessionUpdated" && starts === 2 && !removal) {
+        removal = driver.removeWorkspace(workspace.workspaceId);
+        await removal;
+      }
+    });
+    t.after(unsubscribe);
+    const first = driver.reloadSession(ref);
+    await waitFor(() => starts === 2, "first reload");
+    const second = driver.reloadSession(ref);
+    release.open();
+    await Promise.all([first, second]);
+    assert.ok(removal);
+    await removal;
+    assert.equal(starts, 3);
+    await count(0);
+  },
+);
