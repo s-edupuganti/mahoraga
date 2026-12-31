@@ -78,8 +78,19 @@ export async function startPage({ series = false } = {}) {
     // Only the page this run opened counts, and a late report never replaces a newer one.
     if (latest && (report.page !== latest.page || report.n <= latest.n)) return;
     if (series) {
-      report.escaped ||= latest?.escaped === true || !report.focused || !report.visible;
-      report.receivedMs = latest?.count === report.count ? latest.receivedMs : performance.now();
+      // Reports may arrive out of order, but the runner waits for each hit
+      // before sending the next action. A heartbeat repeats the entire receipt.
+      const sameEvent =
+        latest &&
+        report.salt === latest.salt &&
+        report.count === latest.count &&
+        report.hit === latest.hit;
+      const advances = latest
+        ? report.salt === latest.salt && report.count === latest.count + 1
+        : report.count === 0;
+      report.escaped ||=
+        latest?.escaped === true || !report.focused || !report.visible || !(sameEvent || advances);
+      report.receivedMs = sameEvent ? latest.receivedMs : performance.now();
     }
     latest = report;
     for (const watcher of watchers) watcher(report);
