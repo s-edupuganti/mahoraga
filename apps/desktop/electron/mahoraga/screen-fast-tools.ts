@@ -23,6 +23,7 @@ import {
   SCREEN_TASK,
   screenModeOf,
 } from "../../contracts/screen-tools";
+import { documentShortcut } from "./screen-keys";
 import { screenModeFromResult } from "./surface";
 
 export const POLL_MS = 300;
@@ -185,16 +186,18 @@ export function deniedBeforeTyping(lines: readonly string[], replies: Content): 
 /** A burst of clicks or New Document can leave an intermediate frame in the cache. */
 function needsLaterLook(lines: readonly string[]): boolean {
   const commands = lines.map(parseScreenCommandLine);
-  return commands.length > 1
-    ? commands.every(
-        ({ verb, args }) =>
-          // Freefall requires coordinates for a double click. An element id presses once.
-          (verb === "click" || (verb === "double" && !args.startsWith("#"))) &&
-          /^(?:#\d+|-?\p{Nd}+(?:\.\p{Nd}+)?[\s,]+-?\p{Nd}+(?:\.\p{Nd}+)?)(?:\s+(?:left|right))?$/iu.test(
-            args,
-          ),
-      )
-    : commands[0]?.shortcut === "cmd+n";
+  if (commands.some((command) => documentShortcut(command) === "cmd+n")) return true;
+  return (
+    commands.length > 1 &&
+    commands.every(
+      ({ verb, args }) =>
+        // Freefall requires coordinates for a double click. An element id presses once.
+        (verb === "click" || (verb === "double" && !args.startsWith("#"))) &&
+        /^(?:#\d+|-?\p{Nd}+(?:\.\p{Nd}+)?[\s,]+-?\p{Nd}+(?:\.\p{Nd}+)?)(?:\s+(?:left|right))?$/iu.test(
+          args,
+        ),
+    )
+  );
 }
 
 function driveFrame(look: Outcome): number | undefined {

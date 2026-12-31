@@ -329,6 +329,29 @@ function confirmed(
   );
 }
 
+// Match Freefall's full echo, including any retained comment. Python strips
+// NEL and ASCII separators but leaves a BOM in the text. This comparison is
+// separate from the conservative shortcut detection and Return checks.
+const SPACE = /[\p{White_Space}\u001c-\u001f]/u;
+function strip(text: string) {
+  let start = 0;
+  let end = text.length;
+  while (start < end && SPACE.test(text.charAt(start))) start++;
+  while (end > start && SPACE.test(text.charAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
+function replayEcho(text: string) {
+  const unlisted = strip(text).replace(
+    /^(?:[-*•>]+|\p{Nd}+[.)](?=[\p{White_Space}\u001c-\u001f])|`+)/u,
+    "",
+  );
+  return strip(unlisted.replace(/(?<!`)`+$/, "")).replace(
+    /^([A-Za-z_]+)\(([^\r\n]*)\)[\p{White_Space}\u001c-\u001f]*;?$/u,
+    "$1 $2",
+  );
+}
+
 /** Use the same whole-command check for replay. Never accept an "ok" on another
  * action, or a mixture of simulation and live input, as an acknowledgement. */
 export function confirmedAct(lines: readonly string[], event: ToolResultEvent, mode?: ScreenMode) {
@@ -338,8 +361,9 @@ export function confirmedAct(lines: readonly string[], event: ToolResultEvent, m
   // the original: after unwrapping a shortcut a trailing backtick can be a key.
   const commands = lines.map((line, index) => {
     const part = event.content[index];
-    const full = commandEcho(line);
-    const { echo, verb } = parseScreenCommandLine(straightQuotes(line));
+    const text = straightQuotes(line);
+    const full = replayEcho(text);
+    const { echo, verb } = parseScreenCommandLine(text);
     const kept = full && part?.type === "text" && part.text.startsWith(full + " (");
     return { verb, echo: kept ? full : echo };
   });

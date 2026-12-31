@@ -2187,6 +2187,54 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 
+  for (const line of ["press command+cmd+n", "press n+tab+rightcmd"]) {
+    test(`${route} Pi rechecks expanded New Document shortcut ${line} without replay`, async () => {
+      const steps = [look, act(line)];
+      const initial = display(1);
+      const chooser = display(0);
+      const document = display(2);
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        onLook: async (index) => (index === 1 ? initial : index === 2 ? chooser : document),
+      });
+      try {
+        await pi.session.prompt("Make one document.");
+        const requests = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+        expect(pi.steps).toEqual(["look", line, "look", "look"]);
+        expect(requests.at(-1)?.images).toEqual([initial, document]);
+        expect(pi.asked).toEqual([]);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
+  for (const truncated of [true, false]) {
+    test(`${route} Pi replay whitespace requires the typed BOM, truncated=${truncated}`, async () => {
+      const line = "type draft\uFEFF";
+      const steps = [look, act(line), look, act(line)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        answer: async () => false,
+        freefall: () => [(truncated ? "type draft" : line) + " (ok)"],
+      });
+      try {
+        await pi.session.prompt("Test the edit.");
+        expect(pi.steps.filter((step) => step !== "look")).toEqual(
+          truncated ? [line] : [line, line],
+        );
+        expect(pi.asked).toHaveLength(truncated ? 1 : 0);
+        if (truncated) expect(pi.asked[0]).toContain("repeat");
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   const esc = "press esc // close";
   const simulated = "press esc (ok, simulated)";
   const refused = "press esc (refused: guide mode never acts)";
@@ -2212,6 +2260,10 @@ for (const route of ["direct", "delegated"]) {
     ["live comments partial", "drive", [esc, tab], ["press esc (ok)"], true],
     ["live comments mixed", "drive", [esc, tab], ["press esc (ok)", tab + " (simulated)"], true],
     ["live comments truncated", "drive", [esc, grave], [esc + " (ok)", "hotkey ⌘+ (ok)"], true],
+    ["kept BOM", "drive", [esc + "\uFEFF"], [esc + "\uFEFF (ok)"], false],
+    ["stripped BOM", "drive", [esc + "\uFEFF"], ["press esc (ok)"], false],
+    ["literal BOM truncated", "drive", [esc + "\uFEFF"], [esc + " (ok)"], true],
+    ["controller space", "drive", [esc + "\u0085\u001c"], [esc + " (ok)"], false],
     ["simulation", "dry-run", [esc], [simulated], false],
     ["Guide", "guide", [esc], [refused], false],
     [
