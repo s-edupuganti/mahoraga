@@ -199,6 +199,38 @@ test("a status that cannot be read does not hide that nothing was decided", asyn
   service.dispose();
 });
 
+for (const answer of ["default", "granted", "denied"] as const) {
+  for (const last of ["readable", "unreadable"] as const) {
+    test(`with nothing known yet, a newer look that cannot be read does not hide ${answer}, ${last} look last`, async () => {
+      const looks: ((status: Status) => void)[] = [];
+      const service = new NotificationPermissionService(() => null, {
+        read: () => new Promise((resolve) => looks.push(resolve)),
+        request: () => Promise.reject(new Error("nobody asked")),
+      });
+      const published: Status[] = [];
+      service.subscribe((status) => published.push(status));
+      const older = service.getCurrentStatus();
+      const newer = service.getCurrentStatus();
+      const ends = [() => looks[1]?.("unknown"), () => looks[0]?.(answer)];
+      if (last === "unreadable") ends.reverse();
+      for (const end of ends) {
+        end();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(await older).toBe(answer);
+      expect(await newer).toBe(last === "unreadable" ? answer : "unknown");
+      expect(published).toEqual([answer]);
+
+      const changed = answer === "granted" ? "denied" : "granted";
+      const change = service.getCurrentStatus();
+      looks[2]?.(changed);
+      expect(await change).toBe(changed);
+      expect(published).toEqual([answer, changed]);
+      service.dispose();
+    });
+  }
+}
+
 /** Every order of these steps in which each list keeps its own. */
 function orders(lists: readonly (readonly string[])[]): readonly (readonly string[])[] {
   if (lists.every((list) => list.length === 0)) return [[]];
@@ -253,7 +285,9 @@ for (const answer of ["granted", "denied"] as const) {
         await Promise.all(calls);
         const seen = begun.some(({ saw }) => saw === answer);
         const undone = published.includes(answer) && published.at(-1) !== answer;
-        if (undone || (seen && published.at(-1) !== answer)) wrong.push(order.join(", "));
+        const known = begun.some(({ saw }) => saw !== undefined && saw !== "unknown");
+        if (undone || (seen && published.at(-1) !== answer) || (known && published.length === 0))
+          wrong.push(order.join(", "));
         service.dispose();
       }
       expect(wrong.slice(0, 3), `${wrong.length} orders lose the answer`).toEqual([]);

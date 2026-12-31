@@ -197,8 +197,8 @@ export class NotificationPermissionService {
     status: DesktopNotificationPermissionStatus,
   ): DesktopNotificationPermissionStatus {
     const { newest } = this;
-    // A look that could not be read says nothing about the status.
-    if (status === "unknown" && newest.status !== "unknown") return newest.status;
+    // A look that could not be read says nothing about the status, also when nothing is known yet.
+    if (status === "unknown") return newest.status;
     const answered = isDecision(status);
     const since =
       answered === isDecision(newest.status) ? newest.order : answered ? 0 : newest.learnedAt + 1;
