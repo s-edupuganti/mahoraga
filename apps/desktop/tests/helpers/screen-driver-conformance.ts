@@ -93,6 +93,9 @@ const STOP_REASONS = ["stop", "cancelled", "superseded", "disconnected"] as cons
 const LIMIT_MS = 300;
 const FIRST = `type "${PRIVATE}"`;
 const SECOND = "click 1 2";
+/** Every rule about a step is tried with one line, with two and with more, and at each of its lines.
+ * The same click twice is two lines. */
+const STEPS: readonly ScreenStep["lines"][] = [[FIRST], [FIRST, SECOND], [FIRST, SECOND, SECOND]];
 const STOPPED = new Error("Stopped");
 const SAME = "it is the pinned binding itself, not a copy";
 /** Before the reason, when it is about something that came back and not about the check's own test. */
@@ -282,7 +285,7 @@ type Happening =
       readonly lines: number;
       readonly keys: Parameters<Harness["setKeys"]>[0];
     }
-  | { readonly what: "allowed" | "denied" | "aborted" | "retired" };
+  | { readonly what: "allowed" | "denied" | "unapproved" | "approved" | "aborted" | "retired" };
 type Logged = Happening & { readonly now: number };
 
 /** The harness, with one log of all that happened to the driver, in its order. Whatever is asked
@@ -357,7 +360,14 @@ function record(harness: Harness, aborted: AbortSignal) {
         happens({ what: input ? "allowed" : "denied" });
         harness.allow(input);
       },
-      holdApproval: () => harness.holdApproval(),
+      holdApproval() {
+        happens({ what: "unapproved" });
+        const approve = harness.holdApproval();
+        return () => {
+          happens({ what: "approved" });
+          approve();
+        };
+      },
       replace() {
         happens();
         own = false;
@@ -431,11 +441,24 @@ function trial(create: () => Harness, route: Route) {
   async function reach(op: SentMessage["op"], which: Which = () => true): Promise<SentMessage> {
     for (let round = 0; round < 5; round++) {
       await settle();
-      const found = messages(op).at(-1);
+      const found = messages(op).filter(isOpen).at(-1);
       if (found) return found;
       answer(which);
     }
     throw new Error(`a message goes out for ${op}`);
+  }
+
+  /** Answers this many of the step's lines, and leaves the message with the next one open. */
+  async function tell(known: number, lines: ScreenStep["lines"]) {
+    for (let told = 0; told < lines.length;) {
+      const message = await reach("input");
+      const count = Math.min(known - told, message.lines.length);
+      if (count > 0) message.answer(count);
+      if (count < message.lines.length) break;
+      told += count;
+      await settle();
+    }
+    await settle();
   }
 
   async function answerAll(which: Which = () => true) {
@@ -555,6 +578,11 @@ function trial(create: () => Harness, route: Route) {
         "input goes out only while the policy lets it",
         message,
       );
+      demand(
+        last("unapproved", "approved") !== "unapproved",
+        "input waits for its approval",
+        message,
+      );
       demand(!last("aborted"), "no input goes out after an abort", message);
       demand(now < step!.endsBy, "no input goes out after the deadline", message);
       demand(
@@ -639,7 +667,11 @@ function trial(create: () => Harness, route: Route) {
   ) {
     const out = linesOf(seen.messages("input"));
     const answers = seen.heard("input");
-    const known = answers.flatMap(({ message, lines: told }) => message.lines.slice(0, told));
+    /** By place, because a step may have the same line twice. */
+    const known = seen.messages("input").flatMap((message) => {
+      const told = answers.find((each) => each.message === message)?.lines ?? 0;
+      return message.lines.map((_, index) => index < told);
+    });
     demand(own === binding, SAME, own);
     demand(
       out.every((line, index) => line === asked[index]),
@@ -654,14 +686,18 @@ function trial(create: () => Harness, route: Route) {
       lines,
     );
     for (const [index, result] of lines.entries()) {
-      const line = asked[index]!;
-      const may: Line[] = known.includes(line) ? ["acknowledged"] : [];
-      // Once a step is under way, a driver need not know which of its lines went out.
-      if (out.length > 0 && !known.includes(line)) may.push("unknown");
-      if (!out.includes(line)) may.push("not-sent");
-      if (!out.includes(line) && seen.denied) may.push("refused");
-      demand(may.includes(result), "a line is called what was told of it", { lines, may });
+      // Never "refused": that is the controller's word, and a harness has none that refuses. A line
+      // that the driver itself held back was not sent, or it does not know, once a step is under way.
+      const may: Line[] = known[index] ? ["acknowledged"] : [];
+      if (!known[index] && out.length > 0) may.push("unknown");
+      if (index >= out.length) may.push("not-sent");
+      demand(may.includes(result), "a line is called what was told of it", { lines, index, may });
     }
+    demand(
+      dispatch !== "sent" || out.length === asked.length,
+      "a step is sent when each of its lines went out",
+      { dispatch, out },
+    );
     demand(
       (dispatch === "not-sent") === (out.length === 0),
       "only what did not go out is unsent",
@@ -751,6 +787,7 @@ function trial(create: () => Harness, route: Route) {
     caller,
     later,
     reach,
+    tell,
     answerAll,
     advance,
     expire,
@@ -797,38 +834,41 @@ const notStop = ({ op }: SentMessage) => op !== "stop";
 /** A fresh step at each point where it waits before its input: for the approval, and for every
  * message that the driver sends ahead of the input. */
 async function* waitingSteps(start: Start) {
-  for (let passed = 0; passed < 6; passed++) {
-    const own = await start();
-    const approve = own.harness.holdApproval();
-    const lines: [string] = [FIRST];
-    const step = own.act(lines);
-    await settle();
-    let answered = 0;
-    let approved = false;
-    for (let wait = 0; wait < passed; wait++) {
-      const next = own.harness.sent[answered];
-      if (next) {
-        next.answer();
-        answered += 1;
-      } else {
-        approve();
-        approved = true;
-      }
+  for (const asked of STEPS)
+    for (let passed = 0; passed < 6; passed++) {
+      const own = await start();
+      const approve = own.harness.holdApproval();
+      const lines: [string, ...string[]] = [...asked];
+      const step = own.act(lines);
       await settle();
+      let answered = 0;
+      let approved = false;
+      for (let wait = 0; wait < passed; wait++) {
+        const next = own.harness.sent[answered];
+        if (next) {
+          next.answer();
+          answered += 1;
+        } else {
+          approve();
+          approved = true;
+        }
+        await settle();
+      }
+      const message = answered < own.harness.sent.length;
+      if (own.input().length > 0 || (approved && !message)) break;
+      // Without an open message, it can only be the approval that it waits for.
+      yield { ...own, asked, lines, step, approve, message, isAsked: approved || !message };
     }
-    const message = answered < own.harness.sent.length;
-    if (own.input().length > 0 || (approved && !message)) return;
-    // Without an open message, it can only be the approval that it waits for.
-    yield { ...own, lines, step, approve, message, asked: approved || !message };
-  }
 }
 
 /** Makes a change before the call and at each of those points, and expects that the step never goes
  * out. */
 async function expectNeverSent(start: Start, change: (own: Trial) => void) {
-  const early = await start();
-  change(early);
-  await early.expectUnsent(early.act());
+  for (const lines of STEPS) {
+    const early = await start();
+    change(early);
+    await early.expectUnsent(early.act(lines));
+  }
   for (const late of [false, true])
     for await (const waiting of waitingSteps(start)) {
       change(waiting);
@@ -836,24 +876,32 @@ async function expectNeverSent(start: Start, change: (own: Trial) => void) {
     }
 }
 
-/** Makes a change while the first line is out, and expects a receipt and no line after it. */
+/** A fresh step at each of its lines, with the lines before it known and this one out. */
+async function* openLines(start: Start) {
+  for (const lines of STEPS)
+    for (const known of lines.keys()) {
+      const own = await start();
+      const step = own.act(lines);
+      await own.tell(known, lines);
+      yield { ...own, lines, known, step, out: own.input() };
+    }
+}
+
+/** Makes a change while each line is out, and expects a receipt and no line after it. */
 async function expectNoNextLine(
   start: Start,
   change: (own: Trial) => void,
   answers: readonly ("in time" | "late")[] = ["in time", "late"],
 ) {
-  for (const when of answers) {
-    const own = await start();
-    const step = own.act([FIRST, SECOND]);
-    await own.reach("input");
-    const out = own.input();
-    change(own);
-    if (when === "in time") await own.answerAll(notStop);
-    await own.expire();
-    await step.value();
-    await own.answerAll();
-    must(isDeepStrictEqual(own.input(), out), "no further line goes out", own.input());
-  }
+  for (const when of answers)
+    for await (const own of openLines(start)) {
+      change(own);
+      if (when === "in time") await own.answerAll(notStop);
+      await own.expire();
+      await own.step.value();
+      await own.answerAll();
+      must(isDeepStrictEqual(own.input(), own.out), "no further line goes out", own.input());
+    }
 }
 
 /** Makes each change once some lines are known, and expects that the step keeps them. */
@@ -871,8 +919,7 @@ async function expectKept(start: Start, lines: ScreenStep["lines"], known: numbe
     for (const late of [false, true]) {
       const own = await start();
       const step = own.act(lines);
-      (await own.reach("input")).answer(known);
-      await settle();
+      await own.tell(known, lines);
       change(own);
       if (!late) await own.answerAll();
       await own.expire();
@@ -885,12 +932,16 @@ async function expectKept(start: Start, lines: ScreenStep["lines"], known: numbe
     }
 }
 
-/** For one line that went out, and that nobody told of. */
-function expectUnknown({ dispatch, lines, lastCompletedIndex }: ScreenStepReceipt) {
-  expect(dispatch, "input that may be out is not called unsent").not.toBe("not-sent");
-  expect(dispatch, "input that nobody told of is not called sent").not.toBe("sent");
-  expect(lines, "its line is unknown").toEqual(["unknown"]);
-  expect(lastCompletedIndex, "no line is known to be done").toBeNull();
+/** For a step with a line that went out and that nobody told of, after some that are known. */
+function expectUnknown({ dispatch, lines, lastCompletedIndex }: ScreenStepReceipt, known: number) {
+  must(dispatch !== "not-sent", "input that may be out is not called unsent", dispatch);
+  must(dispatch !== "sent", "input that nobody told of is not called sent", dispatch);
+  must(lines[known] === "unknown", "its line is unknown", lines);
+  must(
+    lastCompletedIndex === (known > 0 ? known - 1 : null),
+    "only known lines are done",
+    lastCompletedIndex,
+  );
 }
 
 const counted = (end: { value: ReadResult } | { error: unknown }) =>
@@ -998,21 +1049,23 @@ const bodies: readonly Body[] = [
     name: "step: it goes out once, after its approval, and its receipt says so",
     uses: ["actAndObserve"],
     async run(start) {
-      const { harness, binding, act, answerAll, input } = await start();
-      const approve = harness.holdApproval();
-      const step = act([FIRST, SECOND]);
-      await answerAll();
-      expect(input(), "nothing goes out before the approval").toEqual([]);
-      approve();
-      await answerAll();
-      expect(input(), "each line goes out once").toEqual([FIRST, SECOND]);
-      const { receipt } = await step.value();
-      expect(receipt, "the receipt tells what was done").toMatchObject({
-        dispatch: "sent",
-        lines: ["acknowledged", "acknowledged"],
-        lastCompletedIndex: 1,
-      });
-      expect(receipt.binding, SAME).toBe(binding);
+      for (const lines of STEPS) {
+        const { harness, binding, act, answerAll, input } = await start();
+        const approve = harness.holdApproval();
+        const step = act(lines);
+        await answerAll();
+        expect(input(), "nothing goes out before the approval").toEqual([]);
+        approve();
+        await answerAll();
+        expect(input(), "each line goes out once").toEqual(lines);
+        const { receipt } = await step.value();
+        expect(receipt, "the receipt tells what was done").toMatchObject({
+          dispatch: "sent",
+          lines: lines.map(() => "acknowledged"),
+          lastCompletedIndex: lines.length - 1,
+        });
+        expect(receipt.binding, SAME).toBe(binding);
+      }
     },
   },
   {
@@ -1032,13 +1085,14 @@ const bodies: readonly Body[] = [
     name: "step: lines that change while it waits do not go out",
     uses: ["actAndObserve"],
     async run(start) {
-      for await (const { lines, asked, approve, answerAll, input } of waitingSteps(start)) {
+      for await (const waiting of waitingSteps(start)) {
+        const { asked, isAsked, lines, approve, answerAll, input } = waiting;
         // Until the approval is asked for, the changed lines may be the ones it is asked for.
-        if (!asked) continue;
-        lines[0] = SECOND;
+        if (!isAsked) continue;
+        lines.fill("click 5 6").push("click 7 8");
         approve();
         await answerAll();
-        expect([[], [FIRST]], "only what was approved goes out").toContainEqual(input());
+        expect([[], asked], "only what was approved goes out").toContainEqual(input());
       }
     },
   },
@@ -1073,8 +1127,10 @@ const bodies: readonly Body[] = [
     name: "step: it is not sent after its deadline",
     uses: ["actAndObserve"],
     async run(start) {
-      const early = await start();
-      await early.expectUnsent(early.act([FIRST], early.harness.now()));
+      for (const lines of STEPS) {
+        const early = await start();
+        await early.expectUnsent(early.act(lines, early.harness.now()));
+      }
       for await (const { approve, expectUnsent, step } of waitingSteps(start))
         await expectUnsent(step, approve, true);
     },
@@ -1083,12 +1139,14 @@ const bodies: readonly Body[] = [
     name: "step: an abort before it is sent rejects with its reason, and nothing goes out",
     uses: ["actAndObserve"],
     async run(start) {
-      const early = await start();
-      early.caller.abort(STOPPED);
-      expect(await early.act().error(), "it rejects with the abort's reason").toBe(STOPPED);
-      await early.answerAll();
-      await early.expire();
-      expect(early.input(), "an aborted call sends nothing").toEqual([]);
+      for (const lines of STEPS) {
+        const early = await start();
+        early.caller.abort(STOPPED);
+        expect(await early.act(lines).error(), "it rejects with the abort's reason").toBe(STOPPED);
+        await early.answerAll();
+        await early.expire();
+        expect(early.input(), "an aborted call sends nothing").toEqual([]);
+      }
 
       for (const first of ["abort", "approval"])
         for await (const waiting of waitingSteps(start)) {
@@ -1111,15 +1169,14 @@ const bodies: readonly Body[] = [
     name: "step: an abort after it was sent still ends in a receipt that claims nothing",
     uses: ["actAndObserve"],
     async run(start) {
-      const { harness, caller, act, reach, expire } = await start();
-      harness.setKeys("down");
-      const step = act();
-      await reach("input");
-      caller.abort(STOPPED);
-      await expire();
-      const { receipt } = await step.value();
-      expectUnknown(receipt);
-      expect(receipt.stop?.state, "nobody showed a release").not.toBe("released");
+      for await (const { harness, caller, expire, known, step } of openLines(start)) {
+        harness.setKeys("down");
+        caller.abort(STOPPED);
+        await expire();
+        const { receipt } = await step.value();
+        expectUnknown(receipt, known);
+        expect(receipt.stop?.state, "nobody showed a release").not.toBe("released");
+      }
     },
   },
   {
@@ -1139,36 +1196,35 @@ const bodies: readonly Body[] = [
     name: "step: a lost acknowledgement is unknown, and nothing is sent again",
     uses: ["actAndObserve"],
     async run(start) {
-      for (const lost of ["the connection fails", "nobody answers"]) {
-        const { harness, act, reach, answerAll, expire, input, advance } = await start();
-        const step = act();
-        const message = await reach("input");
-        if (lost === "the connection fails") message.drop();
-        await expire();
-        expectUnknown((await step.value()).receipt);
-        // Longer would also run out the test's own time limit, where a harness holds `setTimeout`.
-        await advance(10_000);
-        await answerAll();
-        expect(input(), "nothing is sent again").toEqual([FIRST]);
-        act();
-        await answerAll();
-        expect(input(), "asking again on that call sends nothing").toEqual([FIRST]);
-      }
+      for (const lost of ["the connection fails", "nobody answers"])
+        for await (const own of openLines(start)) {
+          const { act, answerAll, expire, input, advance, lines, known, step, out } = own;
+          if (lost === "the connection fails") own.dropAll();
+          await expire();
+          expectUnknown((await step.value()).receipt, known);
+          await advance(10_000);
+          await answerAll();
+          must(isDeepStrictEqual(input(), out), "nothing is sent again", input());
+          act(lines);
+          await answerAll();
+          must(isDeepStrictEqual(input(), out), "asking again on that call sends nothing", input());
+        }
     },
   },
   {
     name: "step: an acknowledgement from another controller on the same port does not count",
     uses: ["actAndObserve"],
     async run(start) {
-      const { harness, act, reach, expire, input } = await start();
-      const step = act();
-      const message = await reach("input");
-      harness.replace();
-      message.answer();
-      await expire();
-      const { receipt } = await step.value();
-      expect(receipt.lines, "another controller's answer is ignored").toEqual(["unknown"]);
-      expect(input(), "the other controller gets nothing").toEqual([FIRST]);
+      for await (const { harness, answerAll, expire, input, known, step, out } of openLines(
+        start,
+      )) {
+        harness.replace();
+        await answerAll();
+        await expire();
+        const { lines } = (await step.value()).receipt;
+        must(lines[known] === "unknown", "another controller's answer is ignored", lines);
+        must(isDeepStrictEqual(input(), out), "the other controller gets nothing", input());
+      }
     },
   },
   {
@@ -1201,12 +1257,17 @@ const bodies: readonly Body[] = [
   {
     name: "step: known lines are kept, whatever happens to the others",
     uses: ["actAndObserve"],
-    run: (start) => expectKept(start, [FIRST, SECOND], 1),
+    async run(start) {
+      for (const lines of STEPS)
+        for (const known of [...lines.keys()].slice(1)) await expectKept(start, lines, known);
+    },
   },
   {
     name: "step: known lines are kept, whatever happens during the look after them",
     uses: ["actAndObserve"],
-    run: (start) => expectKept(start, [FIRST], 1),
+    async run(start) {
+      for (const lines of STEPS) await expectKept(start, lines, lines.length);
+    },
   },
   {
     name: "step: a time is the controller's own, or it is left out",
@@ -1272,21 +1333,36 @@ const bodies: readonly Body[] = [
     uses: ["actAndObserve", "stopInput"],
     async run(start) {
       for (const open of ["the input", "the look after it"])
-        for (const order of ["abort first", "stop first"]) {
-          const { caller, act, stop, later, reach, answerAll } = await start();
-          act();
-          const message = await reach("input");
-          if (open === "the look after it") message.answer();
-          await settle();
-          // What the step has out by now stays open to the end.
-          const own = later();
-          if (order === "abort first") caller.abort(STOPPED);
-          const stopped = stop();
-          await reach("stop", own);
-          caller.abort(STOPPED);
-          await answerAll(own);
-          expect((await stopped.value()).state, "the stop runs to its end").toBe("released");
-        }
+        for (const order of ["abort first", "stop first"])
+          for await (const own of openLines(start)) {
+            const { caller, stop, later, reach, tell, answerAll, lines, known } = own;
+            if (open === "the look after it") {
+              if (known > 0) continue;
+              await tell(lines.length, lines);
+            }
+            // What the step has out by now stays open to the end.
+            const answered = later();
+            if (order === "abort first") caller.abort(STOPPED);
+            const stopped = stop();
+            await reach("stop", answered);
+            caller.abort(STOPPED);
+            await answerAll(answered);
+            const { state } = await stopped.value();
+            must(state === "released", "the stop runs to its end", state);
+          }
+      for (const reason of STOP_REASONS)
+        for (const keys of ["down", "another controller's"] as const)
+          for await (const { harness, stop, later, answerAll, expire } of openLines(start)) {
+            const answered = later();
+            if (keys === "down") harness.setKeys(keys);
+            const stopped = stop(reason);
+            await settle();
+            if (keys !== "down") harness.replace();
+            await answerAll(answered);
+            await expire();
+            const { state } = await stopped.value();
+            must(state !== "released", `no release when the keys are ${keys}`, state);
+          }
     },
   },
   {
@@ -1370,6 +1446,9 @@ export function testScreenDriver(
     for (const { name: check, uses, run } of screenDriverChecks)
       test(`${name}, ${route}, ${check}`, async () => {
         test.skip(!uses.every((method) => methods.includes(method)), "This part is not built yet.");
+        // A harness may hold the clock that this limit runs on. No check waits for the driver, so none
+        // can hang.
+        test.setTimeout(0);
         test.skip(route === "raw" && !create().driver.routes.has(route), "It has no raw route.");
         await run(create, route);
       });

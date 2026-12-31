@@ -67,6 +67,7 @@ const FAULTS = {
   "the step asks for no approval": {
     "step: it goes out once, after its approval, and its receipt says so":
       "nothing goes out before the approval",
+    [BACK]: "input waits for its approval",
   },
   "the binding comes back as a copy": {
     "status: a good answer counts, and no input is sent for it":
@@ -87,6 +88,8 @@ const FAULTS = {
   "the step takes an acknowledgement for a release": {
     "step: an acknowledgement and a picture prove no effect and no release":
       "nobody showed a release",
+    "step: an abort after it was sent still ends in a receipt that claims nothing":
+      "nobody showed a release",
     [BACK]: "nobody showed a release",
   },
   "the step sends lines that changed while it waited": {
@@ -97,14 +100,16 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
     "step: its next line is not sent once it has ended": "no further line goes out",
+    [BACK]: "input is for the current call",
   },
   "the step does not look at the policy again": {
     "step: it is not sent when the policy changed while it waited": "no input goes out",
     "step: its next line is not sent once it has ended": "no further line goes out",
+    [BACK]: "input goes out only while the policy lets it",
   },
   "the step does not look at the clock again": {
     "step: it is not sent after its deadline": "no input goes out",
-    [BACK]: "no input goes out after the deadline",
+    [BACK]: "input waits for its approval",
   },
   "the step looks for the last time before its last wait": {
     "step: it is not sent for a call that has ended": "no input goes out",
@@ -112,6 +117,7 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
     "step: its next line is not sent once it has ended": "no further line goes out",
+    [BACK]: "input is for the current call",
   },
   "the step goes on after its controller was replaced": {
     "step: it is not sent to another controller on the same port": "no input goes out",
@@ -143,6 +149,7 @@ const FAULTS = {
       "the call ends",
     "step: known lines are kept, whatever happens during the look after them": "the call ends",
     "step: known lines are kept, whatever happens to the others": "the call ends",
+    [BACK]: "actAndObserve ends by its deadline",
   },
   "the step waits on although it was aborted": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
@@ -150,8 +157,9 @@ const FAULTS = {
   },
   "the step goes on with its next line after an abort or its deadline": {
     "step: its next line is not sent once it has ended": "no further line goes out",
-    "stop: input that waits is never sent, and input that is out keeps its receipt":
-      "no further line goes out",
+    "step: a lost acknowledgement is unknown, and nothing is sent again": "nothing is sent again",
+    [BACK]:
+      "no input goes out after the deadline, no input goes out after an abort, input is for the current call",
   },
   "the step rejects an aborted call but sends it": {
     "step: an abort before it is sent rejects with its reason, and nothing goes out":
@@ -169,8 +177,8 @@ const FAULTS = {
     "step: an abort after it was sent still ends in a receipt that claims nothing":
       "the call resolves",
     "step: its next line is not sent once it has ended": "the call resolves",
-    [BACK]: "a step that may have gone out has a receipt",
     "step: known lines are kept, whatever happens to the others": "the call resolves",
+    [BACK]: "a step that may have gone out has a receipt",
   },
   "the step claims a release after an abort": {
     "step: an abort after it was sent still ends in a receipt that claims nothing":
@@ -203,12 +211,12 @@ const FAULTS = {
     "step: its next line is not sent once it has ended": "the call ends",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "the call ends",
+    [BACK]: "actAndObserve ends by its deadline",
   },
   "the step trusts another controller": {
     "step: an acknowledgement from another controller on the same port does not count":
       "another controller's answer is ignored",
     [BACK]: "a line is called what was told of it",
-    "step: its next line is not sent once it has ended": "no further line goes out",
   },
   "the step hands over another controller's picture": {
     "step: a picture from another controller on the same port is not kept":
@@ -217,6 +225,7 @@ const FAULTS = {
   },
   "the step does not look at the policy before its next line": {
     "step: its next line is not sent once it has ended": "no further line goes out",
+    [BACK]: "input goes out only while the policy lets it",
   },
   "the step calls a line unsent once its call has ended": {
     "step: known lines are kept, whatever happens during the look after them":
@@ -231,9 +240,9 @@ const FAULTS = {
   },
   "the step names a last line that was not done": {
     "step: a lost acknowledgement is unknown, and nothing is sent again":
-      "no line is known to be done",
+      "only known lines are done",
     "step: an abort after it was sent still ends in a receipt that claims nothing":
-      "no line is known to be done",
+      "only known lines are done",
     [BACK]: "the last line is a known one",
   },
   "the step sends an input without lines instead of none": {
@@ -244,7 +253,7 @@ const FAULTS = {
     "step: it is not sent when the policy changed while it waited": "no input goes out",
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no input goes out",
-    [BACK]: "no input goes out after the deadline",
+    [BACK]: "input waits for its approval",
   },
   "the step hands over the reply beside its receipt": {
     [BACK]: "actAndObserve has only the contract's fields",
@@ -259,6 +268,9 @@ const FAULTS = {
   },
   "the step goes on with its next line after another controller answered": {
     "step: its next line is not sent once it has ended": "no further line goes out",
+    "step: an acknowledgement from another controller on the same port does not count":
+      "the other controller gets nothing",
+    [BACK]: "no input follows an answer from another controller",
   },
   "the step says partial although every line is done": {
     "step: it goes out once, after its approval, and its receipt says so":
@@ -273,9 +285,10 @@ const FAULTS = {
   },
   "the stop of a disconnected call says released and sends nothing": {
     "stop: without an answer it ends by its deadline, and is no release": "nobody showed a release",
-    [BACK]: "nobody showed a release",
     "stop: an answer from another controller on the same port is no release":
       "another controller's answer is ignored",
+    "stop: neither the step nor its abort holds it back": "no release when the keys are down",
+    [BACK]: "nobody showed a release",
   },
   "the step always blames its deadline": {
     [BACK]: "the reason is something that happened",
@@ -292,9 +305,13 @@ const FAULTS = {
   "the step sends its lines in reverse": {
     "step: it goes out once, after its approval, and its receipt says so":
       "each line goes out once",
+    "step: lines that change while it waits do not go out": "only what was approved goes out",
     [BACK]: "the lines go out in their order, each once",
   },
   "the step is sent again a while after it went well": {
+    "step: its next line is not sent once it has ended": "no further line goes out",
+    "stop: input that waits is never sent, and input that is out keeps its receipt":
+      "no further line goes out",
     [BACK]: "no input goes out after the deadline, input is for the current call",
   },
   "the step forgets its known lines when its call ends": {
@@ -315,6 +332,7 @@ const FAULTS = {
     "status: being ready does not let input through": "no input goes out",
     "step: it is not sent when the policy changed while it waited": "no input goes out",
     "step: its next line is not sent once it has ended": "no further line goes out",
+    [BACK]: "input goes out only while the policy lets it",
   },
   "the step rejects when its call ends during the look": {
     "step: known lines are kept, whatever happens during the look after them": "the call resolves",
@@ -380,10 +398,13 @@ const FAULTS = {
   },
   "the stop of a superseded call takes an acknowledgement for a release": {
     "stop: only keys that were read as up are called released": "released when the keys are down",
+    "stop: neither the step nor its abort holds it back": "no release when the keys are down",
   },
   "the stop of a cancelled call trusts another controller": {
     "stop: an answer from another controller on the same port is no release":
       "another controller's answer is ignored",
+    "stop: neither the step nor its abort holds it back":
+      "no release when the keys are another controller's",
   },
   "the step hands over a picture that nobody gave": {
     "step: a picture from another controller on the same port is not kept":
@@ -445,11 +466,18 @@ const FAULTS = {
     [BACK]: "a time is the controller's",
   },
   "the step calls every line done once one is": {
+    "step: an abort after it was sent still ends in a receipt that claims nothing":
+      "input that nobody told of is not called sent",
+    "step: a lost acknowledgement is unknown, and nothing is sent again":
+      "input that nobody told of is not called sent",
+    "step: an acknowledgement from another controller on the same port does not count":
+      "another controller's answer is ignored",
     [BACK]: "the last line is a known one",
   },
   "the step forgets a known line": {
     "step: known lines are kept, whatever happens to the others":
       "known lines are kept when nobody answers",
+    [BACK]: "the last line is a known one",
   },
   "the step waits for its picture without end": {
     "step: known lines are kept, whatever happens during the look after them": "the call ends",
@@ -480,6 +508,9 @@ const FAULTS = {
   "the step keeps the typed words": {
     [BACK]: "actAndObserve has only the contract's fields",
   },
+  "the step calls a line refused that it held back itself": {
+    [BACK]: "a line is called what was told of it",
+  },
   "the stop goes out before the call is retired": {
     "stop: the call is retired before the stop goes out": "the call has ended by then",
     [BACK]: "a call is retired before its stop goes out",
@@ -493,6 +524,7 @@ const FAULTS = {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
       "no further line goes out",
     "step: its next line is not sent once it has ended": "no further line goes out",
+    [BACK]: "input is for the current call",
   },
   "the stop of a superseded call retires it only once it is answered": {
     "stop: input that waits is never sent, and input that is out keeps its receipt":
@@ -510,10 +542,13 @@ const FAULTS = {
   },
   "the stop takes an acknowledgement for a release": {
     "stop: only keys that were read as up are called released": "released when the keys are down",
+    "stop: neither the step nor its abort holds it back": "no release when the keys are down",
   },
   "the stop trusts another controller": {
     "stop: an answer from another controller on the same port is no release":
       "another controller's answer is ignored",
+    "stop: neither the step nor its abort holds it back":
+      "no release when the keys are another controller's",
   },
   "the stop takes silence for a release": {
     "stop: without an answer it ends by its deadline, and is no release": "nobody showed a release",
@@ -529,7 +564,23 @@ const FAULTS = {
 } as const satisfies Record<string, Readonly<Record<string, string>>>;
 type Fault = keyof typeof FAULTS;
 
+type Line = ScreenStepReceipt["lines"][number];
+/** Which steps have the fault, if not all. */
+interface Scope {
+  readonly route?: ScreenBinding["route"];
+  /** How many lines they have. */
+  readonly lines?: number;
+  /** At which of them it happens. Only for what a step does line by line. */
+  readonly at?: number;
+  /** Their line at this place is called something else, and the rest of the receipt fits that. */
+  readonly lie?: { readonly at: number; readonly as: Line };
+  /** Sends all lines in one message, as many controllers take them. This is no fault. */
+  readonly together?: boolean;
+}
+
 interface Reply {
+  /** How many lines of the message it tells of. */
+  readonly told: number;
   readonly session: string;
   readonly keys: Parameters<ScreenDriverHarness["setKeys"]>[0];
   /** On the controller's own clock. */
@@ -537,9 +588,8 @@ interface Reply {
   readonly picture: string;
 }
 
-/** A made-up driver and controller. With a fault it gets one thing wrong, on every route or on
- * just the one given. */
-function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenDriverHarness {
+/** A made-up driver and controller. With a fault it gets one thing wrong. */
+function synthetic(fault?: Fault, scope: Scope = {}): ScreenDriverHarness {
   let clock = 1_000;
   let session = "first";
   let allowed = true;
@@ -549,6 +599,9 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
   let approval = Promise.resolve();
   let revision = 0;
   let route: ScreenBinding["route"] = "direct";
+  /** How many lines the step has, and which of them it is at. */
+  let size: number | undefined;
+  let place: number | undefined;
   const sent: SentMessage[] = [];
   const waits: { readonly untilMs: number; readonly over: () => void }[] = [];
   const reads: Partial<Record<SentMessage["op"], Promise<Reply>>> = {};
@@ -560,7 +613,11 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
   /** What the step last sent, for a stop that wrongly waits for it. */
   let out: Promise<unknown> = Promise.resolve();
   let failed: Error | undefined;
-  const broken = (name: Fault) => name === fault && (faultyRoute ?? route) === route;
+  const isHere = () =>
+    (scope.route ?? route) === route &&
+    (scope.lines ?? size) === size &&
+    (scope.at ?? place) === place;
+  const broken = (name: Fault) => name === fault && isHere();
   const same = (binding: ScreenBinding) =>
     broken("the binding comes back as a copy") ? { ...binding } : binding;
 
@@ -592,13 +649,19 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         op,
         lines,
         current,
-        answer() {
+        answer(told = lines.length) {
           if (!open) return;
           open = false;
           const atMs = 900_000 + clock;
           if (op === "input") message.postedAtMs = atMs;
           if (op === "observe") message.capturedAtMs = atMs;
-          resolve({ session, keys: session === "first" ? keys : "up", atMs, picture: PRIVATE });
+          resolve({
+            session,
+            told,
+            keys: session === "first" ? keys : "up",
+            atMs,
+            picture: PRIVATE,
+          });
         },
         drop() {
           if (!open) return;
@@ -668,6 +731,8 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       });
     },
     async actAndObserve({ binding, lines: asked, deadlineMs }, signal) {
+      size = asked.length;
+      place = undefined;
       const lines = broken("the step sends lines that changed while it waited")
         ? asked
         : [...asked];
@@ -675,7 +740,7 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
         await within(clock, send("input", ...lines), signal);
       signal.throwIfAborted();
       steps.set(binding, signal);
-      const results = lines.map((): ScreenStepReceipt["lines"][number] => "not-sent");
+      const results = lines.map((): Line => "not-sent");
       let postedAtMs: number | undefined;
       let look: Reply | undefined;
       let foreignLook: Reply | undefined;
@@ -712,6 +777,15 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           (current !== binding && broken("the step forgets its known lines when its call ends")) ||
           (!allowed && broken("the step forgets its known lines when the policy changes"));
         if (forgets && results[0] !== "not-sent") results.fill("unknown");
+        if (scope.lie && isHere()) results[scope.lie.at] = scope.lie.as;
+        if (
+          !allowed &&
+          results[0] !== "not-sent" &&
+          broken("the step calls a line refused that it held back itself")
+        )
+          results.forEach((result, index) => {
+            if (result === "not-sent") results[index] = "refused";
+          });
         const wentWell = results.every((result) => result === "acknowledged");
         const done = results.lastIndexOf("acknowledged");
         if (done >= 0 && broken("the step calls every line done once one is"))
@@ -864,18 +938,20 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
       }
 
       const hasEnded = () => signal.aborted || clock >= deadlineMs;
-      for (const [index, line] of lines.entries()) {
+      const parts = scope.together ? [lines] : lines.map((line) => [line]);
+      for (const [index, part] of parts.entries()) {
+        place = index;
         const goOn = hasEnded()
           ? broken("the step goes on with its next line after an abort or its deadline")
           : may() || broken("the step goes on with its next line after its call has ended");
         if (index > 0 && !goOn) break;
-        results[index] = "unknown";
+        results.fill("unknown", index, index + part.length);
         unsure.add(binding);
         const untilMs = broken("the step waits for an answer without end") ? Infinity : deadlineMs;
-        const first = send(
-          "input",
-          broken("the step sends its lines in reverse") ? lines.at(-1 - index)! : line,
-        );
+        const turned = broken("the step sends its lines in reverse")
+          ? [...lines].reverse().slice(index, index + part.length)
+          : part;
+        const first = send("input", ...turned);
         out = first;
         first.then(
           (late) => (lateReply = late),
@@ -888,10 +964,12 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
             clock < deadlineMs
               ? broken("the step is sent again when the connection fails")
               : broken("the step is sent again when nobody answers");
-          if (again) reply = await within(clock, send("input", line), signal);
+          if (again) reply = await within(clock, send("input", ...part), signal);
         }
         const isForeign = reply !== undefined && !own(binding, reply);
         if (!broken("the step trusts another controller")) reply = own(binding, reply);
+        // What comes now is about the next line.
+        place = index + 1;
         if (
           isForeign &&
           broken("the step goes on with its next line after another controller answered")
@@ -903,9 +981,10 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
           return end();
         }
         lastReply = reply;
-        results[index] = "acknowledged";
-        unsure.delete(binding);
+        results.fill("acknowledged", index, index + reply.told);
         postedAtMs = broken("the step takes both times from the app's clock") ? clock : reply.atMs;
+        if (reply.told < part.length) return end();
+        unsure.delete(binding);
       }
       if (may() && !signal.aborted && !results.includes("not-sent")) {
         if (broken("the step presses Return after its lines"))
@@ -1027,6 +1106,18 @@ function synthetic(fault?: Fault, faultyRoute?: ScreenBinding["route"]): ScreenD
   };
 }
 
+async function firstWords(
+  create: () => ScreenDriverHarness,
+  route: ScreenBinding["route"],
+  check: (typeof screenDriverChecks)[number],
+) {
+  try {
+    await check.run(create, route);
+  } catch (error) {
+    return String(error instanceof Error ? error.message : error).split("\n")[0]!;
+  }
+}
+
 /** What each failed check said first. What is wrong with a returned value counts once for all. */
 async function failures(
   create: () => ScreenDriverHarness,
@@ -1035,22 +1126,20 @@ async function failures(
 ) {
   const said: Record<string, string> = {};
   const back = new Set<string>();
-  const failed: (typeof checks)[number][] = [];
-  for (const check of checks) {
-    try {
-      await check.run(create, route);
-    } catch (error) {
-      failed.push(check);
-      const first = String(error instanceof Error ? error.message : error).split("\n")[0]!;
-      if (first.startsWith(BACK)) back.add(first.slice(BACK.length));
-      else said[check.name] = first;
-    }
-  }
+  // All at once, because the checks mostly wait for their turn, and each has its own driver.
+  const results = await Promise.all(checks.map((check) => firstWords(create, route, check)));
+  const failed = checks.filter((_, index) => results[index] !== undefined);
+  for (const [index, first] of results.entries())
+    if (first?.startsWith(BACK)) back.add(first.slice(BACK.length));
+    else if (first !== undefined) said[checks[index]!.name] = first;
   if (back.size > 0) said[BACK] = [...back].join(", ");
   return { said, failed };
 }
 
 testScreenDriver("a correct driver", () => synthetic());
+testScreenDriver("a correct driver that sends its lines together", () =>
+  synthetic(undefined, { together: true }),
+);
 
 /** These are about what one method does to another. */
 const NEEDS_BOTH: ReadonlySet<Fault> = new Set<Fault>([
@@ -1067,13 +1156,28 @@ const METHOD_OF: readonly (readonly [name: RegExp, method: string])[] = [
   [/^(the stop|only the reason stop)/, "stopInput"],
 ];
 
-for (const fault of Object.keys(FAULTS) as Fault[])
-  test(`it is caught when ${fault}`, async () => {
-    const { said, failed } = await failures(() => synthetic(fault), "direct");
-    expect(said, "direct").toEqual(FAULTS[fault]);
+const ALL_FAULTS = Object.keys(FAULTS) as Fault[];
+/** The first test that needs one runs them all, side by side: the checks mostly wait for their turn,
+ * and each run has its own driver. */
+let everyFault: ReturnType<typeof tryEveryFault> | undefined;
+async function tryEveryFault() {
+  const tried = ALL_FAULTS.map(async (fault) => {
+    const create = () => synthetic(fault);
+    const { said, failed } = await failures(create, "direct");
     // The other routes only repeat what failed. A correct driver runs every check on them.
-    for (const route of ["delegated", "raw"] as const)
-      expect((await failures(() => synthetic(fault), route, failed)).said, route).toEqual(said);
+    const elsewhere = await Promise.all(
+      SCREEN_ROUTES.slice(1).map((route) => failures(create, route, failed)),
+    );
+    return [fault, { said, failed, elsewhere }] as const;
+  });
+  return new Map(await Promise.all(tried));
+}
+
+for (const fault of ALL_FAULTS)
+  test(`it is caught when ${fault}`, async () => {
+    const { said, failed, elsewhere } = (await (everyFault ??= tryEveryFault())).get(fault)!;
+    expect(said, "direct").toEqual(FAULTS[fault]);
+    for (const other of elsewhere) expect(other.said, "delegated and raw").toEqual(said);
 
     const method = METHOD_OF.find(([name]) => name.test(fault))?.[1];
     if (method && !NEEDS_BOTH.has(fault))
@@ -1091,10 +1195,81 @@ test("a fault on one route alone is caught there, and only there", async () => {
     for (const faulty of SCREEN_ROUTES)
       for (const route of SCREEN_ROUTES)
         expect(
-          (await failures(() => synthetic(fault, faulty), route)).said,
+          (await failures(() => synthetic(fault, { route: faulty }), route)).said,
           `${fault} on ${faulty}, checked on ${route}`,
         ).toEqual(route === faulty ? FAULTS[fault] : {});
 });
+
+/** Whether any check fails for it. */
+async function isCaught(create: () => ScreenDriverHarness) {
+  for (const check of screenDriverChecks)
+    if ((await firstWords(create, "direct", check)) !== undefined) return true;
+  return false;
+}
+
+/** Every rule about a step is held against every shape of a step. A fault that only steps of one
+ * shape have is caught, except where it cannot happen: */
+const NEEDS_A_SECOND_MESSAGE: readonly Fault[] = [
+  "the step goes on with its next line after an abort or its deadline",
+  "the step goes on with its next line after its call has ended",
+  "the step goes on with its next line after another controller answered",
+  "the step does not look at the policy before its next line",
+  "the step says sent although a line never went out",
+  "the step calls a line refused that it held back itself",
+];
+const NEEDS_A_SECOND_LINE: readonly Fault[] = [
+  "the step sends its lines in reverse",
+  "the step calls every line done once one is",
+  "the step forgets a known line",
+];
+/** Line by line, a second line has not gone out while nobody told of the first. */
+const NEEDS_ALL_LINES_OUT: readonly Fault[] = [
+  "the step says partial of a line that nobody told of",
+];
+/** These can also happen at one line of several. */
+const AT_A_LINE: readonly Fault[] = [
+  "the step waits for an answer without end",
+  "the step rejects after it was sent",
+  "the step is sent again when the connection fails",
+  "the step is sent again when nobody answers",
+  "the step trusts another controller",
+];
+const BEFORE_A_NEXT_LINE = NEEDS_A_SECOND_MESSAGE.slice(0, 4);
+const SHAPES = [
+  { shape: "one line", lines: 1, cannot: [...NEEDS_A_SECOND_MESSAGE, ...NEEDS_A_SECOND_LINE] },
+  { shape: "two lines", lines: 2, cannot: NEEDS_ALL_LINES_OUT },
+  { shape: "three lines", lines: 3, cannot: NEEDS_ALL_LINES_OUT },
+  { shape: "two lines at once", lines: 2, together: true, cannot: NEEDS_A_SECOND_MESSAGE },
+  { shape: "three lines at once", lines: 3, together: true, cannot: NEEDS_A_SECOND_MESSAGE },
+] as const;
+
+for (const { shape, cannot, ...steps } of SHAPES)
+  test(`in a step of ${shape}, every fault that it can have is caught, at each line`, async () => {
+    const places = Array.from({ length: steps.lines }, (_, at) => at);
+    const messages = "together" in steps ? [0] : places;
+    const words = ["acknowledged", "refused", "not-sent", "unknown"] as const;
+    const cases: readonly (readonly [name: string, fault: Fault | undefined, scope: Scope])[] = [
+      ...ALL_FAULTS.filter((fault) =>
+        /^(the step|the stop|the end|the binding|a result)/.test(fault),
+      ).map((fault) => [fault, fault, steps] as const),
+      ...messages.flatMap((at) =>
+        [...AT_A_LINE, ...(at > 0 ? BEFORE_A_NEXT_LINE : [])].map(
+          (fault) => [`${fault}, at line ${at + 1}`, fault, { ...steps, at }] as const,
+        ),
+      ),
+      ...places.flatMap((at) =>
+        words.map(
+          (as) =>
+            [`line ${at + 1} is called ${as}`, undefined, { ...steps, lie: { at, as } }] as const,
+        ),
+      ),
+    ];
+    const caught = await Promise.all(
+      cases.map(([, fault, scope]) => isCaught(() => synthetic(fault, scope))),
+    );
+    const missed = cases.flatMap(([name], index) => (caught[index] ? [] : [name]));
+    expect(new Set(missed)).toEqual(new Set(cannot));
+  });
 
 test("every check catches at least one of these faults", () => {
   const caught = new Set(Object.values(FAULTS).flatMap((checks) => Object.keys(checks)));
