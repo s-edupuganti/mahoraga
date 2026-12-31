@@ -343,7 +343,6 @@ function addNew(found: Reading, other: Reading): void {
       continue;
     }
     same.source.from.push(step.source);
-    same.runsFrom = new Set([...(same.runsFrom ?? []), ...(step.runsFrom ?? [])]);
     step.fills.forEach((fill, at) => fill && (same.fills[at] ??= { from: [] }).from.push(fill));
   }
   for (const key of ["redirectTargets", "heredocs"] as const) {
@@ -504,7 +503,7 @@ function readInto(
       else if (part === "[" && closer === "]") open += 1;
     }
     // After a `:`, so that the name of a variable is no command. A `$(…)` in it still is one.
-    readPart(start, `:${dropJoins(text.slice(start, at - 1))}`, fillingGroup());
+    readPart(start, `: ${dropJoins(text.slice(start, at - 1))}`, fillingGroup());
   };
 
   const closeBrackets = (count: number) => {

@@ -20,7 +20,13 @@ interface Way {
 
 const WAYS: Readonly<Record<string, Way>> = {
   "a file": {
-    unknown: ["bash steps", "bash -x -- steps", "bash /dev/fd/3 3< steps", "bash <(cat steps)"],
+    unknown: [
+      "su me steps",
+      "bash steps",
+      "bash -x -- steps",
+      "bash /dev/fd/3 3< steps",
+      "bash <(cat steps)",
+    ],
     both: [`bash <(cat <<'E'\n${RUN}\nE\n)`],
     nothing: ["bash -n steps", "bash /dev/null"],
   },
@@ -47,6 +53,8 @@ const WAYS: Readonly<Record<string, Way>> = {
       "bash -c '$HOME/bin/show r$X'",
       "bash -c '${DIR:-/usr/bin}/show'",
       "bash -c 'a[$i]=1; a[$i]+=2 ls'",
+      // Bash 3 reads these in its own way.
+      "bash <<'A'\na[$i]=1 ls $(date)\ncat <<E\nx\nE\nA",
       "bash -c 'PATH=$PATH:a ls *'",
       "bash -c '[ -n \"$X\" ] && [[ $X == a* ]]'",
       "bash -c 'for i in $X; do echo $i; done'",
@@ -108,6 +116,7 @@ const WAYS: Readonly<Record<string, Way>> = {
       ...["bash --norc --rcfile steps -i", "bash --rcfile steps --norc -i", "bash -l", "bash -i"],
       ...["bash --rcfile /dev/null -i", "bash --rcfile '' -i", "sh --rcfile steps -i"],
       "bash --rcfile steps --login -i",
+      "bash --rcfile steps -li",
     ],
   },
   "startup variables": {
@@ -159,6 +168,7 @@ const WAYS: Readonly<Record<string, Way>> = {
       `run() { if ! sudo "$@"; then ls; fi; }; run ${RUN}`,
       `run() { local name=$1; shift; "$@"; }; run one ${RUN}`,
       `run() { "\${@:2}"; }; run one ${RUN}`,
+      `run() { x=$("$@"); }; run ${RUN}`,
     ],
     unknown: [
       ...["f() { sh; }; f < steps", "f() { sh; }; cat steps | f", "f() { sh; }; f 0< steps one"],
@@ -174,6 +184,12 @@ const WAYS: Readonly<Record<string, Way>> = {
       ],
       ...["f() { sh; }; g() { ls; f; }; x=$(g < steps)", "f() { sh; }; f < <(cat steps)"],
       ...["f() { sh; }; { ls; f; } < steps", "f() { sh; }; exec < steps; f", "f() { sh; } < a; f"],
+      `{ f() { cat <<'E'\n${RUN}\nE\n}; cat steps; } | sh`,
+      // Bash refuses what follows `f()` here, and the next group is no function.
+      "f() ls\ncat steps | { ls; sh; }",
+      // It is not certain where the text ends, so each line is read by itself.
+      "cat <<E\nit's\ne\nf() {\nls\nsh\n}\nf < steps",
+      'cat steps | bash -c "cat <<E\nit\'s\ne\nsh"',
       // The end of a group that is none says nothing about the rest.
       "cat steps | (ls; fi < /dev/null; sh)",
       // Nobody can see which function these call.
@@ -186,6 +202,8 @@ const WAYS: Readonly<Record<string, Way>> = {
       `f() { ls; sh; }; cat <<'E' | f\n${RUN}\nE`,
       `f() { cat <<'E'\n${RUN}\nE\n}; f | sh`,
       `f() { cat; }; f <<'E' | sh\n${RUN}\nE`,
+      `f() { sh; }; "$X" <<'E'\n${RUN}\nE`,
+      `f() { cat <<'E'\n${RUN}\nE\n}; "$X" | sh`,
     ],
     nothing: [
       ...["f() { sh; }; f", "f() { sh; }; f < /dev/null", "f() { sh; }; f <&-"],
@@ -213,7 +231,12 @@ const WAYS: Readonly<Record<string, Way>> = {
     nothing: ["alias rm='rm -i'", `alias x='${RUN}'; ls`, "shopt -s expand_aliases; alias; ls"],
   },
   coproc: {
-    deletes: [`coproc ${RUN}`, `coproc { ls; ${RUN}; }`, `coproc X { ${RUN}; }`],
+    deletes: [
+      `coproc ls\n${RUN}`,
+      `coproc ${RUN}`,
+      `coproc { ls; ${RUN}; }`,
+      `coproc X { ${RUN}; }`,
+    ],
     unknown: [
       "coproc sh",
       "coproc X { ls; sh; }",
