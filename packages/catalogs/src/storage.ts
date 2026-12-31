@@ -32,8 +32,11 @@ export interface CatalogStorage {
       sessionFile: string | undefined,
       archivedAt: string | undefined,
     ): Promise<SessionCatalogEntry | undefined>;
-    /** Update only the same existing file, preserving its committed archive and Stop marks. */
-    updateSessionKeepingArchive?(entry: SessionCatalogEntry): Promise<boolean>;
+    /** Update the same existing file and its index together, keeping archive and Stop marks. */
+    updateSessionKeepingArchive?(
+      entry: SessionCatalogEntry,
+      options?: { readonly allowIndex?: boolean },
+    ): Promise<boolean>;
     /** Writes the entry; its stoppedReplyId is ignored, the stored one is kept. */
     upsertSession(entry: SessionCatalogEntry): Promise<void>;
     /**
@@ -45,12 +48,16 @@ export interface CatalogStorage {
     /**
      * Sets archivedAt in one serialized step with reading the session's stopped-run mark, and
      * refuses (resolves false, writing nothing) when the mark is on `newestReplyId`, the
-     * reply the caller is about to count as completed, or when the session has no entry.
+     * reply the caller is about to count as completed, or when the session has no entry
+     * in its workspace. If supplied, the file (including its absence) must still
+     * match. Only a runtime opened via the legacy index may adopt that index
+     * into a row with no file. Omission is reserved for legacy callers.
      */
     archiveSessionUnlessStopped(
       sessionRef: SessionRef,
       archivedAt: string,
       newestReplyId: string | undefined,
+      expected?: { readonly file: string | undefined; readonly allowIndex?: boolean },
     ): Promise<boolean>;
     deleteSession(sessionRef: SessionRef): Promise<void>;
   };

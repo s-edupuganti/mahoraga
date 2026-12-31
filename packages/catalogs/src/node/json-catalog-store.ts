@@ -202,7 +202,10 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
       });
       return current;
     },
-    updateSessionKeepingArchive: async (entry: SessionCatalogEntry): Promise<boolean> => {
+    updateSessionKeepingArchive: async (
+      entry: SessionCatalogEntry,
+      options?: { readonly allowIndex?: boolean },
+    ): Promise<boolean> => {
       let matched = false;
       await this.mutateState((state) => {
         const key = sessionKey(entry.sessionRef);
@@ -213,13 +216,19 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
           current.workspaceId !== entry.sessionRef.workspaceId ||
           current.workspaceId !== entry.workspaceId ||
           !entry.sessionFilePath ||
-          current.sessionFilePath !== entry.sessionFilePath
+          (current.sessionFilePath ??
+            (options?.allowIndex ? state.sessionFiles[key] : undefined)) !== entry.sessionFilePath
         )
           return false;
         matched = true;
         const next = keepingArchive(entry, current);
-        if (areSessionEntriesEqual(current, next)) return false;
+        if (
+          state.sessionFiles[key] === entry.sessionFilePath &&
+          areSessionEntriesEqual(current, next)
+        )
+          return false;
         state.sessions[index] = next;
+        state.sessionFiles[key] = entry.sessionFilePath;
       });
       return matched;
     },
@@ -256,15 +265,29 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
       sessionRef: SessionRef,
       archivedAt: string,
       newestReplyId: string | undefined,
+      expected?: { readonly file: string | undefined; readonly allowIndex?: boolean },
     ): Promise<boolean> => {
       let archived = false;
       await this.mutateState((state) => {
         const key = sessionKey(sessionRef);
         const entry = state.sessions.find((session) => sessionKey(session.sessionRef) === key);
         const mark = state.stoppedReplies[key];
-        if (!entry || (newestReplyId !== undefined && mark === newestReplyId)) return false;
+        if (
+          !entry ||
+          entry.workspaceId !== sessionRef.workspaceId ||
+          (newestReplyId !== undefined && mark === newestReplyId)
+        )
+          return false;
+        const indexed = entry.sessionFilePath === undefined ? state.sessionFiles[key] : undefined;
+        if (
+          expected &&
+          ((indexed !== undefined && !expected.allowIndex) ||
+            (entry.sessionFilePath ?? indexed) !== expected.file)
+        )
+          return false;
         archived = true;
-        if (entry.archivedAt === archivedAt) return false;
+        if (expected && indexed !== undefined) entry.sessionFilePath = indexed;
+        else if (entry.archivedAt === archivedAt) return false;
         entry.archivedAt = archivedAt;
       });
       return archived;

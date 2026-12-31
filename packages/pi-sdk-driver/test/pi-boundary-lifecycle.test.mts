@@ -2443,17 +2443,17 @@ for (const phase of ["listener", "reopened", "writing"]) {
         assert.ok(h.rawEvents.some((event) => event.type === "agent_settled"));
         const queued = record.eventQueue;
         if (phase === "writing") {
-          // Let the next queued snapshot start, but hold the second storage operation.
+          // Let the next queued snapshot start, but hold its conditional write.
           const writing = gate(),
             disposed = gate();
-          const save = storage.setSessionFile.bind(storage);
+          const save = storage.sessions.updateSessionKeepingArchive;
           t.mock.method(
-            storage,
-            "setSessionFile",
-            async (ref: typeof h.ref, path: string) => {
+            storage.sessions,
+            "updateSessionKeepingArchive",
+            async (...args: Parameters<typeof save>) => {
               writing.release();
               await finish.promise;
-              await save(ref, path);
+              return save(...args);
             },
             { times: 1 },
           );
@@ -3466,6 +3466,203 @@ for (const race of ["archive", "close", "archive then close", "archive then remo
   );
 }
 
+for (const race of ["idle archive", "delayed snapshot", "queued completion"]) {
+  for (const change of ["deleted", "replaced"]) {
+    await test(`${race} respects a ${change} catalog row`, { timeout: 15_000 }, async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "Done"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      const original = await storage.sessions.getSession(h.ref);
+      assert.ok(original?.sessionFilePath);
+      const replacement =
+        change === "deleted"
+          ? undefined
+          : { ...original, title: "Another owner", sessionFilePath: join(h.root, "other.jsonl") };
+      const changeOwner = async () => {
+        if (!replacement) await storage.sessions.deleteSession(h.ref);
+        else {
+          await storage.sessions.upsertSession(replacement);
+          await storage.setSessionFile(h.ref, replacement.sessionFilePath);
+        }
+      };
+      try {
+        if (race === "idle archive") {
+          const archive = storage.sessions.archiveSessionUnlessStopped;
+          t.mock.method(
+            storage.sessions,
+            "archiveSessionUnlessStopped",
+            async (...args: Parameters<typeof archive>) => {
+              await changeOwner();
+              return archive(...args);
+            },
+          );
+          await assert.rejects(h.driver.archiveSessionIfIdle(h.ref), /catalog|changed/);
+        } else if (race === "delayed snapshot") {
+          // The conditional write succeeded. Replace the row after its follow-up
+          // read captured the old owner but before it returns to the driver.
+          const pause = pauseCatalogRead(t, storage);
+          const rename = h.driver.renameSession(h.ref, "Old owner");
+          try {
+            await pause.read.promise;
+            await changeOwner();
+          } finally {
+            pause.resume.release();
+            await rename;
+          }
+        } else {
+          const { supervisor } = h.driver as unknown as {
+            supervisor: { records: Map<string, { eventQueue: Promise<void> }> };
+          };
+          const [record] = supervisor.records.values();
+          const entered = gate(),
+            resume = gate();
+          const unsubscribe = h.driver.subscribe(h.ref, async (event) => {
+            if (event.type === "assistantDelta") {
+              entered.release();
+              await resume.promise;
+            }
+          });
+          const warn = t.mock.method(console, "warn", () => {});
+          try {
+            await h.driver.sendUserMessage(h.ref, { text: "Question" });
+            await entered.promise;
+            assert.ok(h.rawEvents.some((event) => event.type === "agent_settled"));
+            await changeOwner();
+          } finally {
+            resume.release();
+            await record!.eventQueue;
+            unsubscribe();
+          }
+          assert.ok(warn.mock.calls.some(({ arguments: args }) => /catalog/.test(String(args[1]))));
+          const terminal = h.events.filter(
+            (event) => event.type === "assistantMessageEnded" || event.type === "runCompleted",
+          );
+          assert.deepEqual(
+            terminal.map((event) => event.type),
+            ["assistantMessageEnded", "runCompleted"],
+          );
+          assert.ok(terminal.every((event) => event.runId === h.initialRunId()));
+        }
+        assert.deepEqual(await storage.sessions.getSession(h.ref), replacement);
+        assert.equal(await storage.getSessionFile(h.ref), replacement?.sessionFilePath);
+      } finally {
+        // closeSession persists once more when the fixture releases its lease.
+        await storage.sessions.upsertSession(original);
+        await storage.setSessionFile(h.ref, original.sessionFilePath);
+      }
+    });
+  }
+}
+
+await test("overlapping idle archives cannot roll back to another tentative timestamp", async (t) => {
+  let storage!: JsonCatalogStore;
+  const h = await fixture(
+    t,
+    (model) => response(model, "unused"),
+    undefined,
+    (s) => (storage = s),
+  );
+  const entered = gate(),
+    finish = gate();
+  const refusal = t.mock.method(storage.sessions, "archiveSessionUnlessStopped", async () => {
+    entered.release();
+    await finish.promise;
+    return false;
+  });
+  const first = assert.rejects(h.driver.archiveSessionIfIdle(h.ref));
+  await entered.promise;
+  const second = assert.rejects(h.driver.archiveSessionIfIdle(h.ref));
+  await nextEventLoopTurn();
+  finish.release();
+  await Promise.all([first, second]);
+  assert.equal(refusal.mock.callCount(), 1);
+  assert.equal((await h.driver.openSession(h.ref)).archivedAt, undefined);
+  assert.equal((await storage.sessions.getSession(h.ref))?.archivedAt, undefined);
+});
+
+for (const change of [
+  "unchanged",
+  "rename",
+  "redirected",
+  "rename after redirect",
+  "replaced after commit",
+]) {
+  await test(
+    `idle archive checks an index-only session (${change})`,
+    { timeout: 15_000 },
+    async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "unused"),
+        undefined,
+        (catalog) => (storage = catalog),
+      );
+      await h.driver.closeSession(h.ref);
+      const entry = await storage.sessions.getSession(h.ref);
+      assert.ok(entry?.sessionFilePath);
+      const { sessionFilePath, ...legacy } = entry;
+      await storage.sessions.upsertSession(legacy);
+      const writer = h.restartedDriver(storage);
+      await writer.openSession(h.ref);
+      const other = join(h.root, "other.jsonl");
+      try {
+        if (change === "unchanged") {
+          await writer.archiveSessionIfIdle(h.ref);
+          const archived = await storage.sessions.getSession(h.ref);
+          assert.ok(archived?.archivedAt);
+          assert.equal(archived.sessionFilePath, sessionFilePath);
+          return;
+        }
+        if (change === "rename") {
+          await writer.renameSession(h.ref, "Index owner");
+          assert.equal(
+            (await storage.sessions.getSession(h.ref))?.sessionFilePath,
+            sessionFilePath,
+          );
+          return;
+        }
+        const archive = storage.sessions.archiveSessionUnlessStopped;
+        const replacement =
+          change === "replaced after commit" ? { ...legacy, sessionFilePath: other } : legacy;
+        let renameError: unknown;
+        t.mock.method(
+          storage.sessions,
+          "archiveSessionUnlessStopped",
+          async (...args: Parameters<typeof archive>) => {
+            if (change !== "replaced after commit") {
+              await storage.setSessionFile(h.ref, other);
+              if (change === "rename after redirect") {
+                await writer.renameSession(h.ref, "Old owner").catch((error) => {
+                  renameError = error;
+                });
+              }
+              return archive(...args);
+            }
+            const result = await archive(...args);
+            await storage.sessions.upsertSession(replacement);
+            await storage.setSessionFile(h.ref, other);
+            return result;
+          },
+        );
+        await assert.rejects(writer.archiveSessionIfIdle(h.ref), /catalog|changed/);
+        if (change === "rename after redirect")
+          assert.match(String(renameError), /catalog|changed/);
+        await assert.rejects(writer.closeSession(h.ref), /catalog|changed/);
+        assert.deepEqual(await storage.sessions.getSession(h.ref), replacement);
+        assert.equal(await storage.getSessionFile(h.ref), other);
+      } finally {
+        await storage.sessions.upsertSession(entry);
+        await storage.setSessionFile(h.ref, sessionFilePath);
+      }
+    },
+  );
+}
+
 for (const action of ["mismatch", "stop", "open", "send"]) {
   await test(
     `refused guarded archive releases only its own metadata borrow after ${action}`,
@@ -3549,14 +3746,15 @@ for (const action of ["none", "open", "archive then open"]) {
       await retire(h);
       const writing = gate(),
         resume = gate();
-      const save = storage.setSessionFile.bind(storage);
+      const save = storage.sessions.updateSessionKeepingArchive;
       t.mock.method(
-        storage,
-        "setSessionFile",
+        storage.sessions,
+        "updateSessionKeepingArchive",
         async (...args: Parameters<typeof save>) => {
-          await save(...args);
+          const result = await save(...args);
           writing.release();
           await resume.promise;
+          return result;
         },
         { times: 1 },
       );

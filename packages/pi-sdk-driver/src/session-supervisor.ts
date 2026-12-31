@@ -243,7 +243,9 @@ interface ManagedSessionRecord {
   session: AgentSession | undefined;
   sessionFile: string | undefined;
   /** An existing catalog file. Replaced on write so delayed archive reads cannot win. */
-  catalogBinding?: { file: string } | undefined;
+  catalogBinding?: { file: string; allowIndex?: boolean } | undefined;
+  /** A second guarded archive must never save a tentative timestamp for rollback. */
+  idleArchivePending?: boolean;
   status: SessionStatus;
   updatedAt: string;
   archivedAt: string | undefined;
@@ -1265,6 +1267,8 @@ export class SessionSupervisor {
     // The caller judged the work from facts it saw earlier; refuse if they changed since, or
     // if a Stop may be missing from the catalog because saving it failed.
     if (
+      record.idleArchivePending ||
+      (record.catalogBinding && record.catalogBinding.file !== record.sessionFile) ||
       (expect.lastRunOutcome !== undefined &&
         lastRunOutcome(session.messages) !== expect.lastRunOutcome) ||
       this.failedStopMarkWrites.has(sessionKey(record.ref))
@@ -1277,20 +1281,42 @@ export class SessionSupervisor {
     // refused, and no other copy of the mark decides.
     const archivedAt = nowIso();
     const previous = record.archivedAt;
+    const { ref, sessionFile } = record;
     this.coldArchiveWrites.delete(sessionKey(record.ref));
     record.archivedAt = archivedAt;
-    const archived = await this.catalogs.sessions
-      .archiveSessionUnlessStopped(
-        record.ref,
+    record.idleArchivePending = true;
+    let archived = false;
+    try {
+      archived = await this.catalogs.sessions.archiveSessionUnlessStopped(
+        ref,
         archivedAt,
         expect.lastRunOutcome === "completed"
           ? newestReplyEntryId(session.sessionManager.getBranch())
           : undefined,
-      )
-      .catch(() => false);
-    if (!archived && record.archivedAt === archivedAt) record.archivedAt = previous;
-    await this.persistSnapshot(record);
-    if (!archived) throw changed;
+        record.catalogBinding ?? { file: sessionFile },
+      );
+    } catch {
+      // No acknowledgement is a refusal, never a reason to write a snapshot.
+    } finally {
+      delete record.idleArchivePending;
+    }
+    if (
+      record.session !== session ||
+      record.ref !== ref ||
+      record.sessionFile !== sessionFile ||
+      record.closed
+    )
+      throw changed;
+    if (!archived) {
+      if (record.archivedAt === archivedAt) record.archivedAt = previous;
+      throw changed;
+    }
+    // Index-only rows now own this file too. Never follow a guarded archive
+    // with an unguarded upsert on a store supporting conditional snapshots.
+    if (sessionFile && this.catalogs.sessions.updateSessionKeepingArchive)
+      record.catalogBinding ??= { file: sessionFile };
+    if (sessionFile || !this.catalogs.sessions.updateSessionKeepingArchive)
+      await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
     await this.retireArchivedRuntime(record, session, archivedAt);
   }
@@ -2267,7 +2293,9 @@ export class SessionSupervisor {
     record.sessionFile = sessionFile;
     record.catalogBinding = sessionEntry.sessionFilePath
       ? { file: sessionEntry.sessionFilePath }
-      : undefined;
+      : this.catalogs.sessions.updateSessionKeepingArchive
+        ? { file: sessionFile, allowIndex: true }
+        : undefined;
     applyCatalogFields(record, sessionEntry);
     // Archive changes can arrive during catalog, lease or runtime I/O, even
     // before a cold open publishes a record.
@@ -3394,6 +3422,9 @@ export class SessionSupervisor {
     // runtime that queued them may persist a snapshot.
     const { session, sessionFile, ref } = record;
     const listeners = [...record.listeners];
+    const reportError = (error: unknown) => {
+      console.warn(`[pi-sdk-driver] event queue work failed for ${sessionKey(ref)}:`, error);
+    };
     record.eventQueue = chainRecoveringEventQueue(
       record.eventQueue,
       async () => {
@@ -3408,6 +3439,10 @@ export class SessionSupervisor {
           record.eventSnapshotWrite = this.persistSnapshot(record);
           try {
             await record.eventSnapshotWrite;
+          } catch (error) {
+            // Losing the catalog row must not swallow an already completed run.
+            // emit still checks the original listeners and runtime file below.
+            reportError(error);
           } finally {
             delete record.eventSnapshotWrite;
           }
@@ -3416,14 +3451,7 @@ export class SessionSupervisor {
           await this.emit(record, event, { session, sessionFile, listeners });
         }
       },
-      (error) => {
-        // Contain the failure so the queue keeps flowing. A rethrow here would
-        // leave record.eventQueue rejected and freeze the session forever.
-        console.warn(
-          `[pi-sdk-driver] event queue work failed for ${sessionKey(record.ref)}:`,
-          error,
-        );
-      },
+      reportError,
     );
   }
 
@@ -3894,8 +3922,11 @@ export class SessionSupervisor {
     const keep = archive === "keep" && previous;
     const atomic = keep && sessions.updateSessionKeepingArchive;
     if (keep) {
-      if (atomic && !(await atomic.call(sessions, entry)))
+      if (atomic && !(await atomic.call(sessions, entry, previous)))
         throw new Error("The catalog could not update this thread safely.");
+      // A newer snapshot can already own this record. Reading its catalog
+      // state here would delay the older event behind unrelated disk I/O.
+      if (binding !== record.catalogBinding) return;
       // Legacy stores only have whole-row writes. At least refresh the
       // committed flag before writing instead of using our runtime's copy.
       const current = await sessions.getSession(
@@ -3913,8 +3944,10 @@ export class SessionSupervisor {
         ...entry,
         ...(archivedAt !== undefined ? { archivedAt } : {}),
       });
+      // The conditional writer already updated the index while it owned the
+      // row. A separate write after its readback could undo a delete or rebind.
+      if (binding) await this.catalogs.setSessionFile(entry.sessionRef, binding.file);
     }
-    if (binding) await this.catalogs.setSessionFile(entry.sessionRef, binding.file);
   }
 
   private collectSessionCommands(session: AgentSession): RuntimeCommandRecord[] {

@@ -415,6 +415,72 @@ await test("a stale workspace scan keeps the latest archive state of the same fi
   });
 });
 
+await test("idle archive checks the bound file, workspace and Stop in the same mutation", async () => {
+  await withTempDir(async (dir) => {
+    const catalogFilePath = join(dir, "catalogs.json");
+    const { sessions } = new JsonCatalogStore({ catalogFilePath });
+    const writer = new JsonCatalogStore({ catalogFilePath });
+    const entry = {
+      ...validSession,
+      sessionRef: { workspaceId: "workspace", sessionId: "alt:session" },
+      sessionFilePath: join(dir, "one.jsonl"),
+    };
+    const { sessionRef, sessionFilePath } = entry;
+    const archive = () =>
+      sessions.archiveSessionUnlessStopped(sessionRef, timestamp, "last", {
+        file: sessionFilePath,
+      });
+    await sessions.upsertSession(entry);
+    for (const changed of [
+      // This other workspace produces the same colon-delimited catalog key.
+      {
+        ...entry,
+        workspaceId: "workspace:alt",
+        sessionRef: { workspaceId: "workspace:alt", sessionId: "session" },
+      },
+      { ...entry, sessionFilePath: join(dir, "other.jsonl") },
+      { ...validSession, sessionRef },
+    ]) {
+      await writer.sessions.upsertSession(changed);
+      assert.equal(await archive(), false);
+      assert.deepEqual(await sessions.getSession(sessionRef), changed);
+    }
+    await writer.sessions.upsertSession(entry);
+    await writer.sessions.setStoppedReplyId(sessionRef, "last");
+    assert.equal(await archive(), false);
+    assert.equal((await sessions.getSession(sessionRef))?.archivedAt, undefined);
+    await writer.sessions.setStoppedReplyId(sessionRef, "older");
+    assert.equal(await archive(), true);
+    assert.equal((await sessions.getSession(sessionRef))?.archivedAt, timestamp);
+    await writer.sessions.deleteSession(sessionRef);
+    assert.equal(await archive(), false);
+    await writer.sessions.upsertSession({ ...validSession, sessionRef });
+    const noFile = () =>
+      sessions.archiveSessionUnlessStopped(sessionRef, timestamp, undefined, { file: undefined });
+    await writer.setSessionFile(sessionRef, sessionFilePath);
+    assert.equal(await archive(), false, "a stale index cannot stand in for a removed row path");
+    assert.equal(await noFile(), false);
+    await writer.deleteSessionFile(sessionRef);
+    assert.equal(await noFile(), true);
+    assert.equal(
+      await sessions.archiveSessionUnlessStopped(sessionRef, timestamp, undefined),
+      true,
+    );
+  });
+});
+
+await test("a matching snapshot repairs the file index even if the entry did not change", async () => {
+  await withTempDir(async (dir) => {
+    const catalogFilePath = join(dir, "catalogs.json");
+    const store = new JsonCatalogStore({ catalogFilePath });
+    const entry = { ...validSession, sessionFilePath: join(dir, "one.jsonl") };
+    await store.sessions.upsertSession(entry);
+    assert.equal(await store.sessions.updateSessionKeepingArchive(entry), true);
+    const reopened = new JsonCatalogStore({ catalogFilePath });
+    assert.equal(await reopened.getSessionFile(entry.sessionRef), entry.sessionFilePath);
+  });
+});
+
 await test("snapshots during an archive write preserve the committed flag and file owner", async () => {
   await withTempDir(async (dir) => {
     const catalogFilePath = join(dir, "catalogs.json");
