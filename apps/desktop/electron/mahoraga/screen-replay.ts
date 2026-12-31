@@ -20,9 +20,11 @@ function isClick(verb: string): boolean {
 
 // A drag starts with a button press even when its two endpoints coincide.
 // Releasing a button or moving the pointer alone must stay available.
-function pressesTarget({ verb, args }: ReturnType<typeof parseScreenCommandLine>) {
+function pressesTarget(command: ReturnType<typeof parseScreenCommandLine>) {
+  const { verb, args } = command;
   return (
     isClick(verb) ||
+    (verb === "point" && pointerInstruction(command)) ||
     (verb === "press" && args.startsWith("#")) ||
     verb === "drag" ||
     (verb === "hold" && physicalKeys(verb, args).includes("mouse"))
@@ -45,9 +47,33 @@ function position({ verb, args }: ReturnType<typeof parseScreenCommandLine>): st
   return pixelPair(args);
 }
 
+// Compare a retry with the button-down pixel of a drag or a move and hold.
+// A wait or overlay does not move the pointer. Never infer a cursor position
+// from another call, an element number or an intervening action.
+function mouseDowns(lines: ReturnType<typeof parseScreenCommandLine>[]) {
+  const downs: string[] = [];
+  let moved: string | undefined;
+  for (const command of lines) {
+    const { verb, args, display } = command;
+    if (display || verb === "wait" || (verb === "point" && !pointerInstruction(command))) continue;
+    if (verb === "move") {
+      moved = pixelPair(args);
+      continue;
+    }
+    if (isClick(verb) || verb === "drag") {
+      const down = pixelPair(args);
+      if (down) downs.push(down);
+    } else if (verb === "hold" && moved && pressesTarget(command)) downs.push(moved);
+    moved = undefined;
+  }
+  return downs;
+}
+
 function pixelPair(args: string) {
+  // The controller splits numeric arguments on commas as well as spaces
+  // and drops empty tokens, including the one in "move,640,480".
   const click =
-    /^\(?[\p{White_Space}\u001c-\u001f]*([+-]?\d+(?:\.\d+)?)[\p{White_Space}\u001c-\u001f,]+([+-]?\d+(?:\.\d+)?)(?=$|[\p{White_Space}\u001c-\u001f,;)#])/u.exec(
+    /^\(?[\p{White_Space}\u001c-\u001f,]*([+-]?\d+(?:\.\d+)?)[\p{White_Space}\u001c-\u001f,]+([+-]?\d+(?:\.\d+)?)(?=$|[\p{White_Space}\u001c-\u001f,;)#])/u.exec(
       args.normalize("NFKC").replace(/\p{Nd}/gu, decimalDigit),
     );
   if (!click) return;
@@ -77,15 +103,15 @@ function repeated(prior: readonly string[], clicks: readonly string[]): boolean 
  */
 export function checkReplay(
   previous: Transition | undefined,
-  { toolName, input }: ToolCallEvent,
+  event: ToolCallEvent,
   mode: ScreenMode | undefined,
 ): { reason?: string; next?: Transition } | undefined {
-  if (screenToolName(toolName) !== "act" || mode === "guide" || mode === "dry-run") return;
+  if (mode === "guide" || mode === "dry-run") return;
   // Background bypasses neither a pending Drive check nor the person's existing level.
   if (mode === "background" && !previous) return;
-  if (!("lines" in input) || !Array.isArray(input.lines) || input.lines.length > MAX_ACT_LINES)
-    return;
-  const lines = input.lines.flatMap((line: unknown) =>
+  const raw = inputLines(event);
+  if (!raw) return;
+  const lines = raw.flatMap((line) =>
     typeof line === "string" ? [parseScreenCommandLine(line)] : [],
   );
   const clicks = lines.map(position).filter((point) => point !== undefined);
@@ -101,14 +127,18 @@ export function checkReplay(
       };
     }
   }
-  const repeats = previous && "clicks" in previous && repeated(previous.clicks, clicks);
+  // Keep the literal comparison too: an extra drag must not hide a click retry.
+  const repeats =
+    previous &&
+    "clicks" in previous &&
+    (repeated(previous.clicks, clicks) || repeated(previous.clicks, mouseDowns(lines)));
   return {
     ...(repeats ? { reason: "may repeat an earlier click or batch" } : {}),
     ...(mode !== "background" && (document || clicks.length > 1) ? { next } : {}),
   };
 }
 
-function actLines({ toolName, input }: ToolCallEvent | ToolResultEvent): string[] | undefined {
+function inputLines({ toolName, input }: ToolCallEvent | ToolResultEvent): unknown[] | undefined {
   if (screenToolName(toolName) === "point" && input && "instruction" in input) {
     // MCP rejects non-printable instructions, then quotes even a numeric instruction.
     const text = input.instruction;
@@ -117,13 +147,13 @@ function actLines({ toolName, input }: ToolCallEvent | ToolResultEvent): string[
     return;
   }
   if (screenToolName(toolName) !== "act" || !input || !("lines" in input)) return;
-  const lines: unknown = input.lines;
-  if (
-    Array.isArray(lines) &&
-    lines.length <= MAX_ACT_LINES &&
-    lines.every((line): line is string => typeof line === "string")
-  )
-    return lines;
+  const lines: unknown[] | undefined = Array.isArray(input.lines) ? input.lines : undefined;
+  if (lines && lines.length <= MAX_ACT_LINES) return lines;
+}
+
+function actLines(event: ToolCallEvent | ToolResultEvent): string[] | undefined {
+  const lines = inputLines(event);
+  if (lines?.every((line): line is string => typeof line === "string")) return lines;
 }
 
 function printable(text: string) {

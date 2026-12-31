@@ -1208,6 +1208,58 @@ async function acknowledged(harness: Harness, lines: string[]) {
   return held;
 }
 
+test("after direct or nested New Document, pointer instructions need a fresh answer", async () => {
+  for (const parent of [undefined, "work"]) {
+    for (const [tool, input] of [
+      [screen("act"), { lines: ['point "Click Apply"'] }],
+      [screen("point"), { instruction: "Click Apply" }],
+    ] as const) {
+      const h = await load("drive");
+      await h.result(screen("observe"), {}, '{"mode":"drive"}');
+      const open = { lines: ["press cmd+n"] };
+      expect(await h.call(screen("act"), open, true, "open", parent)).toBeUndefined();
+      await h.result(screen("act"), open, "press cmd+n (ok)", false, "open", parent);
+      h.setAnswer(false);
+      const overlay = { lines: ['point 160 30 "Click Apply"', "point #3"] };
+      expect(await h.call(screen("act"), overlay, true, "overlay", parent)).toBeUndefined();
+      expect(h.asked).toEqual([]);
+      // A delegated worker cannot ask Freefall's pointer model. The main
+      // model can still try the same target directly or through screen_do.
+      const retryParent = parent && tool === screen("act") ? "fast" : undefined;
+      expect.soft(isHeld(await h.call(tool, input, true, "pointer", retryParent)), tool).toBe(true);
+      expect.soft(h.asked[0]).toContain("document changed");
+      expect.soft(isHeld(await h.call(tool, input, false, "unattended", retryParent))).toBe(true);
+      expect.soft(h.asked).toHaveLength(1);
+    }
+  }
+});
+
+test("after an acknowledged burst, both routes guard an equivalent mouse down on the final control", async () => {
+  for (const parent of [undefined, "work"]) {
+    for (const lines of [["move 160 30", "hold mouse", "release mouse"], ["drag 160 30 160 30"]]) {
+      const h = await load("drive");
+      await h.result(screen("observe"), {}, '{"mode":"drive"}');
+      expect(await h.call(screen("act"), burst, true, "burst", parent)).toBeUndefined();
+      await h.result(
+        screen("act"),
+        burst,
+        burst.lines.map((line) => line + " (ok)"),
+        false,
+        "burst",
+        parent,
+      );
+      h.setAnswer(false);
+      expect
+        .soft(isHeld(await h.call(screen("act"), { lines }, true, "down", parent)), lines.join())
+        .toBe(true);
+      expect.soft(h.asked[0]).toContain("earlier click or batch");
+      expect(
+        await h.call(screen("act"), { lines: ["release mouse"] }, true, "up", parent),
+      ).toBeUndefined();
+    }
+  }
+});
+
 test("replay checks leave ordinary navigation, dense controls and separate threads alone", async () => {
   const harness = await load("drive");
   await harness.result(screen("observe"), {}, '{"mode":"drive"}');

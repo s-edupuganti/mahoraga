@@ -211,6 +211,10 @@ test("an acknowledged New Document still guards mouse downs but leaves releases 
     ["drag 640 480 640 480"],
     ["drag(６４０,４８０,６４０,４８０)"],
     ["drag 640 480 700 530"],
+    ['point("Click Apply")'],
+    ['point: "Click Apply"'],
+    ['point "160 30"'],
+    ["point 640 480", 'point "Click Apply"'],
     ["dblclick 640 480"],
     ["keypress #2"],
   ]) {
@@ -225,9 +229,52 @@ test("an acknowledged New Document still guards mouse downs but leaves releases 
     "release all",
     "hold a",
     "point 640 480",
+    'point(640,480,"Apply")',
+    'point #3 "Apply"',
+    "point ٦٤٠ ٤٨٠",
+    'point ""',
+    'point "unfinished',
     'type "hold mouse"',
   ]) {
     expect(guard.check(document, act(line), "drive")?.reason, line).toBeUndefined();
+  }
+});
+
+test("acknowledged burst replay compares mouse-down pixels, not releases or drag endpoints", () => {
+  const guard = replayGuard();
+  const lines = ["click 10 20", "click 30 40", "click 640 480"];
+  const burst = act(...lines);
+  const previous = guard.check(undefined, burst, "drive")?.next;
+  guard.dispatched(burst, "drive");
+  guard.received(result(burst, ...lines.map((line) => line + " (ok)")), "drive");
+  for (const retry of [
+    ["mouse_move(640,480)", "hold(mouse,right)", "release mouse"],
+    ["hover 640 480", "wait 100", "point 12 34", "HOLD MOUSE middle"],
+    ["move 640 480", "point ١٢ ٣٤", "hold mouse left"],
+    ["move,640,480", "hold,mouse,left", "release mouse"],
+    ["drag,640,480,640,480"],
+    ["drag(６４０,４８０,６４０,４８０)"],
+    ["drag 639.5 480.5 10 20"],
+    ["drag 20 30 60 80", "click 640 480"],
+    ["click 10 20", "drag 20 30 60 80", "click 30 40", "click 640 480"],
+    ["move 10 20", "hold mouse", "release mouse", "drag 30 40 30 40", "double 640 480"],
+  ]) {
+    expect
+      .soft(guard.check(previous, act(...retry), "drive")?.reason, retry.join())
+      .toContain("earlier click or batch");
+  }
+  for (const different of [
+    ["move 640 480", "release mouse"],
+    ["move 640 480", "hold a"],
+    ["move 640 480", "move 10 20", "hold mouse"],
+    ["drag 10 20 640 480"],
+    ["point 640 480"],
+    ['type "hold mouse"'],
+  ]) {
+    expect(
+      guard.check(previous, act(...different), "drive")?.reason,
+      different.join(),
+    ).toBeUndefined();
   }
 });
 
