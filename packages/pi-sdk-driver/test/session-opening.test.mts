@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs, {
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -10,9 +11,12 @@ import fs, {
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+  type ExtensionCommandContextActions,
+  SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { buildOwnLease, sessionLeasePath } from "../dist/session-lease.js";
 import { openHeldSession } from "../dist/session-opening.js";
 import { keepUnsavedEntries } from "../dist/session-saving.js";
@@ -121,6 +125,46 @@ await test("an older thread is not brought up to date for one who does not hold 
   happensWhileOpening(t, file, () => writeFileSync(sessionLeasePath(file), lease(OTHER)));
   await assert.rejects(openHeldSession(file, id, US), { code: "SESSION_LEASED" });
   assert.equal(readFileSync(file, "utf8"), old);
+});
+
+/** What an extension's command can do, as it gets it from the driver. */
+function commandActions({ driver }: ReturnType<typeof openDriver>) {
+  const { supervisor } = driver as unknown as {
+    readonly supervisor: {
+      readonly records: ReadonlyMap<string, object>;
+      createCommandContextActions(record: object): ExtensionCommandContextActions;
+    };
+  };
+  return supervisor.createCommandContextActions([...supervisor.records.values()][0]!);
+}
+
+await test("an extension that switches to an older thread on a full disk costs nothing", async (t) => {
+  const app = openDriver(mkdtempSync(join(tmpdir(), "pi-switch-")));
+  await app.create("finished");
+  const { switchSession } = commandActions(app);
+  const { file } = thread();
+  rmSync(sessionLeasePath(file));
+  const old = readFileSync(file, "utf8").replace(/"version":\d+/, '"version":2');
+  writeFileSync(file, old);
+  const { writeFileSync: write } = fs;
+  const full = t.mock.method(fs, "writeFileSync", (target: unknown, ...rest: [string]) => {
+    if (typeof target !== "number") return write(target as string, ...rest);
+    throw Object.assign(new Error("ENOSPC: injected, write"), { code: "ENOSPC" });
+  });
+  syncBuiltinESMExports();
+  await assert.rejects(switchSession(file), /no room left on the disk/);
+  full.mock.restore();
+  syncBuiltinESMExports();
+  assert.equal(readFileSync(file, "utf8"), old);
+  assert.ok(!existsSync(sessionLeasePath(file)), "and its lock is given back");
+
+  await switchSession(file);
+  const folder = dirname(file);
+  const originals = readdirSync(folder).filter((name) => name.includes(".jsonl.v2-"));
+  assert.equal(originals.length, 1);
+  assert.equal(readFileSync(join(folder, originals[0]!), "utf8"), old);
+  // A file that is not there yet is Pi's to make.
+  assert.deepEqual(await switchSession(join(folder, "new.jsonl")), { cancelled: false });
 });
 
 await test(

@@ -56,7 +56,7 @@ import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
 import { copySession, viewSession } from "./session-history.js";
-import { openHeldSession } from "./session-opening.js";
+import { openHeldSession, prepareHeldFile } from "./session-opening.js";
 import {
   closeSaving,
   hasUnsavedEntries,
@@ -2222,6 +2222,8 @@ export class SessionSupervisor {
         return { cancelled };
       },
       fork: async (entryId, options) => {
+        // The copy is made from the file.
+        saveUnsavedEntries(this.requireSession(record).sessionManager);
         const result = await this.requireRuntime(record).fork(entryId, options);
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled: result.cancelled };
@@ -2243,6 +2245,7 @@ export class SessionSupervisor {
         };
         let cancelled: boolean;
         try {
+          await prepareHeldFile(sessionPath, await this.getLeaseIdentity());
           ({ cancelled } = await this.requireRuntime(record).switchSession(sessionPath, options));
         } catch (error) {
           await releaseUnusedClaim();

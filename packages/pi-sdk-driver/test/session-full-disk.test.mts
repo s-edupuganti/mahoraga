@@ -7,7 +7,10 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentSessionRuntime,
+  ExtensionCommandContextActions,
+} from "@earendil-works/pi-coding-agent";
 import type { JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionRef } from "@pi-gui/session-driver";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
@@ -292,6 +295,31 @@ await test("a copy of a thread has its end too, or says why it cannot be made", 
     assert.deepEqual(await shown(driver, snapshot.ref), ["one", "one!", "two", "two!"]);
   }
   await driver.closeSession(ref);
+});
+
+await test("a copy that an extension makes has the end of the thread too", async (t) => {
+  const { driver, ref } = await fixture(t);
+  await say(driver, ref, "one");
+  const free = fullDisk(t, 420);
+  await assert.rejects(say(driver, ref, "two"));
+  const { supervisor } = driver as unknown as {
+    readonly supervisor: {
+      readonly records: ReadonlyMap<string, { readonly ref: SessionRef }>;
+      createCommandContextActions(record: object): ExtensionCommandContextActions;
+    };
+  };
+  const [record] = supervisor.records.values();
+  const answer = (await driver.getTranscript(ref)).find(
+    (item) => item.kind === "message" && item.text === "two!",
+  );
+  const { fork } = supervisor.createCommandContextActions(record!);
+  await assert.rejects(fork(answer!.id, { position: "at" }), /no room left on the disk/);
+  free();
+  await fork(answer!.id, { position: "at" });
+  assert.notEqual(record!.ref.sessionId, ref.sessionId);
+  assert.deepEqual(await shown(driver, record!.ref), ["one", "one!", "two", "two!"]);
+  assert.deepEqual(await shown(driver, ref), ["one", "one!", "two", "two!"]);
+  await driver.closeSession(record!.ref);
 });
 
 await test("a thread whose file is gone says so, without a path", async (t) => {

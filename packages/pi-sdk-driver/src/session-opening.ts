@@ -1,7 +1,7 @@
-import { closeSync, openSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { cannotGoOn } from "./disk-errors.js";
-import { openSession } from "./session-history.js";
+import { openSession, upgradeOlderFile } from "./session-history.js";
 import { leaseHeldBy, SessionLeasedError, type LeaseIdentity } from "./session-lease.js";
 import { closeOthers } from "./session-saving.js";
 import { sessionIdIn } from "./session-schema.js";
@@ -25,7 +25,15 @@ export async function openHeldSession(
   return opened;
 }
 
-function checkOwner(file: string, sessionId: string, self: LeaseIdentity): void {
+/**
+ * To be called before Pi itself opens a file that this process holds. Pi would write an older one
+ * anew in place, and a full disk at that moment would cost the thread.
+ */
+export async function prepareHeldFile(file: string, self: LeaseIdentity): Promise<void> {
+  if (existsSync(file)) await upgradeOlderFile(file, () => checkOwner(file, undefined, self));
+}
+
+function checkOwner(file: string, sessionId: string | undefined, self: LeaseIdentity): void {
   const holder = leaseHeldBy(file, self);
   if (typeof holder === "object") throw new SessionLeasedError(file, holder, self);
   if (holder !== "us") {
@@ -40,7 +48,9 @@ function checkOwner(file: string, sessionId: string, self: LeaseIdentity): void 
   try {
     const id = sessionIdIn(handle);
     // One without a readable start is refused by the reader, in its own words.
-    if (id !== undefined && id !== sessionId) throw new Error(ANOTHER_THREAD);
+    if (sessionId !== undefined && id !== undefined && id !== sessionId) {
+      throw new Error(ANOTHER_THREAD);
+    }
   } finally {
     closeSync(handle);
   }

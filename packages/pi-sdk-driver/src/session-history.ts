@@ -584,7 +584,7 @@ function renameRoles(pieces: readonly Piece[]): void {
  * place only when it is whole, and the original stays under a name that Pi does not list. Only the
  * holder of the file does this, and only if nobody else has written to it until then.
  */
-async function upgradeOlderFile(file: string, check: () => void): Promise<void> {
+export async function upgradeOlderFile(file: string, check: () => void): Promise<void> {
   const version = await readSessionFileSchemaVersion(file);
   if (version !== undefined && version >= RUNTIME_SCHEMA_VERSION) return;
   check();
