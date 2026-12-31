@@ -40,9 +40,9 @@ import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-sett
 import { inputBatchRefusal, RETURN_UNCONFIRMED, returnGuard, screenReply } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
-import { createScreenNames } from "./screen-names";
 import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
+import { createScreenNames } from "./screen-names";
 import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
@@ -362,9 +362,9 @@ export function createMahoragaExtension(options: {
           ? screenRequest.signal
           : undefined;
       if (steer?.aborted) return { block: true, reason: SUPERSEDED_STEP };
+      const yesFor = surface === "screen" ? surface : `${surface} ${kind}`;
       const picture = pictureRefusal(event, ctx.cwd, options.ownFolders);
       if (picture) return { block: true, reason: picture };
-      const yesFor = surface === "screen" ? surface : `${surface} ${kind}`;
       const ownSettings =
         surface === "screen" || kind === "read"
           ? undefined
