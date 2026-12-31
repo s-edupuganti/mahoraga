@@ -215,6 +215,12 @@ await test("a message right behind zeros is found", async () => {
   await shows(chat.file, ["one", "one!", "two", "two!"]);
 });
 
+await test("millions of zeros between two entries take no time", async () => {
+  const chat = saved("one", "two");
+  chat.damage("two", (line) => `${line.trimEnd()}${"\0".repeat(5_000_000)}`);
+  await shows(chat.file, ["one", "one!", "two", "two!"]);
+});
+
 await test("the last message counts, also when it shares a line with a half one", async () => {
   const chat = saved("one", "two");
   chat.damage("two", half);

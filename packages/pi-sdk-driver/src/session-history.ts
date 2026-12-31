@@ -265,10 +265,10 @@ function piecesOfDamagedLine(line: string): Piece[] {
   const starts = [...line.matchAll(ENTRY_START)].map(({ index }) => index);
   const pieces: Piece[] = [];
   for (const [number, start] of starts.entries()) {
-    const rest = entryIn(line.slice(start));
+    const rest = entryIn(withoutZeros(line.slice(start)));
     if (rest) return [...pieces, { entry: rest }];
     const part = line.slice(start, starts[number + 1]);
-    const entry = entryIn(part);
+    const entry = entryIn(withoutZeros(part));
     const place = entry ? undefined : ENTRY_PLACE.exec(part);
     if (entry) pieces.push({ entry });
     else if (place?.[1]) pieces.push({ lost: { id: place[1], parentId: place[2] ?? null } });
@@ -276,9 +276,16 @@ function piecesOfDamagedLine(line: string): Piece[] {
   return pieces;
 }
 
+/** A power cut can leave any number of zeros behind an entry. */
+function withoutZeros(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) <= 32) end -= 1;
+  return text.slice(0, end);
+}
+
 function entryIn(text: string): FileEntry | undefined {
   try {
-    const value = JSON.parse(text.replace(/[\0\s]+$/, "")) as Partial<FileEntry> | null;
+    const value = JSON.parse(text) as Partial<FileEntry> | null;
     return typeof value?.type === "string" ? (value as FileEntry) : undefined;
   } catch {
     return undefined;
