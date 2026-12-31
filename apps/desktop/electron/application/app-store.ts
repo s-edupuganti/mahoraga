@@ -292,6 +292,7 @@ export class DesktopAppStore {
   private composerDraftSyncTarget: SessionRef | undefined;
   private composerDraftProjectionNonce = 0;
   private persistUiStateTimer: NodeJS.Timeout | undefined;
+  private persistUiStateSince: number | undefined;
   private persistenceReadiness: "pending" | "ready" | "blocked" = "pending";
   private orchestrationSupervisionTimer: NodeJS.Timeout | undefined;
   private scheduledOrchestrationSupervisionRunAt: string | undefined;
@@ -4271,6 +4272,7 @@ export class DesktopAppStore {
       clearTimeout(this.persistUiStateTimer);
       this.persistUiStateTimer = undefined;
     }
+    this.persistUiStateSince = undefined;
     if (this.persistenceReadiness !== "ready") {
       return;
     }
@@ -4337,12 +4339,19 @@ export class DesktopAppStore {
       clearTimeout(this.persistUiStateTimer);
     }
 
-    this.persistUiStateTimer = setTimeout(() => {
-      this.persistUiStateTimer = undefined;
-      void this.persistUiState().catch((error: unknown) => {
-        console.error("[app-store] persistUiState failed", error);
-      });
-    }, 250);
+    // A streaming answer asks for this many times a second, and would put it off for as long as it
+    // runs, with a draft that is typed meanwhile.
+    this.persistUiStateSince ??= performance.now();
+    const waited = performance.now() - this.persistUiStateSince;
+    this.persistUiStateTimer = setTimeout(
+      () => {
+        this.persistUiStateTimer = undefined;
+        void this.persistUiState().catch((error: unknown) => {
+          console.error("[app-store] persistUiState failed", error);
+        });
+      },
+      Math.max(0, Math.min(250, 750 - waited)),
+    );
   }
 
   private blockPersistence(): void {
