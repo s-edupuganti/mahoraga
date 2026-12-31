@@ -431,6 +431,8 @@ function ScreenStep(props: {
   const practising = screen.mode === "dry-run";
   // Connected, but the setup gate's early looks brought no mode: it may refuse every step.
   const unconfirmed = status === "ready" && screen.mode === undefined;
+  // Connected, but neither its own word nor a picture says whether it has its permissions.
+  const unproven = status === "needs-permission" && screen.message !== undefined;
   const usable = status === "ready" && !practising && !unconfirmed;
   const canOpen = status === "stopped" || status === "failed";
   const modes = (
@@ -481,7 +483,9 @@ function ScreenStep(props: {
               ? t("setup.screen.practising")
               : unconfirmed
                 ? t("setup.screen.unconfirmed")
-                : t(`setup.screen.status.${screen.status}`)}
+                : unproven
+                  ? t("setup.screen.unproven")
+                  : t(`setup.screen.status.${screen.status}`)}
         </span>
         {canOpen ? (
           <button
