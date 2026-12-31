@@ -456,6 +456,67 @@ test("a literal comma and its key name protect each other without turning a shor
   }
 });
 
+test("a seventh stroke cannot acknowledge a batch or retire any replay claims", () => {
+  const six = Array.from({ length: 6 }, (_, i) => `drag ${i} 2 90 50`);
+  for (const extra of [
+    [],
+    ["drag 6 2 90 50"],
+    ["drag(6,2,90,50)"],
+    ["hold mouse right", "release all"],
+  ]) {
+    const lines = [...six, ...extra, "press cmd+n"];
+    const guard = replayGuard();
+    const first = act(...lines);
+    guard.dispatched(first, "drive");
+    const receipt = result(
+      first,
+      ...lines.map((line) => line.replace(/^drag\((.*)\)$/, "drag $1") + " (ok)"),
+    );
+    expect.soft(confirmedAct(lines, receipt, "drive")).toBe(!extra.length);
+    guard.received(receipt, "drive");
+    for (const line of [six[0]!, "press cmd+n"]) {
+      expect
+        .soft(Boolean(guard.check(undefined, act(line), "drive")?.reason), line)
+        .toBe(!!extra.length);
+    }
+    expect(guard.check(undefined, act("release all"), "drive")?.reason).toBeUndefined();
+  }
+});
+
+test("an impossible seventh stroke cannot confirm a later Return", () => {
+  for (const count of [6, 7]) {
+    const guard = returnGuard();
+    const strokes = Array.from({ length: count }, (_, i) => `drag ${i} 2 90 50`);
+    const call = act(...strokes, "press return");
+    guard.dispatched(call, "drive");
+    guard.received(result(call, ...call.input.lines.map((line) => line + " (ok)")), "drive");
+    expect(guard.heldBy(call.toolCallId)).toBe(count === 7);
+  }
+});
+
+test("combined edit ends cross line boundaries only within the same target", () => {
+  const long = "🌎".repeat(32);
+  for (const [first, second, prefix, suffix] of [
+    ["Dear ", "Sam", "Dear S", "r Sam"],
+    ["abcdefghijklmnop", "qrst", "abcdefghijklmnopq", "pqrst"],
+    ["abcd", "efghijklmnopqrst", "abcde", "defghijklmnopqrst"],
+    ["Dear ", long + " Sam", "Dear " + long.slice(0, 40), "r " + long + " Sam"],
+    ["Dear " + long, "Sam", "Dear " + long + " S", long.slice(0, 40) + " Sam"],
+  ] as const) {
+    const lines = [`type #3 "${first}"`, `type #3 "${second}"`];
+    const guard = replayGuard();
+    const original = act(...lines);
+    const retry = (text: string) => guard.check(undefined, act(`write "${text}"`), "drive")?.reason;
+    guard.dispatched(original, "drive");
+    expect.soft(retry(prefix)).toContain("unknown");
+    expect.soft(retry(suffix)).toContain("unknown");
+    expect(retry("another")).toBeUndefined();
+    guard.received(result(original, ...lines.map((line) => line + " (ok)")), "drive");
+    expect(retry(prefix)).toBeUndefined();
+    expect(retry(suffix)).toBeUndefined();
+  }
+});
+
 test("a combined retry compares contiguous edits that can share a field", () => {
   for (const [lines, retry, held] of [
     [['type "Dear "', 'note "progress"', 'type "Sam"'], "Dear Sam", true],
@@ -498,6 +559,9 @@ test("a combined retry compares contiguous edits that can share a field", () => 
     [['type "Cafe"', 'type "\u0301!"'], "Café!", true],
     [['type #3: "Dear " on textfield "Title"', 'type #3 "Sam"'], "Dear Sam", true],
     [['type #3 "Dear "', 'type #4 "Sam"'], "Dear Sam", false],
+    [['type #3 "Dear "', 'type #4 "Sam"'], "Dear S", false],
+    [['type "Dear "', "press tab", 'type "Sam"'], "r Sam", false],
+    [['type "Dear "', 'note "progress"', 'type "Sam"'], "Dear S", true],
     [['type #3 "Dear "', 'type "Sam"', 'type #4 "Smith"'], "Dear Sam Smith", false],
     [['type "Dear "', "press tab", 'type "Sam"'], "Dear Sam", false],
     [['type "Dear "', "focus #4", 'type "Sam"'], "Dear Sam", false],

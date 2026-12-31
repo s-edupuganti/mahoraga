@@ -383,6 +383,22 @@ function issuedCommand(line: string, part: ToolResultEvent["content"][number] | 
   return { verb, args, display, command: echo, echo: kept ? full : echo };
 }
 
+const MAX_STROKES = 6;
+
+function isStroke({ verb, args }: { verb: string; args: string }) {
+  return verb === "drag" || (verb === "hold" && physicalKeys(verb, args).includes("mouse"));
+}
+
+// A seventh stroke is skipped before dispatch. A hard Guide refusal can
+// legitimately end a batch early, so count only lines claiming a reply.
+function impossibleSuccess(lines: readonly string[], replies: number) {
+  return (
+    replies > MAX_STROKES &&
+    lines.slice(0, replies).filter((line) => isStroke(issuedCommand(line, undefined))).length >
+      MAX_STROKES
+  );
+}
+
 /** Use the same whole-command check for replay and later frames. Never accept an "ok" on another
  * action, or a mixture of simulation and live input, as an acknowledgement. */
 export function confirmedAct(
@@ -390,7 +406,12 @@ export function confirmedAct(
   event: Pick<ToolResultEvent, "content" | "isError">,
   mode?: ScreenMode,
 ) {
-  if (event.isError || lines.some((line) => /[\r\n]/.test(line))) return false;
+  if (
+    event.isError ||
+    lines.some((line) => /[\r\n]/.test(line)) ||
+    impossibleSuccess(lines, event.content.length)
+  )
+    return false;
   const commands = lines.map((line, index) => issuedCommand(line, event.content[index]));
   const expected = commands.map(({ echo }) => echo);
   if ((mode === "guide" || mode === "dry-run") && confirmed(expected, event.content, mode))
@@ -473,8 +494,6 @@ function singleRefusal(
   );
 }
 
-const MAX_STROKES = 6;
-
 /** For the post-action picture only. Unlike a terminal Return refusal this
  * requires every dispatched line, including each inserted wait, in order. */
 export function matchesActForPicture(
@@ -489,8 +508,7 @@ export function matchesActForPicture(
     const part = content[index];
     if (part?.type !== "text" || /[\r\n]/.test(line)) return false;
     const { verb, args, echo, display } = issuedCommand(line, part);
-    const stroke =
-      verb === "drag" || (verb === "hold" && physicalKeys(verb, args).includes("mouse"));
+    const stroke = isStroke({ verb, args });
     if (stroke) strokes++;
     // Direct dispatch stops on a hard denial. Only a drawing refusal or
     // the drawing limit can be soft. After the seventh stroke only releases
@@ -554,7 +572,7 @@ export function returnGuard() {
         return;
       const { lines, select, folder } = pending;
       pending = undefined;
-      if (event.isError) return;
+      if (event.isError || impossibleSuccess(lines, event.content.length)) return;
       const nonActing =
         select && (mode === "guide" || mode === "dry-run") && confirmed(lines, event.content, mode);
       if (!nonActing && !confirmed(lines, event.content))

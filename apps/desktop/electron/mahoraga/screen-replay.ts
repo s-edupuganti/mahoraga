@@ -411,19 +411,27 @@ export function replayGuard() {
   // Compare a retry's whole edit with the earlier edit or either end of it.
   // Bound the index, including for a large paste. Longer fragments compare
   // by their first or last 16 scalars. Never index individual characters.
-  function typing(value: string, retry: boolean) {
+  function typing(value: string, retry: boolean, joined?: { first: string; last: string }) {
     const text = folded(value);
     const keys = whole(value, text);
     if (!value) return keys;
-    const chars = Array.from(text);
     const limit = 16;
-    if (chars.length > limit) {
-      keys.push(digest("start:" + chars.slice(0, limit).join("")));
-      keys.push(digest("end:" + chars.slice(-limit).join("")));
+    // Two UTF-16 units per scalar, plus a neighbour to check a cut.
+    const width = 2 * (limit + 1);
+    const head = Array.from(text.slice(0, width));
+    const tail = text.length <= width ? head : Array.from(text.slice(-width));
+    if (head.length > limit) {
+      const start = head.slice(0, limit).join("");
+      const end = tail.slice(-limit).join("");
+      // Exactly 16 scalars generated only a whole key on the individual
+      // line. A longer retry crossing that boundary needs an end key too.
+      if (!joined?.first.startsWith(start) || joined.first === start)
+        keys.push(digest("start:" + start));
+      if (!joined?.last.endsWith(end) || joined.last === end) keys.push(digest("end:" + end));
     }
     if (retry) {
-      if (chars.length < 2) keys.push("edit:split");
-      if (!chars.length) keys.push("edit:separator");
+      if (head.length < 2) keys.push("edit:split");
+      if (!head.length) keys.push("edit:separator");
       const glyph = value.normalize("NFC");
       if (/^.\p{M}*$/u.test(glyph)) {
         keys.push("edit:modified");
@@ -431,17 +439,22 @@ export function replayGuard() {
       }
       return keys;
     }
-    keys.push("edit:printable");
-    if (chars.length > 1) keys.push("edit:split");
-    // Folding can leave zero or one scalar. Protect a split-off punctuation or
-    // whitespace fragment without treating every unrelated letter as a retry.
-    else if (/^.{2}/su.test(value.normalize("NFC"))) keys.push("edit:separator");
+    if (!joined) {
+      keys.push("edit:printable");
+      if (head.length > 1) keys.push("edit:split");
+      // Folding can leave zero or one scalar. Protect a split-off punctuation or
+      // whitespace fragment without treating every unrelated letter as a retry.
+      else if (/^.{2}/su.test(value.normalize("NFC"))) keys.push("edit:separator");
+    }
     // Don't manufacture a plain field value by cutting off a literal
     // quote in a longer payload or a format mark such as a leading BOM.
-    const cut = (i: number) => !/["'\p{Cf}]/u.test(chars.slice(i - 1, i + 1).join(""));
-    for (let n = 2; n <= limit && n < chars.length; n++) {
-      if (cut(n)) keys.push(part(chars.slice(0, n).join("")));
-      if (cut(chars.length - n)) keys.push(part(chars.slice(-n).join("")));
+    const cut = (chars: string[], i: number) =>
+      !/["'\p{Cf}]/u.test(chars.slice(i - 1, i + 1).join(""));
+    for (let n = 2; n <= limit && n < head.length; n++) {
+      const start = head.slice(0, n).join("");
+      const end = tail.slice(-n).join("");
+      if (!joined?.first.startsWith(start) && cut(head, n)) keys.push(part(start));
+      if (!joined?.last.endsWith(end) && cut(tail, tail.length - n)) keys.push(part(end));
     }
     return keys;
   }
@@ -453,6 +466,13 @@ export function replayGuard() {
     // a Cartesian product. At most 12 lines, only digests leave this call.
     const edits: { field: number | undefined; short: string; full: string }[] = [];
     const held = new Set<string>();
+    // A joined edit adds only fragments crossing a line boundary. Do not
+    // invent substrings inside a physical chord or broaden a retry's keys.
+    function joined(value: string, first: string, last: string) {
+      return retry
+        ? whole(value)
+        : typing(value, false, { first: folded(first), last: folded(last) });
+    }
     function combine(keys: string[], short: string, full = short, field?: number) {
       const edit = { field, short, full };
       for (let j = edits.length - 1; j >= 0; j--) {
@@ -461,8 +481,8 @@ export function replayGuard() {
         field ??= previous.field;
         short = previous.short + short;
         full = previous.full + full;
-        keys.push(...whole(short));
-        if (full !== short) keys.push(...whole(full));
+        keys.push(...joined(short, previous.short, edit.short));
+        if (full !== short) keys.push(...joined(full, previous.full, edit.full));
       }
       edits.push(edit);
     }

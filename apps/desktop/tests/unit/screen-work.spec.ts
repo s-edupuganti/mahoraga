@@ -2340,6 +2340,34 @@ for (const route of ["direct", "delegated"]) {
     }
   });
 
+  for (const count of [6, 7]) {
+    test(`${route} Pi checks the stroke limit before retiring an all-ok batch of ${count}`, async () => {
+      const retry = "press tab";
+      const strokes = Array.from({ length: count }, (_, i) => `drag ${i} 2 90 50`);
+      const batch = [retry, ...strokes, "press cmd+n"];
+      const steps = [look, act(...batch), act(retry)];
+      const pi = await startPi({
+        ...(route === "delegated"
+          ? { choice: EYES, chat: [handOver], eyes: steps }
+          : { chat: steps }),
+        answer: async () => false,
+      });
+      try {
+        await pi.session.prompt("Check the drawing.");
+        const requests = route === "delegated" ? pi.requests.eyes : pi.requests.chat;
+        const capped = count === 7;
+        expect(requests[2]?.text).toMatch(capped ? /unverified.*do not repeat/i : /may still lag/i);
+        expect(pi.steps.filter((step) => step !== "look")).toEqual([
+          batch.join("; "),
+          ...(capped ? [] : [retry]),
+        ]);
+        expect(pi.asked).toEqual(capped ? [expect.stringContaining("repeat")] : []);
+      } finally {
+        await pi.session.dispose();
+      }
+    });
+  }
+
   test(`${route} Pi withholds the cached picture after a mismatched New refusal`, async () => {
     const steps = [look, act("press cmd+n"), act("press cmd+n")];
     const refusal = "click 10 20 (denied: not confirmed)";
@@ -2585,6 +2613,8 @@ for (const route of ["direct", "delegated"]) {
     ["edit after capital", ["press shift+h", "press i"], ['type "Hi"']],
     ["edit after release", ["hold a", "release a", "press b"], ['type "ab"']],
     ["combined edit", ['type "Dear "', 'write "Sam"'], ['type "Dear Sam"']],
+    ["combined prefix", ['type "Dear "', 'write "Sam"'], ['type "Dear S"']],
+    ["combined suffix", ['type "Dear "', 'write "Sam"'], ['type "r Sam"']],
     ["mouse down", ["click 640 480"], ["move 640 480", "hold mouse", "release mouse"]],
     ["drag", ["click 640 480"], ["drag 640 480 640 480"]],
     ["click after hold", ["move 640 480", "hold mouse", "release mouse"], ["click 640 480"]],
