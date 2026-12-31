@@ -407,21 +407,22 @@ export const en = {
   "setup.screen.mode.drive": "Drive is on",
   "setup.screen.mode.background": "Background is on",
   "setup.screen.mode.guide": "Guide is on",
-  "setup.own.body":
-    "Optional: you can chat without them. macOS asks you about each one, and you turn it on in System Settings. If Mahoraga is not in a list there, press + and pick it from Applications.",
-  "setup.own.screen-recording": "Screen Recording",
-  "setup.own.screen-recording.why": "See what is on your screen",
-  "setup.own.accessibility": "Accessibility",
-  "setup.own.accessibility.why": "Click and type for you",
-  "setup.own.on": "Allowed",
-  "setup.own.off": "Off",
-  "setup.own.unknown": "Not known",
-  "setup.own.ask": "Allow {name}",
-  "setup.own.settings": "Open {name} settings",
-  "setup.own.reopen": "Reopen Mahoraga",
-  "setup.own.reopen.why":
-    "If you have turned on Screen Recording, macOS may need Mahoraga to be opened again before it works. Your chats and drafts stay, and you come back to this step.",
-  "setup.own.reopen.busy": "A chat is still working. Reopening stops it.",
+  "setup.builtIn.body":
+    "Optional: you can chat without them. macOS asks you about each one, and lists it under “{helper}”, the part of Mahoraga that uses your screen.",
+  "setup.builtIn.screenRecording": "Screen Recording",
+  "setup.builtIn.screenRecording.why": "See what is on your screen",
+  "setup.builtIn.appControl": "App control",
+  "setup.builtIn.appControl.why": "Click and type for you",
+  "setup.builtIn.state.on": "Allowed",
+  "setup.builtIn.state.all_apps": "Allowed",
+  "setup.builtIn.state.off": "Off",
+  "setup.builtIn.state.none": "Off",
+  "setup.builtIn.state.per_app": "Only some apps",
+  "setup.builtIn.state.unknown": "Not known",
+  "setup.builtIn.perApp":
+    "With “Choose Apps”, macOS lets it use only the apps on your list. Other apps refuse, and saving or opening files through a window will not work. “Bypass System Protections” does not have these limits.",
+  "setup.builtIn.ask": "Allow {name}",
+  "setup.builtIn.settings": "Open {name} settings",
   "setup.level.drive":
     "Drive lets the agent run commands, edit files and control the screen. Mahoraga checks commands and tool names. It asks each time it recognises risks like deleting, publishing or sending, but can miss actions inside scripts. Pick a lower level for more checks.",
   "setup.level.apart":

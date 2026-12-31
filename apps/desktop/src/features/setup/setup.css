@@ -219,7 +219,7 @@
   flex: 1 0 100%;
 }
 
-.setup__own-state {
+.setup__permission-state {
   display: flex;
   gap: var(--space-3);
   align-items: center;
@@ -227,14 +227,14 @@
 
 /* Beside a long button the words would get only a word or two per line. */
 @media (max-width: 640px) {
-  .setup__own-state {
+  .setup__permission-state {
     flex-direction: column;
     gap: var(--space-1);
     align-items: flex-end;
   }
 }
 
-.setup__permissions[data-compact="true"] .setup__own-state {
+.setup__permissions[data-compact="true"] .setup__permission-state {
   display: contents;
 }
 

@@ -2,7 +2,6 @@ import {
   app,
   BrowserWindow,
   clipboard,
-  desktopCapturer,
   dialog,
   Menu,
   nativeImage,
@@ -11,7 +10,6 @@ import {
   protocol,
   screen,
   shell,
-  systemPreferences,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
 } from "electron";
@@ -55,7 +53,11 @@ import { createFreefallExtension } from "./freefall/extension";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
-import { usesBuiltInScreenDriver } from "./application/built-in-screen-driver";
+import {
+  builtInPermissionsFor,
+  notConnected,
+  usesBuiltInScreenDriver,
+} from "./application/built-in-screen-driver";
 import {
   createOrchestrationRuntimeExtension,
   createOrchestrationRuntimeTools,
@@ -72,7 +74,6 @@ import { resolveExistingWorkspacePath } from "./platform/files/workspace-paths";
 import { MAIN_DEV_RELOAD_MARKER } from "./dev-reload-main-probe";
 import { NotificationManager } from "./platform/notification-manager";
 import { NotificationPermissionService } from "./platform/notification-permission";
-import { createOwnPermissions, macOsFor } from "./platform/own-permissions";
 import {
   checkForUpdate,
   initUpdateChecker,
@@ -85,6 +86,7 @@ import { windowBackgroundFor } from "../contracts/theme";
 import { TerminalService } from "./platform/terminal-service";
 import type { DesktopAppState, DesktopAppViewState } from "../contracts/desktop-state";
 import {
+  builtInScreenArgument,
   desktopCommands,
   desktopIpc,
   getDesktopCommandFromShortcut,
@@ -518,7 +520,10 @@ function createWindow(): BrowserWindow {
       sandbox: true,
       // Keep hidden test windows responsive so Playwright exercises the same UI flows.
       backgroundThrottling: !backgroundTestMode,
-      additionalArguments: windowChromeArguments(process.platform),
+      additionalArguments: [
+        ...windowChromeArguments(process.platform),
+        ...(usesBuiltInScreenDriver(process.env) ? [builtInScreenArgument] : []),
+      ],
     },
   });
 
@@ -1089,19 +1094,11 @@ app
       pushToWindows(desktopIpc.lostScreenChanged, lost),
     );
     screenCompanion.start();
-    const macOs = macOsFor({
+    const builtInPermissions = builtInPermissionsFor({
       env: process.env,
       debugged: app.commandLine.hasSwitch("remote-debugging-port"),
-      electron: { systemPreferences, desktopCapturer, shell },
+      helper: notConnected,
     });
-    const ownPermissions = usesBuiltInScreenDriver(process.env)
-      ? createOwnPermissions({
-          macOs,
-          askedFile: path.join(configuredUserDataDir, "own-permissions.json"),
-          onChange: (next) => pushToWindows(desktopIpc.ownPermissionsChanged, next),
-        })
-      : undefined;
-    app.on("did-become-active", () => ownPermissions?.becameActive());
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
       workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
@@ -1235,7 +1232,7 @@ app
     if (process.env.PI_APP_TEST_MODE) {
       Object.assign(globalThis, {
         __PI_APP_TEST_HOOKS: {
-          macOs,
+          builtInPermissions,
           emitSessionEvent: (event: SessionDriverEvent) => store.emitTestSessionEvent(event),
           handleWindowActivation: () => {
             if (mainWindow) {
@@ -1349,7 +1346,7 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
-        ownPermissions,
+        builtInPermissions,
         screenBar,
         stoppedScreen,
         lostScreen,

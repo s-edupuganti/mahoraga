@@ -3,10 +3,9 @@ import type { DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import { asScreenMode } from "../../../contracts/screen-tools";
 import type { ScreenSetup } from "../../../contracts/setup";
-import { usePushed } from "../../lib/use-pushed";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
+import { BuiltInScreenStep } from "./built-in-screen-step";
 import { onOpenSetup } from "./open-setup";
-import { OwnPermissionsStep, ownPermissions, setupReturn } from "./own-permissions-step";
 import { SetupView } from "./setup-view";
 
 const DONE_KEY = "mahoraga.setup.done";
@@ -20,7 +19,7 @@ const MODE_DELAYS = [75, 150, 250];
 
 /** Shows setup over the app on a first launch with no usable model, or when it is asked for. */
 export function SetupGate({ api }: { readonly api: PiDesktopApi | undefined }) {
-  const [timesAskedFor, setTimesAskedFor] = useState(() => (setupReturn.waiting() ? 1 : 0));
+  const [timesAskedFor, setTimesAskedFor] = useState(0);
   useEffect(() => onOpenSetup(() => setTimesAskedFor((times) => times + 1)), []);
   if (!api || (timesAskedFor === 0 && window.localStorage.getItem(DONE_KEY))) return null;
   return <Setup key={timesAskedFor} api={api} askedFor={timesAskedFor > 0} />;
@@ -33,7 +32,6 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
   const [state, setState] = useState<DesktopAppState | null>(null);
   // Undefined while deciding, null if the desktop could not report screen access.
   const [screen, setScreen] = useState<ScreenSetup | null>();
-  const own = usePushed(ownPermissions);
 
   const accept = useCallback((next: DesktopAppState) => {
     setState((current) => (current && next.revision < current.revision ? current : next));
@@ -161,17 +159,16 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
     setPhase(models.hasSelectableModels ? "closed" : "open");
   }, [phase, screen, state]);
 
-  if (phase !== "open" || !state || screen === undefined || !own) return null;
+  if (phase !== "open" || !state || screen === undefined) return null;
   return (
     <SetupView
       api={setupApi}
       state={state}
-      screen={own === "none" ? screen : null}
-      ownStep={own === "none" ? null : <OwnPermissionsStep api={api} state={state} own={own} />}
+      screen={api.usesBuiltInScreen ? null : screen}
+      builtInStep={api.usesBuiltInScreen ? <BuiltInScreenStep api={api} /> : null}
       onState={accept}
       onClose={(view) => {
         window.localStorage.setItem(DONE_KEY, "1");
-        setupReturn.clear();
         setPhase("closed");
         if (view) {
           api.setActiveView(view).catch((error: unknown) => {

@@ -21,10 +21,6 @@ const SETTINGS_PANES: Readonly<Record<ScreenPermission, string>> = {
   microphone: "Privacy_Microphone",
 };
 
-/** The page of System Settings where the person turns it on. */
-export const permissionPage = (permission: ScreenPermission) =>
-  `x-apple.systempreferences:com.apple.preference.security?${SETTINGS_PANES[permission]}`;
-
 export function createScreenSetup(options: {
   readonly companion: Pick<
     FreefallCompanion,
@@ -72,6 +68,9 @@ export function createScreenSetup(options: {
     },
     openDownload: () => openUrl(DOWNLOAD_URL),
     useMode: (mode) => companion.use(mode),
-    openPermission: (permission) => openUrl(permissionPage(permission)),
+    openPermission: (permission) =>
+      openUrl(
+        `x-apple.systempreferences:com.apple.preference.security?${SETTINGS_PANES[permission]}`,
+      ),
   };
 }

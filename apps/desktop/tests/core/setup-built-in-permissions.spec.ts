@@ -1,0 +1,279 @@
+import { join, resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import type { BuiltInPermissions } from "../../contracts/built-in-permissions";
+import type { StandInPermissions } from "../../electron/application/built-in-screen-driver";
+import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
+import {
+  launchDesktop,
+  makeUserDataDir,
+  makeWorkspace,
+  seedAgentDir,
+  type DesktopHarness,
+} from "../helpers/electron-app";
+
+const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/setup-built-in-permissions");
+const NEITHER: BuiltInPermissions = { appControl: "none", screenRecording: "off" };
+
+async function launch(driver: string | undefined): Promise<DesktopHarness> {
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  return launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [await makeWorkspace("built-in-permissions")],
+    scrubProviderEnv: true,
+    testMode: "background",
+    envOverrides: {
+      MAHORAGA_SETUP: "1",
+      MAHORAGA_SCREEN_DRIVER: driver,
+      MAHORAGA_LEVEL: undefined,
+    },
+  });
+}
+
+/** The stand-in for the helper, in the main process. */
+async function helperOf(harness: DesktopHarness) {
+  const source = await harness.electronApp.evaluateHandle(
+    () =>
+      (globalThis as unknown as { __PI_APP_TEST_HOOKS: { builtInPermissions: StandInPermissions } })
+        .__PI_APP_TEST_HOOKS.builtInPermissions,
+  );
+  /** What Electron says when the person comes back to the window from another app. */
+  const comeBack = () =>
+    harness.electronApp.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]!.emit("focus");
+    });
+  return {
+    source,
+    comeBack,
+    did: () => source.evaluate(({ did }) => did),
+    /** Without coming back, setup does not look. */
+    set: (answer: BuiltInPermissions) =>
+      source.evaluate((helper, next) => {
+        helper.answer = next;
+      }, answer),
+  };
+}
+
+const partsOf = (page: Page) => {
+  const setup = page.getByTestId("setup");
+  return {
+    setup,
+    screen: setup.getByTestId("setup-built-in-screenRecording"),
+    control: setup.getByTestId("setup-built-in-appControl"),
+    step: setup
+      .locator("section")
+      .filter({ has: page.getByRole("heading", { name: "Let it use your screen" }) }),
+  };
+};
+
+async function setLanguage(page: Page, locale: "en" | "zh-CN") {
+  // The provider sets dir after it listens to other windows.
+  await expect(page.locator("html")).toHaveAttribute("dir", /^(ltr|rtl)$/);
+  await page.evaluate(
+    ({ key, next }) => {
+      localStorage.setItem(key, next);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: next }));
+    },
+    { key: LOCALE_STORAGE_KEY, next: locale },
+  );
+  await expect(page.locator("html")).toHaveAttribute("lang", locale);
+}
+
+async function capture(page: Page, name: string) {
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((mode) => window.piApp?.setThemeMode(mode), theme);
+    await expect
+      .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme))
+      .toBe(theme);
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations().map((animation) => animation.finished)),
+    );
+    await partsOf(page).step.screenshot({ path: join(ARTIFACTS, `${name}-${theme}.png`) });
+  }
+}
+
+for (const driver of [undefined, "", "built-in"]) {
+  test(`with MAHORAGA_SCREEN_DRIVER ${driver === undefined ? "unset" : `"${driver}"`} setup shows Freefall's step as before`, async () => {
+    const harness = await launch(driver);
+    try {
+      const page = await harness.firstWindow();
+      const { setup, screen, control, step } = partsOf(page);
+      await expect(step.getByText("Freefall is not installed on this Mac.")).toBeVisible();
+      await expect(step.getByRole("button", { name: "Install Freefall" })).toBeVisible();
+      await expect(screen).toHaveCount(0);
+      await expect(control).toHaveCount(0);
+      await expect(setup).not.toContainText("Mahoraga Screen");
+    } finally {
+      await harness.close();
+    }
+  });
+}
+
+test("setup shows what the helper says, asks only when pressed, and looks again on coming back", async () => {
+  const harness = await launch("builtin");
+  try {
+    const page = await harness.firstWindow();
+    const { setup, screen, control, step } = partsOf(page);
+    const helper = await helperOf(harness);
+    const shows = async (recording: string, apps: string) => {
+      await expect(screen.getByRole("status")).toHaveText(`Screen Recording ${recording}`);
+      await expect(control.getByRole("status")).toHaveText(`App control ${apps}`);
+    };
+    /** One line of text. Beside a long button the reason would get a word or two per line. */
+    const reasonHeight = async () =>
+      (await control.getByText("Click and type for you").boundingBox())!.height;
+
+    await test.step("before the helper says anything, nothing is known and nothing was asked", async () => {
+      await shows("Not known", "Not known");
+      await expect(screen).toContainText("See what is on your screen");
+      await expect(control).toContainText("Click and type for you");
+      await expect(step).toContainText("lists it under “Mahoraga Screen”");
+      await expect(setup).not.toContainText("Freefall");
+      expect(await helper.did()).toEqual([]);
+    });
+
+    await test.step("it looks again when the person comes back", async () => {
+      await helper.set(NEITHER);
+      await helper.comeBack();
+      await shows("Off", "Off");
+      await expect(screen.getByRole("button")).toHaveAccessibleName("Allow Screen Recording");
+      await expect(control.getByRole("button")).toHaveAccessibleName("Allow App control");
+      expect(await helper.did()).toEqual([]);
+      await capture(page, "off");
+    });
+
+    await test.step("the first press asks, the next opens System Settings, by keyboard too", async () => {
+      await screen.getByRole("button").focus();
+      await page.keyboard.press("Tab");
+      const button = control.getByRole("button");
+      await expect(button).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(button).toHaveAccessibleName("Open App control settings");
+      await expect.poll(helper.did).toEqual(["ask appControl"]);
+      await page.keyboard.press("Enter");
+      await expect.poll(helper.did).toEqual(["ask appControl", "open appControl"]);
+    });
+
+    await test.step("a list of apps never looks done, and says that file windows will not work", async () => {
+      await helper.set({ appControl: "per_app", screenRecording: "on" });
+      await helper.comeBack();
+      await shows("Allowed", "Only some apps");
+      await expect(screen).toHaveAttribute("data-allowed", "true");
+      await expect(control).toHaveAttribute("data-allowed", "false");
+      await expect(control.getByText("✓")).toHaveCount(0);
+      await expect(control).toContainText("saving or opening files through a window will not work");
+      await expect(control.getByRole("button")).toHaveAccessibleName("Open App control settings");
+      await expect(step).toHaveAttribute("data-done", "false");
+      await expect(step.getByRole("img", { name: "Step 3", exact: true })).toBeVisible();
+      expect(await reasonHeight()).toBeLessThan(30);
+      await capture(page, "per-app");
+    });
+
+    await test.step("Chinese says all of it too, and it fits the smallest window", async () => {
+      await harness.electronApp.evaluate(({ BrowserWindow }) => {
+        const window = BrowserWindow.getAllWindows()[0]!;
+        const [width, height] = window.getMinimumSize();
+        window.setSize(width!, height!);
+      });
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(560);
+      expect(await reasonHeight()).toBeLessThan(30);
+      expect(await setup.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await setLanguage(page, "zh-CN");
+      await expect(control).toContainText("控制应用 仅部分应用");
+      await expect(control).toContainText("也无法通过窗口存储或打开文件");
+      await expect(screen).toContainText("屏幕录制 已允许");
+      expect(await setup.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await capture(page, "per-app-chinese");
+      await setLanguage(page, "en");
+    });
+
+    await test.step("the whole Mac is done, and the keyboard goes on from there", async () => {
+      await control.getByRole("button").focus();
+      await helper.set({ appControl: "all_apps", screenRecording: "on" });
+      await helper.comeBack();
+      await expect(step.getByRole("img", { name: "Step 3, done" })).toBeVisible();
+      await shows("Allowed", "Allowed");
+      await expect(step.getByRole("button")).toHaveCount(0);
+      // The button that had the focus is gone. Tab must not end in the app underneath.
+      await page.keyboard.press("Tab");
+      await expect(setup.locator(":focus")).toHaveCount(1);
+      await capture(page, "allowed");
+    });
+
+    await test.step("without them the person can go on", async () => {
+      await helper.set(NEITHER);
+      await helper.comeBack();
+      await shows("Off", "Off");
+      await setup.getByRole("radio", { name: "Talk" }).click();
+      await setup.getByRole("button", { name: "Skip for now" }).click();
+      await expect(setup).toHaveCount(0);
+    });
+
+    // The mark by which a run that Playwright drives never gets the real helper.
+    expect(
+      await harness.electronApp.evaluate(({ app }) =>
+        app.commandLine.hasSwitch("remote-debugging-port"),
+      ),
+    ).toBe(true);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a late, missing or failed answer is never shown as what macOS says now", async () => {
+  const harness = await launch("builtin");
+  try {
+    const page = await harness.firstWindow();
+    const { screen, step } = partsOf(page);
+    const helper = await helperOf(harness);
+    const status = screen.getByRole("status");
+    await expect(status).toHaveText("Screen Recording Not known");
+
+    await test.step("an answer that a newer one overtook is thrown away", async () => {
+      await page.clock.install();
+      const answers = await helper.source.evaluateHandle((source) => {
+        const waiting: ((answer: BuiltInPermissions) => void)[] = [];
+        source.readScreenPermissions = () => new Promise((done) => waiting.push(done));
+        return waiting;
+      });
+      const waiting = () => answers.evaluate(({ length }) => length);
+      const answer = (index: number, screenRecording: "on" | "off") =>
+        answers.evaluate(
+          (all, [which, said]) => all[which]!({ appControl: "none", screenRecording: said }),
+          [index, screenRecording] as const,
+        );
+      await helper.comeBack();
+      await expect.poll(waiting).toBe(1);
+      await helper.comeBack();
+      await expect.poll(waiting).toBe(2);
+      await answer(1, "on");
+      await expect(status).toHaveText("Screen Recording Allowed");
+      await answer(0, "off");
+      await helper.comeBack();
+      await expect.poll(waiting).toBe(3);
+      await expect(status).toHaveText("Screen Recording Allowed");
+
+      // The third never answers.
+      await page.clock.runFor(5_000);
+      await expect(status).toHaveText("Screen Recording Not known");
+      await answer(2, "off");
+      await expect(status).toHaveText("Screen Recording Off");
+    });
+
+    await test.step("a failed press says why, and the next one tries System Settings", async () => {
+      await helper.source.evaluate((source) => {
+        source.readScreenPermissions = () => Promise.reject(new Error("The helper is gone."));
+        source.askFor = () => Promise.reject(new Error("The helper did not start."));
+      });
+      await screen.getByRole("button", { name: "Allow Screen Recording" }).click();
+      await expect(step.getByRole("alert")).toHaveText("The helper did not start.");
+      await expect(status).toHaveText("Screen Recording Not known");
+      await screen.getByRole("button", { name: "Open Screen Recording settings" }).click();
+      await expect(step.getByRole("alert")).toHaveCount(0);
+      expect(await helper.did()).toEqual(["open screenRecording"]);
+    });
+  } finally {
+    await harness.close();
+  }
+});
