@@ -374,7 +374,7 @@ function MoreSign({ scrolls, words }: { readonly scrolls: Scrolls; readonly word
 /** Whether all of a button can be seen, or as much of it as there is room for. */
 function isInView(button: HTMLElement, question: HTMLElement): boolean {
   const { top, bottom, height } = button.getBoundingClientRect();
-  let [from, to] = [0, window.innerHeight];
+  let [from, to, room] = [0, window.innerHeight, window.innerHeight];
   for (
     let part = button.parentElement;
     part && question.contains(part);
@@ -383,9 +383,12 @@ function isInView(button: HTMLElement, question: HTMLElement): boolean {
     const around = part.getBoundingClientRect();
     from = Math.max(from, around.top);
     to = Math.min(to, around.bottom);
+    room = Math.min(room, around.height);
   }
+  // Nothing, or less than nothing, when it is cut off completely.
+  const seen = Math.min(bottom, to) - Math.max(top, from);
   // A part of a pixel can be missing when the window is zoomed.
-  return Math.min(bottom, to) - Math.max(top, from) >= Math.min(height, to - from) - 1;
+  return seen > 0 && seen >= Math.min(height, room) - 1;
 }
 
 /** Where a key scrolls to; undefined for every other key. */
@@ -684,6 +687,17 @@ export function ExtensionDialog({
   // A yes, or a choice, is one to all that was asked. So all of it has to be on the page.
   const isThere = there.requestId === requestId && there.count > textCount;
   const own = useOwnPresses(requestId, isThere, isInFront);
+  /**
+   * Whether the button of this click was there to be seen. A click with the mouse can only be on
+   * what is. One from a key or from VoiceOver first brings the button into view, and says nothing.
+   */
+  const wasInView = ({ detail, currentTarget }: MouseEvent<HTMLButtonElement>) => {
+    if (detail > 0 || (dialogRef.current && isInView(currentTarget, dialogRef.current)))
+      return true;
+    currentTarget.scrollIntoView({ block: "nearest" });
+    own.waitAgain();
+    return false;
+  };
   const respondWithCancel = () => onRespond({ requestId: dialog.requestId, cancelled: true });
   const respondWithSubmit = () => {
     if (dialog.kind === "confirm") {
@@ -708,15 +722,6 @@ export function ExtensionDialog({
     if (event.repeat && answers) {
       // A key that is still held down answers only the question it was pressed for.
       event.preventDefault();
-      return;
-    }
-    const button = event.target instanceof HTMLButtonElement ? event.target : undefined;
-    const presses = event.key === " " || (event.key === "Enter" && !(submits && isYes));
-    if (button && presses && !isInView(button, event.currentTarget)) {
-      // It has only just been scrolled away, or pushed away by a text above it.
-      event.preventDefault();
-      button.scrollIntoView({ block: "nearest" });
-      own.waitAgain();
       return;
     }
     if (event.key === "Tab") {
@@ -829,7 +834,7 @@ export function ExtensionDialog({
                   type="button"
                   aria-disabled={!own.ready}
                   onClick={(event) => {
-                    if (own.answers(event))
+                    if (own.answers(event) && wasInView(event))
                       onRespond({ requestId: dialog.requestId, value: option });
                   }}
                 >
@@ -869,7 +874,7 @@ export function ExtensionDialog({
               data-testid="extension-dialog-cancel"
               type="button"
               onClick={(event) => {
-                if (own.cancels(event)) respondWithCancel();
+                if (own.cancels(event) && wasInView(event)) respondWithCancel();
               }}
             >
               Cancel
@@ -881,7 +886,7 @@ export function ExtensionDialog({
                 type="button"
                 aria-disabled={!own.ready}
                 onClick={(event) => {
-                  if (own.answers(event)) respondWithSubmit();
+                  if (own.answers(event) && wasInView(event)) respondWithSubmit();
                 }}
               >
                 Confirm
@@ -894,7 +899,7 @@ export function ExtensionDialog({
                 type="button"
                 aria-disabled={!own.ready}
                 onClick={(event) => {
-                  if (own.answers(event)) respondWithSubmit();
+                  if (own.answers(event) && wasInView(event)) respondWithSubmit();
                 }}
               >
                 Submit

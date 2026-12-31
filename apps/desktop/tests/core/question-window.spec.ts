@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   createNamedThread,
+  emitTestSessionEvent,
+  getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -16,7 +18,7 @@ import { askedParts, inPieces } from "../../src/features/extensions/extension-se
 
 /** `/ask` and its tool open all questions in ask.json at once, as any extension can. */
 const askingExtension = String.raw`
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 async function ask(_args, { cwd, ui }) {
@@ -27,7 +29,14 @@ async function ask(_args, { cwd, ui }) {
     writeFileSync(held, "");
     while (existsSync(held)) await new Promise((done) => setTimeout(done, 20));
   }
-  const answers = questions.map(({ kind, title, value }) => ui[kind](title, value));
+  // Written down in the moment in which the extension gets it.
+  const note = (title) => (answer = null) => {
+    appendFileSync(join(cwd, "answers.jsonl"), JSON.stringify([title, answer]) + "\n");
+    return answer;
+  };
+  const answers = questions.map(({ kind, title, value, timeout }) =>
+    ui[kind](title, value, timeout === undefined ? undefined : { timeout }).then(note(title)),
+  );
   for (const answer of answers) ui.notify("Answer: " + JSON.stringify(await answer), "info");
 }
 
@@ -140,6 +149,8 @@ interface Timers {
   /** How many of these waits the window has begun so far. */
   begun: number;
   holdsWaits: boolean;
+  /** The next picture, even while a test holds back those of the window. */
+  readonly nextFrame: (then: () => void) => number;
 }
 const takeTimers = () =>
   window.evaluate((settleMs) => {
@@ -147,6 +158,7 @@ const takeTimers = () =>
     const timers: Timers = {
       ...{ pieces: new Map(), holdsPieces: false },
       ...{ waits: new Map(), begun: 0, holdsWaits: true },
+      nextFrame: requestAnimationFrame.bind(globalThis),
     };
     let last = 0;
     const later = (then: () => void, ms?: number, ...rest: unknown[]) => {
@@ -188,9 +200,17 @@ async function ready(is: boolean) {
   await expect(dialog()).toHaveAttribute("data-ready", String(is));
 }
 
+/** Whatever the window does by the second picture from now, such as begin a wait, is done. */
+const untilDrawn = () =>
+  window.evaluate(async () => {
+    const { nextFrame } = (globalThis as WithTimers).timers;
+    for (let frames = 0; frames < 4; frames += 1)
+      await new Promise<void>((done) => nextFrame(done));
+  });
+
 /** Something is missing, or lies over it: the wait before a yes has not even begun. */
 async function expectNotCounting() {
-  await window.waitForTimeout(150);
+  await untilDrawn();
   await ready(false);
   expect(await waitsGoingOn()).toBe(0);
 }
@@ -224,6 +244,7 @@ async function expectReachable(...parts: readonly Locator[]) {
 }
 
 async function send(text: string) {
+  await rm(join(workspace, "answers.jsonl"), { force: true });
   const composer = window.getByTestId("composer");
   await composer.fill(text);
   await composer.press("Enter");
@@ -235,6 +256,34 @@ interface Question {
   readonly value: unknown;
   /** Whether the extension asks only once the test says so. */
   readonly isHeld?: boolean;
+  /** After so many milliseconds the extension goes on without an answer. */
+  readonly timeout?: number;
+}
+
+/** What the extension got since the last message, as titles and answers. Null is no answer. */
+async function answers(): Promise<readonly (readonly [title: string, answer: unknown])[]> {
+  const file = join(workspace, "answers.jsonl");
+  if (!existsSync(file)) return [];
+  const lines = (await readFile(file, "utf8")).trim().split("\n");
+  return lines.map((line) => JSON.parse(line) as [string, unknown]);
+}
+
+/**
+ * Answers go one after the other. So once this one, to a question that nobody asked, has been all
+ * the way, every answer before it has arrived. Returns the questions that still wait for theirs.
+ */
+async function untilHeard(): Promise<readonly string[]> {
+  const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(window);
+  return window.evaluate(
+    async ([workspaceId, sessionId]) => {
+      const response = { requestId: "nobody-asked", cancelled: true } as const;
+      const app = globalThis.window.piApp!;
+      const state = await app.respondToHostUiRequest(workspaceId, sessionId, response);
+      const ui = state.sessionExtensionUiBySession[`${workspaceId}:${sessionId}`];
+      return (ui?.pendingDialogs ?? []).map(({ title }) => title);
+    },
+    [selectedWorkspaceId, selectedSessionId] as const,
+  );
 }
 
 async function ask(...questions: readonly Question[]) {
@@ -1069,10 +1118,10 @@ async function middleOf(button: Locator): Promise<[number, number]> {
   return [x + width / 2, y + height / 2];
 }
 
-/** The press before this said nothing: the same question is still there, and gets ready. */
+/** The press before this said nothing: the same question still waits, and gets ready. */
 async function expectNoAnswer(title: string) {
-  // Long enough for an answer to have closed it.
-  await window.waitForTimeout(300);
+  expect((await untilHeard())[0]).toBe(title);
+  expect((await answers()).map(([asked]) => asked)).not.toContain(title);
   await expect(window.getByRole("dialog", { name: title })).toBeVisible();
   await ready(true);
 }
@@ -1563,17 +1612,14 @@ test("a choice that cannot be seen is never picked", async () => {
     await ask({ kind: "select", title: "Which?", value: options });
     await option(1).focus();
     await ready(true);
-    for (const key of ["Enter", " "]) {
-      const passed = await option(1).evaluate((button, pressed) => {
-        button.closest(".extension-dialog__content")!.scrollTo(0, 100_000);
-        const init = { key: pressed, bubbles: true, cancelable: true };
-        return button.dispatchEvent(new KeyboardEvent("keydown", init));
-      }, key);
-      expect(passed).toBe(false);
-      await ready(false);
-      await expectReachable(option(1));
-      await expectNoAnswer("Which?");
-    }
+    // As a key or VoiceOver clicks it, before the window can have moved the keyboard.
+    await option(1).evaluate((button: HTMLElement) => {
+      button.closest(".extension-dialog__content")!.scrollTo(0, 100_000);
+      button.click();
+    });
+    await ready(false);
+    await expectReachable(option(1));
+    await expectNoAnswer("Which?");
     await window.keyboard.press("Escape");
   });
 
@@ -1587,7 +1633,7 @@ test("a choice that cannot be seen is never picked", async () => {
       await ask({ kind: "select", title: "Which?", value: ["Short", LONG, "Last"] });
       for (const key of keys) await window.keyboard.press(key);
       // Its own scroll is no reason to let it go.
-      await window.waitForTimeout(150);
+      await untilDrawn();
       await expect(long).toBeFocused();
       // It is there to see as far as there is room, and the window says that it goes on.
       await expect(more()).toBeVisible();
@@ -1620,6 +1666,68 @@ test("a choice that cannot be seen is never picked", async () => {
     await window.keyboard.press("Enter");
     await expectNoAnswer("Allow this shell step?");
     await window.keyboard.press("Escape");
+    await expect(dialog()).toHaveCount(0);
+  });
+});
+
+test("what is cut off is never picked, however large the text is", async () => {
+  const title = `The first line. ${"It goes on and on. ".repeat(60)}`;
+  const alpha = dialog().getByRole("button", { name: "Alpha" });
+  /** Scrolls the window back, so that only so much of the list is left at its lower edge. */
+  const scrollBack = (left: number) =>
+    alpha.evaluate((button, wanted) => {
+      const question = button.closest("[role=dialog]")!;
+      const list = button.closest(".extension-dialog__content")!;
+      list.scrollTo(0, 0);
+      const [edge, top] = [
+        question.getBoundingClientRect().bottom,
+        list.getBoundingClientRect().top,
+      ];
+      question.scrollBy(0, top - edge + wanted);
+      return edge - list.getBoundingClientRect().top;
+    }, left);
+  for (const [zoom, left] of [
+    [5, -4],
+    [5, 0],
+    [5, 6],
+    [4, 20],
+  ] as const)
+    await test.step(`${left} pixels of the list in the window, at ${zoom} times the size`, async () => {
+      await resize(560, 600, zoom);
+      await ask({ kind: "select", title, value: ["Alpha", "Beta"] });
+      await ready(true);
+      for (const [way, press] of [
+        ["Enter", () => window.keyboard.press("Enter")],
+        ["Space", () => window.keyboard.press("Space")],
+        // VoiceOver clicks it without a key or a mouse, wherever the keyboard is.
+        ["VoiceOver", () => alpha.evaluate((button: HTMLElement) => button.click())],
+      ] as const)
+        await test.step(way, async () => {
+          await alpha.focus();
+          await expect(alpha).toBeFocused();
+          expect(Math.abs((await scrollBack(left)) - left)).toBeLessThan(1);
+          await untilDrawn();
+          await expect(dialog()).toBeFocused();
+          await press();
+          await expectNoAnswer(title);
+        });
+      // That brought it into view as far as there is room, and so a press can pick it now.
+      await expect(alpha).toBeInViewport({ ratio: 0.5 });
+      await alpha.evaluate((button: HTMLElement) => button.click());
+      await expect(dialog()).toHaveCount(0);
+      expect(await answers()).toEqual([[title, "Alpha"]]);
+    });
+
+  await test.step("and neither is a yes", async () => {
+    await resize(560, 600, 4);
+    await ask({ kind: "confirm", title: "Allow this shell step?", value: LONG });
+    await dialog().evaluate((element) => element.scrollTo(0, 0));
+    await expect(yes()).not.toBeInViewport();
+    await ready(true);
+    await yes().evaluate((button: HTMLElement) => button.click());
+    await expectNoAnswer("Allow this shell step?");
+    await expectReachable(yes());
+    await yes().evaluate((button: HTMLElement) => button.click());
     await expect(dialog()).toHaveCount(0);
   });
 });
@@ -1687,7 +1795,7 @@ test("Enter says only what can be seen to be meant", async () => {
 
         // Where the keyboard starts there is nothing to press.
         for (const key of ["Enter", "Space"]) await window.keyboard.press(key);
-        await window.waitForTimeout(100);
+        expect(await untilHeard()).toEqual([title, "Next"]);
         await expect(dialog()).toContainText("Held");
         await expect(start).toBeFocused();
 
@@ -1710,7 +1818,8 @@ test("Enter says only what can be seen to be meant", async () => {
         if (state !== "scrolled") await button.focus();
         await window.keyboard.press("Enter");
         const says = state === "ready" || (state === "scrolled" && kind !== "select");
-        await window.waitForTimeout(100);
+        expect(await untilHeard()).toEqual(says ? ["Next"] : [title, "Next"]);
+        expect(await answers()).toHaveLength(says ? 1 : 0);
         await expect(dialog()).toContainText(says ? "Next" : "Held");
         await drawAllPieces();
         // A no needs no wait in any of them.
