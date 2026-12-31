@@ -276,7 +276,6 @@ interface ManagedSessionRecord {
     branch?: string | null;
   };
   runtimeMutations: number;
-  retireAfterMutation?: string;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
   unsubscribeAgent: (() => void) | undefined;
@@ -364,6 +363,8 @@ export class SessionSupervisor {
   // A shutdown hook may outlive the record's presence in the catalog.
   // Keep the original file locked until the actual runtime has finished.
   private readonly retiring = new Set<ManagedSessionRecord>();
+  // Only the runtime which saw this archive may retire after the last write.
+  private readonly deferredRetirements = new WeakMap<AgentSession, string>();
   // The catalog commit is shorter than removal. During its reversible drain
   // a new question still belongs to the user and can prevent removal.
   private readonly deletingWorkspaces = new Map<WorkspaceId, Promise<void>>();
@@ -794,6 +795,9 @@ export class SessionSupervisor {
    * this can never serve a stale view.
    */
   private async readTranscriptFromDisk(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
+    // Opening can consume the retired selection during either lookup. Pin
+    // only an explicit branch, leaving ordinary live disk-tail reads alone.
+    const branch = this.records.get(sessionKey(sessionRef))?.retiredSelection?.branch;
     const sessionEntry = await this.catalogs.sessions.getSession(sessionRef);
     const sessionFile = await this.resolveSessionFilePath(sessionRef, sessionEntry);
     if (!sessionFile) {
@@ -801,14 +805,17 @@ export class SessionSupervisor {
     }
 
     const sessionManager = SessionManager.open(sessionFile);
-    this.restoreBranch(sessionRef, sessionManager);
+    this.restoreBranch(sessionRef, sessionManager, branch);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
   // Pi opens at the last appended entry. Merely navigating to an earlier
   // branch doesn't append anything, so restore that pointer before building context.
-  private restoreBranch(ref: SessionRef, manager: SessionManager): void {
-    const branch = this.records.get(sessionKey(ref))?.retiredSelection?.branch;
+  private restoreBranch(
+    ref: SessionRef,
+    manager: SessionManager,
+    branch = this.records.get(sessionKey(ref))?.retiredSelection?.branch,
+  ): void {
     if (branch === null) manager.resetLeaf();
     else if (branch !== undefined) manager.branch(branch);
   }
@@ -1655,11 +1662,7 @@ export class SessionSupervisor {
       return await this.trackRuntimeWork(record.ref.workspaceId, () => change(session, check));
     } finally {
       record.runtimeMutations--;
-      if (!record.runtimeMutations && record.retireAfterMutation !== undefined) {
-        const archivedAt = record.retireAfterMutation;
-        delete record.retireAfterMutation;
-        await this.retireArchivedRuntime(record, session, archivedAt);
-      }
+      await this.finishDeferredRetirement(record, session);
     }
   }
 
@@ -1809,14 +1812,19 @@ export class SessionSupervisor {
    */
   private runReload(record: ManagedSessionRecord): Promise<void> {
     record.reloadPending = false;
+    const session = this.requireSession(record);
     const previous = record.reloadInFlight ?? Promise.resolve();
     const reload = this.trackRuntimeWork(record.ref.workspaceId, async () => {
       await previous.catch(() => undefined);
+      if (record.closed || record.session !== session)
+        throw new Error("The thread changed before reload.");
       this.resetExtensionUi(record);
-      await this.requireSession(record).reload();
+      await session.reload();
       await this.syncRecordAfterSessionMutation(record);
     }).finally(() => {
-      if (record.reloadInFlight === reload) record.reloadInFlight = undefined;
+      if (record.reloadInFlight !== reload) return;
+      record.reloadInFlight = undefined;
+      return this.finishDeferredRetirement(record, session);
     });
     record.reloadInFlight = reload;
     // A listener can await removal, which drains the next reload. Deliver the
@@ -3561,6 +3569,19 @@ export class SessionSupervisor {
     return entry;
   }
 
+  private finishDeferredRetirement(record: ManagedSessionRecord, session: AgentSession) {
+    const archivedAt = this.deferredRetirements.get(session);
+    if (
+      archivedAt === undefined ||
+      record.runtimeMutations ||
+      record.reloadPending ||
+      record.reloadInFlight
+    )
+      return;
+    this.deferredRetirements.delete(session);
+    return this.retireArchivedRuntime(record, session, archivedAt);
+  }
+
   // Archiving working threads still only hides them. In particular, never abort a
   // turn or discard a queue, dialog or an accepted send. Recheck after persistence
   // and listeners, which may have revived the thread or replaced its runtime.
@@ -3580,18 +3601,12 @@ export class SessionSupervisor {
     ) {
       return;
     }
-    if (record.runtimeMutations > 0) {
+    if (record.runtimeMutations > 0 || record.reloadPending || record.reloadInFlight) {
       // The last writer rechecks the same runtime and archive, even on failure.
-      record.retireAfterMutation = archivedAt;
+      this.deferredRetirements.set(session, archivedAt);
       return;
     }
-    if (
-      record.bindingExtensions ||
-      record.reloadPending ||
-      record.reloadInFlight ||
-      hasArchiveWork(record, session, true)
-    )
-      return;
+    if (record.bindingExtensions || hasArchiveWork(record, session, true)) return;
     // Keep only identifiers and display state, never the model object,
     // provider credentials, tool definitions, or the retiring runtime.
     const leaf = session.sessionManager.getLeafId();
@@ -3680,6 +3695,7 @@ export class SessionSupervisor {
     }
 
     const session = record.session;
+    if (session) this.deferredRetirements.delete(session);
     record.archivedAt = archivedAt;
     await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));

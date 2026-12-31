@@ -1493,27 +1493,62 @@ await test(
   },
 );
 
-for (const empty of [false, true]) {
+for (const branch of ["populated", "empty", "root"]) {
   await test(
-    `archive preserves a non-tip ${empty ? "empty" : "populated"} branch in history and the reopened runtime`,
+    `archive preserves a non-tip ${branch} branch in history and the reopened runtime`,
     { timeout: 15000 },
     async (t) => {
-      const h = await fixture(t, (model) => response(model, "ok"));
-      if (!empty) {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (model) => response(model, "ok"),
+        undefined,
+        (catalog) => {
+          storage = catalog;
+          return catalog;
+        },
+      );
+      if (branch === "populated") {
         await h.driver.sendUserMessage(h.ref, { text: "first" });
         await h.until(() => h.completions().length === 1);
       }
       const before = await h.driver.getTranscript(h.ref);
-      const leaf = h.currentSession().sessionManager.getLeafId();
-      assert.ok(leaf);
+      const leaf = branch === "root" ? null : h.currentSession().sessionManager.getLeafId();
       await h.driver.sendUserMessage(h.ref, { text: "second" });
-      await h.until(() => h.completions().length === (empty ? 1 : 2));
-      await h.driver.navigateSessionTree(h.ref, leaf);
+      await h.until(() => h.completions().length === (branch === "populated" ? 2 : 1));
+      if (branch === "root") h.currentSession().sessionManager.resetLeaf();
+      else {
+        assert.ok(leaf);
+        await h.driver.navigateSessionTree(h.ref, leaf);
+      }
       assert.equal(h.currentSession().sessionManager.getLeafId(), leaf);
       await h.driver.archiveSession(h.ref);
       assert.deepEqual(await h.driver.getTranscript(h.ref), before);
-      await h.driver.unarchiveSession(h.ref);
-      await h.driver.openSession(h.ref);
+      // Reopening consumes the saved branch while an earlier disk read
+      // still waits on the catalog.
+      const reading = gate(),
+        resume = gate();
+      const get = storage.sessions.getSession;
+      t.mock.method(
+        storage.sessions,
+        "getSession",
+        async (ref: typeof h.ref) => {
+          const entry = await get(ref);
+          reading.release();
+          await resume.promise;
+          return entry;
+        },
+        { times: 1 },
+      );
+      const pending = h.driver.getTranscript(h.ref);
+      await reading.promise;
+      try {
+        await h.driver.unarchiveSession(h.ref);
+        await h.driver.openSession(h.ref);
+      } finally {
+        resume.release();
+      }
+      assert.deepEqual(await pending, before);
       assert.equal(h.currentSession().sessionManager.getLeafId(), leaf);
       assert.deepEqual(await h.driver.getTranscript(h.ref), before);
     },
@@ -1903,4 +1938,109 @@ for (const phase of ["startup drain", "failed delete", "refused removal"]) {
     }
     assert.equal(answer, "manual");
   });
+}
+
+for (const phase of [
+  "reload",
+  "queued reload",
+  "failed reload",
+  "restore",
+  "send",
+  "pending reload",
+]) {
+  await test(
+    `archive during ${phase} retires only after the final reload and if still idle`,
+    { timeout: 15000 },
+    async (t) => {
+      const entered = gate(),
+        finish = gate(),
+        queued = gate(),
+        last = gate(),
+        busy = gate(),
+        idle = gate();
+      let starts = 0,
+        quits = 0;
+      const h = await fixture(
+        t,
+        (m) => response(m, "done"),
+        (pi) => {
+          pi.registerCommand("hold", {
+            description: "Hold the thread busy",
+            handler: async () => {
+              busy.release();
+              await idle.promise;
+            },
+          });
+          pi.on("session_start", async () => {
+            if (++starts === 2) {
+              entered.release();
+              await finish.promise;
+            } else if (starts === 3) {
+              queued.release();
+              await last.promise;
+            }
+          });
+          pi.on("session_shutdown", (event) => {
+            if (event.reason === "quit") quits++;
+          });
+        },
+      );
+      const session = h.runtime.session;
+      if (phase === "failed reload") {
+        const reload = session.reload.bind(session);
+        t.mock.method(session, "reload", async () => {
+          await reload();
+          throw new Error("synthetic reload failure");
+        });
+      }
+      let first: Promise<unknown>;
+      if (phase === "pending reload") {
+        const command = h.driver.sendUserMessage(h.ref, {
+          text: "/hold",
+          extensionCommandOnly: true,
+        });
+        await busy.promise;
+        assert.equal(await h.driver.reloadSessionWhenIdle(h.ref), "deferred");
+        await h.driver.archiveSession(h.ref);
+        assert.equal(quits, 0);
+        idle.release();
+        await command;
+        await entered.promise;
+        const { supervisor } = h.driver as unknown as {
+          supervisor: { records: Map<string, { reloadInFlight: Promise<void> }> };
+        };
+        const active = [...supervisor.records.values()][0]?.reloadInFlight;
+        assert.ok(active);
+        first = active;
+      } else {
+        first = h.driver.reloadSession(h.ref);
+        await entered.promise;
+        await h.driver.archiveSession(h.ref);
+      }
+      assert.equal(quits, 0);
+      if (phase === "restore") await h.driver.unarchiveSession(h.ref);
+      const second = phase === "queued reload" ? h.driver.reloadSession(h.ref) : undefined;
+      const send =
+        phase === "send" ? h.driver.sendUserMessage(h.ref, { text: "continue" }) : undefined;
+      // Let the subsequent call take its reservation before the hook returns.
+      await nextEventLoopTurn();
+      finish.release();
+      if (phase === "failed reload") await assert.rejects(first, /synthetic reload failure/);
+      else await first;
+      if (second) {
+        await queued.promise;
+        assert.equal(quits, 0);
+        last.release();
+        await second;
+      }
+      if (send) {
+        await send;
+        await h.until(() => h.completions().length === 1);
+      }
+      const revived = phase === "restore" || phase === "send";
+      assert.equal(quits, revived ? 0 : 1);
+      if (revived) assert.equal((await h.driver.openSession(h.ref)).archivedAt, undefined);
+      else assert.equal(await h.driver.reloadSessionWhenIdle(h.ref), "deferred");
+    },
+  );
 }
