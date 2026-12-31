@@ -14,9 +14,9 @@ import type {
   SessionRecord,
   WorkspaceRecord,
 } from "../../contracts/desktop-state";
+import { temporaryFolder } from "./temporary-folder";
 import { resolvePackagedAppExecutable } from "./packaged-app";
 import { TINY_PNG_BASE64 } from "./native-input";
-import { temporaryFolder } from "./temporary-folder";
 
 export {
   copyAppBundle,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
@@ -14,7 +15,6 @@ import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { JsonCatalogStore } from "@pi-gui/catalogs/node";
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
-import { temporaryFolder } from "../../../scripts/temporary-folder.mjs";
 
 type StreamFunction = AgentSessionRuntime["session"]["agent"]["streamFunction"];
 
@@ -64,7 +64,7 @@ async function fixture(
   extension?: ExtensionFactory,
   wrapCatalog?: (catalog: JsonCatalogStore) => SessionFileCatalogStorage,
 ) {
-  const root = temporaryFolder("pi-gui-boundary-lifecycle-");
+  const root = await mkdtemp(join(tmpdir(), "pi-gui-boundary-lifecycle-"));
   const agentDir = join(root, "agent");
   const cwd = join(root, "workspace");
   await mkdir(agentDir);
