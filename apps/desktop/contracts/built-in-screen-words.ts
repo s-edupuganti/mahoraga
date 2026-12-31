@@ -248,7 +248,10 @@ const ACTIONS: Readonly<Record<string, Action>> = {
     words: ({ method }, { quote }) => ["Send", "Sent", `the browser command ${quote(method)}`],
   },
   browser_prepare: fixed("Prepare", "Prepared", "a browser for the agent"),
-  clipboard_write: fixed("Write to", "Wrote to", "the clipboard"),
+  clipboard_write: {
+    covers: ["text"],
+    words: ({ text }, { quote }) => ["Write", "Wrote", `${quote(text)} to the clipboard`],
+  },
   start_recording: fixed("Start", "Started", "recording the screen steps"),
   stop_recording: fixed("Stop", "Stopped", "recording the screen steps"),
   set_config: fixed("Change", "Changed", "the screen driver's settings"),

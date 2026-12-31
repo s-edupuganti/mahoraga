@@ -433,7 +433,7 @@ test("the question about a built-in step says what is clicked, typed or chosen, 
       "Open “https://example.org/” in its default app.",
     ],
     ["kill_app", { pid: 1754 }, "End the app TextEdit."],
-    ["clipboard_write", { text: "abc" }, 'Write to the clipboard, with {"text":"abc"}.'],
+    ["clipboard_write", { text: "abc" }, "Write “abc” to the clipboard."],
     ["summon_dragon", { size: 9 }, 'Use the screen tool “summon dragon”, with {"size":9}.'],
     ["summon_dragon", {}, "Use the screen tool “summon dragon”."],
     [
