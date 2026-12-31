@@ -7,10 +7,10 @@ import {
   getDesktopState,
   makeGitWorkspace,
   openNewThread,
+  pasteTinyPng,
   selectSession,
   type DesktopHarness,
 } from "../helpers/electron-app";
-import { pasteTinyPng } from "../helpers/native-input";
 import { filesAskedFor, scriptedApp } from "../helpers/scripted-app";
 import type { ScriptedChatRequest, ScriptedReply } from "../helpers/scripted-openai-server";
 
