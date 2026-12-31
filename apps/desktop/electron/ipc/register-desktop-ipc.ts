@@ -35,6 +35,7 @@ import type { ScreenBar } from "../windows/screen-bar";
 import type { AppPage } from "../windows/crashed-page";
 import type { WindowOwner } from "../windows/window-owner";
 import type { PendingComposerDraftFlusher } from "../windows/pending-draft-flush";
+import { WaitingRequests } from "./waiting-requests";
 import { WorkbenchRequests, type WorkbenchOwner } from "./workbench-requests";
 import type { DesktopExtensionViewOwner } from "../extensions/extension-view-owner";
 import { registerExtensionViewRequests } from "./extension-view-requests";
@@ -853,8 +854,19 @@ export function registerDesktopIpc({
       run(event, () => owners.conversation.startThread(input)),
     );
   });
+  const waiting = new WaitingRequests();
+  handleMainFrame(
+    desktopIpc.takeBackRequest,
+    () => undefined,
+    (_nothing, { contents }) => waiting.takeBack(contents.id),
+  );
   ipcMain.handle(desktopIpc.forkThread, (event, rawInput: unknown) =>
-    run(event, () => owners.conversation.forkThread(expectForkThreadInput(rawInput))),
+    waiting.add(event.sender.id, (begin) =>
+      run(event, async () => {
+        begin();
+        return owners.conversation.forkThread(expectForkThreadInput(rawInput));
+      }),
+    ),
   );
   ipcMain.handle(desktopIpc.sendChildThreadFollowUp, (event, rawInput: unknown) =>
     run(event, () =>
@@ -1133,8 +1145,11 @@ export function registerDesktopIpc({
       const target = expectSessionTarget(rawTarget);
       const targetId = expectNonEmptyString(rawTargetId, "targetId");
       const options = expectNavigateSessionTreeOptions(rawOptions);
-      return windows.runStateResultAction(window, () =>
-        owners.conversation.navigateSessionTree(target, targetId, options),
+      return waiting.add(event.sender.id, (begin) =>
+        windows.runStateResultAction(window, async () => {
+          begin();
+          return owners.conversation.navigateSessionTree(target, targetId, options);
+        }),
       );
     },
   );

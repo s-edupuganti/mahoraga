@@ -289,7 +289,8 @@ contextBridge.exposeInMainWorld("piApp", {
   startThread: (input: StartThreadInput) =>
     ipcRenderer.invoke(desktopIpc.startThread, input) as Promise<DesktopAppState>,
   forkThread: (input: ForkThreadInput) =>
-    ipcRenderer.invoke(desktopIpc.forkThread, input) as Promise<DesktopAppState>,
+    ipcRenderer.invoke(desktopIpc.forkThread, input) as Promise<DesktopAppState | null>,
+  takeBackRequest: () => ipcRenderer.invoke(desktopIpc.takeBackRequest) as Promise<boolean>,
   sendChildThreadFollowUp: (input: SendChildThreadFollowUpInput) =>
     ipcRenderer.invoke(desktopIpc.sendChildThreadFollowUp, input) as Promise<DesktopAppState>,
   setChildSupervisionLoop: (input: SetChildSupervisionLoopInput) =>
@@ -649,7 +650,7 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.navigateSessionTree, target, targetId, options) as Promise<{
       readonly state: DesktopAppState;
       readonly result: NavigateSessionTreeResult;
-    }>,
+    } | null>,
   listWorkspaceFiles: (workspaceId: string, options?: { readonly force?: boolean }) =>
     ipcRenderer.invoke(desktopIpc.listWorkspaceFiles, workspaceId, options) as Promise<string[]>,
   readWorkspaceFile: (workspaceId: string, filePath: string) =>

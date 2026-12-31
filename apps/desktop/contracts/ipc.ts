@@ -156,6 +156,7 @@ export const desktopIpc = {
   createSession: "pi-gui:create-session",
   startThread: "pi-gui:start-thread",
   forkThread: "pi-gui:fork-thread",
+  takeBackRequest: "pi-gui:take-back-request",
   sendChildThreadFollowUp: "pi-gui:send-child-thread-follow-up",
   setChildSupervisionLoop: "pi-gui:set-child-supervision-loop",
   createScheduledTask: "pi-gui:create-scheduled-task",
@@ -825,7 +826,13 @@ export interface PiDesktopApi {
   setSessionPinned(target: WorkspaceSessionTarget, pinned: boolean): Promise<DesktopAppState>;
   createSession(input: CreateSessionInput): Promise<DesktopAppState>;
   startThread(input: StartThreadInput): Promise<DesktopAppState>;
-  forkThread(input: ForkThreadInput): Promise<DesktopAppState>;
+  /** Null when it was taken back before it began. */
+  forkThread(input: ForkThreadInput): Promise<DesktopAppState | null>;
+  /**
+   * Takes back the fork, or the change of the branch, that this window waits for. False when there
+   * is none or it has begun, and then it goes on.
+   */
+  takeBackRequest(): Promise<boolean>;
   sendChildThreadFollowUp(input: SendChildThreadFollowUpInput): Promise<DesktopAppState>;
   setChildSupervisionLoop(input: SetChildSupervisionLoopInput): Promise<DesktopAppState>;
   createScheduledTask(input: CreateScheduledTaskInput): Promise<DesktopAppState>;
@@ -1006,11 +1013,15 @@ export interface PiDesktopApi {
     options?: { readonly deliverAs?: "steer" | "followUp" },
   ): Promise<DesktopAppState>;
   getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot>;
+  /** Null when it was taken back before it began. */
   navigateSessionTree(
     target: WorkspaceSessionTarget,
     targetId: string,
     options?: NavigateSessionTreeOptions,
-  ): Promise<{ readonly state: DesktopAppState; readonly result: NavigateSessionTreeResult }>;
+  ): Promise<{
+    readonly state: DesktopAppState;
+    readonly result: NavigateSessionTreeResult;
+  } | null>;
   listWorkspaceFiles(
     workspaceId: string,
     options?: { readonly force?: boolean },

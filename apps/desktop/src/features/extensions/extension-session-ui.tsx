@@ -13,7 +13,7 @@ import {
   type RefObject,
 } from "react";
 import type { HostUiResponse } from "@pi-gui/session-driver";
-import { trapDialogFocus } from "../../ui/dialog-focus";
+import { COVERING_WINDOW, trapDialogFocus } from "../../ui/dialog-focus";
 import { focusComposerAfter } from "./focus-composer";
 import { nextQuestion } from "./shown-question";
 import { ChevronDownIcon, ChevronRightIcon, CloseIcon } from "../../ui/icons";
@@ -414,11 +414,9 @@ function scrollTarget(key: string, { scrollTop, clientHeight, scrollHeight }: HT
   }
 }
 
-const OTHER_WINDOW = "[aria-modal='true']";
-
 /** Whether another window of the app, such as the command window, lies over this one. */
 const isCovered = (dialog: HTMLElement | null) =>
-  Array.from(document.querySelectorAll(OTHER_WINDOW)).some((other) => other !== dialog);
+  Array.from(document.querySelectorAll(COVERING_WINDOW)).some((other) => other !== dialog);
 
 function useIsInFront(dialogRef: RefObject<HTMLElement | null>): boolean {
   // Known from the start, so that it never takes the keyboard from a window over it.
@@ -426,16 +424,25 @@ function useIsInFront(dialogRef: RefObject<HTMLElement | null>): boolean {
   useLayoutEffect(() => {
     const look = () => setIsInFront(!isCovered(dialogRef.current));
     const holdsWindow = (node: Node) =>
-      node instanceof Element && (node.matches(OTHER_WINDOW) || node.querySelector(OTHER_WINDOW));
+      node instanceof Element &&
+      (node.matches(COVERING_WINDOW) || node.querySelector(COVERING_WINDOW));
     look();
-    // The whole page is looked through only when a window comes or goes. It can be a long one.
+    // The whole page is looked through only when a window comes or goes, or begins or ends to wait.
+    // It can be a long one.
     const observer = new MutationObserver((changes) => {
       if (
-        changes.some((change) => [...change.addedNodes, ...change.removedNodes].some(holdsWindow))
+        changes.some(
+          ({ type, addedNodes, removedNodes }) =>
+            type === "attributes" || [...addedNodes, ...removedNodes].some(holdsWindow),
+        )
       )
         look();
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-waits"],
+    });
     return () => observer.disconnect();
   }, [dialogRef]);
   return isInFront;

@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { NewThreadEnvironment } from "../../../contracts/desktop-state";
+import { useTranslation } from "../../i18n";
 import { trapDialogFocus } from "../../ui/dialog-focus";
+import { useWaits } from "../../ui/waiting-window";
 
 interface ForkModalProps {
   readonly submitting: boolean;
+  /** Whether somebody tried to close it when the fork could no longer be taken back. */
+  readonly hasBegun: boolean;
   readonly error?: string;
   /** Preview of the assistant response the fork will branch after. */
   readonly messagePreview?: string;
@@ -15,14 +19,17 @@ interface ForkModalProps {
 
 export function ForkModal({
   submitting,
+  hasBegun,
   error,
   messagePreview,
   canUseWorktree,
   onClose,
   onSubmit,
 }: ForkModalProps) {
+  const { t } = useTranslation();
   const [environment, setEnvironment] = useState<NewThreadEnvironment>("local");
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const waits = useWaits(submitting, dialogRef);
 
   useEffect(() => {
     dialogRef.current?.querySelector<HTMLButtonElement>("[data-fork-confirm='true']")?.focus();
@@ -34,7 +41,7 @@ export function ForkModal({
       return;
     }
 
-    if (event.key === "Escape" && !submitting) {
+    if (event.key === "Escape") {
       event.preventDefault();
       onClose();
     }
@@ -44,7 +51,7 @@ export function ForkModal({
     <div
       className="tree-modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target !== event.currentTarget || submitting) {
+        if (event.target !== event.currentTarget) {
           return;
         }
         onClose();
@@ -53,6 +60,7 @@ export function ForkModal({
       <div
         aria-modal="true"
         className="tree-modal tree-modal--compact"
+        data-waits={waits}
         data-testid="fork-modal"
         ref={dialogRef}
         role="dialog"
@@ -67,7 +75,6 @@ export function ForkModal({
           <button
             aria-label="Close fork modal"
             className="tree-modal__close"
-            disabled={submitting}
             type="button"
             onClick={onClose}
           >
@@ -123,17 +130,15 @@ export function ForkModal({
 
           <div className="tree-modal__footer">
             <div className="tree-modal__hint">
-              {environment === "worktree"
-                ? "A fresh worktree is created and the forked thread opens there."
-                : "The forked thread opens in the same folder as the original."}
+              <span role="status">{hasBegun ? t("forkWindow.begun") : null}</span>
+              {hasBegun
+                ? null
+                : environment === "worktree"
+                  ? "A fresh worktree is created and the forked thread opens there."
+                  : "The forked thread opens in the same folder as the original."}
             </div>
             <div className="tree-modal__actions">
-              <button
-                className="button button--secondary"
-                disabled={submitting}
-                type="button"
-                onClick={onClose}
-              >
+              <button className="button button--secondary" type="button" onClick={onClose}>
                 Cancel
               </button>
               <button

@@ -151,6 +151,11 @@ export const en = {
   "timeline.unreportedStep":
     "No result was saved for this step, so it is not known whether it ran. Check before doing it again.",
   "timeline.unanswered": "No answer was saved for this message.",
+  "forkWindow.notDone": "Nothing was forked.",
+  "forkWindow.begun": "The new thread is already being made. It opens when it is ready.",
+  "historyWindow.notDone": "The branch was not switched.",
+  "historyWindow.begun":
+    "The branch is already being switched. This window closes when that is done.",
   "screenBar.working": "Using the screen…",
   "screenBar.open": "Show Mahoraga",
   "screenBar.stop": "Stop",

@@ -1,5 +1,9 @@
 import type { KeyboardEvent } from "react";
 
+const APP_WINDOW = "[aria-modal='true']";
+/** The windows of the app that a question waits under, such as the command window: see `useWaits`. */
+export const COVERING_WINDOW = `${APP_WINDOW}:not([data-waits='true'])`;
+
 function getFocusableElements(dialog: HTMLElement): HTMLElement[] {
   return Array.from(
     dialog.querySelectorAll<HTMLElement>(
@@ -38,13 +42,16 @@ export function trapDialogFocus(
 }
 
 export function restoreTopmostDialogFocus(): boolean {
-  const dialogs = document.querySelectorAll<HTMLElement>("[aria-modal='true']");
-  const dialog = dialogs.item(dialogs.length - 1);
+  const last = (windows: string) =>
+    Array.from(document.querySelectorAll<HTMLElement>(windows)).at(-1);
+  const covering = last(COVERING_WINDOW);
+  const dialog = covering ?? last(APP_WINDOW);
   if (!dialog) {
     return false;
   }
   if (!dialog.contains(document.activeElement)) {
-    (getFocusableElements(dialog)[0] ?? dialog).focus();
+    // In a window that waits, the first button would take back what it waits for.
+    ((covering && getFocusableElements(covering)[0]) ?? dialog).focus();
   }
   return true;
 }

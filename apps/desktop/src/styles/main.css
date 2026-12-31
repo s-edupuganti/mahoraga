@@ -3301,6 +3301,11 @@
   backdrop-filter: blur(10px);
 }
 
+/* What it waits for can be the answer to a question, which comes in front of it (z-index 42). */
+.tree-modal-backdrop:has(> [data-waits="true"]) {
+  z-index: 41;
+}
+
 .tree-modal {
   width: min(860px, 100%);
   max-height: min(760px, calc(100vh - var(--window-titlebar-height) - 48px));
