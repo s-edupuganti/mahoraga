@@ -147,7 +147,7 @@ test.describe("a folder stays", () => {
       "-e",
       `const fs = require("fs"); for (;;) fs.appendFileSync(${JSON.stringify(file)}, "more");`,
     ]);
-    await expect.poll(() => existsSync(file)).toBe(true);
+    await expect.poll(() => existsSync(file), { timeout: 30_000 }).toBe(true);
     removeQuietFolders([folder]);
     expect(existsSync(file)).toBe(true);
     writer.kill("SIGKILL");
@@ -226,6 +226,7 @@ test("in Playwright, all folders are left when someone wants to look at them", a
 });
 
 test("a run that is killed leaves the folder it was using", async () => {
+  test.setTimeout(120_000);
   const { child, ended } = playwright({
     a: `test("hangs", async () => {
           writeFileSync(temporaryFolder("cut-") + "/worker", String(process.pid));
@@ -233,7 +234,9 @@ test("a run that is killed leaves the folder it was using", async () => {
         });`,
   });
   const cut = () => readdirSync(own).find((name) => name.startsWith("cut-"));
-  await expect.poll(() => cut() && existsSync(join(own, cut()!, "worker"))).toBe(true);
+  // Playwright starts first, which takes seconds on a busy Mac.
+  const started = () => cut() && existsSync(join(own, cut()!, "worker"));
+  await expect.poll(started, { timeout: 40_000 }).toBe(true);
   const worker = Number(readFileSync(join(own, cut()!, "worker"), "utf8"));
   child.kill("SIGKILL");
   await ended;
