@@ -50,6 +50,8 @@ mac:
   hardenedRuntime: true
   entitlements: resources/entitlements.mac.plist
   entitlementsInherit: resources/entitlements.mac.inherit.plist
+  # Signs as usual, except that the screen helper and its driver get none of the entitlements above.
+  sign: ./scripts/sign-mac.mjs
   notarize: true
   target:
     - target: dmg
