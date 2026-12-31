@@ -11,6 +11,7 @@ import {
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  runOrchestrationRuntimeTool,
   seedAgentDir,
   selectSession,
   waitForTimelineLayout,
@@ -779,3 +780,55 @@ test("Go to Folder holds combined input before raw and fast calls reach Freefall
     await app.server.close();
   }
 });
+
+for (const from of ["another thread", "nobody (control)"])
+  test(`a Return that was not confirmed stays unpressed after a message from ${from}`, async () => {
+    const news = "The other half is finished.";
+    const app = await setUp(["picked=drive", "mismatched-return", "record-tools"], () => [
+      { tool: screen("observe"), args: {} },
+      { tool: screen("act"), args: { lines: ["press return"] } },
+      ...(from.startsWith("nobody")
+        ? [
+            { tool: screen("observe"), args: {} },
+            { tool: screen("act"), args: { lines: ["press return"] } },
+          ]
+        : []),
+    ]);
+    const harness = await app.launch("drive");
+    try {
+      const window = await harness.firstWindow();
+      await createNamedThread(window, "Other half");
+      await createNamedThread(window, "Sending");
+      await send(window, "Send it once.");
+      const transcript = window.getByTestId("transcript");
+      await expect(transcript).toContainText("Finished: Send it once.");
+      if (from === "another thread") {
+        const { workspaces } = await getDesktopState(window);
+        const [other, sending] = ["Other half", "Sending"].map((title) =>
+          workspaces
+            .flatMap(({ id, sessions }) =>
+              sessions.map((session) => ({
+                title: session.title,
+                workspaceId: id,
+                sessionId: session.id,
+              })),
+            )
+            .find((session) => session.title === title)!,
+        );
+        await runOrchestrationRuntimeTool(harness, {
+          toolName: "send_message_to_thread",
+          sessionRef: { workspaceId: other!.workspaceId, sessionId: other!.sessionId },
+          params: { thread_id: sending!.sessionId, message: news },
+        });
+        // Its next step may be asked about. It may not simply run.
+        await expect(
+          transcript.getByText(`Finished: ${news}`).or(window.getByTestId("extension-dialog")),
+        ).toBeVisible();
+      }
+      const calls = await readFile(join(app.markers, "tools.txt"), "utf8");
+      expect(calls.split("\n").filter((name) => name === "freefall_act")).toHaveLength(1);
+    } finally {
+      await harness.close();
+      await app.server.close();
+    }
+  });
