@@ -243,9 +243,13 @@ export async function openThread({
     },
     close: async () => {
       disk.free();
-      await app.close();
-      await server.close();
-      disk.close();
+      try {
+        await app.close();
+        await server.close();
+      } finally {
+        // Also when the app does not end, so that no disk is left behind.
+        disk.close();
+      }
     },
   };
 }
