@@ -48,3 +48,15 @@ export function cannotSave(error: unknown): unknown {
     "The end of this chat is not saved yet, because its file may not be changed.",
   );
 }
+
+/** Says in plain words why a thread whose file was deleted has no new one yet. */
+export function cannotSaveAnew(error: unknown): unknown {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === undefined) return error;
+  return new Error(
+    NO_ROOM.has(code)
+      ? "The file of this chat was deleted, and there is no room left on the disk for a new one. Make some room: all of the chat is saved with your next message."
+      : "The file of this chat was deleted, and no new one can be made in its place. So nothing of this chat is saved now.",
+    { cause: error },
+  );
+}

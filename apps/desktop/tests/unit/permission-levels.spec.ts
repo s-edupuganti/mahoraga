@@ -1,6 +1,12 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { PERMISSION_LEVELS } from "../../contracts/mahoraga";
-import { levelChoices, takesSecondStep } from "../../src/features/settings/permission-levels";
+import {
+  levelChoices,
+  levelNotSaved,
+  takesSecondStep,
+} from "../../src/features/settings/permission-levels";
 import { translatorFor } from "../../src/i18n/translate";
 
 const offered = (...args: Parameters<typeof levelChoices>) =>
@@ -47,4 +53,13 @@ test("a level that says “also” stands right under the level it adds to", () 
       }
     }
   }
+});
+
+test("only that the level was not saved is said beside the levels", async () => {
+  const store = await readFile(join(__dirname, "../../electron/application/app-store.ts"), "utf8");
+  const lastError = /LEVEL_NOT_SAVED =\s+"([^"]+)"/.exec(store)?.[1];
+  expect(lastError).toContain("could not be saved");
+  expect(levelNotSaved({ lastError })).toBe(lastError);
+  expect(levelNotSaved({ lastError: "The model did not answer." })).toBeUndefined();
+  expect(levelNotSaved({ lastError: undefined })).toBeUndefined();
 });

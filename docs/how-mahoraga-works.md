@@ -52,17 +52,24 @@ Only the newest screen picture goes to the model. Older ones are saved beside th
 
 ## Settings for development and tests
 
-| Variable                         | Effect                                                                                                                  |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `MAHORAGA_LEVEL`                 | Sets the level and locks the picker                                                                                     |
-| `MAHORAGA_SETUP=1`               | Shows setup in automated runs, which skip it otherwise                                                                  |
-| `MAHORAGA_FREEFALL_APP`          | The Freefall app to use. Automated runs ignore the real one unless it is set                                            |
-| `MAHORAGA_SCREEN_DRIVER=builtin` | Setup shows the macOS permissions of the driver inside Mahoraga instead of Freefall. The driver itself is not there yet |
-| `PI_APP_USER_DATA_DIR`           | Uses another data folder, so a test leaves your own alone                                                               |
+| Variable                         | Effect                                                                                                                                              |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MAHORAGA_LEVEL`                 | Sets the level and locks the picker                                                                                                                 |
+| `MAHORAGA_SETUP=1`               | Shows setup in automated runs, which skip it otherwise                                                                                              |
+| `MAHORAGA_FREEFALL_APP`          | The Freefall app to use. Automated runs ignore the real one unless it is set                                                                        |
+| `MAHORAGA_SCREEN_DRIVER=builtin` | Mahoraga starts the screen driver inside it in place of Freefall, and Setup shows that driver's macOS permissions                                   |
+| `MAHORAGA_SCREEN_HELPER_PATH`    | The screen helper to start. It counts only in a run from source, and in an automated run of the packed app when it names the helper inside that app |
+| `PI_APP_USER_DATA_DIR`           | Uses another data folder, so a test leaves your own alone                                                                                           |
 
-A run that a test starts or Playwright drives never reaches those permissions. It gets a stand-in (`electron/application/built-in-screen-driver.ts`).
+A run that a test starts or Playwright drives never reaches those permissions. It gets a stand-in (`electron/application/built-in-screen-driver.ts`). It gets no screen helper either, unless `MAHORAGA_SCREEN_HELPER_PATH` names one.
 
 `apps/desktop/tests/core/mahoraga-mvp-walkthrough.spec.ts` walks through the whole product in one thread, with a stand-in model and a stand-in Freefall. It is the best place to see the parts working together.
+
+## The screen helper in the package
+
+The helper is `Contents/Helpers/Mahoraga Screen.app` in the packed app, with the pinned driver inside. It is built for macOS 15.4 and later, and `resources/screen-helper.Info.plist` is the only place with that number. macOS does not stop Mahoraga from starting it on an older one, but the helper's check of who started it gets no answer there.
+
+The builds we install are signed without a certificate, so macOS can tell an app only by its exact contents. It files Screen Recording under Mahoraga, which changes with every update, so expect to allow that again each time. App control is filed under the helper, which stays the same until the helper or its driver changes. We have not tried this yet. Builds signed with one certificate kept both permissions when a newer one took the place of the older.
 
 ## Bringing in pi-gui's changes
 

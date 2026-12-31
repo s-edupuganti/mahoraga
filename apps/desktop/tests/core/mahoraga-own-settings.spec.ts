@@ -10,6 +10,7 @@ import {
   makeWorkspace,
   seedAgentDir,
 } from "../helpers/electron-app";
+import { levelsIn } from "../helpers/levels";
 import { startScriptedOpenAiServer, type ScriptedReply } from "../helpers/scripted-openai-server";
 
 const NOTES_ASK = "Write the notes.";
@@ -162,6 +163,7 @@ test("the agent cannot change its own settings without a yes, at write or at dri
     await test.step("at drive it is asked about too, and a yes covers one change", async () => {
       const drive = window.getByRole("radio", { name: "Drive" });
       await drive.click();
+      await levelsIn(window).confirm.click();
       await expect(drive).toBeChecked();
       await window.keyboard.press("Escape");
       await createNamedThread(window, "Drive thread");
