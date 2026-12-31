@@ -2,7 +2,12 @@ import { expect, test } from "@playwright/test";
 import { freefallToolName, SCREEN_DO } from "../../contracts/screen-tools";
 import { inputBatchRefusal, returnGuard, screenReply } from "../../electron/mahoraga/return-guard";
 
-function heldAfter(lines: string[], receipts: string[], reservesReturn = true) {
+function heldAfter(
+  lines: string[],
+  receipts: string[],
+  reservesReturn = true,
+  mode: "drive" | "dry-run" | "guide" = "drive",
+) {
   const guard = returnGuard();
   const action = {
     toolCallId: "step-0/1",
@@ -10,7 +15,7 @@ function heldAfter(lines: string[], receipts: string[], reservesReturn = true) {
     toolName: freefallToolName("act"),
     input: { lines },
   };
-  guard.dispatched({ type: "tool_call", ...action }, "drive");
+  guard.dispatched({ type: "tool_call", ...action }, mode);
   expect(guard.heldBy(action.toolCallId)).toBe(reservesReturn);
   guard.received(
     {
@@ -20,7 +25,7 @@ function heldAfter(lines: string[], receipts: string[], reservesReturn = true) {
       details: {},
       content: receipts.map((text) => ({ type: "text" as const, text })),
     },
-    "drive",
+    mode,
   );
   const held = guard.heldBy(action.toolCallId);
   const next = guard.refusal("act", { surface: "screen", kind: "drive" }, false);
@@ -226,4 +231,37 @@ test("extra keys do not erase the folder shortcut within a chord", () => {
   for (const chord of ["cmd+rightcmd+shift+g", "cmd+shift+g+t"])
     expect(inputBatchRefusal(["press " + chord, "type folder"])).toContain("folder shortcut");
   expect(inputBatchRefusal(["press cmd+shift+t", "click 1 2"])).toBeUndefined();
+});
+
+test("Guide and dry-run may echo a Unicode Return separator only in the issued key", () => {
+  for (const separator of ["\u2028", "\u2029"]) {
+    for (const key of ["press", "key", "hotkey", "keypress", "hold"]) {
+      const echo = key + separator + "return";
+      const issued = ["1.\u0085" + echo];
+      // Python accepts this separator. The ordinary macOS key parser rejects it.
+      expect.soft(heldAfter(issued, [echo + " (ok)"])).toBe(true);
+      for (const [mode, status] of [
+        ["guide", " (refused: guide mode never acts)"],
+        ["dry-run", " (ok, simulated)"],
+      ] as const) {
+        expect.soft(heldAfter(issued, [echo + status], true, mode)).toBe(false);
+        expect.soft(heldAfter(issued, [echo + status])).toBe(true);
+        for (const altered of [
+          key + " return" + status,
+          echo + " (ok)",
+          echo + status + separator,
+          echo + separator + status,
+          echo + " (denied: not confirmed)" + status,
+        ])
+          expect.soft(heldAfter(issued, [altered], true, mode)).toBe(true);
+        for (const extra of [" // note", " once", separator + "press return"]) {
+          const line = echo + extra;
+          expect.soft(heldAfter([line], [line + status], true, mode)).toBe(true);
+        }
+      }
+      // Incomplete batches retain the existing strict line-boundary check.
+      const stopped = [echo + " (refused: guide mode never acts)"];
+      expect.soft(heldAfter([...issued, "wait 10"], stopped, true, "guide")).toBe(true);
+    }
+  }
 });

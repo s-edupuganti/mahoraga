@@ -271,6 +271,12 @@ function confirmed(
   content: ToolResultEvent["content"],
   nonActing?: "guide" | "dry-run",
 ): boolean {
+  // Python accepts these separators before a key, but the native Mac parser
+  // rejects them. Only a complete, non-acting echo can settle this Return.
+  const inertReturn = (line: string) =>
+    nonActing &&
+    /^(?:press|key|hotkey|keypress|hold)[ \t\u2028\u2029]+(?:return|ret|enter|↩)$/i.test(line);
+
   // dispatch.py ends the batch at the first hard Guide refusal. This
   // exception never credits a missing action after a live or mixed reply.
   if (nonActing === "guide" && content.length && content.length < lines.length) {
@@ -291,8 +297,8 @@ function confirmed(
       if (part?.type !== "text" || !part.text.startsWith(line)) return false;
       const status = part.text.slice(line.length);
       const typing = /^(?:type|write)\b/i.test(line);
-      // Only the exact text we asked to type may span lines. A status never can.
-      if (/[\r\n\u2028\u2029]/.test(typing ? status : part.text)) return false;
+      // Allow a break only inside the matching issued text. A status never spans lines.
+      if (/[\r\n\u2028\u2029]/.test(typing || inertReturn(line) ? status : part.text)) return false;
       // A whole non-acting batch must account for each line. A plain "ok" on
       // another key or edit could have been a live action after a menu switch.
       if (nonActing) {
