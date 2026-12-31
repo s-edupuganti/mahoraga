@@ -1,0 +1,260 @@
+import { readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import {
+  createNamedThread,
+  dropFilesOnComposer,
+  getDesktopState,
+  launchDesktop,
+  makeUserDataDir,
+  makeWorkspace,
+  openNewThread,
+  selectSession,
+  TINY_PNG_BASE64,
+  type DesktopHarness,
+} from "../helpers/electron-app";
+
+const fresh = (window: Page) => window.getByTestId("new-thread-composer");
+const folderOf = (window: Page) => window.locator(".new-thread__workspace option:checked");
+const badge = (window: Page, index: number) =>
+  window.locator(".new-thread__hint .model-selector__badge").nth(index);
+
+/** One Mac with its folders, on which the app is opened again and again. */
+async function mac(...names: readonly string[]) {
+  const userDataDir = await makeUserDataDir();
+  const folders = await Promise.all(names.map((name) => makeWorkspace(name)));
+  return {
+    folders,
+    open: (initialWorkspaces: readonly string[] = folders) =>
+      launchDesktop(userDataDir, { initialWorkspaces, testMode: "background" }),
+    /** Everything kept of new threads that were not started. */
+    kept: () =>
+      readdir(join(userDataDir, "new-thread-drafts"), { recursive: true }).catch(() => []),
+  };
+}
+
+/** Holds the timers of the page, so nothing is saved unless something asks for it. */
+async function holdTimers(window: Page): Promise<void> {
+  await window.clock.install();
+  await window.clock.pauseAt(Date.now() + 1_000);
+}
+
+async function pick(window: Page, index: number, label: string): Promise<void> {
+  await badge(window, index).click();
+  await window
+    .locator(".new-thread__hint .model-selector__item")
+    .filter({ hasText: label })
+    .first()
+    .click();
+}
+
+async function kill(harness: DesktopHarness): Promise<void> {
+  const app = harness.electronApp.process();
+  const gone = new Promise((resolve) => app.once("exit", resolve));
+  app.kill("SIGKILL");
+  await gone;
+}
+
+test("the first message of a new thread comes back once, and nothing of it stays once it is sent", async () => {
+  test.setTimeout(120_000);
+  const { open, kept } = await mac("first-folder", "second-folder");
+  const outside = await makeWorkspace("outside");
+  const [picture, notes] = [join(outside, "shot.png"), join(outside, "notes.txt")];
+  await writeFile(picture, Buffer.from(TINY_PNG_BASE64, "base64"));
+  await writeFile(notes, "notes");
+  const text = "A long first message\nwith a second line";
+
+  let harness = await open();
+  let window = await harness.firstWindow();
+  await createNamedThread(window, "Old thread");
+  await openNewThread(window);
+  await window.locator(".new-thread__workspace").selectOption({ index: 1 });
+  const folder = await folderOf(window).innerText();
+  await window.getByRole("button", { name: "Worktree", exact: true }).click();
+  await pick(window, 0, "GPT-4o");
+  await dropFilesOnComposer(window, [picture, notes], "new-thread-composer-surface");
+  await expect(window.locator(".composer-attachment")).toHaveCount(2);
+  await holdTimers(window);
+  await fresh(window).click();
+  await window.keyboard.insertText("A long first message");
+  await window.keyboard.press("Shift+Enter");
+  await window.keyboard.insertText("with a second line");
+  const model = await badge(window, 0).innerText();
+  await harness.close();
+  await rm(picture);
+
+  harness = await open();
+  window = await harness.firstWindow();
+  const expectAllBack = async () => {
+    await expect(fresh(window)).toHaveValue(text);
+    await expect(folderOf(window)).toHaveText(folder);
+    await expect(window.locator(".new-thread__environment--active")).toHaveText("Worktree");
+    await expect(badge(window, 0)).toHaveText(model);
+    await expect(window.locator(".composer-attachment")).toHaveCount(2);
+    await expect(window.locator(".composer-attachment__preview")).toHaveCount(1);
+  };
+  await expectAllBack();
+  await selectSession(window, "Old thread");
+  await expect(window.getByTestId("composer")).toHaveValue("");
+  await expect(window.locator(".composer-attachment")).toHaveCount(0);
+  await openNewThread(window);
+  await expectAllBack();
+
+  await window.getByRole("button", { name: "Local", exact: true }).click();
+  await window.getByRole("button", { name: "Start thread" }).click();
+  await expect(window.getByTestId("composer")).toBeVisible();
+  await expect.poll(kept).toEqual([]);
+  await openNewThread(window);
+  await expect(fresh(window)).toHaveValue("");
+  await harness.close();
+
+  harness = await open();
+  window = await harness.firstWindow();
+  await openNewThread(window);
+  await expect(fresh(window)).toHaveValue("");
+  await harness.close();
+});
+
+test("text typed without a pause is saved while it is typed", async () => {
+  test.setTimeout(90_000);
+  const { open, kept } = await mac("steady");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Steady");
+    await holdTimers(window);
+    /** Two seconds of keys, 100 ms apart, which is never the pause that saves. */
+    const type = async () => {
+      for (let key = 0; key < 20; key += 1) {
+        await window.keyboard.press("a");
+        await window.clock.runFor(100);
+      }
+    };
+    await window.getByTestId("composer").click();
+    await type();
+    await expect
+      .poll(async () => (await getDesktopState(window)).composerDraft.length)
+      .toBeGreaterThan(5);
+
+    await openNewThread(window);
+    await fresh(window).click();
+    await type();
+    await expect.poll(kept).not.toEqual([]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("clearing the first message leaves nothing behind, even when the app is killed at once", async () => {
+  const { open, kept } = await mac("clearing");
+  let harness = await open();
+  let window = await harness.firstWindow();
+  await openNewThread(window);
+  await fresh(window).fill("Not this after all");
+  await expect.poll(kept).not.toEqual([]);
+  await holdTimers(window);
+  await fresh(window).fill("");
+  await expect.poll(kept).toEqual([]);
+  await kill(harness);
+
+  harness = await open();
+  window = await harness.firstWindow();
+  await openNewThread(window);
+  await expect(fresh(window)).toHaveValue("");
+  await harness.close();
+});
+
+test("a first message sent as the app quits is in its thread or still there to send, never both", async () => {
+  test.setTimeout(90_000);
+  const { open, kept } = await mac("sent-at-quit");
+  const text = "Sent just before quitting";
+  let harness = await open();
+  let window = await harness.firstWindow();
+  await openNewThread(window);
+  await fresh(window).fill(text);
+  await window.evaluate(() => {
+    [...document.querySelectorAll("button")]
+      .find((button) => button.getAttribute("aria-label") === "Start thread")!
+      .click();
+  });
+  await harness.close();
+  const left = await kept();
+
+  harness = await open();
+  window = await harness.firstWindow();
+  const { workspaces } = await getDesktopState(window);
+  const threads = workspaces.flatMap(({ sessions }) => sessions);
+  await openNewThread(window);
+  if (left.length === 0) {
+    await expect(fresh(window)).toHaveValue("");
+    await selectSession(window, threads[0]!.title);
+    await expect(window.getByTestId("transcript")).toContainText(text);
+  } else {
+    await expect(fresh(window)).toHaveValue(text);
+    expect(JSON.stringify(workspaces)).not.toContain(text);
+  }
+  await harness.close();
+});
+
+test("two windows keep a first message each", async () => {
+  test.setTimeout(90_000);
+  const { open } = await mac("two-windows");
+  let harness = await open();
+  const first = await harness.firstWindow();
+  await openNewThread(first);
+  await fresh(first).fill("Written in the first window");
+  const opened = harness.electronApp.waitForEvent("window");
+  await harness.electronApp.evaluate(
+    ({ BrowserWindow }, modifier) => {
+      BrowserWindow.getAllWindows()[0]?.webContents.sendInputEvent({
+        type: "keyDown",
+        keyCode: "n",
+        modifiers: [modifier, "shift"],
+      });
+    },
+    process.platform === "darwin" ? ("meta" as const) : ("control" as const),
+  );
+  const second = await opened;
+  await second.waitForFunction(() => Boolean(globalThis.window.piApp));
+  await openNewThread(second);
+  await expect(fresh(second)).toHaveValue("");
+  await fresh(second).fill("Written in the second window");
+  await expect(fresh(first)).toHaveValue("Written in the first window");
+  await harness.close();
+
+  harness = await open();
+  const window = await harness.firstWindow();
+  await openNewThread(window);
+  await expect(fresh(window)).toHaveValue(/^Written in the/);
+  const newest = await fresh(window).inputValue();
+  await fresh(window).fill("");
+  await window.locator(".sidebar").getByRole("button", { name: "New thread", exact: true }).click();
+  await expect(fresh(window)).toHaveValue(/^Written in the/);
+  expect(await fresh(window).inputValue()).not.toBe(newest);
+  await harness.close();
+});
+
+test("a first message whose folder is gone is kept, and says so", async () => {
+  test.setTimeout(90_000);
+  const { folders, open } = await mac("stays", "goes");
+  let harness = await open();
+  let window = await harness.firstWindow();
+  await openNewThread(window);
+  await window.locator(".new-thread__workspace").selectOption({ label: "goes" });
+  await fresh(window).fill("Written for a folder that goes");
+  await window.evaluate(async () => {
+    const app = globalThis.window.piApp!;
+    const goes = (await app.getState()).workspaces.find(({ name }) => name === "goes")!;
+    await app.removeWorkspace(goes.id);
+  });
+  await harness.close();
+  await rm(folders[1]!, { recursive: true, force: true });
+
+  harness = await open([folders[0]!]);
+  window = await harness.firstWindow();
+  await openNewThread(window);
+  await expect(fresh(window)).toHaveValue("Written for a folder that goes");
+  await expect(folderOf(window)).toHaveText("stays");
+  await expect(window.locator(".new-thread")).toContainText("folder this was written for");
+  await harness.close();
+});

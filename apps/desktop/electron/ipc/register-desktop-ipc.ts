@@ -34,7 +34,10 @@ import type { DesktopExtensionViewOwner } from "../extensions/extension-view-own
 import { registerExtensionViewRequests } from "./extension-view-requests";
 import { registerReviewRequests, type ReviewRequestsOwner } from "./review-requests";
 import { mainFrameHandler } from "./main-frame-ipc";
-import { assertComposerAttachmentPixels } from "./composer-attachment-pixels";
+import {
+  assertComposerAttachmentPixels,
+  quarantinePersistedComposerAttachments,
+} from "./composer-attachment-pixels";
 import {
   expectAppView,
   expectBoolean,
@@ -60,6 +63,7 @@ import {
   expectSessionTarget,
   expectRecord,
   expectSetChildSupervisionLoopInput,
+  expectNewThreadDraft,
   expectStartThreadInput,
   expectCreateScheduledTaskInput,
   expectUpdateScheduledTaskInput,
@@ -114,6 +118,7 @@ type ConversationOwner = Pick<
   | "setSessionPinned"
   | "createSession"
   | "startThread"
+  | "newThreadDrafts"
   | "forkThread"
   | "cancelCurrentRun"
   | "addComposerAttachments"
@@ -818,7 +823,9 @@ export function registerDesktopIpc({
     if (input.attachments?.length) {
       assertComposerAttachmentPixels(input.attachments);
     }
-    return run(event, () => owners.conversation.startThread(input));
+    return owners.conversation.newThreadDrafts.whileStarting(input.draftId, () =>
+      run(event, () => owners.conversation.startThread(input)),
+    );
   });
   ipcMain.handle(desktopIpc.forkThread, (event, rawInput: unknown) =>
     run(event, () => owners.conversation.forkThread(expectForkThreadInput(rawInput))),
@@ -983,6 +990,27 @@ export function registerDesktopIpc({
       await windows.withComposerDraftPersistOrigin(event.sender, () =>
         owners.conversation.updateComposerDraft(target, draft),
       );
+    },
+  );
+  handleMainFrame(desktopIpc.saveNewThreadDraft, expectNewThreadDraft, (draft, { contents }) =>
+    owners.conversation.newThreadDrafts.save(draft, contents.id),
+  );
+  handleMainFrame(
+    desktopIpc.takeNewThreadDraft,
+    (raw) => {
+      const from = expectRecord(raw, "from");
+      return {
+        rootWorkspaceId: expectOptionalString(from.rootWorkspaceId, "from.rootWorkspaceId"),
+        onlyThere: expectBoolean(from.onlyThere, "from.onlyThere"),
+      };
+    },
+    async (from, { contents }) => {
+      const draft = await owners.conversation.newThreadDrafts.take(from, contents.id, (id) =>
+        windows.allWindows().some((open) => !open.isDestroyed() && open.webContents.id === id),
+      );
+      if (!draft) return undefined;
+      const { kept } = quarantinePersistedComposerAttachments(draft.attachments ?? []);
+      return { ...draft, attachments: kept };
     },
   );
   handleMainFrame(

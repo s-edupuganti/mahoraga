@@ -188,6 +188,12 @@ export async function startThread(
       activeView: "threads",
     });
 
+    if (input.draftId) {
+      await store.markNewThreadSent(input.draftId, session.ref).catch(() => {
+        console.error(`[app-store-worktree] draft ${input.draftId} could not be marked as sent`);
+      });
+    }
+
     // Fire message in background — assistantDelta events flow through
     // handleSessionEvent → emit() and update React while on the thread view
     if (prompt || attachments.length > 0) {

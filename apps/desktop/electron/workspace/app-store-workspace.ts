@@ -52,6 +52,8 @@ type WorkspaceDriver = Pick<
 
 export interface WorkspaceOwnerHost {
   readonly driver: WorkspaceDriver;
+  /** Before the first message goes to its thread. Its draft goes once it has arrived there. */
+  readonly markNewThreadSent: (draftId: string, thread: SessionRef) => Promise<void>;
   readonly catalogStore: JsonCatalogStore;
   readonly worktreeManager: GitWorktreeManager;
   readonly worktreeRoot: string;

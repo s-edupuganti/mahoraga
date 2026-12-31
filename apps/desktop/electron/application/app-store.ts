@@ -98,6 +98,7 @@ import {
   writePersistedUiState,
 } from "../persistence/app-store-persistence";
 import { AttachmentStore } from "../persistence/attachment-store";
+import { NewThreadDrafts } from "../persistence/new-thread-drafts";
 import {
   type PendingRuntimeCommandExecution,
   getLearnedCommandCompatibility,
@@ -273,6 +274,7 @@ export class DesktopAppStore {
   private readonly scheduledTasksFilePath: string;
   private scheduledTasksWritable = false;
   private readonly attachmentStore: AttachmentStore;
+  readonly newThreadDrafts: NewThreadDrafts;
   private readonly sessionState = new SessionStateMap();
   private readonly taskWorkbenchTemplatesBySession = new Map<string, TaskWorkbenchTemplate>();
   private readonly runtimeByWorkspace = new Map<string, RuntimeSnapshot>();
@@ -338,6 +340,9 @@ export class DesktopAppStore {
     this.uiStateFilePath = join(options.userDataDir, "ui-state.json");
     this.scheduledTasksFilePath = join(options.userDataDir, "scheduled-tasks.json");
     this.attachmentStore = new AttachmentStore(options.userDataDir);
+    this.newThreadDrafts = new NewThreadDrafts(options.userDataDir, (thread) =>
+      this.hasFirstMessage(thread),
+    );
     this.initialWorkspacePaths = options.initialWorkspacePaths;
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
     this.getWindow = options.getWindow ?? (() => null);
@@ -444,6 +449,7 @@ export class DesktopAppStore {
 
     this.workspaceOwner = createWorkspaceOwner({
       driver: this.driver,
+      markNewThreadSent: (draftId, thread) => this.newThreadDrafts.markSent(draftId, thread),
       catalogStore: this.catalogStore,
       worktreeManager: this.worktreeManager,
       worktreeRoot: this.worktreeRoot,
@@ -793,6 +799,7 @@ export class DesktopAppStore {
   async flushPersistence(): Promise<void> {
     this.streamingUiPublisher.clear();
     await this.initialize();
+    await this.newThreadDrafts.settled();
     if (this.persistUiStateTimer) {
       clearTimeout(this.persistUiStateTimer);
       this.persistUiStateTimer = undefined;
@@ -2377,6 +2384,9 @@ export class DesktopAppStore {
       this.startSelectedSessionHydration(restoredSessionRef, { markViewed: false });
       this.scheduleOrchestrationSupervision();
       this.scheduleScheduledTasks();
+      void this.newThreadDrafts.load().catch((error: unknown) => {
+        console.error("[app-store] reading the kept first messages failed", error);
+      });
       this.publishStartupDiagnostics(startupDiagnostics);
       void this.refreshAccountModels().catch((error: unknown) => {
         console.error("[app-store] refreshAccountModels failed", error);
@@ -3010,6 +3020,12 @@ export class DesktopAppStore {
 
   sessionFilePath(sessionRef: SessionRef): Promise<string | undefined> {
     return this.driver.getSessionFilePath(sessionRef);
+  }
+
+  private async hasFirstMessage(sessionRef: SessionRef): Promise<boolean> {
+    const file = await this.driver.getSessionFilePath(sessionRef).catch(() => undefined);
+    const lines = file && (await readFile(file, "utf8").catch(() => ""));
+    return !!lines && lines.includes('"role":"user"');
   }
 
   private async statSelectedTranscriptFile(
@@ -3762,6 +3778,7 @@ export class DesktopAppStore {
       } else if (event.type !== "hostUiRequest") {
         this.schedulePersistUiState();
       }
+      await this.newThreadDrafts.removeArrived(event.sessionRef);
       if (event.type === "runFailed" && event.error.refusedModel) {
         await this.applyRefusedModel(event.sessionRef.workspaceId, event.error.refusedModel);
       }
