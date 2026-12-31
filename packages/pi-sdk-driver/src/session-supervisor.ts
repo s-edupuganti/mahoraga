@@ -256,7 +256,7 @@ interface ManagedSessionRecord {
   runningRunId: string | undefined;
   cancellationRequested: boolean;
   /** Changes before awaiting Pi's abort, including when Stop races a queued write. */
-  queueStop?: { pending: number };
+  queueStop?: { pending: Set<symbol> };
   /** A prompt is in Pi's pre-run steps (input handlers, auth, before_agent_start). */
   promptStarting: boolean;
   /**
@@ -1385,7 +1385,7 @@ export class SessionSupervisor {
     const key = sessionKey(sessionRef);
     const manualClose = this.records.get(key)?.manualClose;
     const stop = this.records.get(key)?.queueStop;
-    if (input.deliverAs && stop?.pending) throw new Error("The thread is stopping.");
+    if (input.deliverAs && stop?.pending.size) throw new Error("The thread is stopping.");
     const record = await this.ensureRecord(sessionRef);
     const checkOwner = () => {
       this.assertWorkspaceAvailable(sessionRef.workspaceId);
@@ -1393,7 +1393,7 @@ export class SessionSupervisor {
         this.records.get(key) !== record ||
         sessionKey(record.ref) !== key ||
         record.manualClose !== manualClose ||
-        (input.deliverAs && (record.queueStop !== stop || stop?.pending))
+        (input.deliverAs && (record.queueStop !== stop || stop?.pending.size))
       ) {
         throw new Error("The thread was closed or changed before sending.");
       }
@@ -1464,6 +1464,9 @@ export class SessionSupervisor {
       preview: record.preview,
     };
     if (!isQueuedMessage && !isExtensionCommand) {
+      // A new turn can start and settle before an old abort returns.
+      // Keep counting the abort but retire its right to clear this turn.
+      if (stop?.pending.size) record.queueStop = { pending: stop.pending };
       record.cancellationRequested = false;
       record.abortOnRunStart = false;
       // Stop can arrive from here on, before Pi has a run to abort.
@@ -1528,12 +1531,13 @@ export class SessionSupervisor {
         const entry = queuedMessageFromInput(input, record.updatedAt);
         let queued = false;
         await this.queueStep(record, async (current) => {
-          if (record.queueStop !== stop || stop?.pending)
+          if (record.queueStop !== stop || stop?.pending.size)
             throw new Error("The thread stopped before sending.");
           if (!current.isStreaming) throw finished();
           record.queuedMessages = [...record.queuedMessages, entry];
           try {
             await this.queuePrompt(current, promptText, input.deliverAs!, images);
+            record.acceptedQueuedMessageIds.add(entry.id);
           } catch (error) {
             record.queuedMessages = record.queuedMessages.filter((message) => message !== entry);
             throw error;
@@ -1640,13 +1644,13 @@ export class SessionSupervisor {
     messages: readonly SessionQueuedMessage[],
   ): Promise<void> {
     const stop = this.records.get(sessionKey(sessionRef))?.queueStop;
-    if (stop?.pending) throw new Error("The thread is stopping.");
+    if (stop?.pending.size) throw new Error("The thread is stopping.");
     const record = await this.ensureRecord(sessionRef);
     this.checkInputReady(record);
     this.requireSession(record);
     let accepted = false;
     await this.queueStep(record, async (session) => {
-      if (stop !== record.queueStop || stop?.pending)
+      if (stop !== record.queueStop || stop?.pending.size)
         throw new Error("The thread stopped before sending.");
       // The app's list can still hold messages pi has delivered; they must not go back to pi.
       forgetDeliveredQueuedMessages(record, session);
@@ -1731,7 +1735,12 @@ export class SessionSupervisor {
   ): Promise<void> {
     const stop = record.queueStop;
     for (const message of messages) {
-      if (record.queueStop !== stop || stop?.pending || record.session !== session || record.closed)
+      if (
+        record.queueStop !== stop ||
+        stop?.pending.size ||
+        record.session !== session ||
+        record.closed
+      )
         throw new Error("The thread stopped or changed before sending.");
       const images = message.attachments?.flatMap(
         (attachment: NonNullable<SessionQueuedMessage["attachments"]>[number]) =>
@@ -1776,7 +1785,7 @@ export class SessionSupervisor {
         await this.changeQueue(record, (session) => {
           if (
             record.queueStop !== stop ||
-            stop?.pending ||
+            stop?.pending.size ||
             record.queuedStartFailed ||
             isRecordBusy(record)
           )
@@ -1841,43 +1850,64 @@ export class SessionSupervisor {
   }
 
   async cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
-    const record = this.records.get(sessionKey(sessionRef));
-    if (!record?.session) {
-      return;
-    }
+    const key = sessionKey(sessionRef);
+    const record = this.records.get(key);
+    if (!record?.session || record.closed) return;
+    const { session, ref, runtime, sessionFile, leasePath, runningRunId } = record;
 
-    // Each Stop invalidates earlier queue operations. Keep all outstanding
-    // aborts counted even if the last one to arrive finishes first.
-    record.queueStop = { pending: (record.queueStop?.pending ?? 0) + 1 };
-    record.cancellationRequested = true;
-    if (record.runAwaitingSettle) record.stopBeforeSettle = true;
-    if (record.promptStarting && !record.session.isStreaming) {
-      record.abortOnRunStart = true;
-    }
+    // A new Stop supersedes the previous cleanup, but all outstanding
+    // aborts still belong to the runtime they started on.
+    const stop = { pending: record.queueStop?.pending ?? new Set<symbol>() };
+    const token = Symbol();
+    stop.pending.add(token);
+    record.queueStop = stop;
+    const ownsRuntime = () =>
+      !record.closed &&
+      this.records.get(key) === record &&
+      record.ref === ref &&
+      record.runtime === runtime &&
+      record.session === session &&
+      record.sessionFile === sessionFile &&
+      record.leasePath === leasePath;
+    const current = () =>
+      ownsRuntime() &&
+      record.queueStop === stop &&
+      (record.runningRunId === runningRunId || !record.runningRunId);
+    let cleanup: Promise<void> | undefined;
     try {
-      await record.session.abort();
-    } catch (error) {
-      // Abort is best-effort. Even if the runtime reports a failure we still
-      // reset local run state below so the UI does not stay stuck on "running".
-      console.warn(`[pi-sdk-driver] abort failed for ${sessionKey(record.ref)}:`, error);
-    }
-
-    // Aborting ends the current turn, so any steer/follow-up messages queued
-    // against it can never be delivered. Clear both the SDK queue and our
-    // mirror so the composer stops showing orphaned pending messages — matching
-    // the SDK's own "clear the queue when the user aborts" convention.
-    record.session?.clearQueue();
-    record.queuedMessages = [];
-    record.queueStop.pending -= 1;
-    // Again after queue changes already on their way, so none of them refills it.
-    this.changeQueue(record, () => {
+      record.cancellationRequested = true;
+      if (record.runAwaitingSettle) record.stopBeforeSettle = true;
+      if (record.promptStarting && !session.isStreaming) record.abortOnRunStart = true;
+      try {
+        await session.abort();
+      } catch (error) {
+        // Abort is best-effort. Reset the original turn even if Pi reports failure.
+        console.warn(`[pi-sdk-driver] abort failed for ${key}:`, error);
+      }
+      if (!current()) return;
+      session.clearQueue();
+      if (!current()) return;
       record.queuedMessages = [];
-    }).catch(() => undefined);
-    record.runningRunId = undefined;
-    record.status = "idle";
-    await this.persistSnapshot(record);
-    await this.emit(record, sessionUpdatedEvent(record));
-    this.whenIdle(record);
+      // A queue write already in flight may refill Pi after the first clear.
+      cleanup = this.changeQueue(record, () => {
+        if (!current()) return false;
+        record.queuedMessages = [];
+      }).catch(() => undefined);
+      record.runningRunId = undefined;
+      record.status = "idle";
+      if (current()) await this.persistSnapshot(record);
+      if (current()) await this.emit(record, sessionUpdatedEvent(record));
+      if (current()) this.whenIdle(record);
+    } finally {
+      const finish = () => {
+        stop.pending.delete(token);
+        if (ownsRuntime()) return this.finishDeferredRetirement(record, session);
+      };
+      // A queue hook can itself await Stop. Never make it wait on its own step.
+      if (cleanup && record.queueStepsPending) {
+        cleanup.then(finish).catch(() => console.warn("[pi-sdk-driver] Stop cleanup failed."));
+      } else await finish();
+    }
   }
 
   // Pi can await auth or extension hooks before it marks itself busy. Keep its
@@ -2508,6 +2538,7 @@ export class SessionSupervisor {
     const session = record.session;
     record.runtime = undefined;
     record.session = undefined;
+    if (record.queueStop) record.queueStop = { pending: new Set() };
     record.sessionCommands = [];
     if (this.retiring.has(record)) return; // The archived runtime owns its lease.
     // Release the lease before disposing so another writer can take
@@ -2756,6 +2787,8 @@ export class SessionSupervisor {
       this.records.set(nextKey, record);
     }
 
+    if (record.queueStop && (record.session !== session || previousKey !== nextKey))
+      record.queueStop = { pending: new Set() };
     record.session = session;
     // The old session's agent_settled will not reach this record any more.
     record.runAwaitingSettle = session.isStreaming;
@@ -4239,7 +4272,13 @@ export class SessionSupervisor {
 
   private finishDeferredRetirement(record: ManagedSessionRecord, session: AgentSession) {
     const pending = this.deferredRetirements.get(session);
-    if (!pending || record.runtimeMutations || record.reloadPending || record.reloadInFlight)
+    if (
+      !pending ||
+      record.runtimeMutations ||
+      record.queueStop?.pending.size ||
+      record.reloadPending ||
+      record.reloadInFlight
+    )
       return;
     this.deferredRetirements.delete(session);
     return this.retireArchivedRuntime(record, session, pending.archivedAt, pending.reason);
@@ -4265,7 +4304,12 @@ export class SessionSupervisor {
     ) {
       return;
     }
-    if (record.runtimeMutations > 0 || record.reloadPending || record.reloadInFlight) {
+    if (
+      record.runtimeMutations > 0 ||
+      record.queueStop?.pending.size ||
+      record.reloadPending ||
+      record.reloadInFlight
+    ) {
       // An explicit open cancels a metadata borrow, never an actual archive.
       if (reason === "archive" || !this.deferredRetirements.has(session))
         this.deferredRetirements.set(session, { archivedAt, reason });
@@ -5289,6 +5333,7 @@ function hasArchiveWork(
     record.queuedMessages.length > 0 ||
     record.queuedStartScheduled ||
     record.sendsSettling > 0 ||
+    Boolean(record.queueStop?.pending.size) ||
     record.queueStepsPending > 0 ||
     session.pendingMessageCount > 0 ||
     record.startingQueuedMessage !== undefined ||

@@ -4376,6 +4376,225 @@ await test("idle archive retires after a failed postcommit read", async (t) => {
   assert.ok(current?.archivedAt);
 });
 
+for (const kind of ["guarded", "explicit", "restored"]) {
+  await test(`pending Stop protects an idle runtime during archive (${kind})`, async (t) => {
+    let shutdowns = 0;
+    const h = await fixture(
+      t,
+      (m) => response(m, "unused"),
+      (pi) => {
+        pi.on("session_shutdown", () => {
+          shutdowns++;
+        });
+      },
+    );
+    const session = h.currentSession();
+    const finish = gate();
+    let aborts = 0;
+    t.mock.method(session, "abort", async () => {
+      if (++aborts === 1) await finish.promise;
+    });
+    const first = h.driver.cancelCurrentRun(h.ref);
+    try {
+      await h.driver.cancelCurrentRun(h.ref);
+      assert.equal(aborts, 2);
+      if (kind === "guarded") {
+        await assert.rejects(h.driver.archiveSessionIfIdle(h.ref), /not archived/);
+      } else {
+        await h.driver.archiveSession(h.ref);
+        if (kind === "restored") await h.driver.unarchiveSession(h.ref);
+      }
+      await h.driver.openSession(h.ref);
+      assert.equal(shutdowns, 0);
+      assert.equal(h.currentSession(), session);
+    } finally {
+      finish.release();
+      await first;
+    }
+    const snapshot = await h.driver.openSession(h.ref);
+    assert.equal(Boolean(snapshot.archivedAt), kind === "explicit");
+    assert.equal(shutdowns, Number(kind === "explicit"));
+    assert.equal(h.currentSession() === session, kind !== "explicit");
+  });
+}
+
+await test(
+  "pending Stop cannot clear the queue of a later settled turn",
+  { timeout: 15000 },
+  async (t) => {
+    const h = await fixture(t, (m) => response(m, "New reply"));
+    const session = h.currentSession();
+    const finish = gate();
+    t.mock.method(session, "abort", async () => finish.promise, { times: 1 });
+    const first = h.driver.cancelCurrentRun(h.ref);
+    try {
+      await h.driver.sendUserMessage(h.ref, { text: "New turn" });
+      await h.until(() => h.completions().length === 1);
+      await session.followUp("Keep");
+    } finally {
+      finish.release();
+      await first;
+    }
+    await nextEventLoopTurn();
+    assert.deepEqual(session.getFollowUpMessages(), ["Keep"]);
+  },
+);
+
+await test("pending Stop cannot clear the queue of a reopened session", async (t) => {
+  const h = await fixture(t, (m) => response(m, "unused"));
+  const old = h.currentSession();
+  const finish = gate();
+  t.mock.method(old, "abort", async () => finish.promise, { times: 1 });
+  const first = h.driver.cancelCurrentRun(h.ref);
+  try {
+    await h.driver.closeSession(h.ref);
+    await h.driver.openSession(h.ref);
+    const replacement = h.currentSession();
+    assert.notEqual(replacement, old);
+    await replacement.followUp("Keep");
+    const clear = t.mock.method(replacement, "clearQueue");
+    finish.release();
+    await first;
+    await nextEventLoopTurn();
+    assert.equal(clear.mock.callCount(), 0);
+    assert.deepEqual(replacement.getFollowUpMessages(), ["Keep"]);
+  } finally {
+    finish.release();
+    await first;
+  }
+});
+
+for (const action of ["reopen", "archive"]) {
+  await test(
+    `pending Stop cleanup behind a queue write respects ${action}`,
+    { timeout: 15000 },
+    async (t) => {
+      const shutdown = gate();
+      const h = await fixture(
+        t,
+        (m) => response(m, "unused"),
+        (pi) => {
+          pi.on("session_shutdown", () => shutdown.release());
+        },
+      );
+      const old = h.currentSession();
+      const entered = gate(),
+        finish = gate();
+      t.mock.method(old, "followUp", async () => {
+        entered.release();
+        await finish.promise;
+      });
+      const now = new Date().toISOString();
+      const writing = h.driver.replaceQueuedMessages(h.ref, [
+        { id: "old", text: "Old", mode: "followUp", createdAt: now, updatedAt: now },
+      ]);
+      try {
+        await entered.promise;
+        // Stop may be called by the input hook itself. It cannot wait on this queue step.
+        await h.driver.cancelCurrentRun(h.ref);
+        if (action === "archive") {
+          await h.driver.archiveSession(h.ref);
+          finish.release();
+          await writing;
+          await shutdown.promise;
+          assert.ok((await h.driver.openSession(h.ref)).archivedAt);
+          assert.notEqual(h.currentSession(), old);
+          return;
+        }
+        await h.driver.closeSession(h.ref);
+        await h.driver.openSession(h.ref);
+        const replacement = h.currentSession();
+        assert.notEqual(replacement, old);
+        await replacement.followUp("Keep");
+        finish.release();
+        await writing;
+        await nextEventLoopTurn();
+        assert.deepEqual(replacement.getFollowUpMessages(), ["Keep"]);
+      } finally {
+        finish.release();
+        await Promise.allSettled([writing]);
+      }
+    },
+  );
+}
+
+await test("pending Stop is released even when cleanup fails", async (t) => {
+  const h = await fixture(t, (m) => response(m, "unused"));
+  const session = h.currentSession();
+  t.mock.method(session, "abort", async () => undefined, { times: 1 });
+  t.mock.method(
+    session,
+    "clearQueue",
+    () => {
+      throw new Error("queue cleanup failed");
+    },
+    { times: 1 },
+  );
+  await assert.rejects(h.driver.cancelCurrentRun(h.ref), /queue cleanup failed/);
+  await h.driver.archiveSessionIfIdle(h.ref);
+  assert.ok((await h.driver.openSession(h.ref)).archivedAt);
+});
+
+for (const mode of ["steer", "followUp"] as const) {
+  for (const edit of ["reorder", "rejected addition", "Stop during failed revival"]) {
+    await test(`streaming ${mode} preserves accepted queue on ${edit} after archive`, async (t) => {
+      let storage!: JsonCatalogStore;
+      const h = await fixture(
+        t,
+        (m) => response(m, "unused"),
+        undefined,
+        (s) => (storage = s),
+      );
+      const session = h.currentSession();
+      const stream = t.mock.getter(session, "isStreaming", () => true);
+      try {
+        for (const text of ["First", "Second"]) {
+          await h.driver.sendUserMessage(h.ref, { text, deliverAs: mode });
+        }
+        const entries = (await h.driver.openSession(h.ref)).queuedMessages;
+        assert.ok(entries && entries.length === 2);
+        const [first, second] = entries;
+        assert.ok(first && second);
+        await h.driver.archiveSession(h.ref);
+        const before = (await storage.sessions.getSession(h.ref))?.archivedAt;
+        assert.ok(before);
+        const next = edit === "reorder" ? [{ ...second, text: "Edited" }, first] : [first, second];
+        const stopped = edit === "Stop during failed revival";
+        if (edit === "reorder") {
+          await h.driver.replaceQueuedMessages(h.ref, next);
+        } else {
+          let stop: Promise<void> | undefined;
+          if (stopped) t.mock.method(session, "abort", async () => undefined, { times: 1 });
+          t.mock.method(
+            storage.sessions,
+            "setArchivedAtForFile",
+            async () => {
+              if (stopped) stop = h.driver.cancelCurrentRun(h.ref);
+              throw new Error("revival refused");
+            },
+            { times: 1 },
+          );
+          await assert.rejects(
+            h.driver.replaceQueuedMessages(h.ref, [...next, { ...first, id: "new", text: "New" }]),
+            /revival refused/,
+          );
+          await stop;
+        }
+        const visible = await h.driver.openSession(h.ref);
+        assert.equal(visible.archivedAt, before);
+        assert.equal((await storage.sessions.getSession(h.ref))?.archivedAt, before);
+        assert.deepEqual(visible.queuedMessages, stopped ? undefined : next);
+        assert.deepEqual(
+          mode === "steer" ? session.getSteeringMessages() : session.getFollowUpMessages(),
+          stopped ? [] : next.map(({ text }) => text),
+        );
+      } finally {
+        stream.mock.restore();
+      }
+    });
+  }
+}
+
 await test("stop fences queue dispatch until every pending abort finishes", async (t) => {
   const h = await fixture(t, (m) => response(m, "unused"));
   const session = h.currentSession();
