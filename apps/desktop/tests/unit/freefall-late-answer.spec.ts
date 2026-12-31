@@ -374,9 +374,9 @@ test.describe("the Freefall that has the work", () => {
 test.describe("until the next answer", () => {
   test("Setup sees no Ready, no mode and only the permissions Freefall's file gives", async () => {
     const { mac, companion, check } = setUp();
-    // Ready proves the first two when the file says nothing.
+    // Ready proves the first two when the file says nothing. #399 wants two pictures for that.
     mac.readiness = undefined;
-    await check();
+    for (let turn = 0; turn < 2; turn += 1) await check();
     await companion.refreshMode();
     const setup = createScreenSetup({
       companion,
