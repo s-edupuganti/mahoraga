@@ -129,6 +129,8 @@ interface Reading {
   inTexts: { readonly steps: number; readonly targets: number };
   /** How many characters may still be read twice, so that no text takes forever. */
   spare: number;
+  /** For how many heredocs without an end the rest may still be read as their text. */
+  openTexts: number;
 }
 
 interface Heredoc {
@@ -181,6 +183,7 @@ function newReading(source: string): Reading {
     forCalls: { from: [] },
     inTexts: { steps: 0, targets: 0 },
     spare: 20 * source.length,
+    openTexts: 3,
   };
 }
 
@@ -339,8 +342,6 @@ function readInto(
   let commentless = 0;
   /** Whether bash 3 finds no end of a `$(…)`, and refuses the command it stands in. */
   let isRefused = false;
-  /** Whether a heredoc without an end was read. */
-  let isOpen = false;
   /** Whether the last `$(…)` or `(…)` that was read has its end. */
   let isClosed = false;
   /** The command that is read now. */
@@ -592,8 +593,8 @@ function readInto(
       const end = findEnd(heredoc, isInSubstitution);
       if (!end) {
         // Bash takes all the rest for its text, with everything that seems to start further down.
-        if (!isOpen) readBody(text.slice(at), heredoc);
-        isOpen = true;
+        out.openTexts -= 1;
+        if (out.openTexts >= 0) readBody(text.slice(at), heredoc);
         return doubt(at);
       }
       const written = text.slice(at, end[0]);
