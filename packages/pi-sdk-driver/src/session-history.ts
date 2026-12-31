@@ -375,11 +375,11 @@ function historyOf(found: readonly Piece[]): History {
  * note takes its place.
  */
 function sortOut(pieces: readonly Piece[]): Piece[] {
-  const known = new Set<string | undefined>();
+  const known = new Map<string | undefined, SessionEntry>();
   const followedAt = new Map<string, number>();
   for (const [index, piece] of pieces.entries()) {
     if ("lost" in piece || piece.within || piece.entry.type === "session") continue;
-    known.add(piece.entry.id);
+    known.set(piece.entry.id, piece.entry);
     if (piece.entry.parentId) followedAt.set(piece.entry.parentId, index);
   }
   return pieces.flatMap((piece, index): Piece[] => {
@@ -389,8 +389,11 @@ function sortOut(pieces: readonly Piece[]): Piece[] {
     const { id, parentId, timestamp } = entry;
     // In version 1 no entry has an ID, so nobody can name it.
     const isNamed = typeof id === "string" && (typeof parentId === "string" || parentId === null);
-    if (isNamed ? known.has(id) : !known.has(undefined)) return [];
-    const isEntry = isNamed && (parentId === piece.within.id || (followedAt.get(id) ?? -1) > index);
+    const saved = known.get(isNamed ? id : undefined);
+    // Once its note is saved, it stays a note, and in this place.
+    if (isNamed ? saved && !isNote(saved) : !saved) return [];
+    const isEntry =
+      isNamed && !saved && (parentId === piece.within.id || (followedAt.get(id) ?? -1) > index);
     return [{ entry: isEntry ? entry : noteFor(id, NOBODY, false, timestamp), hidden: true }];
   });
 }

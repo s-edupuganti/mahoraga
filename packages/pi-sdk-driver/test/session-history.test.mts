@@ -453,6 +453,26 @@ for (const place of ["alone", "last of a list", "data"] as const) {
   });
 }
 
+await test("a note in place of a part that is unclear stays there once it is saved", async () => {
+  const chat = holding(() => LOOKALIKE, "alone");
+  chat.say("two");
+  const end = chat.whole.indexOf(chat.value) + chat.value.length;
+  writeFileSync(chat.file, `${chat.before}${chat.whole.slice(0, end)}\n${chat.added()}`);
+  const shown = ["one", "one!", LOST, "two", "two!"];
+  const manager = await shows(chat.file, shown);
+  keepUnsavedEntries(manager);
+  // An extension can go on from it.
+  manager.branch(LOOKALIKE.id);
+  manager.appendMessage(user("three"));
+  for (let times = 0; times < 2; times += 1) {
+    const again = await shows(chat.file, ["one", "one!", UNSURE, "three"]);
+    assert.deepEqual(again.getEntries(), manager.getEntries());
+  }
+  // The app ended right behind the note.
+  chat.damage("three", (line) => line.slice(0, 20));
+  await shows(chat.file, shown);
+});
+
 await test("a message right behind a half one is shown, or a line says that it may be missing", async () => {
   // Between the two there was no room for anything, so nothing says that one follows the other.
   const chat = holding(() => ({ list: [1, { a: "b, c: [" }] }), "alone");
