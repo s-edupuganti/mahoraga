@@ -29,10 +29,7 @@ test.skip(process.platform === "win32", "the screen driver is a macOS program");
 const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/built-in-screen-says-why");
 const ALLOWED: BuiltInPermissions = { appControl: "all_apps", screenRecording: "on" };
 const REASON = "the helper's own words for the log";
-const tool = (name: string, args: Readonly<Record<string, unknown>> = {}): ScriptedReply => ({
-  tool: builtInScreenToolName(name),
-  args,
-});
+const tool = (name: string): ScriptedReply => ({ tool: builtInScreenToolName(name), args: {} });
 
 interface App {
   readonly harness: DesktopHarness;
@@ -113,36 +110,6 @@ test("with the built-in driver Freefall is left alone, and quitting ends the dri
   expect(log).toMatch(/ screen-driver\.state status=stopped\n[^]* app\.quit\n$/);
 });
 
-test("a row says which buttons were clicked, also where the driver gives them no name", async () => {
-  test.setTimeout(120_000);
-  await withApp("built-in-named-rows", async ({ window, folder, ask }) => {
-    const batches = [CALCULATOR_CLEARED, CALCULATOR_ADDED];
-    await writeFile(
-      join(folder, "replies"),
-      JSON.stringify([[CALCULATOR_READ], ...batches.map(({ reply }) => reply)]),
-    );
-    await ask(
-      tool("start_session"),
-      tool("get_window_state", CALCULATOR),
-      ...batches.map(({ steps }) => tool("run_steps", { ...CALCULATOR, steps, observe: {} })),
-    );
-    const transcript = window.getByTestId("transcript");
-    await expect(transcript).toContainText("Answer 1.");
-    const named = async () => {
-      await expect(transcript).toContainText("Clicked the button “All Clear”");
-      await expect(transcript).toContainText(
-        "Clicked the button “1”; clicked the button “0”; clicked the button “Add”; clicked the button “2”",
-      );
-      await expect(transcript).not.toContainText("licked a button");
-    };
-    await named();
-    await window.screenshot({ path: join(ARTIFACTS, "named-rows.png") });
-    await createNamedThread(window, "Another thread");
-    await selectSession(window, "Screen thread");
-    await named();
-  });
-});
-
 test("when the driver cannot work, the thread and setup say why in the same words", async () => {
   test.setTimeout(180_000);
   await withApp("built-in-why", async ({ harness, window, folder, ask, macSays }) => {
@@ -221,5 +188,38 @@ test("when the driver cannot work, the thread and setup say why in the same word
       );
       await window.screenshot({ path: join(ARTIFACTS, "held-thread.png") });
     });
+  });
+});
+
+test("a row says which buttons were clicked, also where the driver gives them no name", async () => {
+  test.setTimeout(120_000);
+  await withApp("built-in-named-rows", async ({ window, folder, ask }) => {
+    const batches = [CALCULATOR_CLEARED, CALCULATOR_ADDED];
+    await writeFile(
+      join(folder, "replies"),
+      JSON.stringify([[CALCULATOR_READ], ...batches.map(({ reply }) => reply)]),
+    );
+    await ask(
+      tool("start_session"),
+      { tool: builtInScreenToolName("get_window_state"), args: CALCULATOR },
+      ...batches.map(({ steps }) => ({
+        tool: builtInScreenToolName("run_steps"),
+        args: { ...CALCULATOR, steps, observe: {} },
+      })),
+    );
+    const transcript = window.getByTestId("transcript");
+    await expect(transcript).toContainText("Answer 1.");
+    const named = async () => {
+      await expect(transcript).toContainText("Clicked the button “All Clear”");
+      await expect(transcript).toContainText(
+        "Clicked the button “1”; clicked the button “0”; clicked the button “Add”; clicked the button “2”",
+      );
+      await expect(transcript).not.toContainText("licked a button");
+    };
+    await named();
+    await window.screenshot({ path: join(ARTIFACTS, "named-rows.png") });
+    await createNamedThread(window, "Another thread");
+    await selectSession(window, "Screen thread");
+    await named();
   });
 });
