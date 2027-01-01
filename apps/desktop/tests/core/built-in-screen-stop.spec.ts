@@ -59,7 +59,9 @@ test("Stop ends a batch of the built-in driver, and the thread says that it may 
 
     await send("Click through the form");
     await expect.poll(() => stepsDone(folder), { timeout: 30_000 }).toBeGreaterThan(0);
-    await window.getByRole("button", { name: "Stop run", exact: true }).click();
+    // Mahoraga has shrunk to its small bar by then, so that is where a person presses Stop.
+    const bar = window.getByTestId("screen-bar");
+    await bar.getByRole("button", { name: "Stop", exact: true }).click();
     await expect.poll(() => stillRunning(folder), { timeout: 20_000 }).toEqual([]);
     const batch = transcript.locator(".timeline-tool").nth(1);
     await expect(batch.locator("[data-undo-mark]")).toHaveCount(1);
