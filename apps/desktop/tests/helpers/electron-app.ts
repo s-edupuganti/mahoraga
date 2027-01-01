@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -174,7 +174,7 @@ export async function launchDesktop(
     ...recordVideo,
   });
 
-  return createDesktopHarness(electronApp);
+  return createDesktopHarness(electronApp, userDataDir);
 }
 
 export async function spawnDesktopProcess(
@@ -238,7 +238,7 @@ async function launchDesktopExecutable(
     preload === undefined
       ? await launch([])
       : await launchWithPreload((port) => launch([`--inspect-brk=${port}`]), preload);
-  return createDesktopHarness(electronApp);
+  return createDesktopHarness(electronApp, env.PI_APP_USER_DATA_DIR);
 }
 
 function isPlaceholderElectronPage(page: Page): boolean {
@@ -272,7 +272,10 @@ async function waitForDesktopRendererPage(
   );
 }
 
-function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness {
+function createDesktopHarness(
+  electronApp: ElectronApplication,
+  userDataDir: string | undefined,
+): DesktopHarness {
   let page: Page | undefined;
   const outputTail: string[] = [];
   // Playwright no longer gives it once the app is gone.
@@ -367,8 +370,9 @@ function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness 
         ) {
           throw new Error(
             [
-              "The app did not come to the end of quitting, so its guard ended it. Its log folder has the stacks.",
+              "The app did not come to the end of quitting, so its guard ended it.",
               `Last app output:\n${outputTail.join("\n")}`,
+              await lastLogs(userDataDir),
             ].join("\n"),
           );
         }
@@ -397,11 +401,24 @@ function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness 
           `The app did not finish closing within ${APP_EXIT_TIMEOUT_MS / 1000} s of quitting, so it was killed. The app ${exitState}.`,
           `Processes left in its group:\n${leftovers}`,
           `Last app output:\n${outputTail.join("\n")}`,
+          await lastLogs(userDataDir),
           `What its threads were doing:\n${stacks}`,
         ].join("\n"),
       );
     },
   };
+}
+
+/** The app's own log: it names an error that nothing caught, and how far quitting came. */
+async function lastLogs(userDataDir: string | undefined): Promise<string> {
+  if (!userDataDir) return "(its log folder is not known)";
+  const folder = join(userDataDir, "logs");
+  const names = (await readdir(folder).catch(() => [])).sort().slice(-2);
+  const ends = names.map(async (name) => {
+    const text = await readFile(join(folder, name), "utf8");
+    return `${name}:\n${text.split("\nBinary Images:")[0]!.split("\n").slice(-200).join("\n")}`;
+  });
+  return `Its own logs:\n${(await Promise.all(ends)).join("\n")}`;
 }
 
 /** The stacks of an app that does not end: the only thing that says what it waits for. */

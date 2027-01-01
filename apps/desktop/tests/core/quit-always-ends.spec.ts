@@ -57,6 +57,11 @@ const HOLDS: Readonly<Record<string, { readonly code: string; readonly log: RegE
     code: `app.once("before-quit", () => setImmediate(() => ${STAND_STILL}));`,
     log: /app\.quit-asked\n[^\n]*app\.did-not-end saved=false\n$/,
   },
+  "an error that nothing catches comes up while it saves": {
+    code: `app.once("before-quit", () =>
+      setTimeout(() => { throw new Error("late error of the test"); }, 0));`,
+    log: new RegExp(`origin=uncaughtException .*late error[^]*app\\.quit-saved[^]*${ENDED}`),
+  },
   "a page refuses to go": {
     code: `app.on("browser-window-created", (_event, { webContents }) =>
       webContents.once("dom-ready", () => webContents.executeJavaScript(
@@ -75,7 +80,7 @@ const HOLDS: Readonly<Record<string, { readonly code: string; readonly log: RegE
         for (const name of ["open", "writeFile", "rename", "rm", "unlink"]) files[name] = never;
         require("node:module").syncBuiltinESMExports();
       });`,
-    log: new RegExp(`app\\.quit-late step=state\\n[^]*${ENDED}`),
+    log: new RegExp(`app\\.quit-late step=state[^]*${ENDED}`),
   },
   "a program, a connection, a folder that is watched and a thread are still at work": {
     code: `const { spawn } = require("node:child_process");

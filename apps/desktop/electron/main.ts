@@ -1561,7 +1561,14 @@ app.on("quit", () => {
 });
 
 app.on("before-quit", (event) => {
-  everythingIsSaved ??= guardQuit();
+  if (!everythingIsSaved) {
+    everythingIsSaved = guardQuit();
+    // Electron would show it in a box, and no code of the app, no limit either, goes on until
+    // someone closes that. The log has the error already.
+    process.on("uncaughtException", (error) =>
+      console.error("[main] uncaught error while quitting", error),
+    );
+  }
   freefallCompanion?.stop();
   stopNotifications?.();
   stopNotifications = undefined;
@@ -1582,70 +1589,65 @@ app.on("before-quit", (event) => {
   // A second quit request during the flush waits for the one already running.
   if (quitFlush === "flushing") return;
   quitFlush = "flushing";
-  const quittingStore = store;
-  const from = performance.now();
-  // What the app is at, for the log: it names what took too long.
-  let step = "drafts";
-  const sayLate = () => {
-    if (quitFlush !== "done") writeLog("app.quit-late", { step });
-  };
   writeLog("app.quit-asked");
-  const shellsEnd = endShellsThatStay(QUIT_STOP_TIMEOUT_MS);
-  // Renderers send their debounced drafts first so the store flush below includes them.
-  const flush = composerDraftFlusher
-    .flush(windowOwner.allWindows())
-    .then(() => {
-      step = "messages";
-      return quittingStore.stopSending();
-    })
-    .then(() => {
-      step = "runs";
-      return Promise.race([
-        quittingStore.stopRuns(),
-        new Promise<void>((resolve) => setTimeout(resolve, QUIT_STOP_TIMEOUT_MS)).then(() => {
-          if (step === "runs") sayLate();
-        }),
-      ]);
-    })
-    // Not before: a run that loses its screen driver goes on, and asks its model what to do.
-    .finally(() => builtInScreenDriver?.stop())
-    .then(() => {
-      step = "state";
-      return Promise.all([
-        quittingStore.flushPersistence(),
-        extensionViewOwner?.dispose(),
-        shellsEnd,
-      ]);
-    })
-    .catch((error: unknown) => {
-      console.error("pi-gui: persistence flush failed during quit:", error);
-    });
-  // Never let a hung flush block quit forever — quit after a bounded wait.
-  const flushDeadline = new Promise<void>((resolve) => {
-    setTimeout(() => {
-      console.warn("pi-gui: persistence flush timed out during quit; quitting anyway.");
-      sayLate();
-      resolve();
-    }, QUIT_FLUSH_TIMEOUT_MS);
-  });
-  void Promise.race([flush, flushDeadline])
-    .then(() => {
-      step = "leases";
-      return Promise.race([
-        quittingStore.releaseSessionLeases(),
-        new Promise<void>((resolve) => setTimeout(resolve, QUIT_LEASE_TIMEOUT_MS)).then(sayLate),
-      ]);
-    })
+  void saveBeforeQuit(store)
     .finally(() => {
       quitFlush = "done";
-      writeLog("app.quit-saved", { ms: Math.round(performance.now() - from) });
       everythingIsSaved?.();
       app.quit();
     })
     .catch((error: unknown) => {
-      console.error("[main] Quit after persistence flush failed", error);
+      console.error("[main] Saving before the quit failed", error);
     });
 });
+
+/** Ends what runs and saves everything, within limits. One step that fails or hangs skips no other. */
+async function saveBeforeQuit(quittingStore: DesktopAppStore): Promise<void> {
+  const from = performance.now();
+  // What the app is at, for the log: it names what took too long.
+  const current = new Set<string>();
+  const step = async (name: string, work: () => unknown) => {
+    current.add(name);
+    try {
+      await work();
+    } catch (error) {
+      console.error(`[main] quitting: ${name} failed`, error);
+      writeLog("app.error", { from: "quit", step: name, error: describeError(error) });
+    }
+    current.delete(name);
+  };
+  const within = (limitMs: number, work: Promise<unknown>, isLate?: () => void) => {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        writeLog("app.quit-late", { step: [...current].join(",") });
+        isLate?.();
+        resolve();
+      }, limitMs);
+    });
+    return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+  };
+  const shellsEnd = endShellsThatStay(QUIT_STOP_TIMEOUT_MS);
+  const save = async () => {
+    // Renderers send their debounced drafts first so the store flush below includes them.
+    await step("drafts", () => composerDraftFlusher.flush(windowOwner.allWindows()));
+    await step("messages", () => quittingStore.stopSending());
+    await step("runs", () => within(QUIT_STOP_TIMEOUT_MS, quittingStore.stopRuns()));
+    // Not before: a run that loses its screen driver goes on, and asks its model what to do.
+    await step("screen-driver", () => builtInScreenDriver?.stop());
+    await Promise.all([
+      step("state", () => quittingStore.flushPersistence()),
+      step("extensions", () => extensionViewOwner?.dispose()),
+      step("shells", () => shellsEnd),
+    ]);
+  };
+  // Never let a hung flush block quit forever — quit after a bounded wait.
+  await within(QUIT_FLUSH_TIMEOUT_MS, save(), () =>
+    console.warn("pi-gui: persistence flush timed out during quit; quitting anyway."),
+  );
+  await step("leases", () => within(QUIT_LEASE_TIMEOUT_MS, quittingStore.releaseSessionLeases()));
+  writeLog("app.quit-saved", { ms: Math.round(performance.now() - from) });
+}
 
 function resolveInitialWorkspacePaths(): readonly string[] {
   const raw = process.env.PI_APP_INITIAL_WORKSPACES;
