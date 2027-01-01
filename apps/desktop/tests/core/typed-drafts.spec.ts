@@ -244,7 +244,8 @@ async function kill(harness: DesktopHarness): Promise<void> {
 
 test("the first message of a new thread comes back once, and nothing of it stays once it is sent", async () => {
   test.setTimeout(120_000);
-  const { open, kept, neverAnswers } = await mac("first-folder", "second-folder");
+  const { folders, open, kept, neverAnswers } = await mac("first-folder", "second-folder");
+  for (const folder of folders) await initGitRepo(folder);
   // It has arrived when the model is asked, however long the answer takes.
   neverAnswers();
   const outside = await makeWorkspace("outside");
@@ -364,12 +365,13 @@ test("a draft is saved while an answer is streaming", async () => {
 });
 
 test("a first message whose thread cannot be started stays, and says why", async () => {
-  const { open, drafts } = await mac("no-repository");
+  const { folders, open, drafts } = await mac("no-commit");
+  await initGitRepo(folders[0]!);
   const harness = await open();
   try {
     const window = await harness.firstWindow();
     await openNewThread(window);
-    // This folder has no Git, which a worktree needs.
+    // Nothing is committed in this folder yet, and a worktree needs a commit to start from.
     await window.getByRole("button", { name: "Worktree", exact: true }).click();
     await fresh(window).fill("Not to be lost");
     await window.getByRole("button", { name: "Start thread" }).click();
@@ -928,7 +930,8 @@ test("a message that could not be saved stays when the page goes on, and is save
 for (const text of ["Look at this", ""])
   test(`clearing a message whose pictures cannot be read ends the matter: ${text ? "with" : "without"} words`, async () => {
     test.setTimeout(90_000);
-    const { open, kept, drafts, inDraft } = await mac("unreadable");
+    const { folders, open, kept, drafts, inDraft } = await mac("unreadable");
+    await initGitRepo(folders[0]!);
     const problem = "The pictures and files that were here could not be read.";
     let harness = await open();
     try {
@@ -1057,6 +1060,7 @@ test("folders of one name, inside each other or by a link have a message each", 
   const inner = join(outer, "same");
   const other = join(await makeWorkspace("elsewhere"), "same");
   for (const folder of [inner, other]) await mkdir(folder);
+  for (const folder of [outer, other]) await initGitRepo(folder);
   // The app knows a folder by where it really is, so this is no fourth one.
   await symlink(other, join(links, "same"));
   const all = [outer, inner, other, join(links, "same")];

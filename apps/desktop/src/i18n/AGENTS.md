@@ -98,7 +98,8 @@ language the app is showing. Pass `locale` from `useTranslation()` to `Intl`.
 ## Coverage
 
 - Translated: Settings (every section and the Settings navigation) and the shell
-  around it (`src/app/secondary-surface.tsx`).
+  around it (`src/app/secondary-surface.tsx`). Of New thread only its title, the hint in
+  the box and the examples.
 - Still English: every other renderer surface, and the Electron main process (native
   menus, dialogs, OS notifications). The preference lives in renderer `localStorage`,
   which the main process cannot read, so main needs its own locale channel.

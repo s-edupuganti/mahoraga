@@ -8,13 +8,16 @@ import {
 } from "react";
 import type { RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
 import type { ExtensionFlagValues } from "@pi-gui/session-driver";
-import type {
-  ComposerAttachment,
-  NewThreadEnvironment,
-  WorkspaceRecord,
+import {
+  effectivePermissionLevel,
+  type ComposerAttachment,
+  type DesktopAppState,
+  type NewThreadEnvironment,
+  type WorkspaceRecord,
 } from "../../../contracts/desktop-state";
 import type { MentionOption } from "../conversation/hooks/use-mention-menu";
 import appIconUrl from "../../../resources/icon.svg";
+import { useTranslation } from "../../i18n";
 import { ArrowUpIcon, PlusIcon } from "../../ui/icons";
 import {
   MODEL_OPTIONS_EMPTY_TITLE,
@@ -34,6 +37,7 @@ import type {
 } from "../settings/model-onboarding";
 import { ModelSelector } from "../conversation/model-selector";
 import { ExtensionFlagsSelector } from "./extension-flags-selector";
+import { NewThreadExamples } from "./new-thread-examples";
 
 interface NewThreadViewProps {
   readonly workspaces: readonly WorkspaceRecord[];
@@ -41,7 +45,8 @@ interface NewThreadViewProps {
   /** The folder this was written for is not open any more, and no other was picked yet. */
   readonly folderGone: boolean;
   readonly runtime?: RuntimeSnapshot;
-  readonly environment: NewThreadEnvironment;
+  /** Undefined in a folder without Git, where there is nothing to choose. */
+  readonly environment: NewThreadEnvironment | undefined;
   readonly prompt: string;
   readonly attachments: readonly ComposerAttachment[];
   readonly lastError?: string;
@@ -69,7 +74,8 @@ interface NewThreadViewProps {
   readonly onSetThinking: (level: string) => void;
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
-  readonly levelState: PermissionLevelState;
+  /** All open folders with their threads, and the level. */
+  readonly state: PermissionLevelState & Pick<DesktopAppState, "workspaces">;
   readonly onOpenSettings: (section: ModelOnboardingSettingsSection) => void;
   readonly onComposerKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onComposerPaste: (event: ClipboardEvent<HTMLDivElement>) => void;
@@ -120,7 +126,7 @@ export function NewThreadView({
   onSetThinking,
   extensionFlags,
   onSetExtensionFlag,
-  levelState,
+  state,
   onOpenSettings,
   onComposerKeyDown,
   onComposerPaste,
@@ -134,7 +140,10 @@ export function NewThreadView({
   onRemoveAttachment,
   onSubmit,
 }: NewThreadViewProps) {
+  const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Archived threads and those in worktrees are among them too.
+  const hasNoThread = state.workspaces.every(({ sessions }) => sessions.length === 0);
   const workspace = workspaces.find((entry) => entry.id === selectedWorkspaceId);
 
   useEffect(() => {
@@ -170,8 +179,8 @@ export function NewThreadView({
           <div className="new-thread__logo" data-testid="new-thread-logo">
             <img src={appIconUrl} alt="" />
           </div>
-          <div className="new-thread__eyebrow">New thread</div>
-          <h1 className="new-thread__title">Let&apos;s build</h1>
+          <div className="new-thread__eyebrow">{t("newThread.label")}</div>
+          <h1 className="new-thread__title">{t("newThread.title")}</h1>
           <label className="new-thread__workspace-picker">
             <span className="sr-only">Workspace</span>
             <select
@@ -200,7 +209,7 @@ export function NewThreadView({
                 folderGone &&
                   "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
                 lastError,
-                levelNotSaved(levelState),
+                levelNotSaved(state),
               ]
                 .filter(Boolean)
                 .join(" ")}
@@ -243,7 +252,7 @@ export function NewThreadView({
               textareaLabel="New thread prompt"
               textareaTestId="new-thread-composer"
               textareaClassName="new-thread__textarea"
-              textareaPlaceholder="Ask Mahoraga anything, use / for commands and skills"
+              textareaPlaceholder={t("newThread.placeholder")}
               footer={
                 <NewThreadComposerFooter
                   runtime={runtime}
@@ -252,7 +261,7 @@ export function NewThreadView({
                   modelId={modelId}
                   thinkingLevel={thinkingLevel}
                   modelOnboarding={modelOnboarding}
-                  levelState={levelState}
+                  levelState={state}
                   hasContent={!folderGone && Boolean(prompt.trim() || attachments.length > 0)}
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
@@ -267,6 +276,17 @@ export function NewThreadView({
             />
           </div>
         </div>
+
+        {hasNoThread ? (
+          <NewThreadExamples
+            level={effectivePermissionLevel(state)}
+            away={prompt !== "" || attachments.length > 0}
+            onPick={(text) => {
+              onChangePrompt(text);
+              composerRef.current?.focus();
+            }}
+          />
+        ) : null}
       </div>
     </section>
   );
@@ -274,7 +294,7 @@ export function NewThreadView({
 
 interface NewThreadComposerFooterProps {
   readonly runtime?: RuntimeSnapshot;
-  readonly environment: NewThreadEnvironment;
+  readonly environment: NewThreadEnvironment | undefined;
   readonly provider: string | undefined;
   readonly modelId: string | undefined;
   readonly thinkingLevel: string | undefined;
@@ -315,23 +335,27 @@ function NewThreadComposerFooter({
       <div className="composer__footer">
         <div className="composer__footer-row">
           <div className="composer__hint new-thread__hint">
-            <div className="new-thread__environment-group">
-              <button
-                className={`new-thread__environment ${environment === "local" ? "new-thread__environment--active" : ""}`}
-                type="button"
-                onClick={() => onSelectEnvironment("local")}
-              >
-                <span>Local</span>
-              </button>
-              <button
-                className={`new-thread__environment ${environment === "worktree" ? "new-thread__environment--active" : ""}`}
-                type="button"
-                onClick={() => onSelectEnvironment("worktree")}
-              >
-                <span>Worktree</span>
-              </button>
-            </div>
-            <span className="new-thread__hint-separator">·</span>
+            {environment ? (
+              <>
+                <div className="new-thread__environment-group">
+                  <button
+                    className={`new-thread__environment ${environment === "local" ? "new-thread__environment--active" : ""}`}
+                    type="button"
+                    onClick={() => onSelectEnvironment("local")}
+                  >
+                    <span>Local</span>
+                  </button>
+                  <button
+                    className={`new-thread__environment ${environment === "worktree" ? "new-thread__environment--active" : ""}`}
+                    type="button"
+                    onClick={() => onSelectEnvironment("worktree")}
+                  >
+                    <span>Worktree</span>
+                  </button>
+                </div>
+                <span className="new-thread__hint-separator">·</span>
+              </>
+            ) : null}
             <ModelSelector
               runtime={runtime}
               provider={provider}

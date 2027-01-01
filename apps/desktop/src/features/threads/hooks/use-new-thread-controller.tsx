@@ -121,6 +121,14 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     rootWorkspaceId !== "" &&
     rootWorkspaceOptions.length > 0 &&
     !rootWorkspaceOptions.some((entry) => entry.id === rootWorkspaceId);
+  /** Main lists worktrees, be it none, for every open folder but these. */
+  const isWithoutGit = useCallback(
+    (id: string) =>
+      snapshot !== null &&
+      snapshot.worktreesByWorkspace[id] === undefined &&
+      snapshot.workspaces.some((entry) => entry.id === id),
+    [snapshot],
+  );
   const runtime = snapshot ? getEffectiveModelRuntime(snapshot, workspace) : undefined;
   const defaultEnabled = buildModelOptions(runtime).some(
     (m) =>
@@ -423,7 +431,8 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     const { draftId, isKept } = draft.start();
     const input: StartThreadInput = {
       rootWorkspaceId,
-      environment,
+      // The choice of another folder is kept for it, but it is not shown here.
+      environment: isWithoutGit(rootWorkspaceId) ? "local" : environment,
       prompt,
       attachments,
       provider: resolvedProvider,
@@ -462,6 +471,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     draft,
     extensionFlags,
     folderGone,
+    isWithoutGit,
     modelOnboarding.requiresModelSelection,
     resolvedModelId,
     resolvedProvider,
@@ -590,6 +600,11 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     previousActiveViewRef.current = snapshot.activeView;
   }, [bringBackDraft, selectedWorkspace?.id, setPage, snapshot]);
 
+  /** Undefined where a thread can only start in the folder itself. */
+  const offeredEnvironment = isWithoutGit(rootWorkspaceId || (workspace?.id ?? ""))
+    ? undefined
+    : environment;
+
   return useMemo(
     () => ({
       composerRef,
@@ -597,7 +612,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       runtime,
       rootWorkspaceId,
       folderGone,
-      environment,
+      environment: offeredEnvironment,
       prompt,
       attachments,
       composerError,
@@ -631,7 +646,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       runtime,
       rootWorkspaceId,
       folderGone,
-      environment,
+      offeredEnvironment,
       prompt,
       attachments,
       composerError,
