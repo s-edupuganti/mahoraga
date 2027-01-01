@@ -59,13 +59,13 @@ test("queues follow-ups with Enter and steers the current run with Cmd+Enter", a
       .toBe("running");
 
     const composer = window.getByTestId("composer");
-    const sendButton = window.getByTestId("send");
-    await expect(sendButton).toHaveAttribute("aria-label", "Stop run");
+    const stopButton = window.getByTestId("stop");
+    await expect(stopButton).toBeVisible();
 
     await composer.fill("After the current run fully finishes, reply with exactly FOLLOW_UP_DONE.");
-    await expect(sendButton).toHaveAttribute("aria-label", "Send message");
+    await expect(stopButton).toBeVisible();
     await composer.press("Enter");
-    await expect(sendButton).toHaveAttribute("aria-label", "Stop run");
+    await expect(stopButton).toBeVisible();
     await expect(
       window.getByTestId("queued-composer-message").filter({ hasText: "FOLLOW_UP_DONE" }),
     ).toHaveCount(1);
@@ -74,7 +74,7 @@ test("queues follow-ups with Enter and steers the current run with Cmd+Enter", a
     await composer.fill(
       "Change your pending final answer for the current run to exactly STEER_DONE.",
     );
-    await expect(sendButton).toHaveAttribute("aria-label", "Send message");
+    await expect(stopButton).toBeVisible();
     await composer.press(desktopShortcut("Enter"));
     await expect(
       window.getByTestId("queued-composer-message").filter({ hasText: "STEER_DONE" }),

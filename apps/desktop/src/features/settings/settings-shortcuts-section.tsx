@@ -48,6 +48,7 @@ const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { titleKey: "settings.shortcuts.send", modifiers: [], key: "Enter" },
       { titleKey: "settings.shortcuts.steer", modifiers: ["Mod"], key: "Enter" },
       { titleKey: "settings.shortcuts.newLine", modifiers: ["Shift"], key: "Enter" },
+      { titleKey: "settings.shortcuts.stop", modifiers: ["Mod"], key: "." },
     ],
   },
   {

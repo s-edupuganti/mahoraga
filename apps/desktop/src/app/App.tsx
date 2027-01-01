@@ -17,7 +17,7 @@ import { useDesktopCommands } from "./use-desktop-commands";
 import { useTimelineViewport } from "../features/conversation/hooks/use-timeline-viewport";
 import { useTimelineRows } from "../features/conversation/hooks/use-timeline-rows";
 import { useTurnChanges } from "../features/conversation/hooks/use-turn-changes";
-import { restoreTopmostDialogFocus } from "../ui/dialog-focus";
+import { focusUnderWindows, restoreTopmostDialogFocus } from "../ui/dialog-focus";
 import { ComposerPanel } from "../features/conversation/composer-panel";
 import { DiffPanel } from "../features/workbench/diff-panel";
 import type { DiffPanelFileRequest } from "../features/workbench/diff-panel-types";
@@ -207,7 +207,6 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     modelId: resolvedSessionModelId,
   });
   const queuedComposerMessages = snapshot?.queuedComposerMessages ?? [];
-  const editingQueuedMessageId = snapshot?.editingQueuedMessageId;
   const selectedSessionKey =
     selectedWorkspace && selectedSession ? `${selectedWorkspace.id}:${selectedSession.id}` : "";
   const workbenchTarget = useMemo(
@@ -379,14 +378,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
       selectThreadRef.current({ workspaceId: entry.workspaceId, sessionId: entry.session.id }),
   });
   const threadShortcutOrderRef = useRef<readonly ThreadListEntry[] | null>(null);
-  const focusComposer = () => {
-    window.requestAnimationFrame(() => {
-      if (restoreTopmostDialogFocus()) {
-        return;
-      }
-      composerRef.current?.focus();
-    });
-  };
+  const focusComposer = () => focusUnderWindows(composerRef);
   const handleViewFileInDiff = useCallback((path: string) => {
     const workspace = selectedWorkspaceRef.current;
     if (!workspace) return;
@@ -580,6 +572,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
   const {
     composerAttachments,
     submitComposerDraft,
+    boxMessage,
     stopTarget,
     stopCurrentRun,
     handlePickAttachments,
@@ -605,6 +598,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     flushComposerDraft,
     composerRef,
     requiresModelSelection: selectedSessionModelOnboarding.requiresModelSelection,
+    jumpToLatest: viewport.jumpToLatest,
     openTreeModal,
     handleMentionKeyDown: mentionMenu.handleMentionKeyDown,
     handleSlashKeyDown: slashMenu.handleSlashKeyDown,
@@ -726,6 +720,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     selectedToolId,
     extensionViews: extensionViews.views,
     openNewThread: newThread.openSurface,
+    focusComposer,
     openSettings,
     openSkills,
     openExtensions,
@@ -1067,6 +1062,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 runtime={newThread.runtime}
                 environment={newThread.environment}
                 prompt={newThread.prompt}
+                boxMessage={newThread.message}
                 attachments={newThread.attachments}
                 lastError={newThread.composerError}
                 provider={newThread.resolvedProvider}
@@ -1176,8 +1172,9 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 attachments={composerAttachments}
                 waitingAttachments={snapshot.waitingAttachments}
                 queuedMessages={queuedComposerMessages}
-                editingQueuedMessageId={editingQueuedMessageId}
+                editingQueuedMessageId={snapshot.editingQueuedMessageId}
                 composerDraft={composerDraft}
+                boxMessage={boxMessage}
                 composerRef={composerRef}
                 runtime={selectedModelRuntime}
                 usage={

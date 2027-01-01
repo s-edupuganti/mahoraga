@@ -389,6 +389,7 @@ export const en = {
   "settings.shortcuts.send": "Send message, or queue it during a run",
   "settings.shortcuts.steer": "Steer the running agent",
   "settings.shortcuts.newLine": "New line",
+  "settings.shortcuts.stop": "Stop the running agent",
   "settings.shortcuts.toggleTerminal": "Toggle terminal",
   "settings.shortcuts.newTerminalTab": "New terminal tab",
   "settings.shortcuts.toggleReview": "Toggle review",
