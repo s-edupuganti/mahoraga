@@ -157,11 +157,12 @@ export function TreeModal({
     [currentId, expandedIds, searchTokens, tree],
   );
   // Until a person chooses, it is where the thread is now, or what was searched for. Never just the
-  // first row: that is the very start, and going there leaves the whole conversation.
+  // first row: that is the very start, or only on the way to what was searched for.
   const selectedRow =
     displayRows.find((row) => row.node.id === chosenId) ??
-    displayRows.find((row) => row.node.id === currentId) ??
-    (searching ? displayRows.find((row) => matchesTreeSearch(row.node, searchTokens)) : undefined);
+    displayRows.find((row) =>
+      searching ? matchesTreeSearch(row.node, searchTokens) : row.node.id === currentId,
+    );
   const selectedId = selectedRow?.node.id ?? "";
   const currentSelected = selectedId !== "" && selectedId === currentId;
 
@@ -360,6 +361,8 @@ export function TreeModal({
                 onChange={(event) => {
                   cancelAutoScroll();
                   setSearch(event.target.value);
+                  // It was chosen among other rows.
+                  setChosenId(undefined);
                 }}
               />
               <div className="tree-modal__meta">

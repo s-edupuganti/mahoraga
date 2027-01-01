@@ -181,6 +181,27 @@ test("the history window opens where the thread is, and choosing nothing changes
   await isAt("assistant: Answer to 4");
 });
 
+test("a search chooses what matches, not the way there, unless a row is pressed after it", async () => {
+  await switchTo("Answer to 1");
+  await openHistory();
+  const search = window.getByTestId("tree-modal-search");
+  // The way there begins where the thread is now, and that stays in view.
+  await search.fill("answer to 3");
+  await expect(rows().filter({ hasText: "← current" })).toBeVisible();
+  await expect(chosen()).toContainText("assistant: Answer to 3");
+  await expect(button("Continue")).toBeEnabled();
+
+  await rows().filter({ hasText: "Question 2" }).click();
+  await expect(chosen()).toContainText("user: Question 2");
+  await search.fill("answer to 2");
+  await expect(rows().filter({ hasText: "Question 2" })).toBeVisible();
+  await expect(chosen()).toContainText("assistant: Answer to 2");
+  await search.press("Enter");
+  await button("Switch branch").click();
+  await expect(historyWindow()).toHaveCount(0);
+  await shows(upTo(2));
+});
+
 test("an answer without a word is where the thread is, and its question can be asked anew", async () => {
   await composer().fill("No number");
   await composer().press("Enter");
