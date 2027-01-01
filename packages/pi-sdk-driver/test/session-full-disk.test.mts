@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import fs, { readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
@@ -385,6 +385,25 @@ await test("a thread whose file is gone says so, without a path", async (t) => {
   const gone = { message: "This chat cannot be opened, because its file is gone." };
   await assert.rejects(driver.getTranscript(ref), gone);
   await assert.rejects(say(driver, ref, "two"), gone);
+  // With its whole folder there is no place for its lock either.
+  rmSync(dirname(file), { recursive: true });
+  await assert.rejects(driver.getTranscript(ref), gone);
+  await assert.rejects(say(driver, ref, "two"), gone);
+});
+
+await test("a thread whose folder may not be changed says so, without a path", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("Uses its rights");
+  const { driver, ref, file } = await fixture(t);
+  await say(driver, ref, "one");
+  await driver.closeSession(ref);
+  chmodSync(dirname(file), 0o500);
+  t.after(() => chmodSync(dirname(file), 0o700));
+  await assert.rejects(say(driver, ref, "two"), {
+    message: "This chat cannot go on, because its file may not be changed. Nothing in it was lost.",
+  });
+  chmodSync(dirname(file), 0o700);
+  await say(driver, ref, "two");
+  assert.deepEqual(await shown(driver, ref), ["one", "one!", "two", "two!"]);
 });
 
 await test("what waits is saved while the app quits, though its leases are gone by then", async (t) => {

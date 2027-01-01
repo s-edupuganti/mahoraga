@@ -1495,7 +1495,10 @@ export class DesktopAppStore {
     if (activeView === "threads") {
       this.markSelectedSessionViewedIfVisible();
     }
-    await this.persistUiState();
+    // A page opens also on a full disk. What is written there tells when it is not saved.
+    await this.persistUiState().catch((error: unknown) => {
+      console.error("[app-store] persistUiState failed", error);
+    });
     return this.emit();
   }
 

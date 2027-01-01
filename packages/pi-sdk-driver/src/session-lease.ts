@@ -4,6 +4,7 @@ import { link, open, readFile, rm, stat, utimes } from "node:fs/promises";
 import { hostname } from "node:os";
 import { writeJsonFileAtomic } from "@pi-gui/catalogs/node/atomic-write";
 import { isMissingFileError } from "@pi-gui/catalogs/node";
+import { cannotGoOn } from "./disk-errors.js";
 
 /**
  * Single-writer lease convention for pi session files.
@@ -250,10 +251,21 @@ const LEASE_SETTLE_MS = 3_000;
  * ours, or provably dead; reports the holder when a live foreign lease exists.
  * Creation is exclusive and taking over a dead lease is serialized by a
  * `.takeover` guard file, so two processes can never both win. Filesystem
- * failures throw: a caller that cannot hold the lease must not bind a
- * writable runtime.
+ * failures throw, in plain words: a caller that cannot hold the lease must not
+ * bind a writable runtime.
  */
 export async function acquireLeaseFile(
+  leasePath: string,
+  opts: LeaseStalenessOptions,
+): Promise<LeaseAcquireResult> {
+  try {
+    return await claimLeaseFile(leasePath, opts);
+  } catch (error) {
+    throw cannotGoOn(error);
+  }
+}
+
+async function claimLeaseFile(
   leasePath: string,
   opts: LeaseStalenessOptions,
 ): Promise<LeaseAcquireResult> {
