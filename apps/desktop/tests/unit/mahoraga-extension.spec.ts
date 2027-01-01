@@ -16,6 +16,10 @@ import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { fileChange } from "../../electron/mahoraga/file-change";
 import {
   BATCH_DONE,
+  CALCULATOR,
+  CALCULATOR_ADDED,
+  CALCULATOR_CLEARED,
+  CALCULATOR_READ,
   CHROME_READ,
   CHROME_WINDOWS,
   DOCUMENT_READ,
@@ -113,6 +117,7 @@ async function load(
     setLevel: app.setLevel,
     stops: app.stops,
     otherThread: () => load(level, tools, app),
+    startAgent: () => handlers.get("agent_start")?.({ type: "agent_start" }, ctx(true)),
     endRun: () => handlers.get("agent_settled")?.({ type: "agent_settled" }, ctx(true)),
     setAnswer: (next: boolean | Promise<boolean>) => {
       answer = next;
@@ -652,6 +657,61 @@ test("names survive a batch and a read of only the changes", async () => {
   expect(await asked("s00000002:11", ["get_window_state", since, wholeAgain])).toContain(
     "the button “Count up”",
   );
+});
+
+test("the question names a button after the rows of its window got other numbers", async () => {
+  const h = await load("look");
+  await h.result(builtIn("get_window_state"), CALCULATOR, CALCULATOR_READ);
+  const { steps, reply } = CALCULATOR_CLEARED;
+  await h.result(builtIn("run_steps"), { ...CALCULATOR, steps, observe: {} }, reply);
+  await h.call(builtIn("click"), { ...CALCULATOR, element_token: "s00000002:14" });
+  expect(h.asked[0]).toContain("Click the button “1” in a window Mahoraga cannot name.");
+});
+
+test("a finished built-in step carries what its elements were called when it ran", async () => {
+  const h = await load("drive");
+  const one = { role: "button", name: "1" };
+  const step = async (
+    tool: string,
+    input: Record<string, unknown>,
+    text: string | readonly string[],
+  ) => {
+    await h.call(builtIn(tool), { ...CALCULATOR, ...input });
+    return h.result(builtIn(tool), { ...CALCULATOR, ...input }, text);
+  };
+  expect(await step("get_window_state", {}, CALCULATOR_READ)).toBeUndefined();
+  const click = { element_token: "s00000001:15" };
+  expect(await step("click", click, "ok")).toEqual({
+    details: { server: "freefall", screenElements: { "s00000001:15": one } },
+  });
+  expect(await h.result(builtIn("click"), click, "ok")).toBeUndefined();
+  expect(await step("click", { element_token: "s00000009:15" }, "ok")).toBeUndefined();
+  expect(
+    await step("run_steps", { steps: CALCULATOR_CLEARED.steps }, CALCULATOR_CLEARED.reply),
+  ).toEqual({
+    details: {
+      server: "freefall",
+      screenElements: { "s00000001:4": { role: "button", name: "All Clear" } },
+    },
+  });
+  expect(
+    await step("run_steps", { steps: CALCULATOR_ADDED.steps }, CALCULATOR_ADDED.reply),
+  ).toEqual({
+    details: {
+      server: "freefall",
+      screenElements: {
+        "s00000002:14": one,
+        "s00000002:19": { role: "button", name: "0" },
+        "s00000002:17": { role: "button", name: "Add" },
+        "s00000002:15": { role: "button", name: "2" },
+        "s00000002:21": { role: "button", name: "Equals" },
+      },
+    },
+  });
+
+  await h.call(builtIn("click"), { ...CALCULATOR, element_token: "s00000003:15" });
+  h.startAgent();
+  expect(await h.result(builtIn("click"), CALCULATOR, "ok")).toBeUndefined();
 });
 
 test("every snapshot a result calls invalidated is forgotten", async () => {
