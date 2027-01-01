@@ -14,6 +14,8 @@ import { truncate } from "./tool-labels";
 export interface ScreenElement {
   readonly role: string;
   readonly name: string | undefined;
+  /** Its name cannot be told from the line it stands on, as when it goes on in the next one. */
+  readonly unreadable?: true;
 }
 
 export interface ScreenWindow {
@@ -31,26 +33,34 @@ export interface ScreenNames {
   ) => (ScreenElement & { readonly pid: number; readonly windowId: number }) | undefined;
 }
 
-const TEXT_LIMIT = 600;
-const BATCH_TEXT_LIMIT = 200;
-const BATCH_LIMIT = 1_200;
+/** What a question says will happen, and the exact step it is about where that is text of its own. */
+export interface AskedStep {
+  readonly words: string;
+  readonly step?: string;
+}
+
 const NAME_LIMIT = 80;
 
 function screenName(name: string | undefined): string {
   return truncate((name ?? "").replace(/[“”]/g, '"'), NAME_LIMIT);
 }
 
+const ROW_NAME = /^ (?:"(.*?)"(?= = | \[| \(|$)|\((.*?)\)(?= = | \[|$))/;
+/** The driver writes a description after the value, so a value it may stand behind is not one. */
+const ROW_WITHOUT_NAME = /^(?: = "(?!.*" \().*")?(?: \[|$)/;
+
 export function readElementRow(
   line: string,
 ): (ScreenElement & { readonly row: number }) | undefined {
-  const [, row, role, name, description] =
-    /^\s*- \[(\d+)\] AX(\w+)(?: "(.*?)"(?= = | \[| \(|$)| \((.*?)\)(?= = | \[|$))?/.exec(line) ??
-    [];
+  const [, row, role, rest = ""] = /^\s*- \[(\d+)\] AX(\w+)([^]*)$/.exec(line) ?? [];
   if (row === undefined || role === undefined) return undefined;
+  const [, name, description] = ROW_NAME.exec(rest) ?? [];
+  const shown = screenName(name ?? description) || undefined;
   return {
     row: Number(row),
     role: roleWords(role),
-    name: screenName(name ?? description) || undefined,
+    name: shown,
+    ...(shown || name === "" || ROW_WITHOUT_NAME.test(rest) ? {} : { unreadable: true }),
   };
 }
 
@@ -89,15 +99,12 @@ function plain(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-function quoted(value: unknown, limit: number): string {
-  if (!given(value)) return "something the call does not give";
-  const text = plain(value);
-  const shown = text.slice(0, limit).replace(/\r\n|\r|\n/g, "↵");
-  return text.length > limit ? `“${shown}…”${cutNote(text, limit)}` : `“${shown}”`;
+function oneLine(value: unknown): string {
+  return plain(value).replace(/\r\n|\r|\n/g, "↵");
 }
 
-function cutNote(text: string, limit: number): string {
-  return ` (cut: the first ${limit} of ${text.length} characters)`;
+function quoted(value: unknown): string {
+  return given(value) ? `“${oneLine(value)}”` : "something the call does not give";
 }
 
 function elementWords({ role, name }: ScreenElement, unnamed = ""): string {
@@ -105,16 +112,25 @@ function elementWords({ role, name }: ScreenElement, unnamed = ""): string {
 }
 
 function pointWords(x: unknown, y: unknown): string {
-  return `${given(x) ? plain(x) : "?"}, ${given(y) ? plain(y) : "?"}`;
+  return `${given(x) ? oneLine(x) : "?"}, ${given(y) ? oneLine(y) : "?"}`;
 }
 
+/** Quotes an exact text, or shows it apart from the words, which then call it `below`. */
+type Exact = (value: unknown, below: string, inline?: string) => string;
+
+const quoteExact: Exact = (value, _below, inline = quoted(value)) => inline;
+
 interface Aim {
+  /** For a question, which also says what a step does besides. */
+  readonly asked: boolean;
   readonly element: string | undefined;
   readonly point: string | undefined;
   readonly window: string;
   readonly app: string | undefined;
   readonly unnamedApp: string;
-  readonly quote: (value: unknown) => string;
+  /** The text and keys of the step go to the point through a click there. */
+  readonly clicksFirst: boolean;
+  readonly exact: Exact;
 }
 
 type Words = readonly [now: string, done: string, rest: string];
@@ -122,6 +138,8 @@ type Words = readonly [now: string, done: string, rest: string];
 interface Action {
   readonly words: (input: Input, aim: Aim) => Words;
   readonly covers?: readonly string[];
+  /** What the words leave to be told of a call, where that is more than leaving out `covers`. */
+  readonly rest?: (input: Input) => Input;
   readonly inWindow?: true;
 }
 
@@ -134,9 +152,27 @@ function targetSuffix({ element, point }: Aim, into: string): string {
   return point ? ` at the point ${point}` : "";
 }
 
+function keyboardSuffix(aim: Aim, into: string): string {
+  const clicks = aim.clicksFirst && !aim.element;
+  return `${targetSuffix(aim, into)}${clicks ? " (it clicks there first)" : ""}`;
+}
+
 function timesWords(count: unknown): string {
   if (!given(count) || count === 1) return "";
-  return count === 2 ? " twice" : ` ${plain(count)} times`;
+  return count === 2 ? " twice" : ` ${oneLine(count)} times`;
+}
+
+function connectsToOwnBrowser({ strategy }: Input): boolean {
+  return isRecord(strategy) && strategy.kind === "existing_profile";
+}
+
+function pageScript({ method, params }: Input): string | undefined {
+  const script = method === "Runtime.evaluate" && isRecord(params) ? params.expression : undefined;
+  return typeof script === "string" ? script : undefined;
+}
+
+function without(input: Input, field: string): Input {
+  return Object.fromEntries(Object.entries(input).filter(([key]) => key !== field));
 }
 
 const fixed = (now: string, done: string, rest: string): Action => ({
@@ -150,7 +186,7 @@ const ACTIONS: Readonly<Record<string, Action>> = {
     words: ({ count, button }, aim) => [
       "Click",
       "Clicked",
-      `${targetWords(aim)}${timesWords(count)}${given(button) && button !== "left" ? ` with the ${aim.quote(button)} mouse button` : ""}`,
+      `${targetWords(aim)}${timesWords(count)}${given(button) && button !== "left" ? ` with the ${quoted(button)} mouse button` : ""}`,
     ],
   },
   hover: {
@@ -173,8 +209,8 @@ const ACTIONS: Readonly<Record<string, Action>> = {
       "Scroll",
       "Scrolled",
       [
-        given(direction) ? plain(direction) : "",
-        given(amount) ? `by ${plain(amount)}` : "",
+        given(direction) ? oneLine(direction) : "",
+        given(amount) ? `by ${oneLine(amount)}` : "",
         given(dx) || given(dy) ? `by ${pointWords(dx ?? 0, dy ?? 0)}` : "",
         targetSuffix(aim, "on").trim(),
       ]
@@ -185,7 +221,11 @@ const ACTIONS: Readonly<Record<string, Action>> = {
   type_text: {
     covers: ["text"],
     inWindow: true,
-    words: ({ text }, aim) => ["Type", "Typed", `${aim.quote(text)}${targetSuffix(aim, "into")}`],
+    words: ({ text }, aim) => [
+      "Type",
+      "Typed",
+      `${aim.exact(text, "the text below")}${keyboardSuffix(aim, "into")}`,
+    ],
   },
   press_key: {
     covers: ["key", "modifiers"],
@@ -193,31 +233,46 @@ const ACTIONS: Readonly<Record<string, Action>> = {
     words: ({ key, modifiers }, aim) => {
       const held = Array.isArray(modifiers) ? modifiers : given(modifiers) ? [modifiers] : [];
       const keys = given(key) ? [...held, key].map(plain).join("+") : undefined;
-      return ["Press", "Pressed", `${aim.quote(keys)}${targetSuffix(aim, "on")}`];
+      const below = held.length > 0 ? "the keys below" : "the key below";
+      return ["Press", "Pressed", `${aim.exact(keys, below)}${keyboardSuffix(aim, "on")}`];
     },
   },
   set_value: {
     covers: ["value"],
     inWindow: true,
-    words: ({ value }, aim) => ["Change", "Changed", `${targetWords(aim)} to ${aim.quote(value)}`],
+    words: ({ value }, aim) => [
+      "Change",
+      "Changed",
+      `${targetWords(aim)} to ${aim.exact(value, "the value below")}`,
+    ],
   },
   invoke_menu: {
     covers: ["path"],
     inWindow: true,
-    words: ({ path }, aim) => [
+    words: ({ path }, { exact }) => [
       "Choose",
       "Chose",
-      `${aim.quote(Array.isArray(path) ? path.map(plain).join(" > ") : path)} from the menus`,
+      `${exact(Array.isArray(path) ? path.map(plain).join(" > ") : path, "the item below")} from the menus`,
     ],
   },
   launch_app: {
     covers: ["name", "bundle_id", "urls"],
-    words: ({ name, bundle_id: bundleId, urls }, { app, quote }) => {
-      const asked = bundleId ?? name;
-      const opened = app || (given(asked) ? `the app ${quote(asked)}` : "");
-      if (!given(urls)) return ["Open", "Opened", opened || "an app the call does not name"];
-      const files = quote(Array.isArray(urls) ? urls.map(plain).join(", ") : urls);
-      return ["Open", "Opened", `${files} in ${opened || "its default app"}`];
+    words: ({ name, bundle_id: bundleId, urls }, { asked, app, exact }) => {
+      const several = Array.isArray(urls) && urls.length > 1;
+      const files = given(urls)
+        ? exact(
+            Array.isArray(urls) ? urls.map(plain).join(", ") : urls,
+            several ? "the files or links below" : "the file or link below",
+          )
+        : undefined;
+      const wanted = bundleId ?? name;
+      const known = asked ? undefined : app;
+      const opened =
+        known ||
+        (given(wanted) ? exact(wanted, "the app below", `the app ${quoted(wanted)}`) : undefined);
+      if (files === undefined) return ["Open", "Opened", opened ?? "an app the call does not name"];
+      const usual = several ? "their default apps" : "its default app";
+      return ["Open", "Opened", `${files} in ${opened ?? usual}`];
     },
   },
   set_window_frame: {
@@ -232,25 +287,50 @@ const ACTIONS: Readonly<Record<string, Action>> = {
     words: (_, { window }) => ["Bring", "Brought", `${window} to the front`],
   },
   kill_app: {
-    words: (_, { app, unnamedApp }) => ["End", "Ended", app ? `the app ${app}` : unnamedApp],
+    words: (_, { asked, app, unnamedApp }) => {
+      const ended = app ? `the app ${app}` : unnamedApp;
+      return asked
+        ? ["Force-quit", "Force-quit", `${ended} (unsaved work in it is lost)`]
+        : ["End", "Ended", ended];
+    },
   },
   select_browser_tab: {
     covers: ["tab_ref"],
     inWindow: true,
-    words: ({ tab_ref: tab }, { quote }) => [
+    words: ({ tab_ref: tab }) => [
       "Switch to",
       "Switched to",
-      `the browser tab with the reference ${quote(tab)}`,
+      `the browser tab with the reference ${quoted(tab)}`,
     ],
   },
   browser_cdp: {
     covers: ["method"],
-    words: ({ method }, { quote }) => ["Send", "Sent", `the browser command ${quote(method)}`],
+    words: (input, { asked, exact }) => {
+      const script = asked ? pageScript(input) : undefined;
+      return script === undefined
+        ? ["Send", "Sent", `the browser command ${quoted(input.method)}`]
+        : ["Run", "Ran", `${exact(script, "the script below")} in a browser page`];
+    },
+    rest: (input) => {
+      if (pageScript(input) === undefined) return input;
+      const params = without(input.params as Input, "expression");
+      return { ...input, params: Object.keys(params).length > 0 ? params : undefined };
+    },
   },
-  browser_prepare: fixed("Prepare", "Prepared", "a browser for the agent"),
+  browser_prepare: {
+    words: (input, { asked, window }) =>
+      asked && connectsToOwnBrowser(input)
+        ? ["Connect to", "Connected to", `your own browser, not a separate one, through ${window}`]
+        : ["Prepare", "Prepared", "a browser for the agent"],
+    rest: (input) => (connectsToOwnBrowser(input) ? without(input, "strategy") : input),
+  },
   clipboard_write: {
     covers: ["text"],
-    words: ({ text }, { quote }) => ["Write", "Wrote", `${quote(text)} to the clipboard`],
+    words: ({ text }, { exact }) => [
+      "Write",
+      "Wrote",
+      `${exact(text, "the text below")} to the clipboard`,
+    ],
   },
   start_recording: fixed("Start", "Started", "recording the screen steps"),
   stop_recording: fixed("Stop", "Stopped", "recording the screen steps"),
@@ -285,20 +365,24 @@ function readable(tool: string): string {
   return tool.replaceAll("_", " ").trim();
 }
 
-function pictureWords(input: Input, quote: Aim["quote"], done: boolean): string {
+function pictureWords(input: Input, exact: Exact, done: boolean): string {
   const files = [input.screenshot_out_file, input.debug_image_out].filter(given);
-  return files.length > 0
-    ? ` and ${done ? "saved" : "save"} a picture to ${files.map(quote).join(" and ")}`
-    : "";
+  if (files.length === 0) return "";
+  const where = exact(
+    files.map(plain).join("\n"),
+    files.length > 1 ? "the paths below" : "the path below",
+    files.map(quoted).join(" and "),
+  );
+  return ` and ${done ? "saved" : "save"} a picture to ${where}`;
 }
 
-function otherArguments(input: Input, covered: readonly string[], limit: number): string {
+function otherArguments(input: Input, covered: readonly string[], exact: Exact): string {
   const others = Object.entries(input).filter(
     ([key, value]) => given(value) && !covered.includes(key),
   );
   if (others.length === 0) return "";
   const text = JSON.stringify(Object.fromEntries(others));
-  return `, with ${text.length > limit ? `${text.slice(0, limit)}…${cutNote(text, limit)}` : text}`;
+  return `, with ${exact(text, "the values below", text)}`;
 }
 
 function windowWords(id: unknown, pid: unknown, names: ScreenNames): string {
@@ -315,7 +399,7 @@ function windowWords(id: unknown, pid: unknown, names: ScreenNames): string {
   return app ?? (given(pid) ? "an app Mahoraga cannot name" : "a window the call does not name");
 }
 
-function askedAim(input: Input, names: ScreenNames, limit: number): Aim {
+function askedAim(input: Input, names: ScreenNames, exact: Exact): Aim {
   const at = isRecord(input.target) ? { ...input, ...input.target } : input;
   const { element_token: token, window_id: windowId, pid, x, y } = at;
   const found = typeof token === "string" ? names.element(token) : undefined;
@@ -325,27 +409,39 @@ function askedAim(input: Input, names: ScreenNames, limit: number): Aim {
       : undefined;
   const point = given(x) || given(y) ? pointWords(x, y) : undefined;
   const unnamed = `an element Mahoraga cannot name${point ? `, at ${point},` : ""}`;
+  const nameless = seen?.unreadable ? " Mahoraga cannot name" : " with no name";
   return {
-    element: seen ? elementWords(seen, " with no name") : given(token) ? unnamed : undefined,
+    asked: true,
+    element: seen ? elementWords(seen, nameless) : given(token) ? unnamed : undefined,
     point,
     window: windowWords(windowId ?? seen?.windowId, pid ?? seen?.pid, names),
     app: names.app(pid),
     unnamedApp: "an app Mahoraga cannot name",
-    quote: (value) => quoted(value, limit),
+    // Without a window or an app the driver types on the whole desktop and leaves the point aside.
+    clicksFirst: given(x) && given(y) && (given(pid) || given(windowId) || !takesDesktop(input)),
+    exact,
   };
 }
 
-function askedStep(tool: string, input: Input, names: ScreenNames, limit: number): string {
-  const aim = askedAim(input, names, limit);
+function askedStep(
+  tool: string,
+  input: Input,
+  names: ScreenNames,
+  exact: Exact = quoteExact,
+): string {
+  const aim = askedAim(input, names, exact);
   const action = Object.hasOwn(ACTIONS, tool) ? ACTIONS[tool] : undefined;
   if (!action) {
-    return `Use the screen tool ${aim.quote(readable(tool))}${otherArguments(input, ALWAYS_COVERED, limit)}`;
+    return `Use the screen tool ${quoted(readable(tool))}${otherArguments(input, ALWAYS_COVERED, exact)}`;
   }
   const [now, , rest] = action.words(input, aim);
   const where = action.inWindow && !takesDesktop(input) ? ` in ${aim.window}` : "";
   const covered = [...ALWAYS_COVERED, ...TARGET_FIELDS, ...(action.covers ?? [])];
-  const others = onlyLooks(tool) ? "" : otherArguments(input, covered, limit);
-  return `${now} ${rest}${where}${pictureWords(input, aim.quote, false)}${others}`;
+  const picture = pictureWords(input, exact, false);
+  const others = onlyLooks(tool)
+    ? ""
+    : otherArguments(action.rest?.(input) ?? input, covered, exact);
+  return `${now} ${rest}${where}${picture}${others}`;
 }
 
 interface BatchWindow {
@@ -387,13 +483,13 @@ function countWords(count: number): string {
   return `${count} ${count === 1 ? "step" : "steps"}`;
 }
 
-function askedBatch(input: Input, names: ScreenNames): string {
+function askedBatch(input: Input, names: ScreenNames): AskedStep {
   const { steps, observe } = input;
   if (!Array.isArray(steps) || steps.length === 0) {
-    return "Do a list of steps Mahoraga cannot read";
+    const words = "Do a list of steps Mahoraga cannot read";
+    return given(steps) ? { words, step: plain(steps) } : { words };
   }
   const listed: string[] = [];
-  let length = 0;
   let window: BatchWindow | undefined = given(input.pid)
     ? { pid: input.pid, windowId: input.window_id }
     : undefined;
@@ -403,30 +499,36 @@ function askedBatch(input: Input, names: ScreenNames): string {
     window = next;
     const words =
       read && bound
-        ? askedStep(read[0], bound, names, BATCH_TEXT_LIMIT)
-        : `A step Mahoraga cannot read: ${quoted(JSON.stringify(step), BATCH_TEXT_LIMIT)}`;
-    length += words.length;
-    if (index > 0 && length > BATCH_LIMIT) break;
+        ? askedStep(read[0], bound, names)
+        : `A step Mahoraga cannot read: ${quoted(JSON.stringify(step))}`;
     listed.push(`${index + 1}. ${words}`);
   }
-  const left = steps.length - listed.length;
-  const more =
-    left > 0 ? `; and ${left} more ${left === 1 ? "step" : "steps"} that do not fit here` : "";
-  const look =
-    given(observe) && observe !== false
-      ? `. Then look at the result${isRecord(observe) ? pictureWords(observe, (value) => quoted(value, BATCH_TEXT_LIMIT), false) : ""}`
-      : "";
-  return `Do ${countWords(steps.length)}: ${listed.join("; ")}${more}${look}`;
+  if (given(observe) && observe !== false) {
+    const picture = isRecord(observe) ? pictureWords(observe, quoteExact, false) : "";
+    listed.push(`Then look at the result${picture}`);
+  }
+  return {
+    words: `Do the ${steps.length === 1 ? "step" : countWords(steps.length)} below`,
+    step: listed.join("\n"),
+  };
 }
 
-export function builtInRequestWords(tool: string, asked: unknown, names: ScreenNames): string {
+function askedAlone(tool: string, input: Input, names: ScreenNames): AskedStep {
+  let step: string | undefined;
+  const words = askedStep(tool, input, names, (value, below, inline = quoted(value)) => {
+    if (!given(value) || step !== undefined) return inline;
+    step = plain(value);
+    return below;
+  });
+  return { words, step };
+}
+
+export function builtInRequestWords(tool: string, asked: unknown, names: ScreenNames): AskedStep {
   const input = isRecord(asked) ? asked : {};
-  const words =
-    tool === BUILT_IN_SCREEN_BATCH_TOOL
-      ? askedBatch(input, names)
-      : askedStep(tool, input, names, TEXT_LIMIT);
+  const { words, step } =
+    tool === BUILT_IN_SCREEN_BATCH_TOOL ? askedBatch(input, names) : askedAlone(tool, input, names);
   const { foreground, desktop } = builtInScreenTakeover(tool, input);
-  return [
+  const said = [
     `${words}.`,
     foreground
       ? "It takes the foreground: it can bring the window to the front and use your pointer and keyboard."
@@ -434,9 +536,8 @@ export function builtInRequestWords(tool: string, asked: unknown, names: ScreenN
     desktop
       ? "It works on the whole desktop: it can move your pointer and reach whatever is in front."
       : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  ];
+  return { words: said.filter(Boolean).join(" "), step };
 }
 
 type Step = Pick<TimelineToolCall, "input" | "status"> & Partial<Pick<TimelineToolCall, "output">>;
@@ -461,6 +562,7 @@ function rowAim(input: Input, text: string): Aim {
   const listed = given(input.pid) ? lines.map(readWindowLine).find(Boolean) : undefined;
   const { element_token: token, x, y } = input;
   return {
+    asked: false,
     element: role
       ? elementWords({ role: roleWords(role), name: screenName(name) || undefined })
       : given(token)
@@ -470,7 +572,8 @@ function rowAim(input: Input, text: string): Aim {
     window: root?.name ? `“${root.name}”` : "a window",
     app: readLaunched(text)?.app ?? listed?.app,
     unnamedApp: "an app",
-    quote: (value) => quoted(value, Infinity),
+    clicksFirst: false,
+    exact: quoteExact,
   };
 }
 
@@ -479,7 +582,7 @@ function rowStep(tool: string, input: Input, text: string, done: boolean): strin
   if (!action) return undefined;
   const aim = rowAim(input, text);
   const [now, past, rest] = action.words(input, aim);
-  return `${done ? past : now} ${rest}${pictureWords(input, aim.quote, done)}`;
+  return `${done ? past : now} ${rest}${pictureWords(input, aim.exact, done)}`;
 }
 
 function lowerFirst(words: string): string {

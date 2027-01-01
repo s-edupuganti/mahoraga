@@ -6,7 +6,13 @@ import {
   type ScreenNames,
   type ScreenWindow,
 } from "../../contracts/built-in-screen-words";
-import { BUILT_IN_SCREEN_BATCH_TOOL, builtInScreenTool } from "../../contracts/screen-driver-tools";
+import {
+  BUILT_IN_SCREEN_BATCH_TOOL,
+  batchStep,
+  builtInScreenTool,
+  type Input,
+  isRecord,
+} from "../../contracts/screen-driver-tools";
 
 interface Snapshot {
   readonly id: string;
@@ -61,15 +67,23 @@ function changedRows(body: string, id: string, base: Snapshot): Snapshot["rows"]
     return undefined;
   }
   const rows = new Map(base.rows);
-  const rowOf = (line: string) => /^. \[(\d+)\]/.exec(line)?.[1];
-  for (const line of removed) rows.delete(Number(rowOf(line)));
-  const seen = new Set<string>();
-  for (const line of [...added, ...changed]) {
+  // Text on the screen can hold a line like a row, so a number that stands for two is not named.
+  const unsure = (row: number) => rows.has(row) && rows.get(row) === undefined;
+  const rowOf = (line: string) => {
+    const [, row] = /^. \[(\d+)\]/.exec(line) ?? [];
+    return row === undefined ? undefined : Number(row);
+  };
+  for (const row of removed.map(rowOf)) if (row !== undefined && !unsure(row)) rows.delete(row);
+  const seen = new Set<number>();
+  const name = (line: string, taken: (row: number) => boolean) => {
     const row = rowOf(line);
-    if (row === undefined) continue;
-    rows.set(Number(row), seen.has(row) ? undefined : readElementRow(line.replace(/^./, "-")));
+    if (row === undefined) return;
+    const element = readElementRow(line.replace(/^./, "-"));
+    rows.set(row, seen.has(row) || taken(row) ? undefined : element);
     seen.add(row);
-  }
+  };
+  for (const line of changed) name(line, unsure);
+  for (const line of added) name(line, (row) => rows.has(row));
   return rows.size > MAX_ROWS ? undefined : rows;
 }
 
@@ -77,6 +91,18 @@ function changedRows(body: string, id: string, base: Snapshot): Snapshot["rows"]
 function titleOf({ name }: ScreenElement, app: string): string | undefined {
   const tail = ` - ${app}`;
   return (name?.endsWith(tail) ? name.slice(0, -tail.length) : name) || undefined;
+}
+
+/**
+ * Whether a read lists only the rows that match. The row whose number a text on the screen imitates
+ * can then be missing, so that nothing tells the imitation from a row.
+ */
+function onlyMatches(tool: string, input: Input): boolean {
+  const steps = Array.isArray(input.steps) ? input.steps.map((step) => batchStep(step)?.[1]) : [];
+  const reads = tool === BUILT_IN_SCREEN_BATCH_TOOL ? [input.observe, ...steps] : [input];
+  return reads.some(
+    (read) => isRecord(read) && typeof read.query === "string" && read.query.trim() !== "",
+  );
 }
 
 function observedText(tool: string, text: string): string | undefined {
@@ -97,7 +123,7 @@ export function createScreenNames(): ScreenNames & {
     for (const [windowId, { id }] of snapshots) if (ids.includes(id)) snapshots.delete(windowId);
   };
 
-  const observe = (text: string, wholeRead: boolean) => {
+  const observe = (text: string, wholeRead: boolean, matchesOnly: boolean) => {
     const [, windowId, pid, id, body = ""] =
       /^window_id=(\d+) pid=(\d+) [^\n]*?\bsnapshot_id=(\S+)[^\n]*\n+([^]*)$/.exec(text) ?? [];
     if (id === undefined) return;
@@ -105,21 +131,23 @@ export function createScreenNames(): ScreenNames & {
     snapshots.delete(Number(windowId));
     forget([id]);
     const changes = /^(?:no change )?since /.test(body);
-    const whole = wholeRead || body.startsWith(`element_token for row [N] = ${id}:N`);
-    const rows = changes
+    const afterSince = body.replace(/^since=.*; full read follows\.\n/, "");
+    const whole = wholeRead || afterSince.startsWith(`element_token for row [N] = ${id}:N`);
+    const read = changes
       ? base?.pid === Number(pid)
         ? changedRows(body, id, base)
         : undefined
       : whole
         ? elementRows(body)
         : undefined;
+    const rows = read && matchesOnly ? new Map([...read].filter(([row]) => row === 0)) : read;
     if (rows) keep(snapshots, Number(windowId), { id, pid: Number(pid), rows }, MAX_SNAPSHOTS);
     // The title may have changed since the window was listed. A read that does not show it leaves
     // it unknown.
     const listed = windows.get(Number(windowId));
     if (!listed) return;
     const root = listed.pid === Number(pid) ? rows?.get(0) : undefined;
-    if (root) {
+    if (root && !root.unreadable) {
       keep(windows, listed.id, { ...listed, title: titleOf(root, listed.app) }, MAX_WINDOWS);
     } else {
       windows.delete(listed.id);
@@ -131,7 +159,8 @@ export function createScreenNames(): ScreenNames & {
     if (observed === undefined) {
       forget([...text.matchAll(/\bsnapshot_id=(\S+)/g)].map(([, id]) => id));
     } else {
-      observe(observed, tool === "get_window_state" && (input.since ?? null) === null);
+      const wholeRead = tool === "get_window_state" && (input.since ?? null) === null;
+      observe(observed, wholeRead, onlyMatches(tool, input));
     }
     for (const [, ids = ""] of text.matchAll(/^Invalidated snapshots ([^\n:]*):/gm)) {
       forget(ids.split(/\W+/));

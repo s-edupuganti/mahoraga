@@ -423,7 +423,10 @@ test("at the point level pointing asks nothing in drive mode, and the click afte
     await send(window, "Show me");
     const dialog = window.getByTestId("extension-dialog");
     await expect(window.getByRole("dialog", { name: "Allow this screen step?" })).toBeVisible();
-    await expect(dialog).toContainText("“click 10 20” needs the drive level and you are at point.");
+    await expect(dialog).toContainText(
+      "The step below needs the drive level and you are at point.",
+    );
+    await expect(dialog.locator(".extension-dialog__step code")).toHaveText("click 10 20");
     const pointed = `Pointed: ${show.join("; ")}`;
     await expect(labels(window).locator(".timeline-tool__label")).toHaveText([
       "Looked at the screen",
