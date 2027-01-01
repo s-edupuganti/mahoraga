@@ -193,14 +193,41 @@ for (const { driver, offered, look, open, type, typedRow } of DRIVERS) {
   test(`${driver}: a command that clicks uses the screen like any other step`, async () => {
     const { openThread } = start();
     const [clicking, other] = [await openThread("clicking"), await openThread("other")];
-    await clicking.run("bash", SHELL_CLICK);
     await other.run(...look);
+    await clicking.run("bash", SHELL_CLICK);
     expect(await other.run(...open("Notes"))).toBe(HELD());
     expect(await other.run("bash", { command: "npm test" })).not.toContain("was not run");
     await clicking.ends();
     expect(await other.run(...open("Notes"))).toBe(LOOK_AGAIN);
   });
 }
+
+test("only a mode that really changed cancels a yes, not one that was first learned", async () => {
+  for (const [mode, counts] of [
+    ["drive", true],
+    ["background", false],
+  ] as const) {
+    let now = "drive";
+    const openThread = oneScreen((tool, { lines }) =>
+      tool === "observe"
+        ? JSON.stringify({ mode: now })
+        : (lines as string[]).map((line) => `${line} (ok)`),
+    );
+    const [clicking, looking] = [await openThread("clicking"), await openThread("looking")];
+    const clicks = { lines: ["click 1 2", "click 3 4", "click 5 6"] };
+    // No look before the first batch, so the mode is not known yet.
+    await clicking.run(screen("act"), clicks);
+    const again = clicking.run(screen("act"), clicks);
+    await expect.poll(() => clicking.asked).toHaveLength(1);
+    await looking.run(screen("observe"));
+    now = mode;
+    await looking.run(screen("observe"));
+    clicking.answer(true);
+    const told = expect(await again);
+    if (counts) told.toContain("(ok)");
+    else told.toContain("changed while waiting");
+  }
+});
 
 test("starting the built-in driver is not a look", async () => {
   const openThread = oneScreen(() => "ok", { offered: [builtIn("start_session")] });
