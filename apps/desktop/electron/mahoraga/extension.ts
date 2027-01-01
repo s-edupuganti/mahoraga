@@ -36,6 +36,7 @@ import {
 import { screenRequestWords } from "../../contracts/screen-words";
 import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { everyTimeReason } from "./every-time";
+import { fileChange } from "./file-change";
 import { innerStepOutput, takeNestedOutputs } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownFolderHit, ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
@@ -106,12 +107,14 @@ function describeCall(
   toolName: string,
   input: Readonly<Record<string, unknown>>,
   names: ScreenNames,
+  cwd: string,
 ): Partial<AskedStep> {
   if (toolName === "bash" && typeof input.command === "string") {
     return { step: input.command };
   }
   return (
-    screenRequestWords(toolName, input, names) ?? {
+    screenRequestWords(toolName, input, names) ??
+    fileChange(toolName, input, cwd) ?? {
       step: typeof input.path === "string" ? `${toolName} ${input.path}` : toolName,
     }
   );
@@ -141,12 +144,15 @@ function pictureRefusal(
 
 function ownSettingsQuestion(
   { owner, path }: OwnSettingsHit,
-  { command }: Readonly<Record<string, unknown>>,
+  { toolName, input }: ToolCallEvent,
+  cwd: string,
 ): Question {
+  const change = fileChange(toolName, input, cwd);
+  const said = change ? `${change.words} ` : "";
   return {
     title: `Allow a change to ${owner}'s own settings?`,
-    message: `This step may change ${quoted(path)}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
-    step: typeof command === "string" ? command : undefined,
+    message: `${said}This step may change ${quoted(path)}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
+    step: "command" in input && typeof input.command === "string" ? input.command : change?.step,
   };
 }
 
@@ -157,8 +163,9 @@ function stepQuestion(
   level: PermissionLevel,
   everyTime: string | undefined,
   names: ScreenNames,
+  cwd: string,
 ): Question {
-  const { words, step } = describeCall(toolName, input, names);
+  const { words, step } = describeCall(toolName, input, names, cwd);
   const job = screenToolName(toolName) === "run_task";
   const said = words === undefined ? "" : `${words} `;
   const called = toolName === "bash" ? "command" : job ? "job" : "step";
@@ -543,8 +550,8 @@ export function createMahoragaExtension(options: {
         if (decision === "allow") return letRun(event, step, current?.next);
         if (unanswered) return nobodyAnsweredReason(surface);
         const question = ownSettings
-          ? ownSettingsQuestion(ownSettings, event.input)
-          : stepQuestion(event, surface, needed, level, everyTime, seenNames);
+          ? ownSettingsQuestion(ownSettings, event, ctx.cwd)
+          : stepQuestion(event, surface, needed, level, everyTime, seenNames, ctx.cwd);
         let approved: boolean;
         try {
           approved = await confirm(question);

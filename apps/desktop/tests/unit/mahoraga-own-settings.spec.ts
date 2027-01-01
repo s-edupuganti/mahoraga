@@ -351,6 +351,11 @@ test("the question shows the command as well as the file", async () => {
   expect(harness.steps).toEqual([`rm ${mcpJson}`]);
   await harness.call("write", { path: mcpJson });
   expect(harness.steps[1]).toBeUndefined();
+  await harness.call("write", { path: mcpJson, content: "{}" });
+  expect(harness.asked[2]).toContain(
+    `Replace all of “${mcpJson}” with the text below. This step may change “${mcpJson}”.`,
+  );
+  expect(harness.steps[2]).toBe("{}");
 });
 
 test("a refused step reads as held back and is not marked as beyond undo", async () => {
