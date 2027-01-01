@@ -200,7 +200,7 @@ export function createBuiltInScreenExtension(
     pi.on("tool_call", async ({ toolCallId, toolName }, { signal }) => {
       if (builtInScreenTool(toolName) === undefined) return undefined;
       if (registered !== undefined && driver.state().status !== "ready") {
-        await driver.check();
+        await orStopped(driver.check(), signal);
         const state = driver.state();
         if (state.status !== "ready") return { block: true, reason: notStarted(state) };
       }
@@ -229,7 +229,7 @@ export function createBuiltInScreenExtension(
       // First, because a row has place for the start only.
       const first = (text: string) => ({ content: [part(text), ...content] });
       if (says(NOT_CONNECTED)) {
-        await driver.check();
+        await orStopped(driver.check(), ctx.signal);
         return only(notStarted(driver.state()));
       }
       if (!says(NO_ANSWER)) return undefined;

@@ -119,6 +119,41 @@ test("a check decides the state, and no answer takes nothing away", async () => 
   });
 });
 
+test("no answer leaves what is missing and a refusal as they are, and an answer about one permission says nothing of the other", async () => {
+  await withHelper(async (helperPath) => {
+    const { driver, mac } = driverOf(helperPath);
+    const after = async (says: BuiltInPermissions) => {
+      mac.says = () => Promise.resolve(says);
+      await driver.check();
+      return driver.state();
+    };
+    const lacks = (...missing: readonly string[]) => ({ status: "needs-permission", missing });
+    driver.start();
+    await after(ALLOWED);
+    const off = { ...ALLOWED, screenRecording: "off" } as const;
+    expect(await after(off)).toEqual(lacks("screenRecording"));
+    expect(await after(NOTHING_KNOWN)).toEqual(lacks("screenRecording"));
+    expect(await after({ ...NOTHING_KNOWN, appControl: "all_apps" })).toEqual(
+      lacks("screenRecording"),
+    );
+    expect(await after({ ...NOTHING_KNOWN, appControl: "none" })).toEqual(
+      lacks("screenRecording", "appControl"),
+    );
+    expect(await after({ ...NOTHING_KNOWN, screenRecording: "on" })).toEqual(lacks("appControl"));
+    expect(await after(ALLOWED)).toMatchObject({ status: "ready", generation: 2 });
+
+    expect(await after({ ...NOTHING_KNOWN, refused: "a reason" })).toEqual({ status: "refused" });
+    expect(await after(NOTHING_KNOWN)).toEqual({ status: "refused" });
+    expect(await after(ALLOWED)).toMatchObject({ status: "ready", generation: 3 });
+
+    // That it is missing was never the helper's answer, so it ends without one.
+    rmSync(helperPath);
+    expect(await after(NOTHING_KNOWN)).toEqual({ status: "not-installed" });
+    writeFileSync(helperPath, "");
+    expect(await after(NOTHING_KNOWN)).toMatchObject({ status: "ready", generation: 4 });
+  });
+});
+
 test("an answer that a newer one overtook, or that comes after the end, changes nothing", async () => {
   await withHelper(async (helperPath) => {
     const { driver, mac } = driverOf(helperPath);

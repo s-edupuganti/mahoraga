@@ -209,6 +209,26 @@ test("when it cannot work the thread says what is wrong and what to do, and star
   expect(driversStarted(folder)).toHaveLength(1);
 });
 
+test("Stop does not wait for a helper that is asked what is wrong and does not answer", async () => {
+  await thread.use("start_session", "list_windows");
+  thread.now.permissions = { appControl: "all_apps", screenRecording: "off" };
+  await thread.driver.check();
+  let answer: (() => void) | undefined;
+  thread.now.answersAfter = new Promise<void>((resolve) => (answer = resolve));
+  const asked = thread.results().length;
+  const step = thread.use("click").then(() => "over");
+  // By then the step waits for the helper.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const stopped = thread.session.abort();
+  const late = new Promise((resolve) => setTimeout(() => resolve("still waits"), 3_000));
+  const first = await Promise.race([step, late]);
+  answer?.();
+  await Promise.all([stopped, step]);
+  expect(first).toBe("over");
+  // Pi's words for a step that was stopped before it ran.
+  expect(thread.results().slice(asked)).toEqual(["Operation aborted"]);
+});
+
 test("a thread without the helper says that it is missing", async () => {
   await thread.close();
   thread = await openScreenThread(folder, join(folder, "no helper"));

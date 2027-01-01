@@ -19,7 +19,12 @@ export interface ScreenThread {
   readonly session: AgentSession;
   readonly driver: ReturnType<typeof createBuiltInScreenDriver>;
   /** The level, and what the helper would say of macOS's permissions. Nothing here asks macOS. */
-  readonly now: { level: PermissionLevel; permissions: BuiltInPermissions };
+  readonly now: {
+    level: PermissionLevel;
+    permissions: BuiltInPermissions;
+    /** The helper answers only after this. */
+    answersAfter?: Promise<unknown>;
+  };
   /** What the thread was told outside of its steps. */
   readonly notices: readonly string[];
   /** Sends a message. The model answers it with these tools of the driver, one in each reply. */
@@ -48,7 +53,12 @@ export async function openScreenThread(
   const driver = createBuiltInScreenDriver({
     helperPath,
     macOS: "26.0",
-    permissions: { readScreenPermissions: () => Promise.resolve(now.permissions) },
+    permissions: {
+      readScreenPermissions: async () => {
+        await now.answersAfter;
+        return now.permissions;
+      },
+    },
   });
   driver.start();
   const settingsManager = pi.SettingsManager.inMemory();
