@@ -71,7 +71,7 @@ export async function lookForGit(
  * Whether a folder is surely in no Git repository, so that no worktree can be made from it. Looks for
  * `.git` where git itself does, and does not ask git: a Mac without developer tools has none.
  */
-async function hasNoGit(folder: string): Promise<boolean> {
+export async function hasNoGit(folder: string): Promise<boolean> {
   try {
     for (let at = await realpath(folder); !(await holdsGit(at)); at = dirname(at)) {
       if (dirname(at) === at) return true;

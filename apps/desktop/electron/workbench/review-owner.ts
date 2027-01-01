@@ -24,10 +24,13 @@ import {
   createGitReview,
   readGitReviewFile,
   summarizeGitTreeChanges,
+  WITHOUT_GIT,
+  type GitProblemLog,
   type GitReviewFile,
   type GitReviewScope,
   type GitReviewSnapshot,
 } from "../platform/files/git-review";
+import { hasNoGit } from "../platform/worktrees/worktree-manager";
 import { ReviewedStore } from "./reviewed-store";
 
 export interface ReviewCheckpoint {
@@ -60,6 +63,7 @@ export interface ReviewOwnerOptions {
   readonly resolveCheckoutPath: (checkoutId: string) => string | undefined;
   readonly validateTask: (target: SessionRef) => boolean;
   readonly checkpoints?: ReviewCheckpointSource;
+  readonly logGitProblem?: GitProblemLog;
 }
 
 interface OwnedReview {
@@ -152,7 +156,11 @@ export class ReviewOwner {
           checkoutId: input.checkoutId,
           ...(input.scope.checkpointId ? { checkpointId: input.scope.checkpointId } : {}),
         });
-        if (checkpoint.state !== "available") return checkpoint;
+        if (checkpoint.state !== "available") {
+          // Nothing is captured without Git, and that is why.
+          const folder = await this.checkoutPath(input.target, input.checkoutId);
+          return typeof folder === "string" && (await hasNoGit(folder)) ? WITHOUT_GIT : checkpoint;
+        }
         if (checkpoint.checkoutId !== input.checkoutId) {
           return unavailable(
             "checkpoint-checkout-mismatch",
@@ -175,7 +183,7 @@ export class ReviewOwner {
         gitPath = currentPath;
         scope = input.scope;
       }
-      const snapshot = await createGitReview(gitPath, scope);
+      const snapshot = await createGitReview(gitPath, scope, {}, this.options.logGitProblem);
       if (snapshot.state !== "available") return snapshot;
       const marks = await this.reviewed.snapshot();
       const owned: OwnedReview = {
@@ -220,7 +228,11 @@ export class ReviewOwner {
     try {
       const resolved = await this.resolveFile(input);
       if (isIssue(resolved)) return resolved;
-      const result = await readGitReviewFile(resolved.review.snapshot, input.fileId);
+      const result = await readGitReviewFile(
+        resolved.review.snapshot,
+        input.fileId,
+        this.options.logGitProblem,
+      );
       return result.state === "available"
         ? { ...result, reviewId: input.reviewId, fileId: input.fileId }
         : result;
@@ -235,7 +247,11 @@ export class ReviewOwner {
     try {
       const resolved = await this.resolveFile(input);
       if (isIssue(resolved)) return resolved;
-      const issue = await checkGitReviewFileCurrent(resolved.review.snapshot, input.fileId);
+      const issue = await checkGitReviewFileCurrent(
+        resolved.review.snapshot,
+        input.fileId,
+        this.options.logGitProblem,
+      );
       if (issue) return issue;
       await this.reviewed.set(markKey(resolved.review, resolved.file), input.reviewed);
       return {
@@ -267,7 +283,12 @@ export class ReviewOwner {
       return await this.withMutation(resolved.review.checkoutPath, async () => {
         const current = await this.resolveFile(input);
         if (isIssue(current)) return current;
-        return changeGitReviewFileStage(current.review.snapshot, input.fileId, input.action);
+        return changeGitReviewFileStage(
+          current.review.snapshot,
+          input.fileId,
+          input.action,
+          this.options.logGitProblem,
+        );
       });
     } catch (error: unknown) {
       return failed(error);
