@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
@@ -55,7 +56,7 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
-import { cannotKeep } from "./disk-errors.js";
+import { cannotGoOn, cannotKeep, cannotSaveAnew } from "./disk-errors.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession, prepareHeldFile } from "./session-opening.js";
 import {
@@ -1154,7 +1155,8 @@ export class SessionSupervisor {
         this.keepMessages(record);
       } catch (error) {
         this.forgetMessage(record, message);
-        throw error;
+        const isDeleted = record.sessionFile !== undefined && !existsSync(record.sessionFile);
+        throw isDeleted ? cannotSaveAnew(error) : cannotGoOn(error);
       }
     }
     await onKept(() => this.forgetMessage(record, message));
