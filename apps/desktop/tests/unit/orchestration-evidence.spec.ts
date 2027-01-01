@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { sessionKey } from "@pi-gui/session-driver";
 import type { OrchestrationChildThread, TranscriptMessage } from "../../contracts/desktop-state";
+import { timelineFromDriverTranscript } from "../../electron/conversation/app-store-timeline";
 import { createOrchestrationOwner } from "../../electron/orchestration/app-store-orchestration";
 
 const timestamp = "2026-10-24T00:00:00.000Z";
@@ -23,7 +24,9 @@ function child(id: string, parentSessionId: string): OrchestrationChildThread {
   });
 }
 
-function fixture() {
+type Host = Parameters<typeof createOrchestrationOwner>[0];
+
+function fixture(own: Partial<Host> = {}) {
   let children: readonly OrchestrationChildThread[] = [
     child("a", "parent-a"),
     child("b", "parent-b"),
@@ -35,7 +38,7 @@ function fixture() {
   };
   const forbiddenAsync = (): Promise<never> =>
     Promise.reject(new Error("Projection must not invoke async task operations"));
-  const host: Parameters<typeof createOrchestrationOwner>[0] = {
+  const host: Host = {
     driver: { createSession: forbiddenAsync, cancelCurrentRun: forbiddenAsync },
     initialize: forbiddenAsync,
     orchestrationState: () => ({ workspaces: [], orchestrationChildren: children }),
@@ -61,6 +64,7 @@ function fixture() {
     getSessionError: () => undefined,
     setSessionError: forbidden,
     submitComposerToSession: forbiddenAsync,
+    ...own,
   };
   return {
     owner: createOrchestrationOwner(host),
@@ -147,4 +151,29 @@ test("new child identities and rewound histories invalidate evidence without ret
   ).toBe("replacement-session");
   f.transcripts.set(key, []);
   expect(f.owner.projectOrchestrationChildren()[0]?.evidence).toEqual([]);
+});
+
+test("a parent reads that a child's step without a saved result is not known to have run", async () => {
+  const unknown = "No result was saved for this step, so it is not known whether it ran.";
+  // As the driver gives such a step of a saved thread.
+  const transcript = timelineFromDriverTranscript(
+    [
+      {
+        ...{ kind: "tool", id: "x", callId: "x", toolName: "bash", status: "error" },
+        input: { command: "npm publish" },
+        output: { content: [{ type: "text", text: unknown }], details: { unreported: true } },
+        createdAt: timestamp,
+      },
+    ],
+    new Map(),
+  );
+  const { owner } = fixture({
+    ensureSessionReady: () => Promise.resolve(),
+    transcriptFor: () => transcript,
+  });
+  const read = await owner.readThreadToolResult({ workspaceId: "ws", sessionId: "parent-a" }, "a");
+  const told = JSON.stringify(read);
+  expect(told).toContain("npm publish");
+  expect(told).toContain(unknown);
+  expect(told).not.toMatch(/fail/i);
 });

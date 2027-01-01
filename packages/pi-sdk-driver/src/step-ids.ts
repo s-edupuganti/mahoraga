@@ -117,13 +117,8 @@ export function repeatedStepIds(entries: readonly SessionEntry[]): ReadonlySet<s
   const seen = new Set<string>();
   const repeated = new Set<string>();
   for (const entry of entries) {
-    const isReply = entry.type === "message" && entry.message.role === "assistant";
-    for (const id of stepIdsIn(entry)) {
-      // A step and its result have one ID. Two results are of two steps, also if one of these is lost.
-      const key = `${isReply ? "step" : "result"} ${id}`;
-      if (seen.has(key)) repeated.add(id);
-      seen.add(key);
-    }
+    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+    for (const id of stepIdsIn(entry)) (seen.has(id) ? repeated : seen).add(id);
   }
   return repeated;
 }
