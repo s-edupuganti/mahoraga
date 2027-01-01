@@ -540,8 +540,10 @@ export class SessionSupervisor {
   async syncWorkspace(path: string, displayName?: string): Promise<SyncWorkspaceResult> {
     const workspace = await createCanonicalWorkspaceRef(path, displayName);
     return this.runWorkspaceMutation(workspace.workspaceId, async () => {
+      // Its threads first: one that is missing in a folder that is listed counts as deleted.
+      const synced = await this.syncWorkspaceNow(workspace);
       await this.registerWorkspaceRefNow(workspace);
-      return this.syncWorkspaceNow(workspace);
+      return synced;
     });
   }
 

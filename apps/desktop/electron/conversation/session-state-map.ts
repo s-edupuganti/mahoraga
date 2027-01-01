@@ -21,6 +21,7 @@ import type {
   SessionExtensionUiStateRecord,
   TranscriptMessage,
 } from "../../contracts/desktop-state";
+import { withReturnedText } from "../../contracts/composer-commands";
 import type { RunMetrics } from "./app-store-timeline";
 
 export interface MutableSessionExtensionUiState extends ExtensionUiState {
@@ -47,6 +48,10 @@ export interface QueuedComposerEditState {
   readonly messageId: string;
   readonly restoreDraft: string;
   readonly restoreAttachments: readonly ComposerAttachment[];
+}
+
+export function workspaceIdOf(key: string): string {
+  return key.slice(0, key.lastIndexOf(":"));
 }
 
 /**
@@ -96,16 +101,36 @@ export class SessionStateMap {
    * removed drops its subscription first, so keying off subscriptions alone
    * leaked its transcript cache (and other caches) forever.
    * Calls the unsubscribe callback for any stale subscription before deleting it.
+   *
+   * What is written in a thread's box stays while its folder is not listed: a folder that was
+   * removed can be added again, and has its threads then.
    */
-  prune(activeKeys: Set<string>): boolean {
-    const persistedUiChanged = this.prunePersistedUiState(activeKeys);
+  prune(activeKeys: Set<string>, listedWorkspaceIds: ReadonlySet<string>): boolean {
+    let persistedUiChanged = this.prunePersistedUiState(activeKeys);
     for (const key of this.allSessionKeys()) {
       if (!activeKeys.has(key)) {
+        const draft = this.composerDraftsBySession.get(key);
+        const written = listedWorkspaceIds.has(workspaceIdOf(key)) ? undefined : this.inBox(key);
         this.sessionSubscriptions.get(key)?.();
         this.deleteSession(key);
+        if (written?.draft) this.composerDraftsBySession.set(key, written.draft);
+        if (written?.attachments) this.composerAttachmentsBySession.set(key, written.attachments);
+        if (written?.draft !== draft) persistedUiChanged = true;
       }
     }
     return persistedUiChanged;
+  }
+
+  /** With what a change to a waiting message put aside, as it is saved too. */
+  private inBox(key: string) {
+    const draft = this.composerDraftsBySession.get(key);
+    const attachments = this.composerAttachmentsBySession.get(key);
+    const aside = this.queuedComposerEditsBySession.get(key);
+    if (!aside) return { draft, attachments };
+    return {
+      draft: withReturnedText(draft ?? "", aside.restoreDraft),
+      attachments: [...(attachments ?? []), ...aside.restoreAttachments],
+    };
   }
 
   /** Union of keys across every per-session map and set. */
@@ -152,10 +177,9 @@ export class SessionStateMap {
   }
 
   /** Remove persisted UI entries for sessions that are no longer in the catalog. */
-  prunePersistedUiState(activeKeys: Set<string>): boolean {
+  private prunePersistedUiState(activeKeys: Set<string>): boolean {
     let changed = false;
     for (const map of [
-      this.composerDraftsBySession,
       this.lastViewedAtBySession,
       this.lastInteractedAtBySession,
       this.pinnedAtBySession,
