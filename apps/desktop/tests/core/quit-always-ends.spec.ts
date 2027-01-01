@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   createNamedThread,
+  getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -319,25 +320,35 @@ for (const failure of ["exception", "rejection"] as const) {
         dialog.showErrorBox = () => record("technical dialog");
         dialog.showMessageBox = (parent, options) => {
           record(options.message);
+          if (${failure === "exception"}) return Promise.reject(new Error("second failure"));
           setImmediate(() => { throw new Error("second failure"); });
           return new Promise(() => {});
-        };`,
+        };
+        app.once("fail-in-main", () => setImmediate(function failInMain() {
+          const error = new Error("test failure token=abc-secret-of-the-test");
+          // The same code away from stdout/stderr says nothing about what broke.
+          if (${failure === "exception"}) throw Object.assign(error, { code: "EPIPE" });
+          console.error = () => { throw new Error("output unavailable"); };
+          Promise.reject(error);
+        }));`,
       ),
     });
     try {
       const window = await app.firstWindow();
       await createNamedThread(window, "Interrupted thread");
+      // Hold back the ordinary timer so only the quit flush can save this draft.
+      await window.clock.install();
+      await window.clock.pauseAt(Date.now() + 1_000);
       await window.getByTestId("composer").fill("Keep this draft");
+      expect((await getDesktopState(window)).composerDraft).toBe("");
       const child = app.electronApp.process();
-      await app.electronApp.evaluate(({ BrowserWindow }, kind) => {
+      await app.electronApp.evaluate(({ app, BrowserWindow }) => {
         // Exercise the sheet for a visible window without ever showing a window or a sheet.
-        BrowserWindow.getAllWindows()[0]!.isVisible = () => true;
-        setImmediate(function failInMain() {
-          const error = new Error("test failure token=abc-secret-of-the-test");
-          if (kind === "exception") throw error;
-          void Promise.reject(error);
-        });
-      }, failure);
+        const [parent] = BrowserWindow.getAllWindows();
+        if (!parent) throw new Error("Missing test window");
+        parent.isVisible = () => true;
+        app.emit("fail-in-main");
+      });
       await expect
         .poll(() => readFile(notices, "utf8").catch(() => ""), { timeout: 5000 })
         .toBe("Mahoraga ran into a problem and needs to close.\n");
@@ -352,6 +363,8 @@ for (const failure of ["exception", "rejection"] as const) {
       expect(log).toContain("failInMain");
       expect(log).not.toContain("abc-secret");
       expect(log).toContain("second failure");
+      if (failure === "exception") expect(log).toContain("from=main origin=notice");
+      expect(log.match(/app\.quit-asked/g)).toHaveLength(1);
       expect(log).toMatch(new RegExp(ENDED));
       expect(await readFile(notices, "utf8")).toBe(
         "Mahoraga ran into a problem and needs to close.\n",

@@ -228,6 +228,7 @@ const surfaceCloseShortcutIds = new Set<number>();
 let quitFlush: "idle" | "flushing" | "done" = "idle";
 let endQuitSoon: ((isSaved: boolean) => void) | undefined;
 let isEverythingSaved = false;
+let closingForError = false;
 
 const SUPPORTED_IMAGE_TYPES = SUPPORTED_COMPOSER_IMAGE_TYPES;
 const SUPPORTED_IMAGE_MIME_TYPES = new Set<string>(
@@ -1002,7 +1003,11 @@ if (augmentedPath.changed && !(appTestMode && process.env.PI_APP_TEST_EXACT_PATH
 declare const __MAHORAGA_BUILD__: string;
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+  try {
+    return error instanceof Error ? String(error.stack ?? error.message) : String(error);
+  } catch {
+    return "The thrown value could not be read";
+  }
 }
 
 app.setName("Mahoraga");
@@ -1026,14 +1031,43 @@ if (!hasSingleInstanceLock) {
 
 const { file: logFile, write: writeLog } = openRunLog({ dir: logFolder });
 const quitSteps = createQuitSteps(writeLog);
-// The monitor only watches: what happens after an uncaught error stays as it was.
-process.on("uncaughtExceptionMonitor", (error, origin) => {
-  writeLog("app.error", { from: "main", origin, error: describeError(error) });
-});
-process.on("unhandledRejection", (reason) => {
-  writeLog("app.error", { from: "main", origin: "promise", error: describeError(reason) });
-  console.error("[main] unhandled rejection", reason);
-});
+
+// A monitor alone leaves Electron's blocking error box in charge. Once an unknown error
+// escaped, we cannot tell which part of the app was interrupted. Save and end just once.
+function mainFailed(error: unknown, origin: string): void {
+  const quitting = endQuitSoon !== undefined;
+  endQuitSoon ??= guardQuit();
+  const description = describeError(error);
+  try {
+    writeLog("app.error", { from: "main", origin, error: description });
+    if (!quitting && origin !== "stderr") console.error("[main]", origin, redact(description));
+  } catch {
+    // Even the log's fallback to stderr can fail. Still give the drafts their chance.
+  }
+  if (quitting) return;
+
+  closingForError = true;
+  try {
+    if (!app.isReady()) app.exit(1);
+    else app.quit();
+  } catch (failure) {
+    writeLog("app.error", { from: "main", origin: "quit", error: describeError(failure) });
+    app.exit(1);
+  }
+}
+
+process.on("uncaughtException", mainFailed);
+process.on("unhandledRejection", (reason) => mainFailed(reason, "promise"));
+
+// Losing the reader of our own diagnostic output does not interrupt any app operation.
+// Never infer that from an EPIPE elsewhere (a child process, for example).
+for (const origin of ["stdout", "stderr"] as const) {
+  process[origin].on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE") return mainFailed(error, origin);
+    writeLog("app.error", { from: "main", origin, error: describeError(error) });
+  });
+}
+
 app.on("web-contents-created", (_event, contents) => {
   contents.on("console-message", ({ level, message }) => {
     if (level === "error" && message.startsWith("Uncaught")) {
@@ -1567,14 +1601,7 @@ app.on("quit", () => {
 });
 
 app.on("before-quit", (event) => {
-  if (!endQuitSoon) {
-    endQuitSoon = guardQuit();
-    // Electron would show it in a box, and no code of the app, no limit either, goes on until
-    // someone closes that. The log has the error already.
-    process.on("uncaughtException", (error) =>
-      console.error("[main] uncaught error while quitting", redact(describeError(error))),
-    );
-  }
+  endQuitSoon ??= guardQuit();
   // An error here would else end the app before anything is saved.
   quitSteps.attempt("helpers", () => {
     freefallCompanion?.stop();
@@ -1601,7 +1628,10 @@ app.on("before-quit", (event) => {
   if (quitFlush === "flushing") return;
   quitFlush = "flushing";
   writeLog("app.quit-asked");
-  void saveBeforeQuit(store)
+  void Promise.all([
+    saveBeforeQuit(store),
+    closingForError && showClosingNotice().catch((error: unknown) => mainFailed(error, "notice")),
+  ])
     .finally(() => {
       quitFlush = "done";
       app.quit();
@@ -1610,6 +1640,26 @@ app.on("before-quit", (event) => {
       console.error("[main] Saving before the quit failed", error);
     });
 });
+
+/** A sheet on the person's window, never a blocking, unparented macOS dialog.
+ * Saving is already under way. Neither a missing answer nor a broken sheet can hold it. */
+async function showClosingNotice(): Promise<void> {
+  const window = windowOwner.foreground();
+  if (!window?.isVisible()) return;
+  const signal = AbortSignal.timeout(2_000);
+  const expired = new Promise<void>((resolve) => {
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  await Promise.race([
+    dialog.showMessageBox(window, {
+      type: "error",
+      message: "Mahoraga ran into a problem and needs to close.",
+      buttons: ["Close"],
+      signal,
+    }),
+    expired,
+  ]);
+}
 
 /** The steps that save what a person would miss. The others only end what runs. */
 const SAVING_STEPS = ["drafts", "messages", "runs", "state"];
