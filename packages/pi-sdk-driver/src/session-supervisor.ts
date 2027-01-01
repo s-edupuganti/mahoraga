@@ -329,6 +329,8 @@ interface ManagedSessionRecord {
   reloadPending: boolean;
   /** The reload running now, and any queued behind it; reloads of one session never overlap. */
   reloadInFlight: Promise<void> | undefined;
+  /** Until a thread that is opened again has its new session, or cannot have it. */
+  opening: Promise<void> | undefined;
   /** Extension commands (such as `/mcp login`) still running; a reload would end them. */
   extensionCommandsRunning: number;
   /** The end of what another program added, if that was shown and the open thread lacks it. */
@@ -370,6 +372,7 @@ const NEW_THREAD_PLACEHOLDER_TITLE = "New thread";
 const QUITTING = "Mahoraga is quitting, so this was not sent.";
 const BEING_WRITTEN =
   "Another program is just writing to this chat, so nothing was sent or changed here. Try again in a moment.";
+const CLOSED_MEANWHILE = "This chat was closed meanwhile, so nothing was sent or changed.";
 const BUSY_HERE =
   "Another program went on with this chat, and something in it is still running or waiting for an answer here. Nothing was sent or changed. End or answer that first, then try again.";
 
@@ -1572,10 +1575,27 @@ export class SessionSupervisor {
     }
   }
 
-  /** For what adds to a thread: that follows what its file ends with, or would hide it. */
+  /**
+   * For what adds to a thread: that follows what its file ends with, or would hide it. It waits only
+   * until the new session has the thread, and never for a reload. An extension that ends or starts
+   * then, and whoever is told of it, can be what asks for the change.
+   */
   private async ensureCurrent(sessionRef: SessionRef): Promise<ManagedSessionRecord> {
     const record = await this.ensureRecord(sessionRef);
-    if (!record.reloadInFlight) await this.catchUp(record);
+    while (record.opening) await record.opening.catch(() => undefined);
+    if (record.reloadInFlight) return record;
+    this.catchUp(record)?.catch((error: unknown) => {
+      console.warn(`[pi-sdk-driver] opening ${sessionKey(record.ref)} again failed:`, error);
+    });
+    await record.opening;
+    return record;
+  }
+
+  /** For what asks the extensions first: they have started as well. */
+  private async ensureStarted(sessionRef: SessionRef): Promise<ManagedSessionRecord> {
+    const record = await this.ensureRecord(sessionRef);
+    while (record.reloadInFlight) await record.reloadInFlight.catch(() => undefined);
+    await this.catchUp(record);
     return record;
   }
 
@@ -1584,13 +1604,22 @@ export class SessionSupervisor {
    * if there is nothing to do. Throws if it cannot be done now.
    */
   private catchUp(record: ManagedSessionRecord): Promise<void> | undefined {
-    const added = this.addedToFile(record);
-    return (
-      added &&
-      this.takeTurn(record, () => this.openAgain(record, added)).then(() => {
-        if (this.addedToFile(record)) throw new Error(BEING_WRITTEN);
-      })
-    );
+    if (!this.addedToFile(record)) return undefined;
+    let hasOpened!: () => void;
+    const opened = new Promise<void>((resolve) => (hasOpened = resolve));
+    const turn = this.takeTurn(record, async () => {
+      const added = this.addedToFile(record);
+      if (added) await this.openAgain(record, added, hasOpened);
+    });
+    const opening = Promise.race([opened, turn]).finally(() => {
+      if (record.opening === opening) record.opening = undefined;
+    });
+    // Whoever waits for the turn is told.
+    opening.catch(() => undefined);
+    record.opening = opening;
+    return turn.then(() => {
+      if (this.addedToFile(record)) throw new Error(BEING_WRITTEN);
+    });
   }
 
   /**
@@ -1617,12 +1646,14 @@ export class SessionSupervisor {
 
   /**
    * Opens a thread of ours again from its file, in place of the session that is open. The new one is
-   * there before the old one ends, so if that fails, the thread is as it was. What waits, who listens
-   * and the lease stay with the record.
+   * there before the old one ends, so if that fails, the thread is as it was. It takes the place of
+   * the old one at once, so nothing reaches one that the thread has left. What waits, who listens and
+   * the lease stay with the record.
    */
   private async openAgain(
     record: ManagedSessionRecord,
     { session, file, saved }: AddedToFile,
+    hasOpened: () => void,
   ): Promise<void> {
     const { model, thinkingLevel } = session;
     const count = session.sessionManager.getEntryCount();
@@ -1641,29 +1672,53 @@ export class SessionSupervisor {
         : {}),
       thinkingLevel,
     });
-    const isChanged =
-      record.session !== session ||
-      record.closed ||
-      isRecordBusy(record) ||
-      record.pendingHostUiRequests.size > 0 ||
-      session.sessionManager.getEntryCount() !== count;
-    // What came since would be hidden by what is added here from now on.
-    const isBehind = addedElsewhere(runtime.session) !== undefined;
-    if (isChanged || isBehind) {
+    const next = runtime.session;
+    const isLeft = (now: AgentSession) => record.closed || record.session !== now;
+    try {
+      // Once the lease is given back, another one can have the file.
+      if (isLeft(session) || this.leasesClosed || this.sessionHolder(file) !== "us") {
+        throw new Error(CLOSED_MEANWHILE);
+      }
+      if (
+        isRecordBusy(record) ||
+        record.pendingHostUiRequests.size > 0 ||
+        session.sessionManager.getEntryCount() !== count
+      ) {
+        throw new Error(BUSY_HERE);
+      }
+      // What came since would be hidden by what is added here from now on.
+      if (addedElsewhere(next)) throw new Error(BEING_WRITTEN);
+      // The choice is the newest again, also for the next start.
+      const chosen = opened.buildSessionContext();
+      if (
+        next.model &&
+        (next.model.provider !== chosen.model?.provider || next.model.id !== chosen.model.modelId)
+      ) {
+        opened.appendModelChange(next.model.provider, next.model.id);
+      }
+      if (next.thinkingLevel !== chosen.thinkingLevel) {
+        opened.appendThinkingLevelChange(next.thinkingLevel);
+      }
+    } catch (error) {
       // The session that is open goes on, with what began in it meanwhile.
       closeSaving(opened);
       await runtime.dispose();
-      throw new Error(isChanged ? BUSY_HERE : BEING_WRITTEN);
+      throw error;
     }
     const previous = this.requireRuntime(record);
     this.resetExtensionUi(record);
     record.unsubscribeAgent?.();
     record.unsubscribeAgent = undefined;
+    closeSaving(session.sessionManager);
     record.runtime = runtime;
-    await endFor(opened, session, () => previous.dispose()).catch((error: unknown) => {
+    record.session = next;
+    hasOpened();
+    await endFor(next, session, () => previous.dispose()).catch((error: unknown) => {
       console.warn(`[pi-sdk-driver] ending the session before failed:`, error);
     });
+    if (isLeft(next)) throw new Error(CLOSED_MEANWHILE);
     await this.bindSessionRuntimeOrDispose(record);
+    if (isLeft(next)) throw new Error(CLOSED_MEANWHILE);
     record.untold = news?.first;
     record.seenEnd = undefined;
     this.queueDriverEvents(
@@ -1681,13 +1736,7 @@ export class SessionSupervisor {
     if (news?.aside) this.notify(record, "warning", news.aside);
     // Whoever shows the thread has all of it before a message goes on from there.
     await record.eventQueue;
-    // The choice is the newest again, also for the next start.
-    const { model: chosen, thinkingLevel: level } = this.requireSession(record);
-    const config = deriveSessionConfig(opened);
-    if (chosen && (chosen.provider !== config?.provider || chosen.id !== config.modelId)) {
-      opened.appendModelChange(chosen.provider, chosen.id);
-    }
-    if (level !== (config?.thinkingLevel ?? "off")) opened.appendThinkingLevelChange(level);
+    if (isLeft(next)) throw new Error(CLOSED_MEANWHILE);
     await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
     await this.queueStep(record, (current) => this.fillPiQueue(record, current));
   }
@@ -1989,6 +2038,10 @@ export class SessionSupervisor {
     if (!auth.ok) {
       throw new Error(auth.error);
     }
+    // The thread has been opened again since, or is just now.
+    if (record.opening || record.session !== session) {
+      return this.setSessionModel(sessionRef, selection);
+    }
 
     const previousModel = session.model;
     const previousThinkingLevel = session.supportsThinking()
@@ -2032,7 +2085,7 @@ export class SessionSupervisor {
   }
 
   async compactSession(sessionRef: SessionRef, customInstructions?: string): Promise<void> {
-    const record = await this.ensureCurrent(sessionRef);
+    const record = await this.ensureStarted(sessionRef);
     if (!record.session) {
       throw new Error(`Session ${sessionKey(sessionRef)} is not active.`);
     }
@@ -2119,7 +2172,7 @@ export class SessionSupervisor {
 
   /** Asks the open session, for its file does not tell to which branch it went. */
   async canSendAgain(sessionRef: SessionRef, failure: string): Promise<boolean> {
-    const { sessionManager } = this.requireSession(await this.ensureCurrent(sessionRef));
+    const { sessionManager } = this.requireSession(await this.ensureStarted(sessionRef));
     return unansweredMessage(sessionManager, failure) !== undefined;
   }
 
@@ -2138,7 +2191,7 @@ export class SessionSupervisor {
     targetId: string,
     options: NavigateSessionTreeOptions = {},
   ): Promise<NavigateSessionTreeResult> {
-    const record = await this.ensureCurrent(sessionRef);
+    const record = await this.ensureStarted(sessionRef);
     const session = this.requireSession(record);
     const result = await moveTo(session, targetId, options);
     if (result.cancelled || result.aborted) {
@@ -2364,6 +2417,7 @@ export class SessionSupervisor {
       appendedCustomEntryIds: new Set(),
       reloadPending: false,
       reloadInFlight: undefined,
+      opening: undefined,
       extensionCommandsRunning: 0,
       seenEnd: undefined,
       untold: undefined,
@@ -2700,7 +2754,8 @@ export class SessionSupervisor {
       await this.acquireSessionLease(record);
     });
     await this.rebindRuntimeSession(record, runtime.session);
-    await this.acquireSessionLease(record);
+    // It can have been closed since, and has given its lease back.
+    if (record.runtime === runtime) await this.acquireSessionLease(record);
   }
 
   private createCommandContextActions(

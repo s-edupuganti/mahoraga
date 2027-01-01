@@ -160,21 +160,24 @@ function isUnanswered(branch: readonly SessionEntry[]): boolean {
 }
 
 /**
- * Ends a session whose thread is open once more, in `next`. What its extensions save as they end
- * belongs to where the thread goes on. At its own place it would end the file there.
+ * Ends a session whose thread `next` has by now. Its extensions can still save and change something as
+ * they end. All of that belongs to where the thread goes on: at its own place it would end the file
+ * there.
  */
 export async function endFor(
-  next: SessionManager,
-  { sessionManager }: AgentSession,
+  next: AgentSession,
+  session: AgentSession,
   end: () => Promise<void>,
 ): Promise<void> {
-  const count = sessionManager.getEntryCount();
-  sessionManager._persist = () => undefined;
+  const { sessionManager } = next;
+  Object.assign(session, { sessionManager });
   try {
     await end();
   } finally {
-    for (const entry of sessionManager.getEntries().slice(count)) {
-      if (entry.type === "custom") next.appendCustomEntry(entry.customType, entry.data);
-    }
+    const { model, thinkingLevel } = sessionManager.buildSessionContext();
+    const chosen = model && next.modelRuntime.getModel(model.provider, model.modelId);
+    if (chosen) next.agent.state.model = chosen;
+    next.agent.state.thinkingLevel = thinkingLevel as AgentSession["thinkingLevel"];
+    next.refreshContext();
   }
 }

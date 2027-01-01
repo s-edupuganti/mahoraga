@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { HostUiRequest, SessionDriverEvent } from "@pi-gui/session-driver";
 import { pause, setUp, until } from "./fixtures/scripted-thread.mts";
 
@@ -527,4 +527,352 @@ await test("when it cannot be opened again, the thread stays as it was and nothi
   assert.deepEqual(await thread.shown(), [...HERE, "two", "Answer there"]);
   assert.equal(await thread.sending("three"), "sent");
   assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
+});
+
+type Thread = Awaited<ReturnType<typeof openThread>>;
+
+/** What a person, or an extension through the app, can change of a thread, and how it is after that. */
+const CHANGES: Readonly<
+  Record<string, { readonly make: (thread: Thread) => Promise<void>; readonly then: object }>
+> = {
+  name: { make: (thread) => thread.rename("New name"), then: { name: "New name" } },
+  model: {
+    make: ({ driver, ref }) =>
+      driver().setSessionModel(ref, { provider: "sent-test", modelId: "second" }),
+    then: { model: "second" },
+  },
+  level: {
+    make: ({ driver, ref }) => driver().setSessionThinkingLevel(ref, "high"),
+    then: { level: "high" },
+  },
+};
+
+/** The name, model and level as the session, the app and the file have them, which has to be one. */
+async function stateOf(thread: Thread) {
+  await until(() => thread.snapshot()?.status === "idle");
+  const { sessionManager, model, thinkingLevel } = thread.session();
+  const file = SessionManager.open(thread.path);
+  const snapshot = thread.snapshot();
+  const states = [
+    { name: sessionManager.getSessionName(), model: model?.id, level: thinkingLevel },
+    {
+      name: file.getSessionName(),
+      model: file.buildSessionContext().model?.modelId,
+      level: file.buildSessionContext().thinkingLevel,
+    },
+    {
+      name: thread.snapshot()?.title,
+      model: snapshot?.config?.modelId,
+      level: snapshot?.config?.thinkingLevel ?? "off",
+    },
+  ] as const;
+  assert.deepEqual(states[1], states[0]);
+  assert.deepEqual(states[2], states[0]);
+  return states[0];
+}
+
+const BEFORE = { name: "Old name", model: "scripted", level: "low" };
+
+/** A thread whose extension waits as it ends, and another program that went on with the thread. */
+async function endingThread(t: TestContext, atEnd?: (pi: ExtensionAPI) => Promise<void> | void) {
+  const ending = pause(t);
+  let isReady = false;
+  const thread = await openThread(t, (pi) => {
+    pi.on("session_shutdown", async () => {
+      if (!isReady) return;
+      await atEnd?.(pi);
+      await ending.here();
+    });
+  });
+  await thread.rename(BEFORE.name);
+  await thread.driver().setSessionThinkingLevel(thread.ref, BEFORE.level);
+  isReady = true;
+  return { ...thread, ending, goOnElsewhere: () => thread.another().says("two", "Answer there") };
+}
+
+const WITH_THREE = [...HERE, "two", "Answer there", "three", "Answer 2"];
+
+for (const [what, { make, then }] of Object.entries(CHANGES)) {
+  await test(`a new ${what} stays when it comes while the session before is ending`, async (t) => {
+    const thread = await endingThread(t);
+    thread.goOnElsewhere();
+    const sending = thread.sending("three");
+    await thread.ending.arrived;
+    // It does not wait for the extension, which can be what asks for it.
+    await make(thread);
+    thread.ending.release();
+    assert.equal(await sending, "sent");
+    assert.deepEqual(await stateOf(thread), { ...BEFORE, ...then });
+    assert.deepEqual(await thread.both(), WITH_THREE);
+    await thread.restart();
+    assert.deepEqual(await stateOf(thread), { ...BEFORE, ...then });
+  });
+
+  await test(`a new ${what} that comes while the thread is being read waits, and hides nothing`, async (t) => {
+    const thread = await endingThread(t);
+    thread.goOnElsewhere();
+    let changed: Promise<void> | undefined;
+    whenOpenedAgain(thread, () => (changed = make(thread)));
+    const sending = thread.sending("three");
+    await thread.ending.arrived;
+    await changed;
+    thread.ending.release();
+    assert.equal(await sending, "sent");
+    assert.deepEqual(await stateOf(thread), { ...BEFORE, ...then });
+    assert.deepEqual(await thread.both(), WITH_THREE);
+    assert.deepEqual(thread.notices, []);
+  });
+
+  await test(`an extension can wait for a new ${what} of its thread as it ends and as it starts`, async (t) => {
+    for (const event of ["session_shutdown", "session_start"] as const) {
+      let change: (() => Promise<void>) | undefined;
+      const thread = await openThread(t, (pi) => {
+        const handler = async () => {
+          const now = change;
+          change = undefined;
+          await now?.();
+        };
+        if (event === "session_start") pi.on("session_start", handler);
+        else pi.on("session_shutdown", handler);
+      });
+      await thread.rename(BEFORE.name);
+      await thread.driver().setSessionThinkingLevel(thread.ref, BEFORE.level);
+      thread.another().says("two", "Answer there");
+      change = () => make(thread);
+      assert.equal(await thread.sending("three"), "sent");
+      assert.deepEqual(await stateOf(thread), { ...BEFORE, ...then }, event);
+      assert.deepEqual(await thread.both(), WITH_THREE);
+    }
+  });
+
+  await test(`a new ${what} stays also when it comes during an ordinary reload`, async (t) => {
+    const thread = await endingThread(t);
+    const reloading = thread.driver().reloadSession(thread.ref);
+    await thread.ending.arrived;
+    await make(thread);
+    thread.ending.release();
+    await reloading;
+    assert.deepEqual(await stateOf(thread), { ...BEFORE, ...then });
+    await thread.restart();
+    assert.deepEqual(await stateOf(thread), { ...BEFORE, ...then });
+  });
+}
+
+await test("what an extension itself changes or says as it ends stays too", async (t) => {
+  const thread = await endingThread(t, async (pi) => {
+    pi.setSessionName("Name at the end");
+    await pi.setModel({ ...thread.session().model!, id: "second" });
+    pi.setThinkingLevel("medium");
+    pi.sendMessage({ customType: "last-words", content: "Last words", display: true });
+  });
+  thread.goOnElsewhere();
+  thread.ending.release();
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(await stateOf(thread), {
+    name: "Name at the end",
+    model: "second",
+    level: "medium",
+  });
+  assert.deepEqual(await thread.both(), WITH_THREE);
+  const told = thread.session().messages.map((message) => "content" in message && message.content);
+  assert.ok(told.includes("Last words"));
+});
+
+await test("two changes at once wait for the same opening", async (t) => {
+  const thread = await endingThread(t);
+  thread.goOnElsewhere();
+  thread.ending.release();
+  await Promise.all([CHANGES.name!.make(thread), CHANGES.model!.make(thread)]);
+  await until(() => thread.snapshot()?.title === "New name");
+  assert.deepEqual(await stateOf(thread), { ...BEFORE, name: "New name", model: "second" });
+  assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there"]);
+});
+
+await test("who hears of a thread can wait for a change of it", async (t) => {
+  const thread = await endingThread(t);
+  let change = true;
+  thread.hear(async (event) => {
+    if (event.type !== "hostUiRequest" || !change) return;
+    change = false;
+    thread.goOnElsewhere();
+    await thread.rename("New name");
+  });
+  thread.ending.release();
+  await thread.driver().reloadSession(thread.ref);
+  await until(() => !change && thread.snapshot()?.title === "New name");
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(await thread.both(), WITH_THREE);
+});
+
+await test("a summary and another branch wait until the extensions have started", async (t) => {
+  for (const what of ["summary", "branch"] as const) {
+    const thread = await endingThread(t);
+    const { nodes } = await thread.driver().getSessionTree(thread.ref);
+    const first = nodes.find(({ preview }) => preview === "Answer 1")!;
+    thread.goOnElsewhere();
+    const naming = thread.rename("New name");
+    await thread.ending.arrived;
+    let isOver = false;
+    const changing = (
+      what === "summary"
+        ? thread.compact()
+        : thread.driver().navigateSessionTree(thread.ref, first.id)
+    ).then(() => (isOver = true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(isOver, false);
+    thread.ending.release();
+    await Promise.all([naming, changing]);
+    const entries = SessionManager.open(thread.path).getBranch();
+    if (what === "summary") assert.ok(entries.some(({ type }) => type === "compaction"));
+    else assert.deepEqual(await thread.both(), HERE);
+    assert.ok(thread.inFile().includes("Answer there"));
+    assert.equal(thread.session().sessionManager.getSessionName(), "New name");
+  }
+});
+
+await test("a thread that is closed or removed while it is opened again is let go", async (t) => {
+  for (const when of ["being read", "ending"] as const) {
+    for (const how of ["closed", "removed"] as const) {
+      const thread = await endingThread(t);
+      const letGo = () =>
+        how === "closed" ? thread.close() : thread.driver().removeWorkspace(thread.ref.workspaceId);
+      thread.goOnElsewhere();
+      let gone: Promise<void> | undefined;
+      if (when === "being read") whenOpenedAgain(thread, () => (gone = letGo()));
+      const sending = thread.sending("three");
+      if (when === "ending") {
+        await thread.ending.arrived;
+        gone = letGo();
+      }
+      thread.ending.release();
+      assert.match(await sending, /was closed meanwhile/, `${when}, ${how}`);
+      await gone;
+      assert.equal(thread.asked.length, 1);
+      assert.equal(existsSync(`${thread.path}.lease`), false, `${when}, ${how}`);
+      if (how === "removed") continue;
+      // It can be opened anew at once, with all that is in it.
+      assert.equal(await thread.sending("three"), "sent");
+      assert.deepEqual(await thread.both(), WITH_THREE);
+    }
+  }
+});
+
+await test("a thread that is closed and opened anew at once has only the new session", async (t) => {
+  const thread = await endingThread(t);
+  thread.goOnElsewhere();
+  const sending = thread.sending("three");
+  await thread.ending.arrived;
+  await thread.close();
+  await thread.open();
+  const opened = thread.session();
+  thread.ending.release();
+  assert.match(await sending, /was closed meanwhile/);
+  assert.equal(thread.session(), opened);
+  assert.equal(await thread.sending("four"), "sent");
+  assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there", "four", "Answer 2"]);
+});
+
+await test("a thread that is closed while its extensions start anew gives its lease back", async (t) => {
+  const starting = pause(t);
+  const thread = await openThread(t, (pi) => {
+    pi.on("session_start", ({ reason }) => (reason === "resume" ? starting.here() : undefined));
+  });
+  thread.another().says("two", "Answer there");
+  const sending = thread.sending("three");
+  await starting.arrived;
+  await thread.close();
+  starting.release();
+  assert.match(await sending, /was closed meanwhile/);
+  assert.equal(existsSync(`${thread.path}.lease`), false);
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(await thread.both(), WITH_THREE);
+});
+
+await test("a model whose key is still being looked up goes to the new session", async (t) => {
+  const thread = await endingThread(t);
+  const { modelRuntime } = thread.session();
+  const lookingUp = pause(t);
+  const getAuth = modelRuntime.getAuth.bind(modelRuntime);
+  modelRuntime.getAuth = (async (...args: Parameters<typeof getAuth>) => {
+    await lookingUp.here();
+    return getAuth(...args);
+  }) as typeof getAuth;
+  const changing = CHANGES.model!.make(thread);
+  await lookingUp.arrived;
+  thread.goOnElsewhere();
+  thread.ending.release();
+  assert.equal(await thread.sending("three"), "sent");
+  lookingUp.release();
+  await changing;
+  assert.deepEqual(await stateOf(thread), { ...BEFORE, model: "second" });
+});
+
+await test("a switch to another branch that an extension still looks at is not broken off", async (t) => {
+  const looking = pause(t);
+  const thread = await openThread(t, (pi) => {
+    pi.on("session_before_tree", () => looking.here());
+  });
+  assert.equal(await thread.sending("two"), "sent");
+  const { nodes } = await thread.driver().getSessionTree(thread.ref);
+  const first = nodes.find(({ preview }) => preview === "Answer 1")!;
+  const switching = thread.driver().navigateSessionTree(thread.ref, first.id);
+  await looking.arrived;
+  thread.another().says("from there", "Answer there");
+  assert.match(await thread.sending("three"), BUSY);
+  looking.release();
+  await switching;
+  assert.deepEqual(await thread.both(), HERE);
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "three"]);
+  assert.deepEqual(await thread.both(), [...HERE, "three", "Answer 3"]);
+});
+
+await test("a change during an ordinary reload never waits for it, also when the file has gone on", async (t) => {
+  let change: (() => Promise<void>) | undefined;
+  const thread = await openThread(t, (pi) => {
+    pi.on("session_start", () => change?.());
+  });
+  thread.another().says("two", "Answer there");
+  change = () => thread.rename("New name");
+  await thread.driver().reloadSession(thread.ref);
+  change = undefined;
+  assert.equal(thread.session().sessionManager.getSessionName(), "New name");
+  // What was added is on a branch of its own then, and that is told.
+  assert.equal(await thread.sending("three"), "sent");
+  assert.ok(thread.inFile().includes("Answer there"));
+  assert.ok(thread.notices.some((each) => /on a branch of its own/.test(each)));
+});
+
+await test("nothing is sent or written any more when the app quits meanwhile", async (t) => {
+  const thread = await endingThread(t);
+  thread.goOnElsewhere();
+  let released: Promise<void> | undefined;
+  let text = "";
+  whenOpenedAgain(thread, () => {
+    thread.stopSending();
+    released = thread.driver().releaseSessionLeases();
+    text = readFileSync(thread.path, "utf8");
+  });
+  thread.ending.release();
+  assert.notEqual(await thread.sending("three"), "sent");
+  await released;
+  assert.equal(readFileSync(thread.path, "utf8"), text);
+  assert.equal(thread.asked.length, 1);
+});
+
+await test("a Stop and a message that waits while the thread is opened again go to the new session", async (t) => {
+  const thread = await endingThread(t);
+  thread.goOnElsewhere();
+  const naming = thread.rename("New name");
+  await thread.ending.arrived;
+  await thread.queue("A", { id: "a" });
+  await thread.hold("a");
+  await thread.driver().cancelCurrentRun(thread.ref);
+  await thread.queue("B", { id: "b" });
+  thread.ending.release();
+  await naming;
+  await until(() => thread.said().includes("Answer 2") && thread.waiting().length === 1);
+  assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there", "B", "Answer 2"]);
+  assert.deepEqual(thread.waiting(), ["A"]);
+  assert.equal((await stateOf(thread)).name, "New name");
 });
