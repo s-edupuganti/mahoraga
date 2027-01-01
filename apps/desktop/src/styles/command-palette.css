@@ -161,12 +161,25 @@
   height: 100%;
 }
 
+.command-palette__item-lines {
+  flex: 1;
+  min-width: 0;
+}
+
 .command-palette__item-text {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  flex: 1;
-  min-width: 0;
+}
+
+.command-palette__item-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  color: var(--muted-strong);
+  font-size: var(--text-sm);
 }
 
 .command-palette__item-title {
@@ -205,6 +218,18 @@
   color: var(--muted-strong);
   font-size: var(--text-base);
   text-align: center;
+}
+
+.command-palette__note {
+  padding: var(--space-2) var(--space-4);
+  color: var(--muted-strong);
+  font-size: var(--text-sm);
+}
+
+/* It stays in the page, so that what comes into it is read out. */
+.command-palette__note:empty,
+.command-palette__note:has(> .sr-only) {
+  padding-block: 0;
 }
 
 .command-palette__footer {

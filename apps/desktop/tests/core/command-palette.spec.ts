@@ -169,7 +169,9 @@ test("the sidebar has a search button with its shortcut, also in the drawer and 
 
     await button.click();
     await expect(field).toBeFocused();
-    await expect(field).toHaveAccessibleName("Search chat titles, workspaces and actions");
+    await expect(field).toHaveAccessibleName(
+      "Search chat titles, messages, workspaces and actions",
+    );
     await window.keyboard.press("Escape");
     await expect(palette(window)).toHaveCount(0);
     await expect(button).toBeFocused();
@@ -198,7 +200,7 @@ test("the sidebar has a search button with its shortcut, also in the drawer and 
     await window.getByTestId("sidebar-toggle").click();
     await expect(button).toHaveAccessibleName("搜索");
     await button.click();
-    await expect(field).toHaveAccessibleName("搜索会话标题、工作区和操作");
+    await expect(field).toHaveAccessibleName("搜索会话标题、消息、工作区和操作");
   } finally {
     await harness.close();
   }

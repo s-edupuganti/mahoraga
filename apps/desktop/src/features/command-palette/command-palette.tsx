@@ -15,6 +15,8 @@ export interface PaletteItem {
   readonly titleMatches?: readonly number[];
   readonly detail?: string;
   readonly detailMatches?: readonly number[];
+  /** A sentence below the title: what is before the words that were found, them, and what follows. */
+  readonly excerpt?: readonly [before: string, words: string, after: string];
   readonly icon: ReactNode;
   readonly hint?: string;
   readonly run: () => void;
@@ -39,6 +41,8 @@ interface CommandPaletteProps<F extends string> {
   readonly sections: readonly PaletteSection[];
   /** Shown in place of results when there are no items. */
   readonly emptyText: string;
+  /** Below the results, and read out: what the search still does, or could not do. */
+  readonly note?: ReactNode;
   readonly filters?: readonly PaletteFilter<F>[];
   readonly activeFilter?: F;
   readonly onFilterChange?: (filter: F) => void;
@@ -56,6 +60,7 @@ export function CommandPalette<F extends string>({
   onQueryChange,
   sections,
   emptyText,
+  note,
   filters,
   activeFilter,
   onFilterChange,
@@ -89,6 +94,7 @@ export function CommandPalette<F extends string>({
 
   useEffect(() => {
     setActiveIndex(0);
+    setEnterQueued(false);
   }, [query, activeFilter, label]);
 
   useEffect(() => {
@@ -232,9 +238,11 @@ export function CommandPalette<F extends string>({
 
         <div className="command-palette__results" id={listId} role="listbox">
           {items.length === 0 ? (
-            <div className="command-palette__empty" data-testid="command-palette-empty">
-              {emptyText}
-            </div>
+            emptyText ? (
+              <div className="command-palette__empty" data-testid="command-palette-empty">
+                {emptyText}
+              </div>
+            ) : null
           ) : (
             sections.map((section) =>
               section.items.length === 0 ? null : (
@@ -270,13 +278,25 @@ export function CommandPalette<F extends string>({
                         <span className="command-palette__item-icon" aria-hidden="true">
                           {item.icon}
                         </span>
-                        <span className="command-palette__item-text">
-                          <span className="command-palette__item-title">
-                            <HighlightedText text={item.title} positions={item.titleMatches} />
+                        <span className="command-palette__item-lines">
+                          <span className="command-palette__item-text">
+                            <span className="command-palette__item-title">
+                              <HighlightedText text={item.title} positions={item.titleMatches} />
+                            </span>
+                            {item.detail ? (
+                              <span className="command-palette__item-detail">
+                                <HighlightedText
+                                  text={item.detail}
+                                  positions={item.detailMatches}
+                                />
+                              </span>
+                            ) : null}
                           </span>
-                          {item.detail ? (
-                            <span className="command-palette__item-detail">
-                              <HighlightedText text={item.detail} positions={item.detailMatches} />
+                          {item.excerpt ? (
+                            <span className="command-palette__item-excerpt">
+                              {item.excerpt[0]}
+                              <mark>{item.excerpt[1]}</mark>
+                              {item.excerpt[2]}
                             </span>
                           ) : null}
                         </span>
@@ -290,6 +310,10 @@ export function CommandPalette<F extends string>({
               ),
             )
           )}
+        </div>
+
+        <div className="command-palette__note" data-testid="command-palette-note" role="status">
+          {note}
         </div>
 
         <div className="command-palette__footer" aria-hidden="true">

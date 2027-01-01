@@ -4,6 +4,7 @@ import {
   getSelectedSession,
   getSelectedWorkspace,
   type AppView,
+  type WorkspaceSessionTarget,
 } from "../../contracts/desktop-state";
 import {
   nonCompletedBindingForSession,
@@ -72,7 +73,10 @@ import { ExtensionNotices } from "../features/extensions/extension-notices";
 import { ScheduledTaskChip } from "../features/scheduled-tasks/scheduled-task-chip";
 import { useSlashMenu } from "../features/conversation/hooks/use-slash-menu";
 import { useMentionMenu } from "../features/conversation/hooks/use-mention-menu";
-import { useThreadSearch } from "../features/conversation/hooks/use-thread-search";
+import {
+  useThreadSearch,
+  type FoundMessage,
+} from "../features/conversation/hooks/use-thread-search";
 import { useWorkspaceMenu } from "../features/threads/hooks/use-workspace-menu";
 import { useThreadActions } from "../features/threads/hooks/use-thread-actions";
 import { ChatHeaderActions } from "../features/threads/chat-header-actions";
@@ -297,6 +301,8 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     timelinePaneRef,
     viewport.navigateToElement,
     viewport.setSearchMode,
+    selectedSessionKey,
+    snapshot?.activeView === "threads" && !isTranscriptLoading && !transcriptFailed,
   );
   const showSchemaSkewNotice =
     selectedTranscriptForSession?.schemaInfo?.writtenByNewerRuntime === true &&
@@ -818,13 +824,13 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     slashMenu.fillComposerFromSlash(command);
   };
 
-  const handleSelectSession = (target: { workspaceId: string; sessionId: string }) => {
+  const handleSelectSession = (target: WorkspaceSessionTarget, found?: FoundMessage) => {
     // Flush any debounced draft write before the active session changes, otherwise the pending
     // write for the current session is lost (and would land on the wrong session if deferred).
     flushComposerDraft();
     viewport.savePosition();
-    if (target.workspaceId === selectedWorkspace?.id && target.sessionId === selectedSession?.id)
-      focusComposer();
+    if (found) threadSearch.showFound(target, found);
+    else if (`${target.workspaceId}:${target.sessionId}` === selectedSessionKey) focusComposer();
     void updateSnapshot(setSnapshot, () => api.selectSession(target)).catch((error: unknown) => {
       console.error("[renderer] selectSession failed", error);
     });
@@ -884,6 +890,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
         onModeChange={commands.setPaletteMode}
         onClose={() => commands.setPaletteMode(null)}
         threads={threadSidebarModel.recencyOrder}
+        archivedThreads={threadSidebarModel.archivedThreads}
         workspaces={threadSidebarModel.folders}
         currentThread={selectedThreadTarget}
         actions={commands.paletteActions}

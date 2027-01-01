@@ -4,7 +4,7 @@ import { rankByFuzzy, type RankedMatch } from "./fuzzy-match";
 /** An item before matching; the palette highlights its title. */
 export type PaletteCandidate = Omit<PaletteItem, "titleMatches" | "detailMatches">;
 
-export type CommandFilter = "all" | "chats" | "workspaces" | "actions";
+export type CommandFilter = "all" | "chats" | "workspaces" | "actions" | "messages";
 
 export const COMMAND_FILTERS: readonly PaletteFilter<CommandFilter>[] = [
   { id: "all", label: "All" },
@@ -15,6 +15,8 @@ export const COMMAND_FILTERS: readonly PaletteFilter<CommandFilter>[] = [
 
 const RECENT_CHAT_COUNT = 5;
 const ALL_FILTER_LIMITS = { chats: 8, workspaces: 5, actions: 8 } as const;
+/** Of the messages that were found, until all of them are asked for. */
+export const FIRST_MESSAGES = 8;
 const SINGLE_FILTER_LIMIT = 100;
 export const FILE_RESULT_LIMIT = 60;
 
@@ -37,7 +39,7 @@ function rankedSection(
 }
 
 /**
- * Cmd-K results. With no query, All shows recent chats then every action; a
+ * Cmd-K results, without the messages that were found. With no query, All shows recent chats then every action; a
  * single filter lists its kind. A query ranks each kind by title, and All puts
  * the kind with the strongest match first.
  */
@@ -58,6 +60,8 @@ export function buildCommandSections(input: {
         return [{ id: "workspaces", label: "Workspaces", items: workspaces }];
       case "actions":
         return [{ id: "actions", label: "Actions", items: actions }];
+      case "messages":
+        return [];
       case "all":
         return [
           { id: "recents", label: "Recents", items: chats.slice(0, RECENT_CHAT_COUNT) },
