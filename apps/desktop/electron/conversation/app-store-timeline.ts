@@ -45,6 +45,8 @@ interface TimelineRuntimeState {
   readonly pendingAssistantMessageBySession: Map<string, string>;
   /** Labels of the tools the session's folder extensions registered. */
   readonly extensionToolLabels: (sessionRef: SessionRef) => ExtensionToolLabels;
+  /** Rows of messages that the thread may not have yet. */
+  readonly rowsOnTheirWay?: ReadonlySet<string>;
 }
 
 export function timelineFromDriverTranscript(
@@ -208,6 +210,17 @@ export function applyTimelineEvent(
       if (ended?.kind !== "message" || ended.role !== "assistant") return;
       transcript[index] = { ...ended, sourceMessageId: event.sourceMessageId };
       break;
+    }
+    case "transcriptReplaced": {
+      state.pendingAssistantMessageBySession.delete(key);
+      clearActiveAssistantMessage(state.activeAssistantMessageBySession, event.sessionRef);
+      const onTheirWay = transcript.filter(({ id }) => state.rowsOnTheirWay?.has(id));
+      const now = timelineFromDriverTranscript(
+        event.transcript,
+        state.extensionToolLabels(event.sessionRef),
+      );
+      transcriptCache.set(key, [...now, ...onTheirWay]);
+      return;
     }
     case "sessionOpened":
       state.pendingAssistantMessageBySession.delete(key);

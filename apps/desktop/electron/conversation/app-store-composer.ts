@@ -55,6 +55,7 @@ type ConversationMutableState = Pick<
   | "composerDraftsBySession"
   | "loadedTranscriptKeys"
   | "messagesOnTheirWay"
+  | "rowsOnTheirWay"
   | "boxChangesBySession"
   | "sessionCommandsBySession"
   | "sessionConfigBySession"
@@ -138,6 +139,8 @@ interface ConversationOwnerHost {
   ): void;
   getQueuedComposerEditState(sessionRef: SessionRef): QueuedComposerEditState | undefined;
   reloadTranscriptFromDriver(sessionRef: SessionRef): Promise<void>;
+  /** Ends once all that a thread has told so far is shown. */
+  newsShown(sessionRef: SessionRef): Promise<void>;
   publishSelectedTranscriptFor(sessionRef: SessionRef): void;
   clearPendingAutoTitle(sessionRef: SessionRef): void;
 }
@@ -1002,7 +1005,7 @@ async function deliverBackgroundInstruction(
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
   try {
-    await store.driver.sendUserMessage(sessionRef, {
+    await sendShown(store, sessionRef, optimisticMessageId, {
       text: instruction,
       attachments: [],
     });
@@ -1024,6 +1027,22 @@ async function deliverBackgroundInstruction(
     throw error;
   }
   return optimisticMessageId;
+}
+
+/** Sends a message whose row is shown already. It stays if the thread is shown anew meanwhile. */
+async function sendShown(
+  store: ComposerStore,
+  sessionRef: SessionRef,
+  row: string,
+  message: Parameters<ConversationDriver["sendUserMessage"]>[1],
+): Promise<void> {
+  const { rowsOnTheirWay } = store.conversationState;
+  rowsOnTheirWay.add(row);
+  try {
+    await store.driver.sendUserMessage(sessionRef, message);
+  } finally {
+    void store.newsShown(sessionRef).then(() => rowsOnTheirWay.delete(row));
+  }
 }
 
 async function sendMessageToSession(
@@ -1065,7 +1084,7 @@ async function sendMessageToSession(
     const { keepDraft, onItsWay } = options;
     // Saved before the model has the message, so that it never comes back into the box.
     if (!keepDraft && !onItsWay) await saveAttachments(store, key);
-    await store.driver.sendUserMessage(sessionRef, {
+    await sendShown(store, sessionRef, optimisticMessageId, {
       text,
       attachments: toSessionAttachments(attachments),
       ...(onItsWay
