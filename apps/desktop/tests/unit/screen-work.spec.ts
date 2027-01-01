@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
 import { editorProof } from "../helpers/editor-proof";
+import { INTERRUPTED } from "./screen-driver-results";
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -22,7 +23,6 @@ import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { screenGuide } from "../../electron/mahoraga/screen-guide";
 import { createBuiltInScreenExtension } from "../../electron/screen-driver/extension";
 import { calculation, display, keypad } from "../helpers/scripted-keypad";
-import { INTERRUPTED } from "./screen-driver-results";
 
 interface Asked {
   readonly tools: readonly string[];
