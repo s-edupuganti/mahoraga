@@ -328,7 +328,7 @@ verify_install_upgrade_launch_remove() {
     echo "Installed Debian package is missing the node-pty module directory." >&2
     exit 1
   fi
-  # The package does not run as Node, so its own terminal has to load that module and open a shell.
+  # Without a program working its window. ci.yml shows the window and its terminal on a test build.
   PI_APP_TEST_MODE=background \
     PI_APP_TEST_PACKAGED_EXECUTABLE=/usr/bin/pi-gui \
     xvfb-run -a pnpm --dir "$repo_dir" exec playwright test \

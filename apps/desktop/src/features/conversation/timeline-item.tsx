@@ -331,7 +331,7 @@ function TimelineToolCallItem({
 
   return (
     <article
-      className={`timeline-tool timeline-tool--${unreported ? "unclear" : status}`}
+      className={`timeline-tool timeline-tool--${otherStatus === "unclear" ? "unclear" : status}`}
       data-surface={surface}
     >
       <div className="timeline-tool__header-row">

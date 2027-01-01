@@ -113,7 +113,10 @@ test("looking passes at the look level and driving asks first", async () => {
       await composer.press("Enter");
       await expect(window.getByRole("dialog", { name: "Allow this screen step?" })).toBeVisible();
       await expect(dialog).toContainText(
-        "“Switch the screen to drive mode” needs the drive level and you are at look.",
+        "The step below needs the drive level and you are at look.",
+      );
+      await expect(dialog.locator(".extension-dialog__step code")).toHaveText(
+        "Switch the screen to drive mode",
       );
       await dialog.getByTestId("extension-dialog-cancel").click();
       await expect(dialog).toHaveCount(0);

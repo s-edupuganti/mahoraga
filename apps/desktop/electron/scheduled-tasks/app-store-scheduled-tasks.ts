@@ -47,6 +47,8 @@ export interface ScheduledTaskOwnerHost {
   persistScheduledTasks(): Promise<void>;
   rescheduleScheduledTasks(): void;
   canWriteScheduledTasks(): boolean;
+  /** The app quits, and every run that still goes on is stopped for that. */
+  runsAreStopped(): boolean;
   emit(): DesktopAppState;
   refreshState(options?: RefreshStateOptions): Promise<DesktopAppState>;
   withError(error: unknown): Promise<DesktopAppState>;
@@ -660,6 +662,8 @@ async function deliverClaimedRun(
     } catch (error) {
       outcome = { error };
     }
+    // Quitting ended it. The claim stays, and tells the next start that the run did not finish.
+    if (store.runsAreStopped()) return;
     await enqueueMutation(async () => {
       // The task may have been edited, paused or deleted while the run was in flight.
       const current = store.scheduledTasks().find((entry) => entry.id === task.id);

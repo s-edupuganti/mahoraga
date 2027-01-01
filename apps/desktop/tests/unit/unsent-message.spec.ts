@@ -124,6 +124,7 @@ function box(on: {
       drafts.set(key, draft);
       shown.push(draft);
     },
+    isSelectedSession: () => true,
     clearConversationError: () => undefined,
     hasOtherWindows: () => false,
     getQueuedComposerMessages: () =>

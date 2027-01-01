@@ -4,6 +4,7 @@ import type {
   SessionConfig,
   SessionRef,
   SessionRunOutcome,
+  SessionStatus,
   SessionUsageSnapshot,
 } from "@pi-gui/session-driver";
 import {
@@ -74,6 +75,8 @@ export class SessionStateMap {
   /** When the app itself noted the error of a thread last. */
   readonly sessionErrorTimes = new Map<string, string>();
   readonly sessionSubscriptions = new Map<string, () => void>();
+  /** What each thread does by the newest news of it. */
+  readonly statusBySession = new Map<string, SessionStatus>();
   readonly activeAssistantMessageBySession = new Map<string, string>();
   readonly pendingAssistantMessageBySession = new Map<string, string>();
   readonly runningSinceBySession = new Map<string, string>();
@@ -123,6 +126,7 @@ export class SessionStateMap {
       this.sessionErrorsBySession,
       this.sessionErrorTimes,
       this.sessionSubscriptions,
+      this.statusBySession,
       this.activeAssistantMessageBySession,
       this.pendingAssistantMessageBySession,
       this.runningSinceBySession,
@@ -176,6 +180,7 @@ export class SessionStateMap {
   deleteSession(key: string): void {
     const pendingAutoTitle = this.pendingAutoTitleBySession.get(key);
     this.sessionSubscriptions.delete(key);
+    this.statusBySession.delete(key);
     this.activeAssistantMessageBySession.delete(key);
     this.pendingAssistantMessageBySession.delete(key);
     this.runningSinceBySession.delete(key);

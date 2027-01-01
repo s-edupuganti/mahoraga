@@ -40,6 +40,14 @@ Two rules keep this on the safe side:
 - **Unknown means more permission, not less.** A bash command counts as a read only if every part of it is on a short list of reading commands. An unknown tool counts as a write, and an unknown screen tool as Drive.
 - **Freefall's mode decides what a screen action is.** The same tool points in guide mode (where Freefall refuses clicks), acts in background mode, or drives the real mouse in drive mode. When a step may have changed the mode, it counts as unknown, so as Drive, until Freefall reports it again.
 
+### What the levels do not stop
+
+The levels keep an agent honest: every step it takes with its tools goes through this check. They are no wall against a program that runs as the same person. Such a program can change any file that person can, Mahoraga's own included.
+
+- **Mahoraga's own folder**, where the level is saved, is asked about every time. A step that names it asks at every level from Look to Drive, unless it is known to only read, and at Talk it is blocked. The check goes by the path in the step. It does not see one that a script puts together by itself.
+- **The level is saved in one place, on purpose.** Whatever can change that place can change a second one too. And after a crash or a restored backup the two could differ, and then lower someone's level for no reason they can see.
+- **The packaged app does not start while another program can control its window** (`electron/platform/remote-control.ts`). Started that way, its questions could be answered and its level changed from outside. Only a run from source and a [test build](../apps/desktop/README.md#test-builds) allow it.
+
 ## Freefall
 
 `freefall mcp` passes calls on to the running Freefall app. Without that app it would capture the screen itself, under Mahoraga's macOS permissions. So the tools are offered only while Freefall is connected. Some are left out when they could not work: see [which screen tools the agent is offered](chat-shell-and-screen.md#which-screen-tools-the-agent-is-offered).
@@ -67,11 +75,26 @@ The screen helper (`resources/screen-helper.swift`) takes commands only from Mah
 
 So the packed helper refuses a run from source. `node apps/desktop/scripts/build-screen-helper.mjs --from-source` builds one for `MAHORAGA_SCREEN_HELPER_PATH`, at `apps/desktop/build/native/from-source/Mahoraga Screen.app`. It takes commands from the Electron in the same checkout, and from nothing else.
 
+The helper runs only for a thread that uses the screen (`electron/screen-driver/extension.ts`). Until then the agent has one screen tool, `start_session`. When it is called, Pi starts the helper and connects, and the other tools come with the agent's next reply. The helper ends with the thread's session.
+
+`electron/screen-driver/host.ts` keeps one state for the whole app, and the thread and Setup both read it: the driver is missing, needs a newer macOS, refused to start, lacks a permission, or is ready. The helper is asked when a thread first uses the screen, when Setup looks, and after a step that was ended or could not be sent. While the driver cannot work, each step says what is wrong and what to do, and nothing is started. The helper's own reason is only in the log (`screen-driver.permissions`). An answer that does not come changes nothing. When a permission has changed, every thread that uses the screen gets a new driver, because a running one may not see the change. Nobody is told of a change until one of these looks.
+
+The driver reads nothing while it works. So the helper reads for it and passes the commands on. When a step is cancelled, which is what Stop does, or when Mahoraga is gone, the helper ends the driver at once, and then itself. The step's row then says that it may have acted, and the next step starts a new helper. A step that Stop kept from being sent, because the new helper was still starting, says that instead. A driver that crashes, or gives no answer for two minutes, for example after the Mac slept, is said in the same place.
+
+A driver that is ended like this cannot clean up, so the helper does it:
+
+- It lets go of every mouse button and key that macOS reports as down. macOS does not say who holds them, so it does this only when the driver was ended in the middle of a step. It cannot while app control is off, and then the thread says that something may still be held down.
+- It ends the browser that the driver started for itself, also after a crash of the driver, and removes that browser's folder if it was for one time only. It knows this browser because the driver started it. The person's own browser was not started by the driver, so it is left alone.
+
+The driver does not get Mahoraga's environment, only the short list in `driverEnvironment` in the helper. Before it starts the driver, the packed helper also checks that itself and the driver are as they were signed, which takes about 20 milliseconds.
+
 `apps/desktop/tests/core/mahoraga-mvp-walkthrough.spec.ts` walks through the whole product in one thread, with a stand-in model and a stand-in Freefall. It is the best place to see the parts working together.
 
 ## The screen helper in the package
 
-The helper is `Contents/Helpers/Mahoraga Screen.app` in the packed app, with the pinned driver inside. It is built for macOS 15.4 and later, and `resources/screen-helper.Info.plist` is the only place with that number. macOS does not stop Mahoraga from starting it on an older one, but the helper's check of who started it gets no answer there.
+The helper is `Contents/Helpers/Mahoraga Screen.app` in the packed app, with the pinned driver inside. It is built for macOS 15.4 and later, and `resources/screen-helper.Info.plist` is the only place with that number. macOS does not stop Mahoraga from starting it on an older one, but the helper's check of who started it gets no answer there. So Mahoraga compares the number itself, and says that the driver needs a newer macOS.
+
+When Setup asks for Screen Recording, the helper waits until macOS has answered, 3 seconds at most. Only then is Mahoraga on the list that Setup opens next.
 
 The builds we install are signed without a certificate, so macOS can tell an app only by its exact contents. It files Screen Recording under Mahoraga, which changes with every update, so expect to allow that again each time. App control is filed under the helper, which stays the same until the helper or its driver changes. We have not tried this yet. Builds signed with one certificate kept both permissions when a newer one took the place of the older.
 

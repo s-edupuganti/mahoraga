@@ -192,9 +192,9 @@ test("a Stop for a run that has just ended still stops the child thread it left 
     await createNamedThread(app.page, "Parent");
     const parent = await selected(app.page);
     // Sent past the page, which would hear of the end as the answer to its own message.
-    await app.page.evaluate(() => {
-      globalThis.window.piApp?.submitComposer("Run first.").catch(() => undefined);
-    });
+    await app.page.evaluate((thread) => {
+      globalThis.window.piApp?.submitComposer(thread, "Run first.").catch(() => undefined);
+    }, parent);
     await app.runs("first");
     await runOrchestrationRuntimeTool(app.harness, {
       sessionRef: parent,
@@ -260,9 +260,12 @@ test("a Stop in the message box for a run that has ended leaves the next one alo
     const thread = await selected(app.page);
     // Sent past the page, which would hear of the end as the answer to its own message.
     const send = (message: string) =>
-      app.page.evaluate((text) => {
-        globalThis.window.piApp?.submitComposer(text).catch(() => undefined);
-      }, message);
+      app.page.evaluate(
+        ([target, text]) => {
+          globalThis.window.piApp?.submitComposer(target, text).catch(() => undefined);
+        },
+        [thread, message] as const,
+      );
     await send("Run first.");
     await app.runs("first");
     await expect(app.stop).toBeVisible();
@@ -298,3 +301,38 @@ test("a Stop in the message box for a run that has ended leaves the next one alo
     await app.close();
   }
 });
+
+for (const goingOn of [false, true]) {
+  test(`a message ${goingOn ? "to wait" : "sent"} goes to the thread the page showed, not the one the window went to`, async () => {
+    test.setTimeout(120_000);
+    const app = await start();
+    try {
+      await createNamedThread(app.page, "Other thread");
+      const other = await selected(app.page);
+      await createNamedThread(app.page, "Meant thread");
+      const meant = await selected(app.page);
+      if (goingOn) {
+        await app.send("Run first.");
+        await app.runs("first");
+        await expect(app.stop).toBeVisible();
+      }
+
+      const letNewsGo = await holdBackNews(app.harness);
+      await app.page.evaluate((target) => globalThis.window.piApp?.selectSession(target), other);
+      await expect(app.page.locator(".chat-header__title")).toHaveText("Meant thread");
+      await app.send("Run meant.");
+      await app.finish("first");
+      await app.runs("meant");
+      expect(await statusOf(app.page, meant)).toBe("running");
+      expect(await statusOf(app.page, other)).toBe("idle");
+      await letNewsGo();
+      await app.finish("meant");
+      await selectSession(app.page, "Meant thread");
+      await expect(app.transcript).toContainText("meant is over.");
+      await selectSession(app.page, "Other thread");
+      await expect(app.transcript).not.toContainText("Run meant.");
+    } finally {
+      await app.close();
+    }
+  });
+}

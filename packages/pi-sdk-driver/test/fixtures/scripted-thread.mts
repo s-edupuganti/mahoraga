@@ -13,6 +13,7 @@ import {
 import { JsonCatalogStore } from "@pi-gui/catalogs/node";
 import {
   isMessageSent,
+  type SessionEventListener,
   type SessionQueuedMessage,
   type SessionSnapshot,
 } from "@pi-gui/session-driver";
@@ -249,13 +250,20 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
     whenSaved: (then: (status: string) => Promise<void>) => {
       whenSaved = then;
     },
-    stop: () => driver.cancelCurrentRun(ref),
+    stop: (runId?: string) => driver.cancelCurrentRun(ref, runId),
     close: () => driver.closeSession(ref),
+    rename: (title: string) => driver.renameSession(ref, title),
+    open: () => driver.openSession(ref),
+    /** As an agent does, which may do so only once everything in it is over. */
+    archiveIfIdle: () => driver.archiveSessionIfIdle(ref),
+    /** Everything the thread tells from now on, beginning with what it does now. */
+    hear: (listener: SessionEventListener) => driver.subscribe(ref, listener),
     /** As when the app quits. Answers how many threads have what was sent to them. */
     stopSending: () => {
       quits = true;
       return driver.stopSending().size;
     },
+    stopRuns: () => driver.stopRuns(),
     compact: () => driver.compactSession(ref),
     session: () => session,
     file: async () => (await driver.getSessionFilePath(ref))!,

@@ -1,5 +1,7 @@
+import { type BuiltInResult, builtInReply } from "./built-in-screen-reply";
 import { parseScreenCommandLine } from "./screen-command";
 import { wasHeldBack } from "./held-step";
+import { builtInScreenTool } from "./screen-driver-tools";
 import {
   freefallToolName,
   isFastScreenTool,
@@ -213,8 +215,26 @@ function fastOutcomeOf(step: Step): ScreenOutcome | undefined {
   return screenModeOf(step.output) === "dry-run" ? "practised" : "ran";
 }
 
-/** What became of an `act` or `point` step by Freefall's reply, or of a job made of them; undefined when it lists nothing. */
+const BUILT_IN_OUTCOMES: Readonly<Record<BuiltInResult, ScreenOutcome>> = {
+  done: "ran",
+  partly: "partly",
+  unclear: "unclear",
+  refused: "failed",
+  failed: "failed",
+};
+
+function builtInOutcomeOf(tool: string, { input, output, status }: Step) {
+  if (output === undefined || (status !== "success" && status !== "error")) return undefined;
+  const failed = status === "error";
+  if (failed && wasHeldBack(output)) return undefined;
+  const reply = builtInReply(tool, input, output, failed);
+  return reply && BUILT_IN_OUTCOMES[reply.came];
+}
+
+/** What became of a step that acts or points, by the reply of Freefall or the built-in driver, or of a job made of them; undefined when it lists nothing. */
 export function screenOutcomeOf(step: Step): ScreenOutcome | undefined {
+  const builtIn = builtInScreenTool(step.toolName);
+  if (builtIn !== undefined) return builtInOutcomeOf(builtIn, step);
   if (isFastScreenTool(step.toolName)) return fastOutcomeOf(step);
   if (step.status === "success" && step.toolName === SCREEN_WORK) {
     return screenWorkOf(step)?.outcome ?? "unclear";

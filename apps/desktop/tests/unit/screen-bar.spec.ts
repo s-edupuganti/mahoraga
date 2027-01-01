@@ -5,6 +5,7 @@ import type { SessionDriverEvent, SessionStatus } from "@pi-gui/session-driver";
 import { createEmptyDesktopAppState, type DesktopAppState } from "../../contracts/desktop-state";
 import { levelTooLowReason } from "../../contracts/held-step";
 import { desktopIpc } from "../../contracts/ipc";
+import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import {
   barBounds,
   createScreenBar,
@@ -12,6 +13,7 @@ import {
   SCREEN_BAR_SIZE,
   ScreenRuns,
 } from "../../electron/windows/screen-bar";
+import { INTERRUPTED, KEYS_SENT } from "./screen-driver-results";
 
 const first = { workspaceId: "w", sessionId: "one" };
 const second = { workspaceId: "w", sessionId: "two" };
@@ -112,6 +114,70 @@ test("looking, asking about the screen and other tools never make room", () => {
     settle(runs);
     runs.sessionEvent(finished(true));
     expect(runs.shown.at(-1)).toBeUndefined();
+  }
+});
+
+test("a built-in step that can act makes room, and one that only looks does not", () => {
+  for (const [tool, input, acts] of [
+    ["click", { x: 1, y: 2 }, true],
+    ["run_steps", { steps: [{ tool: "click", args: { x: 1, y: 2 } }], observe: {} }, true],
+    ["get_window_state", { pid: 7 }, false],
+    ["get_window_state", { pid: 7, screenshot_out_file: "/tmp/a.png" }, false],
+    ["list_windows", {}, false],
+  ] as const) {
+    const slow = new ScreenRuns();
+    slow.sessionEvent({ ...started(builtInScreenToolName(tool)), input } as SessionDriverEvent);
+    expect(slow.unsettled, tool).toHaveLength(acts ? 1 : 0);
+    settle(slow);
+    expect(slow.shown, tool).toHaveLength(acts ? 1 : 0);
+
+    const quick = new ScreenRuns();
+    quick.sessionEvent({ ...started(builtInScreenToolName(tool)), input } as SessionDriverEvent);
+    quick.sessionEvent(finished(true, "c1", text("✅ Done.")));
+    expect(quick.shown, tool).toHaveLength(acts ? 1 : 0);
+  }
+});
+
+test("a built-in step that the driver refused or broke off keeps the full window", () => {
+  const press = { tool: "press_key", args: { key: "b" } };
+  const broken = `run_steps: step 2 of 2 failed; 1 step(s) ran before it, 0 not run\n1. press_key ok: ${KEYS_SENT[0]}\n2. press_key ERROR (action): ${INTERRUPTED}`;
+  for (const [tool, input, success, reply, words] of [
+    ["click", { x: 1, y: 2 }, true, "Refused: no.", "Failed: click the point 1, 2"],
+    ["click", { x: 1, y: 2 }, true, "Partly done: no.", "Partly done: click the point 1, 2"],
+    ["run_steps", { steps: [press, press] }, false, broken, "Partly done: press “b”; press “b”"],
+  ] as const) {
+    const runs = new ScreenRuns();
+    runs.sessionEvent(started(builtInScreenToolName("click"), "c0"));
+    runs.sessionEvent(finished(true, "c0", text("✅ Done.")));
+    const [run] = runs.shown;
+    expect(run, words).toBeDefined();
+    runs.sessionEvent({
+      ...started(builtInScreenToolName(tool)),
+      input,
+    } as SessionDriverEvent);
+    runs.sessionEvent(finished(success, "c1", text(reply)));
+    expect(runs.shown, words).toEqual([]);
+    expect(run?.words).toBe(words);
+  }
+});
+
+test("a look at the result keeps the words of the built-in step before it", () => {
+  const runs = new ScreenRuns();
+  runs.sessionEvent(started(builtInScreenToolName("click")));
+  runs.sessionEvent(finished(true));
+  const words = runs.shown.at(-1)?.words;
+  expect(words).toBeTruthy();
+  runs.sessionEvent(started(builtInScreenToolName("get_window_state"), "c2"));
+  expect(runs.shown.at(-1)?.words).toBe(words);
+});
+
+test("a built-in step that was held back or failed keeps the full window", () => {
+  for (const reply of [levelTooLowReason("screen", "act", "talk"), "window not found"]) {
+    const runs = new ScreenRuns();
+    runs.sessionEvent(started(builtInScreenToolName("click")));
+    runs.sessionEvent(finished(false, "c1", text(reply)));
+    settle(runs);
+    expect(runs.shown).toEqual([]);
   }
 });
 

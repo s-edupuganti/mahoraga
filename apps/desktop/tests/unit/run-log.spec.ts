@@ -9,11 +9,13 @@ import {
   nobodyAnsweredReason,
   userSaidNoReason,
 } from "../../contracts/held-step";
+import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { openRunLog, redact } from "../../electron/platform/run-log";
 import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createActivityLog } from "../../electron/application/activity-log";
+import { INTERRUPTED } from "./screen-driver-results";
 
 const DAY = 86_400_000;
 const sessionRef = { workspaceId: "w", sessionId: "s-1" };
@@ -165,6 +167,32 @@ test("a screen step says Freefall's mode and outcome words, but not what was typ
   expect(
     step(screen("set_mode"), { mode: "drive" }, false, text("mode unavailable on this client")),
   ).toMatch(/ok=false .*asked=drive reason=mode unavailable on this client/);
+});
+
+test("a step of the built-in driver says what it came to, but not what was typed", () => {
+  const { step } = setUp();
+  const input = { text: "hunter2" };
+  for (const [reply, success, outcome] of [
+    ["✅ typed 7 character(s) in window 9 of pid 4. Seen: hunter2.", true, "ran"],
+    ["Partly done: typed hunter2.", true, "partly"],
+    ["Refused: hunter2.", true, "failed"],
+    ["Sent, but probably had no effect: hunter2.", true, "unclear"],
+    [INTERRUPTED, false, "unclear"],
+    ["window not found", false, "failed"],
+    ["MCP request timed out after 120000ms", false, "unclear"],
+  ] as const) {
+    const line = step(builtInScreenToolName("type_text"), input, success, text(reply));
+    expect(line, reply).toMatch(new RegExp(` outcome=${outcome}( |$)`));
+    expect(line).not.toContain("hunter2");
+  }
+  for (const [tool, success, reply] of [
+    ["type_text", false, userSaidNoReason("screen")],
+    ["get_window_state", true, "tree"],
+  ] as const) {
+    expect(step(builtInScreenToolName(tool), input, success, text(reply))).not.toContain(
+      "outcome=",
+    );
+  }
 });
 
 test("a permission question and its answer are written without the command it quotes", () => {
@@ -339,6 +367,23 @@ test("a look inside screen_do is found after the replies and compared with the o
   run.begin(4, "c4", "screen_do");
   run.end(5, "c4", did("click 1 2 (ok)", 8));
   expect(run.finish(6)).toMatch(/ screenSteps=5 screenMs=5000 staleFrames=2$/);
+});
+
+test("steps of the built-in driver count, alone or handed over, and one held back does not", () => {
+  const run = screenRuns();
+  const click = builtInScreenToolName("click");
+  run.start(0);
+  run.begin(0, "c0", builtInScreenToolName("get_window_state"));
+  run.end(1, "c0", text("tree"));
+  run.begin(1, "c1", click);
+  run.end(3, "c1", text("✅ Clicked."));
+  run.begin(3, "c2", click);
+  run.end(9, "c2", text(userSaidNoReason("screen")), "s-1", false);
+  run.begin(9, "w", "screen_work");
+  run.begin(10, "w/1", click);
+  run.end(11, "w/1", text("✅ Clicked."));
+  run.end(15, "w", text("Done."));
+  expect(run.finish(15)).toMatch(/ screenSteps=3 screenMs=4000 staleFrames=0$/);
 });
 
 test("the steps screen_do makes are part of it: one step, one look, one stretch of time", () => {

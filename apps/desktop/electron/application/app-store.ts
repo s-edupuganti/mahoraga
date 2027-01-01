@@ -91,6 +91,7 @@ import {
 } from "../conversation/app-store-timeline";
 import {
   applySessionEventState,
+  statusForEvent,
   updateSessionRecord,
 } from "../conversation/app-store-session-state";
 import { StreamingUiPublisher } from "../conversation/streaming-ui-publisher";
@@ -278,6 +279,7 @@ export class DesktopAppStore {
   private readonly uiStateFilePath: string;
   private readonly scheduledTasksFilePath: string;
   private scheduledTasksWritable = false;
+  private runsAreStopped = false;
   private readonly attachmentStore: AttachmentStore;
   readonly newThreadDrafts: NewThreadDrafts;
   private readonly sessionState = new SessionStateMap();
@@ -618,6 +620,7 @@ export class DesktopAppStore {
       persistScheduledTasks: () => this.persistScheduledTasks(),
       rescheduleScheduledTasks: () => this.scheduleScheduledTasks(),
       canWriteScheduledTasks: () => this.scheduledTasksWritable,
+      runsAreStopped: () => this.runsAreStopped,
       emit: () => this.emit(),
       refreshState: (refreshOptions) => this.refreshState(refreshOptions),
       withError: (error) => this.withError(error),
@@ -839,6 +842,12 @@ export class DesktopAppStore {
   /** For quitting: what is on its way either reached its thread by now or is in its box again. */
   stopSending(): Promise<void> {
     return this.conversationOwner.stopSending();
+  }
+
+  /** For quitting, after that: ends every run as its Stop does, and keeps what was written. */
+  stopRuns(): Promise<void> {
+    this.runsAreStopped = true;
+    return this.driver.stopRuns();
   }
 
   async flushPersistence(): Promise<void> {
@@ -1495,7 +1504,10 @@ export class DesktopAppStore {
     if (activeView === "threads") {
       this.markSelectedSessionViewedIfVisible();
     }
-    await this.persistUiState();
+    // A page opens also on a full disk. What is written there tells when it is not saved.
+    await this.persistUiState().catch((error: unknown) => {
+      console.error("[app-store] persistUiState failed", error);
+    });
     return this.emit();
   }
 
@@ -2723,18 +2735,25 @@ export class DesktopAppStore {
         await this.ensureComposerAttachmentsLoaded(sessionRef);
       }
 
-      const workspaces = buildWorkspaceRecords(
-        workspacesSnapshot.workspaces,
-        worktreeEntries,
-        sessionsSnapshot.sessions,
-        this.sessionState.transcriptCache,
-        this.sessionState.runningSinceBySession,
-        this.sessionState.sessionConfigBySession,
-        this.sessionState.lastViewedAtBySession,
-        this.sessionState.lastInteractedAtBySession,
-        this.sessionState.pinnedAtBySession,
-        this.sessionState.runMetricsBySession,
-      );
+      // What a thread does is what its news told. The list that was read above can be ahead of the
+      // last steps of a run, or older than its end.
+      const currentWorkspaces = () =>
+        buildWorkspaceRecords(
+          workspacesSnapshot.workspaces,
+          worktreeEntries,
+          sessionsSnapshot.sessions.map((entry) => {
+            const status = this.sessionState.statusBySession.get(sessionKey(entry.sessionRef));
+            return status ? { ...entry, status } : entry;
+          }),
+          this.sessionState.transcriptCache,
+          this.sessionState.runningSinceBySession,
+          this.sessionState.sessionConfigBySession,
+          this.sessionState.lastViewedAtBySession,
+          this.sessionState.lastInteractedAtBySession,
+          this.sessionState.pinnedAtBySession,
+          this.sessionState.runMetricsBySession,
+        );
+      const workspaces = currentWorkspaces();
       const worktreesByWorkspace = buildWorktreeRecords(
         workspacesSnapshot.workspaces,
         worktreeEntries,
@@ -2844,7 +2863,7 @@ export class DesktopAppStore {
       );
       this.state = {
         ...this.state,
-        workspaces,
+        workspaces: currentWorkspaces(),
         worktreesByWorkspace,
         selectedWorkspaceId: selection.workspaceId,
         selectedSessionId: selection.sessionId,
@@ -3288,6 +3307,8 @@ export class DesktopAppStore {
     if (sourceKey === targetKey) {
       return;
     }
+    // There is no more news of the thread that was left.
+    this.sessionState.statusBySession.delete(sourceKey);
 
     const unsubscribe = this.sessionState.sessionSubscriptions.get(sourceKey);
     if (!unsubscribe) {
@@ -3766,6 +3787,8 @@ export class DesktopAppStore {
         }
       }
 
+      const status = statusForEvent(event);
+      if (status) this.sessionState.statusBySession.set(key, status);
       switch (event.type) {
         case "assistantDelta":
           appendAssistantDelta(

@@ -36,3 +36,123 @@ export const BATCH_DONE =
 
 export const SINCE_READ =
   'window_id=240 pid=1663 elements=34 walk_ms=8 snapshot_id=s00000003 ui_tree_revision=1798752986160437\n\nno change since s00000002; focused element is [12] AXTextField "Lab text". Rows and indices are as before; use snapshot_id s00000003 in element_tokens (s00000003:N).\nInvalidated snapshots s00000002: their element_tokens are stale.';
+
+export const SENTENCES_VERSION = "0.91.0";
+
+export const DONE_SENTENCES: Readonly<Record<string, readonly string[]>> = {
+  hover: [
+    "Sent, effect not verified: moved the pointer at (10, 20) [screen (110, 220)] in window 9 of pid 4, in the background.",
+  ],
+  set_agent_cursor: ["Updated cursor for session 'work'."],
+  click: [
+    CLICKED,
+    '✅ performed AXPress on element [2] AXButton "OK" in window 9 of pid 4, in the background. Seen: AXValue 0 -> 1. The app had not returned yet; call get_window_state to see the result.',
+    "Sent, effect not verified: double-clicked with ctrl held at (10, 20) [screen (110, 220)] in window 9 of pid 4, in the background.",
+  ],
+  drag: [
+    "Sent, effect not verified: dragged to (500, 260) at (80, 160) [screen (391, 194)] in window 1464 of pid 19040, in the background.",
+  ],
+  scroll: [
+    "Sent, effect not verified: scrolled down by 3 line(s) at (10, 20) [screen (110, 220)] in window 9 of pid 4, in the background.",
+  ],
+  type_text: [
+    TYPED,
+    "✅ wrote 5 character(s) with AXSelectedText in window 1464 of pid 19040, in the background. Seen: the field shows the text. The document is marked as edited.",
+  ],
+  press_key: [
+    "Sent, effect not verified: pressed cmd+b in window 1464 of pid 19040, in the foreground. It brought another app to the front.",
+    "Sent, effect not verified: performed the menu command Format > Font > Bold in window 1464 of pid 19040, in the background.",
+  ],
+  set_value: [NAMED],
+  invoke_menu: [
+    SAVE_CHOSEN,
+    "Sent, effect not verified: performed the menu command TextEdit > Quit TextEdit in window 1271 of pid 1754, in the background.",
+  ],
+  launch_app: [TEXTEDIT_OPENED],
+  select_browser_tab: ['{"pid":1663,"tab_ref":"tab_9f2c","window_id":240}'],
+  set_window_frame: ["Set and verified the requested window frame."],
+  clipboard_write: [
+    "Clipboard write succeeded as text; inspect structuredContent.types before paste.",
+  ],
+  browser_prepare: [
+    "browser_prepare: Launched a separate browser on a driver-owned profile and bound its window. Use target_id and tabs with browser_cdp.",
+    "browser_prepare: Attached to the running browser. Bind its window with get_browser_state.",
+    "browser_prepare: The app's DevTools endpoint is connected.",
+  ],
+  browser_cdp: ["ok"],
+  bring_to_front: ["✅ Brought window 9 of pid 4 to the front."],
+  kill_app: ["✅ Ended pid 4.", "✅ Asked the system to end pid 4."],
+  set_config: ["Config updated: max_image_dimension=0"],
+  agent_display: [
+    "✅ Created display 7 at (1728, 0) 1920x1080.",
+    "✅ Removed display 7.",
+    "1 virtual display(s).\nDisplay 7: pid 4, window_id 9 has no available return display.",
+  ],
+  start_recording: ["✅ Recording started -> /tmp/recording"],
+  stop_recording: ["✅ Recording stopped."],
+  check_for_update: [
+    "Up to date (cua-driver 0.91.0).",
+    "Update available: cua-driver 0.92.0 (you have 0.91.0).",
+  ],
+};
+
+export const KEYS_SENT = DONE_SENTENCES.press_key as readonly [string, string];
+
+export const INTERRUPTED = "input interrupted: borrowed focus expired.";
+
+const LOOK_FIRST = "It may have taken effect: read the target again before you repeat it.";
+
+/** Errors that the driver can give once it had begun, by the file of its source that words them. */
+export const MAY_HAVE_ACTED: Readonly<Record<string, readonly string[]>> = {
+  "cua-driver-core/src/desktop_state/loan.rs": [
+    INTERRUPTED,
+    "input interrupted: target opened a modal window.",
+    "input may have been sent, but restoring focus failed: unknown prior front process",
+    "input may have been sent, but restoring focus failed: restore panicked",
+    "input may have been sent; native focus cleanup still pending",
+  ],
+  "cua-driver-core/src/wire/refusal.rs": [
+    `The browser did not confirm tab selection. Read the strip again before retrying. ${LOOK_FIRST}`,
+    `only the first 3 of 12 characters arrived. ${LOOK_FIRST}`,
+    `menu_path_unavailable: the menu item answered AX error -25204. ${LOOK_FIRST}`,
+    `background_unavailable: the drag started a drag-and-drop session, which follows the real pointer, so nothing was dropped at the end point. ${LOOK_FIRST} Retry with delivery_mode:"foreground" if nobody is using this screen or the user agrees.`,
+    `the click did not select the element (AXSelected None). [window_point=(1, 2) screen_point=(3, 4)] ${LOOK_FIRST}`,
+  ],
+  "cua-driver-core/src/wire/dispatch.rs": [
+    "Unexpected output from click. The operation may have executed. Verify state before retrying. projection failed: missing field `effect`",
+  ],
+  "cua-driver-core/src/mcp_result.rs": [
+    "internal output mismatch for click: tool advertises an output schema but returned no structured content; the tool may have executed. Verify state before retrying.",
+    "internal result mismatch for click: tool result is not an object; the tool may have executed. Verify state before retrying.",
+  ],
+  "platform-macos/src/os/click/element.rs": [
+    "AXUIElementPerformAction(AXPress) returned -25200.",
+    "AXUIElementPerformAction(AXPress) returned -25204.",
+    "AXUIElementPerformAction(AXOpen) returned -25205.",
+    "AXUIElementPerformAction(AXShowMenu) returned -25206.",
+  ],
+  "platform-macos/src/os/guarded.rs": ["task error: task 12 panicked."],
+  "cua-driver-core/src/browser/cdp.rs": [
+    "CDP Runtime.evaluate timed out after 10s",
+    "CDP socket closed during Page.navigate",
+    "CDP Runtime.evaluate reply could not be decoded: EOF while parsing a value",
+    "CDP Runtime.evaluate failed (-32000): Execution context was destroyed.",
+    "CDP Runtime.evaluate failed (-32000): Inspected target navigated or closed",
+  ],
+};
+
+export const DID_NOT_ACT: readonly string[] = [
+  "Missing required string field: key",
+  "No screenshot of window 9 in this session: it has not been read yet. Call get_window_state first.",
+  "press_key: invalid arguments: missing field `key`",
+  "AXUIElementPerformAction(AXPress) returned -25202.",
+  "the panel closed before the key was sent.",
+  "the pointer did not move: input interrupted: target closed.",
+  "the panel closed after 0 of 3 scroll keys.",
+  "CDP socket closed before Page.navigate",
+  "CDP Runtime.evaluate failed (-32602): Invalid parameters",
+  "prior desktop action has not released focus.",
+];
+
+export const NO_FOREGROUND =
+  'foreground_unavailable: the window did not get the focus: window_id 1336 "" of the same app holds focus (an open dialog or panel); act on that window_id, or close it first. Nothing was done.';

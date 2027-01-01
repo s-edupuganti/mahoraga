@@ -981,14 +981,30 @@ export interface PiDesktopApi {
   onNotificationPermissionStatusChanged(
     callback: (status: DesktopNotificationPermissionStatus) => void,
   ): () => void;
-  pickComposerAttachments(): Promise<DesktopAppState>;
+  /** Like the ones below, for the thread that the page shows: its window can be at another one by now. */
+  pickComposerAttachments(target: WorkspaceSessionTarget): Promise<DesktopAppState>;
   readClipboardImage(): ClipboardImageRead;
-  addComposerAttachments(attachments: readonly ComposerAttachment[]): Promise<DesktopAppState>;
-  removeComposerAttachment(attachmentId: string): Promise<DesktopAppState>;
-  editQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
-  cancelQueuedComposerEdit(): Promise<DesktopAppState>;
-  removeQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
-  steerQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
+  addComposerAttachments(
+    target: WorkspaceSessionTarget,
+    attachments: readonly ComposerAttachment[],
+  ): Promise<DesktopAppState>;
+  removeComposerAttachment(
+    target: WorkspaceSessionTarget,
+    attachmentId: string,
+  ): Promise<DesktopAppState>;
+  editQueuedComposerMessage(
+    target: WorkspaceSessionTarget,
+    messageId: string,
+  ): Promise<DesktopAppState>;
+  cancelQueuedComposerEdit(target: WorkspaceSessionTarget): Promise<DesktopAppState>;
+  removeQueuedComposerMessage(
+    target: WorkspaceSessionTarget,
+    messageId: string,
+  ): Promise<DesktopAppState>;
+  steerQueuedComposerMessage(
+    target: WorkspaceSessionTarget,
+    messageId: string,
+  ): Promise<DesktopAppState>;
   persistComposerDraft(input: {
     readonly target: DraftTarget;
     readonly draft: string;
@@ -1013,7 +1029,11 @@ export interface PiDesktopApi {
    * once the debounced draft has been saved. Main waits a bounded time for it.
    */
   onPendingComposerDraftFlush(handler: () => Promise<void>): () => void;
-  submitComposer(text: string, options?: SubmitOptions): Promise<SubmittedState>;
+  submitComposer(
+    target: WorkspaceSessionTarget,
+    text: string,
+    options?: SubmitOptions,
+  ): Promise<SubmittedState>;
   getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot>;
   /** Null when it was taken back before it began. */
   navigateSessionTree(

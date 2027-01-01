@@ -1,3 +1,4 @@
+import { isRemotelyControlled } from "./platform/remote-control";
 import {
   app,
   BrowserWindow,
@@ -51,11 +52,13 @@ import { freefallInstallerFor } from "./freefall/install";
 import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
+import { findStartProblem } from "./platform/start-problem";
 import { createFreefallExtension } from "./freefall/extension";
 import { createBuiltInScreenExtension } from "./screen-driver/extension";
 import {
   builtInScreenHelperPath,
   createBuiltInScreenDriver,
+  permissionsForSetup,
   type BuiltInScreenDriver,
 } from "./screen-driver/host";
 import { createHelperPermissions } from "./screen-driver/permissions";
@@ -322,6 +325,8 @@ function createTestExtensionContext(sessionRef: SessionRef): ExtensionToolContex
 const OPEN_FOLDER_MENU_ITEM_ID = "file.open-folder";
 const CHECK_FOR_UPDATES_MENU_ITEM_ID = "app.check-for-updates";
 const QUIT_FLUSH_TIMEOUT_MS = 5_000;
+// Part of that budget. What does not stop by then ends with the app, and the rest is still saved.
+const QUIT_STOP_TIMEOUT_MS = 2_000;
 const QUIT_LEASE_TIMEOUT_MS = 2_000;
 // Part of the quit budget above: renderers get this long to send their debounced drafts.
 const DRAFT_FLUSH_TIMEOUT_MS = 2_000;
@@ -1015,7 +1020,10 @@ const logFolder = process.env.PI_APP_USER_DATA_DIR?.trim()
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   // app.quit() before ready can leave a windowless macOS process alive.
-  // Duplicate instances have no store or windows, so exit immediately.
+  // Duplicate instances have no store or windows, so exit immediately. The lock is also refused
+  // when its file could not be made, and then no other copy shows a window.
+  const problem = findStartProblem(configuredUserDataDir);
+  if (problem) dialog.showErrorBox(problem.title, problem.content);
   app.exit(0);
 }
 
@@ -1123,14 +1131,29 @@ app
           pushToWindows(desktopIpc.lostScreenChanged, lost),
         );
     if (!usesBuiltInScreen) screenCompanion.start();
-    const debugged = app.commandLine.hasSwitch("remote-debugging-port");
+    const debugged = isRemotelyControlled;
     const helperPath = builtInScreenHelperPath({
       packaged: app.isPackaged,
       automated: isAutomatedRun(process.env, debugged),
       resourcesPath: process.resourcesPath,
       env: process.env,
     });
-    const builtInScreen = usesBuiltInScreen ? createBuiltInScreenDriver({ helperPath }) : undefined;
+    const builtInPermissions = builtInPermissionsFor({
+      env: process.env,
+      debugged,
+      helper: createHelperPermissions({
+        helperPath,
+        openExternal: (url) => shell.openExternal(url),
+        onProblem: (message) => writeLog("screen-driver.permissions", { problem: message }),
+      }),
+    });
+    const builtInScreen = usesBuiltInScreen
+      ? createBuiltInScreenDriver({
+          helperPath,
+          macOS: process.getSystemVersion(),
+          permissions: builtInPermissions,
+        })
+      : undefined;
     builtInScreenDriver = builtInScreen;
     builtInScreen?.subscribe((state) => writeLog("screen-driver.state", { status: state.status }));
     builtInScreen?.start();
@@ -1165,15 +1188,6 @@ app
       onPageEnded(contents, screenBar.pageEnded),
     );
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
-    const builtInPermissions = builtInPermissionsFor({
-      env: process.env,
-      debugged,
-      helper: createHelperPermissions({
-        helperPath,
-        openExternal: (url) => shell.openExternal(url),
-        onProblem: (message) => writeLog("screen-driver.permissions", { problem: message }),
-      }),
-    });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
@@ -1205,6 +1219,7 @@ app
             answerLimitMs: (sessionId) =>
               store.scheduledTaskBehind(sessionId) === undefined ? undefined : scheduledAnswerMs,
             screenModel: { choice: () => store.screenModel(), start: startSideSession },
+            screenHelper: helperPath,
           }),
         },
         builtInScreen
@@ -1212,7 +1227,7 @@ app
               name: "mahoraga-screen",
               displayName: "Screen control",
               description: "Gives the agent the screen tools of the driver inside Mahoraga",
-              factory: createBuiltInScreenExtension(builtInScreen),
+              factory: createBuiltInScreenExtension(builtInScreen, () => store.permissionLevel()),
             }
           : {
               name: "mahoraga-screen",
@@ -1427,7 +1442,9 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
-        builtInPermissions,
+        builtInPermissions: builtInScreen
+          ? permissionsForSetup(builtInScreen, builtInPermissions)
+          : builtInPermissions,
         screenBar,
         stoppedScreen,
         lostScreen,
@@ -1531,7 +1548,6 @@ app.on("will-quit", () => writeLog("app.quit"));
 
 app.on("before-quit", (event) => {
   freefallCompanion?.stop();
-  builtInScreenDriver?.stop();
   stopNotifications?.();
   stopNotifications = undefined;
   notificationManager = undefined;
@@ -1556,6 +1572,14 @@ app.on("before-quit", (event) => {
   const flush = composerDraftFlusher
     .flush(windowOwner.allWindows())
     .then(() => quittingStore.stopSending())
+    .then(() =>
+      Promise.race([
+        quittingStore.stopRuns(),
+        new Promise<void>((resolve) => setTimeout(resolve, QUIT_STOP_TIMEOUT_MS)),
+      ]),
+    )
+    // Not before: a run that loses its screen driver goes on, and asks its model what to do.
+    .finally(() => builtInScreenDriver?.stop())
     .then(() => Promise.all([quittingStore.flushPersistence(), extensionViewOwner?.dispose()]))
     .catch((error: unknown) => {
       console.error("pi-gui: persistence flush failed during quit:", error);

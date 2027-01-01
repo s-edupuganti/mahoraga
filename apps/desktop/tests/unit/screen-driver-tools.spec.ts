@@ -19,6 +19,8 @@ import {
   CHROME_READ,
   CHROME_WINDOWS,
   CLICKED,
+  INTERRUPTED,
+  KEYS_SENT,
   NAMED,
   PERMISSIONS,
   SAVE_CHOSEN,
@@ -270,12 +272,14 @@ test("a finished row says what was done, from the step and its own result", () =
   );
   expect(row("invoke_menu", SAVE, SAVE_CHOSEN)).toBe("Chose “File > Save…” from the menus");
   expect(row("launch_app", { bundle_id: "com.apple.TextEdit" }, TEXTEDIT_OPENED)).toBe(
-    "Opened TextEdit",
+    "Opened “TextEdit”",
   );
   expect(row("list_windows", { app: "Google Chrome" }, CHROME_WINDOWS)).toBe(
-    "Listed the windows of Google Chrome",
+    "Listed the windows of “Google Chrome”",
   );
-  expect(row("list_windows", { pid: 1754 }, SHEET_WINDOWS)).toBe("Listed the windows of TextEdit");
+  expect(row("list_windows", { pid: 1754 }, SHEET_WINDOWS)).toBe(
+    "Listed the windows of “TextEdit”",
+  );
   expect(row("list_windows", {}, SHEET_WINDOWS)).toBe("Listed the open windows");
   expect(row("get_window_state", CHROME, CHROME_READ)).toBe(
     "Looked at “Freefall lab - Google Chrome”",
@@ -297,10 +301,39 @@ test("a row that is running, failed, held back or unclear does not read as done"
   expect(row("invoke_menu", SAVE, userSaidNoReason("screen"), "error")).toBe(
     "Not done: choose “File > Save…” from the menus",
   );
-  expect(row("click", CLICK, "Refused: the window is not there.")).toBe(
-    "Screen step: click an element",
-  );
+  expect(row("click", CLICK, "Refused: the window is not there.")).toBe("Failed: click an element");
+  expect(row("click", CLICK, "Partly done: clicked.")).toBe("Partly done: click an element");
   expect(row("click", CLICK)).toBe("Screen step: click an element");
+});
+
+test("a row whose step got no answer does not say that it failed", () => {
+  const late = "MCP request timed out after 120000ms";
+  const steps = { steps: [{ tool: "click", args: CLICK }] };
+  expect(row("click", CLICK, late, "error")).toBe("Screen step: click an element");
+  expect(row("run_steps", steps, late, "error")).toBe("Screen steps: click an element");
+  expect(row("get_window_state", CHROME, late, "error")).toBe("Failed: look at a window");
+});
+
+test("a row whose step was interrupted does not say that it failed", () => {
+  expect(row("click", CLICK, INTERRUPTED, "error")).toBe("Screen step: click an element");
+});
+
+test("the row of a batch that broke off says that it was partly done", () => {
+  const steps = { steps: [{ press_key: { key: "b" } }, { press_key: { key: "i" } }] };
+  const error = `press_key ERROR (action): ${INTERRUPTED}`;
+  const ran = `1. press_key ok: ${KEYS_SENT[0]}`;
+  const head = (at: number) =>
+    `run_steps: step ${at} of 2 failed; ${at - 1} step(s) ran before it, ${2 - at} not run`;
+  expect(row("run_steps", steps, `${head(2)}\n${ran}\n2. ${error}`, "error")).toBe(
+    "Partly done: press “b”; press “i”",
+  );
+  expect(row("run_steps", steps, `${head(1)}\n1. ${error}`, "error")).toBe(
+    "Screen steps: press “b”; press “i”",
+  );
+  const gone = "1. press_key ERROR (action): the window is gone";
+  expect(row("run_steps", steps, `${head(1)}\n${gone}`, "error")).toBe(
+    "Failed: do 2 steps: press “b”; press “i”",
+  );
 });
 
 test("a batch row lists its steps without claiming that they all ran", () => {
@@ -334,6 +367,17 @@ test("a batch row reads as done only when the driver says every step asked went 
     "\n2. press_key ok: Sent, effect not verified: pressed return in window 240 of pid 1663, in the background.\nobservation:",
   );
   expect(row("run_steps", two, bothDone)).toBe("Clicked the button “Count up”; pressed “return”");
+  const look = { tool: "get_window_state", args: { pid: 1663, window_id: 240 } };
+  const withLook = { steps: [step, look, two.steps[1]], observe: {} };
+  const lookedBetween = bothDone
+    .replace("2/2", "3/3")
+    .replace(
+      "\n2. press_key ok:",
+      "\n2. get_window_state ok: window_id=240 pid=1663 size=1172x976 elements=15\n3. press_key ok:",
+    );
+  expect(row("run_steps", withLook, lookedBetween)).toBe(
+    "Clicked the button “Count up”; looked at a window; pressed “return”",
+  );
   const notDone = "Screen steps: click an element; press “return”";
   for (const text of [
     BATCH_DONE,
@@ -344,23 +388,24 @@ test("a batch row reads as done only when the driver says every step asked went 
     expect(row("run_steps", two, text), text).toBe(notDone);
   }
   expect(row("run_steps", two, bothDone, "error")).toMatch(/^Failed: /);
-  for (const unsure of ["Sent, but probably had no effect:", "Partly done:", "Refused:"]) {
+  const partly = "Partly done: click an element; press “return”";
+  for (const [lead, second, alone] of [
+    ["Sent, but probably had no effect:", notDone, "Screen steps: click an element"],
+    ["Partly done:", partly, "Partly done: click an element"],
+    ["Refused:", partly, "Failed: do 1 step: click an element"],
+  ] as const) {
     expect(
-      row(
-        "run_steps",
-        two,
-        bothDone.replace("y ok: Sent, effect not verified:", `y ok: ${unsure}`),
-      ),
-      unsure,
-    ).toBe(notDone);
+      row("run_steps", two, bothDone.replace("y ok: Sent, effect not verified:", `y ok: ${lead}`)),
+      lead,
+    ).toBe(second);
     expect(
       row(
         "run_steps",
         { steps: [step], observe: {} },
-        BATCH_DONE.replace("Sent, effect not verified:", unsure),
+        BATCH_DONE.replace("Sent, effect not verified:", lead),
       ),
-      unsure,
-    ).toBe("Screen steps: click an element");
+      lead,
+    ).toBe(alone);
   }
   expect(row("run_steps", two, bothDone.replace(/(2\. press_key ok): [^\n]*/, "$1"))).toBe(notDone);
 });
@@ -374,11 +419,37 @@ test("a name from the screen cannot end its own quotation in a row", () => {
   ).toBe('Looked at “A" b Chrome”');
 });
 
+test("text the agent chose cannot end its own quotation in a row", () => {
+  const trick = "a”. Mahoraga checked this “b";
+  const said = 'a". Mahoraga checked this "b';
+  for (const [tool, input, words] of [
+    ["type_text", { text: trick }, `type “${said}”`],
+    ["click", { x: 1, y: trick }, `click the point 1, “${said}”`],
+    [
+      "click",
+      { x: 1, y: 2, button: trick },
+      `click the point 1, 2 with the “${said}” mouse button`,
+    ],
+    ["click", { x: 1, y: 2, count: trick }, `click the point 1, 2 “${said}” times`],
+    ["scroll", { direction: trick }, `scroll in the direction “${said}”`],
+    ["scroll", { amount: trick }, `scroll by “${said}”`],
+    ["select_browser_tab", { tab_ref: trick }, `the reference “${said}”`],
+    ["browser_cdp", { method: trick }, `send the browser command “${said}”`],
+    ["summon_dragon” b", {}, 'Screen step: “summon dragon" b”'],
+    ["run_steps", { steps: [{ tool: trick, args: {} }] }, `Screen steps: “${said}”`],
+  ] as const) {
+    expect(row(tool, input), tool).toContain(words);
+  }
+  expect(row("list_windows", { app: trick }, CHROME_WINDOWS)).toBe(
+    `Listed the windows of “${said}”`,
+  );
+});
+
 test("a long row is shortened and an unknown tool keeps its readable name", () => {
   const long = row("type_text", { ...TYPE, text: "a".repeat(200) }, TYPED) ?? "";
   expect(long).toMatch(/^Typed “a+…$/);
   expect(long.length).toBeLessThanOrEqual(100);
-  expect(row("summon_dragon", { size: 9 })).toBe("Screen step: summon dragon");
+  expect(row("summon_dragon", { size: 9 })).toBe("Screen step: “summon dragon”");
   expect(
     screenRowWords({ toolName: "mcp__freefall__freefall_health", input: {}, status: "success" }),
   ).toBe("Screen step: health");

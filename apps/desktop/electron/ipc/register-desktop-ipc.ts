@@ -937,11 +937,15 @@ export function registerDesktopIpc({
       owners.conversation.cancelCurrentRun(target, runId, "Not stopped. Press Stop again."),
     );
   });
-  ipcMain.handle(desktopIpc.pickComposerAttachments, (event) =>
+  ipcMain.handle(desktopIpc.pickComposerAttachments, (event, rawTarget: unknown) =>
     runCatchingLimits(event, async () => {
       const window = senderWindow(windows, event);
-      const target = windows.targetForSender(event.sender);
-      const existing = (await windows.stateForWindow(window)).composerAttachments ?? [];
+      const target = expectSessionTarget(rawTarget);
+      const { composerAttachments: existing } = await owners.state.getStateForView({
+        ...windows.viewForSender(event.sender),
+        selectedWorkspaceId: target.workspaceId,
+        selectedSessionId: target.sessionId,
+      });
       const attachments = await capabilities.pickComposerAttachments(window, existing);
       if (!attachments?.length) {
         return windows.stateForWindow(window);
@@ -956,56 +960,70 @@ export function registerDesktopIpc({
     windows.windowForSender(event.sender);
     event.returnValue = capabilities.readClipboardImage();
   });
-  ipcMain.handle(desktopIpc.addComposerAttachments, (event, rawAttachments: unknown) =>
-    runCatchingLimits(event, () => {
-      const target = windows.targetForSender(event.sender);
-      const attachments = capabilities.validateComposerAttachments(
-        expectComposerAttachments(rawAttachments),
-      );
-      assertComposerAttachmentPixels(attachments);
-      return run(event, () => owners.conversation.addComposerAttachments(target, attachments));
-    }),
+  ipcMain.handle(
+    desktopIpc.addComposerAttachments,
+    (event, rawTarget: unknown, rawAttachments: unknown) =>
+      runCatchingLimits(event, () => {
+        const target = expectSessionTarget(rawTarget);
+        const attachments = capabilities.validateComposerAttachments(
+          expectComposerAttachments(rawAttachments),
+        );
+        assertComposerAttachmentPixels(attachments);
+        return run(event, () => owners.conversation.addComposerAttachments(target, attachments));
+      }),
   );
-  ipcMain.handle(desktopIpc.removeComposerAttachment, (event, rawAttachmentId: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    return run(event, () =>
-      owners.conversation.removeComposerAttachment(
-        target,
-        expectNonEmptyString(rawAttachmentId, "attachmentId"),
-      ),
-    );
-  });
-  ipcMain.handle(desktopIpc.editQueuedComposerMessage, (event, rawMessageId: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    return run(event, () =>
-      owners.conversation.editQueuedComposerMessage(
-        target,
-        expectNonEmptyString(rawMessageId, "messageId"),
-      ),
-    );
-  });
-  ipcMain.handle(desktopIpc.cancelQueuedComposerEdit, (event) => {
-    const target = windows.targetForSender(event.sender);
+  ipcMain.handle(
+    desktopIpc.removeComposerAttachment,
+    (event, rawTarget: unknown, rawAttachmentId: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      return run(event, () =>
+        owners.conversation.removeComposerAttachment(
+          target,
+          expectNonEmptyString(rawAttachmentId, "attachmentId"),
+        ),
+      );
+    },
+  );
+  ipcMain.handle(
+    desktopIpc.editQueuedComposerMessage,
+    (event, rawTarget: unknown, rawMessageId: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      return run(event, () =>
+        owners.conversation.editQueuedComposerMessage(
+          target,
+          expectNonEmptyString(rawMessageId, "messageId"),
+        ),
+      );
+    },
+  );
+  ipcMain.handle(desktopIpc.cancelQueuedComposerEdit, (event, rawTarget: unknown) => {
+    const target = expectSessionTarget(rawTarget);
     return run(event, () => owners.conversation.cancelQueuedComposerEdit(target));
   });
-  ipcMain.handle(desktopIpc.removeQueuedComposerMessage, (event, rawMessageId: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    return run(event, () =>
-      owners.conversation.removeQueuedComposerMessage(
-        target,
-        expectNonEmptyString(rawMessageId, "messageId"),
-      ),
-    );
-  });
-  ipcMain.handle(desktopIpc.steerQueuedComposerMessage, (event, rawMessageId: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    return run(event, () =>
-      owners.conversation.steerQueuedComposerMessage(
-        target,
-        expectNonEmptyString(rawMessageId, "messageId"),
-      ),
-    );
-  });
+  ipcMain.handle(
+    desktopIpc.removeQueuedComposerMessage,
+    (event, rawTarget: unknown, rawMessageId: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      return run(event, () =>
+        owners.conversation.removeQueuedComposerMessage(
+          target,
+          expectNonEmptyString(rawMessageId, "messageId"),
+        ),
+      );
+    },
+  );
+  ipcMain.handle(
+    desktopIpc.steerQueuedComposerMessage,
+    (event, rawTarget: unknown, rawMessageId: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      return run(event, () =>
+        owners.conversation.steerQueuedComposerMessage(
+          target,
+          expectNonEmptyString(rawMessageId, "messageId"),
+        ),
+      );
+    },
+  );
   handleMainFrame(
     desktopIpc.persistComposerDraft,
     (raw) => {
@@ -1067,19 +1085,22 @@ export function registerDesktopIpc({
       ),
     );
   });
-  ipcMain.handle(desktopIpc.submitComposer, (event, rawText: unknown, rawOptions: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    const text = expectString(rawText, "text");
-    const options = expectSubmitOptions(rawOptions);
-    // Ordinary prompts, skills and prompt templates target a captured session and may await
-    // the entire turn. Keep that wait outside the window queue so selection and other windows
-    // stay usable. Local and extension commands can change selection (for example an
-    // extension creating a child session), so retain their serialized sender-view context.
-    const dispatch = owners.conversation.composerSubmitNeedsSenderView(target, text)
-      ? run
-      : immediate;
-    return dispatch(event, () => owners.conversation.submitComposer(target, text, options));
-  });
+  ipcMain.handle(
+    desktopIpc.submitComposer,
+    (event, rawTarget: unknown, rawText: unknown, rawOptions: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      const text = expectString(rawText, "text");
+      const options = expectSubmitOptions(rawOptions);
+      // Ordinary prompts, skills and prompt templates target a captured session and may await
+      // the entire turn. Keep that wait outside the window queue so selection and other windows
+      // stay usable. Local and extension commands can change selection (for example an
+      // extension creating a child session), so retain their serialized sender-view context.
+      const dispatch = owners.conversation.composerSubmitNeedsSenderView(target, text)
+        ? run
+        : immediate;
+      return dispatch(event, () => owners.conversation.submitComposer(target, text, options));
+    },
+  );
   // Card buttons carry extension-authored data, so only the app's own frame may send them.
   handleMainFrame(
     desktopIpc.runExtensionAction,

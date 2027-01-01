@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 
 /** What the scripted model answers: a file to touch, words, or an error in the provider's words. */
@@ -77,8 +78,8 @@ async function startPi(replies: Reply[], onAsk: (session: AgentSession) => unkno
   await session.bindExtensions({
     mode: "rpc",
     uiContext: {
-      confirm: async (_title: string, message: string) => {
-        asked.push(/touch (\S+?)”/.exec(message)?.[1] ?? message);
+      confirm: async (_title: string, message: string, { step }: ConfirmDialogOptions = {}) => {
+        asked.push(/^touch (\S+)$/.exec(step ?? "")?.[1] ?? message);
         await onAsk(session);
         return true;
       },

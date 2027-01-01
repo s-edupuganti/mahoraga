@@ -21,12 +21,11 @@ import { launchWithPreload } from "./run-before-app";
 
 export {
   copyAppBundle,
-  extractAppBundleFromReleaseZip,
+  copyTestBuild,
   extractPackagedReleaseZipAppBundle,
   resolveAppBundleExecutable,
   resolvePackagedAppBundle,
   resolvePackagedAppExecutable,
-  resolvePackagedReleaseZip,
 } from "./packaged-app";
 export * from "./native-input";
 
@@ -136,7 +135,7 @@ function normalizeLaunchOptions(
   return isWorkspacePaths(options) ? { initialWorkspaces: options } : options;
 }
 
-function electronCliArgs(entry?: string): string[] {
+export function electronCliArgs(entry?: string): string[] {
   const args = entry ? [entry] : [];
   if (process.platform === "linux") {
     // A never-shown X11 window draws ~1.5 frames/s, which starves rAF-driven layout
@@ -185,7 +184,8 @@ export async function spawnDesktopProcess(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  return spawn(electronExecutablePath, electronCliArgs(desktopDir), {
+  const preload = normalized.preload ? ["-r", normalized.preload] : [];
+  return spawn(electronExecutablePath, [...preload, ...electronCliArgs(desktopDir)], {
     cwd: desktopDir,
     env,
     stdio: "ignore",
@@ -199,8 +199,7 @@ export async function launchPackagedDesktop(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  const releaseDir = resolvePackagedReleaseDir(process.env.PI_APP_TEST_RELEASE_DIR);
-  const executablePath = await resolvePackagedAppExecutable(releaseDir);
+  const executablePath = await resolvePackagedAppExecutable();
   return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
@@ -215,6 +214,14 @@ export async function launchDesktopByExecutable(
   return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
+/**
+ * For every start of a packaged app. The end of a run makes it ask macOS for notifications, and
+ * only a package can: this answers in the place of macOS, so the person is never asked.
+ */
+export const MACOS_IS_NOT_ASKED = {
+  PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "denied",
+};
+
 async function launchDesktopExecutable(
   executablePath: string,
   env: NodeJS.ProcessEnv,
@@ -225,7 +232,7 @@ async function launchDesktopExecutable(
       executablePath,
       args: [...args, ...electronCliArgs()],
       cwd: dirname(executablePath),
-      env,
+      env: { ...MACOS_IS_NOT_ASKED, ...env },
     });
   const electronApp =
     preload === undefined
@@ -463,14 +470,6 @@ export function buildDesktopLaunchEnv(
   }
 
   return env;
-}
-
-function resolvePackagedReleaseDir(rawPath: string | undefined): string | undefined {
-  const trimmed = rawPath?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return resolve(desktopDir, trimmed);
 }
 
 async function prepareAgentDir(

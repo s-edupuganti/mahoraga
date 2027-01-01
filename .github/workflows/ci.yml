@@ -171,6 +171,18 @@ jobs:
             "$version" \
             "$PWD/apps/desktop/release-proof/linux"
 
+      # The candidate refuses to be worked from outside, so what needs its window is shown on a test
+      # build. That one has a folder of its own, which is never staged or uploaded.
+      - name: Work a test build through its window
+        env:
+          MAHORAGA_TEST_BUILD: "1"
+        run: |
+          pnpm --filter @pi-gui/desktop run package:linux:dir -c.directories.output=release-test-build
+          PI_APP_TEST_MODE=background \
+            PI_APP_TEST_PACKAGED_EXECUTABLE="$PWD/apps/desktop/release-test-build/linux-unpacked/pi-gui" \
+            xvfb-run -a pnpm exec playwright test -c apps/desktop/playwright.config.ts \
+            apps/desktop/tests/production/packaged-through-window.spec.ts
+
       - name: Stage validated Linux candidate
         run: |
           version="$(node -p "require('./apps/desktop/package.json').version")"

@@ -596,6 +596,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     api,
     snapshot,
     setSnapshot,
+    selectedWorkspace,
     selectedSession,
     composerDraft,
     setComposerDraft,
