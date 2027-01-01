@@ -26,6 +26,8 @@ async function unanswered(t: TestContext) {
   return {
     ...thread,
     failed,
+    /** What the app asks before it changes anything. */
+    can: async (failure?: string) => driver().canSendAgain(ref, failure ?? (await failed())),
     again: async (failure?: string) =>
       driver()
         .sendUserMessage(ref, {
@@ -124,17 +126,19 @@ await test("when it cannot be sent again, the thread stays as it was", async (t)
 });
 
 await test("a message that only it could not save is back in its place after a restart", async (t) => {
-  const { again, rows, refuseNextMessage, restart } = await unanswered(t);
+  const { again, can, rows, refuseNextMessage, restart } = await unanswered(t);
   const before = await rows();
+  assert.equal(await can(), true);
   refuseNextMessage();
   assert.equal(await again(), "not sent");
   assert.deepEqual(await rows(), before);
   await restart();
   assert.deepEqual(await rows(), before);
+  assert.equal(await can(), true);
 });
 
 await test("steps that were done are not left behind, and the message is not given twice", async (t) => {
-  const { asked, again, session, rows } = await unanswered(t);
+  const { asked, again, can, session, rows } = await unanswered(t);
   const { sessionManager } = session();
   const failed = sessionManager.getBranch().at(-1);
   assert.ok(failed?.type === "message" && failed.message.role === "assistant");
@@ -155,13 +159,14 @@ await test("steps that were done are not left behind, and the message is not giv
   session().refreshContext();
   const before = await rows();
   assert.deepEqual(before.slice(-4), ["Second", "failure", "tool", "failure"]);
+  assert.equal(await can(), false);
   assert.equal(await again(), "not sent");
   assert.equal(asked.length, 2);
   assert.deepEqual(await rows(), before);
 });
 
 await test("a failure that a newer message followed is not sent again, and the newer one stays", async (t) => {
-  const { asked, again, failed, rows, send, whenAsked, driver, ref } = await unanswered(t);
+  const { asked, again, can, failed, rows, send, whenAsked, driver, ref } = await unanswered(t);
   const shown = await failed();
   whenAsked(async () => {
     throw new Error("401: refused");
@@ -170,6 +175,7 @@ await test("a failure that a newer message followed is not sent again, and the n
   const before = await rows();
   assert.deepEqual(before, ["First", "Answer 1", "Second", "failure", "Third", "failure"]);
   const times = asked.length;
+  assert.equal(await can(shown), false);
   assert.equal(await again(shown), "not sent");
   assert.equal(asked.length, times);
   assert.deepEqual(await rows(), before);
@@ -181,7 +187,7 @@ await test("a failure that a newer message followed is not sent again, and the n
 });
 
 await test("a message with no reply at all is not taken for the failed one before it", async (t) => {
-  const { asked, again, failed, rows, session } = await unanswered(t);
+  const { asked, again, can, failed, rows, session } = await unanswered(t);
   const shown = await failed();
   session().sessionManager.appendMessage({
     role: "user",
@@ -192,13 +198,14 @@ await test("a message with no reply at all is not taken for the failed one befor
   const before = await rows();
   assert.equal(before.at(-1), "Third");
   const times = asked.length;
+  assert.equal(await can(shown), false);
   assert.equal(await again(shown), "not sent");
   assert.equal(asked.length, times);
   assert.deepEqual(await rows(), before);
 });
 
 await test("a failure on a branch that the thread left is not sent again", async (t) => {
-  const { asked, again, failed, rows, session, driver, ref, whenAsked } = await unanswered(t);
+  const { asked, again, can, failed, rows, session, driver, ref, whenAsked } = await unanswered(t);
   const shown = await failed();
   const answered = session()
     .sessionManager.getBranch()
@@ -206,6 +213,7 @@ await test("a failure on a branch that the thread left is not sent again", async
   await driver().navigateSessionTree(ref, answered.id);
   const [before, times] = [await rows(), asked.length];
   assert.deepEqual(before, ["First", "Answer 1"]);
+  assert.equal(await can(shown), false);
   assert.equal(await again(shown), "not sent");
   assert.deepEqual(await rows(), before);
 
@@ -214,6 +222,7 @@ await test("a failure on a branch that the thread left is not sent again", async
     throw new Error("401: refused");
   });
   await driver().sendUserMessage(ref, { text: "Other" });
+  assert.equal(await can(shown), false);
   assert.equal(await again(shown), "not sent");
   assert.equal(asked.length, times + 1);
   assert.deepEqual(await rows(), ["First", "Answer 1", "Other", "failure"]);
@@ -247,4 +256,17 @@ await test("a missing key is told in plain words, and the message was not sent",
   const words = "sent-test has no key or sign-in here yet. Add one in Providers.";
   await assert.rejects(driver().sendUserMessage(ref, { text: "First" }), { message: words });
   assert.deepEqual(failures, [[words, "SEND_FAILED", { reason: "noKey", provider: "sent-test" }]]);
+});
+
+await test("a failure after a whole answer is not one to send the message again for", async (t) => {
+  const { asked, can, again, failed, session } = await unanswered(t);
+  const { sessionManager } = session();
+  const failure = sessionManager.getBranch().at(-1);
+  assert.ok(failure?.type === "message" && failure.message.role === "assistant");
+  sessionManager.appendMessage({ ...failure.message, stopReason: "stop", errorMessage: undefined });
+  sessionManager.appendMessage(failure.message);
+  const times = asked.length;
+  assert.equal(await can(await failed()), false);
+  assert.equal(await again(), "not sent");
+  assert.equal(asked.length, times);
 });

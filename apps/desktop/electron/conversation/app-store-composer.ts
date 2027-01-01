@@ -32,7 +32,6 @@ import {
   appendQueuedUserMessage,
   appendUserMessage,
   clearActiveAssistantMessage,
-  timelineFromDriverTranscript,
 } from "./app-store-timeline";
 import {
   cloneComposerAttachments,
@@ -66,6 +65,7 @@ type ConversationMutableState = Pick<
 
 type ConversationDriver = Pick<
   PiSdkDriver,
+  | "canSendAgain"
   | "cancelCurrentRun"
   | "changeQueuedMessages"
   | "compactSession"
@@ -73,7 +73,6 @@ type ConversationDriver = Pick<
   | "reloadSession"
   | "renameSession"
   | "sendUserMessage"
-  | "getTranscript"
   | "setSessionModel"
   | "setSessionThinkingLevel"
   | "stopSending"
@@ -935,10 +934,8 @@ async function resendWithModel(
     await store.initialize();
     await store.ensureSessionReady(sessionRef);
     // An extension can have gone to another branch, which only the driver knows.
-    const inThread = await store.driver.getTranscript(sessionRef);
-    if (lastFailure(timelineFromDriverTranscript(inThread, new Map())) !== failure)
-      throw new Error(NOT_LAST);
-    if (!unansweredMessage(rows(), failure)) throw new Error(NOT_LAST);
+    const canSend = await store.driver.canSendAgain(sessionRef, failure);
+    if (!canSend || !unansweredMessage(rows(), failure)) throw new Error(NOT_LAST);
     const config = store.conversationState.sessionConfigBySession.get(key);
     if (config?.provider !== provider || config.modelId !== modelId) {
       await store.driver.setSessionModel(sessionRef, { provider, modelId });

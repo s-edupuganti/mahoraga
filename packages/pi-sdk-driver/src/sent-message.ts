@@ -88,20 +88,14 @@ export async function sendOnce(
 }
 
 /**
- * Goes back to right before the message that got this failure, so that the same one can take its
- * place, and answers where the thread ended. Throws if the thread ends in any other way, such as
- * with a newer message or on another branch, or if more came after the message than failed replies:
- * no answer and no step is left behind, and the model never gets the message twice. What is left
- * stays in the file, as with any other branch.
+ * The message that got this failure, if the thread as Pi has it still ends with that. It does not
+ * with a newer message, on another branch, or once more than failed replies came after the message.
  */
-async function leaveUnanswered(session: AgentSession, failure: string): Promise<string> {
-  const { sessionManager } = session;
-  const end = sessionManager.getLeafId();
-  const branch = sessionManager.getBranch();
+export function unansweredMessage(manager: SessionManager, failure: string): string | undefined {
+  const branch = manager.getBranch();
   const at = branch
     .map((entry) => entry.type === "message" && entry.message.role === "user")
     .lastIndexOf(true);
-  const message = branch[at];
   const since = branch.slice(at + 1);
   const reply = newestReplyEntryId(since);
   const isUnanswered =
@@ -114,7 +108,19 @@ async function leaveUnanswered(session: AgentSession, failure: string): Promise<
           (entry.message.role === "assistant" && entry.message.stopReason === "error") ||
           entry.message.role === "system"),
     );
-  if (!end || !message || !isUnanswered || (await session.navigateTree(message.id)).cancelled) {
+  return isUnanswered ? branch[at]?.id : undefined;
+}
+
+/**
+ * Goes back to right before the message that got this failure, so that the same one can take its
+ * place, and answers where the thread ended. Throws if the thread ends in any other way: no answer
+ * and no step is left behind, and the model never gets the message twice. What is left stays in the
+ * file, as with any other branch.
+ */
+async function leaveUnanswered(session: AgentSession, failure: string): Promise<string> {
+  const end = session.sessionManager.getLeafId();
+  const message = unansweredMessage(session.sessionManager, failure);
+  if (!end || !message || (await session.navigateTree(message)).cancelled) {
     throw new Error("This message cannot be sent again in its place. Write it once more.");
   }
   return end;

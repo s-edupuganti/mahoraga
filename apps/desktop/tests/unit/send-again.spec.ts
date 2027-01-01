@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { SessionMessageInput, SessionTranscriptItem } from "@pi-gui/session-driver";
+import type { SessionMessageInput } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/desktop-state";
 import { createConversationOwner } from "../../electron/conversation/app-store-composer";
 
@@ -8,7 +8,7 @@ const key = "workspace:session";
 const createdAt = "2026-10-02T10:00:00.000Z";
 const PICTURE = { kind: "image", mimeType: "image/png", data: "AAAA", name: "dot.png" } as const;
 
-const message = (text: string): TranscriptMessage & SessionTranscriptItem => ({
+const message = (text: string): TranscriptMessage => ({
   kind: "message",
   role: "user",
   id: text,
@@ -25,15 +25,6 @@ const row = (id: string): TranscriptMessage => ({
   metadata: "acme",
   createdAt,
 });
-const inFile = (id: string): SessionTranscriptItem => ({
-  kind: "failure",
-  id,
-  message: "401: no",
-  reason: "keyRefused",
-  provider: "acme",
-  createdAt,
-});
-
 /** A thread that ends with A and its failure. Each `on` runs while the app waits for that. */
 function thread(
   on: {
@@ -41,22 +32,22 @@ function thread(
     readonly switching?: (of: { readonly goOn: () => void }) => void;
     readonly unarchiving?: (of: { readonly goOn: () => void }) => void | Promise<void>;
     readonly sending?: () => void;
-    /** What the driver has, if that is something else. */
-    readonly branch?: readonly SessionTranscriptItem[];
+    /** An extension went to another branch, and only the driver knows. */
+    readonly elsewhere?: boolean;
     readonly archived?: boolean;
   } = {},
 ) {
   const transcripts = new Map<string, readonly TranscriptMessage[]>([
     [key, [message("A"), row("failure:a")]],
   ]);
-  let branch = on.branch ?? [message("A"), inFile("failure:a")];
+  let last = on.elsewhere ? undefined : "failure:a";
   const models: string[] = [];
   const sent: SessionMessageInput[] = [];
   const errors: string[] = [];
   // Another window sent B, and B got no answer either.
   const goOn = () => {
     transcripts.set(key, [...transcripts.get(key)!, message("B"), row("failure:b")]);
-    branch = [...branch, message("B"), inFile("failure:b")];
+    last = "failure:b";
   };
   const owner = createConversationOwner({
     initialize: async () => undefined,
@@ -71,7 +62,7 @@ function thread(
       transcriptCache: transcripts,
     },
     driver: {
-      getTranscript: async () => branch,
+      canSendAgain: async (_ref: unknown, failure: string) => failure === last,
       setSessionModel: async (_ref: unknown, { provider }: { readonly provider: string }) => {
         models.push(provider);
         on.switching?.({ goOn });
@@ -168,14 +159,12 @@ test("one that came while the model was set or the thread left the archive is no
 });
 
 test("when an extension went to another branch, neither the model nor the thread changes", async () => {
-  for (const branch of [[], [message("Other")], [message("Other"), inFile("failure:other")]]) {
-    const of = thread({ branch });
-    await of.press();
-    expect(of.models).toEqual([]);
-    expect(of.sent).toEqual([]);
-    expect(of.errors).toEqual(GONE_ON);
-    expect(of.rows()).toEqual(["A", "failure:a"]);
-  }
+  const of = thread({ elsewhere: true });
+  await of.press();
+  expect(of.models).toEqual([]);
+  expect(of.sent).toEqual([]);
+  expect(of.errors).toEqual(GONE_ON);
+  expect(of.rows()).toEqual(["A", "failure:a"]);
 });
 
 test("when it cannot be sent, its rows are back", async () => {

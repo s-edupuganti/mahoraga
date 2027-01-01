@@ -157,7 +157,7 @@ import {
   type PiCreateAgentSessionOptions,
   type PiModelInfo,
 } from "./npm-package-fallback.js";
-import { sendOnce, sentMessageExtension } from "./sent-message.js";
+import { sendOnce, sentMessageExtension, unansweredMessage } from "./sent-message.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 
@@ -1941,6 +1941,12 @@ export class SessionSupervisor {
       });
     record.reloadInFlight = reload;
     return reload;
+  }
+
+  /** Asks the open session, for its file does not tell to which branch it went. */
+  async canSendAgain(sessionRef: SessionRef, failure: string): Promise<boolean> {
+    const { sessionManager } = this.requireSession(await this.ensureRecord(sessionRef));
+    return unansweredMessage(sessionManager, failure) !== undefined;
   }
 
   async getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {

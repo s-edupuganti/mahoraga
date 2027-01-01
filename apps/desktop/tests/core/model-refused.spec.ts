@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
   desktopShortcut,
@@ -8,8 +8,10 @@ import {
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  pasteTinyPng,
   seedAgentDir,
   selectSession,
+  writeProjectExtension,
 } from "../helpers/electron-app";
 import { startChatGptAccountServer } from "../helpers/chatgpt-account-server";
 
@@ -52,8 +54,177 @@ async function launchSignedIn(options: {
       scrubProviderEnv: true,
       testMode: "background",
     });
-  return { server, launch };
+  return { server, launch, workspace };
 }
+
+const ASK = "Look at this";
+const switchTo = (window: Page, model: string) =>
+  window
+    .getByTestId("model-failure")
+    .getByRole("button", { name: `Switch to ${model} and send again` });
+
+/** A thread with one answered message, and one with a picture whose model was then refused. */
+async function refusedThread(extension?: string) {
+  const refused: string[] = [];
+  const { server, launch, workspace } = await launchSignedIn({
+    defaultModel: "gpt-5.5",
+    listed: ["gpt-5.5", "gpt-5.6-sol", "gpt-6-astra"],
+    refused,
+  });
+  if (extension) await writeProjectExtension(workspace, "branch.ts", extension);
+  let harness = await launch();
+  let window = await harness.firstWindow();
+  await createNamedThread(window, "Another thread");
+  await createNamedThread(window, "Picture");
+  const send = async (text: string) => {
+    await window.getByTestId("composer").fill(text);
+    await window.getByTestId("composer").press("Enter");
+  };
+  await send("Hello");
+  await expect(window.getByTestId("transcript")).toContainText("Answer from gpt-5.5");
+  refused.push("gpt-5.5");
+  await pasteTinyPng(window, "dot.png");
+  await expect(window.locator(".composer-attachment")).toHaveCount(1);
+  await send(ASK);
+  await expect(switchTo(window, "GPT-6 Astra")).toBeVisible();
+  return {
+    window: () => window,
+    refused,
+    badge: () => window.locator(".composer__bar .model-selector__badge").first(),
+    rows: () => window.getByTestId("transcript").locator(".timeline-item--user"),
+    /** Each time a model got the message, how often it was in there, and its picture. */
+    asked: () =>
+      server.asked
+        .filter(({ prompt }) => prompt.includes(ASK))
+        .map(({ model, prompt }) => [
+          model,
+          prompt.split(ASK).length - 1,
+          prompt.split("data:image/png").length - 1,
+        ]),
+    restart: async () => {
+      await harness.close();
+      harness = await launch();
+      window = await harness.firstWindow();
+      await selectSession(window, "Picture");
+    },
+    close: async () => {
+      await harness.close();
+      await server.close();
+    },
+  };
+}
+
+test("the switch sends the message with its picture once, also when it is refused anew and after a restart", async () => {
+  test.setTimeout(120_000);
+  const thread = await refusedThread();
+  try {
+    const expectOnce = async () => {
+      await expect(thread.rows()).toHaveText([/Hello/, /Look at this/]);
+      await expect(thread.rows().last().locator(".timeline-item__attachment")).toHaveCount(1);
+      await expect(thread.window().getByTestId("composer-error-banner")).toHaveCount(0);
+      await expect(thread.window().getByTestId("timeline-unanswered")).toHaveCount(0);
+      await expect(thread.window().getByTestId("composer")).toHaveValue("My next question");
+    };
+    await thread.window().getByTestId("composer").fill("My next question");
+    thread.refused.push("gpt-6-astra");
+    await switchTo(thread.window(), "GPT-6 Astra").click();
+    await expect(switchTo(thread.window(), "GPT-5.6 Sol")).toBeVisible();
+    await expect(thread.window().getByTestId("model-failure")).toHaveCount(1);
+    await expectOnce();
+
+    await thread.restart();
+    await expect(switchTo(thread.window(), "GPT-5.6 Sol")).toBeVisible();
+    await expectOnce();
+    // Two presses mean the same as one.
+    await switchTo(thread.window(), "GPT-5.6 Sol").dblclick();
+    await expect(thread.window().getByTestId("transcript")).toContainText(
+      "Answer from gpt-5.6-sol",
+    );
+    await expect(thread.window().getByTestId("model-failure")).toHaveCount(0);
+    await expectOnce();
+    expect(thread.asked()).toEqual([
+      ["gpt-5.5", 1, 1],
+      ["gpt-6-astra", 1, 1],
+      ["gpt-5.6-sol", 1, 1],
+    ]);
+
+    // The same once more from the file.
+    await thread.restart();
+    await expect(thread.window().getByTestId("transcript")).toContainText(
+      "Answer from gpt-5.6-sol",
+    );
+    await expect(thread.window().getByTestId("model-failure")).toHaveCount(0);
+    await expectOnce();
+  } finally {
+    await thread.close();
+  }
+});
+
+test("two presses on the switch in an archived thread send the message once and bring the thread back", async () => {
+  const thread = await refusedThread();
+  try {
+    const window = thread.window();
+    const row = window.locator(".session-list > .session-row").filter({ hasText: "Picture" });
+    await row.hover();
+    await row.getByLabel("Archive Picture").click();
+    await window.locator(".archived-thread-group__toggle").click();
+    await window
+      .locator(".session-list--archived .session-row")
+      .filter({ hasText: "Picture" })
+      .click();
+    await expect(window.locator(".chat-header__title")).toHaveText("Picture");
+    await switchTo(window, "GPT-6 Astra").dblclick();
+    await expect(window.getByTestId("transcript")).toContainText("Answer from gpt-6-astra");
+    await expect(window.locator(".archived-thread-group")).toHaveCount(0);
+    await expect(thread.rows()).toHaveText([/Hello/, /Look at this/]);
+    await expect(window.getByTestId("composer-error-banner")).toHaveCount(0);
+    expect(thread.asked()).toEqual([
+      ["gpt-5.5", 1, 1],
+      ["gpt-6-astra", 1, 1],
+    ]);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("when an extension took the thread to another branch, the switch sends nothing and keeps the model", async () => {
+  const thread = await refusedThread(`
+    export default function branch(pi) {
+      pi.registerCommand("go-back", {
+        description: "Goes back to the first answer",
+        handler: async (_args, ctx) => {
+          const answer = ctx.sessionManager.getBranch().find(
+            (entry) => entry.type === "message" && entry.message.role === "assistant",
+          );
+          await ctx.navigateTree(answer.id);
+          ctx.ui.notify("Went back", "info");
+        },
+      });
+    }
+  `);
+  try {
+    const window = thread.window();
+    // As a button of the extension does it. The box takes nothing while the model is refused.
+    const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(window);
+    await window.evaluate(
+      ([workspaceId, sessionId]) =>
+        globalThis.window.piApp!.runExtensionAction({
+          target: { workspaceId, sessionId },
+          action: { type: "command", label: "Go back", command: "/go-back" },
+        }),
+      [selectedWorkspaceId, selectedSessionId] as const,
+    );
+    await expect(window.locator("body")).toContainText("Went back");
+    await switchTo(window, "GPT-6 Astra").click();
+    await expect(window.getByTestId("composer-error-banner")).toContainText(
+      "so it was not sent again",
+    );
+    await expect(thread.badge()).toHaveText("OpenAI · GPT-5.5");
+    expect(thread.asked()).toEqual([["gpt-5.5", 1, 1]]);
+  } finally {
+    await thread.close();
+  }
+});
 
 test("a model OpenAI refuses is explained, replaced as the default, and one click sends again", async () => {
   test.setTimeout(90_000);
