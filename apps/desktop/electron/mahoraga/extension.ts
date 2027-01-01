@@ -19,7 +19,7 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import type { AskedStep, ScreenNames } from "../../contracts/built-in-screen-words";
+import { type AskedStep, quoted, type ScreenNames } from "../../contracts/built-in-screen-words";
 import { builtInScreenPictures, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   FREEFALL_STOPPED_NOTE,
@@ -143,7 +143,7 @@ function ownSettingsQuestion(
 ): Question {
   return {
     title: `Allow a change to ${owner}'s own settings?`,
-    message: `This step may change ${path}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
+    message: `This step may change ${quoted(path)}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
     step: typeof command === "string" ? command : undefined,
   };
 }

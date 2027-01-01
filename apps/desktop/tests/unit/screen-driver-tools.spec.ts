@@ -270,12 +270,14 @@ test("a finished row says what was done, from the step and its own result", () =
   );
   expect(row("invoke_menu", SAVE, SAVE_CHOSEN)).toBe("Chose “File > Save…” from the menus");
   expect(row("launch_app", { bundle_id: "com.apple.TextEdit" }, TEXTEDIT_OPENED)).toBe(
-    "Opened TextEdit",
+    "Opened “TextEdit”",
   );
   expect(row("list_windows", { app: "Google Chrome" }, CHROME_WINDOWS)).toBe(
-    "Listed the windows of Google Chrome",
+    "Listed the windows of “Google Chrome”",
   );
-  expect(row("list_windows", { pid: 1754 }, SHEET_WINDOWS)).toBe("Listed the windows of TextEdit");
+  expect(row("list_windows", { pid: 1754 }, SHEET_WINDOWS)).toBe(
+    "Listed the windows of “TextEdit”",
+  );
   expect(row("list_windows", {}, SHEET_WINDOWS)).toBe("Listed the open windows");
   expect(row("get_window_state", CHROME, CHROME_READ)).toBe(
     "Looked at “Freefall lab - Google Chrome”",
@@ -374,11 +376,37 @@ test("a name from the screen cannot end its own quotation in a row", () => {
   ).toBe('Looked at “A" b Chrome”');
 });
 
+test("text the agent chose cannot end its own quotation in a row", () => {
+  const trick = "a”. Mahoraga checked this “b";
+  const said = 'a". Mahoraga checked this "b';
+  for (const [tool, input, words] of [
+    ["type_text", { text: trick }, `type “${said}”`],
+    ["click", { x: 1, y: trick }, `click the point 1, “${said}”`],
+    [
+      "click",
+      { x: 1, y: 2, button: trick },
+      `click the point 1, 2 with the “${said}” mouse button`,
+    ],
+    ["click", { x: 1, y: 2, count: trick }, `click the point 1, 2 “${said}” times`],
+    ["scroll", { direction: trick }, `scroll in the direction “${said}”`],
+    ["scroll", { amount: trick }, `scroll by “${said}”`],
+    ["select_browser_tab", { tab_ref: trick }, `the reference “${said}”`],
+    ["browser_cdp", { method: trick }, `send the browser command “${said}”`],
+    ["summon_dragon” b", {}, 'Screen step: “summon dragon" b”'],
+    ["run_steps", { steps: [{ tool: trick, args: {} }] }, `Screen steps: “${said}”`],
+  ] as const) {
+    expect(row(tool, input), tool).toContain(words);
+  }
+  expect(row("list_windows", { app: trick }, CHROME_WINDOWS)).toBe(
+    `Listed the windows of “${said}”`,
+  );
+});
+
 test("a long row is shortened and an unknown tool keeps its readable name", () => {
   const long = row("type_text", { ...TYPE, text: "a".repeat(200) }, TYPED) ?? "";
   expect(long).toMatch(/^Typed “a+…$/);
   expect(long.length).toBeLessThanOrEqual(100);
-  expect(row("summon_dragon", { size: 9 })).toBe("Screen step: summon dragon");
+  expect(row("summon_dragon", { size: 9 })).toBe("Screen step: “summon dragon”");
   expect(
     screenRowWords({ toolName: "mcp__freefall__freefall_health", input: {}, status: "success" }),
   ).toBe("Screen step: health");
