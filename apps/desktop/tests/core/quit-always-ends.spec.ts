@@ -300,3 +300,90 @@ test("a shell in the terminal that does not go when it is told to is ended", asy
     if (left && runs(left)) process.kill(left, "SIGKILL");
   }
 });
+
+for (const failure of ["exception", "rejection"] as const) {
+  test(`a main process ${failure} saves the draft and ends without waiting for a dialog`, async () => {
+    const userDataDir = await makeUserDataDir();
+    const options = {
+      initialWorkspaces: [await makeWorkspace("main-error")],
+      testMode: "background",
+    } as const;
+    const notices = join(userDataDir, "notices");
+    let app = await launchDesktop(userDataDir, {
+      ...options,
+      preload: await beforeApp(
+        userDataDir,
+        `
+        const { dialog } = require("electron");
+        const record = value => require("node:fs").appendFileSync(${JSON.stringify(notices)}, value + "\\n");
+        dialog.showErrorBox = () => record("technical dialog");
+        dialog.showMessageBox = (parent, options) => {
+          record(options.message);
+          setImmediate(() => { throw new Error("second failure"); });
+          return new Promise(() => {});
+        };`,
+      ),
+    });
+    try {
+      const window = await app.firstWindow();
+      await createNamedThread(window, "Interrupted thread");
+      await window.getByTestId("composer").fill("Keep this draft");
+      const child = app.electronApp.process();
+      await app.electronApp.evaluate(({ BrowserWindow }, kind) => {
+        // Exercise the sheet for a visible window without ever showing a window or a sheet.
+        BrowserWindow.getAllWindows()[0]!.isVisible = () => true;
+        setImmediate(function failInMain() {
+          const error = new Error("test failure token=abc-secret-of-the-test");
+          if (kind === "exception") throw error;
+          void Promise.reject(error);
+        });
+      }, failure);
+      await expect
+        .poll(() => readFile(notices, "utf8").catch(() => ""), { timeout: 5000 })
+        .toBe("Mahoraga ran into a problem and needs to close.\n");
+      await expect
+        .poll(() => child.exitCode ?? child.signalCode, { timeout: 15000 })
+        .not.toBeNull();
+      const log = await logOf(userDataDir);
+      const origin = failure === "exception" ? "uncaughtException" : "promise";
+      expect(log).toContain(
+        `from=main origin=${origin} error="Error: test failure token=[removed]`,
+      );
+      expect(log).toContain("failInMain");
+      expect(log).not.toContain("abc-secret");
+      expect(log).toContain("second failure");
+      expect(log).toMatch(new RegExp(ENDED));
+      expect(await readFile(notices, "utf8")).toBe(
+        "Mahoraga ran into a problem and needs to close.\n",
+      );
+
+      app = await launchDesktop(userDataDir, options);
+      await expect((await app.firstWindow()).getByTestId("composer")).toHaveValue(
+        "Keep this draft",
+      );
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test("a main process diagnostic pipe can close without interrupting the thread", async () => {
+  const userDataDir = await makeUserDataDir();
+  const app = await launchDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("closed-pipe")],
+    testMode: "background",
+    preload: await beforeApp(userDataDir, 'require("electron").dialog.showErrorBox = () => {};'),
+  });
+  try {
+    const window = await app.firstWindow();
+    await app.electronApp.evaluate(() => {
+      process.stderr.emit("error", Object.assign(new Error("closed output"), { code: "EPIPE" }));
+    });
+    expect(await logOf(userDataDir)).toContain("from=main origin=stderr");
+    await createNamedThread(window, "Still here");
+    await window.getByTestId("composer").fill("Still writing");
+    await expect(window.getByTestId("composer")).toHaveValue("Still writing");
+  } finally {
+    await app.close();
+  }
+});
