@@ -254,6 +254,8 @@ const SERVICES = {
   },
 } as const;
 
+/** Of Mahoraga's own tools, and of a longer name that a person's server can have. */
+const SCREEN = "functions.mcp__mahoraga_screen__get_window_state";
 const LONG = "functions.mcp__design_library__export_every_selected_component_as_image";
 
 for (const [service, { api, send }] of Object.entries(SERVICES)) {
@@ -271,6 +273,7 @@ for (const [service, { api, send }] of Object.entries(SERVICES)) {
     ],
     "one ID twice in one reply": [[now, ["call_0", "call_0", "call_1"]]],
     "long IDs that differ only at their end": [[other, [`${LONG}:0`, `${LONG}:1`]]],
+    "two looks at the screen": [[other, [`${SCREEN}:0`, `${SCREEN}:1`]]],
     "long IDs of two replies": [
       [other, [`${LONG}_1767225600000_1`]],
       [other, [`${LONG}_1767225600000_2`]],
