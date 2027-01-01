@@ -13,6 +13,7 @@ import {
 import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import { fileChange } from "../../electron/mahoraga/file-change";
 import {
   BATCH_DONE,
   CHROME_READ,
@@ -1626,6 +1627,14 @@ test("a question about a file that is there says Replace and shows the new text"
       "milk\n",
     ]);
   }
+});
+
+test("a file whose name begins with @ counts as there too, whichever way Pi reads the path", () => {
+  const folder = mkdtempSync(join(tmpdir(), "file-question-"));
+  writeFileSync(join(folder, "@list.txt"), "bread\n");
+  const words = (path: string) => fileChange("write", { path, content: "milk\n" }, folder)?.words;
+  expect(words("@list.txt")).toBe("Replace all of “@list.txt” with the text below.");
+  expect(words("@other.txt")).toBe("Create “@other.txt” with the text below.");
 });
 
 test("a question about an edit says so and shows what goes and what comes", async () => {
