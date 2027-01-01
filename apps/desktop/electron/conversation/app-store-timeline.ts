@@ -7,6 +7,7 @@ import type {
 import type { SessionDriverEvent, SessionQueuedMessage, SessionRef } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
+import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import { isFastScreenTool, SCREEN_TASK, screenToolName } from "../../contracts/screen-tools";
 import type { TimelineActivity, TimelineToolCall } from "../../contracts/timeline-types";
 import {
@@ -75,7 +76,7 @@ export function timelineFromDriverTranscript(
     ) {
       return [];
     }
-    const detail = detailFromOutput(item.output);
+    const detail = detailFromOutput(item.output, item.toolName);
     const extensionLabel = extensionToolLabels.get(item.toolName);
     const row = {
       ...makeToolItem(
@@ -337,7 +338,7 @@ export function applyTimelineEvent(
         undefined,
         event.success ? "success" : "error",
         hasOwnWords ? undefined : toolLabel(row.toolName, row.input, ran(event.output)),
-        detailFromOutput(event.output),
+        detailFromOutput(event.output, row?.toolName),
         undefined,
         event.success && isFastToolLook(transcript, event.callId) ? undefined : event.output,
       );
@@ -609,7 +610,7 @@ function progressLabel(progress: number | undefined): string | undefined {
   return String(progress);
 }
 
-function detailFromOutput(output: unknown): string | undefined {
+function detailFromOutput(output: unknown, toolName: string | undefined): string | undefined {
   if (isRecord(output)) {
     const directError =
       stringProperty(output, "error") ??
@@ -620,12 +621,14 @@ function detailFromOutput(output: unknown): string | undefined {
     }
   }
   if (isRecord(output) && Array.isArray(output.content)) {
-    const text = output.content
-      .map((part) =>
-        isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "",
-      )
-      .join("\n")
-      .trim();
+    const texts = output.content.flatMap((part) =>
+      isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [],
+    );
+    // The driver speaks first. Later text is for the model and stays in the full result.
+    if (toolName && builtInScreenTool(toolName) !== undefined && texts[0] !== undefined) {
+      return summarizeToolDetail(texts[0]);
+    }
+    const text = texts.join("\n").trim();
     if (text) {
       return summarizeToolDetail(text);
     }
