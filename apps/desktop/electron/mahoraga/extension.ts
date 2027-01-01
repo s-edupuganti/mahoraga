@@ -3,6 +3,7 @@ import type {
   ExtensionContext,
   ExtensionFactory,
   ToolCallEvent,
+  ToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import type { NestedOutput } from "@pi-gui/session-driver";
@@ -182,8 +183,8 @@ export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
   readonly ownFolders: OwnFolders;
   readonly screen: Pick<ScreenCompanion, "subscribe">;
-  /** Asked after any question, right before a step is noted and runs. A reason keeps it from both. */
-  readonly lastCheck?: (event: ToolCallEvent) => string | undefined;
+  /** Asked after any question, right before a step is noted and runs, with what Pi lists for its tool. A reason keeps it from both. */
+  readonly lastCheck?: (event: ToolCallEvent, tool: ToolInfo | undefined) => string | undefined;
   /** How long a question may wait in this thread now; without one it waits for the person. */
   readonly answerLimitMs?: (sessionId: string) => number | undefined;
   /** Lets the person give the screen to another model than the chat's. */
@@ -266,7 +267,10 @@ export function createMahoragaExtension(options: {
     const innerOutputs = new Map<string, NestedOutput>();
     let reply = screenReply();
     const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
-      const reason = options.lastCheck?.(event);
+      const reason = options.lastCheck?.(
+        event,
+        pi.getAllTools().find(({ name }) => name === event.toolName),
+      );
       if (reason !== undefined) return reason;
       const { toolCallId, toolName, input } = event;
       reply.script.dispatched(event, step);

@@ -109,6 +109,19 @@ for (const waits of [false, true]) {
   });
 }
 
+test("the last check is told what Pi lists for the step's tool, or nothing when Pi lists none", async () => {
+  const told: unknown[] = [];
+  const lastCheck = (_event: unknown, tool: unknown) => {
+    told.push(tool);
+    return undefined;
+  };
+  const listed = await oneScreen(() => "click 1 2 (ok)", { lastCheck })("listed");
+  await listed.run(ACT, { lines: ["click 1 2"] });
+  const unlisted = await oneScreen(() => "click 1 2 (ok)", { lastCheck, offered: [] })("unlisted");
+  await unlisted.run(ACT, { lines: ["click 1 2"] });
+  expect(told).toEqual([{ name: ACT, exposure: "direct" }, undefined]);
+});
+
 test("a refused step leaves the screen with the thread that already had it", async () => {
   let missing = false;
   const open = oneScreen(() => "click 1 2 (ok)", {
