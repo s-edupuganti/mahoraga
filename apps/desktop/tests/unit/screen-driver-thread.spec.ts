@@ -176,7 +176,7 @@ test("when it cannot work the thread says what is wrong and what to do, and star
   const allowed = thread.now.permissions;
   const cases: readonly (readonly [BuiltInPermissions, string])[] = [
     [
-      { ...NOTHING_KNOWN, refused: REFUSED_BECAUSE },
+      { ...NOTHING_KNOWN, problem: "refused" },
       "The screen driver did not start: it cannot confirm that Mahoraga is unchanged. Quit and reopen Mahoraga. If that does not help, install it again. ",
     ],
     [
@@ -244,7 +244,7 @@ test("a helper that refuses only later says so at the next step, in the same wor
   signalAll("SIGKILL");
   await noneRuns();
   file("refuse");
-  thread.now.permissions = { ...NOTHING_KNOWN, refused: REFUSED_BECAUSE };
+  thread.now.permissions = { ...NOTHING_KNOWN, problem: "refused" };
   await thread.use("click");
   const said = thread.results().at(-1);
   expect(said).toContain("it cannot confirm that Mahoraga is unchanged");

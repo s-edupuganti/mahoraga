@@ -47,9 +47,7 @@ test("without a path, or with no file there, the driver is not installed, and se
     expect(driver.state()).toEqual({ status: "stopped" });
     driver.start();
     expect(driver.state()).toEqual({ status: "not-installed" });
-    await expect(setup.readScreenPermissions()).rejects.toThrow(
-      /^The screen driver is missing from this copy of Mahoraga\. Install Mahoraga again\.$/,
-    );
+    expect(await setup.readScreenPermissions()).toEqual({ ...NOTHING_KNOWN, problem: "missing" });
     expect(mac.reads).toBe(0);
   }
 });
@@ -68,9 +66,11 @@ test("on a macOS older than the one in the helper's Info.plist it says so, and s
       const { driver, mac, setup } = driverOf(helperPath, old);
       driver.start();
       expect(driver.state(), old).toEqual({ status: "macos-too-old", needs: "15.4" });
-      await expect(setup.readScreenPermissions()).rejects.toThrow(
-        /^The screen driver needs macOS 15\.4 or later\. Update macOS in System Settings\.$/,
-      );
+      expect(await setup.readScreenPermissions()).toEqual({
+        ...NOTHING_KNOWN,
+        problem: "macos-too-old",
+        needs: "15.4",
+      });
       // The helper would refuse there, for a reason that leads nowhere.
       expect(mac.reads).toBe(0);
     }
@@ -102,7 +102,7 @@ test("a check decides the state, and no answer takes nothing away", async () => 
     expect(await after(ALLOWED)).toMatchObject(first);
     expect(await after(NOTHING_KNOWN)).toMatchObject(first);
     expect(await after(ALLOWED)).toMatchObject(first);
-    expect(await after({ ...NOTHING_KNOWN, refused: "a reason" })).toEqual({ status: "refused" });
+    expect(await after({ ...NOTHING_KNOWN, problem: "refused" })).toEqual({ status: "refused" });
     expect(await after(ALLOWED)).toMatchObject({ status: "ready", generation: 2 });
     expect(await after({ appControl: "none", screenRecording: "off" })).toEqual({
       status: "needs-permission",
@@ -142,9 +142,13 @@ test("no answer leaves what is missing and a refusal as they are, and an answer 
     expect(await after({ ...NOTHING_KNOWN, screenRecording: "on" })).toEqual(lacks("appControl"));
     expect(await after(ALLOWED)).toMatchObject({ status: "ready", generation: 2 });
 
-    expect(await after({ ...NOTHING_KNOWN, refused: "a reason" })).toEqual({ status: "refused" });
+    expect(await after({ ...NOTHING_KNOWN, problem: "refused" })).toEqual({ status: "refused" });
     expect(await after(NOTHING_KNOWN)).toEqual({ status: "refused" });
     expect(await after(ALLOWED)).toMatchObject({ status: "ready", generation: 3 });
+    // Only a refusal is one: any other problem is no news about a helper that is there.
+    for (const problem of ["missing", "not-built", "macos-too-old"] as const) {
+      expect(await after({ ...NOTHING_KNOWN, problem })).toMatchObject({ status: "ready" });
+    }
 
     // That it is missing was never the helper's answer, so it ends without one.
     rmSync(helperPath);

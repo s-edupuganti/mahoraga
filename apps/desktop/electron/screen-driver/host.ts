@@ -118,7 +118,7 @@ export function createBuiltInScreenDriver(options: {
     set(problem() ?? { status: "ready", generation, mcp: { command, args: ["mcp"] } });
   };
   const learn = (seen: BuiltInPermissions) => {
-    if (seen.refused !== undefined) return set({ status: "refused" });
+    if (seen.problem === "refused") return set({ status: "refused" });
     // No answer is no news. Only what was seen without asking can have ended since.
     const seenByItself = current.status === "not-installed" || current.status === "macos-too-old";
     if (!seenByItself && PERMISSIONS.every((which) => seen[which] === "unknown")) return;
@@ -164,7 +164,7 @@ export function createBuiltInScreenDriver(options: {
   };
 }
 
-/** Setup reads the same state. What its rows cannot say comes as the error of the read. */
+/** Setup reads the same state, and has its own words for each problem. */
 export function permissionsForSetup(
   driver: Pick<BuiltInScreenDriver, "state" | "check">,
   source: BuiltInPermissionsSource,
@@ -173,8 +173,9 @@ export function permissionsForSetup(
     async readScreenPermissions() {
       const seen = await driver.check();
       const state = driver.state();
-      if (state.status === "not-installed" || state.status === "macos-too-old") {
-        throw new Error(whyNotReady(state));
+      if (state.status === "not-installed") return { ...NOTHING_KNOWN, problem: "missing" };
+      if (state.status === "macos-too-old") {
+        return { ...NOTHING_KNOWN, problem: "macos-too-old", needs: state.needs };
       }
       return seen;
     },

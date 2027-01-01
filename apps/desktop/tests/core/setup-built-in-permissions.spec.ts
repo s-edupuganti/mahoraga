@@ -332,12 +332,11 @@ test("a late, missing or failed answer is never shown as what macOS says now", a
     });
 
     await test.step("a helper that refuses is said in plain words, and once", async () => {
-      const reason = "macOS cannot say which program is at the other end of its connection";
-      await helper.source.evaluate((source, refused) => {
-        const answer = { appControl: "unknown", screenRecording: "unknown", refused } as const;
-        source.readScreenPermissions = () => Promise.resolve(answer);
+      await helper.source.evaluate((source) => {
+        const nothing = { appControl: "unknown", screenRecording: "unknown" } as const;
+        source.readScreenPermissions = () => Promise.resolve({ ...nothing, problem: "refused" });
         source.askFor = () => Promise.reject(new Error("The helper refused."));
-      }, reason);
+      });
       await helper.comeBack();
       const said =
         "The screen driver did not start: it cannot confirm that Mahoraga is unchanged. Quit and reopen Mahoraga. If that does not help, install it again.";
@@ -350,6 +349,43 @@ test("a late, missing or failed answer is never shown as what macOS says now", a
       await expect(step.getByRole("alert")).toHaveText(
         "屏幕驱动程序没有启动，因为它无法确认 Mahoraga 未被改动。请退出 Mahoraga 后重新打开；如果仍然不行，请重新安装。",
       );
+    });
+
+    await test.step("every other reason is said in both languages too", async () => {
+      const reasons = [
+        [
+          "missing",
+          "The screen driver is missing from this copy of Mahoraga. Install Mahoraga again.",
+          "此 Mahoraga 中缺少屏幕驱动程序。请重新安装 Mahoraga。",
+        ],
+        [
+          "not-built",
+          "The screen driver is not built yet, and this Mahoraga runs from source. Run “node apps/desktop/scripts/build-screen-helper.mjs --from-source” in its folder once, then start Mahoraga again.",
+          "屏幕驱动程序尚未构建，而此 Mahoraga 是从源代码运行的。请在其文件夹中运行一次“node apps/desktop/scripts/build-screen-helper.mjs --from-source”，然后重新启动 Mahoraga。",
+        ],
+        [
+          "macos-too-old",
+          "The screen driver needs macOS 15.4 or later. Update macOS in System Settings.",
+          "屏幕驱动程序需要 macOS 15.4 或更高版本。请在“系统设置”中更新 macOS。",
+        ],
+      ] as const;
+      for (const [problem, english, chinese] of reasons) {
+        await helper.source.evaluate((source, which) => {
+          const nothing = { appControl: "unknown", screenRecording: "unknown" } as const;
+          source.readScreenPermissions = () =>
+            Promise.resolve({
+              ...nothing,
+              problem: which,
+              ...(which === "macos-too-old" ? { needs: "15.4" } : {}),
+            });
+        }, problem);
+        await helper.comeBack();
+        await expect(step.getByRole("alert")).toHaveText(chinese);
+        await capture(page, `${problem}-zh`);
+        await setLanguage(page, "en");
+        await expect(step.getByRole("alert")).toHaveText(english);
+        await setLanguage(page, "zh-CN");
+      }
     });
   } finally {
     await harness.close();

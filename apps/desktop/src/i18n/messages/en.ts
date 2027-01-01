@@ -464,7 +464,13 @@ export const en = {
     "Choose “Bypass System Protections”, not “Choose Apps”: with a list, the windows for opening and saving files stay out of reach.",
   "setup.builtIn.perApp":
     "With “Choose Apps”, macOS lets it use only the apps on your list. Other apps refuse, and saving or opening files through a window will not work. To change that, choose “Bypass System Protections” for “{listedAs}” in System Settings.",
-  "setup.builtIn.refused":
+  "setup.builtIn.problem.missing":
+    "The screen driver is missing from this copy of Mahoraga. Install Mahoraga again.",
+  "setup.builtIn.problem.not-built":
+    "The screen driver is not built yet, and this Mahoraga runs from source. Run “node apps/desktop/scripts/build-screen-helper.mjs --from-source” in its folder once, then start Mahoraga again.",
+  "setup.builtIn.problem.macos-too-old":
+    "The screen driver needs macOS {needs} or later. Update macOS in System Settings.",
+  "setup.builtIn.problem.refused":
     "The screen driver did not start: it cannot confirm that Mahoraga is unchanged. Quit and reopen Mahoraga. If that does not help, install it again.",
   "setup.builtIn.ask": "Allow {name}",
   "setup.builtIn.settings": "Open {name} settings",
