@@ -29,6 +29,7 @@ const row = (id: string): TranscriptMessage => ({
 function thread(
   on: {
     readonly opening?: (of: { readonly goOn: () => void }) => void;
+    readonly refreshing?: () => void;
     readonly switching?: (of: { readonly goOn: () => void }) => void;
     readonly unarchiving?: (of: { readonly goOn: () => void }) => void | Promise<void>;
     readonly sending?: () => void;
@@ -89,7 +90,10 @@ function thread(
     recordUserMessageRecency: () => true,
     publishSelectedTranscriptFor: () => undefined,
     schedulePersistUiState: () => undefined,
-    refreshState: async () => ({}),
+    refreshState: async () => {
+      on.refreshing?.();
+      return {};
+    },
     emit: () => ({}),
   } as never);
   return {
@@ -167,6 +171,24 @@ test("once a message was sent again, a late press for its old failure does and s
   await of.press();
   expect(of.sent.map(({ text }) => text)).toEqual(["A"]);
   expect(of.errors).toEqual([]);
+});
+
+test("nothing that fails after it was sent makes a late press say to write it once more", async () => {
+  let fails = "the list cannot be read";
+  const fail = (now: string) => () => {
+    if (fails === now) throw new Error(now);
+  };
+  const of = thread({
+    refreshing: fail("the list cannot be read"),
+    opening: fail("the thread does not open"),
+  });
+  await of.press();
+  fails = "the thread does not open";
+  await of.press();
+  fails = "";
+  await of.press();
+  expect(of.sent.map(({ text }) => text)).toEqual(["A"]);
+  expect(of.errors).toEqual(["the list cannot be read", "the thread does not open"]);
 });
 
 test("one that came while the model was set or the thread left the archive is not sent either", async () => {

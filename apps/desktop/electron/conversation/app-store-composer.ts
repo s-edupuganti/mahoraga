@@ -956,14 +956,14 @@ async function resendWithModel(
       id: randomUUID(),
       name: attachment.name ?? "image",
     }));
-    resent.add(sending);
     await sendMessageToSession(store, sessionRef, message.text, attachments, {
       keepDraft: true,
       again: failure,
     });
+    resent.add(sending);
     return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
   } catch (error) {
-    if (!isMessageSent(error)) resent.delete(sending);
+    if (isMessageSent(error)) resent.add(sending);
     return store.withSessionError(sessionRef, error);
   } finally {
     resending.delete(sending);
