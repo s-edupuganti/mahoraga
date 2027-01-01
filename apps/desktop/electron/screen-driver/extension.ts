@@ -15,6 +15,12 @@ const HIDDEN_TOOLS = [
   "list_sessions",
   "get_session",
   "screen_lock",
+  "health_report",
+  "check_permissions",
+  "end_session",
+  "set_agent_cursor",
+  "get_agent_cursor_state",
+  "parse_visual_regions",
 ];
 
 export function createBuiltInScreenExtension(
