@@ -7,6 +7,7 @@ import type {
   SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import { MessageSentError } from "@pi-gui/session-driver";
+import { endHere, goTo } from "./session-place.js";
 import { takeNameBack } from "./session-queue-file.js";
 
 /** Where a thread ended when its model was asked last, if that was since a message was started. */
@@ -87,26 +88,8 @@ async function takeBack(session: AgentSession, message: string): Promise<void> {
     goTo(sessionManager, parent);
     session.agent.state.messages = sessionManager.buildSessionProjection().messages;
   }
+  // What was taken back can have left some lines: Pi's note about the failure, or what is saved later.
   endHere(sessionManager);
-}
-
-function goTo(manager: SessionManager, entry: string | null): void {
-  if (entry === null) manager.resetLeaf();
-  else manager.branch(entry);
-}
-
-/**
- * A thread is opened again at its last line, and the message that was taken back can have left some:
- * Pi's note about the failure, or what is saved again later. This line comes after them.
- */
-function endHere(manager: SessionManager): void {
-  const here = manager.getLeafId();
-  try {
-    manager.appendCustomEntry("pi-gui-message-not-sent");
-  } catch {
-    // It is not in the file either, so the next message must not follow it.
-    goTo(manager, here);
-  }
 }
 
 /** The messages of a person that came after an entry. */
