@@ -6,6 +6,9 @@ export interface ScriptedClaudeRequest {
   /** All messages as they were sent. */
   readonly messages: string;
   readonly toolNames: readonly string[];
+  /** What a reply builds on, in its order: the instructions with the tools, then each message. Without
+   * the marks for the cache, and with plain text written as it is beside other parts. */
+  readonly parts: readonly string[];
 }
 
 /** One reply: plain text, a step that Pi runs before it asks again, or a refusal. */
@@ -13,6 +16,15 @@ export type ScriptedClaudeReply =
   | { readonly text: string }
   | { readonly tool: string; readonly args: Readonly<Record<string, unknown>> }
   | { readonly refusal: string };
+
+const asPart = (part: unknown) =>
+  JSON.stringify(part, (key, value: unknown) =>
+    key === "cache_control"
+      ? undefined
+      : key === "content" && typeof value === "string"
+        ? [{ type: "text", text: value }]
+        : value,
+  );
 
 /** Speaks Anthropic's Messages API on this Mac, and reasons a little before each reply. */
 export async function startScriptedAnthropicServer(
@@ -27,13 +39,15 @@ export async function startScriptedAnthropicServer(
     request.on("end", () => {
       const sent = JSON.parse(body) as {
         model: string;
-        messages: unknown;
+        system?: unknown;
+        messages: unknown[];
         tools?: { name: string }[];
       };
       const asked = {
         model: sent.model,
         messages: JSON.stringify(sent.messages),
         toolNames: (sent.tools ?? []).map(({ name }) => name),
+        parts: [{ system: sent.system, tools: sent.tools }, ...sent.messages].map(asPart),
       };
       requests.push(asked);
       const next = reply(asked);
