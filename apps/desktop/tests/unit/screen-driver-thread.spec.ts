@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { expect, test } from "@playwright/test";
 import { NOTHING_KNOWN, type BuiltInPermissions } from "../../contracts/built-in-permissions";
 import { BUILT_IN_SCREEN_TOOLS, builtInScreenToolName } from "../../contracts/screen-driver-tools";
+import { FRONT_FIRST } from "../../electron/screen-driver/extension";
 import { openScreenThread, type ScreenThread } from "../helpers/screen-thread";
 import {
   driversStarted,
@@ -15,7 +16,7 @@ import {
   stepsDone,
   stillRunning,
 } from "../helpers/stand-in-screen-driver";
-import { INTERRUPTED } from "./screen-driver-results";
+import { INTERRUPTED, NOT_KEY } from "./screen-driver-results";
 
 test.skip(process.platform === "win32", "the screen driver is a macOS program");
 
@@ -144,6 +145,13 @@ test("a step that broke off says to look again, after the driver's own words", a
   writeFileSync(join(folder, "error"), "the window is gone");
   await thread.use("click");
   expect(thread.results().at(-1)).toBe("the window is gone");
+});
+
+test("a refusal that advises the foreground to a step that asked for it says to bring the window forward", async () => {
+  await thread.use("start_session");
+  writeFileSync(join(folder, "error"), NOT_KEY);
+  await thread.use("invoke_menu", ["invoke_menu", { delivery_mode: "foreground" }]);
+  expect(thread.results().slice(1)).toEqual([NOT_KEY, `${NOT_KEY}\n${FRONT_FIRST}`]);
 });
 
 /** Sleep holds every program still. Some do not come back from it. */

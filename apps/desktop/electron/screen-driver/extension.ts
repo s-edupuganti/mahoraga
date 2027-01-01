@@ -7,8 +7,10 @@ import type { BuiltInPermissions } from "../../contracts/built-in-permissions";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import { builtInReply, NO_ANSWER } from "../../contracts/built-in-screen-reply";
 import {
+  BUILT_IN_SCREEN_BATCH_TOOL,
   BUILT_IN_SCREEN_SERVER_NAME,
   builtInScreenStepKind,
+  builtInScreenTakeover,
   builtInScreenTool,
   builtInScreenToolName,
 } from "../../contracts/screen-driver-tools";
@@ -68,6 +70,24 @@ const MAY_BE_HELD =
 
 const NEVER_SENT =
   "Stopped while the screen driver was starting again, so this step was never sent. Nothing was done on the screen.";
+
+const FOREGROUND_ADVISED = /delivery_mode:\s*"foreground"/;
+
+export const FRONT_FIRST =
+  'This step already asked for delivery_mode "foreground", so the same request gets the same answer. Call bring_to_front for the window and read it again. Then send the step once more, if that read shows it is still needed. If you have already done that for this step, do not go round again: say what was refused and stop.';
+
+export function frontFirst(
+  tool: string,
+  input: unknown,
+  content: readonly { readonly type: string; readonly text?: string }[],
+): boolean {
+  return (
+    tool !== BUILT_IN_SCREEN_BATCH_TOOL &&
+    tool !== "bring_to_front" &&
+    builtInScreenTakeover(tool, input).foreground &&
+    content.some(({ type, text }) => type === "text" && FOREGROUND_ADVISED.test(text ?? ""))
+  );
+}
 
 const notStarted = (state: BuiltInScreenState) =>
   `${whyNotReady(state) ?? "The screen driver did not start. Try again, or quit Mahoraga and open it again."} Nothing was done on the screen. Tell the person, and do not replace the tools with scripts or commands.`;
@@ -242,10 +262,12 @@ export function createBuiltInScreenExtension(
         return only(notStarted(driver.state()));
       }
       if (!says(NO_ANSWER)) {
+        const added = [
+          ...(failedMidway(tool, input, { content }) ? [LOOK_AGAIN] : []),
+          ...(frontFirst(tool, input, content) ? [FRONT_FIRST] : []),
+        ];
         // Last, because the outcome of a step is read from the driver's own words in the first part.
-        return failedMidway(tool, input, { content })
-          ? { content: [...content, part(LOOK_AGAIN)] }
-          : undefined;
+        return added.length > 0 ? { content: [...content, ...added.map(part)] } : undefined;
       }
       const lost = LOST_DRIVER.find(({ said }) => says(said))?.means;
       if (builtInScreenStepKind(tool, input) === "observe") {
