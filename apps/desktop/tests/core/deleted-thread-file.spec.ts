@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { chmod, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -89,8 +90,9 @@ async function openThread() {
       (server.requests.filter(({ toolNames }) => toolNames.includes("bash")).at(-1)?.messages ?? [])
         .filter(({ role }) => role === "user" || role === "assistant")
         .map(({ content }) => content),
-    restart: async () => {
+    restart: async (meanwhile = async () => {}) => {
       await app.close();
+      await meanwhile();
       ({ app, window } = await launch());
     },
     close: async () => {
@@ -158,6 +160,29 @@ test("a thread whose file is deleted while it is open goes on, and opens whole l
       ...all.flatMap((message) => [message, `Answer to ${message}.`]),
       "Fifth",
     ]);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("sending to a thread that is not open says in plain words that its folder is gone", async () => {
+  test.setTimeout(120_000);
+  const thread = await openThread();
+  try {
+    // While another copy of the app has it, it is only shown here.
+    const other = { pid: process.pid, hostname: hostname(), surface: "pi-gui", startedAt: "now" };
+    await thread.restart(() => writeFile(`${thread.file}.lease`, JSON.stringify(other)));
+    const window = thread.window();
+    const error = window.getByTestId("composer-error-banner");
+    await expect(error).toContainText("open in another copy of the app");
+    await expect(items(window)).toHaveText(rows(["First", "Second"]));
+
+    await rm(dirname(thread.file), { recursive: true });
+    await send(window, "Third");
+    await expect(error).toHaveText("This chat cannot be opened, because its file is gone.");
+    await expect(window.getByTestId("composer")).toHaveValue("Third");
+    await expect(items(window)).toHaveText(rows(["First", "Second"]));
+    await window.screenshot({ path: test.info().outputPath("folder-gone.png") });
   } finally {
     await thread.close();
   }
