@@ -789,6 +789,51 @@ test("a message that steers while the driver starts ends the work before the mod
   expect(pi.result()).toContain("new message");
 });
 
+test("ending the work cancels the built-in step it is in", async () => {
+  let cancelled = false;
+  const pi = await startPi({
+    // A steer cancels the worker's own step alone; the thread's run goes on.
+    driver: (_tool, signal) =>
+      new Promise((done) => {
+        const cancel = () => {
+          cancelled = true;
+          done(new Error("cancelled"));
+        };
+        signal?.addEventListener("abort", cancel);
+        setTimeout(() => done(SENT), 2_000);
+      }),
+    choice: EYES,
+    chat: [handOver, { text: "All right." }],
+    eyes: [press],
+  });
+  const running = pi.session.prompt("Work.");
+  await until(() => pi.steps.length === 1);
+  await pi.session.steer("Do something else.");
+  await running;
+  expect(cancelled).toBe(true);
+});
+
+test("a built-in step that fails reaches the screen model as an error", async () => {
+  let worker: AgentSession | undefined;
+  const pi = await startPi({
+    driver: (tool) => (tool === "click" ? new Error("the window is gone") : answers(tool)),
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read, press, { text: "Not done: the window is gone." }],
+    whenStarted: (session) => {
+      worker = session;
+    },
+  });
+  await pi.session.prompt("Click it.");
+  const results = worker?.messages.flatMap((message) =>
+    message.role === "toolResult" ? [[message.toolName, message.isError]] : [],
+  );
+  expect(results).toEqual([
+    [read.tool, false],
+    [press.tool, true],
+  ]);
+});
+
 test("the chat's model cannot use a built-in tool itself while another one works the screen", async () => {
   const pi = await startPi({ driver: answers, choice: EYES, chat: [read] });
   await pi.session.prompt("Look.");
