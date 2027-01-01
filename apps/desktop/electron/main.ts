@@ -748,6 +748,11 @@ function createAppWindow(sourceView?: DesktopAppViewState, takesFocus = true): B
   return window;
 }
 
+/** Background tests keep every window off the screen, and there each counts as being on it. */
+function isOnScreen(window: BrowserWindow): boolean {
+  return !window.isMinimized() && (windowTestMode === "background" || window.isVisible());
+}
+
 function bringForward(window: BrowserWindow): void {
   if (window.isMinimized()) window.restore();
   window.show();
@@ -1141,9 +1146,7 @@ app
     builtInScreen?.start();
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
-      // Background tests keep every window off the screen.
-      isVisible: (window) =>
-        !window.isMinimized() && (windowTestMode === "background" || window.isVisible()),
+      isVisible: isOnScreen,
       workAreaOf: (bounds = windowOwner.active()?.getBounds()) =>
         (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea,
       openOwn: (bounds) =>
@@ -1243,6 +1246,10 @@ app
       initialWorkspacePaths: resolveInitialWorkspacePaths(),
       permissionLevelOverride: permissionLevelFromEnv(process.env),
       getWindow: () => windowOwner?.viewed() ?? null,
+      isSessionShown: (sessionRef) =>
+        windowOwner
+          ?.windowsShowing(sessionRef)
+          .some((window) => isOnScreen(window) && windowOwner.readyPageOf(window)) ?? false,
       hasOtherWindows: () => (windowOwner?.allWindows().length ?? 0) > 1,
       activity: {
         questionAnswered: activity.questionAnswered,
