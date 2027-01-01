@@ -49,7 +49,8 @@ export function endHere(manager: SessionManager): void {
 /**
  * What is shown of an open thread: what its session has, for that is what the model knows. All that
  * this app adds or goes to ends the file. So if the file ends with an entry that the session does not
- * have, another program went on with the thread, and the file is shown.
+ * have, another program went on with the thread, and the file is shown. That holds only for a file
+ * that says it is this thread's: another one can have been put in its place.
  */
 export function shownSession({ isStreaming, sessionManager }: AgentSession): SessionManager {
   const file = sessionManager.getSessionFile();
@@ -62,6 +63,7 @@ export function shownSession({ isStreaming, sessionManager }: AgentSession): Ses
     // It is gone or cannot be read, and the session still has it all.
     return sessionManager;
   }
+  if (saved.getSessionId() !== sessionManager.getSessionId()) return sessionManager;
   const last = saved.getLeafId();
   return last === null || sessionManager.getEntry(last) ? sessionManager : saved;
 }

@@ -1,13 +1,10 @@
 import { closeSync, existsSync, openSync } from "node:fs";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { cannotGoOn } from "./disk-errors.js";
-import { openSession, upgradeOlderFile } from "./session-history.js";
+import { ANOTHER_THREAD, openSession, upgradeOlderFile } from "./session-history.js";
 import { leaseHeldBy, SessionLeasedError, type LeaseIdentity } from "./session-lease.js";
 import { closeOthers } from "./session-saving.js";
 import { sessionIdIn } from "./session-schema.js";
-
-const ANOTHER_THREAD =
-  "This chat cannot go on, because its file belongs to another chat now. The file was left as it is.";
 
 /**
  * Opens a thread to go on with it. Refuses unless this process holds its lease and the file is that

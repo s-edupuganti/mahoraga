@@ -727,7 +727,7 @@ export class SessionSupervisor {
       throw new Error(`Session ${sessionKey(sessionRef)} has no tracked session file.`);
     }
 
-    const sessionManager = viewSession(sessionFile);
+    const sessionManager = viewSession(sessionFile, sessionRef.sessionId);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
@@ -916,7 +916,13 @@ export class SessionSupervisor {
       const folder = sameWorkspace
         ? dirname(sourceFile)
         : SessionManager.create(targetWorkspace.path).getSessionDir();
-      branchedManager = copySession(sourceFile, targetLeafId, targetWorkspace.path, folder);
+      branchedManager = copySession(
+        sourceFile,
+        sourceRef.sessionId,
+        targetLeafId,
+        targetWorkspace.path,
+        folder,
+      );
     }
 
     const forkConfig = deriveSessionConfig(branchedManager);
@@ -987,7 +993,7 @@ export class SessionSupervisor {
       );
     }
 
-    // A message is named by its place among those that are shown.
+    // A message is named by its ID, or by its place among those that are shown.
     const shown = shownSession(sourceSession);
     const branch = shown.getBranch();
     const selectedEntry = resolveForkSourceEntry(
@@ -996,12 +1002,12 @@ export class SessionSupervisor {
       options,
     );
     if (!selectedEntry) {
+      // Whoever chose it saw it, so another program went to another branch since.
+      if (options.sourceMessageId !== undefined) throw new Error(NOT_SHOWN_ANY_MORE);
       const selector =
-        options.sourceMessageId !== undefined
-          ? `message ${options.sourceMessageId}`
-          : options.sourceMessageIndex !== undefined
-            ? `rendered message index ${options.sourceMessageIndex}`
-            : `user message index ${options.userMessageIndex}`;
+        options.sourceMessageIndex !== undefined
+          ? `rendered message index ${options.sourceMessageIndex}`
+          : `user message index ${options.userMessageIndex}`;
       throw new Error(`Cannot fork session ${sessionKey(sourceRef)}: no ${selector}.`);
     }
 
@@ -3681,6 +3687,8 @@ function resolvedCatalogSessionTitle(existingTitle: string | undefined, infoTitl
   return trimmedExisting;
 }
 
+const NOT_SHOWN_ANY_MORE =
+  "Nothing was forked, because this chat has changed and that message is no longer part of what it shows. Choose again from the chat as it is now.";
 const DEFAULT_SESSION_THINKING_LEVEL = "medium";
 const THINKING_LEVEL_ORDER = ["off", "low", "medium", "high", "xhigh", "max"] as const;
 type SessionTreeNodeRecord = ReturnType<SessionManager["getTree"]>[number];

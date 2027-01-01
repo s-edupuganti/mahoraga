@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ForkSessionOptions } from "@pi-gui/session-driver";
@@ -77,6 +77,23 @@ async function openThread(t: TestContext, extension?: Parameters<typeof setUp>[1
     another: async () => {
       const manager = SessionManager.open(await thread.file());
       return (text: string) => manager.appendMessage({ role: "user", content: text, timestamp: 1 });
+    },
+    /** Another program puts a whole other thread in place of the file. */
+    replace: (file: string) => {
+      const other = SessionManager.inMemory("/elsewhere");
+      for (const content of ["a", "b", "c"]) {
+        other.appendMessage({ role: "user", content: `not ours ${content}`, timestamp: 1 });
+      }
+      const lines = [other.getHeader(), ...other.getEntries()].map((line) => JSON.stringify(line));
+      writeFileSync(file, `${lines.join("\n")}\n`);
+    },
+    /** And this one's entries even have the same IDs, as those of a fork do. */
+    replaceWithLikeness: (file: string) => {
+      const [, ...entries] = readFileSync(file, "utf8")
+        .replaceAll("Answer", "Not ours")
+        .split("\n");
+      const header = JSON.stringify(SessionManager.inMemory("/elsewhere").getHeader());
+      writeFileSync(file, [header, ...entries].join("\n"));
     },
   };
 }
@@ -271,4 +288,79 @@ await test("a switch does not bring a deleted file back", async (t) => {
   assert.deepEqual(await thread.both(), after);
   await thread.switchTo("Answer 3");
   assert.deepEqual(await thread.both(), ALL);
+});
+
+const ANOTHER_THREAD = /its file belongs to another chat now/;
+
+await test("another thread in place of the file is not shown, and not forked from", async (t) => {
+  const thread = await openThread(t);
+  const file = await thread.file();
+  const answer = (await thread.entries()).find(({ preview }) => preview === "Answer 1")!;
+  thread.replace(file);
+  const replaced = readFileSync(file, "utf8");
+  assert.deepEqual(await thread.both(), ALL);
+  for (const choice of [
+    { sourceMessageIndex: 1 },
+    { sourceMessageIndex: 2 },
+    { sourceMessageId: answer.id },
+  ]) {
+    await assert.rejects(thread.fork(choice), ANOTHER_THREAD);
+  }
+  await thread.close();
+  await assert.rejects(thread.shown(), ANOTHER_THREAD, "closed, it is read from the file");
+  assert.equal(readFileSync(file, "utf8"), replaced);
+});
+
+await test("another thread in place of the file is not copied when it comes after the choice", async (t) => {
+  const thread = await openThread(t);
+  (await thread.another())("from outside");
+  const file = await thread.file();
+  const { ref, session } = thread;
+  const targetWorkspace = { workspaceId: ref.workspaceId, path: session().sessionManager.getCwd() };
+  const threads = async () => (await thread.driver().listSessions()).sessions.length;
+  const before = await threads();
+  const fork = thread.driver().forkSession(ref, {
+    position: "after",
+    sourceMessageIndex: 6,
+    // Where the copy goes is asked for once the message is found.
+    get targetWorkspace() {
+      thread.replaceWithLikeness(file);
+      return targetWorkspace;
+    },
+  });
+  await assert.rejects(fork, ANOTHER_THREAD);
+  assert.equal(await threads(), before);
+});
+
+await test("a file whose start was damaged meanwhile is not shown, and not copied", async (t) => {
+  const thread = await openThread(t);
+  (await thread.another())("from outside");
+  const file = await thread.file();
+  writeFileSync(file, readFileSync(file, "utf8").replace('"type":"session"', '"type":"sess'));
+  assert.deepEqual(await thread.both(), ALL);
+  await assert.rejects(thread.fork({ sourceMessageIndex: 1 }), /the start of its file is damaged/);
+});
+
+await test("an answer is forked by its ID, or not at all once another branch is shown", async (t) => {
+  const thread = await openThread(t);
+  const idOf = async (text: string) => {
+    const shown = await thread.driver().getTranscript(thread.ref);
+    return shown.flatMap((item) =>
+      item.kind === "message" && item.text === text ? [item.sourceMessageId!] : [],
+    )[0]!;
+  };
+  const [first, second] = [await idOf("Answer 1"), await idOf("Answer 2")];
+  const file = await thread.file();
+  const other = SessionManager.open(file);
+  other.branch(first);
+  for (const content of ["two, otherwise", "Another 2"]) {
+    other.appendMessage({ role: "user", content, timestamp: 1 });
+  }
+  assert.deepEqual(await thread.shown(), [...FIRST, "two, otherwise", "Another 2"]);
+  // The same place now has another answer.
+  await assert.rejects(
+    thread.fork({ sourceMessageId: second, sourceMessageIndex: 3 }),
+    /^Error: Nothing was forked, because this chat has changed/,
+  );
+  assert.deepEqual(await thread.fork({ sourceMessageId: first }), FIRST);
 });
