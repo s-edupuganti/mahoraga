@@ -190,18 +190,21 @@ test("lists all of a folder with more than twenty thousand files", async () => {
   }
 });
 
-test("does not read what other apps keep in ~/Library", async () => {
-  test.skip(process.platform !== "darwin", "Only a Mac has this folder");
-  const home = await makeFolder("home");
-  for (const folder of ["Library", join("Books", "Library")]) {
-    await mkdir(join(home, folder), { recursive: true });
-    await writeFile(join(home, folder, "inside.txt"), "", "utf8");
-  }
-  const before = process.env.HOME;
-  process.env.HOME = home;
-  try {
-    expect(await listWorkspaceFiles(home)).toEqual(["Books/Library/inside.txt"]);
-  } finally {
-    process.env.HOME = before;
-  }
-});
+for (const kind of ["without Git", "as a Git repository"]) {
+  test(`does not read what other apps keep in ~/Library, with a home folder ${kind}`, async () => {
+    test.skip(process.platform !== "darwin", "Only a Mac has this folder");
+    const home = await makeFolder("home");
+    for (const folder of ["Library", join("Books", "Library")]) {
+      await mkdir(join(home, folder), { recursive: true });
+      await writeFile(join(home, folder, "inside.txt"), "", "utf8");
+    }
+    if (kind !== "without Git") execFileSync("git", ["init", "-q", home]);
+    const before = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      expect(await listWorkspaceFiles(home)).toEqual(["Books/Library/inside.txt"]);
+    } finally {
+      process.env.HOME = before;
+    }
+  });
+}

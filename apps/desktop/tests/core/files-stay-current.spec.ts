@@ -14,6 +14,7 @@ import { scriptedApp } from "../helpers/scripted-app";
 import type { ScriptedChatRequest, ScriptedReply } from "../helpers/scripted-openai-server";
 
 const LIST_FILES = "pi-gui:list-workspace-files";
+const REVEAL_FILE = "pi-gui:reveal-workspace-file";
 
 /** Writes `<name>.txt` into the folder that "Write <folder>/<name>" names, then says "Done". */
 function writer({ messages, toolNames }: ScriptedChatRequest): ScriptedReply {
@@ -149,6 +150,56 @@ test("a new list takes nothing away: no flicker, and what is open stays open", a
     await expect(file(window, "notes/old.txt")).toHaveClass(/--selected/);
     await expect(file(window, "notes/another.txt")).toBeVisible();
     await expect(file(window, "plans/later.txt")).toBeVisible();
+  } finally {
+    await harness.close();
+    await server.close();
+  }
+});
+
+test("a file that could not be opened elsewhere takes nothing from the next one", async () => {
+  const { launch, server } = await scriptedApp("late-open", writer, (name) =>
+    makeFolder(name, makeWorkspace),
+  );
+  const harness = await launch("drive");
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Late");
+    await harness.electronApp.evaluate(({ ipcMain }, channel) => {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(
+        channel,
+        () =>
+          new Promise((_, reject) => {
+            Object.assign(globalThis, { failOpen: () => reject(new Error("No app for it")) });
+          }),
+      );
+    }, REVEAL_FILE);
+    await selectSidePanel(window, "Files");
+    await tree(window).getByRole("button", { name: "notes" }).click();
+    await tree(window).getByRole("button", { name: "plans" }).click();
+    const page = window.getByTestId("file-editor");
+    const failOpen = async () => {
+      await harness.electronApp.evaluate(() =>
+        (globalThis as unknown as { failOpen: () => void }).failOpen(),
+      );
+      // What the page does about it is drawn after this.
+      await window.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50))),
+      );
+    };
+
+    await file(window, "notes/old.txt").click();
+    await expect(page).toContainText("old words");
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    await file(window, "plans/later.txt").click();
+    await expect(page).toContainText("later");
+    await failOpen();
+    await expect(page.locator(".file-editor__body")).toHaveText(/later/);
+
+    // The file it was about does say so, as long as it is the open one.
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    await failOpen();
+    await expect(page).toContainText("No app for it");
   } finally {
     await harness.close();
     await server.close();

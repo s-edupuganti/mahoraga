@@ -174,7 +174,10 @@ export function FileEditorPane({
               type="button"
               onClick={() => {
                 void api.revealWorkspaceFile(workspace.id, activePath).catch((error: unknown) => {
-                  if (file) setLastRead({ file, preview: null, problem: readingProblem(error) });
+                  if (!file) return;
+                  const failed = { file, preview: null, problem: readingProblem(error) };
+                  // Another file can be open by now. Its page stays as it is.
+                  setLastRead((last) => (last && last.file !== file ? last : failed));
                 });
               }}
             >

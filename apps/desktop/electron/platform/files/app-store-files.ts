@@ -80,6 +80,9 @@ async function listGitCheckoutFiles(
   workspacePath: string,
   maxFiles: number,
 ): Promise<string[] | undefined> {
+  // Somebody can keep the whole home folder in Git. An excluded folder is not even opened; a path
+  // that is only filtered out would be.
+  const leaveOut = isPrivateToApps(workspacePath, "Library") ? ["--exclude=/Library"] : [];
   let outputs: string[];
   try {
     const [ignoredFolder, ...listings] = await Promise.all([
@@ -92,7 +95,7 @@ async function listGitCheckoutFiles(
       ...[
         ["ls-files", "-z", "--stage"],
         ["ls-files", "-z", "--deleted"],
-        ["ls-files", "-z", "--others", "--exclude-standard"],
+        ["ls-files", "-z", "--others", "--exclude-standard", ...leaveOut],
       ].map((args) => gitText(workspacePath, args)),
     ]);
     if (ignoredFolder) return undefined;
