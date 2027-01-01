@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI, ToolInfo } from "@earendil-works/pi-coding-agent";
 import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
-import { wasHeldBack } from "../../contracts/held-step";
+import { heldStepOf, userSaidNoReason, wasHeldBack } from "../../contracts/held-step";
 import {
   PERMISSION_LEVELS,
   type PermissionLevel,
@@ -24,6 +24,12 @@ import {
   SINCE_READ,
   TEXTEDIT_OPENED,
 } from "./screen-driver-results";
+
+const RUN_ENDED = {
+  block: true,
+  reason: "This shell step was not run, because the run ended before the question was answered.",
+};
+const never = new Promise<boolean>(() => undefined);
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -122,6 +128,7 @@ async function load(
         ctx(true),
       );
     },
+    emit: (type: string, event: object = {}) => handlers.get(type)?.({ type, ...event }, ctx(true)),
     /** A new message from the person, as Pi reports it when the agent takes it up. */
     say: () =>
       handlers.get("message_start")?.(
@@ -1517,8 +1524,73 @@ test("a stop takes the open question down, and those that waited behind it are n
   ];
   await expect.poll(() => harness.asked).toHaveLength(1);
   stop.abort();
-  expect(await Promise.all(steps)).toMatchObject([{ block: true }, { block: true }]);
+  expect(await Promise.all(steps)).toEqual([RUN_ENDED, RUN_ENDED]);
   expect(harness.asked).toHaveLength(1);
+});
+
+test("a stop is not a no, and a no before it still is", async () => {
+  const harness = await load("look");
+  const stop = new AbortController();
+  harness.stopWith(stop.signal);
+  harness.setAnswer(false);
+  const refused = await harness.call("bash", { command: "mkdir a" });
+  expect(refused).toEqual({ block: true, reason: userSaidNoReason("shell") });
+  harness.setAnswer(never);
+  const open = harness.call("bash", { command: "mkdir a" });
+  await expect.poll(() => harness.asked).toHaveLength(2);
+  stop.abort();
+  expect(await open).toEqual(RUN_ENDED);
+  expect(heldStepOf({ content: [{ type: "text", text: RUN_ENDED.reason }] })).toEqual({
+    kind: "not-run",
+    because: "the run ended before the question was answered.",
+  });
+});
+
+test("only the result of a step whose question a stop closed is reworded, and only once", async () => {
+  const aborted = {
+    role: "toolResult",
+    toolCallId: "t1",
+    toolName: "bash",
+    content: [{ type: "text", text: "Operation aborted" }],
+    isError: true,
+    timestamp: 1,
+  };
+  const stopped = async () => {
+    const harness = await load("look");
+    const stop = new AbortController();
+    harness.stopWith(stop.signal);
+    harness.setAnswer(never);
+    const step = harness.call("bash", { command: "mkdir a" });
+    await expect.poll(() => harness.asked).toHaveLength(1);
+    stop.abort();
+    expect(await step).toEqual(RUN_ENDED);
+    return (message: object) => harness.emit("message_end", { message });
+  };
+  const end = await stopped();
+  expect(await end({ ...aborted, toolCallId: "t2" })).toBeUndefined();
+  expect(await end(aborted)).toEqual({
+    message: { ...aborted, content: [{ type: "text", text: RUN_ENDED.reason }] },
+  });
+  expect(await end(aborted)).toBeUndefined();
+
+  const other = await stopped();
+  expect(await other({ ...aborted, content: [{ type: "text", text: "made a" }] })).toBeUndefined();
+  expect(await other(aborted)).toBeUndefined();
+});
+
+test("a stopped step whose result never came is forgotten when the next run starts", async () => {
+  const harness = await load("look");
+  const stop = new AbortController();
+  harness.stopWith(stop.signal);
+  harness.setAnswer(never);
+  const step = harness.call("bash", { command: "mkdir a" });
+  await expect.poll(() => harness.asked).toHaveLength(1);
+  stop.abort();
+  expect(await step).toEqual(RUN_ENDED);
+  await harness.emit("agent_start");
+  const content = [{ type: "text", text: "Operation aborted" }];
+  const message = { role: "toolResult", toolCallId: "t1", content, isError: true };
+  expect(await harness.emit("message_end", { message })).toBeUndefined();
 });
 
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
@@ -1921,7 +1993,6 @@ test("a step that waited for its turn is asked about at the level it needs by th
 
 const NOBODY_ANSWERED =
   "This shell step needs the user's yes, but a schedule started this run and nobody answered within 10 minutes. Do not try another way to do it; finish what you can and tell the user what you wanted to do.";
-const never = new Promise<boolean>(() => undefined);
 
 /** A thread whose run a schedule started, until the person writes in it. */
 async function loadScheduled(level: PermissionLevel = "look", limitMs = 20) {
@@ -1993,10 +2064,7 @@ test("stopping a scheduled run closes its question without calling it unanswered
   const waiting = harness.call("bash", { command: "npm install" });
   await expect.poll(() => harness.asked.length).toBe(1);
   stop.abort();
-  expect(await waiting).toEqual({
-    block: true,
-    reason: expect.stringContaining("The user said no") as string,
-  });
+  expect(await waiting).toEqual(RUN_ENDED);
 });
 
 test("after a scheduled run went unanswered, the person's message is asked about without a limit", async () => {
@@ -2025,8 +2093,8 @@ test("a stop reaches a step that waits behind another question", async () => {
   await expect.poll(() => harness.asked.length).toBe(1);
   stop.abort();
   harness.stopWith(undefined);
-  expect(await first).toMatchObject({ block: true });
-  expect(await second).toMatchObject({ block: true });
+  expect(await first).toEqual(RUN_ENDED);
+  expect(await second).toEqual(RUN_ENDED);
   expect(harness.asked).toHaveLength(1);
 });
 
