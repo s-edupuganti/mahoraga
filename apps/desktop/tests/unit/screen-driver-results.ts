@@ -156,3 +156,6 @@ export const DID_NOT_ACT: readonly string[] = [
 
 export const NO_FOREGROUND =
   'foreground_unavailable: the window did not get the focus: window_id 1336 "" of the same app holds focus (an open dialog or panel); act on that window_id, or close it first. Nothing was done.';
+
+export const NOT_KEY =
+  'background_unavailable: the menus do not act on window 76548: window 76548 could not be confirmed as the app\'s key window (the app\'s focused window is None, its focused element is in window None), so no keys were sent: they could have gone to another window of the same app. Close the other window, or use delivery_mode:"foreground". Nothing was done. Retry with delivery_mode:"foreground" if nobody is using this screen or the user agrees.';

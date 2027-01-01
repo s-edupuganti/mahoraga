@@ -151,6 +151,99 @@ test("at the look level a shell write asks first, and the yes ends with the next
   }
 });
 
+const LONG_TEXT = Array.from({ length: 3_000 }, (_, n) => `line ${n} of the list`).join("\n");
+const FILE_ASKS = [
+  {
+    ask: "Write the list.",
+    call: { tool: "write", args: { path: "list.txt", content: "milk\neggs\n" } },
+    words: "Create “list.txt” with the text below. This needs the write level",
+    box: "milk\neggs\n",
+    picture: "file-create.png",
+  },
+  {
+    ask: "Write a new list.",
+    call: { tool: "write", args: { path: "list.txt", content: "bread\nbutter\n" } },
+    words: "Replace all of “list.txt” with the text below. This needs the write level",
+    box: "bread\nbutter\n",
+    picture: "file-replace.png",
+  },
+  {
+    ask: "Change the butter.",
+    call: {
+      tool: "edit",
+      args: { path: "list.txt", edits: [{ oldText: "butter", newText: "olive oil\nsalt" }] },
+    },
+    words:
+      "Edit part of “list.txt”. Below, - marks text that goes and + marks text that comes. This needs the write level",
+    box: "- butter\n+ olive oil\n+ salt",
+    picture: "file-edit.png",
+  },
+  {
+    ask: "Write a very long list.",
+    call: { tool: "write", args: { path: "list.txt", content: LONG_TEXT } },
+    words: "Replace all of “list.txt” with the text below. This needs the write level",
+    box: LONG_TEXT,
+    picture: "file-long.png",
+  },
+] as const;
+
+function scriptFiles({ messages, toolNames }: ScriptedChatRequest): ScriptedReply {
+  if (!toolNames.includes("bash")) return { text: "Thread title" };
+  const last = messages.at(-1);
+  if (last?.role === "tool") return { text: "Done with that." };
+  return FILE_ASKS.find(({ ask }) => last?.content.includes(ask))?.call ?? { text: "ok" };
+}
+
+test("a question about a file says what happens to it and shows the text", async () => {
+  test.setTimeout(120_000);
+  const { harness, workspace, close } = await openApp("look", scriptFiles);
+
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Files thread");
+    const composer = window.getByTestId("composer");
+    const dialog = window.getByTestId("extension-dialog");
+    const box = dialog.locator(".extension-dialog__step code");
+    const yes = dialog.getByTestId("extension-dialog-confirm");
+
+    for (const { ask, words, box: text, picture } of FILE_ASKS) {
+      await test.step(ask, async () => {
+        await composer.fill(ask);
+        await composer.press("Enter");
+        await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
+        await expect(dialog).toContainText(words);
+        await expect.poll(() => box.textContent()).toBe(text);
+        if (text === LONG_TEXT) {
+          await expect(yes).toBeInViewport({ ratio: 1 });
+          await expect(dialog.getByTestId("extension-dialog-cancel")).toBeInViewport({ ratio: 1 });
+          await expect(dialog.getByText("More below")).toBeVisible();
+          await expect(yes).toHaveAttribute("aria-disabled", "true");
+          await window.screenshot({ path: join(ARTIFACTS, picture) });
+          const content = dialog.locator(".extension-dialog__content");
+          await expect
+            .poll(async () => {
+              await content.evaluate((area) => area.scrollTo({ top: area.scrollHeight }));
+              return content.getAttribute("data-scrolls");
+            })
+            .toBe("at-end");
+          await expect(yes).toHaveAttribute("aria-disabled", "false");
+        } else {
+          await expect(yes).toHaveAttribute("aria-disabled", "false");
+          await window.screenshot({ path: join(ARTIFACTS, picture) });
+        }
+        await yes.click();
+        await expect(dialog).toHaveCount(0);
+        await expect(window.getByTestId("transcript").getByText("Done with that.")).toHaveCount(
+          FILE_ASKS.findIndex((entry) => entry.ask === ask) + 1,
+        );
+      });
+    }
+    expect(await readFile(join(workspace, "list.txt"), "utf8")).toBe(LONG_TEXT);
+  } finally {
+    await close();
+  }
+});
+
 const ORDINARY_ASK = "Make a file, then click the button.";
 const DELETE_ASK = "Delete both old files.";
 const SCRIPT_ASK = "Run the workspace script twice.";
