@@ -7,8 +7,8 @@ import type {
   SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import { MessageSentError } from "@pi-gui/session-driver";
-import { plainSendError } from "./model-failure.js";
 import { takeNameBack } from "./session-queue-file.js";
+import { plainSendError } from "./model-failure.js";
 
 /** Where a thread ended when its model was asked last, if that was since a message was started. */
 const asked = new WeakMap<object, string | null>();
@@ -74,9 +74,11 @@ export async function sendOnce(
         error: new Error(errorMessage ?? "The message could not be saved, so it was not sent."),
       };
   }
-  const isBack = before !== undefined && !isSent;
-  if (isBack) returnTo(session, before);
-  if (lost || isBack) endHere(sessionManager);
+  if (before !== undefined && !isSent) {
+    goTo(sessionManager, before);
+    session.agent.state.messages = sessionManager.buildSessionProjection().messages;
+    endHere(sessionManager);
+  }
   if (failure) {
     throw isSent
       ? new MessageSentError(failure.error)
@@ -113,11 +115,6 @@ async function leaveUnanswered(session: AgentSession): Promise<string> {
   return end;
 }
 
-function returnTo(session: AgentSession, entry: string | null): void {
-  goTo(session.sessionManager, entry);
-  session.agent.state.messages = session.sessionManager.buildSessionProjection().messages;
-}
-
 /** Pi keeps a message that it could not save, and would send it along with the next one. */
 async function takeBack(session: AgentSession, message: string): Promise<void> {
   const { sessionManager } = session;
@@ -127,8 +124,10 @@ async function takeBack(session: AgentSession, message: string): Promise<void> {
   });
   // An extension can forbid that, but this is no choice of a person that it could be about.
   if (sessionManager.getBranch().some(({ id }) => id === message)) {
-    returnTo(session, parent);
+    goTo(sessionManager, parent);
+    session.agent.state.messages = sessionManager.buildSessionProjection().messages;
   }
+  endHere(sessionManager);
 }
 
 function goTo(manager: SessionManager, entry: string | null): void {
