@@ -51,6 +51,10 @@ A step that may change Mahoraga's or Pi's own settings also asks **every time, a
 
 ### Scheduled tasks
 
+Tasks run only while Mahoraga is open, not after you quit it. If a task was due meanwhile, it runs once as soon as you open Mahoraga again, however often it was missed. A paused task does not.
+
+What you write in the form of a task is there again the next time you open it, also after a restart, until you save it or empty it.
+
 A scheduled task may run while you are away. When one of its steps needs a yes:
 
 1. You get a notification that names the task. Click it to open the thread and answer. It follows your settings in **Settings > Notifications**, and does not come when you already have that thread in front of you.
@@ -119,6 +123,7 @@ It has one line per event: the version, the level, how a model was connected, ea
 
 ## If something is wrong
 
+- **No answer came.** The chat says why in one line, for example that the provider did not accept your key or could not be reached. To try again, write your message once more. If the agent had already begun a step for it, write what should happen next instead. When your account cannot use the model, **Switch to … and send again** sends the same message with its pictures to another one, also after a restart. **Details** shows what the provider sent, without keys.
 - **The agent cannot use the screen.** If a line above the message box says why, use its button. It goes away when the screen is back, and × hides it in that chat until the screen is lost again. Otherwise go to **Settings > General > Open setup** and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
 - **It says Freefall is in practice mode.** Go to **Settings > General > Open setup** and choose **Turn on Drive**.
 - **Every screen step says Not done.** Freefall was most likely stopped, with Esc twice or its Stop button. It listens for Esc twice within a second in every app, Mahoraga included. When you want it to go on, press **Reopen Freefall to continue** under the newest refused step, then tell the agent to go on. It closes Freefall and opens it again in the same mode. Mahoraga never does this by itself, and the agent is told not to. If the connection drops, the button returns when the same Freefall reconnects. After restarting Mahoraga, use Setup to check Freefall instead of repeating a step to get the button back.

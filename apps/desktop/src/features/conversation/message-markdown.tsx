@@ -45,6 +45,14 @@ function markdownComponents(
         <table>{children}</table>
       </div>
     ),
+    img: ({ alt }) => {
+      const label = alt?.trim();
+      return (
+        <span className="file-editor__blocked-image">
+          {label ? `[image: ${label}]` : "[image]"}
+        </span>
+      );
+    },
   };
 }
 

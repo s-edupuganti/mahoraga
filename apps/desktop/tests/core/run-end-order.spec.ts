@@ -98,12 +98,12 @@ test("a thread goes on until the last steps of its run were told, though the app
     const { afterSend, told } = await ask(window);
     // The run is over by now, and the app has read all threads again.
     expect(statusIn(await afterSend)).toBe("running");
-    await expect(window.getByTestId("send")).toHaveAttribute("aria-label", "Stop run");
+    await expect(window.getByTestId("stop")).toBeVisible();
     await expect(window.getByTestId("transcript")).not.toContainText("Hello there.");
 
     await release(app, "list");
     await expect(window.getByTestId("transcript")).toContainText("Hello there.");
-    await expect(window.getByTestId("send")).toHaveAttribute("aria-label", "Send message");
+    await expect(window.getByTestId("stop")).toHaveCount(0);
     expect(await told()).toEqual(["running", "idle"]);
   } finally {
     await close();
@@ -118,7 +118,7 @@ test("a run that ends while the app reads all threads again is over, and does no
     const { afterSend, told } = await ask(window);
     await expect.poll(() => isReached(app, "settings")).toBe(true);
     await release(app, "list");
-    await expect(window.getByTestId("send")).toHaveAttribute("aria-label", "Send message");
+    await expect(window.getByTestId("stop")).toHaveCount(0);
 
     await release(app, "settings");
     expect(statusIn(await afterSend)).toBe("idle");

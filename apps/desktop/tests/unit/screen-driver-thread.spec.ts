@@ -6,6 +6,10 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { expect, test } from "@playwright/test";
 import { NOTHING_KNOWN, type BuiltInPermissions } from "../../contracts/built-in-permissions";
 import { BUILT_IN_SCREEN_TOOLS, builtInScreenToolName } from "../../contracts/screen-driver-tools";
+import { screenRowWords } from "../../contracts/screen-words";
+import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import { screenGuide } from "../../electron/mahoraga/screen-guide";
+import { FRONT_FIRST } from "../../electron/screen-driver/extension";
 import { openScreenThread, type ScreenThread } from "../helpers/screen-thread";
 import {
   driversStarted,
@@ -15,6 +19,14 @@ import {
   stepsDone,
   stillRunning,
 } from "../helpers/stand-in-screen-driver";
+import {
+  CALCULATOR,
+  CALCULATOR_ADDED,
+  CALCULATOR_CLEARED,
+  CALCULATOR_READ,
+  INTERRUPTED,
+  NOT_KEY,
+} from "./screen-driver-results";
 
 test.skip(process.platform === "win32", "the screen driver is a macOS program");
 
@@ -130,6 +142,26 @@ test("a driver that crashes in the middle of a step is said, with what that mean
 
   await thread.use("click");
   expect(thread.results().at(-1)).toBe("click is done");
+});
+
+test("a step that broke off says to look again, after the driver's own words", async () => {
+  await thread.use("start_session");
+  writeFileSync(join(folder, "error"), INTERRUPTED);
+  await thread.use("click", "get_window_state");
+  expect(thread.results().slice(1)).toEqual([
+    `${INTERRUPTED}\nThis step ended with an error but may have acted, so read the window again before you repeat it.`,
+    INTERRUPTED,
+  ]);
+  writeFileSync(join(folder, "error"), "the window is gone");
+  await thread.use("click");
+  expect(thread.results().at(-1)).toBe("the window is gone");
+});
+
+test("a refusal that advises the foreground to a step that asked for it says to bring the window forward", async () => {
+  await thread.use("start_session");
+  writeFileSync(join(folder, "error"), NOT_KEY);
+  await thread.use("invoke_menu", ["invoke_menu", { delivery_mode: "foreground" }]);
+  expect(thread.results().slice(1)).toEqual([NOT_KEY, `${NOT_KEY}\n${FRONT_FIRST}`]);
 });
 
 /** Sleep holds every program still. Some do not come back from it. */
@@ -537,4 +569,90 @@ test("a tool that starts the driver itself, as screen_work does, has the others 
     isError: false,
     after: true,
   });
+});
+
+async function openGuidedThread() {
+  const { getCurrentSystemMessage } = await import("@earendil-works/pi-ai");
+  const guides: (string | undefined)[] = [];
+  const opened = await openScreenThread(folder, join(folder, "helper"), async (pi) => {
+    await createMahoragaExtension({
+      stopped: { found: () => undefined, working: () => undefined },
+      settings: () => ({ defaultLevel: "drive", shellFirst: true }),
+      ownFolders: { app: join(folder, "app"), agent: join(folder, "agent") },
+      screen: { subscribe: () => () => undefined },
+    })(pi);
+    pi.registerTool({
+      name: "hand_over",
+      label: "Hand over",
+      description: "Starts the driver",
+      parameters: { type: "object", properties: {} },
+      async execute(_callId, _params, _signal, _onUpdate, ctx) {
+        await ctx.executeTool(builtInScreenToolName("start_session"), {});
+        return { content: [{ type: "text", text: "Started." }], details: {} };
+      },
+    });
+    pi.on("context_with_system", ({ messages }) => {
+      guides.push(getCurrentSystemMessage(messages)?.sections?.screen ?? undefined);
+    });
+  });
+  return { opened, guides };
+}
+
+const guideFor = (...tools: readonly string[]) =>
+  `<screen>\n${screenGuide("drive", tools.map(builtInScreenToolName))}\n</screen>`;
+
+for (const starter of ["start_session", "hand_over"]) {
+  test(`the whole guide comes with the tools that ${starter} brings, and again after a reopened thread starts them`, async () => {
+    const [short, whole] = [guideFor("start_session"), guideFor("start_session", "click")];
+    expect(short).not.toBe(whole);
+    await thread.close();
+    let guides: readonly (string | undefined)[];
+    ({ opened: thread, guides } = await openGuidedThread());
+    await thread.use("list_windows", starter, "click");
+    expect(thread.results().at(-1)).toBe("click is done");
+    expect(guides).toEqual([short, short, whole, whole]);
+    await thread.use();
+    expect(guides.slice(4)).toEqual([whole]);
+
+    await thread.close();
+    ({ opened: thread, guides } = await openGuidedThread());
+    await thread.use();
+    expect(guides).toEqual([short]);
+    await thread.use(starter, "click");
+    expect(guides.slice(1)).toEqual([short, whole, whole]);
+  });
+}
+
+test("the rows of a thread name the buttons that the driver left without a name", async () => {
+  const { opened } = await openGuidedThread();
+  const batches = [CALCULATOR_CLEARED, CALCULATOR_ADDED].map(({ steps, reply }) => ({
+    input: { ...CALCULATOR, steps, observe: {} },
+    reply,
+  }));
+  writeFileSync(
+    join(folder, "replies"),
+    JSON.stringify([[CALCULATOR_READ], ...batches.map(({ reply }) => reply)]),
+  );
+  try {
+    await opened.use(
+      "start_session",
+      ["get_window_state", CALCULATOR],
+      ...batches.map(({ input }) => ["run_steps", input] as const),
+    );
+    const results = opened.session.messages.filter((message) => message.role === "toolResult");
+    const rows = batches.map(({ input }, index) =>
+      screenRowWords({
+        toolName: builtInScreenToolName("run_steps"),
+        input,
+        status: "success",
+        output: results.at(index - batches.length),
+      }),
+    );
+    expect(rows).toEqual([
+      "Clicked the button “All Clear”",
+      "Clicked the button “1”; clicked the button “0”; clicked the button “Add”; clicked the button “2”; c…",
+    ]);
+  } finally {
+    await opened.close();
+  }
 });

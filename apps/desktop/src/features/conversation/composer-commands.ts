@@ -266,12 +266,12 @@ export function buildSlashCommandSections(
   );
   const runtimeSection: ComposerSlashCommandSection = {
     id: "runtime",
-    title: runtimeMatches.length > 0 ? "Runtime Commands" : undefined,
+    title: runtimeMatches.length > 0 ? "Commands" : undefined,
     items: runtimeMatches,
   };
   const hostSection: ComposerSlashCommandSection = {
     id: "host",
-    title: hostMatches.length > 0 ? "Host Actions" : undefined,
+    title: hostMatches.length > 0 ? "App actions" : undefined,
     items: hostMatches,
   };
   const sections: ComposerSlashCommandSection[] =
@@ -422,7 +422,7 @@ function buildSlashSearchAliases(command: ComposerSlashCommand): readonly string
 
 function describeProvider(provider: RuntimeProviderRecord): string {
   if (provider.authSource === "oauth") {
-    return "OAuth connected";
+    return "Signed in";
   }
   if (provider.authSource === "auth_file") {
     return "Saved API key";
@@ -434,7 +434,7 @@ function describeProvider(provider: RuntimeProviderRecord): string {
     return "Configured externally";
   }
   if (provider.oauthSupported) {
-    return "OAuth available";
+    return "Sign-in available";
   }
   if (provider.apiKeySetupSupported) {
     return "Needs API key";

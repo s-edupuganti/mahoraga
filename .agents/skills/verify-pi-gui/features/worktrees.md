@@ -5,7 +5,7 @@ Users create a separate Git workspace or choose a worktree environment for a new
 ## Sub-features
 
 - `worktree-permanent`: create and select a permanent worktree from workspace actions.
-- `worktree-environment`: expose Local and Worktree choices for a new thread.
+- `worktree-environment`: expose Local and Worktree choices for a new thread in a folder with Git, and none in one without. A Worktree chosen before the folder lost its Git stays, and Start waits for Local or for Git.
 - `worktree-profile`: scope worktree operations to the current profile.
 
 ## How to get to it (user POV)

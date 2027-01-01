@@ -218,7 +218,8 @@ await test("an account that keeps no data is told why it cannot use Opus 5.6", a
     await failedRun(t, { provider: "anthropic", credential, refusal }, "claude-opus-5-6"),
     {
       message:
-        "Anthropic offers Claude Opus 5.6 only where it may keep data for 30 days. Your organization or workspace has that turned off.",
+        "Anthropic offers this model only where it may keep data for 30 days, and your organization or workspace has that turned off. Choose another one.",
+      modelFailure: { reason: "needsRetention", provider: "anthropic" },
       refusedModel: { providerId: "anthropic", modelId: "claude-opus-5-6" },
     },
   );

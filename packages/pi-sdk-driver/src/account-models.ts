@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { SessionErrorInfo } from "@pi-gui/session-driver";
+import { modelFailureSentence, type SessionErrorInfo } from "@pi-gui/session-driver";
 import type { RuntimeAuthType } from "@pi-gui/session-driver/runtime-types";
 import { BUILT_IN_PROVIDER_IDS } from "./custom-provider-store.js";
 
@@ -118,7 +118,7 @@ export function describeModelRefusal(
   runtime: Pick<ModelRuntime, "getProvider" | "isUsingOAuth" | "isUsingSubscription">,
 ): SessionErrorInfo {
   if (!model || !BUILT_IN_PROVIDER_IDS.has(model.provider)) return error;
-  const needsRetention = NEEDS_RETENTION.test(error.message);
+  const needsRetention = error.modelFailure?.reason === "needsRetention";
   if (!needsRetention && !isModelRefusal(error.message, model.id)) return error;
   const provider = runtime.getProvider(model.provider)?.name ?? model.provider;
   const connection = !runtime.isUsingOAuth(model.provider)
@@ -128,15 +128,17 @@ export function describeModelRefusal(
       : "sign-in";
   return {
     ...error,
+    details: error.message,
     message: needsRetention
-      ? `${provider} offers ${model.name} only where it may keep data for 30 days. Your organization or workspace has that turned off.`
+      ? modelFailureSentence("needsRetention", provider)
       : `${provider} says your ${connection} cannot use ${model.name}.`,
+    modelFailure: {
+      reason: needsRetention ? "needsRetention" : "modelMissing",
+      provider: model.provider,
+    },
     refusedModel: { providerId: model.provider, modelId: model.id },
   };
 }
-
-/** Anthropic's words, without the model's name, for an account that keeps no data. */
-const NEEDS_RETENTION = /your organization or workspace must have data retention enabled/;
 
 function isModelRefusal(message: string, modelId: string): boolean {
   const namesModel = message.includes(`'${modelId}'`) || message.includes(`\`${modelId}\``);

@@ -214,9 +214,7 @@ test("manual rename applies after the run is aborted via Stop", async () => {
     } catch {
       // Run finished before Stop was clickable; the rename must still apply.
     }
-    await expect(window.getByRole("button", { name: "Send message" })).toBeVisible({
-      timeout: 15_000,
-    });
+    await expect(stopButton).toHaveCount(0, { timeout: 15_000 });
 
     await composer.fill("/name Manual title wins");
     await composer.press("Enter");
@@ -335,36 +333,15 @@ test("reopen heals a stale placeholder catalog title after auto-title finished",
   }
 });
 
+/** Stops what still runs, so that the next message starts a turn and does not wait for one. */
 async function waitForComposerReadyForNextSubmit(window: Page): Promise<void> {
-  const sendButton = window.getByRole("button", { name: "Send message" });
-  if (await sendButton.isVisible().catch(() => false)) {
-    return;
-  }
-
+  await expect(window.getByRole("button", { name: "Send message" })).toBeVisible({
+    timeout: 15_000,
+  });
   const stopButton = window.getByRole("button", { name: "Stop run" });
-  await expect
-    .poll(
-      async () => {
-        if (await sendButton.isVisible().catch(() => false)) {
-          return "send";
-        }
-        if (await stopButton.isVisible().catch(() => false)) {
-          return "stop";
-        }
-        return "pending";
-      },
-      { timeout: 15_000 },
-    )
-    .not.toBe("pending");
-  if (await sendButton.isVisible().catch(() => false)) {
-    return;
+  if (await stopButton.isVisible()) {
+    // The run can end by itself before the click.
+    await stopButton.click({ timeout: 5_000 }).catch(() => undefined);
   }
-  try {
-    await stopButton.click({ timeout: 5_000 });
-  } catch (error) {
-    if (!(await sendButton.isVisible().catch(() => false))) {
-      throw error;
-    }
-  }
-  await expect(sendButton).toBeVisible({ timeout: 15_000 });
+  await expect(stopButton).toHaveCount(0, { timeout: 15_000 });
 }

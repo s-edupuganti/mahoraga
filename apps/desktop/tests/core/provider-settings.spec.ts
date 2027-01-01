@@ -55,7 +55,7 @@ test("settings lets the user save an API key for a built-in provider", async () 
       has: window.locator(".settings-row__title", { hasText: OPENAI_CATALOG_TITLE }),
     });
     // Pi 0.99 added ChatGPT sign-in to OpenAI; the row offers it beside the API key.
-    await expect(openAiRow).toContainText("OAuth or API key");
+    await expect(openAiRow).toContainText("Sign-in or API key");
     await expect(openAiRow.getByRole("button", { name: "Login" })).toBeVisible();
     await openAiRow.getByRole("button", { name: "Set API key" }).click();
 
@@ -289,7 +289,7 @@ test("providers flags the default model's provider when it is not connected", as
     await expect(window.locator(".view-header__title")).toHaveText("Providers");
     const available = window.getByTestId("settings-available-providers");
     await expect(available.locator(".settings-row")).toHaveCount(8);
-    await expect(available.locator(".settings-row").first()).toContainText("OAuth");
+    await expect(available.locator(".settings-row").first()).toContainText("Sign-in");
     await window.getByRole("button", { name: /^Show \d+ more$/ }).click();
     await expect.poll(() => available.locator(".settings-row").count()).toBeGreaterThan(8);
 

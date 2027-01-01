@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { ComposerAttachment, StartThreadInput } from "../../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../../contracts/ipc";
 import { draftSaveDelay } from "../../conversation/hooks/use-composer-draft-sync";
@@ -7,6 +7,8 @@ import { draftSaveDelay } from "../../conversation/hooks/use-composer-draft-sync
 export type NewThreadPage = Omit<StartThreadInput, "draftId"> & {
   readonly prompt: string;
   readonly attachments: readonly ComposerAttachment[];
+  /** The folders this was taken from while Worktree was chosen there. Only the page knows them. */
+  readonly worktreeIn?: readonly string[];
 };
 
 type Message = Pick<NewThreadPage, "prompt" | "attachments">;
@@ -62,6 +64,12 @@ export function useNewThreadDraft(
   draftRef.current ??= newDraft();
   /** Another object for each message on the page, for whatever takes a while to know its own. */
   const messageRef = useRef<PageMessage>({ reading: 0 });
+  // Two blank pages look the same, so React has to be told that this is another one.
+  const [, showMessage] = useState(messageRef.current);
+  const startMessage = useCallback(() => {
+    messageRef.current = { reading: 0 };
+    showMessage(messageRef.current);
+  }, []);
   const questionRef = useRef(0);
   const startedRef = useRef<Started | undefined>(undefined);
   /** The page as main has it. */
@@ -172,7 +180,7 @@ export function useNewThreadDraft(
         unsavedSinceRef.current = undefined;
         startedRef.current = undefined;
         draftRef.current = newDraft();
-        messageRef.current = { reading: 0 };
+        startMessage();
         questionRef.current += 1;
       },
       /** The person chose something on the blank page, so no kept message comes on top of it. */
@@ -195,12 +203,12 @@ export function useNewThreadDraft(
         const { draftId: id, prompt = "", attachments = [], problem, ...rest } = kept;
         // A save leaves out what is the same, so main keeps also those that did not come back.
         draftRef.current = { id, kept: true, attachments };
-        messageRef.current = { reading: 0 };
+        startMessage();
         show({ ...rest, prompt, attachments });
         savedRef.current = pageRef.current;
         if (problem) tell(problem);
       },
     }),
-    [api, pageRef, save, tell],
+    [api, pageRef, save, startMessage, tell],
   );
 }

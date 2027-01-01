@@ -33,11 +33,11 @@ test("new thread reuses composer behaviors for slash commands, image previews, a
     const logo = window.getByTestId("new-thread-logo").locator("img");
     await expect(logo).toBeVisible();
     expect(await logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
-    await expect(window.getByRole("heading", { name: "Let's build" })).toBeVisible();
+    await expect(window.getByRole("heading", { name: "What would you like to do?" })).toBeVisible();
     await expect(composer).toBeFocused();
     await expect(composer).toHaveAttribute(
       "placeholder",
-      "Ask Mahoraga anything, use / for commands and skills",
+      "Ask a question or describe a task. Type / for commands",
     );
 
     const modelBadge = window.locator(".new-thread__hint .model-selector__badge").first();

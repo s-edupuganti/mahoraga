@@ -184,6 +184,35 @@ test("an answer that a newer one overtook, or that comes after the end, changes 
   });
 });
 
+test("a late helper reply cannot replace a newer finding that the helper is missing", async () => {
+  await withHelper(async (helperPath) => {
+    const { driver, mac, setup } = driverOf(helperPath);
+    const answers: ((says: BuiltInPermissions) => void)[] = [];
+    mac.says = () => new Promise((resolve) => answers.push(resolve));
+    driver.start();
+    const [first, second, third] = [driver.check(), driver.check(), driver.check()];
+    rmSync(helperPath);
+    await expect(setup.readScreenPermissions()).rejects.toThrow(/screen driver is missing/);
+
+    answers[0]!({ ...NOTHING_KNOWN, refused: "a reason" });
+    await first;
+    expect(driver.state()).toEqual({ status: "not-installed" });
+
+    // The file is back, but only a fresh check can say that the helper works.
+    writeFileSync(helperPath, "");
+    answers[1]!({ ...ALLOWED, appControl: "none" });
+    await second;
+    expect(driver.state()).toEqual({ status: "not-installed" });
+
+    mac.says = () => Promise.resolve(ALLOWED);
+    await driver.check();
+    expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
+    answers[2]!({ ...NOTHING_KNOWN, refused: "a reason" });
+    await third;
+    expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
+  });
+});
+
 test("a helper on disk is ready to be started with mcp and nothing else", async () => {
   await withHelper((helperPath) => {
     const { driver } = driverOf(helperPath);
@@ -209,6 +238,36 @@ test("each start is a new generation, and listeners hear every change until they
     leave();
     driver.stop();
     expect(seen).toEqual(["ready", "stopped", "ready"]);
+  });
+});
+
+test("one thread failing to register the driver cannot hide its return from the others", async () => {
+  await withHelper(async (helperPath) => {
+    const { driver } = driverOf(helperPath);
+    driver.start();
+    driver.subscribe((state) => {
+      if (state.status === "ready") throw new Error("Server name taken by a private extension");
+    });
+    const seen: string[] = [];
+    driver.subscribe((state) => seen.push(state.status));
+    const logged: unknown[][] = [];
+    const report = console.error;
+    console.error = (...words: unknown[]) => logged.push(words);
+    try {
+      rmSync(helperPath);
+      await driver.check();
+      writeFileSync(helperPath, "");
+      expect(await driver.check()).toEqual(ALLOWED);
+      expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
+      await driver.check();
+      driver.stop();
+      driver.start();
+      expect(seen).toEqual(["not-installed", "ready", "stopped", "ready"]);
+      expect(logged).toHaveLength(2);
+      expect(logged.flat().map(String).join(" ")).not.toContain("private extension");
+    } finally {
+      console.error = report;
+    }
   });
 });
 

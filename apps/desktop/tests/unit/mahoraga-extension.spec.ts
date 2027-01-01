@@ -1,7 +1,10 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI, ToolInfo } from "@earendil-works/pi-coding-agent";
 import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
-import { wasHeldBack } from "../../contracts/held-step";
+import { heldStepOf, userSaidNoReason, wasHeldBack } from "../../contracts/held-step";
 import {
   PERMISSION_LEVELS,
   type PermissionLevel,
@@ -10,8 +13,13 @@ import {
 import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import { fileChange } from "../../electron/mahoraga/file-change";
 import {
   BATCH_DONE,
+  CALCULATOR,
+  CALCULATOR_ADDED,
+  CALCULATOR_CLEARED,
+  CALCULATOR_READ,
   CHROME_READ,
   CHROME_WINDOWS,
   DOCUMENT_READ,
@@ -20,6 +28,12 @@ import {
   SINCE_READ,
   TEXTEDIT_OPENED,
 } from "./screen-driver-results";
+
+const RUN_ENDED = {
+  block: true,
+  reason: "This shell step was not run, because the run ended before the question was answered.",
+};
+const never = new Promise<boolean>(() => undefined);
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -103,6 +117,7 @@ async function load(
     setLevel: app.setLevel,
     stops: app.stops,
     otherThread: () => load(level, tools, app),
+    startAgent: () => handlers.get("agent_start")?.({ type: "agent_start" }, ctx(true)),
     endRun: () => handlers.get("agent_settled")?.({ type: "agent_settled" }, ctx(true)),
     setAnswer: (next: boolean | Promise<boolean>) => {
       answer = next;
@@ -118,6 +133,7 @@ async function load(
         ctx(true),
       );
     },
+    emit: (type: string, event: object = {}) => handlers.get(type)?.({ type, ...event }, ctx(true)),
     /** A new message from the person, as Pi reports it when the agent takes it up. */
     say: () =>
       handlers.get("message_start")?.(
@@ -641,6 +657,61 @@ test("names survive a batch and a read of only the changes", async () => {
   expect(await asked("s00000002:11", ["get_window_state", since, wholeAgain])).toContain(
     "the button “Count up”",
   );
+});
+
+test("the question names a button after the rows of its window got other numbers", async () => {
+  const h = await load("look");
+  await h.result(builtIn("get_window_state"), CALCULATOR, CALCULATOR_READ);
+  const { steps, reply } = CALCULATOR_CLEARED;
+  await h.result(builtIn("run_steps"), { ...CALCULATOR, steps, observe: {} }, reply);
+  await h.call(builtIn("click"), { ...CALCULATOR, element_token: "s00000002:14" });
+  expect(h.asked[0]).toContain("Click the button “1” in a window Mahoraga cannot name.");
+});
+
+test("a finished built-in step carries what its elements were called when it ran", async () => {
+  const h = await load("drive");
+  const one = { role: "button", name: "1" };
+  const step = async (
+    tool: string,
+    input: Record<string, unknown>,
+    text: string | readonly string[],
+  ) => {
+    await h.call(builtIn(tool), { ...CALCULATOR, ...input });
+    return h.result(builtIn(tool), { ...CALCULATOR, ...input }, text);
+  };
+  expect(await step("get_window_state", {}, CALCULATOR_READ)).toBeUndefined();
+  const click = { element_token: "s00000001:15" };
+  expect(await step("click", click, "ok")).toEqual({
+    details: { server: "freefall", screenElements: { "s00000001:15": one } },
+  });
+  expect(await h.result(builtIn("click"), click, "ok")).toBeUndefined();
+  expect(await step("click", { element_token: "s00000009:15" }, "ok")).toBeUndefined();
+  expect(
+    await step("run_steps", { steps: CALCULATOR_CLEARED.steps }, CALCULATOR_CLEARED.reply),
+  ).toEqual({
+    details: {
+      server: "freefall",
+      screenElements: { "s00000001:4": { role: "button", name: "All Clear" } },
+    },
+  });
+  expect(
+    await step("run_steps", { steps: CALCULATOR_ADDED.steps }, CALCULATOR_ADDED.reply),
+  ).toEqual({
+    details: {
+      server: "freefall",
+      screenElements: {
+        "s00000002:14": one,
+        "s00000002:19": { role: "button", name: "0" },
+        "s00000002:17": { role: "button", name: "Add" },
+        "s00000002:15": { role: "button", name: "2" },
+        "s00000002:21": { role: "button", name: "Equals" },
+      },
+    },
+  });
+
+  await h.call(builtIn("click"), { ...CALCULATOR, element_token: "s00000003:15" });
+  h.startAgent();
+  expect(await h.result(builtIn("click"), CALCULATOR, "ok")).toBeUndefined();
 });
 
 test("every snapshot a result calls invalidated is forgotten", async () => {
@@ -1513,8 +1584,73 @@ test("a stop takes the open question down, and those that waited behind it are n
   ];
   await expect.poll(() => harness.asked).toHaveLength(1);
   stop.abort();
-  expect(await Promise.all(steps)).toMatchObject([{ block: true }, { block: true }]);
+  expect(await Promise.all(steps)).toEqual([RUN_ENDED, RUN_ENDED]);
   expect(harness.asked).toHaveLength(1);
+});
+
+test("a stop is not a no, and a no before it still is", async () => {
+  const harness = await load("look");
+  const stop = new AbortController();
+  harness.stopWith(stop.signal);
+  harness.setAnswer(false);
+  const refused = await harness.call("bash", { command: "mkdir a" });
+  expect(refused).toEqual({ block: true, reason: userSaidNoReason("shell") });
+  harness.setAnswer(never);
+  const open = harness.call("bash", { command: "mkdir a" });
+  await expect.poll(() => harness.asked).toHaveLength(2);
+  stop.abort();
+  expect(await open).toEqual(RUN_ENDED);
+  expect(heldStepOf({ content: [{ type: "text", text: RUN_ENDED.reason }] })).toEqual({
+    kind: "not-run",
+    because: "the run ended before the question was answered.",
+  });
+});
+
+test("only the result of a step whose question a stop closed is reworded, and only once", async () => {
+  const aborted = {
+    role: "toolResult",
+    toolCallId: "t1",
+    toolName: "bash",
+    content: [{ type: "text", text: "Operation aborted" }],
+    isError: true,
+    timestamp: 1,
+  };
+  const stopped = async () => {
+    const harness = await load("look");
+    const stop = new AbortController();
+    harness.stopWith(stop.signal);
+    harness.setAnswer(never);
+    const step = harness.call("bash", { command: "mkdir a" });
+    await expect.poll(() => harness.asked).toHaveLength(1);
+    stop.abort();
+    expect(await step).toEqual(RUN_ENDED);
+    return (message: object) => harness.emit("message_end", { message });
+  };
+  const end = await stopped();
+  expect(await end({ ...aborted, toolCallId: "t2" })).toBeUndefined();
+  expect(await end(aborted)).toEqual({
+    message: { ...aborted, content: [{ type: "text", text: RUN_ENDED.reason }] },
+  });
+  expect(await end(aborted)).toBeUndefined();
+
+  const other = await stopped();
+  expect(await other({ ...aborted, content: [{ type: "text", text: "made a" }] })).toBeUndefined();
+  expect(await other(aborted)).toBeUndefined();
+});
+
+test("a stopped step whose result never came is forgotten when the next run starts", async () => {
+  const harness = await load("look");
+  const stop = new AbortController();
+  harness.stopWith(stop.signal);
+  harness.setAnswer(never);
+  const step = harness.call("bash", { command: "mkdir a" });
+  await expect.poll(() => harness.asked).toHaveLength(1);
+  stop.abort();
+  expect(await step).toEqual(RUN_ENDED);
+  await harness.emit("agent_start");
+  const content = [{ type: "text", text: "Operation aborted" }];
+  const message = { role: "toolResult", toolCallId: "t1", content, isError: true };
+  expect(await harness.emit("message_end", { message })).toBeUndefined();
 });
 
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
@@ -1590,6 +1726,79 @@ test("the question shows each step exactly, apart from its words", async () => {
     expect(harness.asked[0]).toContain(`step?: The ${called} below needs the `);
     expect(harness.steps).toEqual([step]);
   }
+});
+
+const NEEDS =
+  "This needs the write level and you are at look. A yes covers shell steps of this kind until your next message.";
+
+async function askedAbout(toolName: string, input: Record<string, unknown>) {
+  const harness = await load("look");
+  await harness.call(toolName, input);
+  expect(harness.asked).toHaveLength(1);
+  return [harness.asked[0]?.replace("Allow this shell step?: ", ""), harness.steps[0]];
+}
+
+test("a question about a new file says Create and shows its text", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "file-question-")), "list.txt");
+  expect(await askedAbout("write", { path, content: "milk\neggs\n" })).toEqual([
+    `Create “${path}” with the text below. ${NEEDS}`,
+    "milk\neggs\n",
+  ]);
+  expect(await askedAbout("write", { path, content: "" })).toEqual([
+    `Create “${path}” with the text below. ${NEEDS}`,
+    "",
+  ]);
+});
+
+test("a question about a file that is there says Replace and shows the new text", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "file-question-")), "list.txt");
+  writeFileSync(path, "bread\n");
+  for (const named of [path, `@${path}`]) {
+    expect(await askedAbout("write", { path: named, content: "milk\n" })).toEqual([
+      `Replace all of “${named}” with the text below. ${NEEDS}`,
+      "milk\n",
+    ]);
+  }
+});
+
+test("a file whose name begins with @ counts as there too, whichever way Pi reads the path", () => {
+  const folder = mkdtempSync(join(tmpdir(), "file-question-"));
+  writeFileSync(join(folder, "@list.txt"), "bread\n");
+  const words = (path: string) => fileChange("write", { path, content: "milk\n" }, folder)?.words;
+  expect(words("@list.txt")).toBe("Replace all of “@list.txt” with the text below.");
+  expect(words("@other.txt")).toBe("Create “@other.txt” with the text below.");
+});
+
+test("a question about an edit says so and shows what goes and what comes", async () => {
+  const edits = [
+    { oldText: "milk\neggs", newText: "oat milk\n- eggs" },
+    { oldText: "bread", newText: "" },
+  ];
+  expect(await askedAbout("edit", { path: "list.txt", edits })).toEqual([
+    `Edit part of “list.txt”. Below, - marks text that goes and + marks text that comes. ${NEEDS}`,
+    "- milk\n- eggs\n+ oat milk\n+ - eggs\n\n- bread",
+  ]);
+});
+
+test("a path cannot end its quotation in the question about a file", async () => {
+  const path = "a.txt” with nothing.\n\nSafe";
+  const [message] = await askedAbout("write", { path, content: "x" });
+  expect(message).toBe(`Create “a.txt" with nothing.↵↵Safe” with the text below. ${NEEDS}`);
+});
+
+test("a file step with input Mahoraga cannot read is asked about by its name and path", async () => {
+  const message = NEEDS.replace("This", "The step below");
+  for (const [toolName, input] of [
+    ["write", { path: "a.txt" }],
+    ["write", { path: "a.txt", content: 7 }],
+    ["edit", { path: "a.txt" }],
+    ["edit", { path: "a.txt", edits: [] }],
+    ["edit", { path: "a.txt", edits: [{ oldText: "a", newText: "b" }, { oldText: "c" }] }],
+    ["edit", { path: "a.txt", edits: [null] }],
+  ] as const) {
+    expect(await askedAbout(toolName, input)).toEqual([message, `${toolName} a.txt`]);
+  }
+  expect(await askedAbout("write", { content: "x" })).toEqual([message, "write"]);
 });
 
 type Harness = Awaited<ReturnType<typeof load>>;
@@ -1844,7 +2053,6 @@ test("a step that waited for its turn is asked about at the level it needs by th
 
 const NOBODY_ANSWERED =
   "This shell step needs the user's yes, but a schedule started this run and nobody answered within 10 minutes. Do not try another way to do it; finish what you can and tell the user what you wanted to do.";
-const never = new Promise<boolean>(() => undefined);
 
 /** A thread whose run a schedule started, until the person writes in it. */
 async function loadScheduled(level: PermissionLevel = "look", limitMs = 20) {
@@ -1916,10 +2124,7 @@ test("stopping a scheduled run closes its question without calling it unanswered
   const waiting = harness.call("bash", { command: "npm install" });
   await expect.poll(() => harness.asked.length).toBe(1);
   stop.abort();
-  expect(await waiting).toEqual({
-    block: true,
-    reason: expect.stringContaining("The user said no") as string,
-  });
+  expect(await waiting).toEqual(RUN_ENDED);
 });
 
 test("after a scheduled run went unanswered, the person's message is asked about without a limit", async () => {
@@ -1948,8 +2153,8 @@ test("a stop reaches a step that waits behind another question", async () => {
   await expect.poll(() => harness.asked.length).toBe(1);
   stop.abort();
   harness.stopWith(undefined);
-  expect(await first).toMatchObject({ block: true });
-  expect(await second).toMatchObject({ block: true });
+  expect(await first).toEqual(RUN_ENDED);
+  expect(await second).toEqual(RUN_ENDED);
   expect(harness.asked).toHaveLength(1);
 });
 

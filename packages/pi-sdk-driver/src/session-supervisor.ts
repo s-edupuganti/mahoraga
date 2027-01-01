@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
+import { access, realpath } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
   ModelRegistry,
@@ -56,9 +56,11 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
+import { describeModelFailure, failureId } from "./model-failure.js";
 import { cannotGoOn, cannotKeep, cannotSaveAnew } from "./disk-errors.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession, prepareHeldFile } from "./session-opening.js";
+import { moveTo, shownSession } from "./session-place.js";
 import {
   nameInThread,
   namesInThread,
@@ -125,7 +127,6 @@ import {
   persistedToolOutput,
   previewFromSessionInfo,
   shouldPersistSnapshotForAgentEvent,
-  shouldTailFromDisk,
   singleFlight,
   titleFromSessionInfo,
   toSessionErrorInfo,
@@ -157,7 +158,7 @@ import {
   type PiCreateAgentSessionOptions,
   type PiModelInfo,
 } from "./npm-package-fallback.js";
-import { sendOnce, sentMessageExtension } from "./sent-message.js";
+import { sendOnce, sentMessageExtension, unansweredMessage } from "./sent-message.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 
@@ -316,8 +317,6 @@ interface ManagedSessionRecord {
   usage: SessionUsageSnapshot | undefined;
   /** Path of the lease file this record currently holds, if any. */
   leasePath: string | undefined;
-  /** mtime (epoch ms) of the JSONL last reconciled into the served transcript. */
-  transcriptDiskMtimeMs: number | undefined;
   /** Custom message entries already sent as live transcript items. */
   appendedCustomEntryIds: Set<string>;
   /** A reload asked for while a turn or compaction ran; it runs once the session is idle. */
@@ -713,20 +712,7 @@ export class SessionSupervisor {
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
     const record = this.records.get(sessionKey(sessionRef));
     if (record && record.session && !record.closed) {
-      const diskMtimeMs = record.session.isStreaming
-        ? undefined
-        : await this.statMtimeMs(record.sessionFile);
-      const tail = shouldTailFromDisk({
-        isStreaming: record.session.isStreaming,
-        diskMtimeMs,
-        baselineMtimeMs: record.transcriptDiskMtimeMs,
-      });
-      // Its file tells less while something waits to be saved.
-      if (tail && !hasUnsavedEntries(record.session.sessionManager)) {
-        record.transcriptDiskMtimeMs = diskMtimeMs;
-        return this.readTranscriptFromDisk(sessionRef);
-      }
-      return transcriptFromSession(record.session.sessionManager, record.updatedAt);
+      return transcriptFromSession(shownSession(record.session), record.updatedAt);
     }
     return this.readTranscriptFromDisk(sessionRef);
   }
@@ -743,7 +729,7 @@ export class SessionSupervisor {
       throw new Error(`Session ${sessionKey(sessionRef)} has no tracked session file.`);
     }
 
-    const sessionManager = viewSession(sessionFile);
+    const sessionManager = viewSession(sessionFile, sessionRef.sessionId);
     return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
@@ -932,7 +918,13 @@ export class SessionSupervisor {
       const folder = sameWorkspace
         ? dirname(sourceFile)
         : SessionManager.create(targetWorkspace.path).getSessionDir();
-      branchedManager = copySession(sourceFile, targetLeafId, targetWorkspace.path, folder);
+      branchedManager = copySession(
+        sourceFile,
+        sourceRef.sessionId,
+        targetLeafId,
+        targetWorkspace.path,
+        folder,
+      );
     }
 
     const forkConfig = deriveSessionConfig(branchedManager);
@@ -1003,19 +995,21 @@ export class SessionSupervisor {
       );
     }
 
-    const branch = sourceManager.getBranch();
+    // A message is named by its ID, or by its place among those that are shown.
+    const shown = shownSession(sourceSession);
+    const branch = shown.getBranch();
     const selectedEntry = resolveForkSourceEntry(
       branch,
-      displayMessagesFromSession(sourceManager),
+      displayMessagesFromSession(shown),
       options,
     );
     if (!selectedEntry) {
+      // Whoever chose it saw it, so another program went to another branch since.
+      if (options.sourceMessageId !== undefined) throw new Error(NOT_SHOWN_ANY_MORE);
       const selector =
-        options.sourceMessageId !== undefined
-          ? `message ${options.sourceMessageId}`
-          : options.sourceMessageIndex !== undefined
-            ? `rendered message index ${options.sourceMessageIndex}`
-            : `user message index ${options.userMessageIndex}`;
+        options.sourceMessageIndex !== undefined
+          ? `rendered message index ${options.sourceMessageIndex}`
+          : `user message index ${options.userMessageIndex}`;
       throw new Error(`Cannot fork session ${sessionKey(sourceRef)}: no ${selector}.`);
     }
 
@@ -1402,7 +1396,11 @@ export class SessionSupervisor {
           sendOnce(
             session,
             promptText,
-            { ...(images && images.length > 0 ? { images } : {}), source: "interactive" },
+            {
+              ...(images && images.length > 0 ? { images } : {}),
+              source: "interactive",
+              again: input.again,
+            },
             () => {
               // pi does not get the message then. It stays busy, which nobody sees any more.
               if (this.sendsNoMore) throw new Error(QUITTING);
@@ -1939,6 +1937,12 @@ export class SessionSupervisor {
     return reload;
   }
 
+  /** Asks the open session, for its file does not tell to which branch it went. */
+  async canSendAgain(sessionRef: SessionRef, failure: string): Promise<boolean> {
+    const { sessionManager } = this.requireSession(await this.ensureRecord(sessionRef));
+    return unansweredMessage(sessionManager, failure) !== undefined;
+  }
+
   async getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
     const record = await this.ensureRecord(sessionRef);
     const session = this.requireSession(record);
@@ -1955,7 +1959,7 @@ export class SessionSupervisor {
   ): Promise<NavigateSessionTreeResult> {
     const record = await this.ensureRecord(sessionRef);
     const session = this.requireSession(record);
-    const result = await session.navigateTree(targetId, options);
+    const result = await moveTo(session, targetId, options);
     if (result.cancelled || result.aborted) {
       return {
         cancelled: result.cancelled,
@@ -2176,7 +2180,6 @@ export class SessionSupervisor {
       sessionCommands: [],
       usage: undefined,
       leasePath: undefined,
-      transcriptDiskMtimeMs: undefined,
       appendedCustomEntryIds: new Set(),
       reloadPending: false,
       reloadInFlight: undefined,
@@ -2515,31 +2518,11 @@ export class SessionSupervisor {
       this.cancelPendingHostUiRequests(record);
       await this.rebindRuntimeSession(record, session);
       // A rebind (fork/newSession/switch) can point at a different JSONL, so
-      // move the lease and reset the disk-tail baseline to the new file.
-      await this.refreshLeaseAndTranscriptBaseline(record);
+      // move the lease to the new file.
+      await this.acquireSessionLease(record);
     });
     await this.rebindRuntimeSession(record, runtime.session);
-    await this.refreshLeaseAndTranscriptBaseline(record);
-  }
-
-  /** Claim the lease and capture the disk-tail baseline for the record's current file. */
-  private async refreshLeaseAndTranscriptBaseline(record: ManagedSessionRecord): Promise<void> {
-    const [, mtimeMs] = await Promise.all([
-      this.acquireSessionLease(record),
-      this.statMtimeMs(record.sessionFile),
-    ]);
-    record.transcriptDiskMtimeMs = mtimeMs;
-  }
-
-  private async statMtimeMs(filePath: string | undefined): Promise<number | undefined> {
-    if (!filePath) {
-      return undefined;
-    }
-    try {
-      return (await stat(filePath)).mtimeMs;
-    } catch {
-      return undefined;
-    }
+    await this.acquireSessionLease(record);
   }
 
   private createCommandContextActions(
@@ -2560,7 +2543,7 @@ export class SessionSupervisor {
         return { cancelled: result.cancelled };
       },
       navigateTree: async (targetId, options) => {
-        const result = await this.requireSession(record).navigateTree(targetId, options);
+        const result = await moveTo(this.requireSession(record), targetId, options);
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled: result.cancelled };
       },
@@ -3285,6 +3268,19 @@ export class SessionSupervisor {
       case "compaction_end":
         this.refreshUsage(record);
         return [sessionUpdatedEvent(record)];
+      case "auto_retry_start":
+        return toDriverEvents(
+          {
+            type: "runRetrying" as const,
+            sessionRef: record.ref,
+            timestamp,
+            error: describeModelFailure(
+              { message: event.errorMessage, code: "ERROR" },
+              { provider: record.session?.model?.provider },
+            ),
+          },
+          record,
+        );
       case "entry_appended":
         if (isExtensionCardEntry(event.entry) || isExtensionPinEntry(event.entry)) {
           return [
@@ -3345,12 +3341,9 @@ export class SessionSupervisor {
         record.cancellationRequested = false;
         record.runAwaitingSettle = false;
         record.stopBeforeSettle = false;
-        this.markStoppedReply(
-          record,
-          stopped && record.session
-            ? newestReplyEntryId(record.session.sessionManager.getBranch())
-            : undefined,
-        );
+        const reply =
+          record.session && newestReplyEntryId(record.session.sessionManager.getBranch());
+        this.markStoppedReply(record, stopped ? reply : undefined);
         const runId = record.runningRunId;
         record.runningRunId = undefined;
         record.status = outcome?.status === "failed" ? "failed" : "idle";
@@ -3381,6 +3374,7 @@ export class SessionSupervisor {
                 sessionRef: record.ref,
                 timestamp,
                 error: outcome.error,
+                ...(outcome.error.modelFailure && reply ? { failureId: failureId(reply) } : {}),
               },
           record,
           runId,
@@ -3722,6 +3716,8 @@ function resolvedCatalogSessionTitle(existingTitle: string | undefined, infoTitl
   return trimmedExisting;
 }
 
+const NOT_SHOWN_ANY_MORE =
+  "Nothing was forked, because this chat has changed and that message is no longer part of what it shows. Choose again from the chat as it is now.";
 const DEFAULT_SESSION_THINKING_LEVEL = "medium";
 const THINKING_LEVEL_ORDER = ["off", "low", "medium", "high", "xhigh", "max"] as const;
 type SessionTreeNodeRecord = ReturnType<SessionManager["getTree"]>[number];

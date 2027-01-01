@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import type { ComposerAttachment } from "../../../contracts/desktop-state";
+import { useBoxText } from "./hooks/use-box-text";
 import type { MentionOption } from "./hooks/use-mention-menu";
 import type {
   ComposerSlashCommand,
@@ -29,6 +30,7 @@ import {
   StatusIcon,
 } from "../../ui/icons";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
+import { sentenceInBox } from "./model-failure";
 import { QueuedComposerMessages } from "./queued-composer-messages";
 
 /** Node's own words for a full disk. They can name a file. */
@@ -43,6 +45,8 @@ interface ComposerSurfaceProps {
   readonly activeSlashCommandMeta?: string;
   readonly topNotice?: ReactNode;
   readonly composerDraft: string;
+  /** Another value for each message that the box holds, whatever is written in it. */
+  readonly boxMessage: unknown;
   readonly setComposerDraft: (draft: string) => void;
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
   readonly attachments: readonly ComposerAttachment[];
@@ -92,6 +96,7 @@ export function ComposerSurface({
   activeSlashCommandMeta,
   topNotice,
   composerDraft,
+  boxMessage,
   setComposerDraft,
   composerRef,
   attachments,
@@ -133,6 +138,7 @@ export function ComposerSurface({
   annotationChip,
 }: ComposerSurfaceProps) {
   const { t } = useTranslation();
+  useBoxText(composerRef, composerDraft, boxMessage);
   const [isDragActive, setIsDragActive] = useState(false);
   const dragDepthRef = useRef(0);
 
@@ -265,7 +271,7 @@ export function ComposerSurface({
       ) : null}
       {lastError ? (
         <div className="composer__error error-banner" data-testid="composer-error-banner">
-          {DISK_FULL.test(lastError) ? t("composer.diskFull") : lastError}
+          {DISK_FULL.test(lastError) ? t("composer.diskFull") : sentenceInBox(t, lastError)}
         </div>
       ) : null}
       <div className="composer__editor">
@@ -389,7 +395,6 @@ export function ComposerSurface({
           className={textareaClassName}
           data-testid={textareaTestId}
           ref={composerRef}
-          value={composerDraft}
           onChange={(event) => {
             setComposerDraft(event.target.value);
           }}
