@@ -127,7 +127,9 @@ export function describeModelRefusal(
       : "sign-in";
   return {
     ...error,
+    details: error.message,
     message: `${provider} says your ${connection} cannot use ${model.name}.`,
+    modelFailure: { reason: "modelMissing", provider: model.provider },
     refusedModel: { providerId: model.provider, modelId: model.id },
   };
 }

@@ -3801,7 +3801,7 @@ export class DesktopAppStore {
           }
           break;
         case "runFailed":
-          if (!event.error.refusedModel) {
+          if (!isToldInThread(event)) {
             this.state = { ...this.state, lastError: event.error.message };
           }
           await this.refreshSessionCommands(event.sessionRef);
@@ -3839,7 +3839,8 @@ export class DesktopAppStore {
       const isOlderThanError =
         event.timestamp <= (this.sessionState.sessionErrorTimes.get(key) ?? "");
       if (event.type === "runFailed") {
-        this.sessionState.sessionErrorsBySession.set(key, event.error.message);
+        if (!isToldInThread(event))
+          this.sessionState.sessionErrorsBySession.set(key, event.error.message);
       } else if (
         event.type === "sessionClosed" ||
         (event.type === "runCompleted" && !isOlderThanError)
@@ -5260,6 +5261,11 @@ function applyModelSettingsSnapshot(
       enabledModelPatterns: [...settings.enabledModelPatterns],
     },
   };
+}
+
+/** The thread has a row with why no answer came, so the box does not say it as well. */
+function isToldInThread({ error }: Extract<SessionDriverEvent, { type: "runFailed" }>): boolean {
+  return error.modelFailure !== undefined && error.code !== "SEND_FAILED";
 }
 
 /**

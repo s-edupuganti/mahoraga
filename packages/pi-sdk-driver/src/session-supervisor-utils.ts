@@ -34,6 +34,12 @@ import {
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
 
+import {
+  describeModelFailure,
+  failureInThread,
+  NoAccessError,
+  withoutKeys,
+} from "./model-failure.js";
 import { NOT_SAVED, resultInText } from "./session-history.js";
 import { repeatedStepIds } from "./step-ids.js";
 import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
@@ -257,7 +263,7 @@ export function extractPreview(message: unknown): string | undefined {
   }
 
   if (typeof message.stopReason === "string" && typeof message.errorMessage === "string") {
-    return truncate(message.errorMessage);
+    return truncate(withoutKeys(message.errorMessage));
   }
 
   return undefined;
@@ -286,7 +292,8 @@ export function determineRunOutcome(
           : stopReason === "aborted"
             ? "Run aborted"
             : "Run failed";
-      return { status: "failed", error: { message: messageText, code: stopReason.toUpperCase() } };
+      const error = { message: messageText, code: stopReason.toUpperCase() };
+      return { status: "failed", error: describeModelFailure(error, message) };
     }
     break;
   }
@@ -302,6 +309,7 @@ export function toSessionErrorInfo(error: unknown, code: string): SessionErrorIn
         name: error.name,
         stack: error.stack,
       },
+      ...(error instanceof NoAccessError ? { modelFailure: error.failure } : {}),
     };
   }
 
@@ -349,7 +357,12 @@ export function injectFileAttachmentPreamble(
 
 /** One thing the transcript draws: a context message, or a custom entry pi itself projects to nothing. */
 type DisplaySource =
-  | { readonly kind: "message"; readonly message: unknown }
+  | {
+      readonly kind: "message";
+      readonly message: unknown;
+      /** Pi left this reply behind and asked again. */
+      readonly triedAgain?: boolean;
+    }
   | {
       readonly kind: "card";
       readonly item: SessionTranscriptCard | SessionTranscriptCustomMessage;
@@ -488,6 +501,8 @@ function transcriptFromSources(
     if (role === "assistant") {
       const underWay = index === newestReply ? stepsNow : undefined;
       appendToolCalls(transcript, toolIndexByCallId, message, createdAt, rowIdOf, underWay);
+      const failure = source.triedAgain ? undefined : failureInThread(message, createdAt);
+      if (failure) transcript.push(failure);
     }
   }
 
@@ -600,7 +615,13 @@ export function displayMessagesFromSession(
 function displaySourcesFromSession(
   sessionManager: Pick<SessionManager, "buildContextEntries">,
 ): DisplaySource[] {
-  return sessionManager.buildContextEntries().flatMap((entry, index): DisplaySource[] => {
+  const entries = sessionManager.buildContextEntries();
+  const leftBehind = new Set(
+    entries.flatMap((entry) =>
+      entry.type === "context_edit" && entry.replacement === null ? [entry.targetId] : [],
+    ),
+  );
+  return entries.flatMap((entry, index): DisplaySource[] => {
     if (isExtensionCardEntry(entry)) {
       return [{ kind: "card", item: transcriptItemFromCardEntry(entry) }];
     }
@@ -617,6 +638,7 @@ function displaySourcesFromSession(
     return sessionEntryToContextMessages(entry).map((message) => ({
       kind: "message",
       message: { ...message, id: entry.id },
+      triedAgain: leftBehind.has(entry.id),
     }));
   });
 }
