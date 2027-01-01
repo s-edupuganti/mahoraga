@@ -182,6 +182,8 @@ export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
   readonly ownFolders: OwnFolders;
   readonly screen: Pick<ScreenCompanion, "subscribe">;
+  /** Asked after any question, right before a step is noted and runs. A reason keeps it from both. */
+  readonly lastCheck?: (event: ToolCallEvent) => string | undefined;
   /** How long a question may wait in this thread now; without one it waits for the person. */
   readonly answerLimitMs?: (sessionId: string) => number | undefined;
   /** Lets the person give the screen to another model than the chat's. */
@@ -264,6 +266,8 @@ export function createMahoragaExtension(options: {
     const innerOutputs = new Map<string, NestedOutput>();
     let reply = screenReply();
     const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
+      const reason = options.lastCheck?.(event);
+      if (reason !== undefined) return reason;
       const { toolCallId, toolName, input } = event;
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
@@ -280,6 +284,7 @@ export function createMahoragaExtension(options: {
         ++clock;
         if (screenMode) stepModes.set(toolCallId, screenMode);
       }
+      return undefined;
     };
     pi.on("tool_result", (event, ctx) => {
       reply.script.received(event.toolCallId);
@@ -459,8 +464,9 @@ export function createMahoragaExtension(options: {
         }
       }
       if (first.decision === "allow") {
+        const reason = letRun(event, first.step, check?.next);
+        if (reason !== undefined) return { block: true, reason };
         hold.take(first.step);
-        letRun(event, first.step, check?.next);
         return undefined;
       }
       if (check?.reason && !ctx.hasUI && first.decision !== "block") {
@@ -530,10 +536,7 @@ export function createMahoragaExtension(options: {
           );
         }
         if (agreed && remembered) granted.set(yesFor, agreed);
-        if (decision === "allow") {
-          letRun(event, step, current?.next);
-          return undefined;
-        }
+        if (decision === "allow") return letRun(event, step, current?.next);
         if (unanswered) return nobodyAnsweredReason(surface);
         const question = ownSettings
           ? ownSettingsQuestion(ownSettings, event.input)
