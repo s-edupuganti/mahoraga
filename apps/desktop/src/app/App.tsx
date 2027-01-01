@@ -23,6 +23,7 @@ import { DiffPanel } from "../features/workbench/diff-panel";
 import type { DiffPanelFileRequest } from "../features/workbench/diff-panel-types";
 import { FileWorkbench } from "../features/workbench/file-workbench";
 import { useWorkbench } from "../features/workbench/use-workbench";
+import { isWithoutGit } from "../lib/without-git";
 import {
   ExtensionViewPanel,
   type ExtensionViewTheme,
@@ -225,7 +226,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     flushComposerDraftAsync,
   } = useComposerDraftSync({ api, snapshot, selectedSession: workbenchTarget });
   const extensionViews = useExtensionViews({ api, target: workbenchTarget });
-  const workbench = useWorkbench({ api, target: workbenchTarget });
+  const workbench = useWorkbench({ api, target: workbenchTarget, snapshot });
   // Tracked while the panel is closed too, so a chord that opens it shows the hints.
   const sidePanelTabHintsVisible = useSidePanelTabHintsVisible(api?.platform ?? "linux");
   const workbenchTargetRef = useRef(workbenchTarget);
@@ -282,6 +283,8 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     api,
     target: workbenchTarget,
     running: selectedSessionRunning,
+    transcript: pins.timeline,
+    snapshot,
     workbench,
   });
   const timelineRows = useTimelineRows(pins.timeline, selectedSession, turnChanges.turns, snapshot);
@@ -532,6 +535,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     workspaceId: selectedWorkspace?.id,
     runtime: selectedRuntime,
     api,
+    isRunning: selectedSessionRunning,
     onEnableExtension: enableSelectedMentionExtension,
   });
 
@@ -1158,7 +1162,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                     onRetryTranscript={desktop.retry}
                     viewport={viewport}
                     threadSearch={threadSearch}
-                    onViewFileInDiff={handleViewFileInDiff}
+                    onViewFileInDiff={turnChanges.canCompare ? handleViewFileInDiff : undefined}
                     onOpenTurnChange={turnChanges.openTurnChange}
                     onOpenWorkspaceFileLine={handleOpenWorkspaceFileLine}
                     onExtensionAction={runExtensionCardAction}
@@ -1368,6 +1372,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                     sessionId={selectedSession.id}
                     api={api}
                     sessionStatus={selectedSession.status}
+                    isWithoutGit={isWithoutGit(snapshot, workbench.view.changes.workspaceId)}
                     selection={workbench.view.changes}
                     onSelectionChange={workbench.setChanges}
                     onOpenFile={workbench.openFile}
@@ -1379,22 +1384,17 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                     contexts={fileWorkbenchContexts}
                   />
                 ),
-                files: () =>
-                  filesWorkspace ? (
-                    <FileWorkbench
-                      key={selectedSessionKey}
-                      api={api}
-                      onTabsChange={workbench.setFiles}
-                      sessionStatus={selectedSession.status}
-                      tabs={workbench.view.files.tabs}
-                      worktree={filesWorktree}
-                      workspace={filesWorkspace}
-                    />
-                  ) : (
-                    <p className="workbench__unavailable" role="status">
-                      This file checkout is unavailable.
-                    </p>
-                  ),
+                files: () => (
+                  <FileWorkbench
+                    key={selectedSessionKey}
+                    api={api}
+                    onTabsChange={workbench.setFiles}
+                    sessionStatus={selectedSession.status}
+                    tabs={workbench.view.files.tabs}
+                    worktree={filesWorktree}
+                    workspace={filesWorkspace}
+                  />
+                ),
                 terminal: () => (
                   <TerminalPanel
                     key={selectedSessionKey}

@@ -1,12 +1,16 @@
 import { useRef, useState } from "react";
 import type { TurnChangeSummary, TurnChangedFile } from "../../../contracts/review";
 import { FileDiffIcon } from "../../ui/icons";
+import { isWrittenFiles } from "./written-files";
 
 const COLLAPSED_FILE_COUNT = 5;
 
 export type OpenTurnChange = (turn: TurnChangeSummary, path: string) => void;
 
-/** The files one agent turn changed; each row opens that file's diff in the Changes panel. */
+/**
+ * The files one agent turn changed. Each row opens that file's diff in the Changes panel, and
+ * without Git, where there is no diff, the file itself.
+ */
 export function TurnChangesCard({
   turn,
   onOpen,
@@ -17,6 +21,7 @@ export function TurnChangesCard({
   const [expanded, setExpanded] = useState(false);
   const listRef = useRef<HTMLUListElement | null>(null);
   const { files } = turn;
+  const isCompared = !isWrittenFiles(turn);
   const hidden = expanded ? 0 : Math.max(0, files.length - COLLAPSED_FILE_COUNT);
   const shown = hidden ? files.slice(0, COLLAPSED_FILE_COUNT) : files;
   const totals = files.reduce(
@@ -42,9 +47,13 @@ export function TurnChangesCard({
           <span className="turn-changes__title">
             {`Edited ${files.length} ${files.length === 1 ? "file" : "files"}`}
           </span>
-          <LineStats lines={totals} />
+          {isCompared ? (
+            <LineStats lines={totals} />
+          ) : turn.mayBeMore ? (
+            <span className="turn-changes__more">Other steps may have changed more files.</span>
+          ) : null}
         </div>
-        {firstFile && onOpen ? (
+        {isCompared && firstFile && onOpen ? (
           <button
             type="button"
             className="turn-changes__review"
@@ -66,7 +75,7 @@ export function TurnChangesCard({
               onClick={() => onOpen?.(turn, file.path)}
             >
               <FilePath path={file.path} />
-              <FileStats file={file} />
+              {isCompared ? <FileStats file={file} /> : null}
             </button>
           </li>
         ))}

@@ -1382,6 +1382,7 @@ app
         extensionViews,
         review: new ReviewOwner({
           checkpoints,
+          logGitProblem: (said) => writeLog("git.problem", { said }),
           userDataDir: app.getPath("userData"),
           resolveCheckoutPath: (checkoutId) => store.getWorkspacePath(checkoutId),
           validateTask: (target) =>

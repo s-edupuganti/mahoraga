@@ -25,6 +25,7 @@ import type {
   TurnChangedFile,
 } from "../../../contracts/review";
 import { isWorkingReviewScope, reviewStageActions } from "../../../contracts/review";
+import { hasNoGit } from "../worktrees/worktree-manager";
 import { isolatedGitEnvironment } from "./git-environment";
 
 const MAX_FILES = 2_000;
@@ -51,6 +52,20 @@ export type GitReviewScope =
       readonly afterTreeOid: string;
       readonly coverage?: ReviewCoverage;
     };
+
+/** Gets what git itself says about a problem. A person reads plain words instead. */
+export type GitProblemLog = (said: string) => void;
+
+const logToConsole: GitProblemLog = (said) => console.error("[git-review]", said);
+
+/** Something git said. It is for the log and not for a person. */
+class GitProblem extends Error {}
+
+export const WITHOUT_GIT: ReviewIssue = {
+  state: "unavailable",
+  code: "without-git",
+  message: "Changes can be compared only in a folder with Git. This folder is without Git.",
+};
 
 interface BlobRef {
   readonly mode: string;
@@ -101,6 +116,7 @@ export interface GitReviewFileContent {
 
 interface GitResult {
   readonly stdout: Buffer;
+  readonly stderr: string;
   readonly code: number;
   readonly truncated: boolean;
 }
@@ -117,15 +133,16 @@ function git(cwd: string, args: readonly string[], maxBuffer = MAX_GIT_BYTES): P
         timeout: 15_000,
         env: isolatedGitEnvironment(),
       },
-      (error, stdout, stderr) => {
+      (error, stdout, said) => {
+        const stderr = said.toString("utf8").trim();
         if (error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-          done({ stdout, code: 1, truncated: true });
+          done({ stdout, stderr, code: 1, truncated: true });
         } else if (error && typeof error.code !== "number") {
-          reject(error);
+          reject(new GitProblem(error.message));
         } else {
           const code = typeof error?.code === "number" ? error.code : 0;
-          if (code > 1) reject(new Error(stderr.toString("utf8").trim() || "Git command failed."));
-          else done({ stdout, code, truncated: false });
+          if (code > 1) reject(new GitProblem(stderr || `git ${args[0]} ended with ${code}`));
+          else done({ stdout, stderr, code, truncated: false });
         }
       },
     );
@@ -138,8 +155,9 @@ async function gitText(
   maxBuffer = MAX_GIT_BYTES,
 ): Promise<string> {
   const result = await git(cwd, args, maxBuffer);
-  if (result.code !== 0 || result.truncated)
-    throw new Error("Git review data is unavailable or exceeds its size limit.");
+  if (result.truncated) throw new Error("Git review data exceeds its size limit.");
+  if (result.code !== 0)
+    throw new GitProblem(result.stderr || `git ${args[0]} ended with ${result.code}`);
   return result.stdout.toString("utf8");
 }
 
@@ -155,6 +173,15 @@ async function resolveRevision(cwd: string, ref: string, type: "commit" | "tree"
 
 function issue(state: ReviewIssue["state"], code: string, message: string): ReviewIssue {
   return { state, code, message };
+}
+
+/** What a person reads when a step of the review did not work. */
+function problemWords(error: unknown, words: string, log: GitProblemLog): string {
+  if (error instanceof GitProblem) {
+    log(error.message);
+    return `${words} The log says why.`;
+  }
+  return error instanceof Error ? error.message : words;
 }
 
 function partial(...notes: string[]): ReviewCoverage {
@@ -424,10 +451,12 @@ export async function createGitReview(
   checkoutPath: string,
   scope: GitReviewScope,
   limits: Partial<GitReviewLimits> = {},
+  log: GitProblemLog = logToConsole,
 ): Promise<GitReviewSnapshot | ReviewIssue> {
   const maxGitBytes = limits.maxGitBytes ?? MAX_GIT_BYTES;
   try {
     if (scope.kind !== "turn") {
+      if (await hasNoGit(checkoutPath)) return WITHOUT_GIT;
       const topLevel = (await gitText(checkoutPath, ["rev-parse", "--show-toplevel"])).trim();
       if ((await realpath(checkoutPath)) !== (await realpath(topLevel)))
         return issue(
@@ -716,7 +745,7 @@ export async function createGitReview(
     return issue(
       "unavailable",
       "git-review-unavailable",
-      error instanceof Error ? error.message : "Git review is unavailable.",
+      problemWords(error, "Git could not show the changes in this folder.", log),
     );
   }
 }
@@ -857,6 +886,7 @@ function workingBaseLabel(kind: "uncommitted" | "staged" | "unstaged", hasHead: 
 export async function checkGitReviewFileCurrent(
   snapshot: GitReviewSnapshot,
   fileId: string,
+  log: GitProblemLog = logToConsole,
 ): Promise<ReviewIssue | null> {
   const file = snapshot.files.find((entry) => entry.id === fileId);
   if (!file)
@@ -915,7 +945,7 @@ export async function checkGitReviewFileCurrent(
     return issue(
       "unavailable",
       "freshness-unavailable",
-      error instanceof Error ? error.message : "The file could not be checked.",
+      problemWords(error, "Git could not check this file.", log),
     );
   }
 }
@@ -999,11 +1029,12 @@ async function readPatch(
 export async function readGitReviewFile(
   snapshot: GitReviewSnapshot,
   fileId: string,
+  log: GitProblemLog = logToConsole,
 ): Promise<GitReviewFileContent | ReviewIssue> {
   const file = snapshot.files.find((entry) => entry.id === fileId);
   if (!file)
     return issue("unavailable", "missing-file", "This file does not belong to the review.");
-  const stale = await checkGitReviewFileCurrent(snapshot, fileId);
+  const stale = await checkGitReviewFileCurrent(snapshot, fileId, log);
   if (stale) return stale;
   try {
     const { scope, checkoutPath } = snapshot;
@@ -1043,7 +1074,7 @@ export async function readGitReviewFile(
       summary =
         "The combined contents match HEAD; staged and unstaged changes cancel each other. Choose Staged or Unstaged to see each part.";
     }
-    const current = await checkGitReviewFileCurrent(snapshot, fileId);
+    const current = await checkGitReviewFileCurrent(snapshot, fileId, log);
     if (current) return current;
     return {
       state: "available",
@@ -1060,7 +1091,7 @@ export async function readGitReviewFile(
     return issue(
       "failed",
       "file-review-failed",
-      error instanceof Error ? error.message : "The patch could not be read.",
+      problemWords(error, "Git could not show the changes in this file.", log),
     );
   }
 }
@@ -1069,6 +1100,7 @@ export async function changeGitReviewFileStage(
   snapshot: GitReviewSnapshot,
   fileId: string,
   action: "stage" | "unstage",
+  log: GitProblemLog = logToConsole,
 ): Promise<ChangeReviewFileStageResult> {
   if (!isWorkingReviewScope(snapshot.scope))
     return issue(
@@ -1095,7 +1127,7 @@ export async function changeGitReviewFileStage(
       "unsupported-staging",
       "Resolve this file's conflict or incomplete coverage before staging it through review.",
     );
-  const stale = await checkGitReviewFileCurrent(snapshot, fileId);
+  const stale = await checkGitReviewFileCurrent(snapshot, fileId, log);
   if (stale) return stale;
   // A staged rename has already removed its previous path from the index and
   // working tree, so `git add` must name only the current path. Unstaging
@@ -1115,7 +1147,7 @@ export async function changeGitReviewFileStage(
     return issue(
       "failed",
       "stage-failed",
-      error instanceof Error ? error.message : "The index could not be changed.",
+      problemWords(error, `Git could not ${action} this file.`, log),
     );
   }
 }
