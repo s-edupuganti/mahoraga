@@ -125,3 +125,33 @@
 .new-thread__hint-separator {
   color: var(--muted-soft);
 }
+
+.new-thread__examples {
+  width: min(820px, 100%);
+  margin: 0 auto;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+}
+
+.new-thread__examples > [data-shown="false"] {
+  visibility: hidden;
+}
+
+.new-thread__example {
+  width: 100%;
+  height: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  color: var(--muted-strong);
+  font-size: 13px;
+  text-align: start;
+}
+
+.new-thread__example:hover {
+  background: var(--accent-tint-bg);
+  color: var(--text-strong);
+}

@@ -14,6 +14,8 @@ import { transcriptFromSession } from "../dist/session-supervisor-utils.js";
 const LOST = "«not saved»";
 const UNSURE = "«not saved, order unsure»";
 
+const sessionIdOf = (file: string) => viewSession(file).getSessionId();
+
 /** For the one that holds the file. */
 const openSession = (file: string) => openHeld(file, () => undefined);
 const user = (text: string) => ({ role: "user" as const, content: text, timestamp: 1 });
@@ -369,7 +371,7 @@ await test("a copy of a thread with a gap is whole", async () => {
   const source = readFileSync(chat.file);
   const target = mkdtempSync(join(tmpdir(), "history-copy-"));
   const last = viewSession(chat.file).getLeafId()!;
-  const copy = copySession(chat.file, last, "/a/folder", target);
+  const copy = copySession(chat.file, sessionIdOf(chat.file), last, "/a/folder", target);
   const plain = SessionManager.open(copy.getSessionFile()!);
   assert.deepEqual(forPerson(plain), ["one", "one!", "two", LOST, "three", "three!"]);
   assert.equal(plain.getCwd(), "/a/folder");
@@ -978,7 +980,7 @@ await test("a copy that finds no room leaves no half thread", async (t) => {
     const files = readdirSync(folder);
     const restore = failing(t, "writeFileSync");
     assert.throws(
-      () => copySession(chat.file, last, "/a/folder", folder),
+      () => copySession(chat.file, sessionIdOf(chat.file), last, "/a/folder", folder),
       (error: Error) => {
         assert.match(error.message, /no room left on the disk/);
         assert.doesNotMatch(error.message, /\/|ENOSPC/);
@@ -988,7 +990,10 @@ await test("a copy that finds no room leaves no half thread", async (t) => {
     restore();
     assert.deepEqual(readdirSync(folder), files);
   }
-  assert.throws(() => copySession(chat.file, "nothing", "/a/folder", target), /not found/);
+  assert.throws(
+    () => copySession(chat.file, sessionIdOf(chat.file), "nothing", "/a/folder", target),
+    /not found/,
+  );
   assert.equal(chat.lines().length, 5, "the thread itself is never taken for the copy");
 });
 

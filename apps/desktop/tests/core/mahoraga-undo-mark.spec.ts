@@ -140,7 +140,7 @@ test("a deleting command the user said no to is not marked", async () => {
     await composer.press("Enter");
     await window.getByTestId("extension-dialog").getByTestId("extension-dialog-cancel").click();
     await expect(transcript).toContainText("Left alone.");
-    await expect(row).toContainText("failed");
+    await expect(row).toContainText("You said no");
     expect(existsSync(join(workspace, "old-notes.txt"))).toBe(true);
     await expect(row.locator("[data-undo-mark]")).toHaveCount(0);
   } finally {

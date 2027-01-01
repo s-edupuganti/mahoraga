@@ -2,6 +2,7 @@ import { useDeferredValue, useMemo, useState } from "react";
 import type { WorkspaceRecord, WorkspaceSessionTarget } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import { sessionLastInteractedAt } from "../../../contracts/thread-recency";
+import { useTranslation } from "../../i18n";
 import { formatRelativeTime } from "../../lib/string-utils";
 import { ChatIcon, FileIcon, FolderIcon, ModelIcon } from "../../ui/icons";
 import type { ComposerModelOption } from "../conversation/composer-commands";
@@ -69,6 +70,7 @@ export function CommandPaletteSurface({
   onOpenFile,
   onSelectModel,
 }: CommandPaletteSurfaceProps) {
+  const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CommandFilter>("all");
   const { files, failed } = useWorkspaceFiles({
@@ -190,7 +192,7 @@ export function CommandPaletteSurface({
     emptyText = modelScope?.options.length ? "No matching models." : "No models available.";
   } else {
     label = "Command palette";
-    placeholder = "Search chats, workspaces and actions";
+    placeholder = t("palette.placeholder");
     sections = buildCommandSections({
       query,
       filter,

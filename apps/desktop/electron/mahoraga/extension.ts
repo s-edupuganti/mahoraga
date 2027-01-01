@@ -20,7 +20,12 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import { type AskedStep, quoted, type ScreenNames } from "../../contracts/built-in-screen-words";
+import {
+  type AskedStep,
+  quoted,
+  type ScreenElementsDetails,
+  type ScreenNames,
+} from "../../contracts/built-in-screen-words";
 import { builtInScreenPictures, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   FREEFALL_STOPPED_NOTE,
@@ -36,6 +41,7 @@ import {
 import { screenRequestWords } from "../../contracts/screen-words";
 import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { everyTimeReason } from "./every-time";
+import { fileChange } from "./file-change";
 import { innerStepOutput, takeNestedOutputs } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
 import { ownFolderHit, ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
@@ -47,12 +53,12 @@ import {
   screenReply,
 } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
-import { handOverGuide, screenGuide } from "./screen-guide";
+import { handOverGuide, screenGuide, wholeGuideWithTools } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import { screenHelperServers } from "./screen-helper-servers";
 import { createScreenHold, usesScreen } from "./screen-hold";
-import { createScreenNames } from "./screen-names";
+import { createScreenNames, stepElements } from "./screen-names";
 import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
@@ -106,12 +112,14 @@ function describeCall(
   toolName: string,
   input: Readonly<Record<string, unknown>>,
   names: ScreenNames,
+  cwd: string,
 ): Partial<AskedStep> {
   if (toolName === "bash" && typeof input.command === "string") {
     return { step: input.command };
   }
   return (
-    screenRequestWords(toolName, input, names) ?? {
+    screenRequestWords(toolName, input, names) ??
+    fileChange(toolName, input, cwd) ?? {
       step: typeof input.path === "string" ? `${toolName} ${input.path}` : toolName,
     }
   );
@@ -141,12 +149,15 @@ function pictureRefusal(
 
 function ownSettingsQuestion(
   { owner, path }: OwnSettingsHit,
-  { command }: Readonly<Record<string, unknown>>,
+  { toolName, input }: ToolCallEvent,
+  cwd: string,
 ): Question {
+  const change = fileChange(toolName, input, cwd);
+  const said = change ? `${change.words} ` : "";
   return {
     title: `Allow a change to ${owner}'s own settings?`,
-    message: `This step may change ${quoted(path)}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
-    step: typeof command === "string" ? command : undefined,
+    message: `${said}This step may change ${quoted(path)}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
+    step: "command" in input && typeof input.command === "string" ? input.command : change?.step,
   };
 }
 
@@ -157,8 +168,9 @@ function stepQuestion(
   level: PermissionLevel,
   everyTime: string | undefined,
   names: ScreenNames,
+  cwd: string,
 ): Question {
-  const { words, step } = describeCall(toolName, input, names);
+  const { words, step } = describeCall(toolName, input, names, cwd);
   const job = screenToolName(toolName) === "run_task";
   const said = words === undefined ? "" : `${words} `;
   const called = toolName === "bash" ? "command" : job ? "job" : "step";
@@ -262,9 +274,11 @@ export function createMahoragaExtension(options: {
     let lastQuestion: Promise<unknown> = Promise.resolve();
     // Nobody is there, so the rest of the run is not asked about: each question would wait again.
     let unanswered = false;
+    const endedQuestions = new Map<string, string>();
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
+    const elementsOf = new Map<string, ScreenElementsDetails>();
     let reply = screenReply();
     const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
       const reason = options.lastCheck?.(
@@ -273,6 +287,8 @@ export function createMahoragaExtension(options: {
       );
       if (reason !== undefined) return reason;
       const { toolCallId, toolName, input } = event;
+      const elements = stepElements(toolName, input, seenNames);
+      if (elements) elementsOf.set(toolCallId, elements);
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
@@ -343,6 +359,11 @@ export function createMahoragaExtension(options: {
           details = { ...(details ?? (event.details as object | undefined)), nestedOutputs };
         }
       }
+      const elements = elementsOf.get(event.toolCallId);
+      elementsOf.delete(event.toolCallId);
+      if (elements) {
+        details = { ...(details ?? (event.details as object | undefined)), ...elements };
+      }
       if (!details && !notes.length) return undefined;
       return {
         ...(notes.length ? { content } : {}),
@@ -357,6 +378,16 @@ export function createMahoragaExtension(options: {
       if (sessionFile && isScreenCapture(message)) {
         await saveCapture(sessionFile, message);
       }
+      if (message.role !== "toolResult") return undefined;
+      const text = endedQuestions.get(message.toolCallId);
+      endedQuestions.delete(message.toolCallId);
+      const [part, ...others] = message.content;
+      return text !== undefined &&
+        others.length === 0 &&
+        part?.type === "text" &&
+        part.text === "Operation aborted"
+        ? { message: { ...message, content: [{ type: "text", text }] } }
+        : undefined;
     });
     pi.on("context", async ({ messages }, ctx) => {
       if (screenWork?.other(ctx)) return { messages: dropScreenPictures(messages) };
@@ -374,6 +405,7 @@ export function createMahoragaExtension(options: {
           : screenGuide(level, names);
       if (guide) systemPromptOptions.sections.screen = guide;
     });
+    pi.on("context_with_system", ({ messages }) => ({ messages: wholeGuideWithTools(messages) }));
     // A changed choice counts from the very next request.
     if (screenWork) {
       pi.on("turn_end", (_event, ctx) => {
@@ -395,8 +427,10 @@ export function createMahoragaExtension(options: {
       unanswered = false;
     });
     pi.on("agent_start", () => {
+      endedQuestions.clear();
       stepModes.clear();
       innerOutputs.clear();
+      elementsOf.clear();
     });
     pi.on("tool_call", async (event, ctx) => {
       const refusal =
@@ -543,8 +577,8 @@ export function createMahoragaExtension(options: {
         if (decision === "allow") return letRun(event, step, current?.next);
         if (unanswered) return nobodyAnsweredReason(surface);
         const question = ownSettings
-          ? ownSettingsQuestion(ownSettings, event.input)
-          : stepQuestion(event, surface, needed, level, everyTime, seenNames);
+          ? ownSettingsQuestion(ownSettings, event, ctx.cwd)
+          : stepQuestion(event, surface, needed, level, everyTime, seenNames, ctx.cwd);
         let approved: boolean;
         try {
           approved = await confirm(question);
@@ -557,9 +591,13 @@ export function createMahoragaExtension(options: {
           );
         }
         if (steer?.aborted) return SUPERSEDED_STEP;
-        if (approved !== true || signal?.aborted || unanswered) {
-          return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
+        if (unanswered) return nobodyAnsweredReason(surface);
+        if (signal?.aborted) {
+          const ended = notRunReason(surface, "the run ended before the question was answered.");
+          endedQuestions.set(event.toolCallId, ended);
+          return ended;
         }
+        if (approved !== true) return userSaidNoReason(surface);
         return askUntilCovered(needed);
       };
       hold.take(first.step);

@@ -110,7 +110,7 @@ test("a mode Freefall changed on its own is not trusted: a click is never called
       await expect(dialog.locator(".extension-dialog__step code")).toHaveText("click 10 20");
       await dialog.getByTestId("extension-dialog-cancel").click();
       await finished();
-      await expect(lastRow).toContainText("The user said no to this screen step.");
+      await expect(lastRow).toContainText("You said no");
       await expect(mark).toHaveCount(0);
     };
 

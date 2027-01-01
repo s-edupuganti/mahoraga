@@ -68,7 +68,7 @@ Use this skill when the user wants a short demo workflow.
     await window.getByRole("button", { name: "Back to app", exact: true }).click();
     await composer.fill("/skill");
     const slashMenu = window.getByTestId("slash-menu");
-    await expect(slashMenu).toContainText("Runtime Commands");
+    await expect(slashMenu).toContainText("Commands");
     await expect(slashMenu).toContainText("Demo Skill");
   } finally {
     await harness.close();

@@ -560,8 +560,8 @@ test("manages extensions and prefers runtime commands over colliding host action
 
     await composer.fill("/se");
     const slashMenu = window.getByTestId("slash-menu");
-    await expect(slashMenu).toContainText("Runtime Commands");
-    await expect(slashMenu).toContainText("Host Actions");
+    await expect(slashMenu).toContainText("Commands");
+    await expect(slashMenu).toContainText("App actions");
 
     await composer.fill("/settings ");
     await composer.press("Enter");
@@ -707,7 +707,7 @@ test("switches Mahoraga tools off app-wide and keeps them off after a restart", 
   }
 });
 
-test("lists pi's add-ons as Built into pi and switches them in pi's extensions setting", async () => {
+test("lists built-in add-ons as Built in and switches them in pi's extensions setting", async () => {
   test.setTimeout(60_000);
   const userDataDir = await makeUserDataDir();
   const workspacePath = await makeWorkspace("pi-addons-workspace");
@@ -724,7 +724,7 @@ test("lists pi's add-ons as Built into pi and switches them in pi's extensions s
     await window.getByRole("button", { name: "Extensions", exact: true }).click();
     const list = window.getByTestId("extensions-list");
     const addons = list.locator("section", {
-      has: window.getByRole("heading", { name: /Built into pi/ }),
+      has: window.getByRole("heading", { name: /Built in/ }),
     });
     const piGuiTools = list.locator("section", {
       has: window.getByRole("heading", { name: /Mahoraga tools/ }),

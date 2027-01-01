@@ -1071,6 +1071,56 @@ for (const [reply, expected] of [
   });
 }
 
+for (const [name, bytes, missedAt] of [
+  ["nothing", "", 8765],
+  ["half a line", '{"value": [', 8765],
+  ["something unreadable", "not json at all\n", 8765],
+  ["an answer of no known kind", '{"value":5}\n', 8765],
+  ["a refusal", '{"error":"unauthorized"}\n', undefined],
+  ["that no app is connected", '{"offline":true}\n', undefined],
+  ["a whole answer", '{"value":[]}\n', undefined],
+] as const) {
+  test(`a listener that sends ${name} ${missedAt ? "missed" : "did not miss"} the question`, async () => {
+    await listen(8765, (socket) => socket.end(bytes));
+    const host = createFreefallHost({ home });
+    for (const request of ["tasks", "observe"] as const)
+      expect(host.missedAt?.(await host.ask(request))).toBe(missedAt);
+  });
+}
+
+test("five silent seconds count as missed only from a listener that took the connection", async () => {
+  const asked = await listen(8765, () => undefined);
+  const host = createFreefallHost({ home });
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    for (const request of ["tasks", "observe"] as const) {
+      const before = asked.length;
+      const early = host.ask(request);
+      // Nothing has connected yet: that needs a turn of the event loop.
+      mock.timers.tick(5_000);
+      expect(await early).toEqual({ kind: "error", message: "Freefall did not answer in time" });
+      expect(host.missedAt?.(await early)).toBeUndefined();
+      expect(asked).toHaveLength(before);
+
+      const late = host.ask(request);
+      while (asked.length === before) await new Promise((done) => setImmediate(done));
+      mock.timers.tick(5_000);
+      expect(await late).toEqual({ kind: "error", message: "Freefall did not answer in time" });
+      expect(host.missedAt?.(await late)).toBe(8765);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("nobody missed a question that nobody took, and another port misses it as itself", async () => {
+  await leaveStale(8765);
+  const host = createFreefallHost({ home });
+  expect(host.missedAt?.(await host.ask("tasks"))).toBeUndefined();
+  await listen(8766, (socket) => socket.end());
+  expect(host.missedAt?.(await host.ask("tasks"))).toBe(8766);
+});
+
 test("an answer keeps Freefall's mode and drops the picture", async () => {
   const host = createFreefallHost({ home });
   await answer(JSON.stringify({ value: { jpeg: "abc", mode: "dry-run", tasks: [] } }));

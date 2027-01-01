@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "electron-vite";
 import react from "@vitejs/plugin-react";
 import tsconfigPaths from "vite-tsconfig-paths";
+import { rendererCspPlugin } from "./scripts/renderer-csp.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = __dirname;
@@ -70,7 +71,11 @@ export default defineConfig(({ command }) => {
     renderer: {
       root: projectRoot,
       base: "./",
-      plugins: [react(), tsconfigPaths({ projects: [pathsProject] })],
+      plugins: [
+        react(),
+        tsconfigPaths({ projects: [pathsProject] }),
+        rendererCspPlugin({ command, port: devPort }),
+      ],
       server: {
         port: devPort,
         strictPort: true,

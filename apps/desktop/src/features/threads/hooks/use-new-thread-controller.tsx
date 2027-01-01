@@ -35,6 +35,7 @@ import type { SettingsSection } from "../../settings/settings-view";
 import { useMentionMenu } from "../../conversation/hooks/use-mention-menu";
 import { useSlashMenu } from "../../conversation/hooks/use-slash-menu";
 import { resolveRepoWorkspaceId } from "../../../../contracts/workspace-roots";
+import type { OfferedEnvironment } from "../new-thread-view";
 import {
   isBlank,
   useNewThreadDraft,
@@ -45,6 +46,7 @@ import {
 /** All but the folder. Attachments of its own would make every blank page another one. */
 const BLANK: Omit<NewThreadPage, "rootWorkspaceId"> = {
   environment: "local",
+  worktreeIn: undefined,
   prompt: "",
   attachments: [],
   provider: undefined,
@@ -121,6 +123,14 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     rootWorkspaceId !== "" &&
     rootWorkspaceOptions.length > 0 &&
     !rootWorkspaceOptions.some((entry) => entry.id === rootWorkspaceId);
+  /** Main lists worktrees, be it none, for every open folder but these. */
+  const isWithoutGit = useCallback(
+    (id: string) =>
+      snapshot !== null &&
+      snapshot.worktreesByWorkspace[id] === undefined &&
+      snapshot.workspaces.some((entry) => entry.id === id),
+    [snapshot],
+  );
   const runtime = snapshot ? getEffectiveModelRuntime(snapshot, workspace) : undefined;
   const defaultEnabled = buildModelOptions(runtime).some(
     (m) =>
@@ -153,7 +163,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     [choose],
   );
   const setEnvironment = useCallback(
-    (environment: NewThreadEnvironment) => choose({ environment }),
+    (environment: NewThreadEnvironment) => choose({ environment, worktreeIn: undefined }),
     [choose],
   );
   const setProvider = useCallback((provider: string) => choose({ provider }), [choose]);
@@ -317,13 +327,21 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       setPendingFolder(undefined);
       setComposerError(undefined);
       const { provider, modelId, thinkingLevel, extensionFlags } = BLANK;
+      const { environment, rootWorkspaceId: from, worktreeIn: earlier = [] } = pageRef.current;
+      const worktreeIn = environment === "worktree" ? [...earlier, from] : earlier;
+      // In another folder without Git there is only the folder itself. One where Worktree was chosen
+      // keeps that, whatever became of its Git.
+      const isWorktree =
+        worktreeIn.length > 0 && (worktreeIn.includes(workspaceId) || !isWithoutGit(workspaceId));
       choose({
         rootWorkspaceId: workspaceId,
+        environment: isWorktree ? "worktree" : "local",
+        worktreeIn,
         // From a folder that is gone the person moves all of it.
         ...(folderGone ? {} : { provider, modelId, thinkingLevel, extensionFlags }),
       });
     },
-    [choose, folderGone],
+    [choose, folderGone, isWithoutGit],
   );
 
   const slashMenu = useSlashMenu({
@@ -404,6 +422,8 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     if (!rootWorkspaceId || folderGone || (!prompt.trim() && attachments.length === 0)) {
       return;
     }
+    // Only the person may let it work in the folder itself. The page asks.
+    if (environment === "worktree" && isWithoutGit(rootWorkspaceId)) return;
     if (modelOnboarding.requiresModelSelection) {
       return;
     }
@@ -462,6 +482,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     draft,
     extensionFlags,
     folderGone,
+    isWithoutGit,
     modelOnboarding.requiresModelSelection,
     resolvedModelId,
     resolvedProvider,
@@ -590,6 +611,14 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     previousActiveViewRef.current = snapshot.activeView;
   }, [bringBackDraft, selectedWorkspace?.id, setPage, snapshot]);
 
+  const offeredEnvironment: OfferedEnvironment = !isWithoutGit(
+    rootWorkspaceId || (workspace?.id ?? ""),
+  )
+    ? environment
+    : environment === "worktree"
+      ? "worktree-without-git"
+      : undefined;
+
   return useMemo(
     () => ({
       composerRef,
@@ -597,7 +626,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       runtime,
       rootWorkspaceId,
       folderGone,
-      environment,
+      environment: offeredEnvironment,
       prompt,
       attachments,
       composerError,
@@ -631,7 +660,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       runtime,
       rootWorkspaceId,
       folderGone,
-      environment,
+      offeredEnvironment,
       prompt,
       attachments,
       composerError,

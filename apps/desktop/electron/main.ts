@@ -53,7 +53,7 @@ import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
 import { findStartProblem } from "./platform/start-problem";
-import { createFreefallExtension } from "./freefall/extension";
+import { createFreefallExtension, missedAnswerRefusal } from "./freefall/extension";
 import { createBuiltInScreenExtension } from "./screen-driver/extension";
 import {
   builtInScreenHelperPath,
@@ -1198,6 +1198,7 @@ app
             }),
             ownFolders: { app: configuredUserDataDir, agent: path.resolve(getAgentDir()) },
             screen: screenCompanion,
+            lastCheck: (_event, tool) => missedAnswerRefusal(screenCompanion, tool),
             answerLimitMs: (sessionId) =>
               store.scheduledTaskBehind(sessionId) === undefined ? undefined : scheduledAnswerMs,
             screenModel: { choice: () => store.screenModel(), start: startSideSession },

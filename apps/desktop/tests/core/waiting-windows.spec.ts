@@ -137,12 +137,16 @@ async function save(title: string, page = window) {
   await page.getByTestId("scheduled-task-save").click();
 }
 
-/** Opens the editor for the task of the thread, which is a new one at first, and saves it. */
-async function saveTask(title: string) {
+/** Opens the editor for the task of the thread, which is a new one at first. */
+async function openTask() {
   await window.getByTestId("thread-header-menu").click();
   await window.locator('[data-thread-action="scheduled-task"]').click();
+}
+async function saveTask(title: string) {
+  await openTask();
   await save(title);
 }
+const taskTitle = (page = window) => page.getByTestId("scheduled-task-title");
 
 /** A second window of the app, which shows the same thread. */
 async function openWindow(): Promise<Page> {
@@ -438,6 +442,11 @@ test("closing the editor of a task while its save waits saves nothing and says s
     await close();
     await expect(editor()).toHaveCount(0);
     await expect(notice()).toHaveText("The task was not saved.");
+    // What was written is still there.
+    await openTask();
+    await expect(taskTitle()).toHaveValue("Not this one");
+    await expect(editor()).toContainText("It is not saved yet.");
+    await window.keyboard.press("Escape");
   }
 
   // The next one goes through, and is the only one.
@@ -453,6 +462,9 @@ test("closing the editor of a task while its save waits saves nothing and says s
   await finish();
   await whenDone(window);
   expect(await tasks()).toEqual(["This one"]);
+  await openTask();
+  await expect(taskTitle()).toHaveValue("Another title");
+  await expect(editor()).toContainText("The changes are not saved yet.");
 });
 
 test("a command's question comes in front of the editor of a task that waits for it", async () => {
@@ -477,6 +489,197 @@ test("a task that is already being saved is not taken back, and its editor says 
   await expect(editor()).toHaveCount(0);
   expect(await tasks()).toEqual(["Too late"]);
   await expect(notice()).toHaveCount(0);
+});
+
+test("a save that is taken back keeps what was written, also beside the same task", async () => {
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  const openSecond = async () => {
+    await second.getByTestId("scheduled-task-create").click();
+    await second.getByTestId("scheduled-task-setup-manually").click();
+  };
+  // Both are daily tasks at the same time, whenever the test runs.
+  const write = async () => {
+    await openSecond();
+    await second.getByTestId("scheduled-task-time").fill("09:00");
+    await save("Twice", second);
+  };
+  await write();
+  await expect(editor(second)).toHaveCount(0);
+  await start("/work");
+  await write();
+  await second.keyboard.press("Escape");
+  await expect(editor(second)).toHaveCount(0);
+  await finish();
+  await whenDone(second);
+  expect(await tasks()).toEqual(["Twice"]);
+  // Somebody else makes the same task only then.
+  await second.evaluate(async () => {
+    const app = globalThis.window.piApp!;
+    const [{ title, instruction, schedule, target }] = (await app.getState()).scheduledTasks as [
+      Parameters<typeof app.createScheduledTask>[0],
+    ];
+    await app.createScheduledTask({ title, instruction, schedule, target });
+  });
+  await openSecond();
+  await expect(taskTitle(second)).toHaveValue("Twice");
+});
+
+test("a save does not drop what is written in another window meanwhile", async () => {
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  await start("/work");
+  await saveTask("The first");
+  const openSecond = async () => {
+    await second.getByTestId("scheduled-task-create").click();
+    await second.getByTestId("scheduled-task-setup-manually").click();
+  };
+  await openSecond();
+  await taskTitle(second).fill("The second");
+  await finish();
+  await expect(editor()).toHaveCount(0);
+  expect(await tasks()).toEqual(["The first"]);
+  await second.keyboard.press("Escape");
+  await openSecond();
+  await expect(taskTitle(second)).toHaveValue("The second");
+});
+
+for (const end of ["goes through", "is taken back"])
+  test(`a save that ${end} leaves what another window wrote before it`, async () => {
+    const second = await openWindow();
+    await second.getByTestId("sidebar-scheduled").click();
+    const openSecond = async () => {
+      await second.getByTestId("scheduled-task-create").click();
+      await second.getByTestId("scheduled-task-setup-manually").click();
+    };
+    await start("/work");
+    await openTask();
+    await taskTitle().fill("Of the first");
+    await window.getByTestId("scheduled-task-instruction").fill("Say hello");
+    await openSecond();
+    await expect(taskTitle(second)).toHaveValue("Of the first");
+    await taskTitle(second).fill("Of the second");
+    await second.keyboard.press("Escape");
+    await expect(editor(second)).toHaveCount(0);
+
+    await window.getByTestId("scheduled-task-save").click();
+    if (end === "is taken back") await window.keyboard.press("Escape");
+    else await finish();
+    await expect(editor()).toHaveCount(0);
+    if (end === "is taken back") await finish();
+    await whenDone(window);
+    expect(await tasks()).toEqual(end === "is taken back" ? [] : ["Of the first"]);
+    await openSecond();
+    await expect(taskTitle(second)).toHaveValue("Of the second");
+  });
+
+test("a save that is taken back is kept when another window emptied the form before it", async () => {
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  await start("/work");
+  await openTask();
+  await taskTitle().fill("Of the first");
+  await window.getByTestId("scheduled-task-instruction").fill("Say hello");
+  await second.getByTestId("scheduled-task-create").click();
+  await second.getByTestId("scheduled-task-setup-manually").click();
+  await editor(second).getByRole("button", { name: "Start over" }).click();
+  await expect(taskTitle(second)).toHaveValue("");
+
+  await window.getByTestId("scheduled-task-save").click();
+  await window.keyboard.press("Escape");
+  await expect(editor()).toHaveCount(0);
+  await finish();
+  await whenDone(window);
+  await openTask();
+  await expect(taskTitle()).toHaveValue("Of the first");
+});
+
+test("starting over, or saving a change, leaves what another window wrote since", async () => {
+  await saveTask("The task");
+  await expect(editor()).toHaveCount(0);
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  const row = second.getByTestId("scheduled-task-row");
+  const openSecond = () => row.getByRole("button", { name: "The task" }).first().click();
+  const writeSecond = async (title: string) => {
+    await openSecond();
+    await taskTitle(second).fill(title);
+    await second.keyboard.press("Escape");
+    await expect(editor(second)).toHaveCount(0);
+  };
+  await openTask();
+  await taskTitle().fill("Of the first");
+  await window.keyboard.press("Escape");
+  await openTask();
+  await writeSecond("Of the second");
+  // It is shown first, and then it can be dropped as well.
+  const undo = editor().getByRole("button", { name: "Undo the changes" });
+  await undo.click();
+  await expect(taskTitle()).toHaveValue("Of the second");
+  await undo.click();
+  await expect(taskTitle()).toHaveValue("The task");
+
+  await taskTitle().fill("The task of the first");
+  await writeSecond("Of the second again");
+  await window.getByTestId("scheduled-task-save").click();
+  await expect(editor()).toHaveCount(0);
+  expect(await tasks()).toEqual(["The task of the first"]);
+  await openTask();
+  await expect(taskTitle()).toHaveValue("Of the second again");
+});
+
+test("the form of a task takes no changes while it is saved, and then again", async () => {
+  await saveTask("The task");
+  await expect(editor()).toHaveCount(0);
+  await start("/work");
+  await openTask();
+  const frequency = window.getByTestId("scheduled-task-frequency");
+  await frequency.selectOption("weekly");
+  await save("Another title");
+  await expect(editor()).toBeFocused();
+
+  // What is written can still be read and copied.
+  await taskTitle().click();
+  await window.keyboard.press("ControlOrMeta+A");
+  await window.keyboard.type("The task");
+  await expect(taskTitle()).toHaveValue("Another title");
+  expect(await window.evaluate(() => getSelection()?.toString())).toBe("Another title");
+  const texts = ["title", "instruction", "time"].map((name) =>
+    window.getByTestId(`scheduled-task-${name}`),
+  );
+  const choices = [
+    frequency,
+    window.getByTestId("scheduled-task-workspace"),
+    editor().getByRole("radio").first(),
+    editor().getByRole("button", { name: "Mon", exact: true }),
+  ];
+  for (const text of texts) await expect(text).not.toBeEditable();
+  for (const choice of choices) await expect(choice).toBeDisabled();
+  for (const name of ["Cancel", "Close"])
+    await expect(editor().getByRole("button", { name })).toBeEnabled();
+
+  await window.keyboard.press("Escape");
+  await expect(editor()).toHaveCount(0);
+  await finish();
+  await whenDone(window);
+  await openTask();
+  await expect(taskTitle()).toHaveValue("Another title");
+  await expect(frequency).toHaveValue("weekly");
+  for (const text of texts) await expect(text).toBeEditable();
+  for (const choice of choices) await expect(choice).toBeEnabled();
+});
+
+test("no second form is opened over the one of a task that is being saved", async () => {
+  await start("/work");
+  await saveTask("The task");
+  await window.keyboard.press("ControlOrMeta+K");
+  await window.getByTestId("command-palette-input").fill("Add scheduled task");
+  await window.keyboard.press("Enter");
+  await expect(window.getByTestId("command-palette-input")).toHaveCount(0);
+  await expect(window.getByTestId("scheduled-task-save")).toBeDisabled();
+  await finish();
+  await expect(editor()).toHaveCount(0);
+  expect(await tasks()).toEqual(["The task"]);
 });
 
 test("also over the list of tasks it says that a task was not saved", async () => {
@@ -629,6 +832,11 @@ for (const [name, channel] of [
     await page.keyboard.press("Escape");
     const open = isTask ? editor() : endpointWindow(page);
     await expect(open).toContainText("No room");
+    if (isTask) {
+      await expect(taskTitle()).toHaveValue("No room for this");
+      await expect(taskTitle()).toBeEditable();
+      await expect(page.getByTestId("scheduled-task-frequency")).toBeEnabled();
+    }
     await whenDone(page);
     await expect(open).not.toContainText("already being saved");
     await page.keyboard.press("Escape");
@@ -656,6 +864,11 @@ test("a task that is being saved is kept when the whole window of the app is clo
   await whenDone(second);
   const { scheduledTasks } = await getDesktopState(second);
   expect(scheduledTasks.map(({ title }) => title)).toEqual(["Kept"]);
+  // So it is not there again as something that is not saved.
+  await second.getByTestId("sidebar-scheduled").click();
+  await second.getByTestId("scheduled-task-create").click();
+  await second.getByTestId("scheduled-task-setup-manually").click();
+  await expect(taskTitle(second)).toHaveValue("");
 });
 
 test("a task that is paused stays so when the window of the app is closed after that", async () => {
