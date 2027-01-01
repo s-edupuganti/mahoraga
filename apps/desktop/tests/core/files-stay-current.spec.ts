@@ -196,7 +196,7 @@ test("a filter that finds very many files shows the first and says so", async ()
   const { launch, server } = await scriptedApp("stay-short", writer, async (name) => {
     const folder = await makeFolder(name, makeWorkspace);
     await Promise.all(
-      Array.from({ length: 600 }, (_, index) => writeFile(join(folder, `note-${index}.txt`), "")),
+      Array.from({ length: 600 }, (_, index) => writeFile(join(folder, `item-${index}.txt`), "")),
     );
     return folder;
   });
@@ -205,16 +205,16 @@ test("a filter that finds very many files shows the first and says so", async ()
     const window = await harness.firstWindow();
     await createNamedThread(window, "Short");
     await selectSidePanel(window, "Files");
-    await expect(file(window, "note-599.txt")).toBeAttached();
+    await expect(file(window, "item-599.txt")).toBeAttached();
     const filter = window.getByTestId("file-workbench-filter");
     const explorer = window.getByTestId("file-explorer");
-    await filter.fill("note");
+    await filter.fill("item");
     await expect(explorer).toContainText(
       "The first 500 of 600 files. Type more to find the others.",
     );
     await expect(tree(window).locator("[data-file-path]")).toHaveCount(500);
-    await filter.fill("note-599");
-    await expect(file(window, "note-599.txt")).toBeVisible();
+    await filter.fill("item-599");
+    await expect(file(window, "item-599.txt")).toBeVisible();
     await expect(explorer).not.toContainText("The first");
   } finally {
     await harness.close();
