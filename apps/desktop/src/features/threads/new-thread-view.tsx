@@ -39,14 +39,19 @@ import { ModelSelector } from "../conversation/model-selector";
 import { ExtensionFlagsSelector } from "./extension-flags-selector";
 import { NewThreadExamples } from "./new-thread-examples";
 
+/**
+ * What is chosen. Undefined in a folder without Git, where there is nothing to choose, unless
+ * Worktree was chosen for it: then the person has to choose again.
+ */
+export type OfferedEnvironment = NewThreadEnvironment | "worktree-without-git" | undefined;
+
 interface NewThreadViewProps {
   readonly workspaces: readonly WorkspaceRecord[];
   readonly selectedWorkspaceId: string;
   /** The folder this was written for is not open any more, and no other was picked yet. */
   readonly folderGone: boolean;
   readonly runtime?: RuntimeSnapshot;
-  /** Undefined in a folder without Git, where there is nothing to choose. */
-  readonly environment: NewThreadEnvironment | undefined;
+  readonly environment: OfferedEnvironment;
   readonly prompt: string;
   readonly attachments: readonly ComposerAttachment[];
   readonly lastError?: string;
@@ -208,6 +213,8 @@ export function NewThreadView({
               lastError={[
                 folderGone &&
                   "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
+                environment === "worktree-without-git" &&
+                  "No worktree can be made in this folder now, because it has no Git. Choose Local to work in the folder itself, or open New thread again once its Git is back.",
                 lastError,
                 levelNotSaved(state),
               ]
@@ -262,7 +269,11 @@ export function NewThreadView({
                   thinkingLevel={thinkingLevel}
                   modelOnboarding={modelOnboarding}
                   levelState={state}
-                  hasContent={!folderGone && Boolean(prompt.trim() || attachments.length > 0)}
+                  hasContent={
+                    !folderGone &&
+                    environment !== "worktree-without-git" &&
+                    Boolean(prompt.trim() || attachments.length > 0)
+                  }
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
                   onSetModel={onSetModel}
@@ -294,7 +305,7 @@ export function NewThreadView({
 
 interface NewThreadComposerFooterProps {
   readonly runtime?: RuntimeSnapshot;
-  readonly environment: NewThreadEnvironment | undefined;
+  readonly environment: OfferedEnvironment;
   readonly provider: string | undefined;
   readonly modelId: string | undefined;
   readonly thinkingLevel: string | undefined;
@@ -346,7 +357,7 @@ function NewThreadComposerFooter({
                     <span>Local</span>
                   </button>
                   <button
-                    className={`new-thread__environment ${environment === "worktree" ? "new-thread__environment--active" : ""}`}
+                    className={`new-thread__environment ${environment !== "local" ? "new-thread__environment--active" : ""}`}
                     type="button"
                     onClick={() => onSelectEnvironment("worktree")}
                   >

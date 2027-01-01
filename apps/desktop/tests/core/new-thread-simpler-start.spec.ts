@@ -34,6 +34,7 @@ const SCREEN = "Work out 18% of 240 in Calculator";
 const partsOf = (window: Page) => {
   const list = window.getByRole("list", { name: "Things to try" });
   return {
+    problem: window.getByTestId("composer-error-banner"),
     box: window.getByTestId("new-thread-composer"),
     folder: window.locator(".new-thread__workspace"),
     local: window.getByRole("button", { name: "Local", exact: true }),
@@ -209,6 +210,128 @@ test("the chosen place stays with a folder that has Git, and a start elsewhere i
         return workspaces.find(({ id }) => id === selectedWorkspaceId)?.kind;
       })
       .toBe("worktree");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a chosen Worktree asks for a new choice when its folder has lost its Git", async () => {
+  test.setTimeout(120_000);
+  const [site, papers] = [await makeGitWorkspace("site"), await makeWorkspace("papers")];
+  const loseGit = () => rename(join(site, ".git"), join(site, "no-git"));
+  const getGitBack = () => rename(join(site, "no-git"), join(site, ".git"));
+  const text = "Change every file";
+  const open = await mac([site, papers]);
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    let parts = partsOf(window);
+    const expectQuestion = async () => {
+      await expect(parts.box).toHaveValue(text);
+      await expect(parts.folder.locator("option:checked")).toHaveText("site");
+      await expect(parts.chosen).toHaveText("Worktree");
+      await expect(parts.problem).toHaveText(
+        /^No worktree can be made in this folder now.*back\.$/,
+      );
+      await expect(parts.start).toBeDisabled();
+      // Enter starts a thread too.
+      await parts.box.press("Enter");
+      await expect(parts.box).toHaveValue(text);
+      const { workspaces } = await getDesktopState(window);
+      expect(workspaces.flatMap(({ sessions }) => sessions.map(({ title }) => title))).toEqual([
+        "Earlier",
+      ]);
+    };
+    const expectNoQuestion = async () => {
+      // Nor is anything left of a start that was tried and failed.
+      await expect(parts.problem).toHaveCount(0);
+      await expect(parts.box).toHaveValue(text);
+      await expect(parts.start).toBeEnabled();
+    };
+    const openAgain = () =>
+      window.locator(".sidebar").getByRole("button", { name: "New thread", exact: true }).click();
+
+    await createNamedThread(window, "Earlier");
+    await openNewThread(window);
+    await parts.folder.selectOption({ label: "site" });
+    await parts.worktree.click();
+    await parts.box.fill(text);
+
+    await test.step("when the page opens again", async () => {
+      await selectSession(window, "Earlier");
+      await loseGit();
+      await openNewThread(window);
+      await expectQuestion();
+    });
+
+    await test.step("when the message comes back after a restart", async () => {
+      await harness.close();
+      harness = await open();
+      window = await harness.firstWindow();
+      parts = partsOf(window);
+      await expectQuestion();
+    });
+
+    await test.step("Git that is back ends it, and the choice still stands", async () => {
+      await getGitBack();
+      await openAgain();
+      await expectNoQuestion();
+      await expect(parts.chosen).toHaveText("Worktree");
+    });
+
+    await test.step("another folder without Git is a plain start, and this one asks again", async () => {
+      await parts.folder.selectOption({ label: "papers" });
+      await expectNoQuestion();
+      await expect(parts.worktree).toHaveCount(0);
+      await loseGit();
+      await openAgain();
+      await expectNoQuestion();
+      await parts.folder.selectOption({ label: "site" });
+      await expectQuestion();
+    });
+
+    await test.step("Local is the person's own answer", async () => {
+      await parts.local.click();
+      await expectNoQuestion();
+      await expect(parts.worktree).toHaveCount(0);
+      await parts.start.click();
+      await expect(window.getByTestId("composer")).toBeVisible({ timeout: 15_000 });
+      const { workspaces, selectedWorkspaceId } = await getDesktopState(window);
+      expect(basename(selectedWorkspaceId)).toBe("site");
+      expect(workspaces).toHaveLength(2);
+    });
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a message taken to another folder without Git starts there plainly, also after a restart", async () => {
+  test.setTimeout(90_000);
+  const [site, papers] = [await makeGitWorkspace("site"), await makeWorkspace("papers")];
+  const open = await mac([site, papers]);
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    let parts = partsOf(window);
+    await openNewThread(window);
+    await parts.folder.selectOption({ label: "site" });
+    await parts.worktree.click();
+    await parts.box.fill("Sort these");
+    await parts.folder.selectOption({ label: "papers" });
+    await harness.close();
+
+    harness = await open();
+    window = await harness.firstWindow();
+    parts = partsOf(window);
+    await expect(parts.box).toHaveValue("Sort these");
+    await expect(parts.folder.locator("option:checked")).toHaveText("papers");
+    await expect(parts.worktree).toHaveCount(0);
+    await expect(parts.problem).toHaveCount(0);
+    await parts.start.click();
+    await expect(window.getByTestId("composer")).toBeVisible({ timeout: 15_000 });
+    const { workspaces, selectedWorkspaceId } = await getDesktopState(window);
+    expect(basename(selectedWorkspaceId)).toBe("papers");
+    expect(workspaces).toHaveLength(2);
   } finally {
     await harness.close();
   }
