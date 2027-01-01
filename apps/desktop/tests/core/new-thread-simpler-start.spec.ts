@@ -362,7 +362,9 @@ test("with Freefall the screen is an example only while it acts there and the le
     window = await harness.firstWindow();
     await openNewThread(window);
     await expect
-      .poll(async () => (await window.evaluate(() => window.piApp!.getScreenSetup()))?.mode)
+      .poll(
+        async () => (await window.evaluate(() => globalThis.window.piApp!.getScreenSetup()))?.mode,
+      )
       .toBe("dry-run");
     await comeBack(harness);
     await expect(partsOf(window).examples).toHaveText([ASK, FILES, COMMAND]);

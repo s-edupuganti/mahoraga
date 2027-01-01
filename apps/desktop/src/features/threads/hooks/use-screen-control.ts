@@ -31,33 +31,35 @@ export function useScreenControl(wanted: boolean): boolean {
     let looking = false;
     let lookAgain = false;
     let timer: number | undefined;
-    const look = async (wait = 250): Promise<void> => {
+    const look = (wait = 250) => {
       window.clearTimeout(timer);
       if (looking) {
         lookAgain = true;
         return;
       }
       looking = true;
-      const answer = await canWorkTheScreen(api).catch((error: unknown) => {
+      const finish = (answer: boolean | undefined) => {
+        looking = false;
+        if (!live) return;
+        setWorks(answer === true);
+        if (lookAgain) {
+          lookAgain = false;
+          look();
+        } else if (answer === undefined && wait <= LONGEST_WAIT_MS) {
+          timer = window.setTimeout(() => look(wait * 2), wait);
+        }
+      };
+      canWorkTheScreen(api).then(finish, (error: unknown) => {
         console.error("[renderer] reading the screen's state failed", error);
-        return false;
+        finish(false);
       });
-      looking = false;
-      if (!live) return;
-      setWorks(answer === true);
-      if (lookAgain) {
-        lookAgain = false;
-        void look();
-      } else if (answer === undefined && wait <= LONGEST_WAIT_MS) {
-        timer = window.setTimeout(() => void look(wait * 2), wait);
-      }
     };
     const stopListening = [
-      api.onWindowFocused(() => void look()),
+      api.onWindowFocused(() => look()),
       // Setup lies over this page, and tells of its end this way.
-      api.usesBuiltInScreen ? undefined : api.onStateChanged(() => void look()),
+      api.usesBuiltInScreen ? undefined : api.onStateChanged(() => look()),
     ];
-    void look();
+    look();
     return () => {
       live = false;
       window.clearTimeout(timer);

@@ -1500,7 +1500,11 @@ export class DesktopAppStore {
       this.markSelectedSessionViewedIfVisible();
     }
     // Nothing waits for it: a folder can be on a disk that does not answer.
-    if (activeView === "new-thread") void this.lookForGitAgain();
+    if (activeView === "new-thread") {
+      this.lookForGitAgain().catch((error: unknown) => {
+        console.error("[app-store] looking for Git failed", error);
+      });
+    }
     // A page opens also on a full disk. What is written there tells when it is not saved.
     await this.persistUiState().catch((error: unknown) => {
       console.error("[app-store] persistUiState failed", error);
