@@ -610,7 +610,7 @@ export async function seedAgentDir(
   const {
     withOpenAiAuth = true,
     withDefaultModel = true,
-    enabledModels = ["openai/gpt-5", "openai/gpt-4o"],
+    enabledModels = ["openai/gpt-5.4", "openai/gpt-4o"],
   } = options;
   await mkdir(agentDir, { recursive: true });
   await writeFile(
@@ -630,7 +630,7 @@ export async function seedAgentDir(
     join(agentDir, "settings.json"),
     `${JSON.stringify(
       {
-        ...(withDefaultModel ? { defaultProvider: "openai", defaultModel: "gpt-5" } : {}),
+        ...(withDefaultModel ? { defaultProvider: "openai", defaultModel: "gpt-5.4" } : {}),
         defaultThinkingLevel: "medium",
         enabledModels,
       },
