@@ -4,11 +4,14 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   createNamedThread,
+  desktopShortcut,
+  getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
   selectSidePanel,
   spawnDesktopProcess,
+  writeProjectExtension,
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { runs } from "../helpers/stand-in-screen-driver";
@@ -298,5 +301,198 @@ test("a shell in the terminal that does not go when it is told to is ended", asy
     await app.close();
     const left = await pid();
     if (left && runs(left)) process.kill(left, "SIGKILL");
+  }
+});
+
+for (const kind of ["exception", "rejection"] as const) {
+  test(`an extension ${kind} on load leaves the thread and Settings usable`, async () => {
+    const userDataDir = await makeUserDataDir();
+    const workspace = await makeWorkspace("broken-extension");
+    await writeProjectExtension(
+      workspace,
+      "broken.ts",
+      `
+      export default function broken() {
+        setTimeout(function extensionTimer() {
+          const error = new Error("extension ${kind} token=abc-secret-of-the-test");
+          if (${kind === "exception"}) throw error;
+          Promise.reject(error);
+        }, 0);
+      }`,
+    );
+    const app = await launchDesktop(userDataDir, {
+      initialWorkspaces: [workspace],
+      testMode: "background",
+      scrubProviderEnv: true,
+      preload: await beforeApp(
+        userDataDir,
+        `
+        const { dialog } = require("electron");
+        dialog.showErrorBox = dialog.showMessageBox = () => {
+          require("node:fs").writeFileSync(${JSON.stringify(join(userDataDir, "unexpected-dialog"))}, "shown");
+        };`,
+      ),
+    });
+    try {
+      const window = await app.firstWindow();
+      await createNamedThread(window, "Still usable");
+      const origin = kind === "exception" ? "uncaughtException" : "promise";
+      await expect
+        .poll(() => logOf(userDataDir))
+        .toContain(`origin=${origin} error="Error: extension ${kind} token=[removed]`);
+      await window.getByTestId("composer").fill("Still writing");
+      await expect(window.getByTestId("composer")).toHaveValue("Still writing");
+      await window.keyboard.press(desktopShortcut(","));
+      await expect(window.getByTestId("settings-surface")).toBeVisible();
+      expect(await readdir(userDataDir)).not.toContain("unexpected-dialog");
+      const log = await logOf(userDataDir);
+      expect(log).not.toContain("abc-secret");
+      expect(log).not.toContain("app.quit-asked");
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+for (const choice of ["keep", "close", "fail"] as const) {
+  test(`a main exception saves before the person's choice (${choice}) and asks only once`, async () => {
+    const userDataDir = await makeUserDataDir();
+    const options = {
+      initialWorkspaces: [await makeWorkspace("main-error")],
+      testMode: "background",
+    } as const;
+    const notices = join(userDataDir, "notices");
+    let app = await launchDesktop(userDataDir, {
+      ...options,
+      preload: await beforeApp(
+        userDataDir,
+        `
+        const { dialog } = require("electron");
+        const record = value => require("node:fs").appendFileSync(${JSON.stringify(notices)}, value + "\\n");
+        dialog.showErrorBox = () => record("technical dialog");
+        dialog.showMessageBox = (parent, options) => {
+          record([options.message, ...options.buttons].join("|"));
+          if (${choice === "fail"}) throw new Error("sheet failed");
+          return new Promise(resolve => app.once("answer-sheet", () => resolve({ response: ${choice === "close" ? 0 : 1} })));
+        };`,
+      ),
+    });
+    try {
+      const window = await app.firstWindow();
+      await createNamedThread(window, "Interrupted thread");
+      // Only an explicit request from main can save this edit.
+      await window.clock.install();
+      await window.clock.pauseAt(Date.now() + 1_000);
+      await window.getByTestId("composer").fill("Keep this draft");
+      expect((await getDesktopState(window)).composerDraft).toBe("");
+      const child = app.electronApp.process();
+      let output = "";
+      child.stderr?.on("data", (chunk: Buffer) => {
+        output += chunk.toString();
+      });
+      const fail = (message: string) =>
+        app.electronApp.evaluate(({ BrowserWindow }, text) => {
+          // Both dialog methods are stubbed. The window itself stays hidden.
+          const [parent] = BrowserWindow.getAllWindows();
+          if (!parent) throw new Error("Missing test window");
+          parent.isVisible = () => true;
+          setImmediate(function failInMain() {
+            throw new Error(text);
+          });
+        }, message);
+      await fail("test failure token=abc-secret-of-the-test");
+      const expected =
+        "Mahoraga ran into a problem and may need to close.|Close Mahoraga|Keep it open\n";
+      await expect.poll(() => readFile(notices, "utf8").catch(() => "")).toBe(expected);
+      await expect
+        .poll(async () => (await getDesktopState(window)).composerDraft)
+        .toBe("Keep this draft");
+      await expect
+        .poll(() => readFile(join(userDataDir, "ui-state.json"), "utf8").catch(() => ""))
+        .toContain("Keep this draft");
+      await fail("while waiting");
+      await expect.poll(() => logOf(userDataDir)).toContain("while waiting");
+      if (choice === "fail") {
+        expect(await logOf(userDataDir)).toContain("sheet failed");
+      } else {
+        await app.electronApp.evaluate(({ app }) => {
+          app.emit("answer-sheet");
+        });
+      }
+      if (choice === "close") {
+        await expect
+          .poll(() => child.exitCode ?? child.signalCode, { timeout: 15000 })
+          .not.toBeNull();
+        const log = await logOf(userDataDir);
+        expect(log.match(/app\.quit-asked/g)).toHaveLength(1);
+        expect(log).toMatch(new RegExp(ENDED));
+        app = await launchDesktop(userDataDir, options);
+        await expect((await app.firstWindow()).getByTestId("composer")).toHaveValue(
+          "Keep this draft",
+        );
+      } else {
+        await fail("after the choice");
+        await expect.poll(() => logOf(userDataDir)).toContain("after the choice");
+        expect(await logOf(userDataDir)).not.toContain("app.quit-asked");
+        await window.getByTestId("composer").fill("Kept working");
+        await expect(window.getByTestId("composer")).toHaveValue("Kept working");
+      }
+      const log = await logOf(userDataDir);
+      expect(log).toContain("failInMain");
+      expect(output).toContain("test failure token=[removed]");
+      expect(output).not.toContain("abc-secret");
+      expect(log).not.toContain("abc-secret");
+      expect(await readFile(notices, "utf8")).toBe(expected);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test("a main process diagnostic pipe can close without interrupting the thread", async () => {
+  const userDataDir = await makeUserDataDir();
+  const app = await launchDesktop(userDataDir, {
+    initialWorkspaces: [await makeWorkspace("closed-pipe")],
+    testMode: "background",
+    preload: await beforeApp(userDataDir, 'require("electron").dialog.showErrorBox = () => {};'),
+  });
+  try {
+    const window = await app.firstWindow();
+    await app.electronApp.evaluate(() => {
+      process.stderr.emit("error", Object.assign(new Error("closed output"), { code: "EPIPE" }));
+    });
+    expect(await logOf(userDataDir)).toContain("from=main origin=stderr");
+    await createNamedThread(window, "Still here");
+    await window.getByTestId("composer").fill("Still writing");
+    await expect(window.getByTestId("composer")).toHaveValue("Still writing");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a main exception before readiness ends a hidden launch without a dialog", async () => {
+  const userDataDir = await makeUserDataDir();
+  const app = await spawnDesktopProcess(userDataDir, {
+    testMode: "background",
+    preload: await beforeApp(
+      userDataDir,
+      `
+      const { dialog } = require("electron");
+      dialog.showErrorBox = () => require("node:fs").writeFileSync(${JSON.stringify(join(userDataDir, "unexpected-dialog"))}, "shown");
+      const ready = app.whenReady.bind(app);
+      app.whenReady = () => {
+        if (process.listenerCount("uncaughtException") > 1 && !app.isReady()) {
+          process.emit("uncaughtException", new Error("early test failure"), "uncaughtException");
+        }
+        return ready();
+      };`,
+    ),
+  });
+  try {
+    await expect.poll(() => app.exitCode ?? app.signalCode).toBe(1);
+    expect(await logOf(userDataDir)).toContain("early test failure");
+    expect(await readdir(userDataDir)).not.toContain("unexpected-dialog");
+  } finally {
+    app.kill("SIGKILL");
   }
 });

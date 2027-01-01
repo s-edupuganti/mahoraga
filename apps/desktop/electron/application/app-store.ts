@@ -181,10 +181,7 @@ import {
   readScheduledTasksFile,
   writeScheduledTasksFile,
 } from "../scheduled-tasks/scheduled-task-store";
-import {
-  isSessionActivelyViewed,
-  isSessionVisibleInWindow,
-} from "../conversation/session-visibility";
+import { isSessionShownNow, isSessionVisibleInWindow } from "../conversation/session-visibility";
 
 type StateListener = (state: DesktopAppState) => void;
 type SelectedTranscriptListener = (payload: SelectedTranscriptRecord | null) => void;
@@ -197,6 +194,8 @@ export interface DesktopAppStoreOptions {
   readonly initialWorkspacePaths: readonly string[];
   readonly permissionLevelOverride?: PermissionLevel;
   readonly getWindow?: () => BrowserWindow | null;
+  /** Whether a person can see this thread in any window, also in one without the focus. */
+  readonly isSessionShown?: (sessionRef: SessionRef) => boolean;
   /** More than one is open. */
   readonly hasOtherWindows?: () => boolean;
   readonly activity?: Pick<ActivityLog, "sessionEvent" | "questionAnswered">;
@@ -304,6 +303,7 @@ export class DesktopAppStore {
   private readonly reportedCompatibilityIssuesBySession = new Map<string, Set<string>>();
   private readonly initialWorkspacePaths: readonly string[];
   private readonly getWindow: () => BrowserWindow | null;
+  private readonly isSessionShown: (sessionRef: SessionRef) => boolean;
   private readonly activity: DesktopAppStoreOptions["activity"];
   private composerDraftSyncTarget: SessionRef | undefined;
   private composerDraftProjectionNonce = 0;
@@ -373,6 +373,7 @@ export class DesktopAppStore {
     this.initialWorkspacePaths = options.initialWorkspacePaths;
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
     this.getWindow = options.getWindow ?? (() => null);
+    this.isSessionShown = options.isSessionShown ?? (() => false);
     this.activity = options.activity;
 
     this.conversationOwner = createConversationOwner({
@@ -3778,6 +3779,24 @@ export class DesktopAppStore {
 
       const status = statusForEvent(event);
       if (status) this.sessionState.statusBySession.set(key, status);
+      const { lastViewedAtBySession, runningSinceBySession } = this.sessionState;
+      const viewedAt = lastViewedAtBySession.get(key);
+      const runningSince = runningSinceBySession.get(key);
+      if (status === "running" && !viewedAt) {
+        // What a thread held before it first worked here is no news, as in one from the terminal.
+        // What comes from then on is, also when no window has shown the thread yet.
+        lastViewedAtBySession.set(key, knownSession?.updatedAt ?? event.timestamp);
+      } else if (
+        (event.type === "runCompleted" || event.type === "runFailed") &&
+        viewedAt &&
+        runningSince &&
+        runningSince < viewedAt &&
+        !isSessionShownNow(this.state, event.sessionRef, this.isSessionShown)
+      ) {
+        // To have seen it begin is not to have seen it. After a restart the time of an answer is when
+        // it was asked for, so the view counts from before that.
+        lastViewedAtBySession.set(key, runningSince);
+      }
       switch (event.type) {
         case "assistantDelta":
           appendAssistantDelta(
@@ -3870,7 +3889,7 @@ export class DesktopAppStore {
       if (event.type === "toolFinished") {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
       }
-      this.markSessionViewedIfActivelyViewed(event.sessionRef);
+      this.markSessionViewedIfShown(event.sessionRef);
       this.state = this.syncDerivedSessionState(this.state, event.sessionRef);
       // Defer derived orchestration work as well as IPC. Otherwise token events
       // still rescan parent evidence before the publisher coalesces them.
@@ -4816,13 +4835,11 @@ export class DesktopAppStore {
     return this.markSessionViewed(sessionRef);
   }
 
-  private markSessionViewedIfActivelyViewed(sessionRef: SessionRef): boolean {
-    const active = isSessionActivelyViewed(this.state, sessionRef, this.getWindow());
-    if (!active) {
-      return false;
-    }
-
-    return this.markSessionViewed(sessionRef);
+  private markSessionViewedIfShown(sessionRef: SessionRef): boolean {
+    return (
+      isSessionShownNow(this.state, sessionRef, this.isSessionShown) &&
+      this.markSessionViewed(sessionRef)
+    );
   }
 
   private markSessionViewed(

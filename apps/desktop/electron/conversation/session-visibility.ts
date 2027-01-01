@@ -26,6 +26,19 @@ export function isSessionActivelyViewed(
   return window.isFocused();
 }
 
+/** Whether any window shows it, with or without the focus. Then what comes in it is seen. */
+export function isSessionShownNow(
+  state:
+    Pick<DesktopAppState, "activeView" | "selectedWorkspaceId" | "selectedSessionId"> | undefined,
+  sessionRef: SessionRef,
+  isShown: (sessionRef: SessionRef) => boolean,
+): boolean {
+  const override = sessionVisibilityOverride();
+  return override
+    ? override === "active" && isSelectedSession(state, sessionRef)
+    : isShown(sessionRef);
+}
+
 export function isSessionVisibleInWindow(
   state:
     Pick<DesktopAppState, "activeView" | "selectedWorkspaceId" | "selectedSessionId"> | undefined,
