@@ -12,6 +12,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
+import { openPiSettings } from "./pi-settings.js";
 
 export interface SideSessionOptions {
   readonly cwd: string;
@@ -51,6 +52,7 @@ export const startSideSession: StartSideSession = async (options) => {
     modelRuntime,
     resourceLoader: onlyPrompt(options.systemPrompt),
     settingsManager: SettingsManager.inMemory({
+      cacheWarming: openPiSettings(cwd, agentDir).getCacheWarmingMode(),
       compaction: { enabled: false },
       retry: { enabled: maxRetries > 0, maxRetries },
     }),
