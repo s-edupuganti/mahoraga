@@ -89,7 +89,8 @@ const sent = ({ body: { system, tools, messages } }: Asked) =>
     ),
   );
 
-await test("Opus 5.6 is sent what it was sent before, also after a repeated step ID and a crash", async (t) => {
+/** With `isOlder`, the thread is from before a step got an ID of its own when it is saved. */
+async function goOnAfterCrash(t: TestContext, isOlder: boolean) {
   const { asked, baseUrl } = await startService(t, [
     { id: "again", command: "echo one" },
     { id: "again", command: "echo two" },
@@ -122,9 +123,13 @@ await test("Opus 5.6 is sent what it was sent before, also after a repeated step
 
   // As if the app had gone while the last step ran.
   const lines = (await readFile(file, "utf8")).split("\n");
-  const lastStep = lines.findLastIndex((line) => line.includes("echo three"));
-  await writeFile(file, `${lines.slice(0, lastStep + 1).join("\n")}\n`);
-  const untilCrash = asked.slice(0, 4);
+  const lastStep = lines.findIndex((line) => line.includes("echo three"));
+  const own = /"id":"([^"]+)","name":"bash","arguments":{"command":"echo two"/.exec(
+    lines.join("\n"),
+  );
+  assert.ok(own?.[1] && own[1] !== "again");
+  const saved = `${lines.slice(0, lastStep + 1).join("\n")}\n`;
+  await writeFile(file, isOlder ? saved.replaceAll(`"${own[1]}"`, '"again"') : saved);
 
   const after = start();
   t.after(() => after.closeSession(ref));
@@ -132,19 +137,30 @@ await test("Opus 5.6 is sent what it was sent before, also after a repeated step
   await after.sendUserMessage(ref, { text: "Three" });
   await after.sendUserMessage(ref, { text: "Four" });
 
-  const requests = [...untilCrash, ...asked.slice(5)];
-  assert.equal(requests.length, 7);
+  const requests = [...(isOlder ? [] : asked.slice(0, 4)), ...asked.slice(5)];
   for (const [index, request] of requests.entries()) {
     const earlier = requests[index - 1];
     if (earlier) assert.deepEqual(sent(request).slice(0, sent(earlier).length), sent(earlier));
-    // For what does change, such as older pictures of the screen that leave: without this the
-    // service refuses the whole request.
-    assert.partialDeepStrictEqual(request.body.thinking, {
-      block_binding: { prefix_mismatch_behavior: "drop_block" },
-    });
-    assert.match(request.betas, /thinking-binding-controls-2026-08-01/);
   }
   const all = JSON.stringify(requests.at(-1)?.body.messages);
   for (const number of [1, 2, 3, 4]) assert.ok(all.includes(`signed ${number}`));
   assert.match(all, /it is not known whether it ran/);
+  return requests;
+}
+
+await test("Opus 5.6 is sent what it was sent before, also after a repeated step ID and a crash", async (t) => {
+  const requests = await goOnAfterCrash(t, false);
+  assert.equal(requests.length, 7);
+  // For what does change, such as older pictures of the screen that leave: without this the service
+  // refuses the whole request.
+  for (const { body, betas } of requests) {
+    assert.partialDeepStrictEqual(body.thinking, {
+      block_binding: { prefix_mismatch_behavior: "drop_block" },
+    });
+    assert.match(betas, /thinking-binding-controls-2026-08-01/);
+  }
+});
+
+await test("nor does a request change one of before in an older thread whose steps share an ID", async (t) => {
+  assert.equal((await goOnAfterCrash(t, true)).length, 3);
 });

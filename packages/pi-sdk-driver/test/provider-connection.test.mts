@@ -115,8 +115,8 @@ await test("signing in to Google's AI Ultra plan is left to Pi, for which Google
     onAuth: () => assert.fail("no sign-in page may open"),
     onPrompt: () => assert.fail("no code may be asked for"),
   };
-  await assert.rejects(supervisor.login(workspace, "google-ai-ultra", callbacks), /not allowed/);
   const { providers } = await supervisor.getRuntimeSnapshot(workspace);
   const plan = providers.find((provider) => provider.id === "google-ai-ultra");
   assert.equal(plan?.oauthSupported, false);
+  await assert.rejects(supervisor.login(workspace, "google-ai-ultra", callbacks), /not allowed/);
 });
