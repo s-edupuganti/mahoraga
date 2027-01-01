@@ -25,7 +25,7 @@ function nameWords(toolName: string): readonly string[] {
  *
  * For the tools of MCP servers and extensions this is a tripwire, not a wall: nobody can tell for
  * sure what they do, so it goes by their maker's hint and the words in their name. Screen steps are
- * left out because Freefall asks before it sends, deletes or pays.
+ * left out: the level decides about them.
  */
 export function everyTimeReason(
   toolName: string,

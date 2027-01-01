@@ -48,7 +48,7 @@ import {
   screenReply,
 } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
-import { handOverGuide, screenGuide } from "./screen-guide";
+import { handOverGuide, screenGuide, wholeGuideWithTools } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import { screenHelperServers } from "./screen-helper-servers";
@@ -381,6 +381,7 @@ export function createMahoragaExtension(options: {
           : screenGuide(level, names);
       if (guide) systemPromptOptions.sections.screen = guide;
     });
+    pi.on("context_with_system", ({ messages }) => ({ messages: wholeGuideWithTools(messages) }));
     // A changed choice counts from the very next request.
     if (screenWork) {
       pi.on("turn_end", (_event, ctx) => {
