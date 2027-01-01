@@ -65,13 +65,14 @@ test("the names of a real window follow its rows when they get other numbers", (
 const WINDOW = { pid: 9, window_id: 7 };
 const head = (id: string, elements: number) =>
   `window_id=7 pid=9 size=10x10 elements=${elements} walk_ms=1 snapshot_id=${id} ui_tree_revision=1`;
-const full = (...rows: readonly string[]): Seen => [
+const listed = (elements: number, ...rows: readonly string[]): Seen => [
   "get_window_state",
   WINDOW,
   [
-    `${head("s1", rows.length)}\nelement_token for row [N] = s1:N (row [1] is "s1:1")\n\n${rows.join("\n")}`,
+    `${head("s1", elements)}\nelement_token for row [N] = s1:N (row [1] is "s1:1")\n\n${rows.join("\n")}`,
   ],
 ];
+const full = (...rows: readonly string[]) => listed(rows.length, ...rows);
 const changes = (elements: number, counts: string, ...rows: readonly string[]): Seen => [
   "get_window_state",
   { ...WINDOW, since: "latest" },
@@ -95,7 +96,7 @@ test("rows that change, come and go between moved ones keep their own names", ()
         "reindexed: [1-1] -> [2-2]",
       ),
     ),
-  ).toEqual(["W", "New", "A", "B2", "D", "E", undefined]);
+  ).toEqual(["W", "New", "A", undefined, "D", "E", undefined]);
   expect(
     namesOf(
       full(...ROWS),
@@ -110,7 +111,7 @@ test("rows that change, come and go between moved ones keep their own names", ()
         "reindexed: [4-4] -> [5-5]",
       ),
     ),
-  ).toEqual(["W", "New", "A", "B", "Other", "D", undefined]);
+  ).toEqual(["W", "New", "A", "B", undefined, "D", undefined]);
 });
 
 test("a renumbering that does not add up leaves every name unknown", () => {
@@ -169,5 +170,117 @@ test("a text on the screen that looks like a renumbering or a row moves no name"
   ).toEqual(["W", "B", undefined, "D", "E"]);
   expect(
     namesOf(full(...ROWS, `- ${text(fake, tail)}`), changes(5, one, '- [1] AXButton "A"', fake)),
+  ).toEqual([..."WBCDE", undefined, undefined]);
+});
+
+const IMITATING = ['- AXTextArea = "x', '- AXButton "Cancel"', '- y"'];
+
+test("a text line that changes into a row does not name the real row", () => {
+  expect(
+    namesOf(
+      listed(6, ...ROWS, ...IMITATING),
+      changes(6, "0 added, 1 changed, 0 removed", '~ [2] AXButton "Cancel"'),
+    ),
+  ).toEqual(["W", "A", undefined, "C", "D", "E", undefined]);
+});
+
+test("a text line that has a number and changes its label does not name the real row", () => {
+  expect(
+    namesOf(
+      listed(6, ...ROWS, ...IMITATING),
+      changes(6, "1 added, 0 changed, 1 removed", '+ [2] AXButton "OK"', '- [2] AXButton "Cancel"'),
+    ),
+  ).toEqual(["W", "A", undefined, "C", "D", "E", undefined]);
+});
+
+test("a text line with a number that goes away and comes back names nothing", () => {
+  const gone = changes(6, "0 added, 0 changed, 1 removed", '- [2] AXButton "Cancel"');
+  const [tool, input, [back = ""]] = changes(
+    6,
+    "1 added, 0 changed, 0 removed",
+    '+ [2] AXButton "OK"',
+  );
+  const later: Seen = [tool, input, [back.replaceAll("s2", "s3").replaceAll("s1", "s2")]];
+  const read = listed(6, ...ROWS, ...IMITATING);
+  expect(namesOf(read, gone)).toEqual(UNKNOWN);
+  const rows = [0, 1, 2, 3, 4, 5, 6];
+  expect(Object.values(table(namesAfter(read, gone, later), "s3", rows))).toEqual(UNKNOWN);
+});
+
+test("a row whose value changes keeps its name", () => {
+  expect(
+    namesOf(
+      full('- [0] AXWindow "W"', '- [1] AXButton "A"', '- [2] AXTextField "Name" = "old"'),
+      changes(3, "0 added, 1 changed, 0 removed", '~ [2] AXTextField "Name" = "new"'),
+    ).slice(0, 3),
+  ).toEqual(["W", "A", "Name"]);
+});
+
+test("a changed row with another name or role is not named, and its neighbours are", () => {
+  for (const row of ['AXButton "B2"', 'AXLink "B"', 'AXButton "B', "AXButton"]) {
+    expect(
+      namesOf(full(...ROWS), changes(6, "0 added, 1 changed, 0 removed", `~ [2] ${row}`)),
+      row,
+    ).toEqual(["W", "A", undefined, "C", "D", "E", undefined]);
+  }
+});
+
+test("a row in the place of a removed one is not named, an inserted or appended one is", () => {
+  const added = "1 added, 0 changed, 0 removed";
+  const replaced = "1 added, 0 changed, 1 removed";
+  for (const [later, names] of [
+    [
+      changes(6, replaced, '+ [3] AXButton "New"', '- [3] AXButton "C"'),
+      ["W", "A", "B", undefined, "D", "E", undefined],
+    ],
+    [
+      changes(6, replaced, '+ [5] AXButton "New"', '- [5] AXButton "E"'),
+      ["W", "A", "B", "C", "D", undefined, undefined],
+    ],
+    [
+      changes(7, added, '+ [3] AXButton "New"', "reindexed: [3-5] -> [4-6]"),
+      ["W", "A", "B", "New", "C", "D", "E"],
+    ],
+    [changes(7, added, '+ [6] AXButton "New"'), ["W", "A", "B", "C", "D", "E", "New"]],
+  ] as const) {
+    expect(namesOf(full(...ROWS), later), later[2][0]).toEqual(names);
+  }
+});
+
+test("a difference without a renumbering that does not add up leaves every name unknown", () => {
+  for (const odd of [
+    changes(6, "1 added, 0 changed, 0 removed", '+ [6] AXButton "New"'),
+    changes(6, "0 added, 0 changed, 1 removed", '- [5] AXButton "E"'),
+    changes(7, "0 added, 1 changed, 0 removed", '~ [5] AXButton "E"'),
+    changes(5, "0 added, 0 changed, 1 removed", '- [1] AXButton "A"'),
+  ]) {
+    expect(namesOf(full(...ROWS), odd), odd[2][0]).toEqual(UNKNOWN);
+  }
+});
+
+test("a line like a row past the last one leaves the real names and the next difference usable", () => {
+  const read = listed(
+    6,
+    ...ROWS,
+    '- AXTextArea = "x',
+    '- [6] AXButton "Six"',
+    '- [20] AXButton "F"',
+  );
+  const names = namesAfter(read);
+  expect(Object.values(table(names, "s1", [0, 1, 2, 3, 4, 5, 6, 20]))).toEqual([
+    ..."WABCDE",
+    undefined,
+    undefined,
+  ]);
+  expect(
+    namesOf(
+      read,
+      changes(
+        5,
+        "0 added, 0 changed, 1 removed",
+        '- [1] AXButton "A"',
+        "reindexed: [2-5] -> [1-4]",
+      ),
+    ),
   ).toEqual([..."WBCDE", undefined, undefined]);
 });

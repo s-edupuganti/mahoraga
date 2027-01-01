@@ -18,7 +18,7 @@ import {
 interface Snapshot {
   readonly id: string;
   readonly pid: number;
-  readonly rows: ReadonlyMap<number, ScreenElement | undefined>;
+  readonly rows: ReadonlyMap<number, ScreenElement | null | undefined>;
 }
 
 interface ToolResult {
@@ -40,12 +40,14 @@ function keep<Key, Value>(map: Map<Key, Value>, key: Key, value: Value, limit: n
   if (map.size > limit && oldest !== undefined) map.delete(oldest);
 }
 
-function elementRows(text: string): Snapshot["rows"] {
-  const rows = new Map<number, ScreenElement | undefined>();
+// Text on the screen can hold a line like a row, so a number that stands for two is null: not
+// named, and not known to be gone when one of the two goes.
+function elementRows(text: string, elements: number): Snapshot["rows"] {
+  const rows = new Map<number, ScreenElement | null | undefined>();
   for (const line of text.split("\n")) {
     const element = readElementRow(line);
-    if (!element) continue;
-    if (rows.has(element.row)) rows.set(element.row, undefined);
+    if (!element || element.row >= elements) continue;
+    if (rows.has(element.row)) rows.set(element.row, null);
     else if (rows.size < MAX_ROWS) rows.set(element.row, element);
   }
   return rows;
@@ -57,26 +59,33 @@ function renumbered(
   changed: readonly number[],
   removed: readonly number[],
   elements: number,
-): { readonly rows: Map<number, ScreenElement | undefined>; readonly said: string } | undefined {
+):
+  | { readonly rows: Map<number, ScreenElement | null | undefined>; readonly said: string }
+  | undefined {
   const coming = new Set(added);
   const going = new Set(removed);
   const redrawn = new Set(changed);
-  if (coming.size + redrawn.size + going.size < added.length + changed.length + removed.length) {
-    return undefined;
-  }
-  if (removed.some((row) => base.get(row) === undefined)) return undefined;
+  const shown = [...added, ...changed];
+  if (new Set(shown).size + going.size < shown.length + removed.length) return undefined;
+  if (removed.some((row) => !base.has(row) || base.get(row) === null)) return undefined;
   if (base.size - going.size + coming.size !== elements) return undefined;
-  if (added.some((row) => row >= elements)) return undefined;
-  const rows = new Map<number, ScreenElement | undefined>();
+  if (shown.some((row) => row >= elements)) return undefined;
+  const rows = new Map<number, ScreenElement | null | undefined>();
   const ranges: { first: number; last: number; by: number }[] = [];
   let range: (typeof ranges)[number] | undefined;
   let next = 0;
+  let replacing = false;
+  const passAdded = () => {
+    for (; coming.has(next); next++) if (replacing) rows.set(next, undefined);
+    replacing = false;
+  };
   for (const [old, element] of [...base].sort(([one], [other]) => one - other)) {
     if (going.has(old)) {
       range = undefined;
+      replacing = true;
       continue;
     }
-    while (coming.has(next)) next++;
+    passAdded();
     const by = next - old;
     if (range?.by !== by) range = undefined;
     if (by !== 0 && !redrawn.has(next)) {
@@ -85,11 +94,16 @@ function renumbered(
     }
     rows.set(next++, element);
   }
-  if (changed.some((row) => !rows.has(row))) return undefined;
+  passAdded();
   const said = ranges.map(
     ({ first, last, by }) => `reindexed: [${first}-${last}] -> [${first + by}-${last + by}]`,
   );
   return { rows, said: said.join("\n") };
+}
+
+function sameName(one: ScreenElement, other: ScreenElement | undefined): boolean {
+  if (!other || one.unreadable || other.unreadable) return false;
+  return one.role === other.role && one.name === other.name;
 }
 
 function changedRows(
@@ -113,45 +127,31 @@ function changedRows(
   if ([added, changed, removed].some((found, index) => found.length !== Number(counts[index]))) {
     return undefined;
   }
-  const rowOf = (line: string) => {
-    const [, row] = /^. \[(\d+)\]/.exec(line) ?? [];
-    return row === undefined ? undefined : Number(row);
-  };
+  const numbered = (found: readonly string[]) =>
+    found.flatMap((line) => {
+      const [, row] = /^. \[(\d+)\]/.exec(line) ?? [];
+      const element = readElementRow(line.replace(/^./, "-"));
+      return row === undefined ? [] : [{ row: Number(row), element }];
+    });
+  const [coming, redrawn, going] = [added, changed, removed].map(numbered);
+  if (!coming || !redrawn || !going) return undefined;
+  const numbers = (found: typeof coming) => found.map(({ row }) => row);
+  const moved = renumbered(base.rows, numbers(coming), numbers(redrawn), numbers(going), elements);
   const reindexed = lines.findIndex((line) => /^\s*reindexed:/.test(line));
-  let rows = new Map(base.rows);
-  if (reindexed >= 0) {
-    const numbers = (found: readonly string[]) =>
-      found.map(rowOf).filter((row) => row !== undefined);
-    const moved = renumbered(
-      base.rows,
-      numbers(added),
-      numbers(changed),
-      numbers(removed),
-      elements,
-    );
-    const said = lines
-      .slice(reindexed)
-      .join("\n")
-      .replace(/\s*(?:\nInvalidated snapshots [^\n:]*: their element_tokens are stale\.)?\s*$/, "");
-    const only = reindexed === added.length + changed.length + removed.length;
-    if (!moved || !only || said !== moved.said) return undefined;
-    rows = moved.rows;
+  const said = lines
+    .slice(reindexed)
+    .join("\n")
+    .replace(/\s*(?:\nInvalidated snapshots [^\n:]*: their element_tokens are stale\.)?\s*$/, "");
+  const only = reindexed === added.length + changed.length + removed.length;
+  if (!moved || (reindexed < 0 ? moved.said !== "" : !only || said !== moved.said)) {
+    return undefined;
   }
-  // Text on the screen can hold a line like a row, so a number that stands for two is not named.
-  const unsure = (row: number) => rows.has(row) && rows.get(row) === undefined;
-  if (reindexed < 0) {
-    for (const row of removed.map(rowOf)) if (row !== undefined && !unsure(row)) rows.delete(row);
+  const { rows } = moved;
+  for (const { row, element } of redrawn) {
+    const known = rows.get(row);
+    if (known && !sameName(known, element)) rows.set(row, undefined);
   }
-  const seen = new Set<number>();
-  const name = (line: string, taken: (row: number) => boolean) => {
-    const row = rowOf(line);
-    if (row === undefined) return;
-    const element = readElementRow(line.replace(/^./, "-"));
-    rows.set(row, seen.has(row) || taken(row) ? undefined : element);
-    seen.add(row);
-  };
-  for (const line of changed) name(line, unsure);
-  for (const line of added) name(line, (row) => rows.has(row));
+  for (const { row, element } of coming) if (!rows.has(row)) rows.set(row, element);
   return rows.size > MAX_ROWS ? undefined : rows;
 }
 
@@ -230,12 +230,13 @@ export function createScreenNames(): ScreenNames & {
     const changes = /^(?:no change )?since /.test(body);
     const afterSince = body.replace(/^since=.*; full read follows\.\n/, "");
     const whole = wholeRead || afterSince.startsWith(`element_token for row [N] = ${id}:N`);
+    const elements = Number(/^[^\n]* elements=(\d+) /.exec(text)?.[1]);
     const read = changes
       ? base?.pid === Number(pid)
-        ? changedRows(body, id, base, Number(/ elements=(\d+) /.exec(text)?.[1]))
+        ? changedRows(body, id, base, elements)
         : undefined
       : whole
-        ? elementRows(body)
+        ? elementRows(body, elements)
         : undefined;
     const rows = read && matchesOnly ? new Map([...read].filter(([row]) => row === 0)) : read;
     if (rows) keep(snapshots, Number(windowId), { id, pid: Number(pid), rows }, MAX_SNAPSHOTS);
