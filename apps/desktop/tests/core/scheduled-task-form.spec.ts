@@ -396,6 +396,33 @@ test("saving an open task changes only the fields edited here", async () => {
   });
 });
 
+test("a rename can save after the completed task's old time was replaced", async () => {
+  await open();
+  await makeTask("Report");
+  const { id } = (await tasks())[0]!;
+  const completedAt = (at: string) =>
+    window.evaluate(
+      ({ id, at }) =>
+        globalThis.window.piApp!.updateScheduledTask(id, {
+          status: "completed",
+          schedule: { kind: "once", at },
+        }),
+      { id, at },
+    );
+  await completedAt("2020-01-01T12:00:00.000Z");
+  await openTask("Report");
+  await field("title").fill("Renamed");
+  const later = "2020-01-02T12:00:00.000Z";
+  await completedAt(later);
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks())[0]).toMatchObject({
+    title: "Renamed",
+    schedule: { kind: "once", at: later },
+    status: "completed",
+  });
+});
+
 test("changes that are saved as they are on a changed task do not come back", async () => {
   await open();
   await makeTask("First");
