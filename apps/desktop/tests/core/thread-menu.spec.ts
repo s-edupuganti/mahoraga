@@ -90,11 +90,11 @@ test("right-click thread menu supports rename, archive/restore, mark read, and c
       "Archive thread",
       "Mark as read",
       "Add scheduled task…",
-      "Copy session ID",
+      "Copy thread ID",
     ]);
     await captureProof(window, "01-open-menu.png");
 
-    await menu.getByRole("button", { name: "Copy session ID" }).click();
+    await menu.getByRole("button", { name: "Copy thread ID" }).click();
     await expect
       .poll(() => window.evaluate(() => navigator.clipboard.readText()))
       .toBe(target!.sessionId);

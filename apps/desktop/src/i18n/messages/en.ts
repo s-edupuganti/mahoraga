@@ -133,7 +133,7 @@ export const en = {
   "ui.available": "Available",
   "ui.searchProviders": "Search providers",
   "ui.signInWithOAuthOrSaveAnAPIKeyToConnectA":
-    "Sign in with OAuth or save an API key to connect a provider.",
+    "Sign in or save an API key to connect a provider.",
   "ui.noProvidersMatchValue": "No providers match “{value}”.",
   "ui.everyProviderIsConnected": "Every provider is connected.",
   "ui.showValueMore2": "Show {hiddenAvailableCount} more",
@@ -218,7 +218,8 @@ export const en = {
     "Choose light, dark or system mode and a color preset.",
   "settings.section.notifications.description": "Choose which background events alert you.",
   "settings.section.shortcuts.description": "Shortcuts available across the app.",
-  "settings.section.providers.description": "Connect providers and manage auth for {workspace}.",
+  "settings.section.providers.description":
+    "Connect providers and manage sign-ins and API keys for {workspace}.",
   "settings.section.models.description":
     "Choose the default model and which models appear in pickers.",
   "settings.section.mcp.description":
@@ -345,13 +346,13 @@ export const en = {
   "settings.thinking.high": "High",
   "settings.thinking.xhigh": "Extra High",
   "settings.thinking.max": "Max",
-  "settings.provider.status.oauth": "OAuth · connected",
+  "settings.provider.status.oauth": "Sign-in · connected",
   "settings.provider.status.authFile": "API key · connected",
   "settings.provider.status.env": "Environment variable · connected",
   "settings.provider.status.externalConnected": "Configured externally · connected",
   "settings.provider.status.configureExternally": "Configure externally",
-  "settings.provider.status.oauthOrApiKey": "OAuth or API key",
-  "settings.provider.status.oauthOnly": "OAuth",
+  "settings.provider.status.oauthOrApiKey": "Sign-in or API key",
+  "settings.provider.status.oauthOnly": "Sign-in",
   "settings.provider.status.apiKey": "API key",
   "settings.provider.status.builtIn": "Built in",
   "settings.provider.action.logout": "Logout",
