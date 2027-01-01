@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
@@ -19,6 +19,7 @@ import {
 } from "../helpers/scripted-openai-server";
 import { setSessionVisibilityOverride } from "../helpers/session-event-test-helpers";
 
+const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/model-failure");
 const THREAD = "No answer";
 const BAD_KEY: ScriptedReply = {
   status: 401,
@@ -306,6 +307,43 @@ test("after a step was done the message is not offered again", async () => {
     await thread.restart();
     await expect(row()).toHaveText(words);
     await expect(thread.sendAgain()).toHaveCount(0);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("a held step keeps its own row above the failure, and is not said to be done", async () => {
+  const thread = await openThread({ MAHORAGA_LEVEL: "talk" });
+  try {
+    thread.replyWith(({ messages }) =>
+      messages.at(-1)?.role === "tool"
+        ? SERVER_FAILED
+        : { tool: "bash", args: { command: "touch new.txt" } },
+    );
+    await thread.send("Look at this");
+    await expect(thread.failure().locator("p")).toHaveText(
+      "Acme AI has a problem right now and could not answer. The agent had already begun steps for your message, so it is not sent again. Write what should happen next.",
+    );
+    const step = thread.window().getByTestId("transcript").locator(".timeline-tool");
+    await expect(step).toHaveClass(/timeline-tool--held/);
+    await expect(step).toContainText("Not allowed at Talk");
+    await expect(thread.failure().getByRole("button")).toHaveText(["Details"]);
+    await thread.window().screenshot({ path: join(ARTIFACTS, "held-step-and-failure.png") });
+  } finally {
+    await thread.close();
+  }
+});
+
+test("waiting for an answer that never came is not called work", async () => {
+  const thread = await openThread();
+  try {
+    thread.replyWith(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      return BAD_KEY;
+    });
+    await thread.send("Look at this");
+    await expect(thread.sendAgain()).toBeVisible();
+    await expect(thread.window().getByTestId("transcript")).not.toContainText("Worked for");
   } finally {
     await thread.close();
   }
