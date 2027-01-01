@@ -107,6 +107,7 @@ apps/desktop/
     freefall/            opens and watches Freefall, offers its screen tools to sessions
     persistence/         validated UI-state, attachment, and scheduled-task storage
     platform/            main-only platform adapters
+    screen-driver/       starts the driver inside Mahoraga, offers its screen tools to sessions
   src/
     app/                 screen composition
     features/            conversation, threads, scheduled-tasks, workbench, settings, setup, extensions

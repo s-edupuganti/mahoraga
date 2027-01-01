@@ -8,7 +8,7 @@ _Concept demo._
 
 Mahoraga includes the [Pi](https://github.com/earendil-works/pi) coding agent, so you don’t need to install Pi separately.
 
-We forked [pi-gui](https://github.com/minghinmatthewlam/pi-gui) by Matthew Lam and contributors, who built the chat, terminal and review tab. We added permission levels and connected [Freefall](https://github.com/walidboulanouar/freefall) for screen control.
+We forked [pi-gui](https://github.com/minghinmatthewlam/pi-gui) by Matthew Lam and contributors, who built the chat, terminal and review tab. We added permission levels and screen control, which uses [cua-driver](https://github.com/trycua/cua) inside the app.
 
 ## Run it on your Mac
 
@@ -19,14 +19,17 @@ git clone https://github.com/s-edupuganti/mahoraga.git
 cd mahoraga
 pnpm install --frozen-lockfile
 node scripts/ensure-electron.mjs
+node apps/desktop/scripts/build-screen-helper.mjs --from-source
 pnpm dev
 ```
+
+The fourth step builds the helper for screen control, once. It needs Apple’s command line tools. Without it everything except the screen works.
 
 On first launch, pick a project folder and connect a model. Setup offers OpenAI, Google, OpenRouter and Anthropic. Use your own API key or sign in if your provider supports it. You’ll find more providers in **Settings → Models**.
 
 **New installs start at Drive.** The agent can edit files and run commands without asking first. If you enable screen control, it can also use your mouse and keyboard. Choose **Look** in setup if you’d like to approve edits first.
 
-Screen control is optional and requires macOS 14 or later. Choose **Install Freefall** in setup, then give Freefall access to Screen Recording and Accessibility in macOS. Press <kbd>Esc</kbd> twice to stop it.
+Screen control is optional and requires macOS 15.4 or later. In setup, allow the two permissions it needs, Screen Recording and App control. While the agent uses your screen, Mahoraga shows a small bar with a **Stop** button. On an older macOS, setup offers [Freefall](docs/using-mahoraga.md#freefall), a separate app, instead. You can also ask for Freefall with `MAHORAGA_SCREEN_DRIVER=freefall`.
 
 <details>
 <summary>Build Mahoraga.app for your Mac</summary>
@@ -61,7 +64,7 @@ The level you choose in **Settings → General** applies to the next step in eve
 
 Above Talk, Mahoraga asks before the agent goes beyond your level. Your approval can cover similar steps until your next message.
 
-Even at Drive, Mahoraga asks every time it recognises a step that deletes files, publishes something, sends a message or changes its own settings. For example, approving one `git push` won’t approve the next one. Freefall handles its own on-screen confirmations.
+Even at Drive, Mahoraga asks every time it recognises a step that deletes files, publishes something, sends a message or changes its own settings. For example, approving one `git push` won’t approve the next one. Steps on the screen are different: at Drive none of them asks, so a click there can send, delete or pay at once.
 
 These checks [have limits](docs/using-mahoraga.md#what-the-levels-do-not-do). Mahoraga can miss actions hidden inside scripts, and a command you approve can affect files outside your project folder.
 
@@ -73,7 +76,7 @@ Pi stores API keys in plain text in `~/.pi/agent/auth.json`. [See where Mahoraga
 
 ## Working on Mahoraga
 
-Freefall runs as a separate app. We started from pi-gui commit [`faf8edd`](https://github.com/minghinmatthewlam/pi-gui/commit/faf8edd6d7a7e3bf3c508d6f600a22d3821ac108) and kept its Git history and `@pi-gui` package names.
+We started from pi-gui commit [`faf8edd`](https://github.com/minghinmatthewlam/pi-gui/commit/faf8edd6d7a7e3bf3c508d6f600a22d3821ac108) and kept its Git history and `@pi-gui` package names.
 
 - The [user guide](docs/using-mahoraga.md) covers setup, shortcuts and troubleshooting.
 - [How Mahoraga works](docs/how-mahoraga-works.md) explains what happens before Pi runs a tool.

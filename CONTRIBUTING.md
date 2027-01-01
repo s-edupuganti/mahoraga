@@ -20,7 +20,7 @@ If Electron is missing afterwards, run `node scripts/ensure-electron.mjs`.
 
 1. **Find or add a card** on the [board](https://github.com/users/s-edupuganti/projects/3), bugs and small fixes included, and claim it.
 2. **Make one branch** from the latest `main`. Its prefix says which folders it may change:
-   - `shell/…`: the Freefall connection and setup
+   - `shell/…`: what uses the screen, and setup
    - `core/…`: the permission levels
    - anything else, such as `fix/…` or `docs/…`: neither of those
 3. **Write the test first** where you can.

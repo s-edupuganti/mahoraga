@@ -4,7 +4,9 @@ An agent in Mahoraga can talk, run commands and act on the screen in one thread.
 
 ## The idea
 
-**Every action the agent takes is a Pi tool call.** Running `ls`, editing a file and clicking a button through Freefall all arrive as the same thing: a tool name, an input, and later a status and an output. We call one of these a **step**.
+**Every action the agent takes is a Pi tool call.** Running `ls`, editing a file and clicking a button on the screen all arrive as the same thing: a tool name, an input, and later a status and an output. We call one of these a **step**.
+
+The screen is used by the driver inside Mahoraga or by the Freefall app, never by both of ours at once: see [what uses the screen](how-mahoraga-works.md#what-uses-the-screen). Much on this page is about Freefall, which has modes, questions of its own and an app that can go away. [The driver inside Mahoraga](#the-driver-inside-mahoraga) has none of these.
 
 So the layer is not a framework with an adapter for each world. It is a few small functions that take a step and answer a question about it. The permission check, the thread and the counts all ask the same functions, so they cannot disagree about a step.
 
@@ -19,7 +21,7 @@ flowchart TD
   K -- no, or the person says yes --> D
   K -- yes, and the person says no --> H
   D --> E[Files and commands: Pi's own tools]
-  D --> F[Screen: Freefall, over MCP]
+  D --> F[Screen: the driver inside Mahoraga, or Freefall, over MCP]
   D --> G[Everything else: extensions, other MCP servers]
   E --> R[One row in the thread]
   F --> R
@@ -34,6 +36,7 @@ A step's **surface** is chat, shell or screen. `surfaceOf` in `apps/desktop/cont
 | Surface | Which tools                                                               | Who runs them               |
 | ------- | ------------------------------------------------------------------------- | --------------------------- |
 | shell   | `read`, `grep`, `find`, `ls`, `bash`, `powershell`, `edit`, `write`       | Pi, on this Mac             |
+| screen  | Any tool of the MCP server `mahoraga_screen` (`mcp__mahoraga_screen__…`)  | The driver inside Mahoraga  |
 | screen  | Any tool of the MCP server named `freefall` (`mcp__freefall__…`)          | The Freefall app            |
 | chat    | Every other tool: extensions, other MCP servers, threads that run threads | Whoever registered the tool |
 
@@ -104,11 +107,11 @@ A question in a run that a schedule started waits 10 minutes (`SCHEDULED_ANSWER_
 
 ### Steps that ask every time
 
-| Surface | How we know                                                                                             | Left out on purpose                                                                                             |
-| ------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| shell   | The undo mark's own reading of the command: deletes, discards, publishes, sends, another computer, `dd` | "May overwrite files" (`cp -f`, `rsync`), "Stops running programs", "Runs as administrator", `edit` and `write` |
-| chat    | The maker's `destructiveHint`, or a word such as send, delete, publish or pay in the tool's name        | Mahoraga's own thread tools                                                                                     |
-| screen  | Not asked by us. Freefall has its own question before it sends, deletes or pays on the screen           | Ordinary clicks and typing                                                                                      |
+| Surface | How we know                                                                                                                        | Left out on purpose                                                                                             |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| shell   | The undo mark's own reading of the command: deletes, discards, publishes, sends, another computer, `dd`                            | "May overwrite files" (`cp -f`, `rsync`), "Stops running programs", "Runs as administrator", `edit` and `write` |
+| chat    | The maker's `destructiveHint`, or a word such as send, delete, publish or pay in the tool's name                                   | Mahoraga's own thread tools                                                                                     |
+| screen  | Not asked by us. Freefall has its own question before it sends, deletes or pays on the screen. The driver inside Mahoraga has none | Ordinary clicks and typing                                                                                      |
 
 The shell check also recognises common cleanup, deployment and cloud commands, inline Python file deletion and AppleScript sends. A move can replace a file, so `mv` asks unless it specifies no clobber. A shell invoked with a script file, such as `bash cleanup.sh`, asks about the whole script without opening it. Approval covers the entire command. Actions inside other scripts can go undetected.
 
@@ -142,6 +145,15 @@ The agent is told only about screen tools that can work. `electron/freefall/exte
 - **A local model** is one that Ollama lists. `electron/freefall/local-model.ts` asks the address Freefall would use, which starts no model. A server the person set up on another computer is trusted, not contacted.
 - **Freefall stays connected at Talk**, so a higher level counts from the very next message.
 - **A `freefall` server in the person's own `mcp.json`** keeps its own settings, so it can offer `freefall_point`. The other two rules cover it too, for tools it declares directly.
+
+### The driver inside Mahoraga
+
+`electron/screen-driver/extension.ts` offers its tools, and `contracts/screen-driver-tools.ts` has the level of each one:
+
+- **The tool and its input decide the level,** not a mode. Looking needs Look, a click in the background needs Act, and taking the person's pointer or the window in front needs Drive.
+- **At Drive nothing asks on the screen,** neither Mahoraga nor the driver. The level texts say so while this driver is used.
+- **A thread starts with one tool, `start_session`.** The others come once it is called. At Talk there is none.
+- **Only Stop ends it.** Esc twice is Freefall's own.
 
 ## Where the three really differ
 

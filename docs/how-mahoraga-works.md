@@ -8,10 +8,10 @@ This covers what Mahoraga adds. The desktop app underneath is pi-gui's, describe
 Mahoraga.app (Electron, from pi-gui)
   ├─ Pi, the agent           a package, run in the app's main process
   │    └─ Mahoraga extension checks every tool call before it runs
-  └─ Freefall (separate app) sees and acts on the screen, over MCP
+  └─ Mahoraga Screen.app     sees and acts on the screen, over MCP
 ```
 
-Pi runs the agent. We do not fork it: our code joins through Pi's own extension hooks. Freefall is its own Mac app with its own macOS permissions. Mahoraga opens it and offers its tools to every session while it is ready.
+Pi runs the agent. We do not fork it: our code joins through Pi's own extension hooks. Mahoraga Screen is a small helper app inside Mahoraga.app with the screen driver ([cua-driver](https://github.com/trycua/cua)) in it. On an older macOS, or when somebody asks for it, a separate app, Freefall, takes its place: see [what uses the screen](#what-uses-the-screen).
 
 ## Where our code is
 
@@ -48,11 +48,29 @@ The levels keep an agent honest: every step it takes with its tools goes through
 - **The level is saved in one place, on purpose.** Whatever can change that place can change a second one too. And after a crash or a restored backup the two could differ, and then lower someone's level for no reason they can see.
 - **The packaged app does not start while another program can control its window** (`electron/platform/remote-control.ts`). Started that way, its questions could be answered and its level changed from outside. Only a run from source and a [test build](../apps/desktop/README.md#test-builds) allow it.
 
+## What uses the screen
+
+`chooseScreenDriver` in `electron/application/built-in-screen-driver.ts` decides once, when the app starts. Everything else follows its answer: what is started and offered to the agent, Setup, the level texts and the notices.
+
+| When                                           | What uses the screen      | `because` in the log |
+| ---------------------------------------------- | ------------------------- | -------------------- |
+| `MAHORAGA_SCREEN_DRIVER=builtin`               | The driver in Mahoraga    | `asked-for`          |
+| `MAHORAGA_SCREEN_DRIVER=freefall`              | Freefall                  | `asked-for`          |
+| Windows, Linux, or a Mac without Apple silicon | Freefall, if there is one | `other-system`       |
+| A macOS older than the helper is for           | Freefall                  | `older-macos`        |
+| Anything else, also with another word          | The driver in Mahoraga    | `default`            |
+
+The log says it in the line `screen-driver.chosen`. A driver that is missing, refused or not allowed yet says so itself. Mahoraga never goes over to Freefall for that reason, because nobody would know which of the two acts.
+
+Somebody whose Freefall was installed and set up reads once, at the first start with the driver inside Mahoraga, what is new (`src/features/setup/new-driver-notice.tsx`). Whether that is so is only read, from Freefall's own settings. Freefall is not opened, asked or changed. Its mode stays in its settings and counts for nothing here: it is not turned into a level, because only the person changes their level.
+
 ## Freefall
 
 `freefall mcp` passes calls on to the running Freefall app. Without that app it would capture the screen itself, under Mahoraga's macOS permissions. So the tools are offered only while Freefall is connected. Some are left out when they could not work: see [which screen tools the agent is offered](chat-shell-and-screen.md#which-screen-tools-the-agent-is-offered).
 
 The tools are registered in memory. The person's own `mcp.json` is never written, and a server named `freefall` there wins over ours.
+
+Such a server is the person's own, so Pi starts it also while the driver inside Mahoraga uses the screen. Its tools stay screen steps with the same levels. But Mahoraga does not open the Freefall app then. If it is closed, that server takes its pictures itself, under Mahoraga's permission for Screen Recording.
 
 ## Screen pictures
 
@@ -60,20 +78,20 @@ Only the newest screen picture goes to the model. Older ones are saved beside th
 
 ## Settings for development and tests
 
-| Variable                         | Effect                                                                                                                                              |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MAHORAGA_LEVEL`                 | Sets the level and locks the picker                                                                                                                 |
-| `MAHORAGA_SETUP=1`               | Shows setup in automated runs, which skip it otherwise                                                                                              |
-| `MAHORAGA_FREEFALL_APP`          | The Freefall app to use. Automated runs ignore the real one unless it is set                                                                        |
-| `MAHORAGA_SCREEN_DRIVER=builtin` | Mahoraga starts the screen driver inside it in place of Freefall, and Setup shows that driver's macOS permissions                                   |
-| `MAHORAGA_SCREEN_HELPER_PATH`    | The screen helper to start. It counts only in a run from source, and in an automated run of the packed app when it names the helper inside that app |
-| `PI_APP_USER_DATA_DIR`           | Uses another data folder, so a test leaves your own alone                                                                                           |
+| Variable                      | Effect                                                                                                                                                                  |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MAHORAGA_LEVEL`              | Sets the level and locks the picker                                                                                                                                     |
+| `MAHORAGA_SETUP=1`            | Shows setup in automated runs, which skip it otherwise                                                                                                                  |
+| `MAHORAGA_FREEFALL_APP`       | The Freefall app to use. Automated runs ignore the real one unless it is set                                                                                            |
+| `MAHORAGA_SCREEN_DRIVER`      | `freefall` goes back to Freefall, and `builtin` asks for the driver inside Mahoraga also where it is not the default: see [what uses the screen](#what-uses-the-screen) |
+| `MAHORAGA_SCREEN_HELPER_PATH` | The screen helper to start. It counts only in a run from source, and in an automated run of the packed app when it names the helper inside that app                     |
+| `PI_APP_USER_DATA_DIR`        | Uses another data folder, so a test leaves your own alone                                                                                                               |
 
-A run that a test starts or Playwright drives never reaches those permissions. It gets a stand-in (`electron/application/built-in-screen-driver.ts`). It gets no screen helper either, unless `MAHORAGA_SCREEN_HELPER_PATH` names one.
+A run that a test starts or Playwright drives makes the same choice, but never reaches the helper's macOS permissions. It gets a stand-in (`electron/application/built-in-screen-driver.ts`). It gets no screen helper either, unless `MAHORAGA_SCREEN_HELPER_PATH` names one.
 
 The screen helper (`resources/screen-helper.swift`) takes commands only from Mahoraga itself. They have to come over its standard input, from the process that started it. That process has to be the main program of the app the helper is in, with its signature intact. If the helper is signed with a certificate, the app needs the same one. Everything else is refused with a reason, also when macOS gives no answer.
 
-So the packed helper refuses a run from source. `node apps/desktop/scripts/build-screen-helper.mjs --from-source` builds one for `MAHORAGA_SCREEN_HELPER_PATH`, at `apps/desktop/build/native/from-source/Mahoraga Screen.app`. It takes commands from the Electron in the same checkout, and from nothing else.
+So the packed helper refuses a run from source. `node apps/desktop/scripts/build-screen-helper.mjs --from-source` builds one at `apps/desktop/build/native/from-source/Mahoraga Screen.app`, where a run from source looks for it. It takes commands from the Electron in the same checkout, and from nothing else. Until it is built, Setup and the thread say how to build it.
 
 The helper runs only for a thread that uses the screen (`electron/screen-driver/extension.ts`). Until then the agent has one screen tool, `start_session`. When it is called, Pi starts the helper and connects, and the other tools come with the agent's next reply. The helper ends with the thread's session.
 
@@ -92,7 +110,7 @@ The driver does not get Mahoraga's environment, only the short list in `driverEn
 
 ## The screen helper in the package
 
-The helper is `Contents/Helpers/Mahoraga Screen.app` in the packed app, with the pinned driver inside. It is built for macOS 15.4 and later, and `resources/screen-helper.Info.plist` is the only place with that number. macOS does not stop Mahoraga from starting it on an older one, but the helper's check of who started it gets no answer there. So Mahoraga compares the number itself, and says that the driver needs a newer macOS.
+The helper is `Contents/Helpers/Mahoraga Screen.app` in the packed app, with the pinned driver inside. It is built for macOS 15.4 and later, and `resources/screen-helper.Info.plist` is the only place with that number. macOS does not stop Mahoraga from starting it on an older one, but the helper's check of who started it gets no answer there. So Mahoraga compares the number itself: there Freefall is used, and somebody who asks for the driver reads that it needs a newer macOS.
 
 When Setup asks for Screen Recording, the helper waits until macOS has answered, 3 seconds at most. Only then is Mahoraga on the list that Setup opens next.
 
