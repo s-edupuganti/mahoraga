@@ -938,11 +938,7 @@ async function resendWithModel(
     await store.ensureSessionReady(sessionRef);
     // An extension can have gone to another branch, which only the driver knows.
     const canSend = await store.driver.canSendAgain(sessionRef, failure);
-    if (!canSend || !unansweredMessage(rows(), failure)) {
-      // It took the place of this failure, so to write it once more would be wrong advice.
-      if (resent.has(sending) && !rows().some(({ id }) => id === failure)) return store.emit();
-      throw new Error(NOT_LAST);
-    }
+    if (!canSend || !unansweredMessage(rows(), failure)) throw new Error(NOT_LAST);
     const config = store.conversationState.sessionConfigBySession.get(key);
     if (config?.provider !== provider || config.modelId !== modelId) {
       await store.driver.setSessionModel(sessionRef, { provider, modelId });
@@ -964,6 +960,9 @@ async function resendWithModel(
     return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
   } catch (error) {
     if (isMessageSent(error)) resent.add(sending);
+    // It took the place of this failure, so to write it once more would be wrong advice.
+    const isGone = resent.has(sending) && !rows().some(({ id }) => id === failure);
+    if (isGone && error instanceof Error && error.message === NOT_LAST) return store.emit();
     return store.withSessionError(sessionRef, error);
   } finally {
     resending.delete(sending);
