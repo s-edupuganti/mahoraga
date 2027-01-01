@@ -81,7 +81,7 @@ export function useNewThreadDraft(
 
   /** From here on main has it, also when the disk does not take it. */
   const give = useCallback(
-    (draft: Draft, { attachments, ...rest }: NewThreadPage) => {
+    (draft: Draft, { attachments, worktreeIn: _, ...rest }: NewThreadPage) => {
       const blank = isBlank({ ...rest, attachments });
       if (!api || (blank && !draft.kept)) return;
       // A cleared one names even no attachments, for main can have some that did not come back.

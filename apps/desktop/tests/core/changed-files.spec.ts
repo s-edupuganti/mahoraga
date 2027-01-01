@@ -103,16 +103,13 @@ test("shows Git status as unavailable without losing reviewed files", async () =
     gitMoved = true;
     await diffPanel.locator('button[aria-label="Refresh"]').click();
     await expect(diffPanel.getByTestId("changed-files-unavailable")).toContainText(
-      /not a git repository|unavailable/i,
+      "Changes can be compared only in a folder with Git.",
     );
     await expect(diffPanel.getByText("No changes", { exact: true })).toHaveCount(0);
     await saveProof(window, "git-status-unavailable.png");
     await rename(unavailableGitPath, gitPath);
     gitMoved = false;
-    await diffPanel
-      .getByTestId("changed-files-unavailable")
-      .getByRole("button", { name: "Retry", exact: true })
-      .click();
+    await diffPanel.locator('button[aria-label="Refresh"]').click();
     await expect(diffPanel.getByTestId(`diff-panel-reviewed-${filePath}`)).toBeChecked();
     await expect(diffPanel.getByTestId("diff-panel-counter")).toHaveText("Reviewed 1 of 1");
   } finally {
