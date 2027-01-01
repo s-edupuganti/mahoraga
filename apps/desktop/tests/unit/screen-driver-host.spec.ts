@@ -196,9 +196,9 @@ test("a late helper reply cannot replace a newer finding that the helper is miss
     driver.start();
     const [first, second, third] = [driver.check(), driver.check(), driver.check()];
     rmSync(helperPath);
-    await expect(setup.readScreenPermissions()).rejects.toThrow(/screen driver is missing/);
+    expect(await setup.readScreenPermissions()).toEqual({ ...NOTHING_KNOWN, problem: "missing" });
 
-    answers[0]!({ ...NOTHING_KNOWN, refused: "a reason" });
+    answers[0]!({ ...NOTHING_KNOWN, problem: "refused" });
     await first;
     expect(driver.state()).toEqual({ status: "not-installed" });
 
@@ -211,7 +211,7 @@ test("a late helper reply cannot replace a newer finding that the helper is miss
     mac.says = () => Promise.resolve(ALLOWED);
     await driver.check();
     expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
-    answers[2]!({ ...NOTHING_KNOWN, refused: "a reason" });
+    answers[2]!({ ...NOTHING_KNOWN, problem: "refused" });
     await third;
     expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
   });
