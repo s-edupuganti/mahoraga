@@ -19,8 +19,7 @@ export const ownStepIdsExtension: ExtensionFactory = (pi) => {
     if (!message.content.some((part) => part.type === "toolCall")) return undefined;
     const taken = new Set(sessionManager.getEntries().flatMap(stepIdsIn).flatMap(partsOf));
     const content = withOwnIds(message.content, taken);
-    const isChanged = content.some((part, at) => part !== message.content[at]);
-    return isChanged ? { message: { ...message, content } } : undefined;
+    return content === message.content ? undefined : { message: { ...message, content } };
   });
 };
 
@@ -62,7 +61,7 @@ export function withOwnStepIds(
         ? [{ id: part.id, own: own.id }]
         : [];
     });
-    return { ...message, content };
+    return content === message.content ? message : { ...message, content };
   });
 }
 
@@ -72,14 +71,18 @@ export function takeFirst<T extends { readonly id: string }>(open: T[], id: stri
   return at === -1 ? undefined : open.splice(at, 1)[0];
 }
 
-/** Also adds the IDs of these steps to those that are taken. */
+/** The same content if nothing changes. Also adds the IDs of these steps to those that are taken. */
 function withOwnIds(content: Content, taken: Set<string>, longest = Infinity): Content {
-  return content.map((part) => {
+  let isChanged = false;
+  const own = content.map((part) => {
     if (part.type !== "toolCall") return part;
     const id = ownId(part.id, taken, longest);
-    for (const own of partsOf(id)) taken.add(own);
-    return id === part.id ? part : { ...part, id };
+    for (const one of partsOf(id)) taken.add(one);
+    if (id === part.id) return part;
+    isChanged = true;
+    return { ...part, id };
   });
+  return isChanged ? own : content;
 }
 
 /**
