@@ -98,7 +98,8 @@ const forPerson = (manager: SessionManager) =>
     item.kind === "message" || item.kind === "custom"
       ? [words({ content: item.text })]
       : item.kind === "tool"
-        ? [`tool ${item.callId} ${item.status}`]
+        ? // A row of a step whose ID was used again has more behind it.
+          [`tool ${item.callId.split("#")[0]} ${item.status}`]
         : [],
   );
 

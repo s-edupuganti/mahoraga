@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionRef } from "@pi-gui/session-driver";
@@ -201,14 +202,126 @@ async function idsFor(manager: SessionManager, ids: readonly string[]) {
 }
 
 /** What the model is asked with, once each step without a saved result has the words for it. */
-async function withResults(manager: SessionManager) {
+async function withResults(manager: SessionManager, model?: object) {
   type Told = { messages: { role: string }[] };
   let ask: ((event: object, context: object) => Told) | undefined;
   await unreportedStepsExtension({
     on: (_: string, handler: typeof ask) => (ask = handler),
   } as unknown as Parameters<typeof unreportedStepsExtension>[0]);
-  return ask!(manager.buildSessionContext(), { sessionManager: manager }).messages;
+  return ask!(manager.buildSessionContext(), { sessionManager: manager, model }).messages;
 }
+
+type Saved = Parameters<SessionManager["appendMessage"]>[0];
+
+/** What each service gets from Pi for the steps of a thread: the ID of each call and of each result. */
+const SERVICES = {
+  // Pi cuts at 64 signs here, as for Anthropic and Bedrock.
+  "the Responses API": {
+    api: "openai-responses",
+    send: (model: object, messages: object[]) =>
+      convertResponsesMessages(
+        model as Parameters<typeof convertResponsesMessages>[0],
+        { messages } as unknown as Parameters<typeof convertResponsesMessages>[1],
+        new Set(["openai"]),
+      ).flatMap((item) =>
+        item.type === "function_call"
+          ? [[item.call_id, commandOf(JSON.parse(item.arguments))]]
+          : item.type === "function_call_output"
+            ? [[item.call_id, item.output]]
+            : [],
+      ),
+  },
+  // And at 40 here.
+  "OpenAI's older API": {
+    api: "openai-completions",
+    send: (model: object, messages: object[]) =>
+      convertMessages(
+        model as Parameters<typeof convertMessages>[0],
+        { messages } as unknown as Parameters<typeof convertMessages>[1],
+        {} as Parameters<typeof convertMessages>[2],
+      ).flatMap((item) =>
+        item.role === "assistant"
+          ? (item.tool_calls ?? []).map((step) => [
+              step.id,
+              commandOf(
+                JSON.parse((step as { function: { arguments: string } }).function.arguments),
+              ),
+            ])
+          : item.role === "tool"
+            ? [[item.tool_call_id, item.content]]
+            : [],
+      ),
+  },
+} as const;
+
+const LONG = "functions.mcp__design_library__export_every_selected_component_as_image";
+
+for (const [service, { api, send }] of Object.entries(SERVICES)) {
+  const other = { api: "fixture", provider: "other", model: "kimi" };
+  const now = { api, provider: "openai", model: "gpt" };
+  // What a reply was made with, and the IDs of its steps.
+  const threads: Record<string, [made: object, ids: string[]][]> = {
+    "one ID in a reply of another model and in one of this": [
+      [other, ["functions.bash:0"]],
+      [now, ["functions.bash:0"]],
+    ],
+    "one ID in two replies of this model": [
+      [now, ["call_0"]],
+      [now, ["call_0", "call_1"]],
+    ],
+    "one ID twice in one reply": [[now, ["call_0", "call_0", "call_1"]]],
+    "long IDs that differ only at their end": [[other, [`${LONG}:0`, `${LONG}:1`]]],
+    "long IDs of two replies": [
+      [other, [`${LONG}_1767225600000_1`]],
+      [other, [`${LONG}_1767225600000_2`]],
+    ],
+  };
+  for (const [name, replies] of Object.entries(threads)) {
+    await test(`each step goes to ${service} with its own result: ${name}`, async () => {
+      const manager = SessionManager.inMemory();
+      const commands: string[] = [];
+      manager.appendMessage({ role: "user", content: "Go on", timestamp: 1 });
+      for (const [made, ids] of replies) {
+        const own = ids.map((id) => [id, `step ${commands.push(id)}`] as const);
+        manager.appendMessage({
+          ...cutOff({ role: "assistant", ...made, timestamp: commands.length }),
+          content: own.map(([id, command]) => call(id, command)),
+        } as Saved);
+        for (const [id, command] of own) manager.appendMessage(resultOf(id, command));
+      }
+      const model = { ...now, id: now.model, input: ["text"] };
+      const asked = await withResults(manager, model);
+      const sent = send(model, asked);
+      // The call and its result name the same step, and no other has that ID.
+      const steps = new Map<unknown, unknown[]>();
+      for (const [id, command] of sent) steps.set(id, [...(steps.get(id) ?? []), command]);
+      assert.deepEqual(
+        [...steps.values()],
+        commands.map((_, at) => [`step ${at + 1}`, `step ${at + 1}`]),
+      );
+      assert.deepEqual(send(model, await withResults(manager, model)), sent, "the next time too");
+    });
+  }
+}
+
+await test("an ID that no service has to cut, and that no other step has, goes out as it is", async () => {
+  const manager = SessionManager.inMemory();
+  const made = { api: "fixture", provider: "fixture", model: "kimi" };
+  manager.appendMessage({ role: "user", content: "Go on", timestamp: 1 });
+  manager.appendMessage({
+    ...cutOff({ role: "assistant", ...made, timestamp: 1 }),
+    content: [call("functions.bash:0", "one"), call(`${LONG}:1`, "two")],
+  } as Saved);
+  const idsSent = async (model: object) =>
+    (await withResults(manager, model)).flatMap((message) =>
+      "toolCallId" in message ? [message.toolCallId] : [],
+    );
+  // A model can depend on the form of its own IDs.
+  assert.deepEqual(await idsSent({ ...made, id: made.model }), ["functions.bash:0", `${LONG}:1`]);
+  const [short, cut] = await idsSent({ ...made, id: "another" });
+  assert.equal(short, "functions.bash:0");
+  assert.match(cut as string, /^[a-z0-9]{9}$/);
+});
 
 await test("only an ID that is missing or taken changes, and it keeps its form", async () => {
   const manager = SessionManager.inMemory();
@@ -308,13 +421,62 @@ await test("in an older thread, steps with one ID have rows of their own", () =>
     resultOf("x", "second"),
     resultOf("x", "of nobody"),
   ]);
-  // The window finds a row, and its pictures, by the row's ID.
-  assert.equal(new Set(rows.map(({ id }) => id)).size, rows.length);
+  // The window finds a row, what is unfolded and the pictures by these.
+  for (const key of ["id", "callId"] as const) {
+    assert.deepEqual(
+      rows.map((row) => (row.kind === "tool" ? row[key] : row.kind)),
+      ["x", "x#2", "y", "x#3"],
+    );
+  }
+});
+
+/** An older thread in which one ID was used in three replies, each with a script of its own. */
+function usedAgain() {
+  const manager = SessionManager.inMemory();
+  const base = { role: "assistant", api: "fixture", provider: "fixture", model: "fixture" };
+  const ends = ["first", "second", "third"].map((name) => {
+    manager.appendMessage({ role: "user", content: name, timestamp: 1 });
+    manager.appendMessage({
+      ...cutOff({ ...base, timestamp: 1 }),
+      content: [call("x", name)],
+    } as Saved);
+    return manager.appendMessage({
+      ...resultOf("x", name),
+      nestedCalls: { complete: true, calls: [{ id: "x/1", name: "read", status: "ok" }] },
+    } as Saved);
+  });
+  const rows = () =>
+    transcriptFromSession(manager).flatMap((row) => (row.kind === "tool" ? [row] : []));
+  return {
+    manager,
+    ends,
+    rows,
+    step: (name: string) => rows().find((row) => commandOf(row.input) === name),
+  };
+}
+
+await test("in an older thread, a row is known by an ID that only its step has", () => {
+  const { rows } = usedAgain();
+  assert.equal(new Set(rows().map(({ callId }) => callId)).size, 6);
+  const steps = rows().filter(({ parentCallId }) => !parentCallId);
+  // What a script did stays with that script.
   assert.deepEqual(
-    rows.map((row) => (row.kind === "tool" ? row.callId : row.kind)),
-    ["x", "x", "y", "x"],
+    rows().flatMap(({ parentCallId }) => parentCallId ?? []),
+    steps.map(({ callId }) => callId),
   );
-  assert.equal(rows[0]!.id, "x", "the first keeps its ID");
+  for (const { id, callId } of rows()) assert.equal(id, callId);
+});
+
+await test("in an older thread, a row's ID never becomes that of another step", () => {
+  const { manager, ends, step } = usedAgain();
+  const before = ["first", "second", "third"].map((name) => step(name)!.id);
+  manager.branch(ends[1]!);
+  assert.deepEqual([step("first")!.id, step("second")!.id], before.slice(0, 2), "another branch");
+  manager.branch(ends[2]!);
+  const kept = manager.getBranch().find(({ parentId }) => parentId === ends[1])!;
+  manager.appendCompaction("What came before", kept.id, 1);
+  assert.equal(step("second"), undefined, "summarized");
+  assert.equal(step("third")!.id, before[2], "after a summary");
 });
 
 await test("in an older thread, a step that has no ID gets its result", () => {
