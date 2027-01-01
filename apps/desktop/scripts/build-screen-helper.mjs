@@ -112,6 +112,7 @@ export async function buildScreenHelper({
   app = screenHelperApp,
   findDriver = driverArchive,
   fromSource = false,
+  standInInput = false,
 } = {}) {
   const archive = await findDriver();
   await rm(app, { recursive: true, force: true });
@@ -136,6 +137,8 @@ export async function buildScreenHelper({
       "-O",
       "-lbsm",
       ...(fromSource ? ["-D", "RUN_FROM_SOURCE"] : []),
+      // Only for the tests: it writes down what it would send to the mouse and the keyboard.
+      ...(standInInput ? ["-D", "STAND_IN_INPUT"] : []),
       "-module-cache-path",
       path.join(nativeDir, "module-cache"),
       "-o",

@@ -6,17 +6,20 @@ import { BUILT_IN_SCREEN_TOOLS } from "../../contracts/screen-driver-tools";
  * Like the real driver, it takes one command at a time and reads nothing while it works. A batch and
  * a look at a window go on until there is a file `finish` in its folder, and for a minute at most. It
  * writes down its process in `drivers` and every step in `steps`. While there is a file `slow` it
- * does not begin.
+ * does not begin. It writes down its environment too, and as `browser_prepare` it starts the
+ * programs it is given, in the way the real one starts a browser.
  */
 const DRIVER = `#!${process.execPath}
 const { appendFileSync, existsSync, readSync, writeSync } = require("node:fs");
 const { join } = require("node:path");
+const { spawn } = require("node:child_process");
 const folder = FOLDER;
 const note = (file, line) => appendFileSync(join(folder, file), line + "\\n");
 const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 const latest = Date.now() + 60_000;
 const goOn = () => { if (Date.now() > latest) process.exit(3); wait(); };
 note("drivers", process.pid + " " + process.ppid);
+note("environment", JSON.stringify(process.env));
 while (existsSync(join(folder, "slow"))) goOn();
 const tools = ${JSON.stringify(BUILT_IN_SCREEN_TOOLS)};
 const answers = {
@@ -28,7 +31,10 @@ const answers = {
   "tools/list": () => ({
     tools: tools.map((name) => ({ name, inputSchema: { type: "object", properties: {} } })),
   }),
-  "tools/call": ({ name }) => {
+  "tools/call": ({ name, arguments: given }) => {
+    for (const { args, detached } of given?.programs ?? []) {
+      spawn("/bin/sh", args, { stdio: "ignore", detached }).unref();
+    }
     if (name === "run_steps" || name === "get_window_state") {
       for (let step = 1; !existsSync(join(folder, "finish")); step++) {
         note("steps", String(step));
@@ -94,9 +100,13 @@ const lines = (folder: string, file: string): readonly string[] =>
 export const driversStarted = (folder: string): readonly (readonly number[])[] =>
   lines(folder, "drivers").map((line) => line.split(" ").map(Number));
 
+/** What the driver of the latest start got to know of the environment. */
+export const driverEnvironment = (folder: string): Readonly<Record<string, string>> =>
+  JSON.parse(lines(folder, "environment").at(-1) ?? "{}") as Record<string, string>;
+
 export const stepsDone = (folder: string): number => lines(folder, "steps").length;
 
-function runs(pid: number): boolean {
+export function runs(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
