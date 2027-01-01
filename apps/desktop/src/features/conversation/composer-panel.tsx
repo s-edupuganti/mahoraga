@@ -19,7 +19,7 @@ import type {
 import type { RunTarget } from "../../../contracts/ipc";
 import type { MentionOption } from "./hooks/use-mention-menu";
 import { useShownStop } from "./hooks/use-shown-stop";
-import { ArrowUpIcon, PlusIcon, StopSquareIcon } from "../../ui/icons";
+import { ArrowUpIcon, PlusIcon } from "../../ui/icons";
 import type {
   ComposerSlashCommand,
   ComposerSlashCommandSection,
@@ -173,6 +173,7 @@ export function ComposerPanel({
 }: ComposerPanelProps) {
   const hasComposerInput =
     composerDraft.trim().length > 0 || attachments.length > 0 || annotations.list.length > 0;
+  const stop = stopTarget ? <StopButton onStop={onStop} composerRef={composerRef} /> : null;
   useShownStop(onStopShown, stopTarget);
 
   const refusedModel =
@@ -268,7 +269,7 @@ export function ComposerPanel({
                 </div>
                 <div className="composer__actions">
                   {/* First, so no other button moves, or takes its place, when a run begins or ends. */}
-                  {stopTarget ? <StopButton onStop={onStop} composerRef={composerRef} /> : null}
+                  {preparingTaskDraft ? null : stop}
                   <button
                     aria-label="Attach files"
                     className="icon-button composer__attach"
@@ -298,17 +299,7 @@ export function ComposerPanel({
           <p className="composer__hint" role="status" data-testid="composer-prepare-task-status">
             Preparing task… Your current draft is saved before opening it.
           </p>
-          {selectedSession.status === "running" ? (
-            <button
-              aria-label="Stop run"
-              className="button button--primary button--cta-icon"
-              data-testid="stop-while-preparing-task"
-              onClick={onStop}
-              type="button"
-            >
-              <StopSquareIcon />
-            </button>
-          ) : null}
+          {stop}
         </div>
       ) : null}
     </footer>

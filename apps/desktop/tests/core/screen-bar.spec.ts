@@ -87,7 +87,7 @@ const pressStopOf = ({ electronApp }: DesktopHarness, thread: string) =>
       const bar = document.querySelector(".screen-bar");
       const [name, stop] = bar
         ? [bar.querySelector(".screen-bar__thread"), bar.querySelector(".screen-bar__stop")]
-        : [document.querySelector(".chat-header__title"), document.querySelector("[data-testid=send]")];
+        : [document.querySelector(".chat-header__title"), document.querySelector("[data-testid=stop]")];
       if (!stop || name?.textContent !== ${JSON.stringify(title)}) return false;
       stop.click();
       return true;
