@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
@@ -404,6 +404,187 @@ test("blocks markdown images and enforces renderer CSP against remote image, fet
     expect(directives).toContain("connect-src");
     expect(directives).toContain("frame-src");
     expect(directives.some((directive) => directive.startsWith("script-src"))).toBe(true);
+    expect(requests).toEqual([]);
+  } finally {
+    await secondRun.close();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("blocked chat markdown images open workspace files and external links only on explicit click", async () => {
+  test.setTimeout(60_000);
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url ?? "/");
+    res.writeHead(200, { "Content-Type": "image/png" });
+    res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("message-markdown-clickable-images");
+  await mkdir(join(workspacePath, "docs"), { recursive: true });
+  // Minimal 1x1 PNG bytes so readWorkspaceFile recognizes a binary image inside the workspace.
+  const pngBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  await writeFile(join(workspacePath, "docs", "chart.png"), pngBytes);
+  await writeFile(join(workspacePath, "docs", "my chart.png"), pngBytes);
+
+  const firstRun = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+  let workspaceId = "";
+  let sessionId = "";
+  try {
+    const window = await firstRun.firstWindow();
+    await waitForWorkspaceByPath(window, workspacePath);
+    await createNamedThread(window, "Clickable blocked images thread");
+    const state = await getDesktopState(window);
+    workspaceId = state.selectedWorkspaceId;
+    sessionId = state.selectedSessionId;
+  } finally {
+    await firstRun.close();
+  }
+
+  const sessionFilePath = await sessionFilePathFromCatalog(userDataDir, { workspaceId, sessionId });
+  await appendMessagesToSessionFile(sessionFilePath, [
+    {
+      role: "user",
+      text: `User link ![user diagram](${baseUrl}/user-diagram.png) and local ![user local](docs/chart.png).`,
+    },
+    {
+      role: "assistant",
+      text: [
+        "## Clickable blocked images",
+        "",
+        "![workspace chart](docs/chart.png)",
+        "![spaced chart](docs/my%20chart.png)",
+        `![absolute chart](${workspacePath}/docs/chart.png)`,
+        `![file url chart](file://${workspacePath}/docs/chart.png)`,
+        `![remote diagram](${baseUrl}/diagram.png)`,
+        "![reference diagram][ref-img]",
+        `[![linked badge](${baseUrl}/badge.png)](https://example.com/ci)`,
+        `[**![styled linked](${baseUrl}/styled.png)**](https://example.com/styled)`,
+        "![outside relative](../secret.png)",
+        "![outside absolute](/etc/hosts)",
+        "![outside file](file:///etc/hosts)",
+        "![inline data](data:image/png;base64,iVBORw0KGgo=)",
+        "![bad scheme](javascript:alert(1))",
+        "",
+        `[ref-img]: ${baseUrl}/ref-diagram.png`,
+      ].join("\n"),
+    },
+  ]);
+
+  const secondRun = await launchDesktop(userDataDir, { testMode: "background" });
+  try {
+    await secondRun.electronApp.evaluate(({ shell }) => {
+      const globals = globalThis as typeof globalThis & { __piGuiOpenedExternalUrls?: string[] };
+      globals.__piGuiOpenedExternalUrls = [];
+      shell.openExternal = async (url: string) => {
+        globals.__piGuiOpenedExternalUrls?.push(url);
+      };
+    });
+    const openedUrls = () =>
+      secondRun.electronApp.evaluate(
+        () =>
+          (globalThis as typeof globalThis & { __piGuiOpenedExternalUrls?: string[] })
+            .__piGuiOpenedExternalUrls ?? [],
+      );
+
+    const window = await secondRun.firstWindow();
+    await waitForWorkspaceByPath(window, workspacePath);
+
+    const userRow = window.locator(".timeline-item--user", { hasText: "User link" });
+    const assistantRow = window.locator(".timeline-item--assistant", {
+      hasText: "Clickable blocked images",
+    });
+    await expect(userRow).toBeVisible();
+    await expect(assistantRow).toBeVisible();
+
+    // No <img> tags and zero automatic requests before any click.
+    await expect(userRow.locator(".message__content img")).toHaveCount(0);
+    await expect(assistantRow.locator(".message__content img")).toHaveCount(0);
+    expect(requests).toEqual([]);
+
+    // User message: external http image becomes a link; workspace image without handler stays plain.
+    await expect(userRow.getByRole("link", { name: "[image: user diagram]" })).toHaveAttribute(
+      "href",
+      `${baseUrl}/user-diagram.png`,
+    );
+    await expect(userRow.getByRole("button", { name: "[image: user local]" })).toHaveCount(0);
+    await expect(userRow).toContainText("[image: user local]");
+
+    // Standalone external images (inline + reference) render as ordinary external links.
+    const remoteLink = assistantRow.getByRole("link", { name: "[image: remote diagram]" });
+    await expect(remoteLink).toHaveAttribute("href", `${baseUrl}/diagram.png`);
+    await expect(remoteLink).toHaveAttribute("title", `${baseUrl}/diagram.png`);
+    await expect(
+      assistantRow.getByRole("link", { name: "[image: reference diagram]" }),
+    ).toHaveAttribute("href", `${baseUrl}/ref-diagram.png`);
+
+    // Linked images keep the outer link without nesting interactive elements.
+    const linkedBadge = assistantRow.getByRole("link", { name: "[image: linked badge]" });
+    await expect(linkedBadge).toHaveAttribute("href", "https://example.com/ci");
+    await expect(linkedBadge.locator("a, button")).toHaveCount(0);
+    const styledLinked = assistantRow.getByRole("link", { name: "[image: styled linked]" });
+    await expect(styledLinked).toHaveAttribute("href", "https://example.com/styled");
+    await expect(styledLinked.locator("a, button")).toHaveCount(0);
+
+    // Unsafe / outside-workspace / data / javascript images remain plain non-interactive spans.
+    for (const label of [
+      "[image: outside relative]",
+      "[image: outside absolute]",
+      "[image: outside file]",
+      "[image: inline data]",
+      "[image: bad scheme]",
+    ]) {
+      await expect(assistantRow.getByRole("link", { name: label })).toHaveCount(0);
+      await expect(assistantRow.getByRole("button", { name: label })).toHaveCount(0);
+      await expect(assistantRow).toContainText(label);
+    }
+
+    // Standalone workspace images render as workspace file buttons and open in the Files panel on click.
+    const chartButton = assistantRow.getByRole("button", { name: "[image: workspace chart]" });
+    await expect(chartButton).toHaveAttribute("data-path", "docs/chart.png");
+    await expect(chartButton).toHaveAttribute("title", "docs/chart.png");
+    await expect(
+      assistantRow.getByRole("button", { name: "[image: spaced chart]" }),
+    ).toHaveAttribute("data-path", "docs/my chart.png");
+    await expect(
+      assistantRow.getByRole("button", { name: "[image: absolute chart]" }),
+    ).toHaveAttribute("data-path", "docs/chart.png");
+    await expect(
+      assistantRow.getByRole("button", { name: "[image: file url chart]" }),
+    ).toHaveAttribute("data-path", "docs/chart.png");
+
+    // Still zero network requests before clicking.
+    expect(requests).toEqual([]);
+
+    await chartButton.click();
+    await expect(window.getByTestId("file-workbench")).toBeVisible();
+    await expect(
+      window.locator('.file-workbench__tree-row--file[data-file-path="docs/chart.png"]'),
+    ).toHaveClass(/file-workbench__tree-row--selected/);
+    await expect(window.getByTestId("file-editor-breadcrumb")).toContainText("chart.png");
+
+    // Clicking the spaced workspace image also opens it in the Files panel.
+    await assistantRow.getByRole("button", { name: "[image: spaced chart]" }).click();
+    await expect(
+      window.locator('.file-workbench__tree-row--file[data-file-path="docs/my chart.png"]'),
+    ).toHaveClass(/file-workbench__tree-row--selected/);
+    await expect(window.getByTestId("file-editor-breadcrumb")).toContainText("my chart.png");
+
+    // Clicking the external image link delegates to shell.openExternal (never fetched by renderer).
+    await remoteLink.click();
+    await expect.poll(openedUrls).toEqual([`${baseUrl}/diagram.png`]);
     expect(requests).toEqual([]);
   } finally {
     await secondRun.close();

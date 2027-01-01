@@ -21,6 +21,14 @@ interface MarkdownNode {
   };
 }
 
+interface HastNode {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+}
+
 export function parseWorkspaceFileLine(
   raw: string,
   workspacePath: string | null,
@@ -57,6 +65,169 @@ export function parseWorkspaceFileLine(
     return null;
   }
   return { path: relative, line, endLine };
+}
+
+/**
+ * Resolves a markdown image path (without a line number) into a safe workspace-relative path.
+ * Accepts relative paths, absolute paths inside `workspacePath`, and local `file://` URLs inside
+ * `workspacePath`; rejects traversal, outside paths, non-file schemes, queries, and fragments.
+ */
+export function parseWorkspaceFilePath(raw: string, workspacePath: string | null): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\\") || /[\u0000-\u001f]/.test(trimmed)) {
+    return null;
+  }
+
+  let candidate: string;
+  if (/^file:/i.test(trimmed)) {
+    if (!workspacePath) {
+      return null;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        parsed.protocol !== "file:" ||
+        (parsed.hostname !== "" && parsed.hostname !== "localhost") ||
+        parsed.search ||
+        parsed.hash
+      ) {
+        return null;
+      }
+      candidate = decodeURIComponent(parsed.pathname);
+    } catch {
+      return null;
+    }
+  } else {
+    if (
+      trimmed.includes("://") ||
+      /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ||
+      trimmed.includes("?") ||
+      trimmed.includes("#")
+    ) {
+      return null;
+    }
+    try {
+      candidate = decodeURIComponent(trimmed);
+    } catch {
+      return null;
+    }
+    if (candidate.includes(":")) {
+      return null;
+    }
+  }
+
+  if (!candidate || candidate.includes("\\") || /[\u0000-\u001f]/.test(candidate)) {
+    return null;
+  }
+  const relative = toWorkspaceRelative(candidate, workspacePath);
+  if (!relative || !isSafeRelativePath(relative)) {
+    return null;
+  }
+  return relative;
+}
+
+export function blockedImageLabel(alt: unknown): string {
+  const label = typeof alt === "string" ? alt.trim() : "";
+  return label ? `[image: ${label}]` : "[image]";
+}
+
+export function parseHttpImageUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turns standalone blocked chat markdown images into explicit-click controls (an external link for
+ * http/https, or a workspace file button for paths inside the workspace) while leaving images
+ * already inside a link or with unsafe/non-openable sources for the plain blocked-image span.
+ */
+export function rehypeBlockedImages({
+  workspacePath,
+  allowWorkspaceFiles,
+}: {
+  readonly workspacePath: string | null;
+  readonly allowWorkspaceFiles: boolean;
+}) {
+  return () => (tree: HastNode) => {
+    rewriteBlockedImages(tree, { workspacePath, allowWorkspaceFiles, inAnchor: false });
+  };
+}
+
+function rewriteBlockedImages(
+  node: HastNode,
+  context: {
+    readonly workspacePath: string | null;
+    readonly allowWorkspaceFiles: boolean;
+    readonly inAnchor: boolean;
+  },
+): void {
+  if (!node.children) {
+    return;
+  }
+  const nextChildren: HastNode[] = [];
+  for (const child of node.children) {
+    if (child.type === "element" && child.tagName === "a") {
+      rewriteBlockedImages(child, { ...context, inAnchor: true });
+      nextChildren.push(child);
+      continue;
+    }
+    if (!context.inAnchor && child.type === "element" && child.tagName === "img") {
+      const replacement = clickableBlockedImageNode(child, context);
+      nextChildren.push(replacement ?? child);
+      continue;
+    }
+    rewriteBlockedImages(child, context);
+    nextChildren.push(child);
+  }
+  node.children = nextChildren;
+}
+
+function clickableBlockedImageNode(
+  image: HastNode,
+  context: { readonly workspacePath: string | null; readonly allowWorkspaceFiles: boolean },
+): HastNode | null {
+  const src = typeof image.properties?.src === "string" ? image.properties.src : "";
+  const label = blockedImageLabel(image.properties?.alt);
+  const httpUrl = parseHttpImageUrl(src);
+  if (httpUrl) {
+    return {
+      type: "element",
+      tagName: "a",
+      properties: {
+        href: httpUrl,
+        title: httpUrl,
+      },
+      children: [{ type: "text", value: label }],
+    };
+  }
+  if (!context.allowWorkspaceFiles) {
+    return null;
+  }
+  const filePath = parseWorkspaceFilePath(src, context.workspacePath);
+  if (!filePath) {
+    return null;
+  }
+  return {
+    type: "element",
+    tagName: "a",
+    properties: {
+      href: "",
+      title: filePath,
+      dataWorkspaceFileLine: encodeWorkspaceFileLine({ path: filePath, line: 1, endLine: 1 }),
+    },
+    children: [{ type: "text", value: label }],
+  };
 }
 
 export function encodeWorkspaceFileLine(file: WorkspaceFileLine): string {

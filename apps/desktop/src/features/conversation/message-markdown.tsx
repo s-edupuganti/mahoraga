@@ -2,12 +2,17 @@ import { memo, useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
+  blockedImageLabel,
+  rehypeBlockedImages,
   remarkWorkspaceFileLines,
   workspaceFileLineFromAnchorProps,
   type WorkspaceFileLine,
 } from "./workspace-file-line";
 
 const REMARK_PLUGINS = [remarkGfm];
+const PLAIN_REHYPE_PLUGINS = [
+  rehypeBlockedImages({ workspacePath: null, allowWorkspaceFiles: false }),
+];
 
 function markdownComponents(
   onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void,
@@ -17,7 +22,7 @@ function markdownComponents(
       const code = String(children).replace(/\n$/, "");
       return <code className={className}>{code}</code>;
     },
-    a: ({ href, children, ...props }) => {
+    a: ({ href, title, children, ...props }) => {
       const file = onOpenWorkspaceFileLine ? workspaceFileLineFromAnchorProps(props) : null;
       if (file && onOpenWorkspaceFileLine) {
         return (
@@ -27,6 +32,7 @@ function markdownComponents(
             data-line={file.line}
             data-path={file.path}
             data-testid="workspace-file-link"
+            title={title}
             type="button"
             onClick={() => onOpenWorkspaceFileLine(file)}
           >
@@ -35,7 +41,7 @@ function markdownComponents(
         );
       }
       return (
-        <a href={href} rel="noreferrer" target="_blank">
+        <a href={href} rel="noreferrer" target="_blank" title={title}>
           {children}
         </a>
       );
@@ -45,14 +51,7 @@ function markdownComponents(
         <table>{children}</table>
       </div>
     ),
-    img: ({ alt }) => {
-      const label = alt?.trim();
-      return (
-        <span className="file-editor__blocked-image">
-          {label ? `[image: ${label}]` : "[image]"}
-        </span>
-      );
-    },
+    img: ({ alt }) => <span className="file-editor__blocked-image">{blockedImageLabel(alt)}</span>,
   };
 }
 
@@ -87,9 +86,20 @@ export const MessageMarkdown = memo(function MessageMarkdown({
         : REMARK_PLUGINS,
     [onOpenWorkspaceFileLine, workspacePath],
   );
+  const rehypePlugins = useMemo(
+    () =>
+      onOpenWorkspaceFileLine
+        ? [rehypeBlockedImages({ workspacePath: workspacePath ?? null, allowWorkspaceFiles: true })]
+        : PLAIN_REHYPE_PLUGINS,
+    [onOpenWorkspaceFileLine, workspacePath],
+  );
   return (
     <div className="message__content" data-annotation-root={annotationRoot ? "" : undefined}>
-      <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
+      <ReactMarkdown
+        components={components}
+        rehypePlugins={rehypePlugins}
+        remarkPlugins={remarkPlugins}
+      >
         {text}
       </ReactMarkdown>
     </div>
