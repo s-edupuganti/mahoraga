@@ -91,6 +91,7 @@ import {
 } from "../conversation/app-store-timeline";
 import {
   applySessionEventState,
+  statusForEvent,
   updateSessionRecord,
 } from "../conversation/app-store-session-state";
 import { StreamingUiPublisher } from "../conversation/streaming-ui-publisher";
@@ -2723,18 +2724,25 @@ export class DesktopAppStore {
         await this.ensureComposerAttachmentsLoaded(sessionRef);
       }
 
-      const workspaces = buildWorkspaceRecords(
-        workspacesSnapshot.workspaces,
-        worktreeEntries,
-        sessionsSnapshot.sessions,
-        this.sessionState.transcriptCache,
-        this.sessionState.runningSinceBySession,
-        this.sessionState.sessionConfigBySession,
-        this.sessionState.lastViewedAtBySession,
-        this.sessionState.lastInteractedAtBySession,
-        this.sessionState.pinnedAtBySession,
-        this.sessionState.runMetricsBySession,
-      );
+      // What a thread does is what its news told. The list that was read above can be ahead of the
+      // last steps of a run, or older than its end.
+      const currentWorkspaces = () =>
+        buildWorkspaceRecords(
+          workspacesSnapshot.workspaces,
+          worktreeEntries,
+          sessionsSnapshot.sessions.map((entry) => {
+            const status = this.sessionState.statusBySession.get(sessionKey(entry.sessionRef));
+            return status ? { ...entry, status } : entry;
+          }),
+          this.sessionState.transcriptCache,
+          this.sessionState.runningSinceBySession,
+          this.sessionState.sessionConfigBySession,
+          this.sessionState.lastViewedAtBySession,
+          this.sessionState.lastInteractedAtBySession,
+          this.sessionState.pinnedAtBySession,
+          this.sessionState.runMetricsBySession,
+        );
+      const workspaces = currentWorkspaces();
       const worktreesByWorkspace = buildWorktreeRecords(
         workspacesSnapshot.workspaces,
         worktreeEntries,
@@ -2844,7 +2852,7 @@ export class DesktopAppStore {
       );
       this.state = {
         ...this.state,
-        workspaces,
+        workspaces: currentWorkspaces(),
         worktreesByWorkspace,
         selectedWorkspaceId: selection.workspaceId,
         selectedSessionId: selection.sessionId,
@@ -3288,6 +3296,8 @@ export class DesktopAppStore {
     if (sourceKey === targetKey) {
       return;
     }
+    // There is no more news of the thread that was left.
+    this.sessionState.statusBySession.delete(sourceKey);
 
     const unsubscribe = this.sessionState.sessionSubscriptions.get(sourceKey);
     if (!unsubscribe) {
@@ -3766,6 +3776,8 @@ export class DesktopAppStore {
         }
       }
 
+      const status = statusForEvent(event);
+      if (status) this.sessionState.statusBySession.set(key, status);
       switch (event.type) {
         case "assistantDelta":
           appendAssistantDelta(
