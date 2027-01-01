@@ -1,5 +1,7 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { PermissionLevel } from "../../contracts/mahoraga";
 import { BUILT_IN_SCREEN_SERVER_NAME } from "../../contracts/screen-driver-tools";
+import { surfaceOf } from "../../contracts/tool-surface";
 import type { BuiltInScreenDriver, BuiltInScreenState } from "./host";
 
 const HIDDEN_TOOLS = [
@@ -17,6 +19,7 @@ const HIDDEN_TOOLS = [
 
 export function createBuiltInScreenExtension(
   driver: Pick<BuiltInScreenDriver, "state" | "subscribe">,
+  level: () => PermissionLevel,
 ): ExtensionFactory {
   return (pi) => {
     let registered: number | undefined;
@@ -41,6 +44,37 @@ export function createBuiltInScreenExtension(
       unsubscribe?.();
       unsubscribe = driver.subscribe(apply);
       apply(driver.state());
+    });
+    // The tools this took from the model. Unknown when Pi has just restored a thread's own list,
+    // which lacks what an earlier run took.
+    let taken: Set<string> | undefined;
+    const offer = () => {
+      const tools = pi
+        .getAllTools()
+        .filter(
+          ({ name, exposure }) =>
+            surfaceOf(name) === "screen" && (exposure === "direct" || exposure === "model-only"),
+        )
+        .map(({ name }) => name);
+      const active = new Set(pi.getActiveTools());
+      taken ??= new Set(tools.filter((name) => !active.has(name)));
+      let changed = false;
+      for (const name of tools) {
+        if (level() === "talk") {
+          if (!active.delete(name)) continue;
+          taken.add(name);
+        } else {
+          if (!taken.delete(name) || active.has(name)) continue;
+          active.add(name);
+        }
+        changed = true;
+      }
+      if (changed) pi.setActiveTools([...active]);
+    };
+    pi.on("before_agent_start", offer);
+    pi.on("turn_end", offer);
+    pi.on("session_tree", () => {
+      taken = undefined;
     });
     pi.on("session_shutdown", () => {
       unsubscribe?.();

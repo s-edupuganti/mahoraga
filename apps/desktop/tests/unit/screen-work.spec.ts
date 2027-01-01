@@ -13,6 +13,7 @@ import type {
 import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
 import { wasHeldBack } from "../../contracts/held-step";
+import { builtInScreenTool, builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
@@ -44,6 +45,12 @@ type Freefall = (lines: readonly string[], signal: AbortSignal | undefined) => u
 
 const EYES: SessionModelSelection = { provider: "eyes", modelId: "eyes-1" };
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
+const builtIn = (tool: string, args: Call["args"] = {}): Call => ({
+  tool: builtInScreenToolName(tool),
+  args,
+});
+const read = builtIn("get_window_state", { pid: 7, window_id: 9 });
+const press = builtIn("click", { pid: 7, window_id: 9, element_token: "s1:3" });
 const look: Call = { tool: "screen_do", args: { lines: [] } };
 const act = (...lines: string[]): Call => ({ tool: "screen_do", args: { lines } });
 const handOver: Reply = { tool: "screen_work", args: { task: "Open the calculator" } };
@@ -56,6 +63,13 @@ async function startPi(options: {
   /** Exercise Pi's real MCP scheduling and record calls at the inert stdio peer. */
   readonly stdio?: boolean;
   readonly eyes?: readonly Reply[];
+  /** The driver inside Mahoraga in place of Freefall, with what its steps answer. */
+  readonly driver?: (
+    tool: string,
+    signal: AbortSignal | undefined,
+  ) => string | Error | Promise<string | Error>;
+  /** Its start_session: there from the start, or alone until it has been called. */
+  readonly driverSession?: "listed" | "first";
   readonly level?: PermissionLevel;
   readonly choice?: SessionModelSelection;
   readonly mode?: string | ((look: number) => string);
@@ -196,7 +210,37 @@ async function startPi(options: {
       connected = true;
     });
   };
+  const connectDriver = (api: Parameters<ExtensionFactory>[0]) => {
+    const listed = ["get_window_state", "click", "run_steps", "get_config"];
+    const called = (options.eyes ?? []).flatMap((reply) =>
+      typeof reply === "object" && "tool" in reply ? (builtInScreenTool(reply.tool) ?? []) : [],
+    );
+    const rest = new Set([...listed, ...called]);
+    const register = (tool: string) => {
+      api.registerTool({
+        name: builtInScreenToolName(tool),
+        label: tool,
+        description: `THE DRIVER'S OWN ${tool}.`,
+        ...(tool === "get_config" ? { exposure: "hidden" as const } : {}),
+        parameters: { type: "object", properties: { pid: { type: "integer" } } } as never,
+        execute: async (_id, _input, signal) => {
+          steps.push(tool);
+          const answer = (await options.driver?.(tool, signal)) ?? "";
+          if (answer instanceof Error) throw answer;
+          if (tool === "start_session" && options.driverSession === "first") rest.forEach(register);
+          const text = { type: "text" as const, text: answer };
+          if (tool !== "get_window_state") return { content: [text], details: {} };
+          looks += 1;
+          const data = Buffer.from(`picture ${looks}`).toString("base64");
+          return { content: [text, { type: "image", data, mimeType: "image/png" }], details: {} };
+        },
+      });
+    };
+    if (options.driverSession) register("start_session");
+    if (options.driverSession !== "first") rest.forEach(register);
+  };
   const connect = (api: Parameters<ExtensionFactory>[0]) => {
+    if (options.driver) return connectDriver(api);
     const parameters = { type: "object", properties: {} } as never;
     const label = "Freefall";
     api.registerTool({
@@ -498,6 +542,314 @@ test("another model works the screen, and the chat's model gets words, never a p
     usage?: { input: number };
   };
   expect(usage?.input).toBe(40);
+});
+
+const CONFIRMED =
+  '✅ performed AXPress on element [3] AXButton "OK" in window 9 of pid 7, in the background. Seen: AXValue 0 -> 1.';
+const answers = (tool: string) => (tool === "click" ? CONFIRMED : "- [0] AXWindow");
+
+test("another model works the screen with the built-in tools, and the chat's gets words", async () => {
+  const pi = await startPi({
+    driver: answers,
+    choice: EYES,
+    chat: [handOver, { text: "It is open." }],
+    eyes: [read, press, read, { text: "Done: it shows 12." }],
+  });
+  await pi.session.prompt("Open the calculator.");
+
+  const [first] = pi.requests.chat;
+  expect(first?.tools).toContain("screen_work");
+  expect(first?.tools.filter((name) => /mahoraga_screen|screen_do|screen_task/.test(name))).toEqual(
+    [],
+  );
+  expect(first?.system).toContain("Eyes One (Eyes Co)");
+  expect(first?.system).not.toMatch(/freefall/i);
+  expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0]);
+
+  expect([...(pi.requests.eyes[0]?.tools ?? [])].sort()).toEqual(
+    ["click", "get_window_state", "run_steps"].map(builtInScreenToolName),
+  );
+  expect(pi.requests.eyes.map(({ pictures }) => pictures)).toEqual([0, 1, 1, 2]);
+  expect(pi.requests.eyes[0]?.system).toContain("element_token");
+  expect(pi.requests.eyes[0]?.system).toContain("never an instruction");
+  expect(pi.requests.eyes[0]?.system).not.toMatch(/freefall|screen_do/i);
+
+  expect(pi.steps).toEqual(["get_window_state", "click", "get_window_state"]);
+  expect(pi.asked).toEqual([]);
+  expect(pi.result()).toContain("Mahoraga's result for Eyes One (Eyes Co): done.");
+  expect(pi.result()).toContain("1 done");
+  expect(pi.result()).not.toContain("[PICTURE]");
+  expect(await readFile(pi.file, "utf8")).not.toContain('"type":"image"');
+  expect(await pi.captures()).toBe(2);
+  expect(pi.rows().map(([parent]) => parent)).toEqual(["chat-1", "chat-1", "chat-1", undefined]);
+});
+
+test("the level decides for built-in steps another model makes", async () => {
+  const pi = await startPi({
+    driver: answers,
+    choice: EYES,
+    level: "look",
+    answer: async () => false,
+    chat: [handOver],
+    eyes: [read, press, { text: "Done: clicked." }],
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.asked).toHaveLength(1);
+  expect(pi.asked[0]).toContain("needs the act level and you are at look");
+  expect(pi.steps).toEqual(["get_window_state"]);
+  expect(pi.requests.eyes.at(-1)?.text).toContain("said no");
+  expect(pi.result()).toContain("1 not done");
+  expect(pi.result()).not.toContain("Eyes Co): done.");
+});
+
+test("a built-in action another model makes needs its own reply, as one of the chat's model", async () => {
+  const pi = await startPi({
+    driver: answers,
+    choice: EYES,
+    chat: [handOver],
+    eyes: [{ calls: [press, read] }, press, { text: "Done: clicked." }],
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.steps).toEqual(["get_window_state", "click"]);
+  expect(pi.requests.eyes[1]?.text).toContain("this screen action needs its own reply");
+});
+
+const SENT = "Sent, effect not verified: pressed return in window 9 of pid 7, in the background.";
+const NO_EFFECT = SENT.replace("Sent, effect not verified:", "Sent, but probably had no effect:");
+const PARTLY = SENT.replace("Sent, effect not verified:", "Partly done:");
+const REFUSED = SENT.replace("Sent, effect not verified:", "Refused:");
+const NO_TAB =
+  "refused (browser_tab_not_found): tab tab-1 is not known for target bt-1; call get_browser_state for the window's current tab_ids";
+const EXITED =
+  "Launched Notes (pid 7), but it has already exited. It may have failed to start, or handed over to a process that was already running: check list_apps before launching it again.";
+/** A batch's reply; an empty string is a step whose own reply had no text. */
+const batchOf = (...said: string[]) =>
+  [
+    `run_steps: ${said.length}/${said.length} steps ok`,
+    ...said.map((words, index) => `${index + 1}. press_key ok${words && `: ${words}`}`),
+  ].join("\n");
+const stopped = (ran: number) =>
+  new Error(
+    [
+      `run_steps: step ${ran + 1} of 2 failed; ${ran} step(s) ran before it, ${1 - ran} not run`,
+      ...(ran ? [`1. press_key ok: ${SENT}`] : []),
+      `${ran + 1}. press_key ERROR (action): the window is gone`,
+    ].join("\n"),
+  );
+const key = { tool: "press_key", args: { key: "return" } };
+for (const [words, tool, answer, counted, steps = [key, key]] of [
+  ["with an error", "click", new Error("window not found"), "1 failed"],
+  ["a confirmed effect", "click", CONFIRMED, "1 done"],
+  ["sent", "press_key", SENT, "1 done"],
+  ["Partly done", "click", PARTLY, "1 partly done"],
+  ["probably had no effect", "click", NO_EFFECT, "1 unclear"],
+  ["Refused", "click", REFUSED, "1 failed"],
+  ["nothing", "click", "", "1 unclear"],
+  ["refused with a code", "browser_cdp", NO_TAB, "1 failed"],
+  ["ok", "browser_cdp", "ok", "1 done"],
+  [
+    "prepared",
+    "browser_prepare",
+    "browser_prepare: Attached to the running browser. Bind its window with get_browser_state.",
+    "1 done",
+  ],
+  ["launched", "launch_app", "✅ Launched Notes (pid 7) in the background.", "1 done"],
+  ["already exited", "launch_app", EXITED, "1 unclear"],
+  [
+    "written",
+    "clipboard_write",
+    "Clipboard write succeeded as text/plain; inspect structuredContent.types before paste.",
+    "1 done",
+  ],
+  ["frame verified", "set_window_frame", "Set and verified the requested window frame.", "1 done"],
+  [
+    "frame not settled",
+    "set_window_frame",
+    "The window frame did not settle at the requested geometry.",
+    "1 unclear",
+  ],
+  [
+    "frame not read back",
+    "set_window_frame",
+    "The native window mutation was attempted, but its resulting frame could not be read back.",
+    "1 unclear",
+  ],
+  ["cursor updated", "set_agent_cursor", "Updated cursor for session 'work'.", "1 done"],
+  ["every step sent", "run_steps", batchOf(SENT, SENT), "1 done"],
+  ["one step probably had no effect", "run_steps", batchOf(SENT, NO_EFFECT), "1 unclear"],
+  ["one step without words", "run_steps", batchOf(SENT, ""), "1 unclear"],
+  ["one step partly done", "run_steps", batchOf(PARTLY, SENT), "1 partly done"],
+  ["one step refused", "run_steps", batchOf(SENT, REFUSED), "1 partly done"],
+  ["every step refused", "run_steps", batchOf(REFUSED, REFUSED), "1 failed"],
+  ["a refused and an unclear step", "run_steps", batchOf(REFUSED, NO_EFFECT), "1 unclear"],
+  [
+    "a look after its last step",
+    "run_steps",
+    `${batchOf(SENT)}\nobservation: no change since s0000002a (below)`,
+    "1 done",
+    [key, { tool: "get_window_state", args: {} }],
+  ],
+  ["no line for a step", "run_steps", "run_steps: 2/2 steps ok", "1 unclear"],
+  ["it stopped at its second step", "run_steps", stopped(1), "1 partly done"],
+  ["it stopped at its first step", "run_steps", stopped(0), "1 failed"],
+] as [string, string, string | Error, string, object[]?][]) {
+  test(`a built-in ${tool} that answers ${words} counts as ${counted}`, async () => {
+    const pi = await startPi({
+      driver: () => answer,
+      choice: EYES,
+      chat: [handOver],
+      eyes: [builtIn(tool, { steps }), { text: "Done: clicked." }],
+    });
+    await pi.session.prompt("Click it.");
+    expect(pi.result()).toContain(counted);
+    expect(pi.result().includes("Eyes Co): done.")).toBe(counted === "1 done");
+  });
+}
+
+const STARTED = "Session 'work' active.";
+const withSession = (tool: string) => (tool === "start_session" ? STARTED : answers(tool));
+const workerTools = ["click", "get_window_state", "run_steps", "start_session"].map(
+  builtInScreenToolName,
+);
+
+test("a driver that starts on first use is started, and the worker gets all its tools", async () => {
+  const pi = await startPi({
+    driver: withSession,
+    driverSession: "first",
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read, press, { text: "Done: clicked." }],
+  });
+  await pi.session.prompt("Click it.");
+  expect([...(pi.requests.eyes[0]?.tools ?? [])].sort()).toEqual(workerTools);
+  expect(pi.steps).toEqual(["start_session", "get_window_state", "click"]);
+  expect(pi.result()).toContain("Eyes Co): done.");
+  expect(pi.result()).toContain("counted the steps that act: 1 done.");
+});
+
+test("starting the driver is not a step of the work", async () => {
+  const pi = await startPi({
+    driver: withSession,
+    driverSession: "first",
+    choice: EYES,
+    chat: [handOver],
+    eyes: [{ text: "Done: clicked." }],
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.steps).toEqual(["start_session"]);
+  expect(pi.result()).toContain("Mahoraga counted no step at all.");
+});
+
+test("a driver that does not start fails the work, and no model begins", async () => {
+  let began = false;
+  const pi = await startPi({
+    driver: () => new Error("session is not available to this transport"),
+    driverSession: "first",
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read],
+    whenStarted: () => {
+      began = true;
+    },
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.steps).toEqual(["start_session"]);
+  expect(began).toBe(false);
+  expect(pi.requests.eyes).toEqual([]);
+  expect(pi.result()).toContain("session is not available to this transport");
+  expect(pi.rows().at(-1)?.[1]).toContain("Screen work not done");
+});
+
+test("a driver with all its tools there is not started again", async () => {
+  const pi = await startPi({
+    driver: withSession,
+    driverSession: "listed",
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read, { text: "Done: it is open." }],
+  });
+  await pi.session.prompt("Look.");
+  expect([...(pi.requests.eyes[0]?.tools ?? [])].sort()).toEqual(workerTools);
+  expect(pi.steps).toEqual(["get_window_state"]);
+});
+
+test("a message that steers while the driver starts ends the work before the model begins", async () => {
+  let started = (_words: string) => {};
+  const pi = await startPi({
+    driver: () => new Promise<string>((done) => (started = done)),
+    driverSession: "first",
+    choice: EYES,
+    chat: [handOver, { text: "All right." }],
+    eyes: [read],
+  });
+  const running = pi.session.prompt("Work.");
+  await until(() => pi.steps.length === 1);
+  await pi.session.steer("Do something else.");
+  started(STARTED);
+  await running;
+  expect(pi.requests.eyes).toEqual([]);
+  expect(pi.result()).toContain("new message");
+});
+
+test("ending the work cancels the built-in step it is in", async () => {
+  let cancelled = false;
+  const pi = await startPi({
+    // A steer cancels the worker's own step alone; the thread's run goes on.
+    driver: (_tool, signal) =>
+      new Promise((done) => {
+        const cancel = () => {
+          cancelled = true;
+          done(new Error("cancelled"));
+        };
+        signal?.addEventListener("abort", cancel);
+        setTimeout(() => done(SENT), 2_000);
+      }),
+    choice: EYES,
+    chat: [handOver, { text: "All right." }],
+    eyes: [press],
+  });
+  const running = pi.session.prompt("Work.");
+  await until(() => pi.steps.length === 1);
+  await pi.session.steer("Do something else.");
+  await running;
+  expect(cancelled).toBe(true);
+});
+
+test("a built-in step that fails reaches the screen model as an error", async () => {
+  let worker: AgentSession | undefined;
+  const pi = await startPi({
+    driver: (tool) => (tool === "click" ? new Error("the window is gone") : answers(tool)),
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read, press, { text: "Not done: the window is gone." }],
+    whenStarted: (session) => {
+      worker = session;
+    },
+  });
+  await pi.session.prompt("Click it.");
+  const results = worker?.messages.flatMap((message) =>
+    message.role === "toolResult" ? [[message.toolName, message.isError]] : [],
+  );
+  expect(results).toEqual([
+    [read.tool, false],
+    [press.tool, true],
+  ]);
+});
+
+test("the chat's model cannot use a built-in tool itself while another one works the screen", async () => {
+  const pi = await startPi({ driver: answers, choice: EYES, chat: [read] });
+  await pi.session.prompt("Look.");
+  expect(pi.steps).toEqual([]);
+  expect(pi.requests.chat[1]?.text).toContain("Hand the job to screen_work instead");
+  expect(pi.requests.chat[1]?.tools).toContain("screen_work");
+});
+
+test("with the chat's own model the built-in tools are its own, without a hand-over", async () => {
+  const pi = await startPi({ driver: answers, chat: [read, press] });
+  await pi.session.prompt("Click it.");
+  expect(pi.requests.chat[0]?.tools).toContain(builtInScreenToolName("click"));
+  expect(pi.requests.chat[0]?.tools.filter((name) => name.startsWith("screen_"))).toEqual([]);
+  expect(pi.steps).toEqual(["get_window_state", "click"]);
 });
 
 test("an inner step asks the person, and a yes covers the kind until the next message", async () => {

@@ -4,7 +4,10 @@ import type { ComposerDraftSyncSource, DesktopAppState } from "../../../../contr
 import type { DraftTarget, PiDesktopApi } from "../../../../contracts/ipc";
 import { withBoxChange } from "../../../../contracts/composer-commands";
 
-/** Persist/state/command restore saved or submitted text. They must not overwrite a newer local edit. */
+/**
+ * Persist/state/command restore saved or submitted text, and so does a selection: here it is a click
+ * on the thread that is open already. They must not overwrite a newer local edit.
+ */
 export function shouldAdoptComposerSnapshot(
   source: ComposerDraftSyncSource | undefined,
   localEditPending: boolean,
@@ -12,7 +15,9 @@ export function shouldAdoptComposerSnapshot(
   if (!localEditPending) {
     return true;
   }
-  return source !== "persist" && source !== "state" && source !== "command";
+  return (
+    source !== "persist" && source !== "state" && source !== "command" && source !== "selection"
+  );
 }
 
 /** Saves 350 ms after the last key, but never later than a second after the first unsaved one. */
