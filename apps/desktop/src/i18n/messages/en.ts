@@ -132,8 +132,7 @@ export const en = {
     "No providers connected yet. Sign in or add an API key below.",
   "ui.available": "Available",
   "ui.searchProviders": "Search providers",
-  "ui.signInWithOAuthOrSaveAnAPIKeyToConnectA":
-    "Sign in or save an API key to connect a provider.",
+  "ui.signInWithOAuthOrSaveAnAPIKeyToConnectA": "Sign in or save an API key to connect a provider.",
   "ui.noProvidersMatchValue": "No providers match “{value}”.",
   "ui.everyProviderIsConnected": "Every provider is connected.",
   "ui.showValueMore2": "Show {hiddenAvailableCount} more",

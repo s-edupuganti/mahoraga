@@ -58,7 +58,7 @@ function provider(overrides: Partial<RuntimeProviderRecord>): RuntimeProviderRec
 }
 
 test("slash menu section headings and provider descriptions use plain words", () => {
-  const sections = buildSlashCommandSections("", undefined, [demoCommand]);
+  const sections = buildSlashCommandSections("/", undefined, [demoCommand]);
   expect(sections.map((section) => section.title)).toEqual(["Commands", "App actions"]);
 
   const options = buildProviderOptions([
