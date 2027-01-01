@@ -93,8 +93,14 @@ const HOLDS: Readonly<Record<string, { readonly code: string; readonly log: RegE
     log: new RegExp(ENDED),
   },
   "a page does not answer any more": {
-    code: `app.on("browser-window-created", (_event, { webContents }) =>
-      app.once("before-quit", () => webContents.executeJavaScript("for (;;);").catch(() => {})));`,
+    // It is told to quit only once the page stands still, or the page could still answer.
+    code: `const quit = app.quit.bind(app);
+      app.quit = () => {
+        app.quit = quit;
+        const [{ webContents }] = require("electron").BrowserWindow.getAllWindows();
+        webContents.on("console-message", ({ message }) => message === "stands still" && quit());
+        webContents.executeJavaScript('console.log("stands still"); for (;;);').catch(() => {});
+      };`,
     // Its draft may be missing.
     log: new RegExp(endedWithout("drafts")),
   },
