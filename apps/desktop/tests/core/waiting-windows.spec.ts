@@ -646,6 +646,18 @@ test("closing the whole window of the app takes back what it waits for", async (
   expect(workspaces.flatMap(({ sessions }) => sessions)).toHaveLength(1);
 });
 
+test("a task that is being saved is kept when the whole window of the app is closed", async () => {
+  const second = await openWindow();
+  await start("/work");
+  await saveTask("Kept");
+  await expect(editor()).toBeVisible();
+  await closeAppWindow(window);
+  await finish();
+  await whenDone(second);
+  const { scheduledTasks } = await getDesktopState(second);
+  expect(scheduledTasks.map(({ title }) => title)).toEqual(["Kept"]);
+});
+
 test("a task that is paused stays so when the window of the app is closed after that", async () => {
   await saveTask("Paused");
   await expect(editor()).toHaveCount(0);

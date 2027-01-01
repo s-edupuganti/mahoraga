@@ -300,23 +300,31 @@ export function registerDesktopIpc({
     windows.runStateAction(senderWindow(windows, event), action);
   const waiting = new WaitingRequests();
   /** For a window of the page that can be closed while it waits. Null if it was, or its page. */
-  const runUnlessClosed = (event: IpcMainInvokeEvent, action: () => Promise<DesktopAppState>) =>
+  const runUnlessClosed = (
+    event: IpcMainInvokeEvent,
+    action: () => Promise<DesktopAppState>,
+    isStillThere = () => !event.sender.isDestroyed(),
+  ) =>
     waiting.add(
       event.sender.id,
-      () => !event.sender.isDestroyed(),
+      isStillThere,
       (begin) =>
         run(event, async () => {
           begin();
           return action();
         }),
     );
-  /** The same for a window that only needs to know how things are after that. */
+  /**
+   * For what somebody wrote and saves. When the whole window of the app is closed meanwhile, it is
+   * saved all the same: nobody could be told that it was not.
+   */
   const saveUnlessClosed = async (
     event: IpcMainInvokeEvent,
     action: () => Promise<DesktopAppState>,
   ) => {
     const window = senderWindow(windows, event);
-    return (await runUnlessClosed(event, action)) ?? windows.stateForWindow(window);
+    const done = await runUnlessClosed(event, action, () => true);
+    return done ?? windows.stateForWindow(window);
   };
   const immediate = (event: IpcMainInvokeEvent, action: () => Promise<DesktopAppState>) =>
     windows.runImmediateStateAction(senderWindow(windows, event), action);
