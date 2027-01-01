@@ -589,7 +589,10 @@ test("Stop from a page that still shows an earlier bar stops no other thread, an
 /** Makes the pages that open from now on fail, and counts the small windows that were tried. */
 async function breakPages(
   { electronApp }: DesktopHarness,
-  broken: { readonly how: "crash" | "do not load"; readonly pages: "bars" | "all" },
+  broken: {
+    readonly how: "crash" | "do not load" | "break off halfway";
+    readonly pages: "bars" | "all";
+  },
 ) {
   await electronApp.evaluate(({ app }, { how, pages }) => {
     const tried = { bars: 0 };
@@ -601,6 +604,8 @@ async function breakPages(
         if (isBar) tried.bars += 1;
         if (!isBar && pages === "bars") return;
         if (how === "crash") contents.once("dom-ready", () => contents.forcefullyCrashRenderer());
+        // The page has come, but it is empty: none of its scripts ran.
+        else if (how === "break off halfway") contents.once("did-navigate", () => contents.stop());
         else setImmediate(() => contents.stop());
       });
     });
@@ -673,7 +678,7 @@ for (const how of ["crash", "do not load"] as const) {
   });
 }
 
-for (const how of ["crash", "do not load"] as const) {
+for (const how of ["crash", "do not load", "break off halfway"] as const) {
   test(`when all pages ${how}, a thread whose Stop cannot be shown is stopped, and says why`, async () => {
     test.setTimeout(120_000);
     const app = await start("drive", [LOOK, LIVE, ACT], 2);
