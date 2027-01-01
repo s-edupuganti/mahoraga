@@ -62,8 +62,8 @@ for (const [first, second] of [
         ["s/2", undefined, "error"],
         ["b", "other", "success"],
         ["b/1", "other", "success"],
-        ["s", second, "success"],
-        ["s/1", second, "success"],
+        ["s#2", second, "success"],
+        ["s#2/1", second, "success"],
       ],
     );
     assert.deepEqual(
@@ -127,10 +127,10 @@ await test("a later unmatched result cannot replace an answered script's evidenc
     [
       ["s", undefined],
       ["s/1", "earlier"],
-      ["s", "blue"],
-      ["s/1", "blue"],
-      ["s", undefined],
-      ["s/1", "later"],
+      ["s#2", "blue"],
+      ["s#2/1", "blue"],
+      ["s#3", undefined],
+      ["s#3/1", "later"],
     ],
   );
 });
@@ -141,11 +141,11 @@ await test("simultaneous duplicate call IDs give no unique input for either resu
     rows.map((row) => [row.callId, row.input, row.status]),
     [
       ["s", "left", "error"],
-      ["s", "right", "error"],
-      ["s", undefined, "success"],
-      ["s/1", "red", "success"],
-      ["s", undefined, "success"],
-      ["s/1", "blue", "success"],
+      ["s#2", "right", "error"],
+      ["s#3", undefined, "success"],
+      ["s#3/1", "red", "success"],
+      ["s#4", undefined, "success"],
+      ["s#4/1", "blue", "success"],
     ],
   );
 });

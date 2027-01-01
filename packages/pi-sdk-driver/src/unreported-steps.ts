@@ -6,6 +6,7 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { NOT_SAVED, resultInText } from "./session-history.js";
+import { takeFirst, withOwnStepIds } from "./step-ids.js";
 
 /**
  * A step without a saved result: the app closed while it ran, or there was no room for its result.
@@ -27,8 +28,12 @@ type AssistantMessage = Extract<AgentMessage, { role: "assistant" }>;
 
 /** Changes only what the model is asked with. Nothing of it is saved. */
 export const unreportedStepsExtension: ExtensionFactory = (pi) => {
-  pi.on("context", ({ messages }, { sessionManager }) => ({
-    messages: withUnreported(messages, savedSteps(sessionManager.getBranch())),
+  pi.on("context", ({ messages }, { sessionManager, model }) => ({
+    // The saved steps are found by their saved IDs, so the IDs change last.
+    messages: withOwnStepIds(
+      withUnreported(messages, savedSteps(sessionManager.getBranch())),
+      model,
+    ),
   }));
 };
 
@@ -64,11 +69,6 @@ function savedSteps(branch: readonly SessionEntry[]): SavedSteps {
     }
   }
   return saved;
-}
-
-function takeFirst<T extends { readonly id: string }>(open: T[], id: string): T | undefined {
-  const at = open.findIndex((step) => step.id === id);
-  return at === -1 ? undefined : open.splice(at, 1)[0];
 }
 
 /**

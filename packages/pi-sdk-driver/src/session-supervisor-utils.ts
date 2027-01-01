@@ -35,6 +35,7 @@ import {
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
 
 import { NOT_SAVED, resultInText } from "./session-history.js";
+import { repeatedStepIds } from "./step-ids.js";
 import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
 
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
@@ -369,7 +370,7 @@ export function transcriptFromMessages(
  * branch's pins. Pins read the whole branch, so a compaction never unpins one.
  */
 export function transcriptFromSession(
-  sessionManager: Pick<SessionManager, "buildContextEntries" | "getBranch">,
+  sessionManager: Pick<SessionManager, "buildContextEntries" | "getBranch" | "getEntries">,
   fallbackTimestamp = nowIso(),
 ): SessionTranscriptItem[] {
   return [
@@ -377,6 +378,7 @@ export function transcriptFromSession(
       displaySourcesFromSession(sessionManager),
       fallbackTimestamp,
       stepsUnderWay(sessionManager),
+      repeatedStepIds(sessionManager.getEntries()),
     ),
     ...pinsFromBranch(sessionManager.getBranch()),
   ];
@@ -386,8 +388,23 @@ function transcriptFromSources(
   sources: readonly DisplaySource[],
   fallbackTimestamp: string,
   stepsNow?: StepsUnderWay,
+  repeated: ReadonlySet<string> = new Set(),
 ): SessionTranscriptItem[] {
   const transcript: SessionTranscriptItem[] = [];
+  const rowIds = new Set<string>();
+  /**
+   * A window finds a row, what is unfolded and the pictures by the step's ID. Where steps share one,
+   * the ID of the saved message is added. By its place alone a row would take over the ID, and the
+   * picture, of an earlier one that a summary or another branch leaves out.
+   */
+  const rowIdOf: RowIdOf = (stepId, { id: messageId }) => {
+    const own =
+      repeated.has(stepId) && typeof messageId === "string" ? `${stepId}#${messageId}` : stepId;
+    let id = own;
+    for (let count = 2; rowIds.has(id); count += 1) id = `${own}#${count}`;
+    rowIds.add(id);
+    return id;
+  };
   const toolIndexByCallId = new Map<string, number>();
   const cardIndexById = new Map<string, number>();
   // Pi can reuse a tool ID on a later turn. The completed row, unlike its ID,
@@ -427,7 +444,7 @@ function transcriptFromSources(
     }
 
     if (role === "toolResult") {
-      const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt);
+      const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt, rowIdOf);
       if (parent) {
         const calls = nestedCallsOf(message, parent.callId);
         if (calls.length) nestedCallsByParent.set(parent, calls);
@@ -470,11 +487,10 @@ function transcriptFromSources(
 
     if (role === "assistant") {
       const underWay = index === newestReply ? stepsNow : undefined;
-      appendToolCalls(transcript, toolIndexByCallId, message, createdAt, underWay);
+      appendToolCalls(transcript, toolIndexByCallId, message, createdAt, rowIdOf, underWay);
     }
   }
 
-  const rowIds = new Set<string>();
   return transcript.flatMap((item): SessionTranscriptItem[] =>
     item.kind === "tool"
       ? [
@@ -482,25 +498,21 @@ function transcriptFromSources(
           ...(nestedCallsByParent.get(item) ?? []).map((call) =>
             transcriptItemFromNestedCall(call, item.createdAt),
           ),
-        ].map((row) => withOwnId(row, rowIds))
+        ]
       : [item],
   );
 }
 
-/** In an older thread steps can have one ID. A window finds a row, and its pictures, by the row's. */
-function withOwnId(row: SessionTranscriptToolCall, taken: Set<string>): SessionTranscriptToolCall {
-  let { id } = row;
-  for (let count = 2; taken.has(id); count += 1) id = `${row.id}#${count}`;
-  taken.add(id);
-  return id === row.id ? row : { ...row, id };
-}
+/** Gives a row an ID that no other row of the thread has. */
+type RowIdOf = (stepId: string, message: Record<string, unknown>) => string;
 
 interface NestedCall extends NestedToolCallRecord {
   readonly keptOutput?: Readonly<Record<string, unknown>>;
 }
 
-function nestedCallsOf(message: Record<string, unknown>, callId: string): readonly NestedCall[] {
-  const { nestedCalls, details } = message;
+/** The calls that a step's tool made, by the ID of the step's row. */
+function nestedCallsOf(message: Record<string, unknown>, rowId: string): readonly NestedCall[] {
+  const { nestedCalls, details, toolCallId } = message;
   if (!isRecord(nestedCalls) || !Array.isArray(nestedCalls.calls)) return [];
   const outputs = isRecord(details) && isRecord(details.nestedOutputs) ? details.nestedOutputs : {};
   return nestedCalls.calls
@@ -508,12 +520,17 @@ function nestedCallsOf(message: Record<string, unknown>, callId: string): readon
       (call): call is NestedToolCallRecord =>
         isRecord(call) &&
         typeof call.id === "string" &&
-        call.id.startsWith(`${callId}/`) &&
+        call.id.startsWith(`${String(toolCallId)}/`) &&
         typeof call.name === "string",
     )
     .map((call) => {
-      const keptOutput = outputs[call.id.slice(callId.length + 1)];
-      return isRecord(keptOutput) ? { ...call, keptOutput } : call;
+      const number = call.id.slice(String(toolCallId).length + 1);
+      const keptOutput = outputs[number];
+      return {
+        ...call,
+        id: `${rowId}/${number}`,
+        ...(isRecord(keptOutput) ? { keptOutput } : {}),
+      };
     });
 }
 
@@ -766,6 +783,7 @@ function appendToolCalls(
   toolIndexByCallId: Map<string, number>,
   message: Record<string, unknown>,
   createdAt: string,
+  rowIdOf: RowIdOf,
   underWay: StepsUnderWay | undefined,
 ): void {
   const { content } = message;
@@ -783,10 +801,11 @@ function appendToolCalls(
     if (seen.has(part.id)) toolIndexByCallId.delete(part.id);
     else toolIndexByCallId.set(part.id, transcript.length);
     seen.add(part.id);
+    const id = rowIdOf(part.id, message);
     transcript.push({
       kind: "tool",
-      id: part.id,
-      callId: part.id,
+      id,
+      callId: id,
       toolName: typeof part.name === "string" ? part.name : "tool",
       // Replaced by the call's result, which every finished step has.
       ...(underWay?.has(part.id)
@@ -815,6 +834,7 @@ function applyToolResult(
   toolIndexByCallId: Map<string, number>,
   message: Record<string, unknown>,
   createdAt: string,
+  rowIdOf: RowIdOf,
 ): SessionTranscriptToolCall | undefined {
   const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
   if (callId === undefined) {
@@ -832,10 +852,11 @@ function applyToolResult(
     return row;
   }
 
+  const id = rowIdOf(callId, message);
   const row: SessionTranscriptToolCall = {
     kind: "tool",
-    id: callId,
-    callId,
+    id,
+    callId: id,
     toolName: typeof message.toolName === "string" ? message.toolName : "tool",
     status,
     output,

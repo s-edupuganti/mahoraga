@@ -1,5 +1,10 @@
-import { randomUUID } from "node:crypto";
-import type { ExtensionFactory, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
+import type {
+  ContextEvent,
+  ExtensionContext,
+  ExtensionFactory,
+  SessionEntry,
+} from "@earendil-works/pi-coding-agent";
 import { resultInText } from "./session-history.js";
 
 /**
@@ -13,16 +18,72 @@ export const ownStepIdsExtension: ExtensionFactory = (pi) => {
     if (message.role !== "assistant") return undefined;
     if (!message.content.some((part) => part.type === "toolCall")) return undefined;
     const taken = new Set(sessionManager.getEntries().flatMap(stepIdsIn).flatMap(partsOf));
-    const content = message.content.map((part) => {
-      if (part.type !== "toolCall") return part;
-      const id = ownId(part.id, taken);
-      for (const own of partsOf(id)) taken.add(own);
-      return id === part.id ? part : { ...part, id };
-    });
-    const isChanged = content.some((part, at) => part !== message.content[at]);
-    return isChanged ? { message: { ...message, content } } : undefined;
+    const content = withOwnIds(message.content, taken);
+    return content === message.content ? undefined : { message: { ...message, content } };
   });
 };
+
+type AgentMessage = ContextEvent["messages"][number];
+type Content = Extract<AgentMessage, { role: "assistant" }>["content"];
+
+/** Pi cuts an ID at 40 signs for OpenAI's older API, and at 64 for most others. */
+const LONGEST = 40;
+
+/**
+ * What the model is asked with. In an older thread steps can share an ID. And for the steps of
+ * another model Pi makes IDs that the service takes: it cuts long ones, and finds the new one by the
+ * old one alone. So two steps could go out as one, or a result with no step. Here each has an ID of
+ * its own that needs no cutting. Nothing of it is saved. A thread gets the same IDs in each request,
+ * so a service can go on with what it has read before.
+ */
+export function withOwnStepIds(
+  messages: readonly AgentMessage[],
+  model: ExtensionContext["model"],
+): AgentMessage[] {
+  const taken = new Set<string>();
+  let open: { readonly id: string; readonly own: string }[] = [];
+  return messages.map((message) => {
+    if (message.role === "toolResult") {
+      const own = takeFirst(open, message.toolCallId)?.own ?? message.toolCallId;
+      return own === message.toolCallId ? message : { ...message, toolCallId: own };
+    }
+    if (message.role !== "assistant") return message;
+    // Pi leaves the IDs of the model's own steps as they are, and a model can depend on their form.
+    const isOwn =
+      !model ||
+      (message.provider === model.provider &&
+        message.api === model.api &&
+        message.model === model.id);
+    const content = withOwnIds(message.content, taken, isOwn ? Infinity : LONGEST);
+    open = message.content.flatMap((part, at) => {
+      const own = content[at];
+      return part.type === "toolCall" && own?.type === "toolCall"
+        ? [{ id: part.id, own: own.id }]
+        : [];
+    });
+    return content === message.content ? message : { ...message, content };
+  });
+}
+
+/** The first step that waits for a result with this ID: Pi saves them in the order of the steps. */
+export function takeFirst<T extends { readonly id: string }>(open: T[], id: string): T | undefined {
+  const at = open.findIndex((step) => step.id === id);
+  return at === -1 ? undefined : open.splice(at, 1)[0];
+}
+
+/** The same content if nothing changes. Also adds the IDs of these steps to those that are taken. */
+function withOwnIds(content: Content, taken: Set<string>, longest = Infinity): Content {
+  let isChanged = false;
+  const own = content.map((part) => {
+    if (part.type !== "toolCall") return part;
+    const id = ownId(part.id, taken, longest);
+    for (const one of partsOf(id)) taken.add(one);
+    if (id === part.id) return part;
+    isChanged = true;
+    return { ...part, id };
+  });
+  return isChanged ? own : content;
+}
 
 /**
  * With the Responses API, Pi keeps the ID of a step as `call|item`. It sends the two apart, and a
@@ -32,12 +93,12 @@ function partsOf(id: string | undefined): string[] {
   return (id ?? "").split("|");
 }
 
-/** The ID itself, unless its call is missing or taken. */
-function ownId(id: string, taken: ReadonlySet<string>): string {
+/** The ID itself, unless its call is missing, taken or too long. */
+function ownId(id: string, taken: ReadonlySet<string>, longest: number): string {
   const parts = partsOf(id);
-  const isFree = (part: string | undefined) => Boolean(part) && !taken.has(part!);
+  const isFree = (part = "") => part !== "" && part.length <= longest && !taken.has(part);
   if (isFree(parts[0])) return id;
-  return parts.map((part) => (isFree(part) ? part : freeId(part, taken))).join("|");
+  return parts.map((part) => (isFree(part) ? part : freeId(part, taken, longest))).join("|");
 }
 
 /**
@@ -52,13 +113,34 @@ function stepIdsIn(entry: SessionEntry): string[] {
 }
 
 /**
+ * The IDs that a model gave to more than one step of this thread, on any of its branches. New steps
+ * get IDs of their own, so for a thread this stays the same.
+ */
+export function repeatedStepIds(entries: readonly SessionEntry[]): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const entry of entries) {
+    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+    for (const id of stepIdsIn(entry)) (seen.has(id) ? repeated : seen).add(id);
+  }
+  return repeated;
+}
+
+/**
  * Counts on from an ID that ends in a number of its own. A model can depend on the form of its IDs,
  * as Kimi does on `functions.bash:0`. Else nine letters and digits, which every service accepts.
  */
-function freeId(id: string, taken: ReadonlySet<string>): string {
+function freeId(id: string, taken: ReadonlySet<string>, longest: number): string {
   const [, name, number] = /^(.*[^a-zA-Z0-9])(\d{1,9})$/.exec(id) ?? [];
-  for (let next = Number(number) + 1; ; next += 1) {
-    const free = name ? `${name}${next}` : randomUUID().replaceAll("-", "").slice(0, 9);
+  for (let more = 1; ; more += 1) {
+    const next = name && `${name}${Number(number) + more}`;
+    const free =
+      next && next.length <= longest
+        ? next
+        : createHash("sha256")
+            .update(`${id} ${taken.size + more}`)
+            .digest("hex")
+            .slice(0, 9);
     if (!taken.has(free)) return free;
   }
 }

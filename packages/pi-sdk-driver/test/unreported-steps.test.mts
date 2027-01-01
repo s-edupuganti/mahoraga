@@ -29,7 +29,8 @@ async function rows({ driver }: App, ref: SessionRef) {
     if (item.kind !== "tool") return "text" in item ? `${item.kind}: ${item.text}` : item.kind;
     const output = item.output as typeof UNREPORTED_OUTPUT | undefined;
     const text = (output?.content ?? []).map((part) => part.text).join("");
-    return `${item.callId} ${output?.details?.unreported ? "unclear" : item.status}: ${text.trim()}`;
+    // A row of a step whose ID was used again has more behind it.
+    return `${item.callId.split("#")[0]} ${output?.details?.unreported ? "unclear" : item.status}: ${text.trim()}`;
   });
 }
 
@@ -375,8 +376,13 @@ await test(
         ]);
         await app.driver.sendUserMessage(ref, { text: "Go on" });
         const told = app.histories.get("command")!;
-        const second = lost ? [] : [{ id: "command", text: "It ran the second time" }];
-        assert.deepEqual(resultsOf(told), [{ id: "command", text: UNKNOWN }, ...second]);
+        const [first, ...second] = resultsOf(told);
+        assert.deepEqual(first, { id: "command", text: UNKNOWN });
+        assert.deepEqual(
+          second.map(({ text }) => text),
+          lost ? [] : ["It ran the second time"],
+        );
+        assert.notEqual(second[0]?.id, "command", "two steps would go out as one");
         assert.ok(asSent(told).includes("It ran the second time"));
         await app.driver.closeSession(ref);
       });
