@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import type { BuiltInPermissions } from "../../contracts/built-in-permissions";
+import { desktopIpc } from "../../contracts/ipc";
 import type { PermissionLevel } from "../../contracts/mahoraga";
+import type { ScreenSetup } from "../../contracts/setup";
 import type { StandInPermissions } from "../../electron/application/built-in-screen-driver";
 import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
 import {
@@ -366,7 +368,14 @@ test("with Freefall the screen is an example only while it acts there and the le
         async () => (await window.evaluate(() => globalThis.window.piApp!.getScreenSetup()))?.mode,
       )
       .toBe("dry-run");
+    const told = await noteScreenAnswers(harness);
     await comeBack(harness);
+    await expect.poll(() => told.jsonValue()).toContain("dry-run");
+    // An answer to the page that comes after that one, and a picture of the page after both.
+    await window.evaluate(async () => {
+      await globalThis.window.piApp!.getScreenSetup();
+      await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+    });
     await expect(partsOf(window).examples).toHaveText([ASK, FILES, COMMAND]);
   } finally {
     await harness.close();
@@ -379,6 +388,22 @@ const comeBack = (harness: DesktopHarness) =>
   harness.electronApp.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0]!.emit("focus");
   });
+
+/** The modes that main tells the page from now on. */
+const noteScreenAnswers = (harness: DesktopHarness) =>
+  harness.electronApp.evaluateHandle(({ ipcMain }, channel) => {
+    type Handler = (...args: unknown[]) => ScreenSetup | null;
+    const handlers = (ipcMain as typeof ipcMain & { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers;
+    const answer = handlers.get(channel)!;
+    const modes: (string | undefined)[] = [];
+    handlers.set(channel, (...args) => {
+      const screen = answer(...args);
+      modes.push(screen?.mode);
+      return screen;
+    });
+    return modes;
+  }, desktopIpc.getScreenSetup);
 
 test("with the driver inside Mahoraga the screen is an example once macOS allows both", async () => {
   test.setTimeout(90_000);
