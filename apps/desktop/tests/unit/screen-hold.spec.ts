@@ -246,3 +246,18 @@ test("what held a step back counts as held back, not as failed", async () => {
   expect(wasHeldBack({ content: [{ type: "text", text }] })).toBe(true);
   expect(second.rows).toEqual([expect.stringMatching(/^Not done: /)]);
 });
+
+test("the first step of a chat that is opened after another one used the screen", async () => {
+  const ran: string[] = [];
+  const openThread = oneScreen((tool: string, { lines }: Record<string, unknown>) => {
+    if (tool === "observe") return JSON.stringify({ mode: "drive", front: "Finder" });
+    ran.push(...(lines as string[]));
+    return (lines as string[]).map((line) => `${line} (ok)`);
+  });
+  const first = await openThread("first");
+  await first.run("screen_do", { lines: ['open "Notes"'] });
+  await first.ends();
+  const second = await openThread("second");
+  await second.run("screen_do", { lines: ['open "Calendar"'] });
+  expect(ran).toContain('open "Calendar"');
+});

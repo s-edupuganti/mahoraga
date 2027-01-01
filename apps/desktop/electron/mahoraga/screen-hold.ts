@@ -40,7 +40,7 @@ export function createScreenHold() {
     },
     forThread: (pi: ExtensionAPI) => {
       const self = {};
-      let seen = 0;
+      let seen = uses;
       const looksFrom = new Map<string, number>();
       const using = new Set<string>();
       const release = () => {
