@@ -2227,10 +2227,7 @@ export class SessionSupervisor {
   }
 
   /** Without `mayEnd`, its run was told to end and did not, so nobody waits for that again. */
-  private async disposeRecordRuntime(
-    record: ManagedSessionRecord,
-    mayEnd = true,
-  ): Promise<void> {
+  private async disposeRecordRuntime(record: ManagedSessionRecord, mayEnd = true): Promise<void> {
     const runtime = record.runtime;
     const session = record.session;
     let isOver = false;
