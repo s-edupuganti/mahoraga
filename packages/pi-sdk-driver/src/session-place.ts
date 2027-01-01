@@ -110,7 +110,7 @@ const NO_ANSWER =
 const ELSEWHERE =
   "Another program went on with this chat from an earlier place, so nothing was sent. The chat is shown as it is now. What came last here is still in its history: type /tree to go back to it. Send this again to go on from what is shown.";
 const ASIDE =
-  "Another program added something to this chat while a reply was running here. It is on a branch of its own: type /tree to see it.";
+  "Another program added something to this chat while it also went on here. That is on a branch of its own: type /tree to see it.";
 
 /**
  * What a person has to know about what another program added. `first` before anything is sent from

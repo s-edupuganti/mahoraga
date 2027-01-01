@@ -1631,12 +1631,15 @@ export class SessionSupervisor {
       record.session !== session ||
       record.closed ||
       isRecordBusy(record) ||
+      record.pendingHostUiRequests.size > 0 ||
       session.sessionManager.getEntryCount() !== count;
-    if (isChanged) {
-      // Something began here meanwhile, and goes on in the session that is open.
+    // What came since would be hidden by what is added here from now on.
+    const isBehind = addedElsewhere(runtime.session) !== undefined;
+    if (isChanged || isBehind) {
+      // The session that is open goes on, with what began in it meanwhile.
       closeSaving(opened);
       await runtime.dispose();
-      throw new Error(BUSY_HERE);
+      throw new Error(isChanged ? BUSY_HERE : BEING_WRITTEN);
     }
     const previous = this.requireRuntime(record);
     this.resetExtensionUi(record);

@@ -262,9 +262,9 @@ await test("what was added while a reply ran here is told, and is in the history
   assert.ok(nodes.some(({ preview }) => preview === "Answer there"));
   assert.equal(await thread.sending("three"), "sent");
   assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
-  assert.equal(thread.notices.filter((each) => /is on a branch of its own/.test(each)).length, 1);
+  assert.equal(thread.notices.filter((each) => /on a branch of its own/.test(each)).length, 1);
   await thread.send("four");
-  assert.equal(thread.notices.filter((each) => /is on a branch of its own/.test(each)).length, 1);
+  assert.equal(thread.notices.filter((each) => /on a branch of its own/.test(each)).length, 1);
 });
 
 await test("waiting messages go on from what was added, each once", async (t) => {
@@ -405,22 +405,64 @@ await test("the history shows what was added, and a switch there works", async (
   assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there"]);
 });
 
-await test("when it cannot be opened again, the thread stays as it was and nothing is sent", async (t) => {
-  let fails = false;
-  const thread = await openThread(t, () => undefined);
-  const driver = thread.driver() as unknown as {
+/** Has something happen, once, when the thread is being opened again and was read already. */
+function whenOpenedAgain(thread: Awaited<ReturnType<typeof openThread>>, then: () => void) {
+  const { supervisor } = thread.driver() as unknown as {
     supervisor: { createAgentSessionRuntimeImpl: (options: unknown) => Promise<unknown> };
   };
-  const { supervisor } = driver;
   const create = supervisor.createAgentSessionRuntimeImpl;
-  supervisor.createAgentSessionRuntimeImpl = (options) =>
-    fails ? Promise.reject(new Error("It cannot be opened.")) : create(options);
-  fails = true;
+  supervisor.createAgentSessionRuntimeImpl = async (options) => {
+    supervisor.createAgentSessionRuntimeImpl = create;
+    then();
+    return create(options);
+  };
+}
+
+await test("what is added while the thread is opened again is not lost either", async (t) => {
+  const thread = await openThread(t);
+  const other = thread.another();
+  other.says("two", "Answer there");
+  whenOpenedAgain(thread, () => other.says("more", "Another answer"));
+  assert.match(await thread.sending("three"), WRITING);
+  assert.equal(thread.asked.length, 1);
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "more", "three"]);
+});
+
+await test("a question that comes while the thread is opened again can be answered", async (t) => {
+  let ask: () => void = () => undefined;
+  const answers: unknown[] = [];
+  const thread = await openThread(t, (pi) => {
+    pi.on("session_start", (_event, { ui }) => {
+      ask = () => void ui.confirm("Really?", "").then((answer) => answers.push(answer));
+    });
+  });
+  const question = new Promise<HostUiRequest>((resolve) =>
+    thread.hear((event) => {
+      if (event.type === "hostUiRequest" && event.request.kind === "confirm")
+        resolve(event.request);
+    }),
+  );
+  thread.another().says("two", "Answer there");
+  whenOpenedAgain(thread, () => ask());
+  assert.match(await thread.sending("three"), BUSY);
+  const { requestId } = await question;
+  await thread.driver().respondToHostUiRequest(thread.ref, { requestId, confirmed: true });
+  await until(() => answers.length > 0);
+  assert.deepEqual(answers, [true]);
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
+});
+
+await test("when it cannot be opened again, the thread stays as it was and nothing is sent", async (t) => {
+  const thread = await openThread(t);
+  whenOpenedAgain(thread, () => {
+    throw new Error("It cannot be opened.");
+  });
   thread.another().says("two", "Answer there");
   assert.equal(await thread.sending("three"), "It cannot be opened.");
   assert.deepEqual(thread.inFile(), [...HERE, "two", "Answer there"]);
   assert.deepEqual(await thread.shown(), [...HERE, "two", "Answer there"]);
-  fails = false;
   assert.equal(await thread.sending("three"), "sent");
   assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
 });
