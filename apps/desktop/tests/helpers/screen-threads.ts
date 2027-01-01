@@ -32,11 +32,13 @@ export function oneScreen(
     level = "drive",
     offered = [screen("act")],
     worker,
+    lastCheck,
   }: {
     readonly level?: PermissionLevel;
     readonly offered?: readonly string[];
     /** What the other model does once it is handed the screen. */
     readonly worker?: (run: Run) => Promise<void>;
+    readonly lastCheck?: Parameters<typeof createMahoragaExtension>[0]["lastCheck"];
   } = {},
 ) {
   const extension = createMahoragaExtension({
@@ -44,6 +46,7 @@ export function oneScreen(
     settings: () => ({ defaultLevel: level, shellFirst: true }),
     ownFolders: { app: "/own/app", agent: "/own/agent" },
     screen: { subscribe: () => () => undefined },
+    lastCheck,
     ...(worker
       ? {
           screenModel: {
