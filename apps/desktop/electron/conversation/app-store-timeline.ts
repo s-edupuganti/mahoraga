@@ -7,7 +7,9 @@ import type {
 import type { SessionDriverEvent, SessionQueuedMessage, SessionRef } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
+import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import { isFastScreenTool, SCREEN_TASK, screenToolName } from "../../contracts/screen-tools";
+import { surfaceOf } from "../../contracts/tool-surface";
 import type { TimelineActivity, TimelineToolCall } from "../../contracts/timeline-types";
 import {
   extensionToolRowLabel,
@@ -38,6 +40,7 @@ export interface RunMetrics {
   /** The run these counts belong to; a Stop settles a run without runCompleted. */
   readonly runId?: string;
   toolCount: number;
+  screenCount?: number;
   searchCount: number;
   fileCount: number;
 }
@@ -75,7 +78,7 @@ export function timelineFromDriverTranscript(
     ) {
       return [];
     }
-    const detail = detailFromOutput(item.output);
+    const detail = detailFromOutput(item.output, item.toolName);
     const extensionLabel = extensionToolLabels.get(item.toolName);
     const row = {
       ...makeToolItem(
@@ -290,9 +293,11 @@ export function applyTimelineEvent(
       };
       metrics.toolCount += 1;
       const extensionLabel = state.extensionToolLabels(event.sessionRef).get(event.toolName);
-      // Extension and thread tools count as tools: their names say nothing about files or searches.
+      const screen = surfaceOf(event.toolName) === "screen";
+      if (screen) metrics.screenCount = (metrics.screenCount ?? 0) + 1;
+      // Screen, extension and thread tools can have names like "list_windows" and "read_thread".
       const nameHeuristics =
-        extensionLabel === undefined && !orchestrationToolNames.has(event.toolName);
+        !screen && extensionLabel === undefined && !orchestrationToolNames.has(event.toolName);
       if (nameHeuristics && looksLikeSearch(event.toolName, event.input)) {
         metrics.searchCount += 1;
       }
@@ -337,7 +342,7 @@ export function applyTimelineEvent(
         undefined,
         event.success ? "success" : "error",
         hasOwnWords ? undefined : toolLabel(row.toolName, row.input, ran(event.output)),
-        detailFromOutput(event.output),
+        detailFromOutput(event.output, row?.toolName),
         undefined,
         event.success && isFastToolLook(transcript, event.callId) ? undefined : event.output,
       );
@@ -609,7 +614,7 @@ function progressLabel(progress: number | undefined): string | undefined {
   return String(progress);
 }
 
-function detailFromOutput(output: unknown): string | undefined {
+function detailFromOutput(output: unknown, toolName: string | undefined): string | undefined {
   if (isRecord(output)) {
     const directError =
       stringProperty(output, "error") ??
@@ -620,12 +625,14 @@ function detailFromOutput(output: unknown): string | undefined {
     }
   }
   if (isRecord(output) && Array.isArray(output.content)) {
-    const text = output.content
-      .map((part) =>
-        isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "",
-      )
-      .join("\n")
-      .trim();
+    const texts = output.content.flatMap((part) =>
+      isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [],
+    );
+    // The driver speaks first. Later text is for the model and stays in the full result.
+    if (toolName && builtInScreenTool(toolName) !== undefined && texts[0] !== undefined) {
+      return summarizeToolDetail(texts[0]);
+    }
+    const text = texts.join("\n").trim();
     if (text) {
       return summarizeToolDetail(text);
     }
@@ -663,6 +670,9 @@ function looksLikeFileExplore(toolName: string, input: unknown): boolean {
 }
 
 function summaryLabel(metrics: RunMetrics): string | undefined {
+  if (metrics.screenCount && metrics.screenCount === metrics.toolCount) {
+    return `${metrics.screenCount} screen step${metrics.screenCount === 1 ? "" : "s"}`;
+  }
   const parts: string[] = [];
   if (metrics.fileCount > 0) {
     parts.push(`Explored ${metrics.fileCount} file${metrics.fileCount === 1 ? "" : "s"}`);

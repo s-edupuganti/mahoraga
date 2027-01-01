@@ -158,6 +158,7 @@ import {
   type PiModelInfo,
 } from "./npm-package-fallback.js";
 import { sendOnce, sentMessageExtension, unansweredMessage } from "./sent-message.js";
+import { markEndedAfterStop, noteStop, stoppedRowIdOf } from "./stopped-answer.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 
@@ -470,6 +471,8 @@ export class SessionSupervisor {
                   ],
                   { persistSnapshot: false },
                 );
+                // Any other end of it is told as a failed run.
+                if (record.cancellationRequested) this.showStop(record, sourceMessageId);
               },
             }),
           },
@@ -1170,19 +1173,22 @@ export class SessionSupervisor {
     this.keepOrTell(record);
   }
 
-  private keepOrTell(record: ManagedSessionRecord): void {
+  /** Answers whether it is kept. */
+  private keepOrTell(record: ManagedSessionRecord): boolean {
     try {
       this.keepMessages(record);
       record.toldNotKept = false;
+      return true;
     } catch (error) {
       console.warn(
         `[pi-sdk-driver] could not save what waits in ${sessionKey(record.ref)}:`,
         error,
       );
       // Whoever sends one that does not wait is told when that fails.
-      if (record.toldNotKept || record.queuedMessages.length === 0) return;
+      if (record.toldNotKept || record.queuedMessages.length === 0) return false;
       record.toldNotKept = true;
       this.notify(record, "error", cannotKeep(error));
+      return false;
     }
   }
 
@@ -1243,7 +1249,7 @@ export class SessionSupervisor {
 
   /**
    * For quitting, after stopSending: every run ends as its Stop ends it, but what waits is kept.
-   * Answers once their last steps were told.
+   * Answers once their last steps were told. Rejects when a thread has more than its files then.
    */
   async stopRuns(): Promise<void> {
     await Promise.allSettled(
@@ -1252,6 +1258,11 @@ export class SessionSupervisor {
         await record.eventQueue;
       }),
     );
+    const unsaved = [...this.records.values()].filter((record) => {
+      const manager = record.session?.sessionManager;
+      return !this.keepOrTell(record) || (manager !== undefined && hasUnsavedEntries(manager));
+    });
+    if (unsaved.length > 0) throw new Error(`${unsaved.length} threads are not saved as they are`);
   }
 
   /** Synchronous until the session counts as busy (promptStarting, or a command running). */
@@ -3108,6 +3119,28 @@ export class SessionSupervisor {
     this.stopMarkWrites.set(key, write);
   }
 
+  /** Tells of the row that says where an answer was stopped, if this entry has one. */
+  private showStop(record: ManagedSessionRecord, entryId: string): void {
+    const manager = record.session?.sessionManager;
+    const rowId = stoppedRowIdOf(manager?.getEntry(entryId));
+    if (!manager || !rowId) return;
+    // The very row that a later start reads, which there is not if a step has said it.
+    const row = transcriptFromSession(manager).find(({ id }) => id === rowId);
+    if (row?.kind === "custom")
+      this.queueDriverEvents(record, this.customMessageItemEvents(record, row), {
+        persistSnapshot: false,
+      });
+  }
+
+  private noteStop(record: ManagedSessionRecord): void {
+    try {
+      const noted = record.session && noteStop(record.session.sessionManager);
+      if (noted) this.showStop(record, noted);
+    } catch (error) {
+      console.warn(`[pi-sdk-driver] noting the stop of ${sessionKey(record.ref)} failed:`, error);
+    }
+  }
+
   private handleAgentEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
     if (record.session) followSteps(record.session, event);
     const mapped = this.mapAgentEvent(record, event);
@@ -3155,6 +3188,13 @@ export class SessionSupervisor {
           // Pi saves it once this returns.
           const own = oursIn(event.message);
           if (own) nameInThread(event.message, own.id);
+        }
+        if (
+          event.type === "message_end" &&
+          event.message.role === "toolResult" &&
+          record.session?.agent.signal?.aborted
+        ) {
+          markEndedAfterStop(event.message);
         }
         if (event.type === "message_start" && event.message.role === "user") {
           // The first one of a turn that a message of ours starts is that message. Until pi has that
@@ -3337,6 +3377,7 @@ export class SessionSupervisor {
         const reply =
           record.session && newestReplyEntryId(record.session.sessionManager.getBranch());
         this.markStoppedReply(record, stopped ? reply : undefined);
+        if (stopped && outcome?.status !== "failed") this.noteStop(record);
         const runId = record.runningRunId;
         record.runningRunId = undefined;
         record.status = outcome?.status === "failed" ? "failed" : "idle";

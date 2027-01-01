@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ test("lists files in a folder that is not a git repository", async () => {
   await writeFile(join(workspacePath, "README.md"), "# plain\n", "utf8");
   await writeFile(join(workspacePath, "src", "app.ts"), "export {}\n", "utf8");
 
-  const files = await listWorkspaceFiles(workspacePath, { force: true });
+  const files = await listWorkspaceFiles(workspacePath);
   expect(files).toEqual(["README.md", "src/app.ts"]);
 });
 
@@ -27,7 +28,7 @@ test("lists files when .git exists but is not a usable git directory", async () 
   await writeFile(join(workspacePath, ".git"), "not a git dir\n", "utf8");
   await writeFile(join(workspacePath, "notes.md"), "hello\n", "utf8");
 
-  const files = await listWorkspaceFiles(workspacePath, { force: true });
+  const files = await listWorkspaceFiles(workspacePath);
   expect(files).toEqual(["notes.md"]);
 });
 
@@ -42,7 +43,7 @@ test("skips node_modules and .git contents without a gitignore", async () => {
   await writeFile(join(workspacePath, ".git", "HEAD"), "ref: refs/heads/main\n");
   await writeFile(join(workspacePath, "keep.txt"), "keep\n", "utf8");
 
-  const files = await listWorkspaceFiles(workspacePath, { force: true });
+  const files = await listWorkspaceFiles(workspacePath);
   expect(files).toEqual(["keep.txt"]);
 });
 
@@ -54,7 +55,7 @@ test("omits files ignored by the workspace .gitignore", async () => {
   await writeFile(join(workspacePath, "build", "out.js"), "console.log(1)\n", "utf8");
   await writeFile(join(workspacePath, "keep.ts"), "export {}\n", "utf8");
 
-  const files = await listWorkspaceFiles(workspacePath, { force: true });
+  const files = await listWorkspaceFiles(workspacePath);
   expect(files).toEqual([".gitignore", "keep.ts"]);
 });
 
@@ -66,7 +67,7 @@ test("descends into directories un-ignored after a catch-all gitignore", async (
   await writeFile(join(workspacePath, "secret.txt"), "nope\n", "utf8");
   await writeFile(join(workspacePath, "src", "app.ts"), "export {}\n", "utf8");
 
-  const files = await listWorkspaceFiles(workspacePath, { force: true });
+  const files = await listWorkspaceFiles(workspacePath);
   expect(files).toEqual(["README.md", "src/app.ts"]);
 });
 
@@ -92,11 +93,11 @@ test("leaves out git worktrees checked out inside the repository", async () => {
   git("commit", "-q", "-m", "init");
   git("worktree", "add", "-q", "-b", "feature", ".worktrees/feature");
 
-  expect(await listWorkspaceFiles(workspacePath, { force: true })).toEqual(["app.ts"]);
+  expect(await listWorkspaceFiles(workspacePath)).toEqual(["app.ts"]);
   // Opened on its own, the worktree lists its own checkout.
-  expect(
-    await listWorkspaceFiles(join(workspacePath, ".worktrees", "feature"), { force: true }),
-  ).toEqual(["app.ts"]);
+  expect(await listWorkspaceFiles(join(workspacePath, ".worktrees", "feature"))).toEqual([
+    "app.ts",
+  ]);
 });
 
 test("honors every git ignore source, not only the root .gitignore", async () => {
@@ -110,7 +111,7 @@ test("honors every git ignore source, not only the root .gitignore", async () =>
   await writeFile(join(workspacePath, "pkg", "index.ts"), "export {}\n", "utf8");
   await writeFile(join(workspacePath, "untracked.ts"), "export {}\n", "utf8");
 
-  expect(await listWorkspaceFiles(workspacePath, { force: true })).toEqual([
+  expect(await listWorkspaceFiles(workspacePath)).toEqual([
     "pkg/.gitignore",
     "pkg/index.ts",
     "untracked.ts",
@@ -130,10 +131,7 @@ test("omits tracked files deleted from disk and submodule gitlinks", async () =>
   git("-c", "protocol.file.allow=always", "submodule", "add", "-q", library.path, "vendor/lib");
   await rm(join(workspacePath, "gone.ts"));
 
-  expect(await listWorkspaceFiles(workspacePath, { force: true })).toEqual([
-    ".gitmodules",
-    "keep.ts",
-  ]);
+  expect(await listWorkspaceFiles(workspacePath)).toEqual([".gitmodules", "keep.ts"]);
 });
 
 test("lists a folder its enclosing repository ignores from disk", async () => {
@@ -143,12 +141,70 @@ test("lists a folder its enclosing repository ignores from disk", async () => {
   await mkdir(workspacePath, { recursive: true });
   await writeFile(join(workspacePath, "main.ts"), "export {}\n", "utf8");
 
-  expect(await listWorkspaceFiles(workspacePath, { force: true })).toEqual(["main.ts"]);
+  expect(await listWorkspaceFiles(workspacePath)).toEqual(["main.ts"]);
 });
 
 test("returns an empty list for a missing folder", async () => {
-  const files = await listWorkspaceFiles(join(tmpdir(), "pi-gui-missing-workspace-files"), {
-    force: true,
-  });
+  const files = await listWorkspaceFiles(join(tmpdir(), "pi-gui-missing-workspace-files"));
   expect(files).toEqual([]);
 });
+
+test("reads the folder anew each time", async () => {
+  const workspacePath = await makeFolder("anew");
+  await writeFile(join(workspacePath, "one.txt"), "1\n", "utf8");
+  expect(await listWorkspaceFiles(workspacePath)).toEqual(["one.txt"]);
+  await writeFile(join(workspacePath, "two.txt"), "2\n", "utf8");
+  expect(await listWorkspaceFiles(workspacePath)).toEqual(["one.txt", "two.txt"]);
+});
+
+test("a list that is full still has the files at the top of the folder", async () => {
+  const workspacePath = await makeFolder("very-many");
+  await mkdir(join(workspacePath, "archive", "2020"), { recursive: true });
+  for (const name of ["a.txt", "b.txt", "c.txt"])
+    await writeFile(join(workspacePath, "archive", "2020", name), "", "utf8");
+  await writeFile(join(workspacePath, "archive", "index.txt"), "", "utf8");
+  await writeFile(join(workspacePath, "zebra.txt"), "", "utf8");
+
+  expect(await listWorkspaceFiles(workspacePath, { maxFiles: 3 })).toEqual([
+    "archive/2020/a.txt",
+    "archive/index.txt",
+    "zebra.txt",
+  ]);
+});
+
+test("lists all of a folder with more than twenty thousand files", async () => {
+  const workspacePath = await makeFolder("large");
+  try {
+    for (let folder = 0; folder < 21; folder += 1) {
+      await mkdir(join(workspacePath, `area-${folder}`));
+      for (let index = 0; index < 1_000; index += 1)
+        writeFileSync(join(workspacePath, `area-${folder}`, `${index}.txt`), "");
+    }
+    await mkdir(join(workspacePath, "zoo"));
+    await writeFile(join(workspacePath, "zoo", "new.txt"), "", "utf8");
+    const files = await listWorkspaceFiles(workspacePath);
+    expect(files).toHaveLength(21_001);
+    expect(files.at(-1)).toBe("zoo/new.txt");
+  } finally {
+    await rm(workspacePath, { recursive: true });
+  }
+});
+
+for (const kind of ["without Git", "as a Git repository"]) {
+  test(`does not read what other apps keep in ~/Library, with a home folder ${kind}`, async () => {
+    test.skip(process.platform !== "darwin", "Only a Mac has this folder");
+    const home = await makeFolder("home");
+    for (const folder of ["Library", join("Books", "Library")]) {
+      await mkdir(join(home, folder), { recursive: true });
+      await writeFile(join(home, folder, "inside.txt"), "", "utf8");
+    }
+    if (kind !== "without Git") execFileSync("git", ["init", "-q", home]);
+    const before = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      expect(await listWorkspaceFiles(home)).toEqual(["Books/Library/inside.txt"]);
+    } finally {
+      process.env.HOME = before;
+    }
+  });
+}

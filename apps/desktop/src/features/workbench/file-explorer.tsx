@@ -10,30 +10,45 @@ import { ancestorDirectoryPaths } from "./file-workbench-state";
 import { buildFileTree, filterWorkspaceFiles, type FileTreeNode } from "./file-tree";
 
 interface FileExplorerProps {
+  readonly workspaceId: string;
   readonly files: readonly string[] | null;
-  readonly loading: boolean;
-  readonly error: string | null;
+  readonly failed: boolean;
   readonly selectedPath: string | null;
   readonly onSelect: (path: string) => void;
   readonly onRefresh: () => void;
 }
 
+/** All that is found is unfolded, and many thousand rows would hold up the typing. */
+const MAX_FOUND_ROWS = 500;
+
+/** What is unfolded in each folder, for when Files opens again. */
+const unfolded = new Map<string, ReadonlySet<string>>();
+
 export function FileExplorer({
+  workspaceId,
   files,
-  loading,
-  error,
+  failed,
   selectedPath,
   onSelect,
   onRefresh,
 }: FileExplorerProps) {
   const [filter, setFilter] = useState("");
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => unfolded.get(workspaceId) ?? new Set(),
+  );
+  useEffect(() => {
+    unfolded.set(workspaceId, expanded);
+  }, [expanded, workspaceId]);
   const filterActive = filter.trim().length > 0;
   const visibleFiles = useMemo(
     () => (files ? filterWorkspaceFiles(files, filter) : []),
     [files, filter],
   );
-  const tree = useMemo(() => buildFileTree(visibleFiles), [visibleFiles]);
+  const isCut = filterActive && visibleFiles.length > MAX_FOUND_ROWS;
+  const tree = useMemo(
+    () => buildFileTree(isCut ? visibleFiles.slice(0, MAX_FOUND_ROWS) : visibleFiles),
+    [isCut, visibleFiles],
+  );
 
   useEffect(() => {
     if (!selectedPath) {
@@ -52,8 +67,8 @@ export function FileExplorer({
     });
   }, [selectedPath]);
 
-  const emptyCopy = error
-    ? error
+  const emptyCopy = failed
+    ? "Couldn't load files"
     : files === null
       ? "Loading files..."
       : files.length === 0
@@ -74,16 +89,15 @@ export function FileExplorer({
           type="search"
           value={filter}
         />
-        <button
-          aria-label="Refresh"
-          className="icon-button"
-          disabled={loading}
-          onClick={onRefresh}
-          type="button"
-        >
+        <button aria-label="Refresh" className="icon-button" onClick={onRefresh} type="button">
           <RefreshIcon />
         </button>
       </div>
+      {isCut ? (
+        <p className="file-explorer__cut" role="status">
+          {`The first ${MAX_FOUND_ROWS} of ${visibleFiles.length.toLocaleString()} files. Type more to find the others.`}
+        </p>
+      ) : null}
       {emptyCopy ? (
         <div className="diff-panel__empty">{emptyCopy}</div>
       ) : (

@@ -1,4 +1,4 @@
-import type { ExtensionCard } from "@pi-gui/session-driver";
+import { STOPPED_ANSWER, type ExtensionCard } from "@pi-gui/session-driver";
 import type { DisplayTimelineItem } from "../../../contracts/timeline-types";
 
 export interface ReadingAnchor {
@@ -25,7 +25,7 @@ export function estimateRowHeight(item: DisplayTimelineItem, width: number): num
     case "message":
       return 48 + textLines(item.text, width) * 24 + (item.attachments?.length ? 160 : 0);
     case "custom":
-      return 66 + textLines(item.text, width) * 24;
+      return item.customType === STOPPED_ANSWER ? 20 : 66 + textLines(item.text, width) * 24;
     case "card": {
       const bodyRows = item.card.rows.length + item.card.actions.length;
       return 50 + (bodyRows ? 12 + bodyRows * 34 : 0);

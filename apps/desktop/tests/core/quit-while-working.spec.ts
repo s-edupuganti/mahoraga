@@ -173,6 +173,10 @@ for (const [what, { replies, level = "drive", prepare, hasBegun, goesOn, says }]
       await selectSession(window, THREAD);
       for (const words of says) await expect(transcriptOf(window)).toContainText(words);
       await expect(transcriptOf(window)).not.toContainText("No result was saved");
+      // A step says so itself.
+      await expect(window.getByTestId("timeline-stopped-answer")).toHaveCount(
+        what === "an answer is being written" ? 1 : 0,
+      );
       const { workspaces } = await getDesktopState(window);
       expect(workspaces.flatMap(({ sessions }) => sessions.map(({ status }) => status))).toEqual([
         "idle",

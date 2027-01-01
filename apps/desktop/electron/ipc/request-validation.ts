@@ -491,16 +491,6 @@ export function expectTerminalSize(value: unknown, name = "size"): TerminalSize 
   return { cols, rows };
 }
 
-export function expectWorkspaceFileListOptions(
-  value: unknown,
-): { readonly force?: boolean } | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const record = expectRecord(value, "options");
-  return { force: expectOptionalBoolean(record.force, "options.force") };
-}
-
 export function expectComposerAttachments(
   value: unknown,
   name = "attachments",

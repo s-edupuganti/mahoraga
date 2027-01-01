@@ -4,7 +4,7 @@ import {
   desktopShortcut,
   launchDesktop,
   makeUserDataDir,
-  makeWorkspace,
+  makeGitWorkspace,
   selectSidePanel,
 } from "../helpers/electron-app";
 
@@ -16,7 +16,7 @@ const tabLabel = (slot: number) => `${isMac ? "⌃" : "Alt+"}${slot}`;
 test("Control or Alt with 1-9 selects side panel tabs while Cmd or Ctrl keeps switching threads", async () => {
   test.setTimeout(90_000);
   const userDataDir = await makeUserDataDir();
-  const workspacePath = await makeWorkspace("side-panel-tab-shortcuts");
+  const workspacePath = await makeGitWorkspace("side-panel-tab-shortcuts");
   const harness = await launchDesktop(userDataDir, {
     initialWorkspaces: [workspacePath],
     testMode: "background",

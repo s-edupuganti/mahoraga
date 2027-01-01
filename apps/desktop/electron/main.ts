@@ -10,6 +10,7 @@ import {
   net,
   protocol,
   screen,
+  session,
   shell,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
@@ -51,7 +52,7 @@ import { createFreefallCompanion, type FreefallCompanion } from "./freefall/comp
 import { freefallInstallerFor } from "./freefall/install";
 import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
-import { openRunLog } from "./platform/run-log";
+import { openRunLog, redact } from "./platform/run-log";
 import { findStartProblem } from "./platform/start-problem";
 import { createFreefallExtension, missedAnswerRefusal } from "./freefall/extension";
 import { createBuiltInScreenExtension } from "./screen-driver/extension";
@@ -95,7 +96,9 @@ import {
 import { ThemeManager } from "./platform/theme-manager";
 import { EditorService } from "./platform/editors/editor-service";
 import { windowBackgroundFor } from "../contracts/theme";
-import { TerminalService } from "./platform/terminal-service";
+import { startQuitGuard } from "./platform/quit-guard";
+import { createQuitSteps } from "./platform/quit-steps";
+import { endShellsThatStay, TerminalService } from "./platform/terminal-service";
 import type { DesktopAppState, DesktopAppViewState } from "../contracts/desktop-state";
 import {
   builtInScreenArgument,
@@ -223,6 +226,8 @@ const sidePanelFocusedPages = new WeakSet<AppPage>();
 const surfaceCloseShortcutIds = new Set<number>();
 // "flushing" while quit saves drafts and the store; "done" once quit may proceed.
 let quitFlush: "idle" | "flushing" | "done" = "idle";
+let endQuitSoon: ((isSaved: boolean) => void) | undefined;
+let isEverythingSaved = false;
 
 const SUPPORTED_IMAGE_TYPES = SUPPORTED_COMPOSER_IMAGE_TYPES;
 const SUPPORTED_IMAGE_MIME_TYPES = new Set<string>(
@@ -328,6 +333,10 @@ const QUIT_FLUSH_TIMEOUT_MS = 5_000;
 // Part of that budget. What does not stop by then ends with the app, and the rest is still saved.
 const QUIT_STOP_TIMEOUT_MS = 2_000;
 const QUIT_LEASE_TIMEOUT_MS = 2_000;
+// For what the app cannot bound itself: its own code standing still, and Chromium's end after it.
+// The first is longer than all limits above together, so it never cuts off what they allow.
+const QUIT_SAVING_SECONDS = (QUIT_FLUSH_TIMEOUT_MS + QUIT_LEASE_TIMEOUT_MS) / 1_000 + 1;
+const QUIT_ENDING_SECONDS = 3;
 // Part of the quit budget above: renderers get this long to send their debounced drafts.
 const DRAFT_FLUSH_TIMEOUT_MS = 2_000;
 const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS, (window) =>
@@ -577,7 +586,13 @@ function createWindow(takesFocus = true): BrowserWindow {
     openExternalWebUrl(url);
   });
 
+  // A page can refuse to go, and nobody is asked about it. That would take the whole quit back.
+  window.webContents.on("will-prevent-unload", (event) => {
+    if (quitFlush === "done") event.preventDefault();
+  });
   window.on("close", (event) => {
+    // First, so that nothing below can hold a window once the app may end.
+    if (quitFlush === "done") return;
     if (surfaceCloseShortcutIds.has(window.webContents.id)) {
       event.preventDefault();
       surfaceCloseShortcutIds.delete(window.webContents.id);
@@ -590,7 +605,7 @@ function createWindow(takesFocus = true): BrowserWindow {
       event.preventDefault();
       return;
     }
-    if (quitFlush === "done" || windowsClosingAfterDraftFlush.delete(window)) return;
+    if (windowsClosingAfterDraftFlush.delete(window)) return;
     // Otherwise hold this close until the renderer sends its debounced draft, since closing
     // the window would discard it.
     event.preventDefault();
@@ -746,6 +761,11 @@ function createAppWindow(sourceView?: DesktopAppViewState, takesFocus = true): B
   });
 
   return window;
+}
+
+/** Background tests keep every window off the screen, and there each counts as being on it. */
+function isOnScreen(window: BrowserWindow): boolean {
+  return !window.isMinimized() && (windowTestMode === "background" || window.isVisible());
 }
 
 function bringForward(window: BrowserWindow): void {
@@ -987,7 +1007,11 @@ if (augmentedPath.changed && !(appTestMode && process.env.PI_APP_TEST_EXACT_PATH
 declare const __MAHORAGA_BUILD__: string;
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+  try {
+    return error instanceof Error ? String(error.stack ?? error.message) : String(error);
+  } catch {
+    return "The thrown value could not be read";
+  }
 }
 
 app.setName("Mahoraga");
@@ -1009,15 +1033,76 @@ if (!hasSingleInstanceLock) {
   app.exit(0);
 }
 
-const { write: writeLog } = openRunLog({ dir: logFolder });
-// The monitor only watches: what happens after an uncaught error stays as it was.
-process.on("uncaughtExceptionMonitor", (error, origin) => {
-  writeLog("app.error", { from: "main", origin, error: describeError(error) });
+const { file: logFile, write: writeLog } = openRunLog({ dir: logFolder });
+const quitSteps = createQuitSteps(writeLog);
+
+function logMainError(error: unknown, origin: string): void {
+  try {
+    const description = describeError(error);
+    writeLog("app.error", { from: "main", origin, error: description });
+    // The test harness reports uncaught errors during shutdown even when quitting succeeds.
+    if (origin === "uncaughtException") {
+      const what = endQuitSoon ? "uncaught error while quitting" : "uncaught exception";
+      console.error("[main]", what, redact(description));
+    } else if (origin === "promise") {
+      console.error("[main] unhandled rejection", redact(description));
+    }
+  } catch {
+    // The log's own fallback to stderr can fail too. Do not report that through itself.
+  }
+}
+
+async function saveDraftsAfterError(): Promise<void> {
+  if (!store) return;
+  const saved = await composerDraftFlusher.flush(windowOwner.allWindows());
+  if (!saved) logMainError("A window did not confirm its draft", "drafts");
+  await store.persistUiState();
+}
+
+async function offerToClose(): Promise<void> {
+  const window = windowOwner.foreground();
+  if (!window?.isVisible()) return;
+  const { response } = await dialog.showMessageBox(window, {
+    type: "error",
+    message: "Mahoraga ran into a problem and may need to close.",
+    buttons: ["Close Mahoraga", "Keep it open"],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  if (response === 0 && !endQuitSoon) app.quit();
+}
+
+// A monitor alone leaves Electron's blocking error box in charge. An extension's timer
+// can throw on every launch, so leave a way to get to Settings and turn it off.
+let handledException = false;
+process.on("uncaughtException", (error, origin) => {
+  logMainError(error, origin);
+  if (endQuitSoon || handledException) return;
+  handledException = true;
+  if (!app.isReady()) {
+    try {
+      if (appTestMode !== "background") {
+        dialog.showErrorBox(
+          "Mahoraga",
+          "Mahoraga could not start, so please try opening it again.",
+        );
+      }
+    } finally {
+      app.exit(1);
+    }
+    return;
+  }
+
+  // Neither a failed sheet nor a missing answer may delay the draft save.
+  void saveDraftsAfterError().catch((failure: unknown) => logMainError(failure, "drafts"));
+  void offerToClose().catch((failure: unknown) => logMainError(failure, "notice"));
 });
-process.on("unhandledRejection", (reason) => {
-  writeLog("app.error", { from: "main", origin: "promise", error: describeError(reason) });
-  console.error("[main] unhandled rejection", reason);
-});
+
+process.on("unhandledRejection", (reason) => logMainError(reason, "promise"));
+for (const origin of ["stdout", "stderr"] as const) {
+  process[origin].on("error", (error) => logMainError(error, origin));
+}
+
 app.on("web-contents-created", (_event, contents) => {
   contents.on("console-message", ({ level, message }) => {
     if (level === "error" && message.startsWith("Uncaught")) {
@@ -1081,7 +1166,7 @@ app
             windows: windowOwner,
             views: extensionViews,
             openExternal: openExternalLink,
-            saveComposerDraft: (window) => composerDraftFlusher.flush([window]),
+            saveComposerDraft: async (window) => void (await composerDraftFlusher.flush([window])),
           },
           context,
         ),
@@ -1141,9 +1226,7 @@ app
     builtInScreen?.start();
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
-      // Background tests keep every window off the screen.
-      isVisible: (window) =>
-        !window.isMinimized() && (windowTestMode === "background" || window.isVisible()),
+      isVisible: isOnScreen,
       workAreaOf: (bounds = windowOwner.active()?.getBounds()) =>
         (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea,
       openOwn: (bounds) =>
@@ -1244,6 +1327,10 @@ app
       initialWorkspacePaths: resolveInitialWorkspacePaths(),
       permissionLevelOverride: permissionLevelFromEnv(process.env),
       getWindow: () => windowOwner?.viewed() ?? null,
+      isSessionShown: (sessionRef) =>
+        windowOwner
+          ?.windowsShowing(sessionRef)
+          .some((window) => isOnScreen(window) && windowOwner.readyPageOf(window)) ?? false,
       hasOtherWindows: () => (windowOwner?.allWindows().length ?? 0) > 1,
       activity: {
         questionAnswered: activity.questionAnswered,
@@ -1383,6 +1470,7 @@ app
         extensionViews,
         review: new ReviewOwner({
           checkpoints,
+          logGitProblem: (said) => writeLog("git.problem", { said }),
           userDataDir: app.getPath("userData"),
           resolveCheckoutPath: (checkoutId) => store.getWorkspacePath(checkoutId),
           validateTask: (target) =>
@@ -1525,21 +1613,49 @@ app.on("window-all-closed", () => {
   }
 });
 
-app.on("will-quit", () => writeLog("app.quit"));
+/** From here on the app ends within a few seconds, whatever happens to it. */
+function guardQuit(): (isSaved: boolean) => void {
+  return startQuitGuard({
+    savingSeconds: QUIT_SAVING_SECONDS,
+    endingSeconds: QUIT_ENDING_SECONDS,
+    logFile,
+    stackFile: logFile.replace(/\.log$/, "-stands-still.log"),
+    onError: (error) => writeLog("app.error", { from: "quit-guard", error: describeError(error) }),
+  });
+}
+
+app.on("will-quit", () => {
+  // What pages stored as their windows closed is else written only at the very end.
+  session.defaultSession.flushStorageData();
+  writeLog("app.quit");
+});
+
+// The last event, also when the app ends itself without having been told to quit.
+app.on("quit", () => {
+  endQuitSoon ??= guardQuit();
+  // Without a store there was nothing to save yet.
+  endQuitSoon(isEverythingSaved || !store);
+});
 
 app.on("before-quit", (event) => {
-  freefallCompanion?.stop();
-  stopNotifications?.();
-  stopNotifications = undefined;
-  notificationManager = undefined;
-  notificationPermissionService?.dispose();
-  notificationPermissionService = undefined;
-  stopUpdateChecker?.();
-  stopUpdateChecker = undefined;
-  stopPruningTerminals?.();
-  stopPruningTerminals = undefined;
-  terminalService?.dispose();
-  terminalService = undefined;
+  endQuitSoon ??= guardQuit();
+  // An error here would else end the app before anything is saved.
+  quitSteps.attempt("helpers", () => {
+    freefallCompanion?.stop();
+    stopNotifications?.();
+    stopNotifications = undefined;
+    notificationManager = undefined;
+    notificationPermissionService?.dispose();
+    notificationPermissionService = undefined;
+    stopUpdateChecker?.();
+    stopUpdateChecker = undefined;
+    stopPruningTerminals?.();
+    stopPruningTerminals = undefined;
+  });
+  quitSteps.attempt("terminal", () => {
+    terminalService?.dispose();
+    terminalService = undefined;
+  });
   if (quitFlush === "done" || !store) {
     return;
   }
@@ -1548,45 +1664,53 @@ app.on("before-quit", (event) => {
   // A second quit request during the flush waits for the one already running.
   if (quitFlush === "flushing") return;
   quitFlush = "flushing";
-  const quittingStore = store;
-  // Renderers send their debounced drafts first so the store flush below includes them.
-  const flush = composerDraftFlusher
-    .flush(windowOwner.allWindows())
-    .then(() => quittingStore.stopSending())
-    .then(() =>
-      Promise.race([
-        quittingStore.stopRuns(),
-        new Promise<void>((resolve) => setTimeout(resolve, QUIT_STOP_TIMEOUT_MS)),
-      ]),
-    )
-    // Not before: a run that loses its screen driver goes on, and asks its model what to do.
-    .finally(() => builtInScreenDriver?.stop())
-    .then(() => Promise.all([quittingStore.flushPersistence(), extensionViewOwner?.dispose()]))
-    .catch((error: unknown) => {
-      console.error("pi-gui: persistence flush failed during quit:", error);
-    });
-  // Never let a hung flush block quit forever — quit after a bounded wait.
-  const flushDeadline = new Promise<void>((resolve) => {
-    setTimeout(() => {
-      console.warn("pi-gui: persistence flush timed out during quit; quitting anyway.");
-      resolve();
-    }, QUIT_FLUSH_TIMEOUT_MS);
-  });
-  void Promise.race([flush, flushDeadline])
-    .then(() =>
-      Promise.race([
-        quittingStore.releaseSessionLeases(),
-        new Promise<void>((resolve) => setTimeout(resolve, QUIT_LEASE_TIMEOUT_MS)),
-      ]),
-    )
+  writeLog("app.quit-asked");
+  void saveBeforeQuit(store)
     .finally(() => {
       quitFlush = "done";
       app.quit();
     })
     .catch((error: unknown) => {
-      console.error("[main] Quit after persistence flush failed", error);
+      console.error("[main] Saving before the quit failed", error);
     });
 });
+
+/** The steps that save what a person would miss. The others only end what runs. */
+const SAVING_STEPS = ["drafts", "messages", "runs", "state"];
+
+/** Ends what runs and saves everything, within limits. A step that fails skips no other. */
+async function saveBeforeQuit(quittingStore: DesktopAppStore): Promise<void> {
+  const from = performance.now();
+  const { step, within, notDone } = quitSteps;
+  const shellsEnd = endShellsThatStay(QUIT_STOP_TIMEOUT_MS);
+  const save = async () => {
+    // Renderers send their debounced drafts first so the store flush below includes them.
+    await step("drafts", async () => {
+      const areSaved = await composerDraftFlusher.flush(windowOwner.allWindows());
+      if (!areSaved) throw new Error("A window did not say that its draft is saved");
+    });
+    await step("messages", () => quittingStore.stopSending());
+    await step("runs", () => quittingStore.stopRuns(), QUIT_STOP_TIMEOUT_MS);
+    // Not before: a run that loses its screen driver goes on, and asks its model what to do.
+    await step("screen-driver", () => builtInScreenDriver?.stop());
+    await Promise.all([
+      step("state", () => quittingStore.flushPersistence()),
+      step("extensions", () => extensionViewOwner?.dispose()),
+      step("shells", () => shellsEnd),
+    ]);
+  };
+  // Never let a hung flush block quit forever — quit after a bounded wait.
+  if (!(await within(QUIT_FLUSH_TIMEOUT_MS, save())))
+    console.warn("pi-gui: persistence flush timed out during quit; quitting anyway.");
+  await step("leases", () => quittingStore.releaseSessionLeases(), QUIT_LEASE_TIMEOUT_MS);
+  const missing = notDone(SAVING_STEPS);
+  isEverythingSaved = missing.length === 0;
+  // Before the log, which can be on the disk that does not answer.
+  endQuitSoon?.(isEverythingSaved);
+  const ms = Math.round(performance.now() - from);
+  if (isEverythingSaved) writeLog("app.quit-saved", { ms });
+  else writeLog("app.quit-incomplete", { ms, step: missing.join(",") });
+}
 
 function resolveInitialWorkspacePaths(): readonly string[] {
   const raw = process.env.PI_APP_INITIAL_WORKSPACES;
