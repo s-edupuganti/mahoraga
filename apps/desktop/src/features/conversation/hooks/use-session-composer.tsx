@@ -116,6 +116,10 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     );
   };
 
+  // Counted, as a picture can be sent without a word: then the text in the box stays the same.
+  const [sentCount, setSentCount] = useState(0);
+  const boxMessage = `${snapshot?.editingQueuedMessageId ?? ""}:${sentCount}`;
+
   // The waiting message whose change was just sent. What is sent before the answer is a new one.
   const changedMessageIdRef = useRef<string | undefined>(undefined);
 
@@ -159,6 +163,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       ? formatAnnotatedPrompt(sentAnnotations.taken, previousDraft)
       : previousDraft;
     setComposerDraft("");
+    setSentCount((count) => count + 1);
     // Who sends wants to see it arrive, also when they have read further up.
     jumpToLatest();
     if (text !== previousDraft) {
@@ -429,6 +434,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   return {
+    boxMessage,
     composerAttachments,
     submitComposerDraft,
     stopTarget,

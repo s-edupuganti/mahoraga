@@ -44,6 +44,8 @@ interface ComposerSurfaceProps {
   readonly activeSlashCommandMeta?: string;
   readonly topNotice?: ReactNode;
   readonly composerDraft: string;
+  /** Another value for each message that the box holds, whatever is written in it. */
+  readonly boxMessage: unknown;
   readonly setComposerDraft: (draft: string) => void;
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
   readonly attachments: readonly ComposerAttachment[];
@@ -93,6 +95,7 @@ export function ComposerSurface({
   activeSlashCommandMeta,
   topNotice,
   composerDraft,
+  boxMessage,
   setComposerDraft,
   composerRef,
   attachments,
@@ -134,7 +137,7 @@ export function ComposerSurface({
   annotationChip,
 }: ComposerSurfaceProps) {
   const { t } = useTranslation();
-  useBoxText(composerRef, composerDraft);
+  useBoxText(composerRef, composerDraft, boxMessage);
   const [isDragActive, setIsDragActive] = useState(false);
   const dragDepthRef = useRef(0);
 

@@ -206,7 +206,6 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     modelId: resolvedSessionModelId,
   });
   const queuedComposerMessages = snapshot?.queuedComposerMessages ?? [];
-  const editingQueuedMessageId = snapshot?.editingQueuedMessageId;
   const selectedSessionKey =
     selectedWorkspace && selectedSession ? `${selectedWorkspace.id}:${selectedSession.id}` : "";
   const workbenchTarget = useMemo(
@@ -572,6 +571,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
   const {
     composerAttachments,
     submitComposerDraft,
+    boxMessage,
     stopTarget,
     stopCurrentRun,
     handlePickAttachments,
@@ -1060,6 +1060,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 runtime={newThread.runtime}
                 environment={newThread.environment}
                 prompt={newThread.prompt}
+                boxMessage={newThread.message}
                 attachments={newThread.attachments}
                 lastError={newThread.composerError}
                 provider={newThread.resolvedProvider}
@@ -1184,8 +1185,9 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 attachments={composerAttachments}
                 waitingAttachments={snapshot.waitingAttachments}
                 queuedMessages={queuedComposerMessages}
-                editingQueuedMessageId={editingQueuedMessageId}
+                editingQueuedMessageId={snapshot.editingQueuedMessageId}
                 composerDraft={composerDraft}
+                boxMessage={boxMessage}
                 composerRef={composerRef}
                 runtime={selectedModelRuntime}
                 usage={

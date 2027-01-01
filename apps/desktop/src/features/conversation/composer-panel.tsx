@@ -57,6 +57,7 @@ interface ComposerPanelProps {
   readonly activeSlashCommand?: ComposerSlashCommand;
   readonly activeSlashCommandMeta?: string;
   readonly composerDraft: string;
+  readonly boxMessage: string;
   readonly setComposerDraft: Dispatch<SetStateAction<string>>;
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
   readonly attachments: readonly ComposerAttachment[];
@@ -121,6 +122,7 @@ export function ComposerPanel({
   activeSlashCommand,
   activeSlashCommandMeta,
   composerDraft,
+  boxMessage,
   setComposerDraft,
   composerRef,
   attachments,
@@ -209,6 +211,7 @@ export function ComposerPanel({
             </>
           }
           composerDraft={composerDraft}
+          boxMessage={boxMessage}
           setComposerDraft={setComposerDraft}
           composerRef={composerRef}
           attachments={attachments}

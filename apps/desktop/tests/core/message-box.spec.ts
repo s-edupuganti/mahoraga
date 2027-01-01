@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   createNamedThread,
@@ -13,6 +13,7 @@ import {
   selectSession,
   waitForTimelineLayout,
 } from "../helpers/electron-app";
+import { pasteTinyPng } from "../helpers/native-input";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
 const LONG = Array.from({ length: 80 }, (_, line) => `Line ${line} of a long answer.`).join("\n\n");
@@ -24,7 +25,7 @@ const REDO = desktopShortcut("Shift+z");
  * "Run x." runs a command until the file `x` is there, and is then answered with a long text, as is
  * everything else. "Ask." asks before it makes a folder, at Look.
  */
-async function start(level = "drive") {
+async function start(level = "drive", moreFolders: readonly string[] = []) {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("message-box");
@@ -58,20 +59,20 @@ async function start(level = "drive") {
           baseUrl: server.baseUrl,
           api: "openai-completions",
           apiKey: "unused",
-          models: [{ id: "scripted" }],
+          models: [{ id: "scripted", input: ["text", "image"] }],
         },
       },
     }),
   );
   const harness = await launchDesktop(userDataDir, {
     agentDir,
-    initialWorkspaces: [workspace],
+    initialWorkspaces: [workspace, ...moreFolders],
     scrubProviderEnv: true,
     testMode: "background",
     envOverrides: { MAHORAGA_LEVEL: level },
   });
   const page = await harness.firstWindow();
-  await createNamedThread(page, "Thread");
+  await createNamedThread(page, "Thread", { workspaceName: basename(workspace) });
   const box = page.getByTestId("composer");
   const say = async (message: string) => {
     await box.fill(message);
@@ -80,6 +81,7 @@ async function start(level = "drive") {
   return {
     page,
     box,
+    folder: basename(workspace),
     fresh: page.getByTestId("new-thread-composer"),
     stop: page.getByRole("button", { name: "Stop run", exact: true }),
     send: page.getByRole("button", { name: "Send message", exact: true }),
@@ -398,6 +400,24 @@ test("undo brings nothing into the box that the app took out or put in, least of
     await without(app.box, /Later|today/, [...many, ...back]);
     await expect(app.box).toHaveValue("Half a thought");
 
+    // Also when what comes into the box reads the same as what was in it.
+    const editing = app.page.getByTestId("queued-composer-editing");
+    await press(app.box, [
+      desktopShortcut("a"),
+      '"Later private',
+      ...Array.from(" private", () => "Backspace"),
+    ]);
+    await expect(app.box).toHaveValue("Later");
+    await app.waiting.getByRole("button", { name: "Edit" }).click();
+    await expect(editing).toBeVisible();
+    await without(app.box, /private|Half/, [...many, ...back]);
+    await expect(app.box).toHaveValue("Later");
+    expect(await press(app.box, ['" today', UNDO])).toEqual(["Later today", "Later"]);
+    await editing.getByRole("button").click();
+    await expect(editing).toHaveCount(0);
+    await without(app.box, /today|private|Half/, [...back, ...many, ...back]);
+    await expect(app.box).toHaveValue("Later");
+
     // The same box on the page for a new thread goes from one message to the next.
     await openNewThread(app.page);
     await press(app.fresh, ['"Third secret', UNDO, REDO, "Enter"]);
@@ -405,6 +425,48 @@ test("undo brings nothing into the box that the app took out or put in, least of
     await openNewThread(app.page);
     await expect(app.fresh).toHaveValue("");
     await without(app.fresh, /secret/, [...many, ...back]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("undo brings nothing that was deleted into the next message, also when the box was empty", async () => {
+  const otherFolder = await makeWorkspace("message-box-other");
+  const app = await start("drive", [otherFolder]);
+  try {
+    const typeAndDelete = ['"A secret', desktopShortcut("a"), "Backspace"];
+    const all = [UNDO, UNDO, UNDO, REDO, REDO, REDO];
+    const nothing = all.map(() => "");
+
+    // A picture is sent without a word.
+    await app.run("first");
+    await press(app.box, typeAndDelete);
+    await pasteTinyPng(app.page, "picture.png");
+    await expect(app.page.locator(".composer-attachment--image")).toHaveCount(1);
+    await app.box.press("Enter");
+    await expect(app.waiting).toHaveCount(1);
+    expect(await press(app.box, all)).toEqual(nothing);
+
+    // New thread is pressed again, for the same folder and for another one.
+    await openNewThread(app.page);
+    const other = basename(otherFolder);
+    const folder = app.page.locator(".new-thread__workspace option:checked");
+    for (const [button, name] of [
+      ["New thread", app.folder],
+      [`New thread in ${other}`, other],
+      ["New thread", app.folder],
+    ] as const) {
+      await press(app.fresh, typeAndDelete);
+      await app.page.locator(".sidebar").getByRole("button", { name: button, exact: true }).click();
+      await expect(folder).toHaveText(name);
+      expect(await press(app.fresh, all)).toEqual(nothing);
+    }
+
+    // What only changes its folder is still the same message.
+    await press(app.fresh, ['"Half a thought']);
+    await app.page.locator(".new-thread__workspace").selectOption({ label: other });
+    await expect(folder).toHaveText(other);
+    expect(await press(app.fresh, [UNDO, REDO])).toEqual(["", "Half a thought"]);
   } finally {
     await app.close();
   }

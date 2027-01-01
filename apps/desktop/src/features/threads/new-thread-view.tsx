@@ -43,6 +43,7 @@ interface NewThreadViewProps {
   readonly runtime?: RuntimeSnapshot;
   readonly environment: NewThreadEnvironment;
   readonly prompt: string;
+  readonly boxMessage: unknown;
   readonly attachments: readonly ComposerAttachment[];
   readonly lastError?: string;
   readonly provider: string | undefined;
@@ -94,6 +95,7 @@ export function NewThreadView({
   runtime,
   environment,
   prompt,
+  boxMessage,
   attachments,
   lastError,
   provider,
@@ -214,6 +216,7 @@ export function NewThreadView({
               }
               queuedMessages={[]}
               composerDraft={prompt}
+              boxMessage={boxMessage}
               setComposerDraft={onChangePrompt}
               composerRef={composerRef}
               attachments={attachments}

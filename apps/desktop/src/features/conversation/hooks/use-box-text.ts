@@ -6,9 +6,15 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
  * With `value`, React also writes the text into the box as its default after each key. That ends
  * the step that undo takes back, so it went letter by letter. Here only what the app puts in is
  * written, such as the draft of another thread, or nothing once a message is sent. The history ends
- * with it: redo would put what was typed before into the new text.
+ * with it: redo would put what was typed before into the new text. It also ends when the box holds
+ * another `message`, which can read the same as the one before.
  */
-export function useBoxText(boxRef: RefObject<HTMLTextAreaElement | null>, text: string): void {
+export function useBoxText(
+  boxRef: RefObject<HTMLTextAreaElement | null>,
+  text: string,
+  message: unknown,
+): void {
+  const messageRef = useRef(message);
   const stepsRef = useRef<UndoSteps | undefined>(undefined);
   useLayoutEffect(() => {
     if (!boxRef.current) return undefined;
@@ -18,8 +24,10 @@ export function useBoxText(boxRef: RefObject<HTMLTextAreaElement | null>, text: 
   }, [boxRef]);
   useLayoutEffect(() => {
     const box = boxRef.current;
+    const isSameMessage = messageRef.current === message;
+    messageRef.current = message;
     // The box gives back every line end as "\n".
-    if (!box || box.value === text.replace(/\r\n?/g, "\n")) return;
+    if (!box || (isSameMessage && box.value === text.replace(/\r\n?/g, "\n"))) return;
     const hadKeyboard = document.activeElement === box;
     box.value = text;
     // Chromium forgets the history of a box that is taken out of the page, if only for this moment.
