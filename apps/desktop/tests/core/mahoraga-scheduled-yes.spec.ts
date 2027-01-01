@@ -127,8 +127,6 @@ async function openApp(answerLimitMs?: number) {
 }
 
 const WAITING = `Scheduled task “${TASK}” is waiting for your answer: Allow this shell step?`;
-const REASON =
-  "This shell step needs the user's yes, but a schedule started this run and nobody answered within 10 minutes.";
 
 test("a scheduled step nobody answers is skipped with the reason, and the run ends", async () => {
   test.setTimeout(120_000);
@@ -153,13 +151,16 @@ test("a scheduled step nobody answers is skipped with the reason, and the run en
       expect(await waiting()).toEqual([WAITING]);
     });
 
-    await test.step("both writes say why they did not run, and no question is left", async () => {
+    await test.step("both writes say that nobody answered, and no question is left", async () => {
       await selectSessionByTitle(window, TASK);
       await expect(transcript).toContainText("That is all I could do.");
       await expect(dialog).toHaveCount(0);
       await expect(rows).toHaveCount(3);
-      await expect(rows.nth(0)).toContainText(REASON);
-      await expect(rows.nth(1)).toContainText(REASON);
+      for (const index of [0, 1]) {
+        await expect(rows.nth(index)).toContainText("Nobody answered");
+        await expect(rows.nth(index)).toHaveClass(/timeline-tool--held/);
+        await expect(rows.nth(index)).not.toContainText("Do not try another way");
+      }
       await expect(rows.nth(2)).toContainText("done");
       expect(existsSync(join(workspace, "tonight.txt"))).toBe(false);
       expect(existsSync(join(workspace, "second.txt"))).toBe(false);
