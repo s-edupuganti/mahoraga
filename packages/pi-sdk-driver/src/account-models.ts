@@ -118,7 +118,8 @@ export function describeModelRefusal(
   runtime: Pick<ModelRuntime, "getProvider" | "isUsingOAuth" | "isUsingSubscription">,
 ): SessionErrorInfo {
   if (!model || !BUILT_IN_PROVIDER_IDS.has(model.provider)) return error;
-  if (!isModelRefusal(error.message, model.id)) return error;
+  const needsRetention = NEEDS_RETENTION.test(error.message);
+  if (!needsRetention && !isModelRefusal(error.message, model.id)) return error;
   const provider = runtime.getProvider(model.provider)?.name ?? model.provider;
   const connection = !runtime.isUsingOAuth(model.provider)
     ? "API key"
@@ -127,10 +128,15 @@ export function describeModelRefusal(
       : "sign-in";
   return {
     ...error,
-    message: `${provider} says your ${connection} cannot use ${model.name}.`,
+    message: needsRetention
+      ? `${provider} offers ${model.name} only where it may keep data for 30 days. Your organization or workspace has that turned off.`
+      : `${provider} says your ${connection} cannot use ${model.name}.`,
     refusedModel: { providerId: model.provider, modelId: model.id },
   };
 }
+
+/** Anthropic's words, without the model's name, for an account that keeps no data. */
+const NEEDS_RETENTION = /your organization or workspace must have data retention enabled/;
 
 function isModelRefusal(message: string, modelId: string): boolean {
   const namesModel = message.includes(`'${modelId}'`) || message.includes(`\`${modelId}\``);

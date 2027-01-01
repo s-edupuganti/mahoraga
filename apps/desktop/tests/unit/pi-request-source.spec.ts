@@ -28,8 +28,9 @@ for (const route of routes) {
 
 async function traceRequests(route: (typeof routes)[number], agentDir: string, cwd: string) {
   const pi = await import("@earendil-works/pi-coding-agent");
-  const { Type, createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall } =
+  const { createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall } =
     await import("@earendil-works/pi-ai");
+  const { Type } = await import("typebox");
   const settingsManager = pi.SettingsManager.inMemory({
     defaultProvider: "scripted",
     defaultModel: "local",
