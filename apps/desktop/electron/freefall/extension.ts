@@ -201,9 +201,8 @@ export function createFreefallExtension(
     };
     pi.on("before_agent_start", offer);
     pi.on("turn_end", offer);
-    // Looks stay offered, so that the model is told why there is no picture. Of input only a call that
-    // was already on its way gets here, after the level check has noted it. It would go out without
-    // this. When Freefall is gone it is noted and fails too.
+    // Looks stay offered, so that the model is told why there is no picture. The level check has asked
+    // the same right before it noted the step. This is for an answer that went missing since.
     pi.on("tool_call", async ({ toolCallId, toolName, parentToolCallId }, { signal }) => {
       const tool = screenToolName(toolName);
       const called = pi.getAllTools().find(({ name }) => name === toolName);

@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import type { AgentSessionRuntime, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { FreefallCompanion } from "../../electron/freefall/companion";
 import type { PermissionLevel } from "../../contracts/mahoraga";
-import { createFreefallExtension } from "../../electron/freefall/extension";
+import { createFreefallExtension, missedAnswerRefusal } from "../../electron/freefall/extension";
 import { createFreefallHost } from "../../electron/freefall/host";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 
@@ -246,6 +246,7 @@ async function start(mcp = "", halfWay = () => {}, own = false) {
           settings: () => ({ defaultLevel: person.level, shellFirst: true }),
           ownFolders: { app: join(root, "own"), agent: agentDir },
           screen: companion,
+          lastCheck: (_event, tool) => missedAnswerRefusal(companion, tool),
         }),
       },
       {
@@ -564,12 +565,8 @@ test("a Return that really is in doubt stays so when an answer is missed and com
   expect(all.acts()).toBe(1);
 });
 
-// A raw call that was already on its way, or waited for the person, has been noted by the time anyone
-// can say that Freefall went missing. It is not sent, but it is remembered as if it was. The same
-// happens without this change when Freefall is lost. It takes a last check inside the level check, so
-// `test.fail` marks the one line that fails until then: remove it once this is reported as passing.
-const NO_LAST_CHECK = "the level check notes a step before it can hear that Freefall went missing";
-
+// A raw call that was already on its way, or waited for the person. The level check hears that
+// Freefall went missing right before it would note the step, so it is not remembered as one that ran.
 for (const waits of [false, true]) {
   const when = waits ? "the person was asked about" : "already on the way";
   test(`clicks ${when} that were not sent do not replace the ones that were`, async () => {
@@ -591,7 +588,6 @@ for (const waits of [false, true]) {
     );
     expect(all.results[1]?.text).toContain("No input was sent.");
     const asked = all.person.asked.slice(waits ? 1 : 0);
-    test.fail(true, NO_LAST_CHECK);
     expect(asked).toEqual(ASKED_ABOUT_THE_REPEAT);
   });
 
@@ -607,9 +603,7 @@ for (const waits of [false, true]) {
     const first = waits ? RETURN : during(RETURN, all.miss);
     await all.say(first, during(LOOK, all.comesBack), CLICK);
     expect(all.results[0]?.text).toContain("No input was sent.");
-    const last = all.results.at(-1)?.text;
-    test.fail(true, NO_LAST_CHECK);
-    expect(last).toContain("click 10 10 (ok)");
+    expect(all.results.at(-1)?.text).toContain("click 10 10 (ok)");
   });
 }
 
