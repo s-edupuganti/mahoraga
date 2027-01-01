@@ -47,6 +47,7 @@ import {
   PinIcon,
   PlusIcon,
   RestoreIcon,
+  SearchIcon,
   SettingsIcon,
   SkillIcon,
   ClockIcon,
@@ -101,6 +102,7 @@ interface SidebarProps {
     action: () => Promise<DesktopAppState>,
   ) => Promise<DesktopAppState>;
   readonly onNewThread: (workspaceId?: string) => void;
+  readonly onOpenSearch: () => void;
   readonly onSetActiveView: (view: AppView) => void;
   readonly onOpenSkills: (workspaceId?: string) => void;
   readonly onOpenExtensions: (workspaceId?: string) => void;
@@ -157,6 +159,7 @@ export function Sidebar(props: SidebarProps) {
     setSnapshot,
     updateSnapshot,
     onNewThread,
+    onOpenSearch,
     onSetActiveView,
     onOpenSkills,
     onOpenExtensions,
@@ -168,6 +171,7 @@ export function Sidebar(props: SidebarProps) {
     threadShortcutOrderRef,
   } = props;
 
+  const { t } = useTranslation();
   const [sidebarWidth, setSidebarWidth] = usePersistedPaneWidth(
     "pi-gui.sidebar-width",
     SIDEBAR_WIDTH_RANGE,
@@ -471,6 +475,23 @@ export function Sidebar(props: SidebarProps) {
         </button>
 
         <div className="sidebar__nav">
+          <div className="shortcut-tooltip-wrap">
+            <button
+              aria-haspopup="dialog"
+              aria-keyshortcuts={api.platform === "darwin" ? "Meta+K" : "Control+K"}
+              className="sidebar__nav-item"
+              type="button"
+              data-testid="sidebar-search"
+              onClick={onOpenSearch}
+            >
+              <SearchIcon />
+              <span>{t("sidebar.search")}</span>
+            </button>
+            <span className="shortcut-tooltip" role="tooltip">
+              <span>{t("sidebar.search")}</span>
+              <kbd>{getDesktopShortcutLabel(api.platform, "K")}</kbd>
+            </span>
+          </div>
           <button
             className={`sidebar__nav-item ${activeView === "threads" ? "sidebar__nav-item--active" : ""}`}
             type="button"

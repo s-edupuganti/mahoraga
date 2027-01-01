@@ -104,7 +104,14 @@ export function createBuiltInScreenDriver(options: {
   const set = (next: BuiltInScreenState) => {
     if (JSON.stringify(next) === JSON.stringify(current)) return;
     current = next;
-    for (const listener of listeners) listener(next);
+    for (const listener of listeners) {
+      try {
+        listener(next);
+      } catch {
+        // A thread can fail to register its tools. Its error can name a private extension.
+        console.error("[screen-driver] a listener failed to handle the state", next.status);
+      }
+    }
   };
   const isStopped = () => current.status === "stopped";
   /** What is known without the helper. On an older macOS it refuses, but cannot say that as the reason. */
@@ -148,6 +155,7 @@ export function createBuiltInScreenDriver(options: {
       const check = (asked += 1);
       const found = problem();
       if (found) {
+        answered = check;
         set(found);
         return NOTHING_KNOWN;
       }

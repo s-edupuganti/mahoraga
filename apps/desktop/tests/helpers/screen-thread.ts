@@ -15,6 +15,8 @@ import {
 import { createBuiltInScreenExtension } from "../../electron/screen-driver/extension";
 import { createBuiltInScreenDriver } from "../../electron/screen-driver/host";
 
+type Step = string | readonly [tool: string, given: Readonly<Record<string, unknown>>];
+
 export interface ScreenThread {
   readonly session: AgentSession;
   readonly driver: ReturnType<typeof createBuiltInScreenDriver>;
@@ -27,8 +29,9 @@ export interface ScreenThread {
   };
   /** What the thread was told outside of its steps. */
   readonly notices: readonly string[];
-  /** Sends a message. The model answers it with these tools of the driver, one in each reply. */
-  use(...tools: readonly string[]): Promise<void>;
+  /** Sends a message. The model answers it with these tools of the driver, one in each reply. A
+   * pair is a tool with what it is given. */
+  use(...tools: readonly Step[]): Promise<void>;
   /** The screen tools that the model was offered with each of its replies. */
   readonly offered: (readonly string[])[];
   /** What came of each step, in the words that the thread keeps. */
@@ -115,11 +118,12 @@ export async function openScreenThread(
   await session.setModel(model);
 
   const offered: (readonly string[])[] = [];
-  const next: string[] = [];
+  const next: Step[] = [];
   let calls = 0;
   session.agent.streamFunction = ((used: typeof model) => {
     offered.push(session.getActiveToolNames().flatMap((name) => builtInScreenTool(name) ?? []));
-    const tool = next.shift();
+    const step = next.shift();
+    const [tool, given = {}] = typeof step === "string" ? [step] : (step ?? []);
     const message = {
       role: "assistant",
       content: tool
@@ -128,7 +132,7 @@ export async function openScreenThread(
               type: "toolCall",
               id: `call-${(calls += 1)}`,
               name: BUILT_IN_SCREEN_TOOLS.includes(tool) ? builtInScreenToolName(tool) : tool,
-              arguments: {},
+              arguments: given,
             },
           ]
         : [{ type: "text", text: "Done." }],

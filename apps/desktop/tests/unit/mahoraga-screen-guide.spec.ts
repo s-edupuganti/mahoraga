@@ -220,6 +220,31 @@ test("with the driver inside Mahoraga it names those tools, says the level and k
   );
 });
 
+test("until the thread has started the driver it gets a short guide, and after that the whole one", () => {
+  const before = ["bash", builtInScreenToolName("start_session")];
+  const after = [...before, builtInScreenToolName("click")];
+  for (const level of PERMISSION_LEVELS.filter((name) => name !== "talk")) {
+    const [short, whole] = [screenGuide(level, before) ?? "", screenGuide(level, after) ?? ""];
+    expect(short.split("\n")[0], level).toBe(whole.split("\n")[0]);
+    for (const part of [
+      `Your permission level is ${level}.`,
+      "Call start_session first",
+      "never scripts or commands such as osascript, cliclick or screencapture",
+    ]) {
+      expect(short, level).toContain(part);
+    }
+    expect(short, level).not.toMatch(/freefall|element_token/i);
+    expect(screenWorkerPrompt(level, true), level).toContain(whole);
+  }
+  const sizes = (level: PermissionLevel) =>
+    [before, after].map((names) => screenGuide(level, names)?.length);
+  expect({ look: sizes("look"), drive: sizes("drive") }).toEqual({
+    look: [438, 2349],
+    drive: [530, 2441],
+  });
+  expect(screenGuide("talk", before)).toBe(screenGuide("talk", after));
+});
+
 test("a hand-over with the driver inside Mahoraga speaks of its tools, never of Freefall", () => {
   expect(handOverGuide("Eyes", true)).toContain("call screen_work with the whole job");
   expect(handOverGuide("Eyes", true)).not.toMatch(/freefall/i);

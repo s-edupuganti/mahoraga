@@ -51,6 +51,10 @@ A step that may change Mahoraga's or Pi's own settings also asks **every time, a
 
 ### Scheduled tasks
 
+Tasks run only while Mahoraga is open, not after you quit it. If a task was due meanwhile, it runs once as soon as you open Mahoraga again, however often it was missed. A paused task does not.
+
+What you write in the form of a task is there again the next time you open it, also after a restart, until you save it or empty it.
+
 A scheduled task may run while you are away. When one of its steps needs a yes:
 
 1. You get a notification that names the task. Click it to open the thread and answer. It follows your settings in **Settings > Notifications**, and does not come when you already have that thread in front of you.

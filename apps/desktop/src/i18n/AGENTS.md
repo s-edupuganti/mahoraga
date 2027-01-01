@@ -102,3 +102,5 @@ language the app is showing. Pass `locale` from `useTranslation()` to `Intl`.
 - Still English: every other renderer surface, and the Electron main process (native
   menus, dialogs, OS notifications). The preference lives in renderer `localStorage`,
   which the main process cannot read, so main needs its own locale channel.
+- Of scheduled tasks the form is translated, and in the list only the sentence about when
+  they run.
