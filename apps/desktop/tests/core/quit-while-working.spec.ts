@@ -17,7 +17,13 @@ import { makeFreefall } from "../helpers/freefall";
 import { scriptedApp } from "../helpers/scripted-app";
 import type { ScriptedReply } from "../helpers/scripted-openai-server";
 import { openThread, THREAD as FULL_DISK_THREAD } from "../helpers/small-disk-thread";
-import { endAll, standInHelper, stepsDone, stillRunning } from "../helpers/stand-in-screen-driver";
+import {
+  endAll,
+  runs,
+  standInHelper,
+  stepsDone,
+  stillRunning,
+} from "../helpers/stand-in-screen-driver";
 
 const THREAD = "Working thread";
 const HALF = "This is the first half of";
@@ -66,10 +72,16 @@ interface Work {
   readonly level?: string;
   /** What the app needs for it, in a folder of its own. */
   readonly prepare?: (folder: string) => Promise<Readonly<Record<string, string>>>;
-  readonly hasBegun: (window: Page, folder: string) => Promise<void>;
+  readonly hasBegun: (window: Page, folder: string, workspace: string) => Promise<void>;
+  /** Whether a process of it is still there, once the app is gone. */
+  readonly goesOn?: (folder: string, workspace: string) => Promise<boolean>;
   /** What the thread says after the next start. */
   readonly says: readonly (string | RegExp)[];
 }
+
+/** The process of the command, once it has written that down. */
+const processIn = async (workspace: string) =>
+  Number(await readFile(join(workspace, "pid"), "utf8").catch(() => ""));
 
 const WORK: Readonly<Record<string, Work>> = {
   "an answer is being written": {
@@ -78,8 +90,12 @@ const WORK: Readonly<Record<string, Work>> = {
     says: [HALF],
   },
   "a command runs": {
-    replies: [{ tool: "bash", args: { command: "echo begun; sleep 50; echo ended" } }],
-    hasBegun: (window) => expect(transcriptOf(window)).toContainText("bash · running"),
+    replies: [{ tool: "bash", args: { command: "echo $$ > pid; echo begun; sleep 50" } }],
+    hasBegun: async (window, _folder, workspace) => {
+      await expect(transcriptOf(window)).toContainText("bash · running");
+      await expect.poll(() => processIn(workspace)).toBeGreaterThan(0);
+    },
+    goesOn: async (_folder, workspace) => runs(await processIn(workspace)),
     says: ["begun", "Command aborted", "bash · failed"],
   },
   "a question waits for the person": {
@@ -103,6 +119,7 @@ const WORK: Readonly<Record<string, Work>> = {
     hasBegun: async (_window, folder) => {
       await expect.poll(() => stepsDone(folder), { timeout: 30_000 }).toBeGreaterThan(0);
     },
+    goesOn: async (folder) => stillRunning(folder).length > 0,
     says: [MAY_HAVE_ACTED],
   },
   "a step of Freefall works": {
@@ -127,7 +144,9 @@ const WORK: Readonly<Record<string, Work>> = {
   },
 };
 
-for (const [what, { replies, level = "drive", prepare, hasBegun, says }] of Object.entries(WORK)) {
+for (const [what, { replies, level = "drive", prepare, hasBegun, goesOn, says }] of Object.entries(
+  WORK,
+)) {
   test(`quitting while ${what} stops it and keeps what is there`, async () => {
     test.skip(
       process.platform === "win32" && prepare !== undefined,
@@ -136,18 +155,18 @@ for (const [what, { replies, level = "drive", prepare, hasBegun, says }] of Obje
     test.setTimeout(120_000);
     const folder = await realpath(await mkdtemp(join(tmpdir(), "qw-")));
     const env = await prepare?.(folder);
-    const { launch, server, asked } = await start("quit-while-working", replies);
+    const { launch, server, asked, workspace } = await start("quit-while-working", replies);
     let app = await launch(level, env);
     try {
       let window = await app.firstWindow();
       await createNamedThread(window, THREAD);
       await send(window, "Do the work");
-      await hasBegun(window, folder);
+      await hasBegun(window, folder, workspace);
 
       await quit(app);
       // A run that is stopped asks for nothing more.
       expect(asked()).toBe(replies.length);
-      expect(stillRunning(folder)).toEqual([]);
+      expect(await goesOn?.(folder, workspace)).not.toBe(true);
 
       app = await launch(level, env);
       window = await app.firstWindow();
