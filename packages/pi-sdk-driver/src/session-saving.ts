@@ -11,15 +11,18 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import type { FileEntry, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
-import { markPiSessionFileExists, piSessionFileExists } from "./compat/pi-session-entries.js";
+import {
+  keepPiEntriesThatFail,
+  markPiSessionFileExists,
+  piSessionFileExists,
+} from "./compat/pi-session-entries.js";
 import { cannotSave, cannotSaveAnew, CHANGED_MEANWHILE } from "./disk-errors.js";
 import { fillGaps, takeUnreadable, wholeThread } from "./session-history.js";
 import { sessionIdIn } from "./session-schema.js";
 
 /**
- * Pi keeps an entry that it could not save and never tries again, so later ones point to a parent
- * that is not in the file. Here it is saved again, in its place, with the next entry, when the
- * thread is closed and when the app ends.
+ * Pi never tries again to save an entry that it could not save. Here it stays in the open thread and is
+ * saved again, in its place, with the next entry, when the thread is closed and when the app ends.
  *
  * When the file was deleted from outside, Pi would begin a new one with the next entry alone, and
  * nobody could open that. So all of the thread is saved in a new file, as this app still has it, once
@@ -66,6 +69,7 @@ export function makeReady(manager: SessionManager, holder?: SessionHolder): void
 export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHolder): void {
   if (kept.has(manager)) return;
   kept.add(manager);
+  keepPiEntriesThatFail(manager);
   const persist = manager._persist.bind(manager);
   let waiting: FileEntry[] = [];
   /** The file as it was left. Undefined when that could not be read. */
