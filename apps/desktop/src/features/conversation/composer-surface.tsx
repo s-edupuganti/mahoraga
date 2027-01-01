@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import type { ComposerAttachment } from "../../../contracts/desktop-state";
+import { useBoxText } from "./hooks/use-box-text";
 import type { MentionOption } from "./hooks/use-mention-menu";
 import type {
   ComposerSlashCommand,
@@ -133,6 +134,7 @@ export function ComposerSurface({
   annotationChip,
 }: ComposerSurfaceProps) {
   const { t } = useTranslation();
+  useBoxText(composerRef, composerDraft);
   const [isDragActive, setIsDragActive] = useState(false);
   const dragDepthRef = useRef(0);
 
@@ -389,7 +391,6 @@ export function ComposerSurface({
           className={textareaClassName}
           data-testid={textareaTestId}
           ref={composerRef}
-          value={composerDraft}
           onChange={(event) => {
             setComposerDraft(event.target.value);
           }}

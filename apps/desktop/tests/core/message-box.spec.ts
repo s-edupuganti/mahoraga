@@ -8,13 +8,17 @@ import {
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  openNewThread,
   seedAgentDir,
+  selectSession,
   waitForTimelineLayout,
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
 const LONG = Array.from({ length: 80 }, (_, line) => `Line ${line} of a long answer.`).join("\n\n");
 const STOP = desktopShortcut(".");
+const UNDO = desktopShortcut("z");
+const REDO = desktopShortcut("Shift+z");
 
 /**
  * "Run x." runs a command until the file `x` is there, and is then answered with a long text, as is
@@ -25,6 +29,7 @@ async function start(level = "drive") {
   const agentDir = join(userDataDir, "agent");
   const workspace = await makeWorkspace("message-box");
   await writeFile(join(workspace, "notes"), "");
+  await writeFile(join(workspace, "other"), "");
   const server = await startScriptedOpenAiServer(({ messages, toolNames }) => {
     if (!toolNames.includes("bash")) return { text: "Title" };
     const asked = messages.map(({ role }) => role).lastIndexOf("user");
@@ -75,6 +80,7 @@ async function start(level = "drive") {
   return {
     page,
     box,
+    fresh: page.getByTestId("new-thread-composer"),
     stop: page.getByRole("button", { name: "Stop run", exact: true }),
     send: page.getByRole("button", { name: "Send message", exact: true }),
     waiting: page.getByTestId("queued-composer-message"),
@@ -252,6 +258,141 @@ test("one's own message is in view once it is sent, and who scrolls up again is 
     await expect.poll(app.status).toBe("idle");
     await expect(app.page.getByTestId("timeline-jump")).toBeVisible();
     expect(await shown(app.page)).toEqual(before);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The value after each step: a key to press, or text to type when it starts with a quote. */
+async function press(box: Locator, steps: readonly string[]) {
+  const values: string[] = [];
+  await box.focus();
+  for (const step of steps) {
+    if (step.startsWith('"')) await box.page().keyboard.type(step.slice(1));
+    else await box.page().keyboard.press(step);
+    values.push(await box.inputValue());
+  }
+  return values;
+}
+
+test("undo takes back as much in both message boxes as in any other text field", async () => {
+  const app = await start();
+  try {
+    // In a page of its own, as anything that the app removes from its page ends a step there.
+    await app.page.evaluate(() => {
+      const other = document.createElement("iframe");
+      other.dataset.testid = "other-page";
+      document.body.append(other);
+      const { body } = other.contentDocument!;
+      body.append(other.contentDocument!.createElement("textarea"));
+    });
+    const other = app.page.getByTestId("other-page").contentFrame().locator("textarea");
+    const steps = [
+      '"Dear team, hello',
+      "ArrowLeft",
+      '"!!',
+      "Backspace",
+      "ArrowRight",
+      '" and all',
+      UNDO,
+      UNDO,
+      UNDO,
+      UNDO,
+      REDO,
+      REDO,
+      REDO,
+      REDO,
+      desktopShortcut("a"),
+      "Backspace",
+      UNDO,
+      '" and on',
+      UNDO,
+    ];
+    const usual = await press(other, steps);
+    expect(usual).toContain("");
+    // Here a menu comes and goes over the box, and a new line begins.
+    const lines = ['"Look at @not', "Escape", "Shift+Enter", '"and @other', "Escape", UNDO, REDO];
+    const whole = "Look at @not\nand @other";
+    for (const box of [app.box, app.fresh]) {
+      if (box === app.fresh) await openNewThread(app.page);
+      await expect(box).toBeVisible();
+      expect((await press(box, lines)).slice(-3)).toEqual([whole, "", whole]);
+      await box.press(UNDO);
+      expect(await press(box, steps)).toEqual(usual);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("undo takes back a file that was chosen for the message, and then what was typed before it", async () => {
+  const app = await start();
+  try {
+    const choose = async (box: Locator) => {
+      await press(box, ['"Look at @not']);
+      await expect(app.page.getByTestId("mention-menu")).toContainText("notes");
+      expect(await press(box, ["Enter", '"now', UNDO, UNDO, UNDO, REDO, REDO])).toEqual([
+        "Look at @notes ",
+        "Look at @notes now",
+        "Look at @notes ",
+        "Look at @not",
+        "",
+        "Look at @not",
+        "Look at @notes ",
+      ]);
+    };
+    await choose(app.box);
+    await openNewThread(app.page);
+    await choose(app.fresh);
+  } finally {
+    await app.close();
+  }
+});
+
+test("undo brings nothing into the box that the app took out or put in, least of all from another thread", async () => {
+  const app = await start();
+  try {
+    const many = [UNDO, UNDO, UNDO, UNDO];
+    const back = [REDO, REDO, REDO, REDO];
+    /** Nothing of the other text, at any step. */
+    const without = async (box: Locator, other: RegExp, steps: readonly string[]) => {
+      for (const value of await press(box, steps)) expect(value).not.toMatch(other);
+    };
+
+    await press(app.box, ['"First secret', UNDO, REDO]);
+    await createNamedThread(app.page, "Other");
+    await expect(app.box).toHaveValue("");
+    await without(app.box, /secret/, [...many, ...back, '"Second', ...many, ...back]);
+    await expect(app.box).toHaveValue("Second");
+    await selectSession(app.page, "Thread");
+    await expect(app.box).toHaveValue("First secret");
+    await without(app.box, /Second/, [...many, ...back]);
+    await expect(app.box).toHaveValue("First secret");
+
+    // What was sent stays sent.
+    await app.run("first");
+    await without(app.box, /secret|Run/, [...many, ...back, '"Later', ...many, ...back]);
+    await expect(app.box).toHaveValue("Later");
+
+    // A waiting message in the box is changed like any text, and only as far as it was changed.
+    await app.box.press("Enter");
+    await press(app.box, ['"Half a thought']);
+    await app.waiting.getByRole("button", { name: "Edit" }).click();
+    await expect(app.box).toHaveValue("Later");
+    await press(app.box, ['" today', ...many]);
+    await expect(app.box).toHaveValue("Later");
+    await app.page.getByTestId("queued-composer-editing").getByRole("button").click();
+    await expect(app.box).toHaveValue("Half a thought");
+    await without(app.box, /Later|today/, [...many, ...back]);
+    await expect(app.box).toHaveValue("Half a thought");
+
+    // The same box on the page for a new thread goes from one message to the next.
+    await openNewThread(app.page);
+    await press(app.fresh, ['"Third secret', UNDO, REDO, "Enter"]);
+    await expect(app.fresh).toHaveCount(0);
+    await openNewThread(app.page);
+    await expect(app.fresh).toHaveValue("");
+    await without(app.fresh, /secret/, [...many, ...back]);
   } finally {
     await app.close();
   }
