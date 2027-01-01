@@ -1,13 +1,9 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MessageMarkdown } from "../../src/features/conversation/message-markdown";
-
-const DESKTOP_ROOT = path.resolve(__dirname, "..", "..");
 
 interface PwJsxElement {
   readonly __pw_type: "jsx";
@@ -125,28 +121,24 @@ test("keeps standard GFM rendering intact when remarkGfm runs", () => {
   expect(html).toContain('href="https://example.com/docs"');
 });
 
-test("index.html declares the exact strict production Content-Security-Policy meta tag", async () => {
-  const { PRODUCTION_RENDERER_CSP, devRendererCsp, applyRendererCsp, rendererCspPlugin } =
+test("rendererCspPlugin returns the strict production and localhost dev CSP meta tags", async () => {
+  const { PRODUCTION_RENDERER_CSP, devRendererCsp, rendererCspPlugin } =
     (await import("../../scripts/renderer-csp.mjs")) as {
       readonly PRODUCTION_RENDERER_CSP: string;
       readonly devRendererCsp: (port: number) => string;
-      readonly applyRendererCsp: (html: string, policy: string) => string;
       readonly rendererCspPlugin: (options: {
         readonly command: string;
         readonly port: number;
       }) => {
         readonly configResolved: (config: { readonly server?: { readonly port?: number } }) => void;
-        readonly transformIndexHtml: (html: string) => string;
+        readonly transformIndexHtml: () => ReadonlyArray<{
+          readonly tag: string;
+          readonly attrs: Readonly<Record<string, string>>;
+          readonly injectTo: string;
+        }>;
       };
     };
 
-  const indexHtml = readFileSync(path.join(DESKTOP_ROOT, "index.html"), "utf8");
-  const match = indexHtml.match(
-    /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*\/?>/i,
-  );
-  expect(match, "index.html must contain a Content-Security-Policy meta tag").not.toBeNull();
-  const policy = match![1]!;
-  expect(policy).toBe(PRODUCTION_RENDERER_CSP);
   for (const directive of [
     "default-src 'none'",
     "script-src 'self' 'wasm-unsafe-eval'",
@@ -162,9 +154,9 @@ test("index.html declares the exact strict production Content-Security-Policy me
     "base-uri 'none'",
     "form-action 'none'",
   ]) {
-    expect(policy).toContain(directive);
+    expect(PRODUCTION_RENDERER_CSP).toContain(directive);
   }
-  expect(policy).not.toMatch(
+  expect(PRODUCTION_RENDERER_CSP).not.toMatch(
     /(?<!wasm-)unsafe-eval|https?:|\*|frame-ancestors|report-uri|sandbox/i,
   );
 
@@ -188,37 +180,22 @@ test("index.html declares the exact strict production Content-Security-Policy me
     expect(() => devRendererCsp(badPort)).toThrow(RangeError);
   }
 
-  // Replacing an existing meta tag must never duplicate it.
-  const servedHtml = applyRendererCsp(indexHtml, devPolicy);
-  expect(servedHtml.match(/http-equiv="Content-Security-Policy"/gi)).toHaveLength(1);
-  expect(servedHtml).toContain(`content="${devPolicy}"`);
-
-  // Secondary HTML entrypoints without a CSP meta tag receive one automatically.
-  const secondaryHtml =
-    '<!doctype html><html><head><meta charset="UTF-8" /></head><body></body></html>';
-  const hardenedSecondary = applyRendererCsp(secondaryHtml, PRODUCTION_RENDERER_CSP);
-  expect(hardenedSecondary.match(/http-equiv="Content-Security-Policy"/gi)).toHaveLength(1);
-  expect(hardenedSecondary).toContain(`content="${PRODUCTION_RENDERER_CSP}"`);
-
-  expect(() =>
-    applyRendererCsp("<html><body>no head</body></html>", PRODUCTION_RENDERER_CSP),
-  ).toThrow(/missing a <head>/i);
-  expect(() =>
-    applyRendererCsp(
-      '<head><meta http-equiv="Content-Security-Policy" content="a" /><meta http-equiv="Content-Security-Policy" content="b" /></head>',
-      PRODUCTION_RENDERER_CSP,
-    ),
-  ).toThrow(/at most one/i);
-  expect(() => applyRendererCsp(indexHtml, 'default-src "none"')).toThrow(
-    /Invalid Content-Security-Policy/i,
-  );
-
   const buildPlugin = rendererCspPlugin({ command: "build", port: 5173 });
-  expect(buildPlugin.transformIndexHtml(servedHtml)).toContain(
-    `content="${PRODUCTION_RENDERER_CSP}"`,
-  );
+  expect(buildPlugin.transformIndexHtml()).toEqual([
+    {
+      tag: "meta",
+      attrs: { "http-equiv": "Content-Security-Policy", content: PRODUCTION_RENDERER_CSP },
+      injectTo: "head-prepend",
+    },
+  ]);
 
   const servePlugin = rendererCspPlugin({ command: "serve", port: 5173 });
   servePlugin.configResolved({ server: { port: 5174 } });
-  expect(servePlugin.transformIndexHtml(indexHtml)).toContain(`content="${devPolicy}"`);
+  expect(servePlugin.transformIndexHtml()).toEqual([
+    {
+      tag: "meta",
+      attrs: { "http-equiv": "Content-Security-Policy", content: devPolicy },
+      injectTo: "head-prepend",
+    },
+  ]);
 });

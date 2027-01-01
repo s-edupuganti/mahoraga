@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   createNamedThread,
@@ -194,6 +194,20 @@ test("keeps compact GFM tables content-sized and scrolls wide tables locally", a
       });
   } finally {
     await secondRun.close();
+  }
+});
+
+test("built index.html and screen-bar.html ship with the strict production CSP meta tag", async () => {
+  const { PRODUCTION_RENDERER_CSP } = (await import("../../scripts/renderer-csp.mjs")) as {
+    readonly PRODUCTION_RENDERER_CSP: string;
+  };
+  const outRendererDir = resolve(__dirname, "..", "..", "out", "renderer");
+  for (const entry of ["index.html", "screen-bar.html"]) {
+    const html = await readFile(join(outRendererDir, entry), "utf8");
+    const tags = html.match(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/gi) ?? [];
+    expect(tags, `${entry} should contain exactly one CSP meta tag`).toHaveLength(1);
+    const content = tags[0]?.match(/\bcontent="([^"]+)"/i)?.[1]?.replaceAll("&#39;", "'");
+    expect(content).toBe(PRODUCTION_RENDERER_CSP);
   }
 });
 
