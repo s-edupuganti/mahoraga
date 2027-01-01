@@ -206,7 +206,6 @@ function clickableBlockedImageNode(
       tagName: "a",
       properties: {
         href: httpUrl,
-        title: httpUrl,
       },
       children: [{ type: "text", value: label }],
     };
@@ -223,7 +222,6 @@ function clickableBlockedImageNode(
     tagName: "a",
     properties: {
       href: "",
-      title: filePath,
       dataWorkspaceFileLine: encodeWorkspaceFileLine({ path: filePath, line: 1, endLine: 1 }),
     },
     children: [{ type: "text", value: label }],

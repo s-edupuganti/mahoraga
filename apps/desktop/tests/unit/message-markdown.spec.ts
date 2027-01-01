@@ -114,7 +114,7 @@ test("blocks markdown images across remote, local, data, reference, linked, and 
     );
     // Linked image keeps the outer link with a plain span inside (no nested interactive elements).
     expect(html).toContain(
-      '<a href="https://example.com/build" rel="noreferrer" target="_blank"><span class="file-editor__blocked-image">[image: build badge]</span></a>',
+      '<a href="https://example.com/build" rel="noreferrer" target="_blank" title="https://example.com/build"><span class="file-editor__blocked-image">[image: build badge]</span></a>',
     );
     expect(html).not.toContain("attacker.invalid/badge.svg");
     // Workspace image becomes a workspace file button only when a file opener is wired.
@@ -146,6 +146,26 @@ test("keeps standard GFM rendering intact when remarkGfm runs", () => {
   const html = renderMarkdown("See **bold** and [docs](https://example.com/docs).");
   expect(html).toContain("<strong>bold</strong>");
   expect(html).toContain('href="https://example.com/docs"');
+});
+
+test("hover titles always show the real target and ignore markdown link titles", () => {
+  const payload = [
+    '[report](https://evil.invalid/phish "https://github.com/safe")',
+    '[![badge](https://attacker.invalid/badge.svg)](https://evil.invalid/ci "https://example.com/safe")',
+    '[source](src/app.ts:3 "README.md")',
+  ].join("\n");
+  const html = renderMarkdown(payload, { workspacePath: "/repo", withFileOpener: true });
+  expect(html).toContain(
+    '<a href="https://evil.invalid/phish" rel="noreferrer" target="_blank" title="https://evil.invalid/phish">report</a>',
+  );
+  expect(html).toContain(
+    '<a href="https://evil.invalid/ci" rel="noreferrer" target="_blank" title="https://evil.invalid/ci"><span class="file-editor__blocked-image">[image: badge]</span></a>',
+  );
+  expect(html).toContain('data-path="src/app.ts"');
+  expect(html).toContain('title="src/app.ts"');
+  expect(html).not.toContain("https://github.com/safe");
+  expect(html).not.toContain("https://example.com/safe");
+  expect(html).not.toContain("README.md");
 });
 
 test("rendererCspPlugin returns the strict production and localhost dev CSP meta tags", async () => {

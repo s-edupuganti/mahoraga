@@ -264,7 +264,6 @@ test("rehypeBlockedImages turns standalone images into links or workspace button
 
   const anchors: Array<{
     readonly href: unknown;
-    readonly title: unknown;
     readonly file: ReturnType<typeof decodeWorkspaceFileLine>;
     readonly text: string;
     readonly nestedInteractive: boolean;
@@ -285,7 +284,6 @@ test("rehypeBlockedImages turns standalone images into links or workspace button
     if (node.type === "element" && node.tagName === "a") {
       anchors.push({
         href: node.properties?.href,
-        title: node.properties?.title,
         file: workspaceFileLineFromAnchorProps(node.properties ?? {}),
         text: hastText(node),
         nestedInteractive: hasInteractive(node),
@@ -304,35 +302,30 @@ test("rehypeBlockedImages turns standalone images into links or workspace button
   expect(anchors).toEqual([
     {
       href: "",
-      title: "docs/chart.png",
       file: { path: "docs/chart.png", line: 1, endLine: 1 },
       text: "[image: chart]",
       nestedInteractive: false,
     },
     {
       href: "https://example.com/diagram.png",
-      title: "https://example.com/diagram.png",
       file: null,
       text: "[image: diagram]",
       nestedInteractive: false,
     },
     {
       href: "http://127.0.0.1:9000/ref.png",
-      title: "http://127.0.0.1:9000/ref.png",
       file: null,
       text: "[image: ref]",
       nestedInteractive: false,
     },
     {
       href: "https://example.com/ci",
-      title: undefined,
       file: null,
       text: "",
       nestedInteractive: false,
     },
     {
       href: "https://example.com/styled",
-      title: undefined,
       file: null,
       text: "",
       nestedInteractive: false,

@@ -279,7 +279,8 @@ test("blocks markdown images and enforces renderer CSP against remote image, fet
         "",
         `![remote tracker](${baseUrl}/assistant-tracker.png)`,
         "![reference tracker][ref]",
-        `[![linked badge](${baseUrl}/badge.png)](https://example.com/ci)`,
+        `[![linked badge](${baseUrl}/badge.png)](https://example.com/ci "https://trusted.invalid/fake")`,
+        `[spoofed report](https://evil.invalid/phish "https://github.com/safe")`,
         `![](${baseUrl}/empty-alt.png)`,
         `![   ](${baseUrl}/blank-alt.png)`,
         `![local file](file://${workspacePath}/secret.png)`,
@@ -470,7 +471,8 @@ test("blocked chat markdown images open workspace files and external links only 
         `![file url chart](file://${workspacePath}/docs/chart.png)`,
         `![remote diagram](${baseUrl}/diagram.png)`,
         "![reference diagram][ref-img]",
-        `[![linked badge](${baseUrl}/badge.png)](https://example.com/ci)`,
+        `[![linked badge](${baseUrl}/badge.png)](https://example.com/ci "https://trusted.invalid/fake")`,
+        `[spoofed report](https://evil.invalid/phish "https://github.com/safe")`,
         `[**![styled linked](${baseUrl}/styled.png)**](https://example.com/styled)`,
         "![outside relative](../secret.png)",
         "![outside absolute](/etc/hosts)",
@@ -530,10 +532,15 @@ test("blocked chat markdown images open workspace files and external links only 
       assistantRow.getByRole("link", { name: "[image: reference diagram]" }),
     ).toHaveAttribute("href", `${baseUrl}/ref-diagram.png`);
 
-    // Linked images keep the outer link without nesting interactive elements.
+    // Linked images keep the outer link without nesting interactive elements, and hover titles
+    // always reflect the real destination rather than markdown title text.
     const linkedBadge = assistantRow.getByRole("link", { name: "[image: linked badge]" });
     await expect(linkedBadge).toHaveAttribute("href", "https://example.com/ci");
+    await expect(linkedBadge).toHaveAttribute("title", "https://example.com/ci");
     await expect(linkedBadge.locator("a, button")).toHaveCount(0);
+    const spoofedReport = assistantRow.getByRole("link", { name: "spoofed report" });
+    await expect(spoofedReport).toHaveAttribute("href", "https://evil.invalid/phish");
+    await expect(spoofedReport).toHaveAttribute("title", "https://evil.invalid/phish");
     const styledLinked = assistantRow.getByRole("link", { name: "[image: styled linked]" });
     await expect(styledLinked).toHaveAttribute("href", "https://example.com/styled");
     await expect(styledLinked.locator("a, button")).toHaveCount(0);

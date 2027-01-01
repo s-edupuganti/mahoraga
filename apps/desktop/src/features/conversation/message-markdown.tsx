@@ -22,7 +22,7 @@ function markdownComponents(
       const code = String(children).replace(/\n$/, "");
       return <code className={className}>{code}</code>;
     },
-    a: ({ href, title, children, ...props }) => {
+    a: ({ href, children, ...props }) => {
       const file = onOpenWorkspaceFileLine ? workspaceFileLineFromAnchorProps(props) : null;
       if (file && onOpenWorkspaceFileLine) {
         return (
@@ -32,7 +32,7 @@ function markdownComponents(
             data-line={file.line}
             data-path={file.path}
             data-testid="workspace-file-link"
-            title={title}
+            title={file.path}
             type="button"
             onClick={() => onOpenWorkspaceFileLine(file)}
           >
@@ -41,7 +41,7 @@ function markdownComponents(
         );
       }
       return (
-        <a href={href} rel="noreferrer" target="_blank" title={title}>
+        <a href={href} rel="noreferrer" target="_blank" title={href}>
           {children}
         </a>
       );
