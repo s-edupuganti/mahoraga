@@ -5,7 +5,7 @@ import {
   formOfTask,
   inputOf,
   isChanged,
-  isSavedAs,
+  isCreated,
   newTaskForm,
   openNewTask,
   openTask,
@@ -194,18 +194,21 @@ test("a schedule or a place that was chosen for a task is put on it as a whole",
   expect(reopened({ onceAt: "2027-01-05T09:00", minutes: "99", sessionId: "thread" })).toEqual(now);
 });
 
-test("a form is saved once a task has all that it says", () => {
-  const saved = task({ ...daily, hour: 10, minute: 30 });
-  expect(isSavedAs({ ...written, title: " Summary " }, saved)).toBe(true);
-  // What the frequency does not use says nothing.
-  expect(isSavedAs({ ...written, minutes: "99", sessionId: "thread" }, saved)).toBe(true);
+test("a new task is saved once its own save made exactly that one", () => {
+  const form = { ...written, title: " Summary ", frequency: "interval", minutes: "2" } as const;
+  const same = task({ kind: "interval", everyMs: 120_000 });
+  const sent = { start: fresh, form, tasksBefore: ["before"] };
+  expect(isCreated(sent, [same])).toBe(true);
+  // Create was not pressed, or the task was there before.
+  expect(isCreated({ start: fresh, form }, [same])).toBe(false);
+  expect(isCreated(sent, [{ ...same, id: "before" }])).toBe(false);
   for (const other of [
-    { title: "Another" },
-    { instruction: "Another" },
-    { workspaceId: "another" },
-    { clock: "10:31" },
-    { frequency: "weekly" },
-    { targetKind: "existing-thread", sessionId: "thread" },
+    task({ kind: "interval", everyMs: 90_000 }),
+    task(daily),
+    { ...same, title: "Another" },
+    { ...same, instruction: "Another" },
+    { ...same, target: { kind: "new-thread", workspaceId: "another" } },
+    { ...same, target: { kind: "existing-thread", workspaceId: "folder", sessionId: "thread" } },
   ] as const)
-    expect(isSavedAs({ ...written, ...other }, saved)).toBe(false);
+    expect(isCreated(sent, [other])).toBe(false);
 });

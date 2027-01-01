@@ -10,6 +10,7 @@ import {
   MAX_SCHEDULE_INTERVAL_MS,
   MIN_SCHEDULE_INTERVAL_MS,
   parseClockTime,
+  scheduledTaskSchedulesEqual,
   type Weekday,
 } from "../../../contracts/scheduled-tasks";
 import type { MessageKey } from "../../i18n";
@@ -35,6 +36,8 @@ export type TaskFormProblems = { readonly [Field in keyof TaskForm]?: MessageKey
 export interface OpenTaskForm {
   readonly start: TaskForm;
   readonly form: TaskForm;
+  /** For a new task of which Create was pressed: the tasks that were there before it. */
+  readonly tasksBefore?: readonly string[];
 }
 
 const MINUTE_MS = 60_000;
@@ -113,18 +116,35 @@ function whenOf({ frequency, onceAt, clock, days, minutes }: TaskForm): string {
   return JSON.stringify([frequency, when[frequency]]);
 }
 
-/** Whether a task has all that the form says. */
-export function isSavedAs(form: TaskForm, task: ScheduledTaskRecord): boolean {
-  const saved = formOfTask(task, 0);
-  const whatOf = (from: TaskForm) =>
-    JSON.stringify([
-      from.title.trim(),
-      from.instruction.trim(),
-      from.workspaceId,
-      from.targetKind === "existing-thread" && from.sessionId,
-      whenOf(from),
-    ]);
-  return whatOf(form) === whatOf(saved);
+/** Whether two forms ask for the same, as far as it is shown. */
+export function saysTheSame(one: TaskForm, other: TaskForm): boolean {
+  const whatOf = (form: TaskForm) =>
+    JSON.stringify([form.title.trim(), form.instruction.trim(), whereOf(form), whenOf(form)]);
+  return whatOf(one) === whatOf(other);
+}
+
+/** Whether a task has exactly what was asked for. */
+export function isSavedAs(
+  { title, instruction, schedule, target }: CreateScheduledTaskInput,
+  task: ScheduledTaskRecord,
+): boolean {
+  return (
+    task.title === title &&
+    task.instruction === instruction &&
+    scheduledTaskSchedulesEqual(task.schedule, schedule) &&
+    JSON.stringify(targetFields(task.target)) === JSON.stringify(targetFields(target))
+  );
+}
+
+/** Whether the save of a new task, for which Create was pressed, has made one. */
+export function isCreated(
+  { form, tasksBefore }: OpenTaskForm,
+  tasks: readonly ScheduledTaskRecord[],
+): boolean {
+  return (
+    tasksBefore !== undefined &&
+    tasks.some((task) => !tasksBefore.includes(task.id) && isSavedAs(inputOf(form), task))
+  );
 }
 
 /** The hour that was proposed for a task that runs once is over later, and nobody chose it. */

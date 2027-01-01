@@ -166,6 +166,8 @@ export const en = {
   "taskEditor.edit": "Edit scheduled task",
   "taskEditor.close": "Close",
   "taskEditor.kept": "You wrote this last time. It is not saved yet.",
+  "taskEditor.notStored":
+    "What you write here could not be stored. Save the task before you close this window of Mahoraga, or it is lost.",
   "taskEditor.startOver": "Start over",
   "taskEditor.keptChanges": "You changed this last time. The changes are not saved yet.",
   "taskEditor.undoChanges": "Undo the changes",

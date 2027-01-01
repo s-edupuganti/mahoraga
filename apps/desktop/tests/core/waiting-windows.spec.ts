@@ -491,6 +491,40 @@ test("a task that is already being saved is not taken back, and its editor says 
   await expect(notice()).toHaveCount(0);
 });
 
+test("a save that is taken back keeps what was written, also beside the same task", async () => {
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  const openSecond = async () => {
+    await second.getByTestId("scheduled-task-create").click();
+    await second.getByTestId("scheduled-task-setup-manually").click();
+  };
+  // Both are daily tasks at the same time, whenever the test runs.
+  const write = async () => {
+    await openSecond();
+    await second.getByTestId("scheduled-task-time").fill("09:00");
+    await save("Twice", second);
+  };
+  await write();
+  await expect(editor(second)).toHaveCount(0);
+  await start("/work");
+  await write();
+  await second.keyboard.press("Escape");
+  await expect(editor(second)).toHaveCount(0);
+  await finish();
+  await whenDone(second);
+  expect(await tasks()).toEqual(["Twice"]);
+  // Somebody else makes the same task only then.
+  await second.evaluate(async () => {
+    const app = globalThis.window.piApp!;
+    const [{ title, instruction, schedule, target }] = (await app.getState()).scheduledTasks as [
+      Parameters<typeof app.createScheduledTask>[0],
+    ];
+    await app.createScheduledTask({ title, instruction, schedule, target });
+  });
+  await openSecond();
+  await expect(taskTitle(second)).toHaveValue("Twice");
+});
+
 test("a save does not drop what is written in another window meanwhile", async () => {
   const second = await openWindow();
   await second.getByTestId("sidebar-scheduled").click();

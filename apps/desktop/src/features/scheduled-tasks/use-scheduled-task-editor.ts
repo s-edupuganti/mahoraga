@@ -1,18 +1,20 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
-import type { DesktopAppState, ScheduledTaskRecord } from "../../../contracts/desktop-state";
+import type { DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import { updateSnapshot } from "../../app/desktop-app-state";
 import { useTranslation } from "../../i18n";
 import { takeBackRequest } from "../../ui/waiting-window";
-import { forgetForm, readKeptForm } from "./kept-task-forms";
+import { forgetForm, isStillKept, keepForm, readKeptForm } from "./kept-task-forms";
 import type { ScheduledEditorState } from "./scheduled-task-editor";
 import {
   formOfTask,
   inputOf,
+  isCreated,
   isSavedAs,
   newTaskForm,
   openNewTask,
   openTask,
+  saysTheSame,
   type OpenTaskForm,
   type TaskForm,
 } from "./scheduled-task-form";
@@ -31,19 +33,9 @@ interface OpenEditor {
 const taskIdOf = (editor: ScheduledEditorState) =>
   editor.mode === "edit" ? editor.taskId : undefined;
 
-/** Whether the task of the form, or for a new one any task, has all that is written in it. */
-function isSaved(
-  editor: ScheduledEditorState,
-  form: TaskForm,
-  tasks: readonly ScheduledTaskRecord[],
-): boolean {
-  const taskId = taskIdOf(editor);
-  return tasks.some((task) => (!taskId || task.id === taskId) && isSavedAs(form, task));
-}
-
 /**
  * The editor of a scheduled task. It can be closed while its save waits, and takes it back then.
- * What is written in it is kept until a task has it.
+ * What is written in it is kept until its own save is done.
  */
 export function useScheduledTaskEditor({
   api,
@@ -69,9 +61,10 @@ export function useScheduledTaskEditor({
     const now = Date.now();
     const taskId = taskIdOf(editor);
     const task = taskOf(editor);
+    const saved = task && formOfTask(task, now);
     let kept = readKeptForm(taskId);
     // The window can have been closed before it heard that this was saved.
-    if (kept && isSaved(editor, kept.form, tasks)) {
+    if (kept && (saved ? saysTheSame(openTask(saved, kept).form, saved) : isCreated(kept, tasks))) {
       forgetForm(taskId);
       kept = undefined;
     }
@@ -80,8 +73,8 @@ export function useScheduledTaskEditor({
     setOpen({
       editor,
       id: timesOpened.current,
-      opened: task
-        ? openTask(formOfTask(task, now), kept)
+      opened: saved
+        ? openTask(saved, kept)
         : openNewTask(
             newTaskForm(folder, now),
             editor.mode === "create" ? editor.prefill?.target : undefined,
@@ -115,7 +108,17 @@ export function useScheduledTaskEditor({
   const submit = (form: TaskForm) => {
     if (!api || !open) return;
     const { editor } = open;
+    const { start } = open.opened;
+    const taskId = taskIdOf(editor);
     const input = inputOf(form, taskOf(editor));
+    const sent = { start, form, tasksBefore: tasks.map(({ id }) => id) };
+    if (!taskId) keepForm(taskId, sent);
+    /** What was written since stays as it is. */
+    const settle = (isSaved: boolean) => {
+      if (!isStillKept(taskId, form)) return;
+      if (isSaved) forgetForm(taskId);
+      else keepForm(taskId, { start, form });
+    };
     update(editor, { submitting: true, hasBegun: false, error: undefined });
     updateSnapshot(setSnapshot, () =>
       editor.mode === "edit"
@@ -124,10 +127,15 @@ export function useScheduledTaskEditor({
     ).then(
       (state) => {
         // A save that was taken back is answered as well, so only the tasks tell.
-        if (isSaved(editor, form, state.scheduledTasks)) forgetForm(taskIdOf(editor), form);
+        settle(
+          taskId
+            ? state.scheduledTasks.some((task) => task.id === taskId && isSavedAs(input, task))
+            : isCreated(sent, state.scheduledTasks),
+        );
         update(editor, state.lastError ? { submitting: false, error: state.lastError } : null);
       },
       (error: unknown) => {
+        settle(false);
         update(editor, {
           submitting: false,
           error: error instanceof Error ? error.message : String(error),

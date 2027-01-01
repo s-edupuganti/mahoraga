@@ -423,6 +423,8 @@ export const zhCN: Partial<Messages> = {
   "taskEditor.edit": "编辑定时任务",
   "taskEditor.close": "关闭",
   "taskEditor.kept": "这是你上次写的内容，尚未保存。",
+  "taskEditor.notStored":
+    "无法存储你在这里写的内容。请在关闭此 Mahoraga 窗口前保存任务，否则内容会丢失。",
   "taskEditor.startOver": "重新填写",
   "taskEditor.keptChanges": "这是你上次所做的更改，尚未保存。",
   "taskEditor.undoChanges": "撤销更改",

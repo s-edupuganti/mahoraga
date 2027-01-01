@@ -17,6 +17,8 @@ import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 const WHEN_THEY_RUN =
   "Tasks run only while Mahoraga is open, not after you quit it. If a task was due meanwhile, it runs once, as soon as you open Mahoraga again.";
 const KEPT = "You wrote this last time. It is not saved yet.";
+const NOT_STORED =
+  "What you write here could not be stored. Save the task before you close this window of Mahoraga, or it is lost.";
 const KEPT_CHANGES = "You changed this last time. The changes are not saved yet.";
 
 let harness: DesktopHarness;
@@ -206,6 +208,22 @@ test("each task keeps its own changes, and says that they are not saved", async 
   await expect(field("title")).toHaveValue("First, by the agent");
   await expect(form()).not.toContainText("last time");
 
+  // Nor are changes that the task has got in another way, or that the form never heard were saved.
+  const byTitle = async (title: string) => {
+    await window.evaluate(
+      ([id, title]) => globalThis.window.piApp?.updateScheduledTask(id!, { title }),
+      [saved!.id, title],
+    );
+    await openTask(title);
+    await expect(field("title")).toHaveValue(title);
+    await expect(form()).not.toContainText("last time");
+  };
+  await field("title").fill(" First, the same ");
+  await leave();
+  await byTitle("First, the same");
+  await leave();
+  await byTitle("First, later");
+
   // A task that is deleted leaves nothing behind.
   const kept = () =>
     window.evaluate(() => Object.keys(localStorage).filter((key) => key.includes("task-form")));
@@ -241,6 +259,72 @@ test("a schedule that was chosen for a task is there again as it was shown", asy
     "This time has passed. Choose a later one.",
   );
   await expect(field("once-at")).toBeFocused();
+});
+
+test("what was written is kept beside a task that says the same or nearly the same", async () => {
+  await open();
+  for (const everyMs of [90_000, 120_000]) {
+    await window.evaluate(async (everyMs) => {
+      const app = globalThis.window.piApp!;
+      const { selectedWorkspaceId } = await app.getState();
+      await app.createScheduledTask({
+        title: "Summary",
+        instruction: "Read my notes",
+        schedule: { kind: "interval", everyMs },
+        target: { kind: "new-thread", workspaceId: selectedWorkspaceId },
+      });
+    }, everyMs);
+    await openNew();
+    await field("title").fill("Summary");
+    await field("instruction").fill("Read my notes");
+    await field("frequency").selectOption("interval");
+    await field("interval").fill("2");
+    await leave();
+    await openNew();
+    await expect(form()).toContainText(KEPT);
+    await expect(field("title")).toHaveValue("Summary");
+    await expect(field("interval")).toHaveValue("2");
+    await leave();
+  }
+  // Only its own save takes it away.
+  await openNew();
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect(await tasks()).toHaveLength(3);
+  await openNew();
+  await expect(field("title")).toHaveValue("");
+});
+
+test("a form that cannot be stored says so, is there again, and can be saved", async () => {
+  await open();
+  await openNew();
+  await field("title").fill("Stored");
+  await window.evaluate(() => {
+    for (const name of ["setItem", "removeItem"] as const)
+      Storage.prototype[name] = () => {
+        throw new DOMException("It is full", "QuotaExceededError");
+      };
+  });
+  await expect(form()).not.toContainText(NOT_STORED);
+  await field("title").fill("Not stored");
+  await field("instruction").fill("Say hello");
+  await expect(form()).toContainText(NOT_STORED);
+  await leave();
+  await openNew();
+  await expect(field("title")).toHaveValue("Not stored");
+  await expect(form()).toContainText(NOT_STORED);
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  await expect(row("Not stored")).toBeVisible();
+  await openNew();
+  await expect(field("title")).toHaveValue("");
+  await expect(form()).not.toContainText(NOT_STORED);
+
+  await field("title").fill("Not this");
+  await leave();
+  await openNew();
+  await form().getByRole("button", { name: "Start over" }).click();
+  await expect(field("title")).toHaveValue("");
 });
 
 test("a task of a thread starts with what was written, and with that thread", async () => {

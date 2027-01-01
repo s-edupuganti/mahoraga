@@ -8,7 +8,7 @@ import {
 import { useTranslation } from "../../i18n";
 import { trapDialogFocus } from "../../ui/dialog-focus";
 import { useWaits } from "../../ui/waiting-window";
-import { keepForm } from "./kept-task-forms";
+import { isKeptOnlyHere, keepForm } from "./kept-task-forms";
 import {
   isChanged,
   problemsOf,
@@ -64,7 +64,9 @@ export function ScheduledTaskEditor({
   const waits = useWaits(submitting, dialogRef);
   const [form, setForm] = useState(opened.form);
   const [problems, setProblems] = useState<TaskFormProblems>({});
-  const task = editor.mode === "edit" ? tasks.find(({ id }) => id === editor.taskId) : undefined;
+  const taskId = editor.mode === "edit" ? editor.taskId : undefined;
+  const [isOnlyHere, setIsOnlyHere] = useState(() => isKeptOnlyHere(taskId));
+  const task = tasks.find(({ id }) => id === taskId);
   const isFromLastTime = isChanged(opened) && isChanged({ start: opened.start, form });
   const workspace = workspaces.find(({ id }) => id === form.workspaceId);
   const threads = (workspace?.sessions ?? []).filter((session) => !session.archivedAt);
@@ -81,10 +83,8 @@ export function ScheduledTaskEditor({
     setProblems((current) =>
       Object.fromEntries(Object.entries(current).filter(([field]) => !(field in fields))),
     );
-    keepForm(editor.mode === "edit" ? editor.taskId : undefined, {
-      start: opened.start,
-      form: next,
-    });
+    keepForm(taskId, { start: opened.start, form: next });
+    setIsOnlyHere(isKeptOnlyHere(taskId));
   };
 
   const submit = () => {
@@ -179,6 +179,12 @@ export function ScheduledTaskEditor({
               {task ? t("taskEditor.undoChanges") : t("taskEditor.startOver")}
             </button>
           </div>
+        ) : null}
+
+        {isOnlyHere ? (
+          <p className="scheduled-editor__error" role="alert">
+            {t("taskEditor.notStored")}
+          </p>
         ) : null}
 
         {labelled(
