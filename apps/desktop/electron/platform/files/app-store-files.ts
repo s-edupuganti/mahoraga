@@ -1,44 +1,37 @@
 import { execFile } from "node:child_process";
 import { open, readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import ignore from "ignore";
 import type { WorkspaceFilePreview } from "../../../contracts/ipc";
+import { hasNoGit } from "../worktrees/worktree-manager";
 import { isolatedGitEnvironment } from "./git-environment";
 import { resolveExistingWorkspacePath } from "./workspace-paths";
 
-const fileCache = new Map<string, { files: string[]; timestamp: number }>();
-const CACHE_TTL_MS = 30_000;
-const CACHE_MAX_ENTRIES = 20;
 const MAX_PREVIEW_BYTES = 200 * 1024;
-const DEFAULT_MAX_FILES = 20_000;
+const DEFAULT_MAX_FILES = 100_000;
 const ALWAYS_IGNORED_NAMES = new Set([".git", "node_modules", ".DS_Store"]);
 const GIT_LIST_MAX_BUFFER = 64 * 1024 * 1024;
 const GIT_LIST_TIMEOUT_MS = 15_000;
 const execFileAsync = promisify(execFile);
 
 export interface ListWorkspaceFilesOptions {
-  readonly force?: boolean;
   readonly maxFiles?: number;
 }
 
-type PathIgnore = ReturnType<typeof ignore>;
+type IsIgnored = (relativePath: string, isDirectory: boolean) => boolean;
 
+/** Reads the folder anew each time. When to read is up to the one who looks. */
 export async function listWorkspaceFiles(
   workspacePath: string,
   options: ListWorkspaceFilesOptions = {},
 ): Promise<string[]> {
-  const cached = fileCache.get(workspacePath);
-  if (!options.force && cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-    return cached.files;
-  }
-
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
-  const files =
-    (await listGitCheckoutFiles(workspacePath, maxFiles)) ??
-    (await walkWorkspaceFiles(workspacePath, maxFiles));
-  rememberListedFiles(workspacePath, files);
-  return files;
+  const tracked = (await hasNoGit(workspacePath))
+    ? undefined
+    : await listGitCheckoutFiles(workspacePath, maxFiles);
+  return tracked ?? walkWorkspaceFiles(workspacePath, maxFiles);
 }
 
 export async function readWorkspaceFile(
@@ -75,16 +68,6 @@ export async function readWorkspaceFile(
   } finally {
     await handle.close();
   }
-}
-
-function rememberListedFiles(workspacePath: string, files: string[]): void {
-  if (fileCache.size >= CACHE_MAX_ENTRIES && !fileCache.has(workspacePath)) {
-    const oldest = fileCache.keys().next().value;
-    if (oldest !== undefined) {
-      fileCache.delete(oldest);
-    }
-  }
-  fileCache.set(workspacePath, { files, timestamp: Date.now() });
 }
 
 /**
@@ -153,10 +136,11 @@ function nulRecords(output: string): string[] {
 }
 
 async function walkWorkspaceFiles(workspacePath: string, maxFiles: number): Promise<string[]> {
-  const ig = ignore();
-  ig.add([...ALWAYS_IGNORED_NAMES]);
+  let isIgnored: IsIgnored = () => false;
   try {
-    ig.add(await readFile(path.join(workspacePath, ".gitignore"), "utf8"));
+    const rules = ignore().add(await readFile(path.join(workspacePath, ".gitignore"), "utf8"));
+    isIgnored = (relativePath, isDirectory) =>
+      rules.ignores(isDirectory ? `${relativePath}/` : relativePath);
   } catch (error) {
     if (!isNotFound(error)) {
       console.error("[main] Failed to read workspace .gitignore", workspacePath, error);
@@ -164,15 +148,16 @@ async function walkWorkspaceFiles(workspacePath: string, maxFiles: number): Prom
   }
 
   const files: string[] = [];
-  await walkDirectory(workspacePath, "", ig, files, maxFiles);
+  await walkDirectory(workspacePath, "", isIgnored, files, maxFiles);
   files.sort((left, right) => left.localeCompare(right));
   return files;
 }
 
+/** The files of a folder come before those in its folders, so a full list still has them all. */
 async function walkDirectory(
   absoluteDir: string,
   relativeDir: string,
-  ig: PathIgnore,
+  isIgnored: IsIgnored,
   files: string[],
   maxFiles: number,
 ): Promise<void> {
@@ -191,31 +176,33 @@ async function walkDirectory(
   }
 
   entries.sort((left, right) => left.name.localeCompare(right.name));
+  const folders: string[] = [];
   for (const entry of entries) {
-    if (files.length >= maxFiles) {
-      return;
-    }
-    if (ALWAYS_IGNORED_NAMES.has(entry.name)) {
-      continue;
-    }
-
     const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) {
-      if (isIgnoredPath(ig, relativePath, true)) {
-        continue;
-      }
-      await walkDirectory(path.join(absoluteDir, entry.name), relativePath, ig, files, maxFiles);
+    if (
+      ALWAYS_IGNORED_NAMES.has(entry.name) ||
+      isIgnored(relativePath, entry.isDirectory()) ||
+      isPrivateToApps(absoluteDir, entry.name)
+    ) {
       continue;
     }
-
-    if (!isIgnoredPath(ig, relativePath, false)) {
-      files.push(relativePath);
-    }
+    if (entry.isDirectory()) folders.push(entry.name);
+    else if (files.length < maxFiles) files.push(relativePath);
+  }
+  for (const name of folders) {
+    await walkDirectory(
+      path.join(absoluteDir, name),
+      relativeDir ? `${relativeDir}/${name}` : name,
+      isIgnored,
+      files,
+      maxFiles,
+    );
   }
 }
 
-function isIgnoredPath(ig: PathIgnore, relativePath: string, isDirectory: boolean): boolean {
-  return ig.ignores(isDirectory ? `${relativePath}/` : relativePath);
+/** ~/Library is hidden on a Mac, and macOS asks the person when an app reads what others keep there. */
+function isPrivateToApps(absoluteDir: string, name: string): boolean {
+  return name === "Library" && process.platform === "darwin" && absoluteDir === homedir();
 }
 
 function isNotFound(error: unknown): boolean {

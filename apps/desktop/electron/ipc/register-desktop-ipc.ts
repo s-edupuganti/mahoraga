@@ -81,7 +81,6 @@ import {
   expectThemePresetId,
   expectThreadGrouping,
   expectThinkingLevel,
-  expectWorkspaceFileListOptions,
   expectDraftTarget,
   expectExtensionActionRequest,
 } from "./request-validation";
@@ -238,10 +237,7 @@ export interface DesktopIpcCapabilities {
   readonly validateComposerAttachments: (
     attachments: readonly ComposerAttachment[],
   ) => readonly ComposerAttachment[];
-  readonly listWorkspaceFiles: (
-    workspacePath: string,
-    options?: { readonly force?: boolean },
-  ) => Promise<readonly unknown[]>;
+  readonly listWorkspaceFiles: (workspacePath: string) => Promise<readonly unknown[]>;
   readonly readWorkspaceFile: (workspacePath: string, filePath: string) => Promise<unknown>;
   readonly revealWorkspaceFile: (workspacePath: string, filePath: string) => Promise<void>;
   readonly getChangedFiles: (workspacePath: string) => Promise<ChangedFilesResult>;
@@ -1345,20 +1341,13 @@ function registerWorkspaceFileIpc(
   workspace: WorkspaceOwner,
   capabilities: DesktopIpcCapabilities,
 ): void {
-  ipcMain.handle(
-    desktopIpc.listWorkspaceFiles,
-    async (event, rawWorkspaceId: unknown, rawOptions: unknown) => {
-      windows.windowForSender(event.sender);
-      const workspacePath = workspace.getWorkspacePath(
-        expectNonEmptyString(rawWorkspaceId, "workspaceId"),
-      );
-      if (!workspacePath) {
-        return [];
-      }
-      const options = expectWorkspaceFileListOptions(rawOptions);
-      return capabilities.listWorkspaceFiles(workspacePath, options);
-    },
-  );
+  ipcMain.handle(desktopIpc.listWorkspaceFiles, async (event, rawWorkspaceId: unknown) => {
+    windows.windowForSender(event.sender);
+    const workspacePath = workspace.getWorkspacePath(
+      expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+    );
+    return workspacePath ? capabilities.listWorkspaceFiles(workspacePath) : [];
+  });
   ipcMain.handle(
     desktopIpc.readWorkspaceFile,
     async (event, rawWorkspaceId: unknown, rawFilePath: unknown) => {

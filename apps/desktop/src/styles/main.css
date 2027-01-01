@@ -412,6 +412,13 @@
   border-color: var(--accent);
 }
 
+.file-explorer__cut {
+  margin: 0;
+  padding: 8px 12px 0;
+  color: var(--muted-soft);
+  font-size: 12px;
+}
+
 .file-workbench__header {
   gap: 8px;
 }

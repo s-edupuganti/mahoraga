@@ -10,6 +10,7 @@ import {
 import type { RuntimeExtensionRecord, RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
 import { extensionSourceSummary } from "../../extensions/extension-display";
 import type { PiDesktopApi } from "../../../../contracts/ipc";
+import { useTurnsOver, useWorkspaceFiles } from "../../workbench/use-workspace-files";
 import { nextMenuIndex } from "./use-slash-menu";
 
 export type MentionOption =
@@ -37,6 +38,8 @@ interface UseMentionMenuParams {
   readonly workspaceId: string | undefined;
   readonly runtime?: RuntimeSnapshot;
   readonly api: PiDesktopApi | undefined;
+  /** Whether the agent works in the thread of this box; what it made is known once it is over. */
+  readonly isRunning?: boolean;
   readonly onEnableExtension?: (filePath: string) => Promise<void>;
 }
 
@@ -68,33 +71,16 @@ export function useMentionMenu({
   workspaceId,
   runtime,
   api,
+  isRunning = false,
   onEnableExtension,
 }: UseMentionMenuParams): MentionMenuState {
-  const [allFiles, setAllFiles] = useState<readonly string[]>([]);
   const [pendingEnablePaths, setPendingEnablePaths] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [chosen, setChosen] = useState<{ readonly query: string; readonly id: string }>();
   const [suppressed, setSuppressed] = useState(false);
   const composerDraftRef = useRef(composerDraft);
   composerDraftRef.current = composerDraft;
-
-  // Fetch file list when workspace changes
-  useEffect(() => {
-    // The names in one folder are not for another one, also when its list is ready later.
-    let isShown = true;
-    setAllFiles([]);
-    if (!api || !workspaceId) return undefined;
-    void api
-      .listWorkspaceFiles(workspaceId)
-      .then((files) => {
-        if (isShown) setAllFiles(files);
-      })
-      .catch(() => undefined);
-    return () => {
-      isShown = false;
-    };
-  }, [api, workspaceId]);
 
   // Reset suppression when draft changes
   useEffect(() => {
@@ -130,6 +116,10 @@ export function useMentionMenu({
     return extractMentionQuery(composerDraft);
   }, [composerDraft, suppressed]);
 
+  const isLooking = mentionMatch !== null;
+  const revision = useTurnsOver(isRunning);
+  const { files } = useWorkspaceFiles({ api, workspaceId, isLooking, revision });
+
   const mentionOptions = useMemo<MentionOption[]>(() => {
     if (!mentionMatch) {
       return [];
@@ -140,7 +130,7 @@ export function useMentionMenu({
       lowerQuery,
       pendingEnablePaths,
     );
-    const fileOptions = allFiles
+    const fileOptions = (files ?? [])
       .filter((file) => file.toLowerCase().includes(lowerQuery))
       .slice(0, 10)
       .map<MentionOption>((filePath) => ({
@@ -150,14 +140,19 @@ export function useMentionMenu({
         filePath,
       }));
     return [...extensionOptions, ...fileOptions];
-  }, [allFiles, mentionMatch, pendingEnablePaths, runtime?.extensions]);
+  }, [files, mentionMatch, pendingEnablePaths, runtime?.extensions]);
 
   const showMentionMenu = mentionOptions.length > 0;
 
-  // Reset selection when options change
+  // A newer list of files moves the lines, not the choice. Another word begins at the top again.
   useEffect(() => {
-    setSelectedIndex(0);
-  }, [mentionOptions.length]);
+    if (!isLooking) setChosen(undefined);
+  }, [isLooking]);
+  const query = mentionMatch?.query;
+  const selectedIndex = Math.max(
+    0,
+    chosen?.query === query ? mentionOptions.findIndex(({ id }) => id === chosen?.id) : 0,
+  );
 
   const insertMentionAt = useCallback(
     (option: MentionOption, draft: string, match: { query: string; atIndex: number }) => {
@@ -236,14 +231,18 @@ export function useMentionMenu({
         return false;
       }
 
+      const choose = (step: 1 | -1) => {
+        const next = mentionOptions[nextMenuIndex(selectedIndex, step, mentionOptions.length)];
+        if (next && query !== undefined) setChosen({ query, id: next.id });
+      };
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setSelectedIndex((prev) => nextMenuIndex(prev, 1, mentionOptions.length));
+        choose(1);
         return true;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setSelectedIndex((prev) => nextMenuIndex(prev, -1, mentionOptions.length));
+        choose(-1);
         return true;
       }
       if (event.key === "Tab" || event.key === "Enter") {
@@ -266,7 +265,7 @@ export function useMentionMenu({
 
       return false;
     },
-    [showMentionMenu, mentionOptions, selectedIndex, enableMentionExtension, insertMention],
+    [showMentionMenu, mentionOptions, query, selectedIndex, enableMentionExtension, insertMention],
   );
 
   return {
