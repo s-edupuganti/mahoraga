@@ -522,7 +522,6 @@ export class DesktopAppStore {
       withErrorHandling: (fn) => this.withErrorHandling(fn),
       selectSessionFast: (target) => this.selectSessionFast(target),
       workspaceRefFromState: (workspaceId) => this.workspaceRefFromState(workspaceId),
-      selectedSessionRef: () => this.selectedSessionRef(),
       sessionFromState: (sessionRef) => this.sessionFromState(sessionRef),
       ensureSessionReady: (sessionRef) => this.ensureSessionReady(sessionRef),
       clearPendingAutoTitle: (sessionRef) => this.clearPendingAutoTitle(sessionRef),

@@ -87,7 +87,6 @@ interface SidebarProps {
   readonly selectedSession: SessionRecord | undefined;
   readonly visibleWorkspaces: readonly WorkspaceRecord[];
   readonly threadSidebarModel: ThreadSidebarModel;
-  readonly extensionUiBySession: DesktopAppState["sessionExtensionUiBySession"];
   readonly threadGrouping: ThreadGrouping;
   readonly collapsedWorkspaceIds: readonly string[];
   readonly linkedWorktreeByWorkspaceId: ReadonlyMap<string, WorktreeRecord>;
@@ -1621,7 +1620,7 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
   ) {
     const tree = useContext(ThreadListContext);
     const threadKey = sessionThreadKey(thread);
-    const isAsking = Boolean(tree?.props.extensionUiBySession[threadKey]?.pendingDialogs.length);
+    const isAsking = Boolean(tree?.props.threadSidebarModel.askingThreadKeys.has(threadKey));
     const indicatorVariant = sessionIndicatorVariant(thread, isAsking);
     const children = thread.children ?? [];
     const childrenOpen = !tree?.collapsed.has(threadKey);

@@ -967,7 +967,6 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
           visibleWorkspaces={visibleWorkspaces}
           threadSidebarModel={threadSidebarModel ?? buildThreadSidebarModel(snapshot)}
           threadShortcutOrderRef={threadShortcutOrderRef}
-          extensionUiBySession={snapshot.sessionExtensionUiBySession}
           threadGrouping={snapshot.threadGrouping}
           collapsedWorkspaceIds={snapshot.collapsedWorkspaceIds}
           linkedWorktreeByWorkspaceId={linkedWorktreeByWorkspaceId}

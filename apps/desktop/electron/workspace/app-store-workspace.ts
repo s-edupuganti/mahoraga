@@ -75,7 +75,6 @@ export interface WorkspaceOwnerHost {
   withErrorHandling(fn: () => Promise<DesktopAppState>): Promise<DesktopAppState>;
   selectSessionFast(target: WorkspaceSessionTarget): Promise<DesktopAppState>;
   workspaceRefFromState(workspaceId: string): WorkspaceRef | undefined;
-  selectedSessionRef(): SessionRef | undefined;
   sessionFromState(
     sessionRef: SessionRef,
   ):
