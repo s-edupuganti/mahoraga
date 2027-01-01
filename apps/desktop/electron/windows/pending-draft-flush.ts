@@ -4,7 +4,7 @@ import type { AppPage } from "./crashed-page";
 
 interface WaitingFlush {
   readonly contents: WebContents;
-  readonly done: () => void;
+  readonly done: (isSaved: boolean) => void;
 }
 
 /**
@@ -15,6 +15,7 @@ interface WaitingFlush {
  * Each request resolves when the window's main frame acknowledges it after its draft
  * writes settled, or when its page goes or the bound elapses, so shutdown never waits
  * on an unresponsive renderer. A window without a ready app in it has no draft to wait for.
+ * Answers whether main has every draft: each window that was asked said so itself.
  */
 export class PendingComposerDraftFlusher {
   private nextRequestId = 1;
@@ -25,37 +26,39 @@ export class PendingComposerDraftFlusher {
     private readonly readyPageOf: (window: BrowserWindow) => AppPage | undefined,
   ) {}
 
-  flush(windows: readonly BrowserWindow[]): Promise<void> {
-    return Promise.all(windows.map((window) => this.flushWindow(window))).then(() => undefined);
+  async flush(windows: readonly BrowserWindow[]): Promise<boolean> {
+    const answers = await Promise.all(windows.map((window) => this.flushWindow(window)));
+    return answers.every(Boolean);
   }
 
   /** Called for the owning window's main frame only, through the main-frame IPC helper. */
-  acknowledge(contents: WebContents, requestId: number): void {
+  acknowledge(contents: WebContents, requestId: number, isSaved: boolean): void {
     const entry = this.waiting.get(requestId);
-    if (entry?.contents === contents) entry.done();
+    if (entry?.contents === contents) entry.done(isSaved);
   }
 
-  private flushWindow(window: BrowserWindow): Promise<void> {
+  private flushWindow(window: BrowserWindow): Promise<boolean> {
     const page = this.readyPageOf(window);
-    if (!page) return Promise.resolve();
+    if (!page) return Promise.resolve(true);
     const contents = window.webContents;
     const requestId = this.nextRequestId++;
-    return new Promise<void>((resolve) => {
-      const done = () => {
+    return new Promise<boolean>((resolve) => {
+      const done = (isSaved: boolean) => {
         clearTimeout(timer);
-        contents.off("destroyed", done);
-        contents.off("render-process-gone", done);
-        contents.off("did-navigate", done);
+        contents.off("destroyed", isGone);
+        contents.off("render-process-gone", isGone);
+        contents.off("did-navigate", isGone);
         this.waiting.delete(requestId);
-        resolve();
+        resolve(isSaved);
       };
+      const isGone = () => done(false);
       const timer = setTimeout(() => {
         console.warn("pi-gui: a window did not save its composer draft in time.");
-        done();
+        done(false);
       }, this.timeoutMs);
-      contents.once("destroyed", done);
-      contents.once("render-process-gone", done);
-      contents.once("did-navigate", done);
+      contents.once("destroyed", isGone);
+      contents.once("render-process-gone", isGone);
+      contents.once("did-navigate", isGone);
       this.waiting.set(requestId, { contents, done });
       page.send(desktopIpc.flushPendingComposerDraft, requestId);
     });

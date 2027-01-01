@@ -116,7 +116,10 @@ const pendingDraftFlushHandlers = new Set<() => Promise<void>>();
 ipcRenderer.on(desktopIpc.flushPendingComposerDraft, (_event, requestId: number) => {
   // Always acknowledge, even with no handler, so main never waits out its bound needlessly.
   void Promise.allSettled([...pendingDraftFlushHandlers].map((handler) => handler()))
-    .then(() => ipcRenderer.invoke(desktopIpc.pendingComposerDraftFlushed, requestId))
+    .then((results) => {
+      const isSaved = results.every(({ status }) => status === "fulfilled");
+      return ipcRenderer.invoke(desktopIpc.pendingComposerDraftFlushed, { requestId, isSaved });
+    })
     .catch((error: unknown) => {
       console.error("[preload] pending draft flush acknowledgement failed", error);
     });

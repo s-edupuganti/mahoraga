@@ -852,13 +852,17 @@ export class DesktopAppStore {
     await this.initialize();
     // A thread that is being started can take longer than quitting may, so nothing waits for it.
     const drafts = this.newThreadDrafts.settled();
+    let areDraftsSaved = false;
     try {
       await this.flushState();
     } finally {
-      await drafts;
+      areDraftsSaved = await drafts;
     }
     // One that did start has changed the state since.
     if (this.persistUiStateTimer) await this.persistUiState();
+    if (!areDraftsSaved) throw new Error("A first message could not be saved");
+    if (this.persistenceReadiness !== "ready")
+      throw new Error("Nothing was saved, so that what could not be read at the start stays");
   }
 
   private async flushState(): Promise<void> {

@@ -1089,11 +1089,13 @@ export function registerDesktopIpc({
   handleMainFrame(
     desktopIpc.pendingComposerDraftFlushed,
     (raw) => {
-      if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 1)
+      const { requestId, isSaved } = expectRecord(raw, "flushed draft");
+      if (typeof requestId !== "number" || !Number.isSafeInteger(requestId) || requestId < 1)
         throw new TypeError("requestId must be a positive integer");
-      return raw;
+      return { requestId, isSaved: expectBoolean(isSaved, "isSaved") };
     },
-    (requestId, { contents }) => owners.composerDraftFlush.acknowledge(contents, requestId),
+    ({ requestId, isSaved }, { contents }) =>
+      owners.composerDraftFlush.acknowledge(contents, requestId, isSaved),
   );
   ipcMain.handle(desktopIpc.updateComposerDraft, (event, rawDraft: unknown, rawTarget: unknown) => {
     // A debounced write can arrive after the window selected another task, so it names its own.

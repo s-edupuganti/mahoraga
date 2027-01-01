@@ -1095,7 +1095,7 @@ app
             windows: windowOwner,
             views: extensionViews,
             openExternal: openExternalLink,
-            saveComposerDraft: (window) => composerDraftFlusher.flush([window]),
+            saveComposerDraft: async (window) => void (await composerDraftFlusher.flush([window])),
           },
           context,
         ),
