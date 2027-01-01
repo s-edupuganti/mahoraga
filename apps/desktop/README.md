@@ -86,11 +86,12 @@ Use the smallest lane that matches the changed surface.
 
   ```bash
   pnpm --filter @pi-gui/desktop run test:core:auth-contract
-  pnpm --filter @pi-gui/desktop run test:prod:packaged-smoke
-  pnpm --filter @pi-gui/desktop run test:prod:applications-relaunch
+  MAHORAGA_TEST_BUILD=1 pnpm --filter @pi-gui/desktop run test:prod:packaged-smoke
   pnpm --filter @pi-gui/desktop run test:prod:release-zip-smoke
   pnpm --filter @pi-gui/desktop run test:prod:open-folder-real
   ```
+
+  Tests that work the packaged window need a [test build](#test-builds).
 
 Run core, live, and native together (production, dev, and demo are separate):
 
@@ -103,6 +104,33 @@ For the macOS Core run on `main`, use:
 ```bash
 pnpm --filter @pi-gui/desktop run test:e2e:ci:mac
 ```
+
+The packages are built with Electron's hardening switches ("fuses", `electronFuses` in `electron-builder.yml`): they do not run scripts as Node, ignore `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` and `--inspect`, and on macOS and Windows accept only an unchanged `app.asar`. Windows packages still run as Node, because node-pty needs it there. Playwright needs `--inspect`, so the packaged tests drive a temporary copy of a [test build](#test-builds) in which only that switch is on. Check a finished macOS package itself with the commands below. The first also compares the screen helper with what we pinned: the driver's code, its licence and notices, no entitlements, hardened runtime.
+
+```bash
+pnpm --dir apps/desktop run verify:packaged-runtime-deps
+PI_APP_TEST_MODE=background pnpm exec playwright test -c apps/desktop/playwright.config.ts apps/desktop/tests/production/packaged-as-shipped.spec.ts
+```
+
+### Test builds
+
+The packaged app does not start with `--remote-debugging-port` or `--remote-debugging-pipe`, because another program could then work its window. `packaged-as-shipped.spec.ts` checks that, and everything else that can be seen without the window. Tests and scripts that do work the window need a test build:
+
+```bash
+MAHORAGA_TEST_BUILD=1 pnpm --filter @pi-gui/desktop run package:dir
+```
+
+It is the same app with the same bundle identifier and signing. It only starts with those switches, and the title of its windows ends in "(test build)". It replaces the normal build in `release/`. To keep both, give it a folder of its own, and name that folder to the tests:
+
+```bash
+MAHORAGA_TEST_BUILD=1 pnpm --filter @pi-gui/desktop run package:dir -c.directories.output=release-test-build
+PI_APP_TEST_RELEASE_DIR=release-test-build PI_APP_TEST_MODE=background pnpm exec playwright test -c apps/desktop/playwright.config.ts \
+  apps/desktop/tests/production/packaged-smoke.spec.ts apps/desktop/tests/production/packaged-through-window.spec.ts
+```
+
+`test:prod:applications-relaunch` still packs a dmg and a zip first, which a test build refuses. Until that script says `package:dir`, make a test build as above and run `applications-relaunch.spec.ts` directly.
+
+`build-kind.txt` in the package says `normal` or `test`. It is in `Mahoraga.app/Contents/Resources/` on macOS and in `resources/` beside the program elsewhere. A package without that file is older than this and can be worked from outside. Packaging stops when a test build is to become a dmg, a zip or an installer, so none is released by mistake.
 
 Linux CI also validates packaging via:
 
@@ -160,8 +188,7 @@ pnpm --filter @pi-gui/desktop run test:native:paste
 pnpm --filter @pi-gui/desktop run test:native:open-folder
 pnpm --filter @pi-gui/desktop run test:core:attach-image
 pnpm --filter @pi-gui/desktop run test:core:auth-contract
-pnpm --filter @pi-gui/desktop run test:prod:packaged-smoke
-pnpm --filter @pi-gui/desktop run test:prod:applications-relaunch
+MAHORAGA_TEST_BUILD=1 pnpm --filter @pi-gui/desktop run test:prod:packaged-smoke
 pnpm --filter @pi-gui/desktop run test:prod:release-zip-smoke
 pnpm --filter @pi-gui/desktop run test:prod:open-folder-real
 ```

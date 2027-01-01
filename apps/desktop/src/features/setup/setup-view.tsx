@@ -42,12 +42,14 @@ interface SetupViewProps {
   readonly api: PiDesktopApi;
   readonly state: DesktopAppState;
   readonly screen: ScreenSetup | null;
+  /** In place of Freefall's step, when the driver inside Mahoraga uses the screen. */
+  readonly builtInStep: ReactNode;
   readonly onState: (state: DesktopAppState) => void;
   /** Leaves setup for a view of the app, or for the one underneath. */
   readonly onClose: (view?: "new-thread" | "settings") => void;
 }
 
-export function SetupView({ api, state, screen, onState, onClose }: SetupViewProps) {
+export function SetupView({ api, state, screen, builtInStep, onState, onClose }: SetupViewProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement>(null);
   // Kept here because the screen step goes away when a restart outlasts its deadline.
@@ -151,7 +153,9 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
             )}
           </Step>
 
-          {screen ? (
+          {builtInStep ? (
+            builtInStep
+          ) : screen ? (
             <ScreenStep api={api} screen={screen} error={screenError} onError={setScreenError} />
           ) : (
             <Step number={3} title={t("setup.screen.title")}>
@@ -223,7 +227,7 @@ function isUnused(state: DesktopAppState, workspaceId: string): boolean {
   );
 }
 
-function Step(props: {
+export function Step(props: {
   readonly number: number;
   /** Someone who only wants to chat needs this one, so it stands out until it is done. */
   readonly required?: boolean;
@@ -252,7 +256,7 @@ function Step(props: {
   );
 }
 
-function Tick() {
+export function Tick() {
   return (
     <span aria-hidden="true" className="setup__tick">
       ✓
@@ -431,6 +435,8 @@ function ScreenStep(props: {
   const practising = screen.mode === "dry-run";
   // Connected, but the setup gate's early looks brought no mode: it may refuse every step.
   const unconfirmed = status === "ready" && screen.mode === undefined;
+  // Connected, but neither its own word nor a picture says whether it has its permissions.
+  const unproven = status === "needs-permission" && screen.message !== undefined;
   const usable = status === "ready" && !practising && !unconfirmed;
   const canOpen = status === "stopped" || status === "failed";
   const modes = (
@@ -481,7 +487,9 @@ function ScreenStep(props: {
               ? t("setup.screen.practising")
               : unconfirmed
                 ? t("setup.screen.unconfirmed")
-                : t(`setup.screen.status.${screen.status}`)}
+                : unproven
+                  ? t("setup.screen.unproven")
+                  : t(`setup.screen.status.${screen.status}`)}
         </span>
         {canOpen ? (
           <button
@@ -556,7 +564,7 @@ function RecoverPermissions({ allowed }: Pick<ScreenSetup, "allowed">) {
 }
 
 /** What the main process said, without the words Electron puts before it. */
-function ipcErrorText(cause: unknown): string {
+export function ipcErrorText(cause: unknown): string {
   const text = cause instanceof Error ? cause.message : String(cause);
   return text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
 }

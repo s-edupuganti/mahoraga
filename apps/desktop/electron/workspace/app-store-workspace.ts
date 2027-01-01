@@ -5,6 +5,7 @@ import type {
   CreateSessionOptions,
   ExtensionFlagValues,
   SessionConfig,
+  SessionMessageInput,
   SessionRef,
   SessionRunOutcome,
   SessionSnapshot,
@@ -52,6 +53,11 @@ type WorkspaceDriver = Pick<
 
 export interface WorkspaceOwnerHost {
   readonly driver: WorkspaceDriver;
+  readonly markNewThreadSent: (
+    draftId: string,
+    thread: SessionRef,
+    message: SessionMessageInput,
+  ) => () => void;
   readonly catalogStore: JsonCatalogStore;
   readonly worktreeManager: GitWorktreeManager;
   readonly worktreeRoot: string;
@@ -99,7 +105,13 @@ export interface WorkspaceOwnerHost {
     sessionRef: SessionRef,
     text: string,
     attachments: readonly ComposerAttachment[],
-    options?: { readonly rollbackOptimisticMessageOnError?: boolean },
+  ): Promise<void>;
+  /** Puts a first message that was not sent into the box of its thread, to be sent from there. */
+  returnFirstMessage(
+    sessionRef: SessionRef,
+    message: { readonly text: string; readonly attachments: readonly ComposerAttachment[] },
+    draftId: string | undefined,
+    error: unknown,
   ): Promise<void>;
 }
 
@@ -163,7 +175,6 @@ function fallbackSelectionAfterWorkspaceRemoval(
   return {
     selectedWorkspaceId: nextWorkspace?.id,
     selectedSessionId: nextWorkspace?.sessions[0]?.id,
-    composerDraft: "",
     clearLastError: true,
   };
 }
@@ -201,7 +212,6 @@ async function addWorkspace(store: WorkspaceOwnerHost, path: string): Promise<De
     return store.refreshState({
       selectedWorkspaceId: synced.workspace.workspaceId,
       selectedSessionId: firstSession?.sessionRef.sessionId ?? "",
-      composerDraft: "",
       clearLastError: true,
       refreshWorktrees: true,
     });

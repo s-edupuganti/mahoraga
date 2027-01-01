@@ -130,6 +130,8 @@ export interface SessionRecord {
   readonly preview: string;
   readonly status: SessionStatus;
   readonly runningSince?: string;
+  /** The run that goes on, while it is known. A Stop names it, so that a late one stops no other. */
+  readonly runId?: string;
   readonly hasUnseenUpdate: boolean;
   readonly config?: SessionConfig;
 }
@@ -397,6 +399,8 @@ export interface SessionExtensionUiStateRecord {
   readonly statuses: readonly SessionExtensionStatusRecord[];
   readonly widgets: readonly SessionExtensionWidgetRecord[];
   readonly pendingDialogs: readonly SessionExtensionDialogRecord[];
+  /** The last few that ended without an answer. A window says so of one that it has shown. */
+  readonly endedDialogs?: readonly Pick<SessionExtensionDialogRecord, "requestId" | "title">[];
   /** `ctx.ui.notify` toasts, newest last. Main caps and expires them; the renderer only draws them. */
   readonly notices: readonly SessionExtensionNoticeRecord[];
   readonly title?: string;
@@ -455,6 +459,8 @@ export type StartThreadInput = {
    * the flags the workspace's extensions registered before pi sees them.
    */
   readonly extensionFlags?: ExtensionFlagValues;
+  /** Names what is kept of this message until its thread has it. Only New thread keeps one. */
+  readonly draftId?: string;
 };
 
 export type ForkThreadPosition = "before" | "at" | "after";
@@ -495,7 +501,11 @@ export interface DesktopAppState {
   readonly composerDraft: string;
   readonly composerDraftSyncSource: ComposerDraftSyncSource;
   readonly composerDraftSyncNonce: number;
+  /** The last time that something was taken out of this thread's box, and what came back since. */
+  readonly boxChanges?: readonly BoxChange[];
   readonly composerAttachments: readonly ComposerAttachment[];
+  /** Pictures of this thread that find no room beside those. They join when there is some. */
+  readonly waitingAttachments?: readonly Pick<ComposerAttachment, "id" | "name">[];
   readonly queuedComposerMessages: readonly QueuedComposerMessage[];
   readonly editingQueuedMessageId?: string;
   readonly runtimeByWorkspace: Readonly<Record<string, RuntimeSnapshot>>;
@@ -542,6 +552,27 @@ export interface DesktopAppState {
   readonly startupDiagnostics: readonly StartupDiagnostic[];
   readonly revision: number;
   readonly lastError?: string;
+}
+
+export interface SubmitOptions {
+  readonly deliverAs?: "steer" | "followUp";
+  /** The waiting message that the page showed in its box, to be changed, when this was sent. */
+  readonly editing?: string;
+}
+
+/** What a submit answers. */
+export type SubmittedState = DesktopAppState & {
+  /** Nobody has the message. If it was in the box of its thread, it is there again. */
+  readonly notSent?: true;
+};
+
+/** What main did with a box. Each page of the thread does it to what its own box shows by then. */
+export interface BoxChange {
+  /** It came back into the box, such as a message that was not sent, or was taken out to be sent. */
+  readonly text: string;
+  readonly taken?: true;
+  /** Rises with each one, so that a page can tell which of them it has done. */
+  readonly nonce: number;
 }
 
 export interface CreateSessionInput {

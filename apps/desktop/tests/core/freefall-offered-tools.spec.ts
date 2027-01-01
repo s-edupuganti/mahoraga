@@ -18,6 +18,7 @@ import {
   selectSession,
 } from "../helpers/electron-app";
 import { makeFreefall } from "../helpers/freefall";
+import { levelsIn } from "../helpers/levels";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
 const MODEL = "qwen3-vl:4b-instruct";
@@ -50,6 +51,7 @@ async function pickLevel(window: Page, level: string) {
   await settings.getByRole("button", { name: "General", exact: true }).click();
   const choice = settings.getByRole("radio", { name: level, exact: true });
   await choice.click();
+  if (level === "Drive") await levelsIn(settings).confirm.click();
   await expect(choice).toBeChecked();
   await window.getByRole("button", { name: "Back to app", exact: true }).click();
 }

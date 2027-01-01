@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import type {
   ExtensionFlagValues,
   SessionConfig,
+  SessionRef,
   SessionRunOutcome,
+  SessionStatus,
   SessionUsageSnapshot,
 } from "@pi-gui/session-driver";
 import {
@@ -11,6 +13,7 @@ import {
 } from "@pi-gui/pi-sdk-driver";
 import type { RuntimeCommandRecord } from "@pi-gui/session-driver/runtime-types";
 import type {
+  BoxChange,
   ComposerAttachment,
   QueuedComposerMessage,
   SessionExtensionDialogRecord,
@@ -23,12 +26,19 @@ import type { RunMetrics } from "./app-store-timeline";
 export interface MutableSessionExtensionUiState extends ExtensionUiState {
   readonly instanceId: string;
   pendingDialogs: SessionExtensionDialogRecord[];
+  endedDialogs: NonNullable<SessionExtensionUiStateRecord["endedDialogs"]>;
   notices: SessionExtensionNoticeRecord[];
 }
 
 export interface PendingAutoTitle {
   readonly requestToken: string;
   readonly cancel: () => void;
+}
+
+export interface MessageOnItsWay {
+  readonly sessionRef: SessionRef;
+  readonly text: string;
+  readonly attachments: readonly ComposerAttachment[];
 }
 
 export interface QueuedComposerEditState {
@@ -46,6 +56,9 @@ export interface QueuedComposerEditState {
 export class SessionStateMap {
   readonly transcriptCache = new Map<string, readonly TranscriptMessage[]>();
   readonly composerDraftsBySession = new Map<string, string>();
+  /** What was sent from a box and is not known yet to be in its thread. */
+  readonly messagesOnTheirWay = new Set<MessageOnItsWay>();
+  readonly boxChangesBySession = new Map<string, readonly BoxChange[]>();
   readonly composerAttachmentsBySession = new Map<string, ComposerAttachment[]>();
   readonly queuedComposerMessagesBySession = new Map<string, QueuedComposerMessage[]>();
   readonly queuedComposerEditsBySession = new Map<string, QueuedComposerEditState>();
@@ -57,7 +70,11 @@ export class SessionStateMap {
   readonly extensionFlagsBySession = new Map<string, ExtensionFlagValues>();
   pinnedSessionOrder: string[] = [];
   readonly sessionErrorsBySession = new Map<string, string>();
+  /** When the app itself noted the error of a thread last. */
+  readonly sessionErrorTimes = new Map<string, string>();
   readonly sessionSubscriptions = new Map<string, () => void>();
+  /** What each thread does by the newest news of it. */
+  readonly statusBySession = new Map<string, SessionStatus>();
   readonly activeAssistantMessageBySession = new Map<string, string>();
   readonly pendingAssistantMessageBySession = new Map<string, string>();
   readonly runningSinceBySession = new Map<string, string>();
@@ -95,6 +112,7 @@ export class SessionStateMap {
     const maps: ReadonlyArray<ReadonlyMap<string, unknown>> = [
       this.transcriptCache,
       this.composerDraftsBySession,
+      this.boxChangesBySession,
       this.composerAttachmentsBySession,
       this.queuedComposerMessagesBySession,
       this.queuedComposerEditsBySession,
@@ -104,7 +122,9 @@ export class SessionStateMap {
       this.pinnedAtBySession,
       this.extensionFlagsBySession,
       this.sessionErrorsBySession,
+      this.sessionErrorTimes,
       this.sessionSubscriptions,
+      this.statusBySession,
       this.activeAssistantMessageBySession,
       this.pendingAssistantMessageBySession,
       this.runningSinceBySession,
@@ -158,11 +178,13 @@ export class SessionStateMap {
   deleteSession(key: string): void {
     const pendingAutoTitle = this.pendingAutoTitleBySession.get(key);
     this.sessionSubscriptions.delete(key);
+    this.statusBySession.delete(key);
     this.activeAssistantMessageBySession.delete(key);
     this.pendingAssistantMessageBySession.delete(key);
     this.runningSinceBySession.delete(key);
     this.runMetricsBySession.delete(key);
     this.composerDraftsBySession.delete(key);
+    this.boxChangesBySession.delete(key);
     this.composerAttachmentsBySession.delete(key);
     this.queuedComposerMessagesBySession.delete(key);
     this.queuedComposerEditsBySession.delete(key);
@@ -173,6 +195,7 @@ export class SessionStateMap {
     this.extensionFlagsBySession.delete(key);
     this.pinnedSessionOrder = this.pinnedSessionOrder.filter((entry) => entry !== key);
     this.sessionErrorsBySession.delete(key);
+    this.sessionErrorTimes.delete(key);
     this.sessionCommandsBySession.delete(key);
     this.sessionUsageBySession.delete(key);
     this.lastRunOutcomeBySession.delete(key);
@@ -189,6 +212,7 @@ export function createEmptyExtensionUiState(): MutableSessionExtensionUiState {
     ...createBaseExtensionUiState(),
     instanceId: randomUUID(),
     pendingDialogs: [],
+    endedDialogs: [],
     notices: [],
   };
 }
@@ -201,6 +225,7 @@ export function serializeExtensionUiState(
     statuses: [...state.statuses.entries()].map(([key, text]) => ({ key, text })),
     widgets: [...state.widgets.values()],
     pendingDialogs: [...state.pendingDialogs],
+    ...(state.endedDialogs.length > 0 ? { endedDialogs: state.endedDialogs } : {}),
     notices: [...state.notices],
     ...(state.title ? { title: state.title } : {}),
     ...(state.editorText ? { editorText: state.editorText } : {}),

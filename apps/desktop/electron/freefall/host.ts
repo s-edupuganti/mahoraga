@@ -7,6 +7,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createFreefallChoices, type FreefallChoices } from "./choices";
+import { decodes } from "./decode";
+import { pictureBytes } from "./observe";
 
 const execFileAsync = promisify(execFile);
 const ASK_TIMEOUT_MS = 5_000;
@@ -45,20 +47,35 @@ export interface FreefallReadiness {
 
 /**
  * How Freefall's brain answered. `offline` is a brain with no Freefall app connected to it. Of a
- * `value` only the mode is kept, so the picture `observe` sends goes no further. Its `port` is the
- * one `freefall mcp` needs to reach the same brain.
+ * `value` only the mode is kept, and the number of the picture that `observe` brought, once all of it
+ * was decoded. The picture itself goes no further. Freefall counts its pictures up, and can show the
+ * same one again. The `port` is the one `freefall mcp` needs to reach the same brain.
  */
 export type BrainReply =
   | { readonly kind: "no-brain" }
   | { readonly kind: "replaced" }
   | { readonly kind: "offline" }
-  | { readonly kind: "value"; readonly port: number; readonly mode?: string }
+  | {
+      readonly kind: "value";
+      readonly port: number;
+      readonly mode?: string;
+      readonly picture?: number;
+    }
   | { readonly kind: "error"; readonly message: string };
+type Value = Extract<BrainReply, { readonly kind: "value" }>;
+/** The same with the picture, before it was decoded. */
+type RawReply =
+  | Exclude<BrainReply, Value>
+  | (Value & { readonly raw?: NonNullable<ReturnType<typeof pictureBytes>> });
 
 export interface FreefallHost {
   findApp(): string | undefined;
   /** The version in the bundle, or `undefined` when it cannot be read. */
   version(appPath: string): string | undefined;
+  /**
+   * What Freefall wrote about its permissions, as the same object until it writes again. `undefined`
+   * while that cannot be read, which says nothing about them.
+   */
   readReadiness(): FreefallReadiness | undefined;
   isRunning(appPath: string): Promise<boolean>;
   launch(appPath: string): Promise<void>;
@@ -67,9 +84,10 @@ export interface FreefallHost {
   readonly choices: FreefallChoices;
   /**
    * `tasks` reads no screen, and looks for Freefall on its other ports when the last one does not
-   * work. `observe` asks the one `tasks` found, and succeeds only when Freefall can see the screen.
+   * work. `observe` asks the one `tasks` found, and brings a picture only when Freefall can see the
+   * screen. With `modeOnly` it says nothing of the picture, and so does not wait until it is decoded.
    */
-  ask(request: "tasks" | "observe"): Promise<BrainReply>;
+  ask(request: "tasks" | "observe", options?: { readonly modeOnly?: boolean }): Promise<BrainReply>;
   /** Negative evidence for an overlapping reply already delivered to the companion. */
   replacedSince?(reply: BrainReply): boolean;
   /**
@@ -116,7 +134,7 @@ export function createFreefallHost(
     };
     const reply = listener
       ? askBrain(port, socket, token, request, signal, replaced)
-      : Promise.resolve<BrainReply>({ kind: "no-brain" });
+      : Promise.resolve<RawReply>({ kind: "no-brain" });
     return { reply, replaced, listener };
   };
   // Kept while it works, so a second Freefall that answers too changes nothing.
@@ -170,6 +188,7 @@ export function createFreefallHost(
     if (failedAlternate?.replaced()) return selection({ kind: "replaced" });
     return selection(failure, failedAlternate);
   };
+  let written: { readonly at: string; readonly readiness: FreefallReadiness } | undefined;
   const isRunning = async (appPath: string) => {
     const executable = path.join(appPath, "Contents", "MacOS", "Freefall");
     try {
@@ -182,7 +201,17 @@ export function createFreefallHost(
   return {
     findApp: () => appPaths.find((appPath) => existsSync(freefallPython(appPath))),
     version: readVersion,
-    readReadiness: () => readReadiness(readinessPath),
+    readReadiness: () => {
+      const at = stamp(readinessPath);
+      if (at === undefined) return undefined;
+      if (written?.at !== at) {
+        const readiness = readReadiness(readinessPath);
+        // Only a whole read of one writing is kept. Anything else is tried again the next time.
+        if (!readiness || stamp(readinessPath) !== at) return undefined;
+        written = { at, readiness };
+      }
+      return written.readiness;
+    },
     isRunning,
     // -g keeps this app in front.
     launch: async (appPath) => {
@@ -198,16 +227,21 @@ export function createFreefallHost(
     },
     choices: createFreefallChoices(home),
     replacedSince: (reply) => turnover.get(reply)?.() === true,
-    ask: async (request) => {
+    ask: async (request, options) => {
       const probes = new AbortController();
       const deadline = setTimeout(() => probes.abort(), ASK_TIMEOUT_MS);
       try {
         if (request === "observe") {
           const look = askAt(lastPort, request, probes.signal);
-          const answer = await look.reply;
+          let reply: RawReply = await look.reply;
+          if (reply.kind === "value" && reply.raw) {
+            const { raw, ...answer } = reply;
+            const shown = !options?.modeOnly && (await decodes(raw.bytes, probes.signal));
+            reply = shown ? { ...answer, picture: raw.observation.seq } : answer;
+          }
           if (look.replaced()) return { kind: "replaced" };
-          if (look.listener) turnover.set(answer, look.replaced);
-          return answer;
+          if (look.listener) turnover.set(reply, look.replaced);
+          return reply;
         }
         const discovery = ++discoveriesStarted;
         const selected = await findBrain(probes.signal);
@@ -285,13 +319,13 @@ function askBrain(
   request: string,
   signal: AbortSignal,
   replaced: () => boolean,
-): Promise<BrainReply> {
+): Promise<RawReply> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
     let connected = false;
     const socket = createConnection(socketPath);
-    const finish = (reply: BrainReply) => {
+    const finish = (reply: RawReply) => {
       signal.removeEventListener("abort", cancel);
       socket.destroy();
       resolve(replaced() ? { kind: "replaced" } : reply);
@@ -306,7 +340,7 @@ function askBrain(
       socket.write(`${JSON.stringify({ op: request, token })}\n`);
     });
     // One JSON line per connection. Older helpers can send just the JSON and close.
-    const answer = () => finish(parseReply(port, Buffer.concat(chunks, bytes)));
+    const answer = () => finish(parseReply(port, request, Buffer.concat(chunks, bytes)));
     socket.on("data", (chunk: Buffer) => {
       const newline = chunk.indexOf(10);
       const part = newline < 0 ? chunk : chunk.subarray(0, newline);
@@ -322,7 +356,7 @@ function askBrain(
   });
 }
 
-function parseReply(port: number, bytes: Buffer): BrainReply {
+function parseReply(port: number, request: string, bytes: Buffer): RawReply {
   let reply: unknown;
   try {
     reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -334,9 +368,14 @@ function parseReply(port: number, bytes: Buffer): BrainReply {
     if (reply.offline === true) return { kind: "offline" };
     if (isRecord(reply.value) || Array.isArray(reply.value)) {
       const { value } = reply;
-      return isRecord(value) && typeof value.mode === "string"
-        ? { kind: "value", port, mode: value.mode }
-        : { kind: "value", port };
+      if (!isRecord(value)) return { kind: "value", port };
+      const raw = request === "observe" ? pictureBytes(value) : undefined;
+      return {
+        kind: "value",
+        port,
+        ...(typeof value.mode === "string" ? { mode: value.mode } : {}),
+        ...(raw ? { raw } : {}),
+      };
     }
   }
   return miss(port, UNREADABLE);

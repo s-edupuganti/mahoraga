@@ -339,6 +339,31 @@ test("only one complete JPEG reaches the decoder, however lenient it is", async 
   }
 });
 
+test("only the exact text of a picture is accepted, not text that decodes to the same bytes", async () => {
+  const plain = await picture("#c22");
+  // One byte is left over at the end, so the text has padding and unused bits.
+  const bytes = [0, 1, 2]
+    .map((length) => withHead(plain, segment(0xfe, Buffer.alloc(length))))
+    .find(({ length }) => length % 3 === 1)!;
+  const exact = bytes.toString("base64");
+  const cases: [string, string][] = [
+    ["the exact text", exact],
+    ["URL-safe letters", exact.replaceAll("/", "_").replaceAll("+", "-")],
+    ["line breaks", exact.replace("/", "/\r\n\r\n")],
+    ["other characters", exact.replace("/", "/!*~\0")],
+    ["more padding", `${exact}====`],
+    ["text after the padding", `${exact}AAAA`],
+    ["an unused bit that is set", exact.replace(/Q==$/, "R==")],
+  ];
+  for (const [name, jpeg] of cases) {
+    expect.soft(Buffer.from(jpeg, "base64").equals(bytes), name).toBe(true);
+    const { binding, observe, calls } = fixture();
+    const result = observe(binding, signal);
+    calls[0]!.resolve({ ...endpoint, reply: { value: { ...value, jpeg } } });
+    expect.soft((await result).observation !== undefined, name).toBe(jpeg === exact);
+  }
+});
+
 test("requires a decoder and a complete raster from the selected JPEG", async () => {
   const { binding, observe, source, calls } = fixture();
   Reflect.deleteProperty(source, "decodeJpeg");

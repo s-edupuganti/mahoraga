@@ -1,5 +1,10 @@
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import type { TimelineTranscriptItem } from "../../../contracts/timeline-types";
+import {
+  builtInScreenStepKind,
+  builtInScreenTakeover,
+  builtInScreenTool,
+} from "../../../contracts/screen-driver-tools";
 import { freefallStepOf } from "../../../contracts/screen-outcome";
 import {
   asScreenMode,
@@ -65,6 +70,8 @@ export function activeStepWord(
       const kind = shellStepKind(toolName);
       return kind && SHELL_WORDS[kind];
     }
+    const builtIn = builtInScreenTool(toolName);
+    if (builtIn !== undefined) return builtInWord(builtIn, input);
     if (SCREEN_LOOK_TOOLS.has(screenToolName(toolName) ?? "")) return LOOKING_WORD;
     // Drawing touches nothing, whatever mode Freefall is in.
     if (onlyPoints(input)) return MODE_WORDS.guide;
@@ -72,6 +79,14 @@ export function activeStepWord(
     return MODE_WORDS[mode ?? (level === "drive" ? "drive" : "background")];
   }
   return undefined;
+}
+
+function builtInWord(tool: string, input: unknown): string {
+  const { foreground, desktop } = builtInScreenTakeover(tool, input);
+  if (foreground || desktop) return MODE_WORDS.drive;
+  const kind = builtInScreenStepKind(tool, input);
+  if (kind === "observe" || kind === "capture") return LOOKING_WORD;
+  return kind === "point" ? MODE_WORDS.guide : MODE_WORDS.background;
 }
 
 function modeAskedFor(input: unknown): ScreenMode | undefined {

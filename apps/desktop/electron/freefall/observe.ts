@@ -1,7 +1,7 @@
 import type { ScreenBinding, ScreenDriver } from "../../contracts/screen-driver";
 
 type Observation = { readonly seq: number; readonly jpeg: string };
-const MAX_PIXELS = 32 * 1024 * 1024;
+export const MAX_PIXELS = 32 * 1024 * 1024;
 type Decoded = {
   readonly format: "jpeg";
   readonly width: number;
@@ -85,6 +85,23 @@ function singleJpeg(bytes: Buffer) {
   return false;
 }
 
+/** The bytes of the picture in an answer to a look: its number, and one whole JPEG in Base64. */
+export function pictureBytes({ seq, jpeg }: Readonly<Record<string, unknown>>) {
+  if (
+    typeof seq !== "number" ||
+    !Number.isSafeInteger(seq) ||
+    seq < 0 ||
+    typeof jpeg !== "string" ||
+    jpeg.length > 32 * 1024 * 1024 ||
+    jpeg.length % 4 !== 0
+  )
+    return;
+  // Decoding passes over what is not Base64, so the bytes must write back to this exact text.
+  const bytes = Buffer.from(jpeg, "base64");
+  if (!singleJpeg(bytes) || bytes.toString("base64") !== jpeg) return;
+  return { bytes, observation: { seq, jpeg } };
+}
+
 function picture(target: ScreenBinding["target"], answer?: Answer) {
   if (
     !record(answer) ||
@@ -103,21 +120,7 @@ function picture(target: ScreenBinding["target"], answer?: Answer) {
     Object.keys(value).some((key) => !["mode", "seq", "jpeg", "label", "tasks"].includes(key))
   )
     return;
-  const { mode, seq, jpeg } = value;
-  if (
-    mode !== target.mode ||
-    typeof seq !== "number" ||
-    !Number.isSafeInteger(seq) ||
-    seq < 0 ||
-    typeof jpeg !== "string" ||
-    jpeg.length > 32 * 1024 * 1024 ||
-    jpeg.length % 4 !== 0 ||
-    !/^[a-zA-Z0-9+/]+={0,2}$/.test(jpeg)
-  )
-    return;
-  const bytes = Buffer.from(jpeg, "base64");
-  if (!singleJpeg(bytes) || bytes.toString("base64") !== jpeg) return;
-  return { bytes, observation: { seq, jpeg } };
+  return value.mode === target.mode ? pictureBytes(value) : undefined;
 }
 
 function complete(image?: Decoded) {

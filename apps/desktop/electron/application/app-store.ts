@@ -9,6 +9,7 @@ import { join, resolve, sep } from "node:path";
 import {
   applyHostUiRequestToExtensionUiState,
   type GenerateThreadTitleOptions,
+  injectFileAttachmentPreamble,
   isExtensionUiDialogRequest,
   PiSdkDriver,
   ProviderKeyRejectedError,
@@ -62,6 +63,7 @@ import {
   type SendChildThreadFollowUpInput,
   type SetChildSupervisionLoopInput,
   type SelectedTranscriptRecord,
+  type SessionExtensionDialogRecord,
   type SessionExtensionNoticeRecord,
   type SessionExtensionUiUpdate,
   type StartThreadInput,
@@ -77,6 +79,8 @@ import {
   type CreateScheduledTaskInput,
   type ScheduledTaskRecord,
   type UpdateScheduledTaskInput,
+  type SubmitOptions,
+  type SubmittedState,
 } from "../../contracts/desktop-state";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
@@ -87,6 +91,7 @@ import {
 } from "../conversation/app-store-timeline";
 import {
   applySessionEventState,
+  statusForEvent,
   updateSessionRecord,
 } from "../conversation/app-store-session-state";
 import { StreamingUiPublisher } from "../conversation/streaming-ui-publisher";
@@ -98,6 +103,7 @@ import {
   writePersistedUiState,
 } from "../persistence/app-store-persistence";
 import { AttachmentStore } from "../persistence/attachment-store";
+import { NewThreadDrafts } from "../persistence/new-thread-drafts";
 import {
   type PendingRuntimeCommandExecution,
   getLearnedCommandCompatibility,
@@ -115,7 +121,6 @@ import {
   mergeQueuedComposerMessages,
   mapToRecord,
   previewFromTranscript,
-  toSessionQueuedMessages,
   toSessionRef,
   transcriptForWindow,
   transcriptImageResponse,
@@ -129,7 +134,11 @@ import type {
 } from "../../contracts/ipc";
 import { resolveRepoWorkspaceId } from "../../contracts/workspace-roots";
 import { decodeTaskWorkbenchTemplate, type TaskWorkbenchTemplate } from "../../contracts/workbench";
-import { composerImageSavedSkipMessage } from "../../contracts/composer-attachments";
+import {
+  attachmentsWithRoom,
+  composerImageSavedSkipMessage,
+} from "../../contracts/composer-attachments";
+import { withReturnedText } from "../../contracts/composer-commands";
 import { extensionToolLabels } from "../../contracts/tool-labels";
 import { quarantinePersistedComposerAttachments } from "../ipc/composer-attachment-pixels";
 import { SessionStateMap, type QueuedComposerEditState } from "../conversation/session-state-map";
@@ -178,19 +187,14 @@ type SessionEventListener = (
   event: SessionDriverEvent,
   state: DesktopAppState,
 ) => void | Promise<void>;
-type ExtensionUiDialogRequest = Extract<
-  SessionDriverEvent,
-  { type: "hostUiRequest" }
->["request"] & {
-  readonly requestId: string;
-  readonly timeoutMs?: number;
-};
 export interface DesktopAppStoreOptions {
   readonly userDataDir: string;
   readonly initialWorkspacePaths: readonly string[];
   readonly permissionLevelOverride?: PermissionLevel;
   readonly getWindow?: () => BrowserWindow | null;
   readonly shouldKeepSessionDialogs?: (sessionRef: SessionRef) => boolean;
+  /** More than one is open. */
+  readonly hasOtherWindows?: () => boolean;
   readonly activity?: Pick<ActivityLog, "sessionEvent" | "questionAnswered">;
   readonly driverOptions?: Pick<
     PiSdkDriverConfig,
@@ -209,6 +213,9 @@ export interface DesktopAppStoreOptions {
 
 /** The selected permission level can change, but the extension enforcing it must always load. */
 export const PERMISSION_LEVELS_EXTENSION = "mahoraga-levels";
+
+const LEVEL_NOT_SAVED =
+  "The new permission level counts from now on, but it could not be saved. The old one may be back after a restart.";
 
 export class DesktopAppStore {
   private state = createEmptyDesktopAppState();
@@ -272,9 +279,13 @@ export class DesktopAppStore {
   private readonly uiStateFilePath: string;
   private readonly scheduledTasksFilePath: string;
   private scheduledTasksWritable = false;
+  private runsAreStopped = false;
   private readonly attachmentStore: AttachmentStore;
+  readonly newThreadDrafts: NewThreadDrafts;
   private readonly sessionState = new SessionStateMap();
   private readonly taskWorkbenchTemplatesBySession = new Map<string, TaskWorkbenchTemplate>();
+  /** Threads whose box holds other attachments than the disk, because saving them failed. */
+  private readonly unsavedAttachments = new Set<string>();
   private readonly runtimeByWorkspace = new Map<string, RuntimeSnapshot>();
   private readonly extensionCommandCompatibilityByWorkspace = new Map<
     string,
@@ -292,12 +303,13 @@ export class DesktopAppStore {
   private composerDraftSyncTarget: SessionRef | undefined;
   private composerDraftProjectionNonce = 0;
   private persistUiStateTimer: NodeJS.Timeout | undefined;
+  private persistUiStateSince: number | undefined;
   private persistenceReadiness: "pending" | "ready" | "blocked" = "pending";
   private orchestrationSupervisionTimer: NodeJS.Timeout | undefined;
   private scheduledOrchestrationSupervisionRunAt: string | undefined;
   private scheduledTaskTimer: NodeJS.Timeout | undefined;
   private scheduledTaskWakeAt: string | undefined;
-  private readonly extensionDialogTimeoutTimers = new Map<string, NodeJS.Timeout>();
+  private readonly extensionNoticeTimers = new Map<string, NodeJS.Timeout>();
   private readonly restoredSelectedSessionKeysAwaitingSelection = new Set<string>();
   private initPromise: Promise<void> | undefined;
   private selectionEpoch = 0;
@@ -317,6 +329,18 @@ export class DesktopAppStore {
     const driverOptions: PiSdkDriverConfig = {
       catalogStorage: this.catalogStore,
       ...(options.driverOptions ?? {}),
+      builtinExtensions: options.driverOptions?.builtinExtensions?.map((extension) =>
+        // In the one that is never switched off, so every thread has it.
+        extension.name === PERMISSION_LEVELS_EXTENSION
+          ? {
+              ...extension,
+              factory: (pi) => {
+                this.newThreadDrafts.watch(pi);
+                return extension.factory(pi);
+              },
+            }
+          : extension,
+      ),
       accountModelsPath: join(options.userDataDir, "account-models.json"),
       isBuiltinExtensionEnabled: (name) =>
         name === PERMISSION_LEVELS_EXTENSION || !this.disabledBuiltinExtensions.has(name),
@@ -337,6 +361,10 @@ export class DesktopAppStore {
     this.uiStateFilePath = join(options.userDataDir, "ui-state.json");
     this.scheduledTasksFilePath = join(options.userDataDir, "scheduled-tasks.json");
     this.attachmentStore = new AttachmentStore(options.userDataDir);
+    this.newThreadDrafts = new NewThreadDrafts(
+      options.userDataDir,
+      (attachments) => quarantinePersistedComposerAttachments(attachments).kept,
+    );
     this.initialWorkspacePaths = options.initialWorkspacePaths;
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
     this.getWindow = options.getWindow ?? (() => null);
@@ -349,6 +377,8 @@ export class DesktopAppStore {
         activeAssistantMessageBySession: this.sessionState.activeAssistantMessageBySession,
         composerAttachmentsBySession: this.sessionState.composerAttachmentsBySession,
         composerDraftsBySession: this.sessionState.composerDraftsBySession,
+        boxChangesBySession: this.sessionState.boxChangesBySession,
+        messagesOnTheirWay: this.sessionState.messagesOnTheirWay,
         loadedTranscriptKeys: this.sessionState.loadedTranscriptKeys,
         sessionCommandsBySession: this.sessionState.sessionCommandsBySession,
         sessionConfigBySession: this.sessionState.sessionConfigBySession,
@@ -375,6 +405,7 @@ export class DesktopAppStore {
       isSelectedSession: (sessionRef) =>
         this.state.selectedWorkspaceId === sessionRef.workspaceId &&
         this.state.selectedSessionId === sessionRef.sessionId,
+      hasOtherWindows: options.hasOtherWindows ?? (() => false),
       clearConversationError: () => {
         const selected = this.selectedSessionRef();
         if (selected) {
@@ -382,13 +413,13 @@ export class DesktopAppStore {
         }
         this.state = { ...this.state, lastError: undefined, revision: this.state.revision + 1 };
       },
-      publishComposerAttachments: (sessionRef, attachments) => {
+      publishComposerAttachments: (sessionRef) => {
         this.state = {
           ...this.state,
           composerAttachments:
             this.state.selectedWorkspaceId === sessionRef.workspaceId &&
             this.state.selectedSessionId === sessionRef.sessionId
-              ? cloneComposerAttachments(attachments)
+              ? this.resolveComposerAttachments(sessionRef.workspaceId, sessionRef.sessionId)
               : this.state.composerAttachments,
           revision: this.state.revision + 1,
         };
@@ -443,6 +474,11 @@ export class DesktopAppStore {
 
     this.workspaceOwner = createWorkspaceOwner({
       driver: this.driver,
+      markNewThreadSent: (draftId, thread, { text, attachments = [] }) =>
+        this.newThreadDrafts.markSent(draftId, thread, {
+          text: injectFileAttachmentPreamble(text, attachments),
+          images: attachments.filter((each) => each.kind === "image"),
+        }),
       catalogStore: this.catalogStore,
       worktreeManager: this.worktreeManager,
       worktreeRoot: this.worktreeRoot,
@@ -502,8 +538,15 @@ export class DesktopAppStore {
       reloadTranscriptFromDriver: (sessionRef) => this.reloadTranscriptFromDriver(sessionRef),
       setPendingAutoTitle: (sessionRef, pending) => this.setPendingAutoTitle(sessionRef, pending),
       getPendingAutoTitle: (sessionRef) => this.getPendingAutoTitle(sessionRef),
-      sendMessageToSession: (sessionRef, text, attachments, sendOptions) =>
-        this.conversationOwner.sendMessageToSession(sessionRef, text, attachments, sendOptions),
+      sendMessageToSession: (sessionRef, text, attachments) =>
+        this.conversationOwner.sendMessageToSession(sessionRef, text, attachments),
+      returnFirstMessage: async (sessionRef, message, draftId, error) => {
+        await this.conversationOwner.returnToBox(sessionRef, message, error);
+        if (!draftId || this.unsavedAttachments.has(sessionKey(sessionRef))) return;
+        // The draft goes only once the box is on the disk, so in doubt the message is in both.
+        await this.persistUiState();
+        await this.newThreadDrafts.isInBox(draftId);
+      },
     });
 
     this.orchestrationOwner = createOrchestrationOwner({
@@ -577,6 +620,7 @@ export class DesktopAppStore {
       persistScheduledTasks: () => this.persistScheduledTasks(),
       rescheduleScheduledTasks: () => this.scheduleScheduledTasks(),
       canWriteScheduledTasks: () => this.scheduledTasksWritable,
+      runsAreStopped: () => this.runsAreStopped,
       emit: () => this.emit(),
       refreshState: (refreshOptions) => this.refreshState(refreshOptions),
       withError: (error) => this.withError(error),
@@ -755,6 +799,9 @@ export class DesktopAppStore {
       activeView,
       sidebarCollapsed,
       composerDraft: this.resolveComposerDraft(selectedWorkspaceId, selectedSessionId),
+      boxChanges: this.sessionState.boxChangesBySession.get(
+        sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }),
+      ),
       composerDraftSyncSource: selectionChanged
         ? "selection"
         : syncTargetsProjectedSession ||
@@ -775,6 +822,9 @@ export class DesktopAppStore {
           ? this.allocateComposerDraftSyncNonce(state.composerDraftSyncNonce)
           : state.composerDraftSyncNonce,
       composerAttachments: this.resolveComposerAttachments(selectedWorkspaceId, selectedSessionId),
+      waitingAttachments: this.boxOf(selectedWorkspaceId, selectedSessionId).waiting.map(
+        ({ id, name }) => ({ id, name }),
+      ),
       queuedComposerMessages: this.resolveQueuedComposerMessages(
         selectedWorkspaceId,
         selectedSessionId,
@@ -789,7 +839,31 @@ export class DesktopAppStore {
     };
   }
 
+  /** For quitting: what is on its way either reached its thread by now or is in its box again. */
+  stopSending(): Promise<void> {
+    return this.conversationOwner.stopSending();
+  }
+
+  /** For quitting, after that: ends every run as its Stop does, and keeps what was written. */
+  stopRuns(): Promise<void> {
+    this.runsAreStopped = true;
+    return this.driver.stopRuns();
+  }
+
   async flushPersistence(): Promise<void> {
+    await this.initialize();
+    // A thread that is being started can take longer than quitting may, so nothing waits for it.
+    const drafts = this.newThreadDrafts.settled();
+    try {
+      await this.flushState();
+    } finally {
+      await drafts;
+    }
+    // One that did start has changed the state since.
+    if (this.persistUiStateTimer) await this.persistUiState();
+  }
+
+  private async flushState(): Promise<void> {
     this.streamingUiPublisher.clear();
     await this.initialize();
     if (this.persistUiStateTimer) {
@@ -799,6 +873,11 @@ export class DesktopAppStore {
 
     await this.persistUiState();
     await this.persistScheduledTasks();
+    for (const key of [...this.unsavedAttachments])
+      await this.persistComposerAttachments(
+        key,
+        this.sessionState.composerAttachmentsBySession.get(key) ?? [],
+      );
   }
 
   releaseSessionLeases(): Promise<void> {
@@ -886,6 +965,17 @@ export class DesktopAppStore {
     this.scheduleOrchestrationSupervision();
   }
 
+  /** Leaves a lasting error in a thread about something the app did there on its own. */
+  async tellThread(sessionRef: SessionRef, message: string): Promise<void> {
+    await this.initialize();
+    await this.handleSessionEvent({
+      type: "hostUiRequest",
+      sessionRef,
+      timestamp: new Date().toISOString(),
+      request: { kind: "notify", requestId: randomUUID(), message, level: "error" },
+    });
+  }
+
   async emitTestSessionEvent(event: SessionDriverEvent): Promise<void> {
     await this.initialize();
     await this.handleSessionEvent(event);
@@ -933,6 +1023,17 @@ export class DesktopAppStore {
 
   getWorkspacePath(workspaceId: string): string | undefined {
     return this.state.workspaces.find((w) => w.id === workspaceId)?.path;
+  }
+
+  /**
+   * Whether a thread was not removed. A new one can send events before the state has it. One that
+   * was only unloaded, or whose window is closed, is still in the state.
+   */
+  hasSession(sessionRef: SessionRef): boolean {
+    return (
+      this.sessionFromState(sessionRef) !== undefined ||
+      this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef))
+    );
   }
 
   /** The current folders and their threads, for checks that must not wait on a state copy. */
@@ -1148,8 +1249,9 @@ export class DesktopAppStore {
   async updateComposerDraft(
     sessionRef: SessionRef | undefined,
     composerDraft: string,
+    seen?: number,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.updateComposerDraft(sessionRef, composerDraft);
+    return this.conversationOwner.updateComposerDraft(sessionRef, composerDraft, seen);
   }
 
   async addComposerAttachments(
@@ -1169,8 +1271,8 @@ export class DesktopAppStore {
   async submitComposer(
     sessionRef: SessionRef | undefined,
     textInput: string,
-    options?: { readonly deliverAs?: "steer" | "followUp" },
-  ): Promise<DesktopAppState> {
+    options?: SubmitOptions,
+  ): Promise<SubmittedState> {
     return this.conversationOwner.submitComposer(sessionRef, textInput, options);
   }
 
@@ -1201,9 +1303,8 @@ export class DesktopAppStore {
   async editQueuedComposerMessage(
     sessionRef: SessionRef | undefined,
     messageId: string,
-    currentDraft?: string,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.editQueuedComposerMessage(sessionRef, messageId, currentDraft);
+    return this.conversationOwner.editQueuedComposerMessage(sessionRef, messageId);
   }
 
   async cancelQueuedComposerEdit(sessionRef: SessionRef | undefined): Promise<DesktopAppState> {
@@ -1224,13 +1325,25 @@ export class DesktopAppStore {
     return this.conversationOwner.steerQueuedComposerMessage(sessionRef, messageId);
   }
 
-  async cancelCurrentRun(sessionRef: SessionRef | undefined): Promise<DesktopAppState> {
+  async cancelCurrentRun(
+    sessionRef: SessionRef | undefined,
+    runId?: string,
+    whenLate?: string,
+  ): Promise<DesktopAppState> {
     await this.initialize();
-    if (!sessionRef || !this.sessionFromState(sessionRef)) {
+    const session = sessionRef && this.sessionFromState(sessionRef);
+    if (!session) {
       return this.emit();
     }
-    await this.orchestrationOwner.cancelChildRunsForParent(sessionRef);
-    return this.conversationOwner.cancelCurrentRun(sessionRef);
+    // The child threads that go on now are those of the run that goes on now. If none does, they are
+    // those of the run that has just ended, so a Stop meant for it still stops them. It does not wait
+    // for them: one that takes long to stop would keep the run working on.
+    if (runId === undefined || runId === (session.runId ?? runId)) {
+      this.orchestrationOwner.cancelChildRunsForParent(sessionRef).catch((error: unknown) => {
+        console.error("[app-store] stopping the child threads failed", error);
+      });
+    }
+    return this.conversationOwner.cancelCurrentRun(sessionRef, runId, whenLate);
   }
 
   async getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot> {
@@ -1391,7 +1504,10 @@ export class DesktopAppStore {
     if (activeView === "threads") {
       this.markSelectedSessionViewedIfVisible();
     }
-    await this.persistUiState();
+    // A page opens also on a full disk. What is written there tells when it is not saved.
+    await this.persistUiState().catch((error: unknown) => {
+      console.error("[app-store] persistUiState failed", error);
+    });
     return this.emit();
   }
 
@@ -1506,8 +1622,25 @@ export class DesktopAppStore {
       lastError: undefined,
       revision: this.state.revision + 1,
     };
-    await this.persistUiState();
-    return this.emit();
+    // Every step is checked against it from here on, so the windows say so before it is saved.
+    this.emit();
+    try {
+      await this.persistUiState();
+    } catch (error) {
+      console.error("[app-store] saving the permission level failed", error);
+      // Not withError, which saves as well before it says anything.
+      const sessionRef = this.selectedSessionRef();
+      if (sessionRef) {
+        this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), LEVEL_NOT_SAVED);
+      }
+      this.state = { ...this.state, lastError: LEVEL_NOT_SAVED };
+      return this.emit();
+    }
+    // Saved again, no thread may go on saying that it was not.
+    const errors = this.sessionState.sessionErrorsBySession;
+    const outdated = [...errors].filter(([, message]) => message === LEVEL_NOT_SAVED);
+    for (const [key] of outdated) errors.delete(key);
+    return outdated.length > 0 ? this.emit() : structuredClone(this.state);
   }
 
   screenModel(): SessionModelSelection | undefined {
@@ -2376,6 +2509,9 @@ export class DesktopAppStore {
       this.startSelectedSessionHydration(restoredSessionRef, { markViewed: false });
       this.scheduleOrchestrationSupervision();
       this.scheduleScheduledTasks();
+      void this.newThreadDrafts.load().catch((error: unknown) => {
+        console.error("[app-store] reading the kept first messages failed", error);
+      });
       this.publishStartupDiagnostics(startupDiagnostics);
       void this.refreshAccountModels().catch((error: unknown) => {
         console.error("[app-store] refreshAccountModels failed", error);
@@ -2599,17 +2735,25 @@ export class DesktopAppStore {
         await this.ensureComposerAttachmentsLoaded(sessionRef);
       }
 
-      const workspaces = buildWorkspaceRecords(
-        workspacesSnapshot.workspaces,
-        worktreeEntries,
-        sessionsSnapshot.sessions,
-        this.sessionState.transcriptCache,
-        this.sessionState.runningSinceBySession,
-        this.sessionState.sessionConfigBySession,
-        this.sessionState.lastViewedAtBySession,
-        this.sessionState.lastInteractedAtBySession,
-        this.sessionState.pinnedAtBySession,
-      );
+      // What a thread does is what its news told. The list that was read above can be ahead of the
+      // last steps of a run, or older than its end.
+      const currentWorkspaces = () =>
+        buildWorkspaceRecords(
+          workspacesSnapshot.workspaces,
+          worktreeEntries,
+          sessionsSnapshot.sessions.map((entry) => {
+            const status = this.sessionState.statusBySession.get(sessionKey(entry.sessionRef));
+            return status ? { ...entry, status } : entry;
+          }),
+          this.sessionState.transcriptCache,
+          this.sessionState.runningSinceBySession,
+          this.sessionState.sessionConfigBySession,
+          this.sessionState.lastViewedAtBySession,
+          this.sessionState.lastInteractedAtBySession,
+          this.sessionState.pinnedAtBySession,
+          this.sessionState.runMetricsBySession,
+        );
+      const workspaces = currentWorkspaces();
       const worktreesByWorkspace = buildWorktreeRecords(
         workspacesSnapshot.workspaces,
         worktreeEntries,
@@ -2719,7 +2863,7 @@ export class DesktopAppStore {
       );
       this.state = {
         ...this.state,
-        workspaces,
+        workspaces: currentWorkspaces(),
         worktreesByWorkspace,
         selectedWorkspaceId: selection.workspaceId,
         selectedSessionId: selection.sessionId,
@@ -3163,6 +3307,8 @@ export class DesktopAppStore {
     if (sourceKey === targetKey) {
       return;
     }
+    // There is no more news of the thread that was left.
+    this.sessionState.statusBySession.delete(sourceKey);
 
     const unsubscribe = this.sessionState.sessionSubscriptions.get(sourceKey);
     if (!unsubscribe) {
@@ -3212,7 +3358,6 @@ export class DesktopAppStore {
         requestId: dialog.requestId,
         cancelled: true,
       });
-      this.clearExtensionDialogTimeout(sessionRef, dialog.requestId);
     }
     this.state = this.syncDerivedSessionState(
       {
@@ -3258,12 +3403,14 @@ export class DesktopAppStore {
     sessionRef: SessionRef,
     response: HostUiResponse,
   ): Promise<DesktopAppState> {
-    this.activity?.questionAnswered(sessionRef, response);
-    this.removePendingExtensionDialog(sessionRef, response.requestId);
-    this.clearExtensionDialogTimeout(sessionRef, response.requestId);
+    const dialog = this.takePendingExtensionDialog(sessionRef, response.requestId);
 
     return this.withErrorHandling(async () => {
-      await this.driver.respondToHostUiRequest(sessionRef, response);
+      const wasTaken = await this.driver.respondToHostUiRequest(sessionRef, response);
+      if (wasTaken) this.activity?.questionAnswered(sessionRef, response);
+      // It had ended, and the news of that is still on its way.
+      else if (dialog) this.noteEndedExtensionDialog(sessionRef, dialog);
+      this.emit();
       return this.refreshState({ clearLastError: true });
     });
   }
@@ -3382,7 +3529,7 @@ export class DesktopAppStore {
       return;
     }
 
-    this.clearExtensionDialogTimeoutsForSession(sessionRef);
+    this.clearExtensionNoticeTimers(sessionRef);
     this.sessionState.extensionUiBySession.delete(key);
     this.state = this.syncDerivedSessionState(this.state, sessionRef);
   }
@@ -3466,13 +3613,15 @@ export class DesktopAppStore {
   private applyHostUiRequest(event: Extract<SessionDriverEvent, { type: "hostUiRequest" }>): void {
     const key = sessionKey(event.sessionRef);
     if (event.request.kind === "reset") {
-      this.clearExtensionDialogTimeoutsForSession(event.sessionRef);
+      this.clearExtensionNoticeTimers(event.sessionRef);
       this.sessionState.extensionUiBySession.delete(key);
       return;
     }
     if (event.request.kind === "dismiss") {
-      this.clearExtensionDialogTimeout(event.sessionRef, event.request.requestId);
-      this.removePendingExtensionDialog(event.sessionRef, event.request.requestId);
+      const dialog = this.takePendingExtensionDialog(event.sessionRef, event.request.requestId);
+      if (!dialog) return;
+      if (event.request.timedOut) this.noteEndedExtensionDialog(event.sessionRef, dialog);
+      this.emit();
       return;
     }
 
@@ -3496,81 +3645,82 @@ export class DesktopAppStore {
       default:
         if (isExtensionUiDialogRequest(event.request)) {
           const dialog = event.request;
-          this.clearExtensionDialogTimeout(event.sessionRef, dialog.requestId);
           uiState.pendingDialogs = [
             ...uiState.pendingDialogs.filter((entry) => entry.requestId !== dialog.requestId),
             dialog,
           ];
-          this.scheduleExtensionDialogTimeout(event.sessionRef, dialog);
         }
         break;
     }
   }
 
-  private extensionDialogTimeoutKey(sessionRef: SessionRef, requestId: string): string {
+  private extensionNoticeTimerKey(sessionRef: SessionRef, requestId: string): string {
     return `${sessionKey(sessionRef)}:${requestId}`;
   }
 
-  private clearExtensionDialogTimeout(sessionRef: SessionRef, requestId: string): void {
-    const key = this.extensionDialogTimeoutKey(sessionRef, requestId);
-    const timer = this.extensionDialogTimeoutTimers.get(key);
+  private clearExtensionNoticeTimer(sessionRef: SessionRef, requestId: string): void {
+    const key = this.extensionNoticeTimerKey(sessionRef, requestId);
+    const timer = this.extensionNoticeTimers.get(key);
     if (!timer) {
       return;
     }
     clearTimeout(timer);
-    this.extensionDialogTimeoutTimers.delete(key);
+    this.extensionNoticeTimers.delete(key);
   }
 
-  private clearExtensionDialogTimeoutsForSession(sessionRef: SessionRef): void {
+  private clearExtensionNoticeTimers(sessionRef: SessionRef): void {
     const prefix = `${sessionKey(sessionRef)}:`;
-    for (const [key, timer] of this.extensionDialogTimeoutTimers) {
+    for (const [key, timer] of this.extensionNoticeTimers) {
       if (!key.startsWith(prefix)) {
         continue;
       }
       clearTimeout(timer);
-      this.extensionDialogTimeoutTimers.delete(key);
+      this.extensionNoticeTimers.delete(key);
     }
   }
 
-  private removePendingExtensionDialog(sessionRef: SessionRef, requestId: string): boolean {
-    const key = sessionKey(sessionRef);
-    const uiState = this.sessionState.extensionUiBySession.get(key);
-    if (!uiState) {
-      return false;
+  /** The question with this id, which from now on waits for no answer. */
+  private takePendingExtensionDialog(
+    sessionRef: SessionRef,
+    requestId: string,
+  ): SessionExtensionDialogRecord | undefined {
+    const uiState = this.sessionState.extensionUiBySession.get(sessionKey(sessionRef));
+    const dialog = uiState?.pendingDialogs.find((entry) => entry.requestId === requestId);
+    if (!uiState || !dialog) {
+      return undefined;
     }
 
-    const nextDialogs = uiState.pendingDialogs.filter((entry) => entry.requestId !== requestId);
-    if (nextDialogs.length === uiState.pendingDialogs.length) {
-      return false;
-    }
-
-    uiState.pendingDialogs = nextDialogs;
-    this.state = this.syncDerivedSessionState(
-      {
-        ...this.state,
-        revision: this.state.revision + 1,
-      },
-      sessionRef,
-    );
-    this.emit();
-    return true;
+    uiState.pendingDialogs = uiState.pendingDialogs.filter((entry) => entry !== dialog);
+    this.state = this.syncDerivedSessionState(this.state, sessionRef);
+    return dialog;
   }
 
-  /** Notices share the dialog timer map, so session reset and close clear both. */
+  /** Only a window knows whether it has shown this question, and so has to say that it is over. */
+  private noteEndedExtensionDialog(
+    sessionRef: SessionRef,
+    { requestId, title }: SessionExtensionDialogRecord,
+  ): void {
+    const uiState = this.getOrCreateExtensionUiState(sessionRef);
+    // Every window hears of these long before there are so many more.
+    uiState.endedDialogs = [...uiState.endedDialogs.slice(-19), { requestId, title }];
+    this.state = this.syncDerivedSessionState(this.state, sessionRef);
+  }
+
+  /** Session reset and close clear the timers of these. */
   private addExtensionNotice(sessionRef: SessionRef, notice: SessionExtensionNoticeRecord): void {
     const dropped = appendExtensionNotice(this.getOrCreateExtensionUiState(sessionRef), notice);
     for (const entry of dropped) {
-      this.clearExtensionDialogTimeout(sessionRef, extensionNoticeTimerId(entry.id));
+      this.clearExtensionNoticeTimer(sessionRef, extensionNoticeTimerId(entry.id));
     }
     this.scheduleExtensionNoticeExpiry(sessionRef, notice.id);
   }
 
   private scheduleExtensionNoticeExpiry(sessionRef: SessionRef, noticeId: string): void {
     const timerId = extensionNoticeTimerId(noticeId);
-    this.clearExtensionDialogTimeout(sessionRef, timerId);
-    const timerKey = this.extensionDialogTimeoutKey(sessionRef, timerId);
+    this.clearExtensionNoticeTimer(sessionRef, timerId);
+    const timerKey = this.extensionNoticeTimerKey(sessionRef, timerId);
     const timer = setTimeout(() => {
-      this.extensionDialogTimeoutTimers.delete(timerKey);
+      this.extensionNoticeTimers.delete(timerKey);
       const uiState = this.sessionState.extensionUiBySession.get(sessionKey(sessionRef));
       if (!uiState || !removeExtensionNotice(uiState, noticeId)) {
         return;
@@ -3581,23 +3731,7 @@ export class DesktopAppStore {
       );
       this.emit();
     }, EXTENSION_NOTICE_TIMEOUT_MS);
-    this.extensionDialogTimeoutTimers.set(timerKey, timer);
-  }
-
-  private scheduleExtensionDialogTimeout(
-    sessionRef: SessionRef,
-    dialog: ExtensionUiDialogRequest,
-  ): void {
-    if (dialog.timeoutMs === undefined) {
-      return;
-    }
-
-    const timerKey = this.extensionDialogTimeoutKey(sessionRef, dialog.requestId);
-    const timer = setTimeout(() => {
-      this.extensionDialogTimeoutTimers.delete(timerKey);
-      this.removePendingExtensionDialog(sessionRef, dialog.requestId);
-    }, dialog.timeoutMs);
-    this.extensionDialogTimeoutTimers.set(timerKey, timer);
+    this.extensionNoticeTimers.set(timerKey, timer);
   }
 
   private async handleSessionEvent(
@@ -3653,6 +3787,8 @@ export class DesktopAppStore {
         }
       }
 
+      const status = statusForEvent(event);
+      if (status) this.sessionState.statusBySession.set(key, status);
       switch (event.type) {
         case "assistantDelta":
           appendAssistantDelta(
@@ -3689,12 +3825,11 @@ export class DesktopAppStore {
           this.reportExtensionCompatibilityIssue(event.sessionRef, event.issue, event.timestamp);
           break;
         case "sessionClosed":
-          this.clearExtensionDialogTimeoutsForSession(event.sessionRef);
+          this.clearExtensionNoticeTimers(event.sessionRef);
           this.sessionState.extensionUiBySession.delete(key);
           this.sessionState.sessionCommandsBySession.delete(key);
           this.sessionState.sessionUsageBySession.delete(key);
-          this.sessionState.queuedComposerMessagesBySession.delete(key);
-          this.sessionState.queuedComposerEditsBySession.delete(key);
+          this.updateQueuedComposerMessages(event.sessionRef, undefined);
           this.clearPendingAutoTitle(event.sessionRef);
           this.pendingRuntimeCommandsBySession.delete(key);
           this.reportedCompatibilityIssuesBySession.delete(key);
@@ -3715,9 +3850,15 @@ export class DesktopAppStore {
         this.sessionState.sessionSubscriptions.delete(key);
       }
 
+      // That a turn ended well can be heard late, when it is known already that its end is not saved.
+      const isOlderThanError =
+        event.timestamp <= (this.sessionState.sessionErrorTimes.get(key) ?? "");
       if (event.type === "runFailed") {
         this.sessionState.sessionErrorsBySession.set(key, event.error.message);
-      } else if (event.type === "runCompleted" || event.type === "sessionClosed") {
+      } else if (
+        event.type === "sessionClosed" ||
+        (event.type === "runCompleted" && !isOlderThanError)
+      ) {
         this.sessionState.sessionErrorsBySession.delete(key);
       }
 
@@ -4271,16 +4412,25 @@ export class DesktopAppStore {
       clearTimeout(this.persistUiStateTimer);
       this.persistUiStateTimer = undefined;
     }
+    this.persistUiStateSince = undefined;
     if (this.persistenceReadiness !== "ready") {
       return;
     }
+    const composerDraftsBySession = mapToRecord(this.sessionState.composerDraftsBySession);
+    // Nothing else of a change to a waiting message is there after a restart.
+    for (const [key, { restoreDraft }] of this.sessionState.queuedComposerEditsBySession)
+      composerDraftsBySession[key] = withReturnedText(
+        composerDraftsBySession[key] ?? "",
+        restoreDraft,
+      );
     const payload: PersistedUiState = {
       taskWorkbenchTemplatesBySession: Object.fromEntries(this.taskWorkbenchTemplatesBySession),
       selectedWorkspaceId: this.state.selectedWorkspaceId || undefined,
       selectedSessionId: this.state.selectedSessionId || undefined,
       activeView: this.state.activeView,
-      composerDraft: this.state.composerDraft || undefined,
-      composerDraftsBySession: mapToRecord(this.sessionState.composerDraftsBySession),
+      // The state still has a message that was just sent, and it would be back in the box.
+      composerDraft: composerDraftsBySession[this.currentSelectedSessionKey()] || undefined,
+      composerDraftsBySession,
       extensionCommandCompatibilityByWorkspace: serializeCompatibilityByWorkspace(
         this.extensionCommandCompatibilityByWorkspace,
       ),
@@ -4325,7 +4475,17 @@ export class DesktopAppStore {
     key: string,
     attachments: readonly ComposerAttachment[],
   ): Promise<void> {
-    await this.attachmentStore.write(key, cloneComposerAttachments(attachments));
+    const before = this.sessionState.queuedComposerEditsBySession.get(key)?.restoreAttachments;
+    try {
+      await this.attachmentStore.write(
+        key,
+        cloneComposerAttachments([...attachments, ...(before ?? [])]),
+      );
+      this.unsavedAttachments.delete(key);
+    } catch (error) {
+      this.unsavedAttachments.add(key);
+      throw error;
+    }
     await this.persistUiState();
   }
 
@@ -4337,12 +4497,19 @@ export class DesktopAppStore {
       clearTimeout(this.persistUiStateTimer);
     }
 
-    this.persistUiStateTimer = setTimeout(() => {
-      this.persistUiStateTimer = undefined;
-      void this.persistUiState().catch((error: unknown) => {
-        console.error("[app-store] persistUiState failed", error);
-      });
-    }, 250);
+    // A streaming answer asks for this many times a second, and would put it off for as long as it
+    // runs, with a draft that is typed meanwhile.
+    this.persistUiStateSince ??= performance.now();
+    const waited = performance.now() - this.persistUiStateSince;
+    this.persistUiStateTimer = setTimeout(
+      () => {
+        this.persistUiStateTimer = undefined;
+        void this.persistUiState().catch((error: unknown) => {
+          console.error("[app-store] persistUiState failed", error);
+        });
+      },
+      Math.max(0, Math.min(250, 750 - waited)),
+    );
   }
 
   private blockPersistence(): void {
@@ -4502,12 +4669,16 @@ export class DesktopAppStore {
   async withSessionError(sessionRef: SessionRef, error: unknown): Promise<DesktopAppState> {
     const message = describeStoreError(error);
     this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), message);
+    this.sessionState.sessionErrorTimes.set(sessionKey(sessionRef), new Date().toISOString());
     this.state = {
       ...this.state,
       lastError: this.isSelectedSession(sessionRef) ? message : this.state.lastError,
       revision: this.state.revision + 1,
     };
-    await this.persistUiState();
+    // The person has to see this also while nothing can be saved.
+    await this.persistUiState().catch((failure: unknown) => {
+      console.error("[app-store] persistUiState failed", failure);
+    });
     return this.emit();
   }
 
@@ -4833,14 +5004,13 @@ export class DesktopAppStore {
     selectedWorkspaceId: string,
     selectedSessionId: string,
   ): readonly ComposerAttachment[] {
-    if (!selectedWorkspaceId || !selectedSessionId) {
-      return [];
-    }
+    return this.boxOf(selectedWorkspaceId, selectedSessionId).inBox.map(cloneComposerAttachment);
+  }
 
-    return (
-      this.sessionState.composerAttachmentsBySession
-        .get(sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }))
-        ?.map(cloneComposerAttachment) ?? []
+  private boxOf(workspaceId: string, sessionId: string): ReturnType<typeof attachmentsWithRoom> {
+    return attachmentsWithRoom(
+      this.sessionState.composerAttachmentsBySession.get(sessionKey({ workspaceId, sessionId })) ??
+        [],
     );
   }
 
@@ -4939,9 +5109,19 @@ export class DesktopAppStore {
       this.sessionState.queuedComposerMessagesBySession.delete(key);
     }
 
-    const editState = this.sessionState.queuedComposerEditsBySession.get(key);
+    const { queuedComposerEditsBySession: edits, composerDraftsBySession: drafts } =
+      this.sessionState;
+    const editState = edits.get(key);
     if (editState && !next.some((message) => message.id === editState.messageId)) {
-      this.sessionState.queuedComposerEditsBySession.delete(key);
+      // It is gone with its thread. What a person wrote in the box, and had there before, is not.
+      edits.delete(key);
+      const boxes = this.sessionState.composerAttachmentsBySession;
+      boxes.set(key, [...(boxes.get(key) ?? []), ...editState.restoreAttachments]);
+      this.setComposerDraftForSession(
+        sessionRef,
+        withReturnedText(drafts.get(key) ?? "", editState.restoreDraft),
+        "queued-message-edit",
+      );
     }
   }
 

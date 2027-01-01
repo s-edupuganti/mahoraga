@@ -46,7 +46,7 @@ async function chooseWorker(window: Page) {
 
 for (const [scenario, handoff, parent, parentStatus, child, childStatus] of [
   ["refusal", "partly done", "Screen work not finished", "stopped", "Not done", "stopped"],
-  ["lost", "partly done", "Screen work not finished", "stopped", "Screen step", "failed"],
+  ["lost", "unclear", "Screen work", "unclear", "Screen step", "failed"],
   ["contradiction", "unclear", "Screen work", "unclear", "Screen step", "unclear"],
   ["acknowledged", "done", "Worked on the screen", "done", "Acted", "done"],
 ] as const) {
@@ -81,6 +81,10 @@ for (const [scenario, handoff, parent, parentStatus, child, childStatus] of [
           MAHORAGA_LEVEL: "drive",
         },
       });
+    const checkReceiver = async () => {
+      const actual = (await readFile(record, "utf8")).trim().split("\n");
+      expect(actual).toEqual([[go], [folder], [select]].map((lines) => JSON.stringify(lines)));
+    };
     const check = async (window: Page) => {
       const transcript = window.getByTestId("transcript");
       // The assistant is deliberately overconfident. Only product-owned rows count.
@@ -107,8 +111,7 @@ for (const [scenario, handoff, parent, parentStatus, child, childStatus] of [
         ...(held ? [/failed$/, /failed$/] : []),
       ]);
       await expect(window.getByTestId("extension-dialog")).toHaveCount(0);
-      const actual = (await readFile(record, "utf8")).trim().split("\n");
-      expect(actual).toEqual([[go], [folder], [select]].map((lines) => JSON.stringify(lines)));
+      await checkReceiver();
     };
     try {
       await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
@@ -180,6 +183,8 @@ for (const [scenario, handoff, parent, parentStatus, child, childStatus] of [
       } finally {
         await second.close();
       }
+      // A late replay can reach the receiver after the restored rows are visible.
+      await checkReceiver();
     } finally {
       await server.close();
     }

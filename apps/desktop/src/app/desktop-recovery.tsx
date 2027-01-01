@@ -1,4 +1,5 @@
 import { Component, Fragment, type ReactNode } from "react";
+import { useTranslation } from "../i18n";
 import type { DesktopAppView, StateHydrationFailure } from "./desktop-app-state";
 
 export type DesktopStartupSurfaceState =
@@ -8,12 +9,15 @@ export type DesktopStartupSurfaceState =
       readonly failure: StateHydrationFailure;
       readonly retrying: boolean;
     }
-  | { readonly kind: "crashed" };
+  | { readonly kind: "crashed" }
+  | { readonly kind: "keeps-crashing" };
 
 export interface DesktopStartupCopy {
   readonly title: string;
   readonly body: string;
   readonly status: "loading" | "failed" | "crashed";
+  /** The words on the main button, if they are not "Retry". */
+  readonly retry?: string;
 }
 
 const LOADING_COPY: DesktopStartupCopy = {
@@ -40,12 +44,22 @@ const CRASHED_COPY: DesktopStartupCopy = {
   status: "crashed",
 };
 
+const KEEPS_CRASHING_COPY: DesktopStartupCopy = {
+  title: "This window keeps crashing",
+  body: "Your threads are safe, and an agent that is working goes on.",
+  status: "crashed",
+  retry: "Open it again",
+};
+
 export function startupSurfaceCopy(state: DesktopStartupSurfaceState): DesktopStartupCopy {
   if (state.kind === "loading") {
     return LOADING_COPY;
   }
   if (state.kind === "crashed") {
     return CRASHED_COPY;
+  }
+  if (state.kind === "keeps-crashing") {
+    return KEEPS_CRASHING_COPY;
   }
   if (state.failure.code === "bridge-unavailable") {
     return BRIDGE_FAILED_COPY;
@@ -93,7 +107,7 @@ export function DesktopStartupSurface({ state, onRetry, onRelaunch }: DesktopSta
               disabled={retrying}
               onClick={onRetry}
             >
-              {retrying ? "Retrying…" : "Retry"}
+              {retrying ? "Retrying…" : (copy.retry ?? "Retry")}
             </button>
             {showRelaunch ? (
               <button
@@ -108,6 +122,24 @@ export function DesktopStartupSurface({ state, onRetry, onRelaunch }: DesktopSta
           </div>
         ) : null}
       </main>
+    </div>
+  );
+}
+
+/** For a window that main opened again after its page crashed. */
+export function CrashNotice({ onDismiss }: { readonly onDismiss: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="schema-skew-notice crash-notice" role="status" data-testid="crash-notice">
+      <span className="schema-skew-notice__text">{t("crashNotice.text")}</span>
+      <button
+        className="schema-skew-notice__dismiss"
+        type="button"
+        data-testid="crash-notice-dismiss"
+        onClick={onDismiss}
+      >
+        {t("crashNotice.dismiss")}
+      </button>
     </div>
   );
 }

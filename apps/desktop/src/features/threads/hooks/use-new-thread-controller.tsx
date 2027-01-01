@@ -10,7 +10,6 @@ import {
   type KeyboardEvent,
   type SetStateAction,
 } from "react";
-import type { ExtensionFlagValues } from "@pi-gui/session-driver";
 import {
   type AppView,
   type ComposerAttachment,
@@ -22,6 +21,7 @@ import {
 import { acceptComposerAttachments } from "../../../../contracts/composer-attachments";
 import { updateSnapshot } from "../../../app/desktop-app-state";
 import {
+  ADDED_TOO_LATE,
   extractFilesFromDataTransfer,
   extractImageFilesFromClipboardData,
   handleClipboardImageShortcut,
@@ -35,6 +35,27 @@ import type { SettingsSection } from "../../settings/settings-view";
 import { useMentionMenu } from "../../conversation/hooks/use-mention-menu";
 import { useSlashMenu } from "../../conversation/hooks/use-slash-menu";
 import { resolveRepoWorkspaceId } from "../../../../contracts/workspace-roots";
+import {
+  isBlank,
+  useNewThreadDraft,
+  type NewThreadPage,
+  type PageMessage,
+} from "./use-new-thread-draft";
+
+/** All but the folder. Attachments of its own would make every blank page another one. */
+const BLANK: Omit<NewThreadPage, "rootWorkspaceId"> = {
+  environment: "local",
+  prompt: "",
+  attachments: [],
+  provider: undefined,
+  modelId: undefined,
+  thinkingLevel: undefined,
+  // Flag edits on this surface, laid over the workspace's remembered defaults.
+  extensionFlags: undefined,
+};
+
+const FIRST_IS_KEPT =
+  "The message it was for is kept. It comes back when you open New thread while this page is empty.";
 
 interface UseNewThreadControllerParams {
   readonly api: PiDesktopApi | undefined;
@@ -61,17 +82,32 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     flushComposerDraft,
   } = params;
 
-  const [pendingWorkspaceId, setPendingWorkspaceId] = useState("");
-  const [rootWorkspaceId, setRootWorkspaceId] = useState("");
-  const [environment, setEnvironment] = useState<NewThreadEnvironment>("local");
-  const [prompt, setPrompt] = useState("");
-  const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([]);
-  const [provider, setProvider] = useState<string | undefined>();
-  const [modelId, setModelId] = useState<string | undefined>();
-  const [thinkingLevel, setThinkingLevel] = useState<string | undefined>();
-  // Flag edits on this surface, laid over the workspace's remembered defaults.
-  const [extensionFlagEdits, setExtensionFlagEdits] = useState<ExtensionFlagValues>({});
+  /** A picked folder that the app does not have yet, and the message that it was picked for. */
+  const [pendingFolder, setPendingFolder] = useState<
+    { id: string; message: PageMessage } | undefined
+  >();
+  const [page, setPageState] = useState<NewThreadPage>({ rootWorkspaceId: "", ...BLANK });
+  /** What is on the page, also before React shows it. */
+  const pageRef = useRef(page);
+  const setPage = useCallback((change: Partial<NewThreadPage>) => {
+    const next = { ...pageRef.current, ...change };
+    const keys = Object.keys(change) as (keyof NewThreadPage)[];
+    if (keys.every((key) => next[key] === pageRef.current[key])) return;
+    pageRef.current = next;
+    setPageState(next);
+  }, []);
   const [composerError, setComposerError] = useState<string | undefined>();
+  const draft = useNewThreadDraft(api, page, pageRef, setComposerError);
+  const {
+    rootWorkspaceId,
+    environment,
+    prompt,
+    attachments,
+    provider,
+    modelId,
+    thinkingLevel,
+    extensionFlags: extensionFlagEdits,
+  } = page;
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const previousActiveViewRef = useRef<AppView | null>(null);
   // Set while an in-app open is switching to New thread, so its chosen folder
@@ -80,6 +116,11 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
 
   const workspace =
     rootWorkspaceOptions.find((entry) => entry.id === rootWorkspaceId) ?? rootWorkspaceOptions[0];
+  // Only a person may give what was written for it to another folder.
+  const folderGone =
+    rootWorkspaceId !== "" &&
+    rootWorkspaceOptions.length > 0 &&
+    !rootWorkspaceOptions.some((entry) => entry.id === rootWorkspaceId);
   const runtime = snapshot ? getEffectiveModelRuntime(snapshot, workspace) : undefined;
   const defaultEnabled = buildModelOptions(runtime).some(
     (m) =>
@@ -98,9 +139,34 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     () => ({ ...workspaceFlagDefaults, ...extensionFlagEdits }),
     [workspaceFlagDefaults, extensionFlagEdits],
   );
-  const setExtensionFlag = useCallback((name: string, value: boolean | string) => {
-    setExtensionFlagEdits((current) => ({ ...current, [name]: value }));
-  }, []);
+  /** What the person changes. The others only follow something else. */
+  const choose = useCallback(
+    (change: Partial<NewThreadPage>) => {
+      draft.keepPage();
+      setPage(change);
+    },
+    [draft, setPage],
+  );
+  const setPrompt = useCallback(
+    (value: SetStateAction<string>) =>
+      choose({ prompt: typeof value === "function" ? value(pageRef.current.prompt) : value }),
+    [choose],
+  );
+  const setEnvironment = useCallback(
+    (environment: NewThreadEnvironment) => choose({ environment }),
+    [choose],
+  );
+  const setProvider = useCallback((provider: string) => choose({ provider }), [choose]);
+  const setModelId = useCallback((modelId: string) => choose({ modelId }), [choose]);
+  const setThinkingLevel = useCallback(
+    (thinkingLevel: string) => choose({ thinkingLevel }),
+    [choose],
+  );
+  const setExtensionFlag = useCallback(
+    (name: string, value: boolean | string) =>
+      choose({ extensionFlags: { ...pageRef.current.extensionFlags, [name]: value } }),
+    [choose],
+  );
   const modelOnboarding = deriveModelOnboardingState(runtime, {
     provider: resolvedProvider,
     modelId: resolvedModelId,
@@ -112,50 +178,67 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     });
   }, []);
 
-  const updatePrompt = useCallback((value: SetStateAction<string>) => {
-    setComposerError(undefined);
-    setPrompt(value);
-  }, []);
-
-  const addAttachments = useCallback(
-    (files: File[]) => {
-      void readComposerAttachmentsFromFiles(files, attachments)
-        .then((added) => {
-          if (added.length === 0) {
-            return;
-          }
-          setAttachments((current) => {
-            const accepted = acceptComposerAttachments(current, added);
-            if (!accepted.ok) {
-              setComposerError(accepted.error.message);
-              return current;
-            }
-            setComposerError(undefined);
-            return [...current, ...accepted.attachments];
-          });
-        })
-        .catch((error: unknown) => {
-          setComposerError(error instanceof Error ? error.message : String(error));
-        });
+  const updatePrompt = useCallback(
+    (value: SetStateAction<string>) => {
+      setComposerError(undefined);
+      setPrompt(value);
     },
-    [attachments],
+    [setPrompt],
   );
 
-  const removeAttachment = useCallback((attachmentId: string) => {
-    setAttachments((current) => current.filter((attachment) => attachment.id !== attachmentId));
-  }, []);
-
-  const appendAttachment = useCallback((attachment: ComposerAttachment) => {
-    setAttachments((current) => {
-      const accepted = acceptComposerAttachments(current, [attachment]);
+  const appendAttachments = useCallback(
+    (added: readonly ComposerAttachment[]) => {
+      const current = pageRef.current.attachments;
+      const accepted = acceptComposerAttachments(current, added);
       if (!accepted.ok) {
         setComposerError(accepted.error.message);
-        return current;
+        return;
       }
       setComposerError(undefined);
-      return [...current, ...accepted.attachments];
-    });
-  }, []);
+      choose({ attachments: [...current, ...accepted.attachments] });
+    },
+    [choose],
+  );
+  const appendAttachment = useCallback(
+    (attachment: ComposerAttachment) => appendAttachments([attachment]),
+    [appendAttachments],
+  );
+
+  const addAttachments = useCallback(
+    (files: File[], message = draft.message()) => {
+      const isStillHere = () => {
+        if (draft.message() === message) return true;
+        setComposerError(ADDED_TOO_LATE);
+        return false;
+      };
+      message.reading += 1;
+      void readComposerAttachmentsFromFiles(files, pageRef.current.attachments)
+        .then((added) => {
+          if (!isStillHere()) return;
+          if (added.length > 0) appendAttachments(added);
+          else setComposerError("What you added could not be read.");
+        })
+        .catch((error: unknown) => {
+          if (isStillHere())
+            setComposerError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          message.reading -= 1;
+        });
+    },
+    [appendAttachments, draft],
+  );
+  /** What is picked later is for the message that is on the page now. */
+  const pickAttachments = useCallback(() => {
+    const message = draft.message();
+    return (files: File[]) => addAttachments(files, message);
+  }, [addAttachments, draft]);
+
+  const removeAttachment = useCallback(
+    (attachmentId: string) =>
+      choose({ attachments: pageRef.current.attachments.filter(({ id }) => id !== attachmentId) }),
+    [choose],
+  );
 
   // Each fresh New thread surface gets a generation, so a start still in flight from an
   // earlier surface neither blocks nor clears what the user types into this one.
@@ -163,35 +246,51 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
   const startingGenerationRef = useRef<number | undefined>(undefined);
   const resetSurface = useCallback(
     (workspaceId?: string) => {
+      draft.save();
+      draft.startAnother();
       surfaceGenerationRef.current += 1;
       const nextWorkspaceId =
         (workspaceId &&
           (rootWorkspaceOptions.find((w) => w.id === workspaceId)?.id ||
             (snapshot ? resolveRepoWorkspaceId(snapshot.workspaces, workspaceId) : undefined))) ||
         rootWorkspace?.id ||
-        visibleWorkspaces[0]?.id ||
-        "";
-      if (nextWorkspaceId) {
-        setRootWorkspaceId(nextWorkspaceId);
-      }
-      setEnvironment("local");
-      setPrompt("");
-      setAttachments([]);
-      setProvider(undefined);
-      setModelId(undefined);
-      setThinkingLevel(undefined);
-      setExtensionFlagEdits({});
+        visibleWorkspaces[0]?.id;
+      setPage({ ...BLANK, ...(nextWorkspaceId ? { rootWorkspaceId: nextWorkspaceId } : {}) });
       setComposerError(undefined);
     },
-    [rootWorkspace?.id, rootWorkspaceOptions, snapshot, visibleWorkspaces],
+    [draft, rootWorkspace?.id, rootWorkspaceOptions, setPage, snapshot, visibleWorkspaces],
   );
 
+  /** Puts a kept first message on the page, which is blank until then. */
+  const bringBackDraft = useCallback(
+    (folder: string | undefined, onlyThere: boolean) => {
+      draft
+        .bringBack({ rootWorkspaceId: folder, onlyThere }, (kept) => setPage({ ...BLANK, ...kept }))
+        .catch((error: unknown) => {
+          console.error("[renderer] bringing back a first message failed", error);
+        });
+    },
+    [draft, setPage],
+  );
+
+  /** `onlyThere` is for a click on one folder: a message kept for another one stays away. */
   const openSurface = useCallback(
-    (workspaceId?: string) => {
+    (workspaceId?: string, { onlyThere = false } = {}) => {
       // Save the outgoing conversation before the new-thread flow can change its selection.
       flushComposerDraft();
-      setPendingWorkspaceId("");
-      resetSurface(workspaceId);
+      setPendingFolder(undefined);
+      const folder = snapshot
+        ? resolveRepoWorkspaceId(snapshot.workspaces, workspaceId)
+        : workspaceId;
+      const starting = startingGenerationRef.current === surfaceGenerationRef.current;
+      if (
+        starting ||
+        isBlank(pageRef.current) ||
+        (onlyThere && folder !== pageRef.current.rootWorkspaceId)
+      ) {
+        resetSurface(workspaceId);
+        bringBackDraft(folder, onlyThere);
+      }
       openedInAppRef.current = true;
       if (api) {
         void updateSnapshot(setSnapshot, () => api.setActiveView("new-thread")).catch(
@@ -201,19 +300,31 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
         );
       }
     },
-    [api, flushComposerDraft, resetSurface, setSnapshot],
+    [api, bringBackDraft, draft, flushComposerDraft, resetSurface, setSnapshot, snapshot],
   );
 
-  const selectWorkspace = useCallback((workspaceId: string) => {
-    setPendingWorkspaceId("");
-    setRootWorkspaceId(workspaceId);
-    setAttachments([]);
-    setProvider(undefined);
-    setModelId(undefined);
-    setThinkingLevel(undefined);
-    setExtensionFlagEdits({});
-    setComposerError(undefined);
-  }, []);
+  const openPickedFolder = useCallback(
+    (workspaceId: string) => {
+      resetSurface();
+      setPendingFolder({ id: workspaceId, message: draft.message() });
+      openedInAppRef.current = true;
+    },
+    [draft, resetSurface],
+  );
+
+  const selectWorkspace = useCallback(
+    (workspaceId: string) => {
+      setPendingFolder(undefined);
+      setComposerError(undefined);
+      const { provider, modelId, thinkingLevel, extensionFlags } = BLANK;
+      choose({
+        rootWorkspaceId: workspaceId,
+        // From a folder that is gone the person moves all of it.
+        ...(folderGone ? {} : { provider, modelId, thinkingLevel, extensionFlags }),
+      });
+    },
+    [choose, folderGone],
+  );
 
   const slashMenu = useSlashMenu({
     composerDraft: prompt,
@@ -289,10 +400,15 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     if (!api || startingGenerationRef.current === generation) {
       return;
     }
-    if (!rootWorkspaceId || (!prompt.trim() && attachments.length === 0)) {
+    const { rootWorkspaceId, environment, prompt, attachments } = pageRef.current;
+    if (!rootWorkspaceId || folderGone || (!prompt.trim() && attachments.length === 0)) {
       return;
     }
     if (modelOnboarding.requiresModelSelection) {
+      return;
+    }
+    if (draft.message().reading > 0) {
+      setComposerError("A picture or file is still being read. Start again once it is here.");
       return;
     }
     const treeCommand = parseTreeComposerCommand(prompt);
@@ -304,6 +420,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       setComposerError("/tree is only available inside an existing session.");
       return;
     }
+    const { draftId, isKept } = draft.start();
     const input: StartThreadInput = {
       rootWorkspaceId,
       environment,
@@ -313,23 +430,27 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       modelId: resolvedModelId,
       thinkingLevel: resolvedThinkingLevel,
       ...(Object.keys(extensionFlags).length > 0 ? { extensionFlags } : {}),
+      draftId,
+    };
+    const isHere = () => surfaceGenerationRef.current === generation;
+    const notStarted = (why = "The thread could not be started.") => {
+      const isOther = isHere() ? draft.startIsOver() : isKept();
+      if (isHere() || isOther) setComposerError(isOther ? `${why} ${FIRST_IS_KEPT}` : why);
     };
     startingGenerationRef.current = generation;
     void updateSnapshot(setSnapshot, () => api.startThread(input))
-      .then(() => {
-        if (surfaceGenerationRef.current !== generation) {
+      .then((state) => {
+        // Main reports a thread it could not start in the state, and stays on this page.
+        if (state.activeView === "new-thread") {
+          notStarted(state.lastError);
           return;
         }
-        setPrompt("");
-        setAttachments([]);
-        setProvider(undefined);
-        setModelId(undefined);
-        setThinkingLevel(undefined);
-        setExtensionFlagEdits({});
-        setEnvironment("local");
+        if (!isHere() || draft.startIsOver()) return;
+        draft.startAnother();
+        setPage(BLANK);
       })
       .catch((error: unknown) => {
-        setComposerError(error instanceof Error ? error.message : String(error));
+        notStarted(error instanceof Error ? error.message : String(error));
       })
       .finally(() => {
         if (startingGenerationRef.current === generation) {
@@ -338,15 +459,14 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       });
   }, [
     api,
-    attachments,
-    environment,
+    draft,
     extensionFlags,
+    folderGone,
     modelOnboarding.requiresModelSelection,
-    prompt,
     resolvedModelId,
     resolvedProvider,
     resolvedThinkingLevel,
-    rootWorkspaceId,
+    setPage,
     setSnapshot,
   ]);
 
@@ -421,32 +541,31 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     ],
   );
 
+  const blank = isBlank(page);
   useEffect(() => {
+    // What is written stays with its folder, also when that one is gone. A kept message may have
+    // come since this page was drawn.
+    if (!isBlank(pageRef.current)) return;
     if (rootWorkspaceOptions.length === 0) {
-      setPendingWorkspaceId("");
-      setRootWorkspaceId("");
-      setEnvironment("local");
-      setAttachments([]);
-      return;
+      setPendingFolder(undefined);
+      setPage({ rootWorkspaceId: "", environment: "local" });
+    } else if (!rootWorkspaceOptions.some((w) => w.id === pageRef.current.rootWorkspaceId)) {
+      setPage({ rootWorkspaceId: rootWorkspaceOptions[0]?.id ?? "" });
     }
-    setRootWorkspaceId((current) =>
-      rootWorkspaceOptions.some((w) => w.id === current)
-        ? current
-        : current || rootWorkspaceOptions[0]?.id || "",
-    );
-  }, [rootWorkspaceOptions]);
+  }, [blank, rootWorkspaceOptions, setPage]);
 
   useEffect(() => {
-    if (!snapshot || !pendingWorkspaceId) {
+    if (!snapshot || !pendingFolder) {
       return;
     }
-    const nextRootWorkspaceId = resolveRepoWorkspaceId(snapshot.workspaces, pendingWorkspaceId);
+    const nextRootWorkspaceId = resolveRepoWorkspaceId(snapshot.workspaces, pendingFolder.id);
     if (!nextRootWorkspaceId || !rootWorkspaceOptions.some((w) => w.id === nextRootWorkspaceId)) {
       return;
     }
-    setRootWorkspaceId(nextRootWorkspaceId);
-    setPendingWorkspaceId("");
-  }, [pendingWorkspaceId, rootWorkspaceOptions, snapshot]);
+    if (draft.message() === pendingFolder.message)
+      setPage({ rootWorkspaceId: nextRootWorkspaceId });
+    setPendingFolder(undefined);
+  }, [draft, pendingFolder, rootWorkspaceOptions, setPage, snapshot]);
 
   useEffect(() => {
     if (!snapshot) {
@@ -455,19 +574,21 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     if (
       snapshot.activeView === "new-thread" &&
       previousActiveViewRef.current !== "new-thread" &&
-      !openedInAppRef.current
+      !openedInAppRef.current &&
+      isBlank(pageRef.current)
     ) {
       const nextRootWorkspaceId = resolveRepoWorkspaceId(
         snapshot.workspaces,
         selectedWorkspace?.id,
       );
       if (nextRootWorkspaceId) {
-        setRootWorkspaceId(nextRootWorkspaceId);
+        setPage({ rootWorkspaceId: nextRootWorkspaceId });
       }
+      bringBackDraft(nextRootWorkspaceId, false);
     }
     if (snapshot.activeView === "new-thread") openedInAppRef.current = false;
     previousActiveViewRef.current = snapshot.activeView;
-  }, [selectedWorkspace?.id, snapshot]);
+  }, [bringBackDraft, selectedWorkspace?.id, setPage, snapshot]);
 
   return useMemo(
     () => ({
@@ -475,6 +596,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       workspace,
       runtime,
       rootWorkspaceId,
+      folderGone,
       environment,
       prompt,
       attachments,
@@ -492,9 +614,8 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       setProvider,
       setModelId,
       setThinkingLevel,
-      setPendingWorkspaceId,
       selectWorkspace,
-      addAttachments,
+      pickAttachments,
       removeAttachment,
       appendAttachment,
       handleComposerPaste,
@@ -502,13 +623,14 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       handleComposerKeyDown,
       startThread,
       openSurface,
-      resetSurface,
+      openPickedFolder,
       setComposerError,
     }),
     [
       workspace,
       runtime,
       rootWorkspaceId,
+      folderGone,
       environment,
       prompt,
       attachments,
@@ -522,15 +644,16 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       slashMenu,
       mentionMenu,
       selectWorkspace,
-      addAttachments,
+      pickAttachments,
       removeAttachment,
       appendAttachment,
       handleComposerPaste,
       handleComposerDrop,
       handleComposerKeyDown,
+      setPrompt,
       startThread,
       openSurface,
-      resetSurface,
+      openPickedFolder,
     ],
   );
 }

@@ -15,6 +15,7 @@ import type {
   ComposerSlashOption,
   ComposerSlashOptionEmptyState,
 } from "./composer-commands";
+import { useTranslation } from "../../i18n";
 import { hasFilesInDataTransfer } from "./composer-attachments";
 import { ExtensionDock, type ExtensionDockModel } from "../extensions/extension-session-ui";
 import {
@@ -29,6 +30,9 @@ import {
 } from "../../ui/icons";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
 import { QueuedComposerMessages } from "./queued-composer-messages";
+
+/** Node's own words for a full disk. They can name a file. */
+const DISK_FULL = /\b(?:ENOSPC|EDQUOT): /;
 
 type ExtensionMentionOption = Extract<MentionOption, { kind: "extension" }>;
 type FileMentionOption = Extract<MentionOption, { kind: "file" }>;
@@ -128,6 +132,7 @@ export function ComposerSurface({
   footer,
   annotationChip,
 }: ComposerSurfaceProps) {
+  const { t } = useTranslation();
   const [isDragActive, setIsDragActive] = useState(false);
   const dragDepthRef = useRef(0);
 
@@ -260,7 +265,7 @@ export function ComposerSurface({
       ) : null}
       {lastError ? (
         <div className="composer__error error-banner" data-testid="composer-error-banner">
-          {lastError}
+          {DISK_FULL.test(lastError) ? t("composer.diskFull") : lastError}
         </div>
       ) : null}
       <div className="composer__editor">

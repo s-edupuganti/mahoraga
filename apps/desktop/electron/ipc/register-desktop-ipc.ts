@@ -1,4 +1,4 @@
-import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import type { SessionRef } from "@pi-gui/session-driver";
 import type {
@@ -20,6 +20,11 @@ import type { DesktopAppStore } from "../application/app-store";
 import type { ActivityLog } from "../application/activity-log";
 import type { ScreenSetupCapability } from "../freefall/setup";
 import { SCREEN_PERMISSIONS, SCREEN_SETUP_MODES } from "../../contracts/setup";
+import {
+  NOTHING_KNOWN,
+  type BuiltInPermission,
+  type BuiltInPermissionsSource,
+} from "../../contracts/built-in-permissions";
 import type { NotificationPermissionService } from "../platform/notification-permission";
 import type { EditorService } from "../platform/editors/editor-service";
 import type { TerminalService } from "../platform/terminal-service";
@@ -27,8 +32,10 @@ import type { ThemeManager } from "../platform/theme-manager";
 import type { createLostScreen } from "../application/lost-screen";
 import type { StoppedScreen } from "../mahoraga/stopped-screen";
 import type { ScreenBar } from "../windows/screen-bar";
+import type { AppPage } from "../windows/crashed-page";
 import type { WindowOwner } from "../windows/window-owner";
 import type { PendingComposerDraftFlusher } from "../windows/pending-draft-flush";
+import { WaitingRequests } from "./waiting-requests";
 import { WorkbenchRequests, type WorkbenchOwner } from "./workbench-requests";
 import type { DesktopExtensionViewOwner } from "../extensions/extension-view-owner";
 import { registerExtensionViewRequests } from "./extension-view-requests";
@@ -51,20 +58,22 @@ import {
   expectNavigateSessionTreeOptions,
   expectNonEmptyString,
   expectNotificationPreferences,
-  expectOptionalDeliverOptions,
   expectOptionalString,
   expectOptionalThinkingLevel,
   expectRemoveWorktreeInput,
   expectSendChildThreadFollowUpInput,
   expectSaveTaskWorkbenchTemplateInput,
+  expectRunTarget,
   expectSessionTarget,
   expectRecord,
   expectSetChildSupervisionLoopInput,
+  expectNewThreadDraft,
   expectStartThreadInput,
   expectCreateScheduledTaskInput,
   expectUpdateScheduledTaskInput,
   expectString,
   expectStringArray,
+  expectSubmitOptions,
   expectTerminalSize,
   expectPermissionLevel,
   expectScreenModel,
@@ -73,6 +82,7 @@ import {
   expectThreadGrouping,
   expectThinkingLevel,
   expectWorkspaceFileListOptions,
+  expectDraftTarget,
   expectExtensionActionRequest,
 } from "./request-validation";
 import { runExtensionAction, type AppOperationHost } from "../extensions/app-operations";
@@ -114,6 +124,7 @@ type ConversationOwner = Pick<
   | "setSessionPinned"
   | "createSession"
   | "startThread"
+  | "newThreadDrafts"
   | "forkThread"
   | "cancelCurrentRun"
   | "addComposerAttachments"
@@ -207,16 +218,17 @@ export interface DesktopIpcCapabilities {
     input: CustomProviderProbeInput,
   ) => Promise<CustomProviderProbeResult>;
   readonly screenSetup: ScreenSetupCapability;
+  readonly builtInPermissions: BuiltInPermissionsSource;
   readonly stoppedScreen: Pick<StoppedScreen, "callId" | "reopen">;
   readonly lostScreen: ReturnType<typeof createLostScreen>;
-  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor">;
+  readonly screenBar: Pick<ScreenBar, "leave" | "stateFor" | "stop" | "stopShown">;
   readonly activity: Pick<ActivityLog, "connecting" | "choosingModel">;
   readonly openLogFolder: () => Promise<void>;
   readonly notificationPermission: () => NotificationPermissionService | undefined;
   readonly terminal: () => TerminalService;
   readonly optionalTerminal: () => TerminalService | undefined;
-  readonly setTerminalFocused: (webContentsId: number, focused: boolean) => void;
-  readonly setSidePanelFocused: (webContentsId: number, focused: boolean) => void;
+  readonly setTerminalFocused: (page: AppPage, focused: boolean) => void;
+  readonly setSidePanelFocused: (page: AppPage, focused: boolean) => void;
   readonly setTransparency: (enabled: boolean) => void;
   readonly pickComposerAttachments: (
     window: BrowserWindow,
@@ -268,6 +280,9 @@ export function registerDesktopIpc({
       sender.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
         if (isMainFrame && !isInPlace) workbench.resetRenderer(sender);
       });
+      // The page before can still save until the next one takes its place, and then that one starts
+      // to count from one again.
+      sender.on("did-navigate", () => workbench.resetRenderer(sender));
       sender.once("destroyed", () => workbench.resetRenderer(sender));
     }
     return sender;
@@ -628,6 +643,24 @@ export function registerDesktopIpc({
     if (!permission) throw new Error("Unknown screen permission");
     return capabilities.screenSetup.openPermission(permission);
   });
+  ipcMain.handle(desktopIpc.readBuiltInPermissions, (event) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.readScreenPermissions();
+  });
+  const expectBuiltInPermission = (raw: unknown): BuiltInPermission => {
+    if (typeof raw === "string" && Object.hasOwn(NOTHING_KNOWN, raw)) {
+      return raw as BuiltInPermission;
+    }
+    throw new Error("Unknown screen permission");
+  };
+  ipcMain.handle(desktopIpc.askForBuiltInPermission, (event, raw: unknown) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.askFor(expectBuiltInPermission(raw));
+  });
+  ipcMain.handle(desktopIpc.openBuiltInPermissionSettings, (event, raw: unknown) => {
+    windows.windowForSender(event.sender);
+    return capabilities.builtInPermissions.openSettingsFor(expectBuiltInPermission(raw));
+  });
   ipcMain.handle(
     desktopIpc.setProviderApiKey,
     (event, rawWorkspaceId: unknown, rawProviderId: unknown, rawApiKey: unknown) =>
@@ -787,8 +820,9 @@ export function registerDesktopIpc({
     });
   });
 
+  // A lower level must not wait for what else the app is busy with, such as a new worktree.
   ipcMain.handle(desktopIpc.setPermissionLevel, (event, rawLevel: unknown) =>
-    run(event, () => owners.settings.setPermissionLevel(expectPermissionLevel(rawLevel))),
+    immediate(event, () => owners.settings.setPermissionLevel(expectPermissionLevel(rawLevel))),
   );
 
   ipcMain.handle(desktopIpc.setScreenModel, (event, rawModel: unknown) =>
@@ -799,7 +833,7 @@ export function registerDesktopIpc({
 
   ipcMain.handle(desktopIpc.getNotificationPermissionStatus, (event) => {
     windows.windowForSender(event.sender);
-    return capabilities.notificationPermission()?.getCurrentStatus() ?? Promise.resolve("unknown");
+    return capabilities.notificationPermission()?.refresh() ?? Promise.resolve("unknown");
   });
   ipcMain.handle(desktopIpc.requestNotificationPermission, (event) => {
     windows.windowForSender(event.sender);
@@ -818,10 +852,23 @@ export function registerDesktopIpc({
     if (input.attachments?.length) {
       assertComposerAttachmentPixels(input.attachments);
     }
-    return run(event, () => owners.conversation.startThread(input));
+    return owners.conversation.newThreadDrafts.whileStarting(input.draftId, () =>
+      run(event, () => owners.conversation.startThread(input)),
+    );
   });
+  const waiting = new WaitingRequests();
+  handleMainFrame(
+    desktopIpc.takeBackRequest,
+    () => undefined,
+    (_nothing, { contents }) => waiting.takeBack(contents.id),
+  );
   ipcMain.handle(desktopIpc.forkThread, (event, rawInput: unknown) =>
-    run(event, () => owners.conversation.forkThread(expectForkThreadInput(rawInput))),
+    waiting.add(event.sender.id, (begin) =>
+      run(event, async () => {
+        begin();
+        return owners.conversation.forkThread(expectForkThreadInput(rawInput));
+      }),
+    ),
   );
   ipcMain.handle(desktopIpc.sendChildThreadFollowUp, (event, rawInput: unknown) =>
     run(event, () =>
@@ -881,17 +928,24 @@ export function registerDesktopIpc({
     },
   );
 
-  ipcMain.handle(desktopIpc.cancelCurrentRun, (event) => {
-    const target = windows.targetForSender(event.sender);
+  ipcMain.handle(desktopIpc.cancelCurrentRun, (event, rawTarget: unknown) => {
+    // What the page showed when Stop was pressed: the window can be at another thread by now.
+    const { runId, ...target } = expectRunTarget(rawTarget);
     // A long slash command can still own the serialized action queue.
     // Stop must bypass that queue and cancel the captured target immediately.
-    return immediate(event, () => owners.conversation.cancelCurrentRun(target));
+    return immediate(event, () =>
+      owners.conversation.cancelCurrentRun(target, runId, "Not stopped. Press Stop again."),
+    );
   });
-  ipcMain.handle(desktopIpc.pickComposerAttachments, (event) =>
+  ipcMain.handle(desktopIpc.pickComposerAttachments, (event, rawTarget: unknown) =>
     runCatchingLimits(event, async () => {
       const window = senderWindow(windows, event);
-      const target = windows.targetForSender(event.sender);
-      const existing = (await windows.stateForWindow(window)).composerAttachments ?? [];
+      const target = expectSessionTarget(rawTarget);
+      const { composerAttachments: existing } = await owners.state.getStateForView({
+        ...windows.viewForSender(event.sender),
+        selectedWorkspaceId: target.workspaceId,
+        selectedSessionId: target.sessionId,
+      });
       const attachments = await capabilities.pickComposerAttachments(window, existing);
       if (!attachments?.length) {
         return windows.stateForWindow(window);
@@ -906,66 +960,76 @@ export function registerDesktopIpc({
     windows.windowForSender(event.sender);
     event.returnValue = capabilities.readClipboardImage();
   });
-  ipcMain.handle(desktopIpc.addComposerAttachments, (event, rawAttachments: unknown) =>
-    runCatchingLimits(event, () => {
-      const target = windows.targetForSender(event.sender);
-      const attachments = capabilities.validateComposerAttachments(
-        expectComposerAttachments(rawAttachments),
-      );
-      assertComposerAttachmentPixels(attachments);
-      return run(event, () => owners.conversation.addComposerAttachments(target, attachments));
-    }),
-  );
-  ipcMain.handle(desktopIpc.removeComposerAttachment, (event, rawAttachmentId: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    return run(event, () =>
-      owners.conversation.removeComposerAttachment(
-        target,
-        expectNonEmptyString(rawAttachmentId, "attachmentId"),
-      ),
-    );
-  });
   ipcMain.handle(
-    desktopIpc.editQueuedComposerMessage,
-    (event, rawMessageId: unknown, rawCurrentDraft: unknown) => {
-      const target = windows.targetForSender(event.sender);
+    desktopIpc.addComposerAttachments,
+    (event, rawTarget: unknown, rawAttachments: unknown) =>
+      runCatchingLimits(event, () => {
+        const target = expectSessionTarget(rawTarget);
+        const attachments = capabilities.validateComposerAttachments(
+          expectComposerAttachments(rawAttachments),
+        );
+        assertComposerAttachmentPixels(attachments);
+        return run(event, () => owners.conversation.addComposerAttachments(target, attachments));
+      }),
+  );
+  ipcMain.handle(
+    desktopIpc.removeComposerAttachment,
+    (event, rawTarget: unknown, rawAttachmentId: unknown) => {
+      const target = expectSessionTarget(rawTarget);
       return run(event, () =>
-        owners.conversation.editQueuedComposerMessage(
+        owners.conversation.removeComposerAttachment(
           target,
-          expectNonEmptyString(rawMessageId, "messageId"),
-          expectOptionalString(rawCurrentDraft, "currentDraft"),
+          expectNonEmptyString(rawAttachmentId, "attachmentId"),
         ),
       );
     },
   );
-  ipcMain.handle(desktopIpc.cancelQueuedComposerEdit, (event) => {
-    const target = windows.targetForSender(event.sender);
+  ipcMain.handle(
+    desktopIpc.editQueuedComposerMessage,
+    (event, rawTarget: unknown, rawMessageId: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      return run(event, () =>
+        owners.conversation.editQueuedComposerMessage(
+          target,
+          expectNonEmptyString(rawMessageId, "messageId"),
+        ),
+      );
+    },
+  );
+  ipcMain.handle(desktopIpc.cancelQueuedComposerEdit, (event, rawTarget: unknown) => {
+    const target = expectSessionTarget(rawTarget);
     return run(event, () => owners.conversation.cancelQueuedComposerEdit(target));
   });
-  ipcMain.handle(desktopIpc.removeQueuedComposerMessage, (event, rawMessageId: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    return run(event, () =>
-      owners.conversation.removeQueuedComposerMessage(
-        target,
-        expectNonEmptyString(rawMessageId, "messageId"),
-      ),
-    );
-  });
-  ipcMain.handle(desktopIpc.steerQueuedComposerMessage, (event, rawMessageId: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    return run(event, () =>
-      owners.conversation.steerQueuedComposerMessage(
-        target,
-        expectNonEmptyString(rawMessageId, "messageId"),
-      ),
-    );
-  });
+  ipcMain.handle(
+    desktopIpc.removeQueuedComposerMessage,
+    (event, rawTarget: unknown, rawMessageId: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      return run(event, () =>
+        owners.conversation.removeQueuedComposerMessage(
+          target,
+          expectNonEmptyString(rawMessageId, "messageId"),
+        ),
+      );
+    },
+  );
+  ipcMain.handle(
+    desktopIpc.steerQueuedComposerMessage,
+    (event, rawTarget: unknown, rawMessageId: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      return run(event, () =>
+        owners.conversation.steerQueuedComposerMessage(
+          target,
+          expectNonEmptyString(rawMessageId, "messageId"),
+        ),
+      );
+    },
+  );
   handleMainFrame(
     desktopIpc.persistComposerDraft,
     (raw) => {
       const input = expectRecord(raw, "composer draft");
       return {
-        target: expectSessionTarget(input.target),
+        target: expectDraftTarget(input.target),
         draft: expectString(input.draft, "draft"),
       };
     },
@@ -981,9 +1045,26 @@ export function registerDesktopIpc({
         throw new Error("The draft's task is unavailable");
       }
       await windows.withComposerDraftPersistOrigin(event.sender, () =>
-        owners.conversation.updateComposerDraft(target, draft),
+        owners.conversation.updateComposerDraft(target, draft, target.seen),
       );
     },
+  );
+  handleMainFrame(desktopIpc.saveNewThreadDraft, expectNewThreadDraft, (draft, { contents }) =>
+    owners.conversation.newThreadDrafts.save(draft, contents.id),
+  );
+  handleMainFrame(
+    desktopIpc.takeNewThreadDraft,
+    (raw) => {
+      const from = expectRecord(raw, "from");
+      return {
+        rootWorkspaceId: expectOptionalString(from.rootWorkspaceId, "from.rootWorkspaceId"),
+        onlyThere: expectBoolean(from.onlyThere, "from.onlyThere"),
+      };
+    },
+    (from, { contents }) =>
+      owners.conversation.newThreadDrafts.take(from, contents.id, (id) =>
+        windows.allWindows().some((open) => !open.isDestroyed() && open.webContents.id === id),
+      ),
   );
   handleMainFrame(
     desktopIpc.pendingComposerDraftFlushed,
@@ -996,26 +1077,30 @@ export function registerDesktopIpc({
   );
   ipcMain.handle(desktopIpc.updateComposerDraft, (event, rawDraft: unknown, rawTarget: unknown) => {
     // A debounced write can arrive after the window selected another task, so it names its own.
-    const target = expectSessionTarget(rawTarget);
+    const target = expectDraftTarget(rawTarget);
+    const draft = expectString(rawDraft, "composerDraft");
     return run(event, () =>
       windows.withComposerDraftPersistOrigin(event.sender, () =>
-        owners.conversation.updateComposerDraft(target, expectString(rawDraft, "composerDraft")),
+        owners.conversation.updateComposerDraft(target, draft, target.seen),
       ),
     );
   });
-  ipcMain.handle(desktopIpc.submitComposer, (event, rawText: unknown, rawOptions: unknown) => {
-    const target = windows.targetForSender(event.sender);
-    const text = expectString(rawText, "text");
-    const options = expectOptionalDeliverOptions(rawOptions);
-    // Ordinary prompts, skills and prompt templates target a captured session and may await
-    // the entire turn. Keep that wait outside the window queue so selection and other windows
-    // stay usable. Local and extension commands can change selection (for example an
-    // extension creating a child session), so retain their serialized sender-view context.
-    const dispatch = owners.conversation.composerSubmitNeedsSenderView(target, text)
-      ? run
-      : immediate;
-    return dispatch(event, () => owners.conversation.submitComposer(target, text, options));
-  });
+  ipcMain.handle(
+    desktopIpc.submitComposer,
+    (event, rawTarget: unknown, rawText: unknown, rawOptions: unknown) => {
+      const target = expectSessionTarget(rawTarget);
+      const text = expectString(rawText, "text");
+      const options = expectSubmitOptions(rawOptions);
+      // Ordinary prompts, skills and prompt templates target a captured session and may await
+      // the entire turn. Keep that wait outside the window queue so selection and other windows
+      // stay usable. Local and extension commands can change selection (for example an
+      // extension creating a child session), so retain their serialized sender-view context.
+      const dispatch = owners.conversation.composerSubmitNeedsSenderView(target, text)
+        ? run
+        : immediate;
+      return dispatch(event, () => owners.conversation.submitComposer(target, text, options));
+    },
+  );
   // Card buttons carry extension-authored data, so only the app's own frame may send them.
   handleMainFrame(
     desktopIpc.runExtensionAction,
@@ -1080,8 +1165,11 @@ export function registerDesktopIpc({
       const target = expectSessionTarget(rawTarget);
       const targetId = expectNonEmptyString(rawTargetId, "targetId");
       const options = expectNavigateSessionTreeOptions(rawOptions);
-      return windows.runStateResultAction(window, () =>
-        owners.conversation.navigateSessionTree(target, targetId, options),
+      return waiting.add(event.sender.id, (begin) =>
+        windows.runStateResultAction(window, async () => {
+          begin();
+          return owners.conversation.navigateSessionTree(target, targetId, options);
+        }),
       );
     },
   );
@@ -1101,12 +1189,22 @@ export function registerDesktopIpc({
   ipcMain.on(desktopIpc.closeWindow, (event) => {
     senderWindow(windows, event).close();
   });
+  // A bar can be a window of its own, which is none of `windows`. The bar itself checks that the
+  // window still is the one the page shows.
   ipcMain.handle(desktopIpc.getScreenBar, (event) =>
-    capabilities.screenBar.stateFor(senderWindow(windows, event)),
+    capabilities.screenBar.stateFor(BrowserWindow.fromWebContents(event.sender)),
   );
-  ipcMain.on(desktopIpc.leaveScreenBar, (event) => {
-    const window = windows.windowForSender(event.sender);
-    if (capabilities.screenBar.stateFor(window)) capabilities.screenBar.leave();
+  ipcMain.on(desktopIpc.leaveScreenBar, (event, id: unknown) => {
+    capabilities.screenBar.leave(BrowserWindow.fromWebContents(event.sender), id);
+  });
+  ipcMain.handle(desktopIpc.stopScreenBar, (event, id: unknown) =>
+    capabilities.screenBar.stop(BrowserWindow.fromWebContents(event.sender), id),
+  );
+  ipcMain.on(desktopIpc.setShownStop, (event, rawRun: unknown) => {
+    capabilities.screenBar.stopShown(
+      BrowserWindow.fromWebContents(event.sender),
+      rawRun === null ? null : expectRunTarget(rawRun, "run"),
+    );
   });
   ipcMain.handle(desktopIpc.getStoppedScreenStep, (event) => {
     windows.windowForSender(event.sender);
@@ -1209,12 +1307,12 @@ function registerTerminalIpc(windows: WindowOwner, capabilities: DesktopIpcCapab
     },
   );
   ipcMain.on(desktopIpc.terminalSetFocused, (event, rawFocused: unknown) => {
-    const window = windows.windowForSender(event.sender);
-    capabilities.setTerminalFocused(window.webContents.id, expectBoolean(rawFocused, "focused"));
+    const page = windows.pageOf(event.sender);
+    if (page) capabilities.setTerminalFocused(page, expectBoolean(rawFocused, "focused"));
   });
   ipcMain.on(desktopIpc.sidePanelSetFocused, (event, rawFocused: unknown) => {
-    const window = windows.windowForSender(event.sender);
-    capabilities.setSidePanelFocused(window.webContents.id, expectBoolean(rawFocused, "focused"));
+    const page = windows.pageOf(event.sender);
+    if (page) capabilities.setSidePanelFocused(page, expectBoolean(rawFocused, "focused"));
   });
 }
 

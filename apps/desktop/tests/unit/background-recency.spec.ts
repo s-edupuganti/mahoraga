@@ -19,8 +19,11 @@ function deliveryHost(status: "idle" | "running") {
       sendUserMessage: async (_ref: SessionRef, message: { text: string }) => {
         sent.push(message.text);
       },
-      replaceQueuedMessages: async (_ref: SessionRef, messages: readonly { text: string }[]) => {
-        queued.push(...messages.map((message) => message.text));
+      changeQueuedMessages: async (
+        _ref: SessionRef,
+        change: (waiting: readonly { text: string }[]) => readonly { text: string }[],
+      ) => {
+        queued.push(...change([]).map((message) => message.text));
       },
     },
     ensureSessionReady: async () => undefined,
@@ -29,7 +32,6 @@ function deliveryHost(status: "idle" | "running") {
       title: "Target",
       status,
     }),
-    getQueuedComposerMessages: () => [],
     recordUserMessageRecency: (ref: SessionRef) => {
       stamps.push(ref);
       return true;

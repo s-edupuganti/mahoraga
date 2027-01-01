@@ -77,7 +77,7 @@ jobs:
     # PRs run Core on Linux, which doesn't queue behind the account's few macOS slots.
     # Pushes to main keep macOS coverage.
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -137,7 +137,8 @@ jobs:
           if-no-files-found: error
 
   desktop-package-linux:
-    runs-on: ubuntu-latest
+    # Not 26.04 yet: electron-builder's AppImage tools bring a libm.so.6 that is too old for its programs.
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v7
@@ -169,6 +170,18 @@ jobs:
             "$PWD/apps/desktop/release" \
             "$version" \
             "$PWD/apps/desktop/release-proof/linux"
+
+      # The candidate refuses to be worked from outside, so what needs its window is shown on a test
+      # build. That one has a folder of its own, which is never staged or uploaded.
+      - name: Work a test build through its window
+        env:
+          MAHORAGA_TEST_BUILD: "1"
+        run: |
+          pnpm --filter @pi-gui/desktop run package:linux:dir -c.directories.output=release-test-build
+          PI_APP_TEST_MODE=background \
+            PI_APP_TEST_PACKAGED_EXECUTABLE="$PWD/apps/desktop/release-test-build/linux-unpacked/pi-gui" \
+            xvfb-run -a pnpm exec playwright test -c apps/desktop/playwright.config.ts \
+            apps/desktop/tests/production/packaged-through-window.spec.ts
 
       - name: Stage validated Linux candidate
         run: |

@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  crashWindow,
   createNamedThread,
   emitTestSessionEvent,
   getDesktopState,
@@ -9,6 +10,7 @@ import {
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  readInWindow,
   waitForWorkspaceByPath,
 } from "../helpers/electron-app";
 
@@ -136,14 +138,7 @@ test("reopens persisted folders and thread state while a saved running session k
         status: "running",
       });
 
-    await secondRun.electronApp.evaluate(({ BrowserWindow }) => {
-      const contents = BrowserWindow.getAllWindows()[0]?.webContents as
-        | {
-            forcefullyCrashRenderer?: () => void;
-          }
-        | undefined;
-      contents?.forcefullyCrashRenderer?.();
-    });
+    await crashWindow(secondRun);
 
     await emitTestSessionEvent(secondRun, {
       type: "assistantDelta",
@@ -154,6 +149,18 @@ test("reopens persisted folders and thread state while a saved running session k
 
     const processType = await secondRun.electronApp.evaluate(() => process.type);
     expect(processType).toBe("browser");
+
+    // The half-written answer is back in the window, and goes on.
+    await expect
+      .poll(
+        () =>
+          readInWindow<string>(
+            secondRun,
+            `document.querySelector('[data-testid="transcript"]')?.innerText ?? ""`,
+          ),
+        { timeout: 20_000 },
+      )
+      .toMatch(/stream chunk 23[^]*post-crash chunk/);
   } finally {
     await secondRun.close();
   }

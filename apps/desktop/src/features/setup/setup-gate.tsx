@@ -4,6 +4,7 @@ import type { PiDesktopApi } from "../../../contracts/ipc";
 import { asScreenMode } from "../../../contracts/screen-tools";
 import type { ScreenSetup } from "../../../contracts/setup";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
+import { BuiltInScreenStep } from "./built-in-screen-step";
 import { onOpenSetup } from "./open-setup";
 import { SetupView } from "./setup-view";
 
@@ -100,7 +101,12 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
           : next?.status === "starting"
             ? START_DELAYS[starts++]
             : undefined;
-        setScreen(waiting && early ? { ...next, status: "starting" } : (next ?? null));
+        // A Freefall that setup already showed as connected did not start again: it lost its mode.
+        setScreen((shown) =>
+          waiting && early && shown?.status !== "ready"
+            ? { ...next, status: "starting" }
+            : (next ?? null),
+        );
         timer = window.setTimeout(read, early ?? SCREEN_REFRESH_MS);
       };
       api.getScreenSetup().then(finish, (error: unknown) => {
@@ -158,7 +164,8 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
     <SetupView
       api={setupApi}
       state={state}
-      screen={screen}
+      screen={api.usesBuiltInScreen ? null : screen}
+      builtInStep={api.usesBuiltInScreen ? <BuiltInScreenStep api={api} /> : null}
       onState={accept}
       onClose={(view) => {
         window.localStorage.setItem(DONE_KEY, "1");

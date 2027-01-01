@@ -127,6 +127,7 @@ export default function extension(pi) {
             throw new Error("Stop targeted the wrong task");
           await emit(ref, "idle");
           releaseRun();
+          return true;
         };
         (
           globalThis as {

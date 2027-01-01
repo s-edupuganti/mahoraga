@@ -81,14 +81,19 @@ export function useMentionMenu({
 
   // Fetch file list when workspace changes
   useEffect(() => {
-    if (!api || !workspaceId) {
-      setAllFiles([]);
-      return;
-    }
+    // The names in one folder are not for another one, also when its list is ready later.
+    let isShown = true;
+    setAllFiles([]);
+    if (!api || !workspaceId) return undefined;
     void api
       .listWorkspaceFiles(workspaceId)
-      .then(setAllFiles)
-      .catch(() => setAllFiles([]));
+      .then((files) => {
+        if (isShown) setAllFiles(files);
+      })
+      .catch(() => undefined);
+    return () => {
+      isShown = false;
+    };
   }, [api, workspaceId]);
 
   // Reset suppression when draft changes

@@ -360,7 +360,11 @@ test("stopping the run stops the screen task it was waiting for", async () => {
     await createNamedThread(window, "Stopped thread");
     await send(window, "Wait");
     await expect.poll(app.log).toMatch(/ step\.finished .*freefall_task_status/);
-    await window.getByTestId("screen-bar").getByRole("button", { name: "Stop" }).click();
+    // Exact, as the bar also names the thread.
+    await window
+      .getByTestId("screen-bar")
+      .getByRole("button", { name: "Stop", exact: true })
+      .click();
     await expect.poll(() => existsSync(join(app.markers, "stopped.txt"))).toBe(true);
     await expect(window.getByTestId("screen-bar")).toHaveCount(0);
     await expect(labels(window).first().locator(".timeline-tool__meta-inline")).toHaveText(
@@ -419,7 +423,10 @@ test("at the point level pointing asks nothing in drive mode, and the click afte
     await send(window, "Show me");
     const dialog = window.getByTestId("extension-dialog");
     await expect(window.getByRole("dialog", { name: "Allow this screen step?" })).toBeVisible();
-    await expect(dialog).toContainText("“click 10 20” needs the drive level and you are at point.");
+    await expect(dialog).toContainText(
+      "The step below needs the drive level and you are at point.",
+    );
+    await expect(dialog.locator(".extension-dialog__step code")).toHaveText("click 10 20");
     const pointed = `Pointed: ${show.join("; ")}`;
     await expect(labels(window).locator(".timeline-tool__label")).toHaveText([
       "Looked at the screen",
@@ -712,18 +719,7 @@ test("a mismatched Return is unclear in the model result and every timeline row"
     { tool: screen("observe"), args: {} },
     { tool: prompt === "Raw" ? screen("act") : "screen_do", args: { lines: ["press return"] } },
   ]);
-  const harness = await app.launch("drive");
-  try {
-    const window = await harness.firstWindow();
-    await createNamedThread(window, "Check Return");
-    for (const prompt of ["Raw", "Fast"]) {
-      await send(window, prompt);
-      await expect(window.getByTestId("transcript")).toContainText(`Finished: ${prompt}`);
-      const request = app.requestsFor(prompt).at(-1);
-      const reply = request && newestTurn(request).results.at(-1)?.content;
-      expect(reply?.split("press tab (ok)")).toHaveLength(2);
-      expect.soft(reply?.split("Return was not confirmed")).toHaveLength(2);
-    }
+  const expectOutcomes = async (window: Page) => {
     const rows = labels(window).filter({ hasText: "press return" });
     await expect(rows.locator(".timeline-tool__label")).toHaveText(
       Array(3).fill("Screen step: press return"),
@@ -733,8 +729,37 @@ test("a mismatched Return is unclear in the model result and every timeline row"
       /unclear$/,
       /unclear$/,
     ]);
+    const looked = labels(window).filter({ hasText: "Looked at the screen" }).first();
+    await expect(looked.locator(".timeline-tool__meta-inline")).toHaveText(/done$/);
+    await expect(looked.locator(".timeline-tool__status-pip")).toBeVisible();
+    await expect(rows.locator(".timeline-tool__status-pip")).toHaveCount(0);
+  };
+  try {
+    const harness = await app.launch("drive");
+    try {
+      const window = await harness.firstWindow();
+      await createNamedThread(window, "Check Return");
+      for (const prompt of ["Raw", "Fast"]) {
+        await send(window, prompt);
+        await expect(window.getByTestId("transcript")).toContainText(`Finished: ${prompt}`);
+        const request = app.requestsFor(prompt).at(-1);
+        const reply = request && newestTurn(request).results.at(-1)?.content;
+        expect(reply?.split("press tab (ok)")).toHaveLength(2);
+        expect.soft(reply?.split("Return was not confirmed")).toHaveLength(2);
+      }
+      await expectOutcomes(window);
+    } finally {
+      await harness.close();
+    }
+    const reopened = await app.launch("drive");
+    try {
+      const window = await reopened.firstWindow();
+      await selectSession(window, "Check Return");
+      await expectOutcomes(window);
+    } finally {
+      await reopened.close();
+    }
   } finally {
-    await harness.close();
     await app.server.close();
   }
 });

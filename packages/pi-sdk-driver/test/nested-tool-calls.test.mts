@@ -9,6 +9,7 @@ import type { SessionDriverEvent } from "@pi-gui/session-driver";
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
 import { transcriptFromMessages } from "../dist/session-supervisor-utils.js";
+import { UNREPORTED_OUTPUT } from "../dist/unreported-steps.js";
 
 type StreamFunction = AgentSessionRuntime["session"]["agent"]["streamFunction"];
 
@@ -194,6 +195,8 @@ await test("saved nested calls follow the call that made them, with what Pi kept
         parentCallId: "a",
         toolName: "bash",
         status: "error",
+        // Pi never heard how it ended, so nothing is claimed.
+        output: UNREPORTED_OUTPUT,
         createdAt,
       },
       {
