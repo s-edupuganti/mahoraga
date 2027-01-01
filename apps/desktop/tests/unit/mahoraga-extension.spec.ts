@@ -127,6 +127,7 @@ async function load(
         ctx(true),
       );
     },
+    emit: (type: string, event: object = {}) => handlers.get(type)?.({ type, ...event }, ctx(true)),
     /** A new message from the person, as Pi reports it when the agent takes it up. */
     say: () =>
       handlers.get("message_start")?.(
@@ -1542,6 +1543,53 @@ test("a stop is not a no, and a no before it still is", async () => {
     kind: "not-run",
     because: "the run ended before the question was answered.",
   });
+});
+
+test("only the result of a step whose question a stop closed is reworded, and only once", async () => {
+  const aborted = {
+    role: "toolResult",
+    toolCallId: "t1",
+    toolName: "bash",
+    content: [{ type: "text", text: "Operation aborted" }],
+    isError: true,
+    timestamp: 1,
+  };
+  const stopped = async () => {
+    const harness = await load("look");
+    const stop = new AbortController();
+    harness.stopWith(stop.signal);
+    harness.setAnswer(never);
+    const step = harness.call("bash", { command: "mkdir a" });
+    await expect.poll(() => harness.asked).toHaveLength(1);
+    stop.abort();
+    expect(await step).toEqual(RUN_ENDED);
+    return (message: object) => harness.emit("message_end", { message });
+  };
+  const end = await stopped();
+  expect(await end({ ...aborted, toolCallId: "t2" })).toBeUndefined();
+  expect(await end(aborted)).toEqual({
+    message: { ...aborted, content: [{ type: "text", text: RUN_ENDED.reason }] },
+  });
+  expect(await end(aborted)).toBeUndefined();
+
+  const other = await stopped();
+  expect(await other({ ...aborted, content: [{ type: "text", text: "made a" }] })).toBeUndefined();
+  expect(await other(aborted)).toBeUndefined();
+});
+
+test("a stopped step whose result never came is forgotten when the next run starts", async () => {
+  const harness = await load("look");
+  const stop = new AbortController();
+  harness.stopWith(stop.signal);
+  harness.setAnswer(never);
+  const step = harness.call("bash", { command: "mkdir a" });
+  await expect.poll(() => harness.asked).toHaveLength(1);
+  stop.abort();
+  expect(await step).toEqual(RUN_ENDED);
+  await harness.emit("agent_start");
+  const content = [{ type: "text", text: "Operation aborted" }];
+  const message = { role: "toolResult", toolCallId: "t1", content, isError: true };
+  expect(await harness.emit("message_end", { message })).toBeUndefined();
 });
 
 const screen = (tool: string) => `mcp__freefall__freefall_${tool}`;
