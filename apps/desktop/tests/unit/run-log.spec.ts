@@ -177,7 +177,8 @@ test("a step of the built-in driver says what it came to, but not what was typed
     ["Partly done: typed hunter2.", true, "partly"],
     ["Refused: hunter2.", true, "failed"],
     ["Sent, but probably had no effect: hunter2.", true, "unclear"],
-    [INTERRUPTED, false, "failed"],
+    [INTERRUPTED, false, "unclear"],
+    ["window not found", false, "failed"],
     ["MCP request timed out after 120000ms", false, "unclear"],
   ] as const) {
     const line = step(builtInScreenToolName("type_text"), input, success, text(reply));

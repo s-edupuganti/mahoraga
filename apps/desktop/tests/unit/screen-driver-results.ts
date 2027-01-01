@@ -100,5 +100,59 @@ export const KEYS_SENT = DONE_SENTENCES.press_key as readonly [string, string];
 
 export const INTERRUPTED = "input interrupted: borrowed focus expired.";
 
+const LOOK_FIRST = "It may have taken effect: read the target again before you repeat it.";
+
+/** Errors that the driver can give once it had begun, by the file of its source that words them. */
+export const MAY_HAVE_ACTED: Readonly<Record<string, readonly string[]>> = {
+  "cua-driver-core/src/desktop_state/loan.rs": [
+    INTERRUPTED,
+    "input interrupted: target opened a modal window.",
+    "input may have been sent, but restoring focus failed: unknown prior front process",
+    "input may have been sent, but restoring focus failed: restore panicked",
+    "input may have been sent; native focus cleanup still pending",
+  ],
+  "cua-driver-core/src/wire/refusal.rs": [
+    `The browser did not confirm tab selection. Read the strip again before retrying. ${LOOK_FIRST}`,
+    `only the first 3 of 12 characters arrived. ${LOOK_FIRST}`,
+    `menu_path_unavailable: the menu item answered AX error -25204. ${LOOK_FIRST}`,
+    `background_unavailable: the drag started a drag-and-drop session, which follows the real pointer, so nothing was dropped at the end point. ${LOOK_FIRST} Retry with delivery_mode:"foreground" if nobody is using this screen or the user agrees.`,
+    `the click did not select the element (AXSelected None). [window_point=(1, 2) screen_point=(3, 4)] ${LOOK_FIRST}`,
+  ],
+  "cua-driver-core/src/wire/dispatch.rs": [
+    "Unexpected output from click. The operation may have executed. Verify state before retrying. projection failed: missing field `effect`",
+  ],
+  "cua-driver-core/src/mcp_result.rs": [
+    "internal output mismatch for click: tool advertises an output schema but returned no structured content; the tool may have executed. Verify state before retrying.",
+    "internal result mismatch for click: tool result is not an object; the tool may have executed. Verify state before retrying.",
+  ],
+  "platform-macos/src/os/click/element.rs": [
+    "AXUIElementPerformAction(AXPress) returned -25200.",
+    "AXUIElementPerformAction(AXPress) returned -25204.",
+    "AXUIElementPerformAction(AXOpen) returned -25205.",
+    "AXUIElementPerformAction(AXShowMenu) returned -25206.",
+  ],
+  "platform-macos/src/os/guarded.rs": ["task error: task 12 panicked."],
+  "cua-driver-core/src/browser/cdp.rs": [
+    "CDP Runtime.evaluate timed out after 10s",
+    "CDP socket closed during Page.navigate",
+    "CDP Runtime.evaluate reply could not be decoded: EOF while parsing a value",
+    "CDP Runtime.evaluate failed (-32000): Execution context was destroyed.",
+    "CDP Runtime.evaluate failed (-32000): Inspected target navigated or closed",
+  ],
+};
+
+export const DID_NOT_ACT: readonly string[] = [
+  "Missing required string field: key",
+  "No screenshot of window 9 in this session: it has not been read yet. Call get_window_state first.",
+  "press_key: invalid arguments: missing field `key`",
+  "AXUIElementPerformAction(AXPress) returned -25202.",
+  "the panel closed before the key was sent.",
+  "the pointer did not move: input interrupted: target closed.",
+  "the panel closed after 0 of 3 scroll keys.",
+  "CDP socket closed before Page.navigate",
+  "CDP Runtime.evaluate failed (-32602): Invalid parameters",
+  "prior desktop action has not released focus.",
+];
+
 export const NO_FOREGROUND =
   'foreground_unavailable: the window did not get the focus: window_id 1336 "" of the same app holds focus (an open dialog or panel); act on that window_id, or close it first. Nothing was done.';

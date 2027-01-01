@@ -314,6 +314,10 @@ test("a row whose step got no answer does not say that it failed", () => {
   expect(row("get_window_state", CHROME, late, "error")).toBe("Failed: look at a window");
 });
 
+test("a row whose step was interrupted does not say that it failed", () => {
+  expect(row("click", CLICK, INTERRUPTED, "error")).toBe("Screen step: click an element");
+});
+
 test("the row of a batch that broke off says that it was partly done", () => {
   const steps = { steps: [{ press_key: { key: "b" } }, { press_key: { key: "i" } }] };
   const error = `press_key ERROR (action): ${INTERRUPTED}`;
@@ -324,6 +328,10 @@ test("the row of a batch that broke off says that it was partly done", () => {
     "Partly done: press “b”; press “i”",
   );
   expect(row("run_steps", steps, `${head(1)}\n1. ${error}`, "error")).toBe(
+    "Screen steps: press “b”; press “i”",
+  );
+  const gone = "1. press_key ERROR (action): the window is gone";
+  expect(row("run_steps", steps, `${head(1)}\n${gone}`, "error")).toBe(
     "Failed: do 2 steps: press “b”; press “i”",
   );
 });

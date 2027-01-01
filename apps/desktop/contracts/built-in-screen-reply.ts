@@ -34,6 +34,20 @@ const DONE: ReadonlyMap<string, RegExp> = new Map([
 ]);
 const REFUSED = /^(?:Refused:|refused \()/;
 const REFUSED_BY_ERROR = /^run_steps rejected before running anything: |\bNothing was done\b/;
+const FOREGROUND_RETRY = /^background delivery was refused, and the foreground retry failed: /;
+/** Errors of the driver that can come after input went out, each by its own sentence. */
+const MAY_HAVE_ACTED: readonly RegExp[] = [
+  /^input interrupted: /,
+  /^input may have been sent(?:, but restoring focus failed: |; native focus cleanup still pending)/,
+  /[.\]] It may have taken effect: read the target again before you repeat it\./,
+  /^Unexpected output from \w+\. The operation may have executed\. /,
+  /^internal (?:output|result) mismatch for \w+: [^]*; the tool may have executed\. /,
+  /^AXUIElementPerformAction\([^)]+\) returned -2520[0456]\b/,
+  /^task error: /,
+  /^CDP \S+ (?:timed out after|reply could not be decoded:) /,
+  /^CDP socket closed during /,
+  /^CDP \S+ failed \(-?\d+\): (?:Execution context was destroyed|Inspected target navigated or closed)\b/,
+];
 
 function textsOf(output: unknown): readonly string[] {
   const content = isRecord(output) ? output.content : undefined;
@@ -51,17 +65,22 @@ export function gotNoAnswer(output: unknown): boolean {
 function readStep(tool: string, said: string, isError: boolean): BuiltInStep {
   const came = (): BuiltInResult => {
     if (REFUSED.test(said)) return "refused";
-    if (isError) return REFUSED_BY_ERROR.test(said) ? "refused" : "failed";
+    if (isError) {
+      if (REFUSED_BY_ERROR.test(said)) return "refused";
+      if (builtInScreenLooks(tool)) return "failed";
+      const error = said.replace(FOREGROUND_RETRY, "");
+      return MAY_HAVE_ACTED.some((sentence) => sentence.test(error)) ? "unclear" : "failed";
+    }
     if (said.startsWith("Partly done:")) return "partly";
     return (DONE.get(tool) ?? DELIVERED).test(said) ? "done" : "unclear";
   };
   return { came: came(), said };
 }
 
-function together(steps: readonly BuiltInStep[]): BuiltInResult {
+function together(steps: readonly BuiltInStep[], brokeOff: boolean): BuiltInResult {
   const some = (...results: readonly BuiltInResult[]) =>
     steps.some(({ came }) => results.includes(came));
-  if (some("partly") || (some("done") && some("refused", "failed"))) return "partly";
+  if (some("partly") || (some("done") && (brokeOff || some("refused", "failed")))) return "partly";
   if (steps.length === 0 || some("unclear")) return "unclear";
   if (some("failed")) return "failed";
   return some("refused") ? "refused" : "done";
@@ -98,7 +117,7 @@ function readBatch(
       !broke && builtInScreenLooks(tool) && (rest === "ok" || rest?.startsWith("ok: "));
     return looked ? { came: "done", said } : readStep(tool, said, broke);
   });
-  return { came: together(steps), steps };
+  return { came: together(steps, brokeAt !== undefined), steps };
 }
 
 /** What a step of the built-in driver came to by its reply; undefined for one that only looks. */

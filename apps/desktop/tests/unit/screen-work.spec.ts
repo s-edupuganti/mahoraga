@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
 import { editorProof } from "../helpers/editor-proof";
+import { INTERRUPTED } from "./screen-driver-results";
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -645,12 +646,12 @@ const batchOf = (...said: string[]) =>
     `run_steps: ${said.length}/${said.length} steps ok`,
     ...said.map((words, index) => `${index + 1}. press_key ok${words && `: ${words}`}`),
   ].join("\n");
-const stopped = (ran: number) =>
+const stopped = (ran: number, why = "the window is gone") =>
   new Error(
     [
       `run_steps: step ${ran + 1} of 2 failed; ${ran} step(s) ran before it, ${1 - ran} not run`,
       ...(ran ? [`1. press_key ok: ${SENT}`] : []),
-      `${ran + 1}. press_key ERROR (action): the window is gone`,
+      `${ran + 1}. press_key ERROR (action): ${why}`,
     ].join("\n"),
   );
 const key = { tool: "press_key", args: { key: "return" } };
@@ -660,6 +661,7 @@ for (const [words, tool, answer, counted, steps = [key, key]] of [
   ["not in time", "run_steps", new Error("MCP request timed out after 120000ms"), "1 unclear"],
   ["that its driver ended", "click", new Error("MCP connection closed"), "1 unclear"],
   ["that it never started", "click", new Error("Operation aborted"), "1 failed"],
+  ["that it was interrupted", "click", new Error(INTERRUPTED), "1 unclear"],
   ["a confirmed effect", "click", CONFIRMED, "1 done"],
   ["sent", "press_key", SENT, "1 done"],
   ["Partly done", "click", PARTLY, "1 partly done"],
@@ -714,6 +716,8 @@ for (const [words, tool, answer, counted, steps = [key, key]] of [
   ["no line for a step", "run_steps", "run_steps: 2/2 steps ok", "1 unclear"],
   ["it stopped at its second step", "run_steps", stopped(1), "1 partly done"],
   ["it stopped at its first step", "run_steps", stopped(0), "1 failed"],
+  ["it was interrupted at its second step", "run_steps", stopped(1, INTERRUPTED), "1 partly done"],
+  ["it was interrupted at its first step", "run_steps", stopped(0, INTERRUPTED), "1 unclear"],
   ["fewer steps than it was given", "run_steps", batchOf(SENT), "1 unclear"],
 ] as [string, string, string | Error, string, object[]?][]) {
   test(`a built-in ${tool} that answers ${words} counts as ${counted}`, async () => {
