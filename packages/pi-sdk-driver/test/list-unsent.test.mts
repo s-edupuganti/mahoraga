@@ -19,14 +19,14 @@ async function waiting(t: TestContext) {
   assert.equal(await thread.send("First"), "sent");
   const answer = pause(t);
   thread.whenAsked(answer.here);
-  void thread.send("Second");
+  const second = thread.send("Second");
   await answer.arrived;
   await thread.queue("A", { id: "a" });
   const quit = async () => {
     thread.stopSending();
     await thread.driver().releaseSessionLeases();
   };
-  return { ...thread, quit };
+  return { ...thread, second, quit };
 }
 
 await test("of two copies of the app, only the one that can send what was left over shows it", async (t) => {
