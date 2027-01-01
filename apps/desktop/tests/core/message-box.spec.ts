@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   createNamedThread,
   desktopShortcut,
@@ -9,6 +9,7 @@ import {
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
+  waitForTimelineLayout,
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
@@ -205,6 +206,52 @@ test("Enter in the empty box stops nothing", async () => {
     await app.box.press("Enter");
     await app.finish("first");
     await expect(app.page.getByTestId("transcript")).toContainText("Line 79 of a long answer.");
+  } finally {
+    await app.close();
+  }
+});
+
+/** What the person sees of the thread, by the row at its top. */
+const shown = (page: Page) =>
+  page.evaluate(() => {
+    const pane = document.querySelector<HTMLElement>('[data-testid="timeline-pane"]')!;
+    const { top } = pane.getBoundingClientRect();
+    const row = [...pane.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      (candidate) => candidate.getBoundingClientRect().bottom > top,
+    )!;
+    return { id: row.dataset.messageId, y: row.getBoundingClientRect().top - top };
+  });
+
+async function scrollUp(page: Page) {
+  const pane = page.getByTestId("timeline-pane");
+  await pane.hover();
+  await page.mouse.wheel(0, -900);
+  await expect
+    .poll(() => pane.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight))
+    .toBeGreaterThan(300);
+  await waitForTimelineLayout(page);
+}
+
+test("one's own message is in view once it is sent, and who scrolls up again is left alone", async () => {
+  const app = await start();
+  try {
+    const transcript = app.page.getByTestId("transcript");
+    await app.say("Tell me much.");
+    await expect(transcript).toContainText("Line 79 of a long answer.");
+    await expect.poll(app.status).toBe("idle");
+    await scrollUp(app.page);
+
+    await app.run("first");
+    const own = transcript.getByText("Run first.", { exact: true });
+    await expect(own).toBeInViewport();
+    await expect(app.page.getByTestId("timeline-jump")).toHaveCount(0);
+
+    await scrollUp(app.page);
+    const before = await shown(app.page);
+    await app.finish("first");
+    await expect.poll(app.status).toBe("idle");
+    await expect(app.page.getByTestId("timeline-jump")).toBeVisible();
+    expect(await shown(app.page)).toEqual(before);
   } finally {
     await app.close();
   }

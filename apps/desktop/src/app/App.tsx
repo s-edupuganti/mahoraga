@@ -597,6 +597,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     flushComposerDraft,
     composerRef,
     requiresModelSelection: selectedSessionModelOnboarding.requiresModelSelection,
+    jumpToLatest: viewport.jumpToLatest,
     openTreeModal,
     handleMentionKeyDown: mentionMenu.handleMentionKeyDown,
     handleSlashKeyDown: slashMenu.handleSlashKeyDown,

@@ -44,6 +44,7 @@ interface UseSessionComposerParams {
   readonly flushComposerDraft: () => void;
   readonly composerRef: MutableRefObject<HTMLTextAreaElement | null>;
   readonly requiresModelSelection: boolean;
+  readonly jumpToLatest: () => void;
   readonly openTreeModal: () => void;
   readonly handleMentionKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly handleSlashKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
@@ -69,6 +70,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     flushComposerDraft,
     composerRef,
     requiresModelSelection,
+    jumpToLatest,
     openTreeModal,
     handleMentionKeyDown,
     handleSlashKeyDown,
@@ -157,6 +159,8 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       ? formatAnnotatedPrompt(sentAnnotations.taken, previousDraft)
       : previousDraft;
     setComposerDraft("");
+    // Who sends wants to see it arrive, also when they have read further up.
+    jumpToLatest();
     if (text !== previousDraft) {
       // If it comes back, its annotations do so as such, and not as a part of the text.
       sentAsRef.current.set(text, () => {
