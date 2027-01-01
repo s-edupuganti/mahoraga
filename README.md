@@ -29,7 +29,7 @@ On first launch, pick a project folder and connect a model. Setup offers OpenAI,
 
 **New installs start at Drive.** The agent can edit files and run commands without asking first. If you enable screen control, it can also use your mouse and keyboard. Choose **Look** in setup if you’d like to approve edits first.
 
-Screen control is optional and requires macOS 15.4 or later. In setup, allow the two permissions it needs, Screen Recording and App control. While the agent uses your screen, Mahoraga shows a small bar with a **Stop** button. On an older macOS, setup offers [Freefall](docs/using-mahoraga.md#freefall), a separate app, instead. You can also ask for Freefall with `MAHORAGA_SCREEN_DRIVER=freefall`.
+Screen control is optional and requires macOS 15.4 or later. In setup, allow the two permissions it needs, Screen Recording and App control. While the agent uses your screen, Mahoraga shows a small bar with a **Stop** button. On macOS 14 to 15.3, setup offers [Freefall](docs/using-mahoraga.md#freefall), a separate app, instead. That page also says how to go back to Freefall on a newer macOS.
 
 <details>
 <summary>Build Mahoraga.app for your Mac</summary>
