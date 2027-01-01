@@ -132,7 +132,7 @@ test("setup can be skipped, stays skipped, and opens again from Settings", async
     initialWorkspaces: [workspace],
     scrubProviderEnv: true,
     testMode: "background",
-    envOverrides: { MAHORAGA_SETUP: "1" },
+    envOverrides: { MAHORAGA_SETUP: "1", MAHORAGA_SCREEN_DRIVER: "freefall" },
   });
   try {
     const window = await harness.firstWindow();

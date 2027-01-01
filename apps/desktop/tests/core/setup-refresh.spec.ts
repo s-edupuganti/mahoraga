@@ -31,6 +31,7 @@ async function launch(home: string, appPath?: string) {
     envOverrides: {
       HOME: home,
       MAHORAGA_FREEFALL_APP: appPath,
+      MAHORAGA_SCREEN_DRIVER: "freefall",
       MAHORAGA_SETUP: "1",
       MAHORAGA_LEVEL: undefined,
     },

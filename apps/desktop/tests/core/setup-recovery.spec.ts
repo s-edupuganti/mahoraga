@@ -15,7 +15,11 @@ test("setup helps when a missing permission already looks on, and only then", as
     agentDir,
     scrubProviderEnv: true,
     testMode: "background",
-    envOverrides: { HOME: await mkdtemp(join(tmpdir(), "ff-")), MAHORAGA_SETUP: "1" },
+    envOverrides: {
+      HOME: await mkdtemp(join(tmpdir(), "ff-")),
+      MAHORAGA_SETUP: "1",
+      MAHORAGA_SCREEN_DRIVER: "freefall",
+    },
   });
   try {
     const page = await harness.firstWindow();

@@ -357,7 +357,7 @@ export const en = {
   "settings.common.edit": "Edit",
   "settings.common.cancel": "Cancel",
   "newDriver.what":
-    "Mahoraga now uses your screen by itself and no longer starts Freefall. For that it needs two permissions from macOS, which you allow in setup.",
+    "Mahoraga now uses your screen by itself and no longer starts Freefall. Before that works, allow it two macOS permissions in setup.",
   "newDriver.atDrive":
     "Freefall’s mode and its own questions no longer count: at Drive the agent can take over your mouse, and no step on your screen asks you first.",
   "setup.title": "Set up Mahoraga",

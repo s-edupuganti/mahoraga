@@ -41,11 +41,11 @@ const BOTH: BuiltInPermissions = { appControl: "all_apps", screenRecording: "on"
 
 const NEWS = {
   en: [
-    "Mahoraga now uses your screen by itself and no longer starts Freefall. For that it needs two permissions from macOS, which you allow in setup.",
+    "Mahoraga now uses your screen by itself and no longer starts Freefall. Before that works, allow it two macOS permissions in setup.",
     "Freefall’s mode and its own questions no longer count: at Drive the agent can take over your mouse, and no step on your screen asks you first.",
   ],
   "zh-CN": [
-    "Mahoraga 现在自己使用你的屏幕，不再启动 Freefall。为此它需要 macOS 的两项权限，请在设置向导中允许。",
+    "Mahoraga 现在自己使用你的屏幕，不再启动 Freefall。要让它能用屏幕，请先在设置向导中允许两项 macOS 权限。",
     "Freefall 的模式和它自己的询问不再起作用：在 Drive 级别，智能体可以接管你的鼠标，屏幕上的任何步骤都不会先询问你。",
   ],
 } as const;

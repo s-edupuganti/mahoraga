@@ -446,7 +446,7 @@ export const zhCN: Partial<Messages> = {
   "screenBar.stop": "停止",
   "screenBar.missedStop": "尚未停止，请再按一次“停止”。",
   "newDriver.what":
-    "Mahoraga 现在自己使用你的屏幕，不再启动 Freefall。为此它需要 macOS 的两项权限，请在设置向导中允许。",
+    "Mahoraga 现在自己使用你的屏幕，不再启动 Freefall。要让它能用屏幕，请先在设置向导中允许两项 macOS 权限。",
   "newDriver.atDrive":
     "Freefall 的模式和它自己的询问不再起作用：在 Drive 级别，智能体可以接管你的鼠标，屏幕上的任何步骤都不会先询问你。",
   "stoppedScreen.why": "Freefall 没有执行步骤。很可能有人按了两次 Esc 或它的停止按钮。",

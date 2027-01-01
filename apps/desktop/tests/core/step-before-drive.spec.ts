@@ -383,7 +383,7 @@ test("the step fits in Settings and in Setup, in every size, theme and language"
     await speak("zh-CN");
     const words = { drive: "Drive（接管）", look: "Look（查看）" };
     await walk(window.getByTestId("setup"), "setup-chinese", words);
-    await window.getByRole("button", { name: "Start chatting" }).click();
+    await window.getByRole("button", { name: "开始聊天" }).click();
     await window.keyboard.press(desktopShortcut(","));
     const settings = window.getByTestId("settings-surface");
     await settings.getByRole("button", { name: "通用", exact: true }).click();

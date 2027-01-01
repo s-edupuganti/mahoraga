@@ -78,7 +78,8 @@ async function openThread(level: PermissionLevel) {
     initialWorkspaces: [workspace],
     scrubProviderEnv: true,
     testMode: "background",
-    envOverrides: { MAHORAGA_LEVEL: level },
+    // Without an app to start, so there is no screen.
+    envOverrides: { MAHORAGA_LEVEL: level, MAHORAGA_SCREEN_DRIVER: "freefall" },
   });
   return {
     harness,
