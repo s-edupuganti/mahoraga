@@ -77,7 +77,7 @@ test("a run leaves a log of what the app did, without what was said", async () =
     const dialog = window.getByTestId("extension-dialog");
     await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
     await dialog.getByTestId("extension-dialog-cancel").click();
-    // The next question can be there before anybody sees that the first one is gone.
+    // The next question can come before anybody sees that the first one is gone.
     await expect(dialog).toContainText(`${WORDS}-2`);
     await dialog.getByTestId("extension-dialog-confirm").click();
     await expect(window.getByTestId("transcript")).toContainText("All done");
