@@ -4742,8 +4742,7 @@ export class DesktopAppStore {
     this.state = this.syncSelectedSessionHydrationState(
       this.state,
       sessionRef,
-      // Its news is newer: a run can have begun or ended since it was opened.
-      this.sessionState.statusBySession.has(sessionKey(sessionRef)) ? undefined : snapshot,
+      snapshot,
       runtimeByWorkspace,
     );
     if (options.markViewed ?? true) {
