@@ -356,20 +356,46 @@ test("a draft is asked for only where the app is, and not waited for once its pa
   const flusher = new PendingComposerDraftFlusher(600_000, (window) => windows.readyPageOf(window));
   await load(page);
   let done = 0;
-  const flush = () => flusher.flush([page.window]).then(() => (done += 1));
+  const flush = async () => {
+    const isSaved = await flusher.flush([page.window]);
+    done += 1;
+    return isSaved;
+  };
   const first = flush();
   page.start(APP);
   await nextTick();
   expect(done).toBe(0);
   page.commit();
-  await first;
+  // It never said that the draft is saved.
+  expect(await first).toBe(false);
   expect(done).toBe(1);
   await crash(page);
   await crash(page);
   await load(page);
   const before = page.sent.length;
-  await flush();
+  expect(await flush()).toBe(true);
   expect([done, page.sent.length]).toEqual([2, before]);
+});
+
+test("a draft counts as saved only when its page says so in time", async () => {
+  const { windows, add } = open();
+  const [page, other] = [add(1), add(2)];
+  await Promise.all([load(page), load(other)]);
+  const flusher = new PendingComposerDraftFlusher(50, (window) => windows.readyPageOf(window));
+  const asked = [page.window, other.window];
+  const say = (first: number, one: boolean, two: boolean) => {
+    flusher.acknowledge(page.window.webContents, first, one);
+    flusher.acknowledge(other.window.webContents, first + 1, two);
+  };
+  const saved = flusher.flush(asked);
+  say(1, true, true);
+  expect(await saved).toBe(true);
+  const failed = flusher.flush(asked);
+  say(3, true, false);
+  expect(await failed).toBe(false);
+  const silent = flusher.flush(asked);
+  flusher.acknowledge(page.window.webContents, 5, true);
+  expect(await silent).toBe(false);
 });
 
 /** Any order of what a window, the agent and slow reads can do. In the end the app shows it all. */

@@ -17,6 +17,8 @@ import type {
 } from "../../contracts/desktop-state";
 import { resolvePackagedAppExecutable } from "./packaged-app";
 import { TINY_PNG_BASE64 } from "./native-input";
+import { redact } from "../../electron/platform/run-log";
+import { lastLogs, saidAllIsSaved, whereItStands } from "./app-that-stays";
 import { launchWithPreload } from "./run-before-app";
 
 export {
@@ -174,7 +176,7 @@ export async function launchDesktop(
     ...recordVideo,
   });
 
-  return createDesktopHarness(electronApp);
+  return createDesktopHarness(electronApp, userDataDir);
 }
 
 export async function spawnDesktopProcess(
@@ -238,7 +240,7 @@ async function launchDesktopExecutable(
     preload === undefined
       ? await launch([])
       : await launchWithPreload((port) => launch([`--inspect-brk=${port}`]), preload);
-  return createDesktopHarness(electronApp);
+  return createDesktopHarness(electronApp, env.PI_APP_USER_DATA_DIR);
 }
 
 function isPlaceholderElectronPage(page: Page): boolean {
@@ -272,11 +274,23 @@ async function waitForDesktopRendererPage(
   );
 }
 
-function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness {
+function createDesktopHarness(
+  electronApp: ElectronApplication,
+  userDataDir: string | undefined,
+): DesktopHarness {
   let page: Page | undefined;
   const outputTail: string[] = [];
-  electronApp.process().stderr?.on("data", (chunk: Buffer) => {
-    outputTail.push(...chunk.toString("utf8").split("\n").filter(Boolean));
+  let unfinishedLine = "";
+  // Playwright no longer gives it once the app is gone.
+  const appProcess = electronApp.process();
+  // It goes into the reports of GitHub, where everyone can read it.
+  const shownOutput = (lines: readonly string[] = [...outputTail, unfinishedLine]) =>
+    redact(lines.join("\n"));
+  appProcess.stderr?.on("data", (chunk: Buffer) => {
+    // Whole lines only, or what has to be taken out of one could be in two halves.
+    const lines = (unfinishedLine + chunk.toString("utf8")).split("\n");
+    unfinishedLine = lines.pop() ?? "";
+    outputTail.push(...lines.filter(Boolean));
     outputTail.splice(0, Math.max(0, outputTail.length - APP_OUTPUT_TAIL_LINES));
   });
 
@@ -353,15 +367,39 @@ function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness 
         .catch(() => undefined)
         .then(() => electronApp.close())
         .then(() => true);
+      const wasKilledBefore = appProcess.signalCode !== null;
       const exited = await Promise.race([closed, timedOut]).finally(() => clearTimeout(timer));
-      if (exited) return;
+      if (exited) {
+        // The app's own guard ended it. Once everything is saved that is Chromium being slow on a
+        // busy Mac. Before that the app's code stood still, and this is the only trace of why.
+        if (
+          appProcess.signalCode === "SIGKILL" &&
+          !wasKilledBefore &&
+          !(
+            outputTail.some((line) => line.includes("[test quit] will-quit")) &&
+            (await saidAllIsSaved(userDataDir, appProcess.pid))
+          )
+        ) {
+          throw new Error(
+            [
+              "The app did not save everything and come to the end of quitting, so its guard ended it.",
+              `Last app output:\n${shownOutput()}`,
+              await lastLogs(userDataDir),
+            ].join("\n"),
+          );
+        }
+        // Quitting goes on after such an error, so no test fails because of it. It is still a fault.
+        const uncaught = outputTail.findIndex((line) => line.includes("uncaught error while"));
+        if (uncaught >= 0) console.warn(shownOutput(outputTail.slice(uncaught, uncaught + 12)));
+        return;
+      }
       closed.catch(() => undefined);
-      const appProcess = electronApp.process();
       const exitState =
         appProcess.exitCode === null && appProcess.signalCode === null
           ? "is still running"
           : `exited (${appProcess.exitCode ?? appProcess.signalCode})`;
       const leftovers = await processGroupListing(appProcess.pid);
+      const stacks = await whereItStands(appProcess.pid);
       // Playwright launches the app as a process group leader, so this also ends the
       // processes it started that still hold its output pipes.
       if (appProcess.pid && process.platform !== "win32") {
@@ -377,7 +415,9 @@ function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness 
         [
           `The app did not finish closing within ${APP_EXIT_TIMEOUT_MS / 1000} s of quitting, so it was killed. The app ${exitState}.`,
           `Processes left in its group:\n${leftovers}`,
-          `Last app output:\n${outputTail.join("\n")}`,
+          `Last app output:\n${shownOutput()}`,
+          await lastLogs(userDataDir),
+          `What its threads were doing:\n${stacks}`,
         ].join("\n"),
       );
     },

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { SessionRef } from "@pi-gui/session-driver/types";
+import type { DesktopAppState } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { TaskWorkbenchTemplate, ToolRef } from "../../../contracts/workbench";
+import { isWithoutGit } from "../../lib/without-git";
 import type { FileWorkbenchTabs } from "./file-workbench-state";
 import {
   activeWorkbenchTool,
@@ -13,8 +15,8 @@ import {
 } from "./workbench-state";
 
 interface WorkbenchEntry {
-  view: TaskWorkbenchTemplate;
-  readonly initialView: TaskWorkbenchTemplate;
+  /** Null while nothing was saved or chosen here: its first tab then fits the folder as it is now. */
+  view: TaskWorkbenchTemplate | null;
   restore: "loading" | "ready" | "failed";
   pendingActions: WorkbenchAction[];
   latestSave: number;
@@ -24,6 +26,8 @@ interface WorkbenchEntry {
 interface UseWorkbenchOptions {
   readonly api: PiDesktopApi | undefined;
   readonly target: SessionRef | null;
+  /** Tells which folders are without Git. */
+  readonly snapshot: DesktopAppState | null;
 }
 
 let saveSequence = 0;
@@ -34,13 +38,13 @@ function targetKey(target: SessionRef): string {
 }
 
 /** Each window owns this map. Host templates are read once, never subscribed to as live state. */
-export function useWorkbench({ api, target }: UseWorkbenchOptions) {
+export function useWorkbench({ api, target, snapshot }: UseWorkbenchOptions) {
   const entries = useRef(new Map<string, WorkbenchEntry>());
   const pendingRestores = useRef(new Set<string>());
   const mounted = useRef(true);
   const [, setRevision] = useState(0);
-  const current = useRef({ api, target });
-  current.current = { api, target };
+  const current = useRef({ api, target, snapshot });
+  current.current = { api, target, snapshot };
 
   const publish = useCallback(() => {
     if (mounted.current) setRevision((revision) => revision + 1);
@@ -57,10 +61,8 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
     const key = targetKey(ref);
     const existing = entries.current.get(key);
     if (existing) return existing;
-    const initialView = initialWorkbenchView(ref.workspaceId);
     const entry: WorkbenchEntry = {
-      view: initialView,
-      initialView,
+      view: null,
       restore: "loading",
       pendingActions: [],
       latestSave: 0,
@@ -70,12 +72,22 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
     return entry;
   }, []);
 
+  const viewOf = useCallback(
+    (ref: SessionRef, entry: WorkbenchEntry | undefined): TaskWorkbenchTemplate =>
+      entry?.view ??
+      initialWorkbenchView(
+        ref.workspaceId,
+        isWithoutGit(current.current.snapshot, ref.workspaceId),
+      ),
+    [],
+  );
+
   const persist = useCallback(
     (ref: SessionRef, entry: WorkbenchEntry) => {
       const desktopApi = current.current.api;
       if (!desktopApi) return;
       const sequence = ++saveSequence;
-      const template = entry.view;
+      const template = viewOf(ref, entry);
       entry.latestSave = sequence;
       // Capture the target and value now. A task switch cannot redirect a delayed save.
       // Main serializes disk writes. Dispatch immediately so a slow write cannot delay this
@@ -95,7 +107,7 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
         },
       );
     },
-    [publish],
+    [publish, viewOf],
   );
 
   const restore = useCallback(
@@ -112,8 +124,12 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
       void desktopApi.getTaskWorkbenchTemplate(ref).then(
         (saved) => {
           const hasPendingActions = entry.pendingActions.length > 0;
-          const restored = restoreWorkbenchView(entry.initialView, saved, entry.pendingActions);
-          entry.view = restored.view;
+          const restored = restoreWorkbenchView(
+            viewOf(ref, undefined),
+            saved,
+            entry.pendingActions,
+          );
+          entry.view = saved || hasPendingActions ? restored.view : null;
           entry.error = restored.error;
           entry.pendingActions = [];
           entry.restore = "ready";
@@ -130,7 +146,7 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
         },
       );
     },
-    [ensureEntry, persist, publish],
+    [ensureEntry, persist, publish, viewOf],
   );
 
   const workspaceId = target?.workspaceId;
@@ -142,13 +158,14 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
   const apply = useCallback(
     (ref: SessionRef, actions: readonly WorkbenchAction[]) => {
       const entry = ensureEntry(ref);
-      const result = applyWorkbenchActions(entry.view, actions);
+      const before = viewOf(ref, entry);
+      const result = applyWorkbenchActions(before, actions);
       const next = result.view;
       if (result.error) {
         entry.error = result.error;
         publish();
       }
-      if (next === entry.view && entry.restore === "ready") return;
+      if (next === before && entry.restore === "ready") return;
       entry.view = next;
       if (entry.restore !== "ready") {
         entry.pendingActions.push(...actions);
@@ -159,7 +176,7 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
       publish();
       persist(ref, entry);
     },
-    [ensureEntry, persist, publish],
+    [ensureEntry, persist, publish, viewOf],
   );
 
   const dispatch = useCallback(
@@ -189,32 +206,31 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
   const toggleVisibility = useCallback(() => {
     const ref = current.current.target;
     if (!ref) return;
-    const entry = ensureEntry(ref);
+    const { visibility } = viewOf(ref, ensureEntry(ref));
     dispatch({
       type: "set-visibility",
-      visibility: entry.view.visibility === "visible" ? "hidden" : "visible",
+      visibility: visibility === "visible" ? "hidden" : "visible",
     });
-  }, [dispatch, ensureEntry]);
+  }, [dispatch, ensureEntry, viewOf]);
 
   const setFiles = useCallback(
     (update: SetStateAction<FileWorkbenchTabs>, checkoutId?: string) => {
       const ref = current.current.target;
       if (!ref) return;
-      const entry = ensureEntry(ref);
-      const files = entry.view.files;
+      const { files } = viewOf(ref, ensureEntry(ref));
       const nextTabs = typeof update === "function" ? update(files.tabs) : update;
       const nextWorkspaceId = checkoutId ?? files.workspaceId;
       if (nextTabs === files.tabs && nextWorkspaceId === files.workspaceId) return;
       apply(ref, [{ type: "set-files", files: { workspaceId: nextWorkspaceId, tabs: nextTabs } }]);
     },
-    [apply, ensureEntry],
+    [apply, ensureEntry, viewOf],
   );
 
   const setChanges = useCallback(
     (update: SetStateAction<TaskWorkbenchTemplate["changes"]>) => {
       const ref = current.current.target;
       if (!ref) return;
-      const changes = ensureEntry(ref).view.changes;
+      const { changes } = viewOf(ref, ensureEntry(ref));
       const next = typeof update === "function" ? update(changes) : update;
       if (
         next.workspaceId === changes.workspaceId &&
@@ -224,7 +240,13 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
         return;
       apply(ref, [{ type: "set-changes", changes: next }]);
     },
-    [apply, ensureEntry],
+    [apply, ensureEntry, viewOf],
+  );
+
+  /** Opens a file without a look whether it is there. Its page says so when it is not. */
+  const showFile = useCallback(
+    (file: WorkspaceFileReference) => dispatch({ type: "open-file", file }),
+    [dispatch],
   );
 
   const openFile = useCallback(
@@ -247,7 +269,7 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
   }, [restore]);
 
   const entry = target ? entries.current.get(targetKey(target)) : undefined;
-  const view = entry?.view ?? initialWorkbenchView(target?.workspaceId ?? "");
+  const view = viewOf(target ?? { workspaceId: "", sessionId: "" }, entry);
   return {
     view,
     activeTool: activeWorkbenchTool(view),
@@ -262,6 +284,7 @@ export function useWorkbench({ api, target }: UseWorkbenchOptions) {
     setFiles,
     setChanges,
     openFile,
+    showFile,
     retryRestore,
   };
 }

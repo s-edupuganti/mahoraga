@@ -506,6 +506,16 @@ test("words that are saved after their pictures failed bring the pictures along"
   expect((await onDisk()).filter((name) => name.includes("attachments"))).toHaveLength(1);
 });
 
+test("quitting is told whether the disk has every first message", async () => {
+  mock.method(console, "error", () => {});
+  const drafts = opened();
+  const full = fullFor(() => true);
+  await drafts.save(written(), FIRST);
+  expect(await drafts.settled()).toBe(false);
+  full.mock.restore();
+  expect(await drafts.settled()).toBe(true);
+});
+
 test("what is on disk never names pictures that are not there, however fast it changes", async () => {
   const drafts = opened();
   const draft = written();
