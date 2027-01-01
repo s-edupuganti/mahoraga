@@ -302,10 +302,8 @@ interface ManagedSessionRecord {
   /** Counts the changes to what waits (see setWaiting). */
   waitingChanges: number;
   /** What was told to wait by the newest news of that, and after how many changes. */
-  toldWaiting: {
-    readonly changes: number;
-    readonly messages: SessionSnapshot["queuedMessages"];
-  };
+  toldWaiting:
+    { readonly changes: number; readonly messages: SessionSnapshot["queuedMessages"] } | undefined;
   unsubscribeAgent: (() => void) | undefined;
   pendingHostUiRequests: Map<
     string,
@@ -2182,7 +2180,7 @@ export class SessionSupervisor {
       eventsWaiting: 0,
       told: undefined,
       waitingChanges: 0,
-      toldWaiting: { changes: 0, messages: undefined },
+      toldWaiting: undefined,
       unsubscribeAgent: undefined,
       pendingHostUiRequests: new Map(),
       extensionUiState: createEmptyExtensionUiState(),
@@ -3500,11 +3498,11 @@ export class SessionSupervisor {
       record.told = { status, runningRunId };
       const { queuedMessages: messages, ...snapshot } = event.snapshot;
       const { toldWaiting } = record;
-      if (waitingChanges >= toldWaiting.changes) {
-        record.toldWaiting = { changes: waitingChanges, messages };
-      } else {
+      if (toldWaiting && waitingChanges < toldWaiting.changes) {
         const now = toldWaiting.messages && { queuedMessages: toldWaiting.messages };
         event = { ...event, snapshot: { ...snapshot, ...now } };
+      } else {
+        record.toldWaiting = { changes: waitingChanges, messages };
       }
     }
     for (const listener of [...record.listeners]) {
