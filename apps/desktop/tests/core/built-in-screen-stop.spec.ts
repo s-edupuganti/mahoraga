@@ -66,6 +66,8 @@ test("Stop ends a batch of the built-in driver, and the thread says that it may 
     const batch = transcript.locator(".timeline-tool").nth(1);
     await expect(batch.locator("[data-undo-mark]")).toHaveCount(1);
     await expect(batch.locator(".timeline-tool__detail")).toContainText("it may have acted");
+    await expect(batch).toHaveClass(/timeline-tool--unclear/);
+    await expect(batch).not.toHaveClass(/timeline-tool--error/);
     await window.screenshot({ path: PICTURE });
 
     await send("Go on");

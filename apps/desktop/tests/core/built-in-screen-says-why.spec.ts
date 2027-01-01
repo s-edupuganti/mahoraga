@@ -109,6 +109,7 @@ test("when the driver cannot work, the thread and setup say why in the same word
   await withApp("built-in-why", async ({ harness, window, folder, ask, macSays }) => {
     const transcript = window.getByTestId("transcript");
     const row = transcript.locator(".timeline-tool__detail").last();
+    const lastStep = transcript.locator(".timeline-tool").last();
     const inAStep = () =>
       expect.poll(() => stepsDone(folder), { timeout: 30_000 }).toBeGreaterThan(0);
     const refused =
@@ -119,6 +120,7 @@ test("when the driver cannot work, the thread and setup say why in the same word
       await ask(tool("start_session"));
       await expect(transcript).toContainText("Answer 1.");
       await expect(row).toContainText(refused);
+      await expect(lastStep).toHaveClass(/timeline-tool--error/);
       await expect(transcript).not.toContainText(REASON);
       await window.screenshot({ path: join(ARTIFACTS, "refused-thread.png") });
       expect(driversStarted(folder)).toEqual([]);
@@ -163,6 +165,8 @@ test("when the driver cannot work, the thread and setup say why in the same word
       await expect(row).toContainText(
         "The screen driver stopped in the middle of this step, and it may have acted.",
       );
+      await expect(lastStep).toHaveClass(/timeline-tool--unclear/);
+      await expect(lastStep).not.toHaveClass(/timeline-tool--error/);
       await window.screenshot({ path: join(ARTIFACTS, "crashed-thread.png") });
     });
 
