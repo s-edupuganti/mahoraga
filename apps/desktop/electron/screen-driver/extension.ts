@@ -205,7 +205,7 @@ export function createBuiltInScreenExtension(
         if (state.status !== "ready") return { block: true, reason: notStarted(state) };
       }
       // Pi sends no step to a server that is registered anew and has not connected yet.
-      await orStopped(connecting, signal);
+      if (settled) await orStopped(connecting, signal);
       if (signal?.aborted) return { block: true, reason: NEVER_SENT };
       const before = connection();
       const stop = () => (step.waiting = connection() === before);
