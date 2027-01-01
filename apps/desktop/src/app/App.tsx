@@ -18,6 +18,7 @@ import { useTimelineViewport } from "../features/conversation/hooks/use-timeline
 import { useTimelineRows } from "../features/conversation/hooks/use-timeline-rows";
 import { useTurnChanges } from "../features/conversation/hooks/use-turn-changes";
 import { restoreTopmostDialogFocus } from "../ui/dialog-focus";
+import { SchemaSkewNotice } from "../features/conversation/schema-skew-notice";
 import { ComposerPanel } from "../features/conversation/composer-panel";
 import { DiffPanel } from "../features/workbench/diff-panel";
 import type { DiffPanelFileRequest } from "../features/workbench/diff-panel-types";
@@ -1130,24 +1131,9 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               <section className="canvas canvas--thread">
                 <div className="conversation conversation--thread">
                   {showSchemaSkewNotice ? (
-                    <div
-                      className="schema-skew-notice"
-                      role="status"
-                      data-testid="schema-skew-notice"
-                    >
-                      <span className="schema-skew-notice__text">
-                        This session was written by a newer version of pi — some content may not
-                        display. Update Mahoraga (or open it with the pi CLI) to see everything.
-                      </span>
-                      <button
-                        type="button"
-                        className="schema-skew-notice__dismiss"
-                        aria-label="Dismiss notice"
-                        onClick={() => dismissSchemaSkewNotice(selectedSessionKey)}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
+                    <SchemaSkewNotice
+                      onDismiss={() => dismissSchemaSkewNotice(selectedSessionKey)}
+                    />
                   ) : null}
 
                   <ConversationTimeline
