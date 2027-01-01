@@ -11,8 +11,16 @@ import type {
 import type { StartSideSession } from "@pi-gui/pi-sdk-driver";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
 import { Type } from "typebox";
-import { notRunReason } from "../../contracts/held-step";
+import { notRunReason, wasHeldBack } from "../../contracts/held-step";
 import type { PermissionLevel } from "../../contracts/mahoraga";
+import {
+  batchStep,
+  BUILT_IN_SCREEN_BATCH_TOOL,
+  builtInScreenStepKind,
+  builtInScreenTool,
+  builtInScreenToolName,
+  isRecord,
+} from "../../contracts/screen-driver-tools";
 import {
   foundFreefallStopped,
   FREEFALL_STOPPED_NOTE,
@@ -30,13 +38,14 @@ import {
 import { surfaceOf } from "../../contracts/tool-surface";
 import { redact } from "../platform/run-log";
 import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./captures";
-import { RETURN_UNCONFIRMED, screenReply } from "./return-guard";
+import { needsOwnReply, RETURN_UNCONFIRMED, screenReply } from "./return-guard";
 import type { fastScreenTools } from "./screen-fast-tools";
 import { screenWorkerPrompt } from "./screen-guide";
 
 /** What one piece of screen work may take. Time spent waiting for the person does not count. */
 const LIMITS = { steps: 40, minutes: 10, dollars: 2 } as const;
 const MODEL_RETRIES = 2;
+const START_DRIVER = builtInScreenToolName("start_session");
 
 const TASK = Type.Object({
   task: Type.String({
@@ -83,6 +92,8 @@ const ENDED: Readonly<Record<EndReason, string>> = {
   changed: "It was ended before it was finished, because the person changed the screen model.",
   limit: "Mahoraga ended it before it was finished.",
 };
+const NO_DRIVER =
+  "No picture went to another model. Tell the person this. Do not use the screen another way.";
 const OTHER_CHOICES =
   'No picture went to another model. Tell the person this, and that under Settings > Models they can connect it again, pick another screen model, or choose "Same as chat". Do not use the screen another way.';
 
@@ -95,8 +106,59 @@ function sameModel(
   return one?.provider === other?.provider && one?.modelId === other?.modelId;
 }
 
+/** How the built-in driver's replies start when it did the step. Its refusals may carry no error. */
+const DONE_STARTS = [
+  "✅ ",
+  "Sent, effect not verified: ",
+  "browser_prepare: ",
+  "Clipboard write succeeded ",
+  "Set and verified the requested window frame.",
+  "Updated cursor for session '",
+] as const;
+
+function replyOutcome(words: string): ScreenOutcome {
+  if (words.startsWith("Refused:") || words.startsWith("refused (")) return "failed";
+  if (words.startsWith("Partly done:")) return "partly";
+  return words === "ok" || DONE_STARTS.some((start) => words.startsWith(start)) ? "ran" : "unclear";
+}
+
+/** A batch's reply has a line for each step, with the first line of that step's own reply. */
+function batchOutcome(input: unknown, text: string): ScreenOutcome {
+  const steps: readonly unknown[] =
+    isRecord(input) && Array.isArray(input.steps) ? input.steps : [];
+  const outcomes = text.split("\n").flatMap((line) => {
+    const [, number, words = ""] = /^(\d+)\. \w+ ok(?:: (.*))?$/.exec(line) ?? [];
+    if (number === undefined) return [];
+    const step = batchStep(steps[Number(number) - 1]);
+    const kind = step && builtInScreenStepKind(...step);
+    return kind === "observe" || kind === "capture" ? [] : [replyOutcome(words)];
+  });
+  const some = (outcome: ScreenOutcome) => outcomes.includes(outcome);
+  if (some("partly") || (some("failed") && some("ran"))) return "partly";
+  if (outcomes.length === 0 || some("unclear")) return "unclear";
+  return some("failed") ? "failed" : "ran";
+}
+
+/** What a step of the built-in driver came to by its reply; undefined for one that only looks. */
+function builtInOutcome(
+  tool: string,
+  input: unknown,
+  { isError, result }: Awaited<ReturnType<ExtensionToolContext["executeTool"]>>,
+): ScreenOutcome | undefined {
+  const kind = builtInScreenStepKind(tool, input);
+  if (kind === "observe" || kind === "capture") return undefined;
+  if (isError && wasHeldBack(result)) return "stopped";
+  const text = result.content.find((part) => part.type === "text")?.text ?? "";
+  // A batch that stops says how many steps ran before the one that failed, and those stay done.
+  const [, ranBefore] =
+    /^run_steps: step \d+ of \d+ failed; (\d+) step\(s\) ran before it/.exec(text) ?? [];
+  if (isError) return Number(ranBefore) > 0 ? "partly" : "failed";
+  return tool === BUILT_IN_SCREEN_BATCH_TOOL ? batchOutcome(input, text) : replyOutcome(text);
+}
+
 /** Freefall hands these to a model of its own, which would get the picture too. */
 function needsFreefallModel(toolName: string, input: Readonly<Record<string, unknown>>): boolean {
+  if (builtInScreenTool(toolName) !== undefined) return false;
   const tool = screenToolName(toolName);
   if (tool !== "observe" && tool !== "act") return true;
   return (
@@ -167,8 +229,8 @@ function beforeEachRequest(session: AgentSession, check: () => void): void {
 
 /**
  * Lets another model than the chat's work the screen. That model runs in a small Pi session of its
- * own, and its one tool makes every step with the thread's `executeTool`. So each step is a step of
- * the thread: the same check, questions, rows, marks and log as any other.
+ * own, and its tools make every step with the thread's `executeTool`. So each step is a step of the
+ * thread: the same check, questions, rows, marks and log as any other.
  */
 export function createScreenWork(
   pi: ExtensionAPI,
@@ -256,7 +318,8 @@ export function createScreenWork(
       if (!sameModel(options.choice(), choice)) work.end("changed");
       if (endedBy) session?.agent.abort();
     };
-    const step: typeof screenDo.execute = async (_id, params, stepSignal) => {
+    /** Counts a step the worker is about to make, and returns the reply that asked for it. */
+    const beginStep = () => {
       checkGoesOn();
       if (endedBy || !session) throw new Error(ENDED[endedBy ?? "stopped"]);
       if (limit) work.end("limit");
@@ -265,8 +328,21 @@ export function createScreenWork(
       count.steps += 1;
       // The worker has a separate assistant reply. Its sequential calls are still
       // chosen together, before the model sees the first receipt.
-      const reply = session.messages.filter((message) => message.role === "assistant").at(-1);
-      work.parallelRefusal = screenReply(reply).refusal(SCREEN_DO, params);
+      return screenReply(session.messages.filter((message) => message.role === "assistant").at(-1));
+    };
+    const countOutcome = (outcome: ScreenOutcome | undefined) => {
+      if (outcome) count.outcomes.set(outcome, (count.outcomes.get(outcome) ?? 0) + 1);
+    };
+    const keepPictures = async (content: Awaited<ReturnType<typeof runLines>>["content"]) => {
+      const file = ctx.sessionManager.getSessionFile();
+      if (file) {
+        await saveCapture(file, { content, timestamp: Date.now() }).catch((error: unknown) =>
+          console.error("[screen-work] a picture was not saved", error),
+        );
+      }
+    };
+    const step: typeof screenDo.execute = async (_id, params, stepSignal) => {
+      work.parallelRefusal = beginStep().refusal(SCREEN_DO, params);
       // The side session's screen_do ID does not appear in the person's thread.
       // Record the actual nested call IDs at this boundary, without copying their results.
       const ids: string[] = [];
@@ -291,39 +367,88 @@ export function createScreenWork(
       const held = ids.some(options.heldReturn);
       unconfirmedReturn ||= held;
       const outcome = held && reported === "ran" ? "unclear" : reported;
-      if (outcome) count.outcomes.set(outcome, (count.outcomes.get(outcome) ?? 0) + 1);
+      countOutcome(outcome);
       // A look or a wait works in a stopped Freefall too, so it does not tell.
       count.freefallStopped = foundFreefallStopped(freefallStepOf(made)) ?? count.freefallStopped;
-      const file = ctx.sessionManager.getSessionFile();
-      if (file) {
-        await saveCapture(file, { content: done.content, timestamp: Date.now() }).catch(
-          (error: unknown) => console.error("[screen-work] a picture was not saved", error),
-        );
-      }
+      await keepPictures(done.content);
       return done;
     };
+    /** Read when the work begins: the driver may show its other tools only once it has started. */
+    const builtInTools = () =>
+      ctx.tools.flatMap(({ name: toolName, label, description, parameters }): ToolDefinition[] => {
+        const tool = builtInScreenTool(toolName);
+        if (tool === undefined) return [];
+        return [
+          {
+            name: toolName,
+            label,
+            description,
+            parameters,
+            executionMode: "sequential",
+            execute: async (_id, params, stepSignal) => {
+              const { multipleCalls } = beginStep();
+              work.parallelRefusal =
+                multipleCalls && builtInScreenStepKind(tool, params) !== "observe"
+                  ? needsOwnReply(toolName)
+                  : undefined;
+              const call = await ctx.executeTool(
+                toolName,
+                params,
+                stepSignal ? { signal: stepSignal } : {},
+              );
+              countOutcome(builtInOutcome(tool, params, call));
+              await keepPictures(call.result.content);
+              return { ...call.result, isError: call.isError };
+            },
+          },
+        ];
+      });
 
     const stop = () => work.end("stopped");
     signal?.addEventListener("abort", stop, { once: true });
     running.set(callId, work);
     try {
+      const names = ctx.tools.map(({ name }) => name).filter((name) => builtInScreenTool(name));
+      if (names.length === 1 && names[0] === START_DRIVER) {
+        const { isError, result: reply } = await ctx.executeTool(
+          START_DRIVER,
+          {},
+          signal ? { signal } : {},
+        );
+        if (isError && !endedBy) {
+          const why = reply.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+          return {
+            ...result(
+              "failed",
+              `Mahoraga's screen driver did not start: ${redact(why.join("\n"))}`,
+              NO_DRIVER,
+            ),
+            isError: true,
+          };
+        }
+      }
+      const driverTools = builtInTools();
       const lines = pi.getAllTools().find((tool) => tool.name === freefallToolName("act"));
       session = await options.start({
         cwd: ctx.cwd,
         agentDir: options.agentDir,
-        systemPrompt: screenWorkerPrompt(options.level()),
+        systemPrompt: screenWorkerPrompt(options.level(), driverTools.length > 0),
         model: choice,
         ...(ctx.thinkingLevel ? { thinkingLevel: ctx.thinkingLevel } : {}),
         registry: ctx.modelRegistry,
         maxRetries: MODEL_RETRIES,
-        tools: [
-          {
-            ...screenDo,
-            description: [screenDo.description, lines?.description].filter(Boolean).join("\n\n"),
-            executionMode: "sequential",
-            execute: step,
-          } as ToolDefinition,
-        ],
+        tools: driverTools.length
+          ? driverTools
+          : [
+              {
+                ...screenDo,
+                description: [screenDo.description, lines?.description]
+                  .filter(Boolean)
+                  .join("\n\n"),
+                executionMode: "sequential",
+                execute: step,
+              } as ToolDefinition,
+            ],
       });
       if (!session?.model || !session.modelRuntime.hasConfiguredAuth(choice.provider)) {
         return cannot("is not connected");

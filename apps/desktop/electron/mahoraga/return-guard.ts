@@ -2,6 +2,7 @@ import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-a
 import { notRunReason } from "../../contracts/held-step";
 import { expectedScreenCommandEcho, parseScreenCommandLine } from "../../contracts/screen-command";
 import { screenOutcomeOf } from "../../contracts/screen-outcome";
+import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   isOwnScreenTool,
   onlyPoints,
@@ -198,6 +199,13 @@ function scriptGuard(scripts: number, competing: boolean) {
       running.delete(id);
     },
   };
+}
+
+export function needsOwnReply(toolName: string): string {
+  return notRunReason(
+    "screen",
+    `this ${builtInScreenTool(toolName) === undefined ? "Freefall" : "screen"} action needs its own reply. Other steps may have run. Do not replay them. Take a fresh look and follow the latest request with one tool call at a time.`,
+  );
 }
 
 /** Inspect the complete reply before any sibling is approved. Even sequential execution

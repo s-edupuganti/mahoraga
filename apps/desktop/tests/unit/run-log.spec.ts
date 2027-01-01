@@ -9,6 +9,7 @@ import {
   nobodyAnsweredReason,
   userSaidNoReason,
 } from "../../contracts/held-step";
+import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { openRunLog, redact } from "../../electron/platform/run-log";
 import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
@@ -339,6 +340,23 @@ test("a look inside screen_do is found after the replies and compared with the o
   run.begin(4, "c4", "screen_do");
   run.end(5, "c4", did("click 1 2 (ok)", 8));
   expect(run.finish(6)).toMatch(/ screenSteps=5 screenMs=5000 staleFrames=2$/);
+});
+
+test("steps of the built-in driver count, alone or handed over, and one held back does not", () => {
+  const run = screenRuns();
+  const click = builtInScreenToolName("click");
+  run.start(0);
+  run.begin(0, "c0", builtInScreenToolName("get_window_state"));
+  run.end(1, "c0", text("tree"));
+  run.begin(1, "c1", click);
+  run.end(3, "c1", text("✅ Clicked."));
+  run.begin(3, "c2", click);
+  run.end(9, "c2", text(userSaidNoReason("screen")), "s-1", false);
+  run.begin(9, "w", "screen_work");
+  run.begin(10, "w/1", click);
+  run.end(11, "w/1", text("✅ Clicked."));
+  run.end(15, "w", text("Done."));
+  expect(run.finish(15)).toMatch(/ screenSteps=3 screenMs=4000 staleFrames=0$/);
 });
 
 test("the steps screen_do makes are part of it: one step, one look, one stretch of time", () => {
