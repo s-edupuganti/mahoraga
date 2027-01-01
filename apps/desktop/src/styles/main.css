@@ -35,16 +35,21 @@
   grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
 
-.main:has(> .crash-notice) {
+/* Empty most of the time, and then no row of its own. */
+.main__notices:empty {
+  display: none;
+}
+
+.main:has(> .main__notices:not(:empty)) {
   grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
 
-.main--with-startup-diagnostics:has(> .crash-notice) {
+.main--with-startup-diagnostics:has(> .main__notices:not(:empty)) {
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
 }
 
 .main--with-side-panel > .startup-diagnostics,
-.main--with-side-panel > .crash-notice {
+.main--with-side-panel > .main__notices {
   grid-column: 1;
 }
 

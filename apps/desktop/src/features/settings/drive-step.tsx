@@ -2,6 +2,7 @@ import { useCallback, useId, useRef, type KeyboardEvent, type MouseEvent } from 
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
 import { useIsInFront, useOwnPresses } from "../extensions/extension-session-ui";
+import { AboutScreen } from "./about-screen";
 
 /** The part of the app that the step is in, and scrolls in: the menu, Setup or Settings. */
 const SCROLLER = ".level-menu, .setup__scroll, .secondary-surface__content";
@@ -49,7 +50,9 @@ export function DriveStep({
       <p className="drive-step__title" id={`${id}-title`}>
         {t("permissionLevel.toDrive.title")}
       </p>
-      <p id={`${id}-means`}>{t("setup.level.drive")}</p>
+      <p id={`${id}-means`}>
+        {t("setup.level.drive")} <AboutScreen level="drive" />
+      </p>
       <p id={`${id}-applies`}>{t("permissionLevel.applies")}</p>
       <div className="drive-step__answers">
         <button

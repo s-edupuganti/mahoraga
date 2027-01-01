@@ -10,7 +10,7 @@ import {
   scheduledOriginsByMessageId,
 } from "../../contracts/scheduled-tasks";
 import { updateSnapshot, useDesktopAppState } from "./desktop-app-state";
-import { CrashNotice, DesktopStartupSurface, toStartupSurfaceState } from "./desktop-recovery";
+import { DesktopStartupSurface, toStartupSurfaceState } from "./desktop-recovery";
 import { buildFileWorkbenchContexts } from "./file-workbench-contexts";
 import { canTogglePrimarySidebar } from "./app-shell-utils";
 import { useDesktopCommands } from "./use-desktop-commands";
@@ -43,6 +43,7 @@ import { deriveModelOnboardingState } from "../features/settings/model-onboardin
 import type { SettingsSection } from "../features/settings/settings-view";
 import { useSecondaryView } from "./use-secondary-view";
 import { SecondarySurfaces } from "./secondary-surfaces";
+import { WindowNotices } from "./window-notices";
 import { NewThreadView } from "../features/threads/new-thread-view";
 import {
   buildThreadSidebarModel,
@@ -95,7 +96,6 @@ import { useTranscriptAnnotations } from "../features/conversation/annotations/u
 import { SidebarDrawerBackdrop, useNarrowSidebarDrawer } from "../features/threads/sidebar-drawer";
 
 export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boolean }) {
-  const [showsCrashNotice, setShowsCrashNotice] = useState(isBackFromCrash);
   const desktop = useDesktopAppState();
   const workbenchWidth = useWorkbenchWidth();
   const snapshot = desktop.snapshot;
@@ -1026,7 +1026,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
           ) : null}
         </Topbar>
 
-        {showsCrashNotice ? <CrashNotice onDismiss={() => setShowsCrashNotice(false)} /> : null}
+        <WindowNotices api={api} isBackFromCrash={isBackFromCrash} state={snapshot} />
 
         {snapshot.startupDiagnostics.length > 0 ? (
           <div className="startup-diagnostics" role="status" data-testid="startup-diagnostics">

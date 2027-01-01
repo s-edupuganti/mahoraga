@@ -358,3 +358,37 @@
 .setup__screen-model .settings-row {
   padding: var(--space-2) 0;
 }
+
+/* Above whatever the window shows, at the first start with the driver inside Mahoraga. */
+.new-driver-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 8px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.new-driver-notice__words {
+  flex: 1 1 340px;
+}
+
+.new-driver-notice__answers {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.new-driver-notice p {
+  margin: 0;
+}
+
+.new-driver-notice p + p {
+  margin-top: 4px;
+}

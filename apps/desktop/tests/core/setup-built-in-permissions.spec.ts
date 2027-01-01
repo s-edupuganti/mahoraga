@@ -68,9 +68,9 @@ const partsOf = (page: Page) => {
     setup,
     screen: setup.getByTestId("setup-built-in-screenRecording"),
     control: setup.getByTestId("setup-built-in-appControl"),
-    step: setup
-      .locator("section")
-      .filter({ has: page.getByRole("heading", { name: "Let it use your screen" }) }),
+    step: setup.locator("section").filter({
+      has: page.getByRole("heading", { name: /Let it use your screen|让它使用你的屏幕/ }),
+    }),
   };
 };
 
@@ -100,22 +100,20 @@ async function capture(page: Page, name: string) {
   }
 }
 
-for (const driver of [undefined, "", "built-in"]) {
-  test(`with MAHORAGA_SCREEN_DRIVER ${driver === undefined ? "unset" : `"${driver}"`} setup shows Freefall's step as before`, async () => {
-    const harness = await launch(driver);
-    try {
-      const page = await harness.firstWindow();
-      const { setup, screen, control, step } = partsOf(page);
-      await expect(step.getByText("Freefall is not installed on this Mac.")).toBeVisible();
-      await expect(step.getByRole("button", { name: "Install Freefall" })).toBeVisible();
-      await expect(screen).toHaveCount(0);
-      await expect(control).toHaveCount(0);
-      await expect(setup).not.toContainText("Mahoraga Screen");
-    } finally {
-      await harness.close();
-    }
-  });
-}
+test("with the variable that asks for Freefall, setup shows Freefall's step", async () => {
+  const harness = await launch("freefall");
+  try {
+    const page = await harness.firstWindow();
+    const { setup, screen, control, step } = partsOf(page);
+    await expect(step.getByText("Freefall is not installed on this Mac.")).toBeVisible();
+    await expect(step.getByRole("button", { name: "Install Freefall" })).toBeVisible();
+    await expect(screen).toHaveCount(0);
+    await expect(control).toHaveCount(0);
+    await expect(setup).not.toContainText("Mahoraga Screen");
+  } finally {
+    await harness.close();
+  }
+});
 
 test("setup shows what the helper says, asks only when pressed, and looks again on coming back", async () => {
   const harness = await launch("builtin");
@@ -356,7 +354,7 @@ test("a late, missing or failed answer is never shown as what macOS says now", a
   }
 });
 
-test("a build without the helper says so, and a press does not hide that", async () => {
+test("a run from source without a helper says how to build it, and a press does not hide that", async () => {
   const harness = await launch("builtin", "");
   try {
     const page = await harness.firstWindow();
@@ -365,7 +363,8 @@ test("a build without the helper says so, and a press does not hide that", async
     await helper.source.evaluate((source) => {
       source.askFor = () => Promise.reject(new Error("The helper did not start."));
     });
-    const said = "The screen driver is missing from this copy of Mahoraga. Install Mahoraga again.";
+    const said =
+      "The screen driver is not built yet, and this Mahoraga runs from source. Run “node apps/desktop/scripts/build-screen-helper.mjs --from-source” in its folder once, then start Mahoraga again.";
     await expect(step.getByRole("alert")).toHaveText(said);
     await screen.getByRole("button", { name: "Allow Screen Recording" }).click();
     await expect(screen.getByRole("button")).toHaveAccessibleName("Open Screen Recording settings");

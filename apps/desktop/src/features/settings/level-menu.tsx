@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } fr
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
 import { CheckIcon } from "../../ui/icons";
+import { AboutScreen } from "./about-screen";
 import { DriveStep, isHeldPress } from "./drive-step";
 import { levelChoices } from "./permission-levels";
 
@@ -103,7 +104,7 @@ export function LevelMenu({
                     {t(choice.name)}
                   </span>
                   <span className="level-menu__says" id={`${id}-${choice.level}`}>
-                    {t(choice.says)}
+                    {t(choice.says)} <AboutScreen level={choice.level} />
                   </span>
                 </span>
                 {choice.level === level ? <CheckIcon /> : null}

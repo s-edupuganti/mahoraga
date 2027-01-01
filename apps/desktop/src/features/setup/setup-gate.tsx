@@ -5,10 +5,9 @@ import { asScreenMode } from "../../../contracts/screen-tools";
 import type { ScreenSetup } from "../../../contracts/setup";
 import { deriveModelOnboardingState } from "../settings/model-onboarding";
 import { BuiltInScreenStep } from "./built-in-screen-step";
-import { onOpenSetup } from "./open-setup";
+import { onOpenSetup, SETUP_DONE_KEY } from "./open-setup";
 import { SetupView } from "./setup-view";
 
-const DONE_KEY = "mahoraga.setup.done";
 const SCREEN_REFRESH_MS = 1_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 // A restart can spend ten seconds just waiting for Freefall to quit.
@@ -21,7 +20,7 @@ const MODE_DELAYS = [75, 150, 250];
 export function SetupGate({ api }: { readonly api: PiDesktopApi | undefined }) {
   const [timesAskedFor, setTimesAskedFor] = useState(0);
   useEffect(() => onOpenSetup(() => setTimesAskedFor((times) => times + 1)), []);
-  if (!api || (timesAskedFor === 0 && window.localStorage.getItem(DONE_KEY))) return null;
+  if (!api || (timesAskedFor === 0 && window.localStorage.getItem(SETUP_DONE_KEY))) return null;
   return <Setup key={timesAskedFor} api={api} askedFor={timesAskedFor > 0} />;
 }
 
@@ -168,7 +167,7 @@ function Setup({ api, askedFor }: { readonly api: PiDesktopApi; readonly askedFo
       builtInStep={api.usesBuiltInScreen ? <BuiltInScreenStep api={api} /> : null}
       onState={accept}
       onClose={(view) => {
-        window.localStorage.setItem(DONE_KEY, "1");
+        window.localStorage.setItem(SETUP_DONE_KEY, "1");
         setPhase("closed");
         if (view) {
           api.setActiveView(view).catch((error: unknown) => {

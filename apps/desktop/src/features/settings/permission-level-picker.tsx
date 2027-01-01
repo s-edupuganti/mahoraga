@@ -3,6 +3,7 @@ import { effectivePermissionLevel, type DesktopAppState } from "../../../contrac
 import type { PermissionLevel } from "../../../contracts/mahoraga";
 import { useTranslation } from "../../i18n";
 import { DriveStep } from "./drive-step";
+import { AboutScreen } from "./about-screen";
 import { levelChoices, levelNotSaved, takesSecondStep } from "./permission-levels";
 
 export type PermissionLevelState = Pick<
@@ -83,7 +84,7 @@ export function PermissionLevelPicker({
             <span>
               <span className="settings-row__title">{t(name)}</span>
               <span className="settings-row__description" id={`${id}-${level}`}>
-                {t(says)}
+                {t(says)} <AboutScreen level={level} />
               </span>
             </span>
           </label>

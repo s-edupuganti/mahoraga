@@ -356,6 +356,10 @@ export const en = {
   "settings.common.remove": "Remove",
   "settings.common.edit": "Edit",
   "settings.common.cancel": "Cancel",
+  "newDriver.what":
+    "Mahoraga now uses your screen by itself and no longer starts Freefall. For that it needs two permissions from macOS, which you allow in setup.",
+  "newDriver.atDrive":
+    "Freefall’s mode and its own questions no longer count: at Drive the agent can take over your mouse, and no step on your screen asks you first.",
   "setup.title": "Set up Mahoraga",
   "setup.intro": "A few short steps, and you can start chatting.",
   "setup.step": "Step {number}",
@@ -508,6 +512,8 @@ export const en = {
     "Also takes over your mouse and keyboard. Asks each time it recognises risky actions or changes to its own settings. It can miss actions inside scripts.",
   "permissionLevel.drive.whole":
     "Changes files, runs commands, and uses your apps, mouse and keyboard on its own. Still asks when it recognises risky actions, but can miss some inside scripts.",
+  "permissionLevel.drive.screen":
+    "No step on your screen asks at Drive: a click there can send, delete or pay at once.",
   "permissionLevel.now": "Permission level, {level}",
   "permissionLevel.applies": "A change counts from the agent’s next step, in every chat.",
   "permissionLevel.more": "More levels…",
