@@ -8,7 +8,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { MessageSentError } from "@pi-gui/session-driver";
 import { takeNameBack } from "./session-queue-file.js";
-import { plainSendError } from "./model-failure.js";
+import { failureId, plainSendError } from "./model-failure.js";
+import { newestReplyEntryId } from "./session-supervisor-utils.js";
 
 /** Where a thread ended when its model was asked last, if that was since a message was started. */
 const asked = new WeakMap<object, string | null>();
@@ -30,14 +31,14 @@ export const sentMessageExtension: ExtensionFactory = (pi) => {
 export async function sendOnce(
   session: AgentSession,
   text: string,
-  { again, ...options }: PromptOptions & { readonly again?: true | undefined },
+  { again, ...options }: PromptOptions & { readonly again?: string | undefined },
   onStarted: () => void,
   onTakenBack: (message: object) => void = () => undefined,
 ): Promise<void> {
   const { sessionManager } = session;
   let started: { readonly after: string | null } | undefined;
   let failure: { readonly error: unknown } | undefined;
-  const before = again ? await leaveUnanswered(session) : undefined;
+  const before = again === undefined ? undefined : await leaveUnanswered(session, again);
   try {
     await session.prompt(text, {
       ...options,
@@ -87,12 +88,13 @@ export async function sendOnce(
 }
 
 /**
- * Goes back to right before the thread's last message, so that the same one can take its place, and
- * answers where the thread ended. Throws if more came after that message than failed replies: no
- * answer and no step is left behind, and the model never gets the message twice. What is left stays
- * in the file, as with any other branch.
+ * Goes back to right before the message that got this failure, so that the same one can take its
+ * place, and answers where the thread ended. Throws if the thread ends in any other way, such as
+ * with a newer message or on another branch, or if more came after the message than failed replies:
+ * no answer and no step is left behind, and the model never gets the message twice. What is left
+ * stays in the file, as with any other branch.
  */
-async function leaveUnanswered(session: AgentSession): Promise<string> {
+async function leaveUnanswered(session: AgentSession, failure: string): Promise<string> {
   const { sessionManager } = session;
   const end = sessionManager.getLeafId();
   const branch = sessionManager.getBranch();
@@ -100,9 +102,12 @@ async function leaveUnanswered(session: AgentSession): Promise<string> {
     .map((entry) => entry.type === "message" && entry.message.role === "user")
     .lastIndexOf(true);
   const message = branch[at];
-  const isUnanswered = branch
-    .slice(at + 1)
-    .every(
+  const since = branch.slice(at + 1);
+  const reply = newestReplyEntryId(since);
+  const isUnanswered =
+    reply !== undefined &&
+    failureId(reply) === failure &&
+    since.every(
       (entry) =>
         entry.type !== "compaction" &&
         (entry.type !== "message" ||

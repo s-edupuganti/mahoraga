@@ -372,7 +372,8 @@ export function applyTimelineEvent(
         // One that was not sent is in the box again, and that is where this is told.
         if (code === "SEND_FAILED") break;
         const said = refusedModel && typeof details === "string" ? details : message;
-        transcript.push(failureRow(said, modelFailure));
+        const row = failureRow(said, modelFailure);
+        transcript.push({ ...row, id: event.failureId ?? row.id });
         break;
       }
       const metrics = currentMetrics;

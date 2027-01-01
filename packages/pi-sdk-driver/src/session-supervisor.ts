@@ -56,7 +56,7 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
-import { describeModelFailure } from "./model-failure.js";
+import { describeModelFailure, failureId } from "./model-failure.js";
 import { cannotGoOn, cannotKeep, cannotSaveAnew } from "./disk-errors.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession, prepareHeldFile } from "./session-opening.js";
@@ -3356,12 +3356,9 @@ export class SessionSupervisor {
         record.cancellationRequested = false;
         record.runAwaitingSettle = false;
         record.stopBeforeSettle = false;
-        this.markStoppedReply(
-          record,
-          stopped && record.session
-            ? newestReplyEntryId(record.session.sessionManager.getBranch())
-            : undefined,
-        );
+        const reply =
+          record.session && newestReplyEntryId(record.session.sessionManager.getBranch());
+        this.markStoppedReply(record, stopped ? reply : undefined);
         const runId = record.runningRunId;
         record.runningRunId = undefined;
         record.status = outcome?.status === "failed" ? "failed" : "idle";
@@ -3392,6 +3389,7 @@ export class SessionSupervisor {
                 sessionRef: record.ref,
                 timestamp,
                 error: outcome.error,
+                ...(outcome.error.modelFailure && reply ? { failureId: failureId(reply) } : {}),
               },
           record,
           runId,

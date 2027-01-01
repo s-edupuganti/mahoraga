@@ -157,10 +157,11 @@ export interface SessionMessageInput {
    */
   readonly onKept?: (forget: () => void) => void | Promise<void>;
   /**
-   * It is the thread's last message, which got no answer, and takes its own place: the model gets it
-   * once. When it could not be sent, the thread is as it was before.
+   * The failure that this message got instead of an answer, by its ID in the transcript. The message
+   * takes its own place, so the model gets it once. It is refused if the thread no longer ends with
+   * that failure. When it could not be sent, the thread is as it was before.
    */
-  readonly again?: true;
+  readonly again?: string;
 }
 
 export interface CreateSessionOptions {
@@ -303,6 +304,8 @@ export interface ExtensionCompatibilityIssue {
 export interface RunFailedEvent extends SessionEventBase {
   readonly type: "runFailed";
   readonly error: SessionErrorInfo;
+  /** The failure's ID in the transcript, if it is one of the model. */
+  readonly failureId?: string;
 }
 
 /** The model gave no answer, and pi asks it again in a moment. */

@@ -34,7 +34,12 @@ import {
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
 
-import { describeModelFailure, failureInThread, NoAccessError } from "./model-failure.js";
+import {
+  describeModelFailure,
+  failureInThread,
+  NoAccessError,
+  withoutKeys,
+} from "./model-failure.js";
 import { NOT_SAVED, resultInText } from "./session-history.js";
 import { repeatedStepIds } from "./step-ids.js";
 import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
@@ -258,7 +263,7 @@ export function extractPreview(message: unknown): string | undefined {
   }
 
   if (typeof message.stopReason === "string" && typeof message.errorMessage === "string") {
-    return truncate(message.errorMessage);
+    return truncate(withoutKeys(message.errorMessage));
   }
 
   return undefined;

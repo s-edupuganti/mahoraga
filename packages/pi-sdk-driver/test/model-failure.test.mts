@@ -21,6 +21,7 @@ const SAID: Readonly<Partial<Record<ModelFailureReason, readonly string[]>>> = {
     '400: {"code":"Client specified an invalid argument","error":"Incorrect API key provided: xa***st."}',
     '401: {"message":"Authentication Fails, Your api key: ****abcd is invalid","type":"authentication_error"}',
     '401: {"message":"No auth credentials found","code":401}',
+    '401: {"message":"API key temporarily suspended"}',
     "UnrecognizedClientException: The security token included in the request is invalid.",
   ],
   noKey: ["No API key for provider: openai", "Provider is not configured: openai"],
@@ -60,6 +61,9 @@ const SAID: Readonly<Partial<Record<ModelFailureReason, readonly string[]>>> = {
     '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}',
     '503: {"message":"The model is currently not available","code":"server_is_overloaded"}',
     "Service unavailable: try later",
+    "The engine is temporarily unavailable",
+    '503: {"message":"Temporarily out of capacity"}',
+    '400: {"message":"The model is temporarily overloaded"}',
     '502: {"message":"Provider returned error","code":502}',
     "520 status code (no body)",
     "Provider finish_reason: network_error",
@@ -106,6 +110,7 @@ const SAID: Readonly<Partial<Record<ModelFailureReason, readonly string[]>>> = {
     '403: {"message":"Your chosen model requires moderation and your input was flagged","code":403}',
   ],
   notAllowed: [
+    '403: {"message":"Account temporarily disabled"}',
     '403 {"type":"error","error":{"type":"permission_error","message":"Your API key does not have permission to use the specified resource."}}',
     '403: {"message":"Country, region, or territory not supported","code":"unsupported_country_region_territory"}',
   ],
@@ -196,6 +201,94 @@ await test("no key is left in what came back, and the rest is", () => {
     if (!/sk-proj|api key(?: provided)?: /i.test(said)) assert.equal(withoutKeys(said), said);
 });
 
+await test("no secret is left in the fields that providers and sign-ins use, however they are spelled", () => {
+  const names = [
+    "api_key",
+    "apiKey",
+    "apikey",
+    "API_KEY",
+    "OPENAI_API_KEY",
+    "openaiApiKey",
+    "x-api-key",
+    "x-goog-api-key",
+    "api-key",
+    "Ocp-Apim-Subscription-Key",
+    "key",
+    "secretKey",
+    "secret_key",
+    "aws_secret_access_key",
+    "secretAccessKey",
+    "private_key",
+    "privateKey",
+    "access_token",
+    "accessToken",
+    "access-token",
+    "refresh_token",
+    "refreshToken",
+    "REFRESH_TOKEN",
+    "refresh-token",
+    "id_token",
+    "idToken",
+    "auth_token",
+    "authToken",
+    "session_token",
+    "sessionToken",
+    "X-Amz-Security-Token",
+    "bearerToken",
+    "token",
+    "client_secret",
+    "clientSecret",
+    "secret",
+    "password",
+    "passwd",
+    "authorization",
+    "Proxy-Authorization",
+    "credential",
+    "credentials",
+    "cookie",
+    "Set-Cookie",
+    "signature",
+    "X-Amz-Signature",
+    "jwt",
+  ];
+  const secret = "my-own-secret/+==";
+  const quoted = (text: string) => JSON.stringify(text).slice(1, -1);
+  for (const name of names)
+    for (const said of [
+      `401: {"${name}":"${secret}","type":"kept"}`,
+      `401: {"${name}" : "${secret}", "type": "kept"}`,
+      `401: {"${name}":"two words, my-own-secret; \\" my-own-secret","type":"kept"}`,
+      `401: {"${name}":"Basic ${secret}","type":"kept"}`,
+      `401: {"${name}":["${secret}","${secret}"],"type":"kept"}`,
+      `401: {'${name}': '${secret}', 'type': 'kept'}`,
+      // OpenRouter hands on what it got from another provider as text in its own answer.
+      `502: {"raw":"${quoted(`{"${name}":"${secret}","type":"kept"}`)}"}`,
+      `502: {"raw":"${quoted(quoted(`{"${name}":"${secret}","type":"kept"}`))}"}`,
+      `401 kept ${name}: ${secret}`,
+      `401 kept ${name}=${secret}`,
+      `GET https://models.test/v1?type=kept&${name}=${encodeURIComponent(secret)} failed`,
+      `401 kept ${name}: Basic ${secret}`,
+      // What came back can be cut off.
+      `401: {"type":"kept","${name}":"${secret} my-own-secret`,
+    ]) {
+      const shown = withoutKeys(said);
+      assert.doesNotMatch(shown, /my-own-secret/, `${said}\n${shown}`);
+      assert.match(shown, /kept/, `${said}\n${shown}`);
+      assert.match(shown, /•••/);
+    }
+});
+
+await test("words that only look like the name of a secret are left", () => {
+  for (const said of [
+    '400: {"message":"max_tokens: 9 is too large","param":"max_tokens","total_tokens":4096}',
+    '401: {"code":"invalid_api_key","token_type":"bearer","expires_in":3600}',
+    "Requested tokens: 5000, limit: 4000",
+    "Unexpected token < in JSON at position 0",
+    '{"error":{"author":"someone","keyword":"something"}}',
+  ])
+    assert.equal(withoutKeys(said), said);
+});
+
 const REFUSED = '401: {"message":"Incorrect API key provided: sk-proj-abcDEF123456."}';
 const failing = (message: string) => async () => {
   throw new Error(message);
@@ -231,6 +324,36 @@ await test("a failure is told with its reason and without the key, live and from
   assert.match(await readFile(await file(), "utf8"), /sk-proj-abcDEF123456/);
 });
 
+await test("no secret from a provider's fields is shown, live, in the history or after a restart", async (t) => {
+  const { send, ref, hear, whenAsked, restart, driver } = await setUp(t);
+  const told: SessionDriverEvent[] = [];
+  hear((event) => void told.push(event));
+  const secrets = /made-up-(?:key|access|refresh)/;
+  whenAsked(
+    failing(
+      '401: {"apiKey":"made-up-key","access_token":"made-up-access","refreshToken":"made-up-refresh"}',
+    ),
+  );
+  assert.equal(await send("First"), "sent");
+  await until(() => told.some(({ type }) => type === "runFailed"));
+  const message = '401: {"apiKey":"•••","access_token":"•••","refreshToken":"•••"}';
+  const shown = async () => {
+    const [transcript, tree, list] = [
+      await driver().getTranscript(ref),
+      await driver().getSessionTree(ref),
+      await driver().listSessions(),
+    ];
+    const failure = transcript.at(-1);
+    assert.equal(failure?.kind === "failure" && failure.message, message);
+    assert.doesNotMatch(JSON.stringify([transcript, tree, list]), secrets);
+  };
+  await shown();
+  await restart();
+  await shown();
+  assert.doesNotMatch(JSON.stringify(await driver().openSession(ref)), secrets);
+  assert.doesNotMatch(JSON.stringify(told), secrets);
+});
+
 await test("while Pi asks again by itself this is told, and only the last try is a failure", async (t) => {
   const { send, ref, hear, session, whenAsked, driver, asked } = await setUp(t);
   session().settingsManager.applyOverrides({ retry: { maxRetries: 2, baseDelayMs: 1 } });
@@ -258,12 +381,12 @@ await test("an error of this app is not blamed on the model", async (t) => {
   const { send, ref, hear, whenAsked, driver } = await setUp(t);
   const events: SessionDriverEvent[] = [];
   hear((event) => void events.push(event));
-  whenAsked(failing("ENOSPC: no space left on device, write"));
+  whenAsked(failing("ENOSPC: no space left on device, write, token=made-up-secret"));
   await send("First");
   await until(() => events.some(({ type }) => type === "runFailed"));
   const failed = events.find((event) => event.type === "runFailed");
   assert.equal(failed?.error.modelFailure, undefined);
-  assert.equal(failed?.error.message, "ENOSPC: no space left on device, write");
+  assert.equal(failed?.error.message, "ENOSPC: no space left on device, write, token=•••");
   assert.deepEqual(
     (await driver().getTranscript(ref)).map(({ kind }) => kind),
     ["message"],

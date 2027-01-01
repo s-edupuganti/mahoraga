@@ -47,7 +47,7 @@ const REASONS: readonly (readonly [ModelFailureReason, RegExp, ...number[]])[] =
     /rate.?limit|too many requests|too many tokens|throttling|slow_down|ResourceExhausted/i,
     429,
   ],
-  ["serverFailed", /overloaded|server_busy|high demand|at capacity|busy|temporarily/i],
+  ["serverFailed", /overloaded|server_busy|high demand|at capacity|busy|temporarily unavailable/i],
   [
     "modelMissing",
     /model_not_found|no endpoints found|not_found_error.*"model: |\bmodels?\b.{0,120}\b(?:does not exist|not (?:be )?(?:found|exist|available|supported)|decommissioned|no longer available)|(?:unknown|invalid) model\b/i,
@@ -100,6 +100,24 @@ export function modelFailureReason(said: string, stop?: string): ModelFailureRea
 
 const HIDDEN = "•••";
 
+/** How the names of what opens an account end: `api_key`, `refreshToken`, `client-secret`. */
+const SECRET_NAME =
+  "(?:key|token|secret|password|passwd|passphrase|authorization|credentials?|cookie|signature|jwt)(?: provided)?";
+/** What is between the name and its value, also in JSON that is text in other JSON. */
+const IS = String.raw`\\*["')]*\s*(?:[:=]|%3[AD])\s*`;
+
+/** A value in quotes is hidden up to the same quotes, or to the end if those were cut off. */
+const QUOTED_SECRET = new RegExp(
+  String.raw`(${SECRET_NAME}${IS})(\\*["'])(?:(?!\2)(?:\\[\s\S]?|[^\\]))+(?:\2|$)`,
+  "gi",
+);
+const LISTED_SECRETS = new RegExp(String.raw`(${SECRET_NAME}${IS})\[[^\]]*(?:\]|$)`, "gi");
+const COOKIES = new RegExp(String.raw`(cookie${IS})(?!\s*[\\"'[])[^\r\n"]+`, "gi");
+const PLAIN_SECRET = new RegExp(
+  String.raw`(${SECRET_NAME}${IS})(?![\\"'[])((?:basic|bearer|digest|token|apikey)\s+)?[^\s"',;&}]{3,}[^\s"',;&}.]`,
+  "gi",
+);
+
 /** What came back can repeat the key, in full or in part. */
 export function withoutKeys(said: string): string {
   return (
@@ -107,16 +125,16 @@ export function withoutKeys(said: string): string {
       .replace(/(\/\/)[^/\s@"]+@/g, `$1${HIDDEN}@`)
       .replace(/\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/g, HIDDEN)
       .replace(
-        /\b(?:sk|pk|rk|gsk|xai|nvapi|csk|hf|fw|tgp|pplx|ghu|gho|ghp)[-_][\w*.-]{3,}[\w*-]/g,
+        /\b(?:sk|pk|rk|gsk|xai|nvapi|csk|hf|fw|tgp|pplx|gh[a-z]|github_pat|glpat|xox[a-z])[-_][\w*.-]{3,}[\w*-]/g,
         HIDDEN,
       )
       .replace(/\b(?:AIza|ya29\.|AKIA|ASIA)[\w-]{8,}/g, HIDDEN)
       .replace(/(\bbearer\s+)[^\s"',;}]+/gi, `$1${HIDDEN}`)
-      // `"api_key":"…"`, `Your api key: …`, `key provided: …`, `?key=…`, `Key Hash (Token) = …`.
-      .replace(
-        /((?:\bkey|[_ -]key|\btoken|\bsecret|\bpassword|\bauthorization)(?: provided)?["')]*\s*[:=]\s*["']?)(?!bearer\b)[^\s"',;&}]{3,}[^\s"',;&}.]/gi,
-        `$1${HIDDEN}`,
-      )
+      // `"apiKey":"…"`, `"x-api-key":["…"]`, `Your api key: …`, `?key=…`, `Key Hash (Token) = …`.
+      .replace(QUOTED_SECRET, `$1$2${HIDDEN}$2`)
+      .replace(LISTED_SECRETS, `$1[${HIDDEN}]`)
+      .replace(COOKIES, `$1${HIDDEN}`)
+      .replace(PLAIN_SECRET, `$1${HIDDEN}`)
   );
 }
 
@@ -129,16 +147,22 @@ const textIn = (value: unknown) => (typeof value === "string" ? value : undefine
 export function describeModelFailure(error: SessionErrorInfo, reply: unknown): SessionErrorInfo {
   const provider = isRecord(reply) ? textIn(reply.provider) : undefined;
   if (!isRecord(reply) || provider === undefined) return error;
-  if (error.code !== "ERROR" || OWN_ERROR.test(error.message)) return error;
+  if (error.code !== "ERROR") return error;
+  const message = withoutKeys(error.message);
+  // A provider can use the same words, so this is told without keys as well.
+  if (OWN_ERROR.test(error.message)) return { ...error, message };
   return {
     ...error,
-    message: withoutKeys(error.message),
+    message,
     modelFailure: {
       reason: modelFailureReason(error.message, textIn(reply.rawStopReason)),
       provider,
     },
   };
 }
+
+/** What a failure is called in the transcript. Part of an answer has the reply's own ID. */
+export const failureId = (replyId: string) => `failure:${replyId}`;
 
 /** The same for a reply in the thread's file. */
 export function failureInThread(
@@ -148,9 +172,8 @@ export function failureInThread(
   const [id, said] = [textIn(reply.id), textIn(reply.errorMessage)?.trim() || "Run failed"];
   if (id === undefined || reply.stopReason !== "error") return undefined;
   const { message, modelFailure } = describeModelFailure({ message: said, code: "ERROR" }, reply);
-  // Part of an answer can be there as well, and has the reply's own ID.
   return (
-    modelFailure && { kind: "failure", id: `failure:${id}`, createdAt, message, ...modelFailure }
+    modelFailure && { kind: "failure", id: failureId(id), createdAt, message, ...modelFailure }
   );
 }
 
