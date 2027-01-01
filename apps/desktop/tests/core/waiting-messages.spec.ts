@@ -238,7 +238,6 @@ test("a Stop and a restart keep the message that is being changed, and the draft
     await thread.box().fill("Draft");
     await thread.boxIsSaved("Draft");
     await thread.edit("Third");
-    // Stop is there while the box is empty.
     await thread.box().fill("");
     await thread.window().getByRole("button", { name: "Stop" }).click();
     await idle(thread.window());

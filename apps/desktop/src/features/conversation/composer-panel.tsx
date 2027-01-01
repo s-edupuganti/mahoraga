@@ -41,6 +41,7 @@ import { findRefusedModel, ModelRefusedNotice } from "./model-refused-notice";
 import { LostScreenNotice } from "./lost-screen-notice";
 import { WaitingAttachments } from "./waiting-attachments";
 import { ModelSelector } from "./model-selector";
+import { StopButton } from "./stop-button";
 import { ExtensionNotices } from "../extensions/extension-notices";
 import { ExtensionFlagsBadge } from "../threads/extension-flags-selector";
 import type { ExtensionDockModel } from "../extensions/extension-session-ui";
@@ -172,8 +173,7 @@ export function ComposerPanel({
 }: ComposerPanelProps) {
   const hasComposerInput =
     composerDraft.trim().length > 0 || attachments.length > 0 || annotations.list.length > 0;
-  const primaryActionIsStop = selectedSession.status === "running" && !hasComposerInput;
-  useShownStop(onStopShown, primaryActionIsStop || preparingTaskDraft ? stopTarget : null);
+  useShownStop(onStopShown, stopTarget);
 
   const refusedModel =
     selectedSession.status === "running" ? undefined : findRefusedModel(runtime, provider, modelId);
@@ -267,6 +267,8 @@ export function ComposerPanel({
                   <ContextMeter usage={usage} />
                 </div>
                 <div className="composer__actions">
+                  {/* First, so no other button moves, or takes its place, when a run begins or ends. */}
+                  {stopTarget ? <StopButton onStop={onStop} composerRef={composerRef} /> : null}
                   <button
                     aria-label="Attach files"
                     className="icon-button composer__attach"
@@ -276,17 +278,14 @@ export function ComposerPanel({
                     <PlusIcon />
                   </button>
                   <button
-                    aria-label={primaryActionIsStop ? "Stop run" : "Send message"}
+                    aria-label="Send message"
                     className="button button--primary button--cta-icon"
                     data-testid="send"
                     type="button"
-                    disabled={
-                      !primaryActionIsStop &&
-                      (!hasComposerInput || modelOnboarding.requiresModelSelection)
-                    }
+                    disabled={!hasComposerInput || modelOnboarding.requiresModelSelection}
                     onClick={onSubmit}
                   >
-                    {primaryActionIsStop ? <StopSquareIcon /> : <ArrowUpIcon />}
+                    <ArrowUpIcon />
                   </button>
                 </div>
               </div>

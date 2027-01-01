@@ -127,7 +127,7 @@ test("maintenance: skills, pin, thread list, worktree, queued follow-ups", async
       .click();
     await page.getByLabel("New thread prompt", { exact: true }).fill(prompt);
     await page.getByRole("button", { name: "Start thread", exact: true }).click();
-    await expect(page.getByTestId("send")).toHaveAttribute("aria-label", "Stop run", {
+    await expect(page.getByTestId("stop")).toBeVisible({
       timeout: 30_000,
     });
   };

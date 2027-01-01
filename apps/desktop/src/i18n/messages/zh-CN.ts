@@ -377,6 +377,7 @@ export const zhCN: Partial<Messages> = {
   "settings.shortcuts.send": "发送消息，运行中则排队",
   "settings.shortcuts.steer": "引导正在运行的智能体",
   "settings.shortcuts.newLine": "换行",
+  "settings.shortcuts.stop": "停止正在运行的智能体",
   "settings.shortcuts.toggleTerminal": "切换终端",
   "settings.shortcuts.newTerminalTab": "新建终端标签页",
   "settings.shortcuts.toggleReview": "切换审阅",
