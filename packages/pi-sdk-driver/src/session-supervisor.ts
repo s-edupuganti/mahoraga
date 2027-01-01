@@ -1866,6 +1866,8 @@ export class SessionSupervisor {
       await this.disposeRecordRuntimeSafely(record);
     }
 
+    // Whoever listens stops with that, so what came before has to be told first.
+    await record.eventQueue;
     try {
       await this.persistSnapshot(record);
     } finally {

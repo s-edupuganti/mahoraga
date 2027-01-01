@@ -87,6 +87,34 @@ await test("a run that was stopped is over once its last steps were told, and a 
   assert.deepEqual(await thread.listed(), ["idle"]);
 });
 
+await test("a Stop ends a run also when Pi never tells of its end", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const thread = await setUp(t);
+  const [working, telling] = [pause(t), pause(t)];
+  const heard: string[] = [];
+  thread.hear(async (event) => {
+    if (event.type !== "sessionUpdated") return;
+    heard.push(event.snapshot.status);
+    // The first is from before the run, and the second from the driver itself.
+    if (heard.length === 3) await telling.here();
+  });
+  thread.whenAsked(working.here);
+  const sent = thread.send("one");
+  await Promise.all([working.arrived, telling.arrived]);
+  const abort = t.mock.method(thread.session(), "abort", async () => {
+    throw new Error("Pi does not answer");
+  });
+  assert.equal(await thread.stop(), true);
+  assert.equal(heard.at(-1), "running");
+  telling.release();
+  await until(() => heard.at(-1) === "idle");
+  assert.deepEqual(await thread.listed(), ["idle"]);
+
+  abort.mock.restore();
+  working.release();
+  await sent;
+});
+
 await test("the next message does not wait until everything before it was told", async (t) => {
   const thread = await slowToTell(t);
   await thread.send("one");
@@ -98,6 +126,19 @@ await test("the next message does not wait until everything before it was told",
   thread.telling.release();
   await until(() => thread.heard().length === 2 * ONE_RUN.length);
   assert.deepEqual(thread.heard(), [...ONE_RUN, ...ONE_RUN]);
+  assert.deepEqual(await thread.listed(), ["idle"]);
+});
+
+await test("a thread that is closed while its last steps wait is told of them first", async (t) => {
+  const thread = await slowToTell(t);
+  await thread.send("one");
+  await thread.telling.arrived;
+  const closing = thread.close();
+  // Time for what must not happen.
+  assert.equal(await Promise.race([closing, setTimeout(300, "waits")]), "waits");
+  thread.telling.release();
+  await closing;
+  assert.deepEqual(thread.heard(), [...ONE_RUN, "closed"]);
   assert.deepEqual(await thread.listed(), ["idle"]);
 });
 
