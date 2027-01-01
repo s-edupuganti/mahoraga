@@ -115,6 +115,7 @@ function subscribeIpc<T>(channel: string, listener: (payload: T) => void): () =>
 const pendingDraftFlushHandlers = new Set<() => Promise<void>>();
 ipcRenderer.on(desktopIpc.flushPendingComposerDraft, (_event, requestId: number) => {
   // Always acknowledge, even with no handler, so main never waits out its bound needlessly.
+  // A handler rejects when its draft was not saved.
   void Promise.allSettled([...pendingDraftFlushHandlers].map((handler) => handler()))
     .then((results) => {
       const isSaved = results.every(({ status }) => status === "fulfilled");

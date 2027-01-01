@@ -1026,8 +1026,7 @@ export interface PiDesktopApi {
   updateComposerDraft(composerDraft: string, target: DraftTarget): Promise<DesktopAppState>;
   /**
    * Runs `handler` when the window is about to close or the app to quit; it should resolve
-   * once the debounced draft has been saved, and reject when it was not. Main waits a bounded
-   * time for it.
+   * once the debounced draft has been saved. Main waits a bounded time for it.
    */
   onPendingComposerDraftFlush(handler: () => Promise<void>): () => void;
   submitComposer(
