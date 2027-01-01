@@ -132,9 +132,18 @@ test("an answer that a newer one overtook, or that comes after the end, changes 
     await older;
     expect(driver.state()).toMatchObject({ status: "ready", generation: 1 });
 
+    // A thread goes on with its own answer, also while setup waits for a later one.
+    const [own, setups] = [driver.check(), driver.check()];
+    answers[2]!({ appControl: "none", screenRecording: "off" });
+    await own;
+    expect(driver.state().status).toBe("needs-permission");
+    answers[3]!(ALLOWED);
+    await setups;
+    expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
+
     const last = driver.check();
     driver.stop();
-    answers[2]!(ALLOWED);
+    answers[4]!(ALLOWED);
     await last;
     expect(driver.state()).toEqual({ status: "stopped" });
   });

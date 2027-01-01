@@ -98,7 +98,8 @@ export function createBuiltInScreenDriver(options: {
   const known: Partial<Record<BuiltInPermission, string>> = {};
   let current: BuiltInScreenState = { status: "stopped" };
   let generation = 0;
-  let checks = 0;
+  let asked = 0;
+  let answered = 0;
 
   const set = (next: BuiltInScreenState) => {
     if (JSON.stringify(next) === JSON.stringify(current)) return;
@@ -140,15 +141,17 @@ export function createBuiltInScreenDriver(options: {
     start,
     async check() {
       if (isStopped()) return NOTHING_KNOWN;
-      const check = (checks += 1);
+      const check = (asked += 1);
       const found = problem();
       if (found) {
         set(found);
         return NOTHING_KNOWN;
       }
       const seen = await permissions.readScreenPermissions().catch(() => NOTHING_KNOWN);
-      // A later check knows better, and a driver that was stopped meanwhile stays so.
-      if (check === checks && !isStopped()) learn(seen);
+      // What a later check has learned stands, and a driver that was stopped meanwhile stays so.
+      if (check < answered || isStopped()) return seen;
+      answered = check;
+      learn(seen);
       return seen;
     },
     stop() {
@@ -157,7 +160,7 @@ export function createBuiltInScreenDriver(options: {
   };
 }
 
-/** Setup reads the same state. Its rows have no place for a driver that macOS was not asked about. */
+/** Setup reads the same state. What its rows cannot say comes as the error of the read. */
 export function permissionsForSetup(
   driver: Pick<BuiltInScreenDriver, "state" | "check">,
   source: BuiltInPermissionsSource,
