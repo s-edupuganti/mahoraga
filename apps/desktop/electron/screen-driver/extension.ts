@@ -7,6 +7,7 @@ import {
   builtInScreenToolName,
 } from "../../contracts/screen-driver-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
+import { shortenScreenTools } from "../mahoraga/screen-tool-fields";
 import type { BuiltInScreenDriver, BuiltInScreenState } from "./host";
 
 const HIDDEN_TOOLS = [
@@ -20,6 +21,12 @@ const HIDDEN_TOOLS = [
   "list_sessions",
   "get_session",
   "screen_lock",
+  "health_report",
+  "check_permissions",
+  "end_session",
+  "set_agent_cursor",
+  "get_agent_cursor_state",
+  "parse_visual_regions",
 ];
 
 /** One of the driver's own tools. Its name stands for all of them until the driver runs. */
@@ -167,6 +174,7 @@ export function createBuiltInScreenExtension(
       }
       if (changed) pi.setActiveTools([...active]);
     };
+    pi.on("context_with_system", ({ messages }) => ({ messages: shortenScreenTools(messages) }));
     pi.on("before_agent_start", offer);
     pi.on("turn_end", offer);
     pi.on("session_tree", () => {

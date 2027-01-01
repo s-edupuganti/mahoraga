@@ -41,6 +41,7 @@ import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./ca
 import { needsOwnReply, RETURN_UNCONFIRMED, screenReply } from "./return-guard";
 import type { fastScreenTools } from "./screen-fast-tools";
 import { screenWorkerPrompt } from "./screen-guide";
+import { shortenScreenTools } from "./screen-tool-fields";
 
 /** What one piece of screen work may take. Time spent waiting for the person does not count. */
 const LIMITS = { steps: 40, minutes: 10, dollars: 2 } as const;
@@ -223,7 +224,8 @@ function beforeEachRequest(session: AgentSession, check: () => void): void {
   const before = agent.transformContext;
   agent.transformContext = async (messages, signal) => {
     check();
-    return keepNewestPicture((before ? await before(messages, signal) : messages) as Message[]);
+    const sent = (before ? await before(messages, signal) : messages) as Message[];
+    return shortenScreenTools(keepNewestPicture(sent));
   };
 }
 
