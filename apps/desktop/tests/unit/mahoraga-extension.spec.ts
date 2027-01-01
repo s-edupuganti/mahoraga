@@ -103,6 +103,7 @@ async function load(
     setLevel: app.setLevel,
     stops: app.stops,
     otherThread: () => load(level, tools, app),
+    endRun: () => handlers.get("agent_settled")?.({ type: "agent_settled" }, ctx(true)),
     setAnswer: (next: boolean | Promise<boolean>) => {
       answer = next;
     },
@@ -157,6 +158,11 @@ async function load(
         ctx(true),
       ),
   };
+}
+
+async function look(harness: Harness) {
+  await harness.call(screen("observe"), {}, true, "look");
+  await harness.result(screen("observe"), {}, '{"mode":"drive"}', false, "look");
 }
 
 test("an allowed call passes without a question", async () => {
@@ -1714,20 +1720,25 @@ test("a look that began before a newer mode change does not set the mode", async
   await other.call(screen("set_mode"), change);
   await other.result(screen("set_mode"), change, '{"mode": "drive"}');
   await endLook();
-  await expectModeForgotten(harness);
+  await other.say();
+  await expectModeForgotten(other);
 
+  other.setAnswer(true);
   const task = { text: "Fill the form", mode: "drive" };
   await beginLook();
   await other.call(screen("run_task"), task);
   await other.result(screen("run_task"), task, "{}");
   await endLook();
-  await expectModeForgotten(harness);
+  await other.say();
+  await expectModeForgotten(other);
 
   await beginLook();
   harness.screenIs({ status: "stopped" });
   await endLook();
-  await expectModeForgotten(harness);
+  await other.say();
+  await expectModeForgotten(other);
 
+  await other.endRun();
   await beginLook();
   await endLook();
   expect(await harness.call(screen("act"), CLICK_LINE)).toBeUndefined();
@@ -2084,9 +2095,13 @@ test("replay checks leave ordinary navigation, dense controls and separate threa
   await send(["wait 50"]);
   await send(["click 20 30", "click 40 30", "click 60 30"]);
   await send(["click 80 30", "click 100 30", "click 120 30"]);
+  await harness.endRun();
   const other = await harness.otherThread();
-  await other.call(screen("act"), { lines: ["click 120 30"] });
+  await look(other);
+  expect(await other.call(screen("act"), { lines: ["click 120 30"] })).toBeUndefined();
   expect(other.asked).toEqual([]);
+  await other.endRun();
+  await look(harness);
   expect(harness.asked).toEqual([]);
   await send(["press cmd+n"]);
   await send(["press cmd+n"]);
@@ -2288,7 +2303,9 @@ test("steering holds screen writes in this thread until Pi takes up the new mess
     expect(await harness.call(tool, {}), tool).toBeUndefined();
   }
   expect(await other.call(screen("act"), input)).toBeUndefined();
+  await other.endRun();
   await harness.say();
+  await look(harness);
   expect(await harness.call(screen("act"), input)).toBeUndefined();
   expect(harness.asked).toEqual([]);
 });

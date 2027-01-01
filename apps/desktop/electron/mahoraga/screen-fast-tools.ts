@@ -72,7 +72,7 @@ function textOf(content: Content): string {
   return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 }
 
-function replyField(content: Content, name: string): unknown {
+export function replyField(content: Content, name: string): unknown {
   try {
     const reply: unknown = JSON.parse(textOf(content));
     return typeof reply === "object" && reply !== null
