@@ -13,6 +13,7 @@ import {
   SCREEN_BAR_SIZE,
   ScreenRuns,
 } from "../../electron/windows/screen-bar";
+import { INTERRUPTED, KEYS_SENT } from "./screen-driver-results";
 
 const first = { workspaceId: "w", sessionId: "one" };
 const second = { workspaceId: "w", sessionId: "two" };
@@ -134,6 +135,29 @@ test("a built-in step that can act makes room, and one that only looks does not"
     quick.sessionEvent({ ...started(builtInScreenToolName(tool)), input } as SessionDriverEvent);
     quick.sessionEvent(finished(true, "c1", text("✅ Done.")));
     expect(quick.shown, tool).toHaveLength(acts ? 1 : 0);
+  }
+});
+
+test("a built-in step that the driver refused or broke off keeps the full window", () => {
+  const press = { tool: "press_key", args: { key: "b" } };
+  const broken = `run_steps: step 2 of 2 failed; 1 step(s) ran before it, 0 not run\n1. press_key ok: ${KEYS_SENT[0]}\n2. press_key ERROR (action): ${INTERRUPTED}`;
+  for (const [tool, input, success, reply, words] of [
+    ["click", { x: 1, y: 2 }, true, "Refused: no.", "Failed: click the point 1, 2"],
+    ["click", { x: 1, y: 2 }, true, "Partly done: no.", "Partly done: click the point 1, 2"],
+    ["run_steps", { steps: [press, press] }, false, broken, "Partly done: press “b”; press “b”"],
+  ] as const) {
+    const runs = new ScreenRuns();
+    runs.sessionEvent(started(builtInScreenToolName("click"), "c0"));
+    runs.sessionEvent(finished(true, "c0", text("✅ Done.")));
+    const [run] = runs.shown;
+    expect(run, words).toBeDefined();
+    runs.sessionEvent({
+      ...started(builtInScreenToolName(tool)),
+      input,
+    } as SessionDriverEvent);
+    runs.sessionEvent(finished(success, "c1", text(reply)));
+    expect(runs.shown, words).toEqual([]);
+    expect(run?.words).toBe(words);
   }
 });
 

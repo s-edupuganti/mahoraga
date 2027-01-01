@@ -15,6 +15,7 @@ import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createActivityLog } from "../../electron/application/activity-log";
+import { INTERRUPTED } from "./screen-driver-results";
 
 const DAY = 86_400_000;
 const sessionRef = { workspaceId: "w", sessionId: "s-1" };
@@ -166,6 +167,31 @@ test("a screen step says Freefall's mode and outcome words, but not what was typ
   expect(
     step(screen("set_mode"), { mode: "drive" }, false, text("mode unavailable on this client")),
   ).toMatch(/ok=false .*asked=drive reason=mode unavailable on this client/);
+});
+
+test("a step of the built-in driver says what it came to, but not what was typed", () => {
+  const { step } = setUp();
+  const input = { text: "hunter2" };
+  for (const [reply, success, outcome] of [
+    ["✅ typed 7 character(s) in window 9 of pid 4. Seen: hunter2.", true, "ran"],
+    ["Partly done: typed hunter2.", true, "partly"],
+    ["Refused: hunter2.", true, "failed"],
+    ["Sent, but probably had no effect: hunter2.", true, "unclear"],
+    [INTERRUPTED, false, "failed"],
+    ["MCP request timed out after 120000ms", false, "unclear"],
+  ] as const) {
+    const line = step(builtInScreenToolName("type_text"), input, success, text(reply));
+    expect(line, reply).toMatch(new RegExp(` outcome=${outcome}( |$)`));
+    expect(line).not.toContain("hunter2");
+  }
+  for (const [tool, success, reply] of [
+    ["type_text", false, userSaidNoReason("screen")],
+    ["get_window_state", true, "tree"],
+  ] as const) {
+    expect(step(builtInScreenToolName(tool), input, success, text(reply))).not.toContain(
+      "outcome=",
+    );
+  }
 });
 
 test("a permission question and its answer are written without the command it quotes", () => {

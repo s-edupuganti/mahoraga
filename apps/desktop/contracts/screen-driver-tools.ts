@@ -140,6 +140,11 @@ export function builtInScreenStepKind(tool: string, input: unknown): BuiltInScre
   ]);
 }
 
+/** Whether a tool of the driver only looks, whatever it is given. */
+export function builtInScreenLooks(tool: string): boolean {
+  return builtInScreenStepKind(tool, {}) === "observe";
+}
+
 export function builtInScreenTakeover(
   tool: string,
   input: unknown,
