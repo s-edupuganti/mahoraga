@@ -371,7 +371,10 @@ export const en = {
   "setup.folder.choose": "Choose folder",
   "setup.folder.change": "Choose a different folder",
   "setup.model.title": "Connect a model",
-  "setup.model.body": "Paste a key from your AI provider. We try it before saving it.",
+  "setup.model.body":
+    "An API key is a secret code that lets Mahoraga use your AI account. Your provider may charge for usage. Paste your key below. We test it before saving it.",
+  "setup.model.getKey": "Get a key from {name}",
+  "setup.model.openKeyPageFailed": "Couldn’t open your browser. Try opening {url} yourself.",
   "setup.model.needsFolder": "Choose a folder in step 1 first.",
   "setup.model.provider": "Provider",
   "setup.model.key": "{name} API key",
