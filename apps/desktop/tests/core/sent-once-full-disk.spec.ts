@@ -233,7 +233,7 @@ test("a message that the model has is not back in the box after a force quit", a
   }
 });
 
-test("of two messages with the same words at once, one is sent and the other stays in the box", async () => {
+test("of two messages with the same words at once, one is sent and the other waits, and each is sent once", async () => {
   test.skip(process.platform !== "darwin", "Uses a small disk image");
   const thread = await openThread();
   try {
@@ -253,22 +253,24 @@ test("of two messages with the same words at once, one is sent and the other sta
       for (const text of ["Second", "Second"])
         piApp.submitComposer({ workspaceId, sessionId }, text).catch(console.error);
     });
-    await expect
-      .poll(async () => (await getDesktopState(thread.window())).composerDraft)
-      .toBe("Second");
+    await expect(thread.window().getByTestId("queued-composer-message")).toHaveText([/Second/]);
     await expect.poll(thread.asked).toBe(2);
-    answer();
-    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
-    await idle(thread.window());
     await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
-    expect((await getDesktopState(thread.window())).composerDraft).toBe("Second");
+    expect((await getDesktopState(thread.window())).composerDraft).toBe("");
+    answer();
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 3.");
+    await idle(thread.window());
+    const all = [/First$/, /Second$/, /Second$/];
+    await expect(thread.rows()).toHaveText(all);
+    await expect(thread.window().getByTestId("queued-composer-message")).toHaveCount(0);
+    expect((await getDesktopState(thread.window())).composerDraft).toBe("");
 
     await thread.quit();
     await thread.start();
-    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
-    await expect(thread.box()).toHaveValue("Second");
-    expect(thread.asked()).toBe(2);
-    expect(thread.told()).toEqual(["First", "Second"]);
+    await expect(thread.rows()).toHaveText(all);
+    await expect(thread.box()).toHaveValue("");
+    expect(thread.asked()).toBe(3);
+    expect(thread.told()).toEqual(["First", "Second", "Second"]);
   } finally {
     await thread.close();
   }
