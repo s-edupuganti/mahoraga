@@ -13,6 +13,7 @@ import { applySnapshotIfNewer } from "../../../app/desktop-app-state";
 import type { PiDesktopApi } from "../../../../contracts/ipc";
 import { resolveRepoWorkspaceId } from "../../../../contracts/workspace-roots";
 import { useTranslation } from "../../../i18n";
+import { isWithoutGit } from "../../../lib/without-git";
 import { takeBackRequest } from "../../../ui/waiting-window";
 
 /** As long as the notices of extensions, which it stands among. */
@@ -312,6 +313,6 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
     closeForkModal,
     openForkModal,
     handleForkSubmit,
-    canUseWorktree: Boolean(rootWorkspace),
+    canUseWorktree: Boolean(rootWorkspace) && !isWithoutGit(snapshot, rootWorkspace.id),
   };
 }

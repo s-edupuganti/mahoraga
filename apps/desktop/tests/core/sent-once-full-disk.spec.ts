@@ -335,7 +335,7 @@ test("a waiting message that could not be saved is shown only where it waits, un
     await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
     expect(thread.asked()).toBe(2);
     // Also when it should go before the others: there is no turn for it to steer.
-    await waiting().getByRole("button", { name: "Steer" }).click();
+    await waiting().getByRole("button", { name: "Send now" }).click();
     // Told a second time, so the second try is over. Its row can be gone too soon to be seen.
     await expect(thread.window().getByText("SEND_FAILED")).toHaveCount(2);
     await expect(waiting()).toContainText("Third");

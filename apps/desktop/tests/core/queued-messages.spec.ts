@@ -265,11 +265,15 @@ test("delineates queued follow-ups and submitted steers in the timeline", async 
     await expect(window.getByTestId("transcript")).not.toContainText(queuedSteer.text);
     await expect(window.getByTestId("transcript")).not.toContainText(queuedFollowUp.text);
 
-    await window
+    const sendNowButton = window
       .getByTestId("queued-composer-message")
       .filter({ hasText: queuedSteer.text })
-      .getByRole("button", { name: "Steer", exact: true })
-      .click();
+      .getByRole("button", { name: "Send now", exact: true });
+    await expect(sendNowButton).toHaveAttribute(
+      "title",
+      "The agent reads it after its current step.",
+    );
+    await sendNowButton.click();
     await expect(
       window.getByTestId("queued-composer-message").filter({ hasText: queuedSteer.text }),
     ).toHaveCount(0);
