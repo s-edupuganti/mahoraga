@@ -180,10 +180,7 @@ import {
   readScheduledTasksFile,
   writeScheduledTasksFile,
 } from "../scheduled-tasks/scheduled-task-store";
-import {
-  isSessionShownNow,
-  isSessionVisibleInWindow,
-} from "../conversation/session-visibility";
+import { isSessionShownNow, isSessionVisibleInWindow } from "../conversation/session-visibility";
 
 type StateListener = (state: DesktopAppState) => void;
 type SelectedTranscriptListener = (payload: SelectedTranscriptRecord | null) => void;
@@ -3748,7 +3745,10 @@ export class DesktopAppStore {
       // What a thread held before it first worked here is no news, as in one from the terminal. What
       // comes from then on is, also when no window has shown the thread yet.
       if (status === "running" && !this.sessionState.lastViewedAtBySession.has(key)) {
-        this.sessionState.lastViewedAtBySession.set(key, knownSession?.updatedAt ?? event.timestamp);
+        this.sessionState.lastViewedAtBySession.set(
+          key,
+          knownSession?.updatedAt ?? event.timestamp,
+        );
       }
       switch (event.type) {
         case "assistantDelta":

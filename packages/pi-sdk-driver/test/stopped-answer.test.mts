@@ -333,7 +333,9 @@ await test("a step whose own steps were stopped tells it too", () => {
           isError: false,
           content: [],
           nestedCalls: {
-            calls: [{ id: "outer/1", name: "inner", arguments: {}, status: isError ? "error" : "ok" }],
+            calls: [
+              { id: "outer/1", name: "inner", arguments: {}, status: isError ? "error" : "ok" },
+            ],
           },
         },
         reply("error", [], "This operation was aborted"),

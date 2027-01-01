@@ -34,7 +34,9 @@ export function isSessionShownNow(
   isShown: (sessionRef: SessionRef) => boolean,
 ): boolean {
   const override = sessionVisibilityOverride();
-  return override ? override === "active" && isSelectedSession(state, sessionRef) : isShown(sessionRef);
+  return override
+    ? override === "active" && isSelectedSession(state, sessionRef)
+    : isShown(sessionRef);
 }
 
 export function isSessionVisibleInWindow(

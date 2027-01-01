@@ -861,6 +861,8 @@ export async function seedNamedTextSessionFixture(
           role: "user" | "assistant";
           content: string;
           timestamp: number;
+          stopReason?: "stop";
+          usage?: object;
         }): string;
         appendSessionInfo(name: string): string;
         getSessionId(): string;
@@ -884,6 +886,16 @@ export async function seedNamedTextSessionFixture(
       role: "assistant",
       content: session.assistantText,
       timestamp: nextTimestamp(),
+      // Pi reads both before it goes on with the thread.
+      stopReason: "stop",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
     });
     sessionManager.appendSessionInfo(session.title);
     return {

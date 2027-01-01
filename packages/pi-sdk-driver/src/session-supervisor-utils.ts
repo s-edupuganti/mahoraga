@@ -35,7 +35,13 @@ import {
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
 
 import { NOT_SAVED, resultInText } from "./session-history.js";
-import { isStoppedEntry, needsLine, stoppedRow, stoppedRowId, wasStopped } from "./stopped-answer.js";
+import {
+  isStoppedEntry,
+  needsLine,
+  stoppedRow,
+  stoppedRowId,
+  wasStopped,
+} from "./stopped-answer.js";
 import { repeatedStepIds } from "./step-ids.js";
 import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
 
