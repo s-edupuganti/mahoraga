@@ -95,7 +95,7 @@ test("a first launch goes from no model to a working chat", async () => {
       const settings = await readFile(join(agentDir, "settings.json"), "utf8");
       expect(JSON.parse(settings)).toMatchObject({
         defaultProvider: "openrouter",
-        defaultModel: "moonshotai/kimi-k2.6",
+        defaultModel: "moonshotai/kimi-k2.7-code",
       });
     });
 

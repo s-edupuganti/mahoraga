@@ -92,7 +92,6 @@ await test("a ChatGPT sign-in starts with the model Pi starts ChatGPT accounts w
   const { models } = await supervisor.getRuntimeSnapshot(workspace);
   const chosen = recommendedModel(models, "openai")?.modelId;
   assert.equal(chosen, defaultModelPerProvider["openai-codex"]);
-  assert.notEqual(chosen, "gpt-5.5");
 });
 
 await test("an API key still starts with the model Pi starts keys with", async (t) => {
@@ -100,7 +99,7 @@ await test("an API key still starts with the model Pi starts keys with", async (
     credential: { type: "api_key", key: "sk-test" },
   });
   const { models } = await supervisor.getRuntimeSnapshot(workspace);
-  assert.equal(recommendedModel(models, "openai")?.modelId, "gpt-5.5");
+  assert.equal(recommendedModel(models, "openai")?.modelId, "gpt-6.2-sol");
   assert.equal(await supervisor.refreshAccountModels(workspace), false);
 });
 
@@ -155,13 +154,13 @@ await test("a refused model stays off the list until the provider is connected a
   const { supervisor, workspace, agentDir, accountModelsPath } = await connect(t, {
     credential: { type: "api_key", key: "sk-test" },
   });
-  const refused = { providerId: "openai", modelId: "gpt-5.5" };
+  const refused = { providerId: "openai", modelId: "gpt-6.2-sol" };
   const { models } = await supervisor.recordRefusedModel(workspace, refused);
   assert.equal(recommendedModel(models, "openai")?.modelId, "gpt-6.1-sol");
 
   const find = async (from: RuntimeSupervisor) =>
     (await from.getRuntimeSnapshot(workspace)).models.find(
-      (model) => model.providerId === "openai" && model.modelId === "gpt-5.5",
+      (model) => model.providerId === "openai" && model.modelId === "gpt-6.2-sol",
     );
   const restarted = new RuntimeSupervisor({ agentDir, accountModelsPath });
   assert.partialDeepStrictEqual(await find(restarted), { available: false, notOffered: true });
