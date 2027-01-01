@@ -219,7 +219,10 @@ test("quitting stops all threads that work, and the run of a scheduled task is n
 
 test("quitting does not wait for a step that does not stop, and still saves the rest", async () => {
   test.setTimeout(120_000);
-  const { launch, server, workspace } = await start("quit-deaf-step", [{ tool: "deaf", args: {} }]);
+  const { launch, server, workspace } = await start("quit-deaf-step", [
+    { tool: "deaf", args: {} },
+    { text: HALF, goesOn: true },
+  ]);
   await writeProjectExtension(
     workspace,
     "deaf.ts",
@@ -234,9 +237,12 @@ test("quitting does not wait for a step that does not stop, and still saves the 
   let app = await launch("drive");
   try {
     let window = await app.firstWindow();
+    await createNamedThread(window, "Deaf thread");
+    await send(window, "Use the deaf step");
+    await expect(transcriptOf(window)).toContainText("deaf · running");
     await createNamedThread(window, THREAD);
     await send(window, "Do the work");
-    await expect(transcriptOf(window)).toContainText("deaf · running");
+    await expect(transcriptOf(window)).toContainText(HALF);
     await window.getByTestId("composer").fill("Typed right before");
 
     // The time that is left is enough for everything else, also when Cmd+Q is pressed again.
@@ -246,6 +252,8 @@ test("quitting does not wait for a step that does not stop, and still saves the 
     window = await app.firstWindow();
     await selectSession(window, THREAD);
     await expect(window.getByTestId("composer")).toHaveValue("Typed right before");
+    await expect(transcriptOf(window)).toContainText(HALF);
+    await selectSession(window, "Deaf thread");
     await expect(transcriptOf(window)).toContainText("No result was saved for this step");
   } finally {
     await app.close();
