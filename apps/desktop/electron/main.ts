@@ -322,6 +322,8 @@ function createTestExtensionContext(sessionRef: SessionRef): ExtensionToolContex
 const OPEN_FOLDER_MENU_ITEM_ID = "file.open-folder";
 const CHECK_FOR_UPDATES_MENU_ITEM_ID = "app.check-for-updates";
 const QUIT_FLUSH_TIMEOUT_MS = 5_000;
+// Part of that budget. What does not stop by then ends with the app, and the rest is still saved.
+const QUIT_STOP_TIMEOUT_MS = 2_000;
 const QUIT_LEASE_TIMEOUT_MS = 2_000;
 // Part of the quit budget above: renderers get this long to send their debounced drafts.
 const DRAFT_FLUSH_TIMEOUT_MS = 2_000;
@@ -1532,7 +1534,6 @@ app.on("will-quit", () => writeLog("app.quit"));
 
 app.on("before-quit", (event) => {
   freefallCompanion?.stop();
-  builtInScreenDriver?.stop();
   stopNotifications?.();
   stopNotifications = undefined;
   notificationManager = undefined;
@@ -1557,6 +1558,14 @@ app.on("before-quit", (event) => {
   const flush = composerDraftFlusher
     .flush(windowOwner.allWindows())
     .then(() => quittingStore.stopSending())
+    .then(() =>
+      Promise.race([
+        quittingStore.stopRuns(),
+        new Promise<void>((resolve) => setTimeout(resolve, QUIT_STOP_TIMEOUT_MS)),
+      ]),
+    )
+    // Not before: a run that loses its screen driver goes on, and asks its model what to do.
+    .finally(() => builtInScreenDriver?.stop())
     .then(() => Promise.all([quittingStore.flushPersistence(), extensionViewOwner?.dispose()]))
     .catch((error: unknown) => {
       console.error("pi-gui: persistence flush failed during quit:", error);
