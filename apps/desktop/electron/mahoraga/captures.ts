@@ -59,17 +59,24 @@ export function isScreenCapture(message: Message): message is ScreenCapture {
 /**
  * The captures whose pictures leave the conversation. The fifth live picture sends the oldest three
  * away. A script may bring several: they leave together, but never while its result is the newest.
+ * A picture that came after the newest assistant message stays, as the model has not seen it yet.
  * More messages only ever add to this list.
  */
 export function olderCaptures(messages: readonly Message[]): readonly ScreenCapture[] {
-  const captures = messages.filter(isScreenCapture);
-  const counts = captures.map(pictureCount);
+  const captures: ScreenCapture[] = [];
+  const counts: number[] = [];
+  let seen: number | undefined;
   let live = 0;
   let dropped = 0;
-  for (const [newest, count] of counts.entries()) {
-    live += count;
+  for (const message of messages) {
+    if (message.role === "assistant") seen = captures.length;
+    if (!isScreenCapture(message)) continue;
+    const mayLeave = seen ?? captures.length;
+    captures.push(message);
+    counts.push(pictureCount(message));
+    live += counts.at(-1) ?? 0;
     if (live <= MAX_LIVE_CAPTURES) continue;
-    while (dropped < newest && live > KEPT_AFTER_PRUNE) {
+    while (dropped < mayLeave && live > KEPT_AFTER_PRUNE) {
       live -= counts[dropped] ?? 0;
       dropped += 1;
     }

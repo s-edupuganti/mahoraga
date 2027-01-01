@@ -137,6 +137,37 @@ test("a script's pictures count one by one, and leave together, never before the
   ]);
 });
 
+const reply = (): Message => ({ role: "assistant", content: [] }) as unknown as Message;
+
+test("pictures the model has not seen yet stay, however many one reply brings", () => {
+  const all = looks(8);
+  const [a, b] = all;
+  const two = [reply(), a!, reply(), b!];
+  expect(olderCaptures([...two, reply(), ...all.slice(2, 5)])).toEqual([a, b]);
+  expect(olderCaptures([reply(), ...all.slice(0, 5)])).toEqual([]);
+  expect(olderCaptures([reply(), ...all.slice(0, 5), reply()])).toEqual([]);
+  expect(olderCaptures([reply(), ...all.slice(0, 5), reply(), all[5]!])).toEqual(all.slice(0, 4));
+});
+
+test("a growing conversation never brings back a picture that left", () => {
+  for (const perReply of [[1], [3], [5], [2, 3, 1], [1, 1, 4, 0, 6, 1]]) {
+    const shots = looks(24);
+    const messages: Message[] = [user("go")];
+    let before: readonly ScreenCapture[] = [];
+    for (let turn = 0; shots.length > 0; turn += 1) {
+      const unseen = shots.splice(0, perReply[turn % perReply.length]);
+      for (const message of [reply(), ...unseen]) {
+        messages.push(message);
+        const now = olderCaptures(messages);
+        expect(now.slice(0, before.length)).toEqual(before);
+        expect(now.filter((shot) => unseen.includes(shot))).toEqual([]);
+        before = now;
+      }
+    }
+    expect(before.length).toBeGreaterThan(12);
+  }
+});
+
 test("a script counts as a capture only when its pictures can only be of the screen", () => {
   const act = "mcp__freefall__freefall_act";
   const saved = { path: "/s/thread.captures/a.jpg" };
