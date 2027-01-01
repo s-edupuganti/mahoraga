@@ -15,6 +15,7 @@ interface InnerStep {
   readonly reply?: readonly string[];
   readonly isError?: boolean;
   readonly omitInput?: boolean;
+  readonly picture?: boolean;
 }
 
 const MAYBE = "May have acted in a live app";
@@ -64,7 +65,7 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
   const calls: unknown[] = [];
   for (const [
     index,
-    { tool, input = {}, reply = [], isError = false, omitInput },
+    { tool, input = {}, reply = [], isError = false, omitInput, picture },
   ] of steps.entries()) {
     const step = {
       toolCallId: `${scriptId}/${index + 1}`,
@@ -74,7 +75,10 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
     };
     await emit("tool_call", step);
     const result = {
-      content: reply.map((text) => ({ type: "text", text })),
+      content: [
+        ...(picture ? [{ type: "image", data: "", mimeType: "image/png" }] : []),
+        ...reply.map((text) => ({ type: "text", text })),
+      ],
       details: { server: "freefall" },
     };
     const changed = await emit("tool_result", { ...step, ...result, isError });
@@ -199,6 +203,7 @@ test("a built-in step keeps what its row reads, and one too long to save is left
     click(),
     click("x".repeat(40_000)),
     { ...click(), reply: ["AXUIElementPerformAction(AXPress) returned -25202."], isError: true },
+    { ...click(), picture: true },
     builtIn("run_steps", { steps, observe: {} }, reply),
   ]);
   const one = { screenElements: { "s00000001:15": { role: "button", name: "1" } } };
@@ -207,7 +212,8 @@ test("a built-in step keeps what its row reads, and one too long to save is left
     nestedOutputs: {
       "2": { content: [{ type: "text", text: click().reply?.[0] }], details: one },
       "4": { details: one },
-      "5": {
+      "5": { content: [{ type: "text", text: click().reply?.[0] }], details: one },
+      "6": {
         content: [{ type: "text", text: reply[0] }],
         details: { screenElements: { "s00000001:4": { role: "button", name: "All Clear" } } },
       },
@@ -215,7 +221,7 @@ test("a built-in step keeps what its row reads, and one too long to save is left
   });
   expect(live[2]?.[0]).toBe("Clicked the button “1”");
   expect(reopened[2]?.[0]).toBe("Screen step: click an element");
-  for (const index of [1, 3, 4]) expect(reopened[index]).toEqual(live[index]);
+  for (const index of [1, 3, 4, 5]) expect(reopened[index]).toEqual(live[index]);
 });
 
 test("two scripts running together keep their own steps", async () => {
