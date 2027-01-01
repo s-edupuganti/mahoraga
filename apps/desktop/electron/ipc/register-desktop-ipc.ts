@@ -15,6 +15,7 @@ import {
   type ChangedFilesResult,
   type CustomProviderProbeInput,
   type CustomProviderProbeResult,
+  type ThreadSearchAnswer,
 } from "../../contracts/ipc";
 import type { DesktopAppStore } from "../application/app-store";
 import type { ActivityLog } from "../application/activity-log";
@@ -238,6 +239,7 @@ export interface DesktopIpcCapabilities {
   readonly validateComposerAttachments: (
     attachments: readonly ComposerAttachment[],
   ) => readonly ComposerAttachment[];
+  readonly searchThreads: (words: string) => Promise<ThreadSearchAnswer>;
   readonly listWorkspaceFiles: (
     workspacePath: string,
     options?: { readonly force?: boolean },
@@ -253,6 +255,9 @@ export interface DesktopIpcCapabilities {
   ) => Promise<void>;
   readonly relaunchApplication: () => void;
 }
+
+/** Somebody can paste a whole document into the search. */
+const MOST_SEARCHED_SIGNS = 1_000;
 
 export interface RegisterDesktopIpcOptions {
   readonly windows: WindowOwner;
@@ -272,6 +277,11 @@ export function registerDesktopIpc({
   const handleMainFrame = mainFrameHandler(windows);
   registerReviewRequests(handleMainFrame, owners.review);
   registerExtensionViewRequests(handleMainFrame, windows, owners.extensionViews);
+  handleMainFrame(
+    desktopIpc.searchThreads,
+    (raw) => expectString(raw, "words").slice(0, MOST_SEARCHED_SIGNS),
+    capabilities.searchThreads,
+  );
   const workbench = new WorkbenchRequests(owners.workbench);
   const workbenchSenders = new WeakSet<Electron.WebContents>();
   const trackWorkbenchSender = (sender: Electron.WebContents) => {

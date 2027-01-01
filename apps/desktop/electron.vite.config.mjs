@@ -51,6 +51,10 @@ export default defineConfig(({ command }) => {
         rollupOptions: {
           input: {
             main: path.resolve(projectRoot, "electron/main.ts"),
+            "thread-search-process": path.resolve(
+              projectRoot,
+              "electron/thread-search/thread-search-process.ts",
+            ),
           },
         },
       },

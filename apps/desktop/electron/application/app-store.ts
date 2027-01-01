@@ -96,6 +96,7 @@ import {
 } from "../conversation/app-store-session-state";
 import { StreamingUiPublisher } from "../conversation/streaming-ui-publisher";
 import type { RefreshStateOptions } from "./refresh-state-options";
+import type { ThreadFile } from "../thread-search/thread-texts";
 import {
   readPersistedUiState,
   type LegacyPersistedUiState,
@@ -3162,6 +3163,14 @@ export class DesktopAppStore {
     // reloadTranscriptFromDriver re-records the baseline, so a later unchanged
     // focus is a no-op.
     await this.reloadTranscriptFromDriver(selected);
+  }
+
+  /** The files of all listed threads: the archived ones last, and before them those used last first. */
+  async threadFiles(): Promise<readonly ThreadFile[]> {
+    const { sessions } = await this.driver.listSessions();
+    return sessions.flatMap(({ sessionRef, sessionFilePath }) =>
+      sessionFilePath ? [{ ...sessionRef, file: sessionFilePath }] : [],
+    );
   }
 
   sessionFilePath(sessionRef: SessionRef): Promise<string | undefined> {

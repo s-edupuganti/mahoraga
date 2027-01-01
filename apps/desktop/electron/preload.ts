@@ -35,6 +35,7 @@ import {
   type TerminalExitEvent,
   type TerminalPanelSnapshot,
   type TerminalSize,
+  type ThreadSearchAnswer,
   type LostScreen,
   type RunTarget,
   type ScreenBarState,
@@ -663,6 +664,8 @@ contextBridge.exposeInMainWorld("piApp", {
       readonly state: DesktopAppState;
       readonly result: NavigateSessionTreeResult;
     } | null>,
+  searchThreads: (words: string) =>
+    ipcRenderer.invoke(desktopIpc.searchThreads, words) as Promise<ThreadSearchAnswer>,
   listWorkspaceFiles: (workspaceId: string, options?: { readonly force?: boolean }) =>
     ipcRenderer.invoke(desktopIpc.listWorkspaceFiles, workspaceId, options) as Promise<string[]>,
   readWorkspaceFile: (workspaceId: string, filePath: string) =>

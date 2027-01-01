@@ -11,6 +11,7 @@ import {
   protocol,
   screen,
   shell,
+  utilityProcess,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
 } from "electron";
@@ -47,6 +48,7 @@ import { performExtensionViewHostAction } from "./extensions/extension-view-acti
 import { extensionFrameDocument } from "./extensions/extension-frame-document";
 import { ReviewOwner } from "./workbench/review-owner";
 import { registerDesktopIpc } from "./ipc/register-desktop-ipc";
+import { createThreadSearch } from "./thread-search/thread-search";
 import { createFreefallCompanion, type FreefallCompanion } from "./freefall/companion";
 import { freefallInstallerFor } from "./freefall/install";
 import { createScreenSetup } from "./freefall/setup";
@@ -1469,6 +1471,14 @@ app
         readClipboardImage: readClipboardImageAttachment,
         validateComposerAttachments: (attachments) =>
           attachments.flatMap(validateComposerAttachmentPayload),
+        searchThreads: createThreadSearch({
+          threads: () => store.threadFiles(),
+          start: () =>
+            utilityProcess.fork(path.join(__dirname, "thread-search-process.js"), [], {
+              serviceName: "Mahoraga Search",
+              stdio: "ignore",
+            }),
+        }),
         listWorkspaceFiles,
         readWorkspaceFile,
         revealWorkspaceFile: async (workspacePath, filePath) => {
