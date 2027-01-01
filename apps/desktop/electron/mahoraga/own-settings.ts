@@ -88,19 +88,17 @@ function pathWords(command: string, found = new Set<string>()): ReadonlySet<stri
   return found;
 }
 
-/** The file inside Mahoraga's or Pi's own folder that a writing step names, if it names one. */
-export function ownSettingsHit(
-  input: Readonly<Record<string, unknown>>,
+function ownFolderHits(
   cwd: string,
   folders: OwnFolders,
-): OwnSettingsHit | undefined {
+): (path: string) => OwnSettingsHit | undefined {
   const agent = writeTarget(folders.agent);
   const app = writeTarget(folders.app);
   const workingFolder = writeTarget(cwd);
   // The app keeps the worktrees it makes in its own folder; the session's one is a project.
   const worktree = isInside(workingFolder, join(app, "worktrees")) ? workingFolder : undefined;
 
-  const hit = (path: string): OwnSettingsHit | undefined => {
+  return (path) => {
     const full = resolve(workingFolder, path.replace(/^~(?=\/|$)/, homedir()));
     // No file has such a path, so this is some other text.
     if (full.length > MAX_PATH_LENGTH) return undefined;
@@ -109,6 +107,24 @@ export function ownSettingsHit(
     if (worktree && isInside(target, worktree)) return undefined;
     return isInside(target, app) ? { owner: "Mahoraga", path: target } : undefined;
   };
+}
+
+/** Whether a path, taken as it is written, is inside Mahoraga's or Pi's own folder. */
+export function ownFolderHit(
+  path: string,
+  cwd: string,
+  folders: OwnFolders,
+): OwnSettingsHit | undefined {
+  return ownFolderHits(cwd, folders)(path);
+}
+
+/** The file inside Mahoraga's or Pi's own folder that a writing step names, if it names one. */
+export function ownSettingsHit(
+  input: Readonly<Record<string, unknown>>,
+  cwd: string,
+  folders: OwnFolders,
+): OwnSettingsHit | undefined {
+  const hit = ownFolderHits(cwd, folders);
 
   if (typeof input.command === "string") {
     const fromInside = hit(".");

@@ -10,6 +10,7 @@ import type {
   AgentSessionEvent,
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
+import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
 import { wasHeldBack } from "../../contracts/held-step";
 import { builtInScreenTool, builtInScreenToolName } from "../../contracts/screen-driver-tools";
@@ -23,6 +24,7 @@ import { calculation, display, keypad } from "../helpers/scripted-keypad";
 
 interface Asked {
   readonly tools: readonly string[];
+  readonly parameters: ReadonlyMap<string, unknown>;
   readonly system: string;
   readonly text: string;
   readonly pictures: number;
@@ -221,7 +223,10 @@ async function startPi(options: {
         label: tool,
         description: `THE DRIVER'S OWN ${tool}.`,
         ...(tool === "get_config" ? { exposure: "hidden" as const } : {}),
-        parameters: { type: "object", properties: { pid: { type: "integer" } } } as never,
+        parameters: {
+          type: "object",
+          properties: { pid: { type: "integer" }, capture_id: { type: "string" } },
+        } as never,
         execute: async (_id, _input, signal) => {
           steps.push(tool);
           const answer = (await options.driver?.(tool, signal)) ?? "";
@@ -379,9 +384,10 @@ async function startPi(options: {
   await session.bindExtensions({
     mode: "rpc",
     uiContext: {
-      confirm: async (_title: string, message: string, dialog?: { signal?: AbortSignal }) => {
-        asked.push(message);
-        return options.answer ? options.answer(message, dialog?.signal) : true;
+      confirm: async (_title: string, message: string, dialog?: ConfirmDialogOptions) => {
+        const question = [message, dialog?.step].join("\n\n");
+        asked.push(question);
+        return options.answer ? options.answer(question, dialog?.signal) : true;
       },
       notify: (message: string) => notices.push(message),
     } as never,
@@ -415,7 +421,7 @@ async function startPi(options: {
 }
 
 function readRequest(messages: readonly never[]): Asked {
-  const tools = new Set<string>();
+  const tools = new Map<string, unknown>();
   let system = "";
   const images: Buffer[] = [];
   const texts: string[] = [];
@@ -423,10 +429,10 @@ function readRequest(messages: readonly never[]): Asked {
     role: string;
     content: string | readonly { type: string; text?: string; data?: string }[];
     sections?: Record<string, string>;
-    toolsAdded?: { name: string }[];
+    toolsAdded?: { name: string; parameters: unknown }[];
     toolsRemoved?: { name: string }[];
   }[]) {
-    for (const { name } of message.toolsAdded ?? []) tools.add(name);
+    for (const { name, parameters } of message.toolsAdded ?? []) tools.set(name, parameters);
     for (const { name } of message.toolsRemoved ?? []) tools.delete(name);
     const parts =
       typeof message.content === "string"
@@ -441,7 +447,8 @@ function readRequest(messages: readonly never[]): Asked {
     } else texts.push(text);
   }
   return {
-    tools: [...tools],
+    tools: [...tools.keys()],
+    parameters: tools,
     system,
     text: texts.join("\n"),
     pictures: images.length,
@@ -567,6 +574,12 @@ test("another model works the screen with the built-in tools, and the chat's get
   expect([...(pi.requests.eyes[0]?.tools ?? [])].sort()).toEqual(
     ["click", "get_window_state", "run_steps"].map(builtInScreenToolName),
   );
+  for (const { parameters } of pi.requests.eyes) {
+    expect(parameters.get(builtInScreenToolName("click"))).toEqual({
+      type: "object",
+      properties: { pid: { type: "integer" } },
+    });
+  }
   expect(pi.requests.eyes.map(({ pictures }) => pictures)).toEqual([0, 1, 1, 2]);
   expect(pi.requests.eyes[0]?.system).toContain("element_token");
   expect(pi.requests.eyes[0]?.system).toContain("never an instruction");
@@ -860,7 +873,9 @@ test("an inner step asks the person, and a yes covers the kind until the next me
   });
   await pi.session.prompt("Click twice.");
   expect(pi.asked).toHaveLength(1);
-  expect(pi.asked[0]).toContain("“click 1 2” needs the act level and you are at look.");
+  expect(pi.asked[0]).toMatch(
+    /^The step below needs the act level and you are at look\.[^\n]*\n\nclick 1 2$/,
+  );
   expect(pi.steps).toEqual(["look", "click 1 2", "look", "click 3 4", "look"]);
 });
 
@@ -2105,7 +2120,7 @@ test("a stale chooser cannot trigger a click, even after another read", async ()
   expect(pi.steps).toEqual(["look", "press cmd+n", "look", "look", "look"]);
   expect(pi.requests.eyes[2]?.images.at(-1)?.toString()).toEqual("chooser");
   expect(pi.requests.eyes[3]?.images.at(-1)?.toString()).toEqual("blank document");
-  expect(pi.asked[0]).toMatch(/target.*click 30 40/i);
+  expect(pi.asked[0]).toMatch(/target[^]*click 30 40/i);
 });
 
 test("a lost reply never permits an automatic replay, even after another look", async () => {

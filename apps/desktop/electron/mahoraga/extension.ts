@@ -4,6 +4,7 @@ import type {
   ExtensionFactory,
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
+import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import type { NestedOutput } from "@pi-gui/session-driver";
 import {
   levelTooLowReason,
@@ -18,7 +19,7 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import type { ScreenNames } from "../../contracts/built-in-screen-words";
+import type { AskedStep, ScreenNames } from "../../contracts/built-in-screen-words";
 import { builtInScreenPictures, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   FREEFALL_STOPPED_NOTE,
@@ -36,7 +37,7 @@ import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures 
 import { everyTimeReason } from "./every-time";
 import { innerStepOutput, takeNestedOutputs } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
-import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
+import { ownFolderHit, ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import {
   inputBatchRefusal,
   needsOwnReply,
@@ -92,17 +93,25 @@ function actRefusal({ toolName, input }: ToolCallEvent): string | undefined {
   return undefined;
 }
 
+interface Question {
+  readonly title: string;
+  readonly message: string;
+  /** Exactly what a yes is for, shown apart from the message. */
+  readonly step?: string;
+}
+
 function describeCall(
   toolName: string,
   input: Readonly<Record<string, unknown>>,
   names: ScreenNames,
-): string {
+): Partial<AskedStep> {
   if (toolName === "bash" && typeof input.command === "string") {
-    return input.command;
+    return { step: input.command };
   }
   return (
-    screenRequestWords(toolName, input, names) ??
-    (typeof input.path === "string" ? `${toolName} ${input.path}` : toolName)
+    screenRequestWords(toolName, input, names) ?? {
+      step: typeof input.path === "string" ? `${toolName} ${input.path}` : toolName,
+    }
   );
 }
 
@@ -117,7 +126,7 @@ function pictureRefusal(
 ): string | undefined {
   if (builtInScreenTool(toolName) === undefined) return undefined;
   for (const path of builtInScreenPictures(input)) {
-    const hit = ownSettingsHit({ path }, cwd, folders);
+    const hit = ownFolderHit(path, cwd, folders);
     if (hit) {
       return notRunReason(
         "screen",
@@ -131,11 +140,12 @@ function pictureRefusal(
 function ownSettingsQuestion(
   { owner, path }: OwnSettingsHit,
   { command }: Readonly<Record<string, unknown>>,
-): readonly [title: string, message: string] {
-  return [
-    `Allow a change to ${owner}'s own settings?`,
-    `This step may change ${path}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.${typeof command === "string" ? ` The command is “${command}”.` : ""}`,
-  ];
+): Question {
+  return {
+    title: `Allow a change to ${owner}'s own settings?`,
+    message: `This step may change ${path}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
+    step: typeof command === "string" ? command : undefined,
+  };
 }
 
 function stepQuestion(
@@ -145,22 +155,24 @@ function stepQuestion(
   level: PermissionLevel,
   everyTime: string | undefined,
   names: ScreenNames,
-): readonly [title: string, message: string] {
-  const call = describeCall(toolName, input, names);
-  const words = `“${call}”`;
-  const step = builtInScreenTool(toolName) === undefined ? words : `${call} This`;
-  const covers =
-    screenToolName(toolName) === "run_task" ? "One yes covers this whole job, and" : "A yes covers";
+): Question {
+  const { words, step } = describeCall(toolName, input, names);
+  const job = screenToolName(toolName) === "run_task";
+  const said = words === undefined ? "" : `${words} `;
+  const called = toolName === "bash" ? "command" : job ? "job" : "step";
+  const subject = words === undefined ? `The ${called} below` : `${said}This`;
+  const covers = job ? "One yes covers this whole job, and" : "A yes covers";
   const steps =
     surface === "screen"
       ? `screen steps up to the ${needed} level`
       : `${surface} steps of this kind`;
-  return [
-    `Allow this ${surface} step?`,
-    everyTime
-      ? `This ${everyTime}, and Mahoraga cannot undo it: ${words}. You are asked every time, and a yes covers this one step.`
-      : `${step} needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`,
-  ];
+  return {
+    title: `Allow this ${surface} step?`,
+    message: everyTime
+      ? `${said}This ${everyTime}, and Mahoraga cannot undo it. You are asked every time, and a yes covers this one step.`
+      : `${subject} needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`,
+    step,
+  };
 }
 
 export function createMahoragaExtension(options: {
@@ -462,9 +474,13 @@ export function createMahoragaExtension(options: {
         (entry): entry is AbortSignal => entry !== undefined,
       );
       const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-      const confirm = async (title: string, message: string): Promise<boolean> => {
+      const confirm = async ({ title, message, step }: Question): Promise<boolean> => {
         const limitMs = options.answerLimitMs?.(ctx.sessionManager.getSessionId());
-        if (limitMs === undefined) return ctx.ui.confirm(title, message, { signal });
+        const dialog = (until: AbortSignal | undefined): ConfirmDialogOptions => ({
+          signal: until,
+          step,
+        });
+        if (limitMs === undefined) return ctx.ui.confirm(title, message, dialog(signal));
         // Pi's own timeout answers with a no, which would look like the person's.
         const limit = new AbortController();
         const timer = setTimeout(() => {
@@ -473,7 +489,7 @@ export function createMahoragaExtension(options: {
         }, limitMs);
         const either = signal ? AbortSignal.any([signal, limit.signal]) : limit.signal;
         try {
-          return await ctx.ui.confirm(title, message, { signal: either });
+          return await ctx.ui.confirm(title, message, dialog(either));
         } finally {
           clearTimeout(timer);
         }
@@ -505,12 +521,12 @@ export function createMahoragaExtension(options: {
           return undefined;
         }
         if (unanswered) return nobodyAnsweredReason(surface);
-        const [title, message] = ownSettings
+        const question = ownSettings
           ? ownSettingsQuestion(ownSettings, event.input)
           : stepQuestion(event, surface, needed, level, everyTime, seenNames);
         let approved: boolean;
         try {
-          approved = await confirm(title, message);
+          approved = await confirm(question);
         } catch {
           if (steer?.aborted) return SUPERSEDED_STEP;
           // A failed dialog must return an explicit block to Pi, just like a refusal.

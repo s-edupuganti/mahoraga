@@ -374,7 +374,8 @@ test("a run that goes on, a question and another window", async () => {
       await menu.choice("Look").click();
       await expect(menu.button).toHaveText("Look: asks before any change");
       release();
-      await expect(dialog).toContainText("“touch two.txt” needs the write level");
+      await expect(dialog).toContainText("The command below needs the write level");
+      await expect(dialog.locator(".extension-dialog__step code")).toHaveText("touch two.txt");
       await dialog.getByTestId("extension-dialog-cancel").click();
       await expect(transcript).toContainText("Done with one.txt and two.txt.");
       expect(existsSync(join(workspace, "two.txt"))).toBe(false);
@@ -418,7 +419,8 @@ test("a run that goes on, a question and another window", async () => {
         globalThis.window.addEventListener("focusin", (event) => event.stopPropagation(), true);
       });
       release();
-      await expect(dialog).toContainText("“touch three.txt” needs the write level");
+      await expect(dialog).toContainText("The command below needs the write level");
+      await expect(dialog.locator(".extension-dialog__step code")).toHaveText("touch three.txt");
       await expect(menu.root).toHaveCount(0);
       await there.button.click();
       await there.choice("Talk").click();
