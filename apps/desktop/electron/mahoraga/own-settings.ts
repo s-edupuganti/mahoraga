@@ -59,13 +59,17 @@ function fromUrl(path: string): string {
  * The files that a path argument can name. Pi's file tools take it as it is written, and then look for
  * a file with plain spaces. Before version 1.12 they left out an `@` at its start, as other tools may.
  */
-function toolPaths(path: string): readonly string[] {
+export function toolPaths(path: string): readonly string[] {
   return [path, path.replace(/^@/, "")]
     .map(fromUrl)
     .flatMap((written) => [
       written,
       written.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " "),
     ]);
+}
+
+export function fullPath(cwd: string, path: string): string {
+  return resolve(cwd, path.replace(/^~(?=\/|$)/, homedir()));
 }
 
 const SHELL_WORD = /(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\;|&<>(),`]+)+/g;
@@ -110,7 +114,7 @@ function ownFolderHits(
   const worktree = isInside(workingFolder, join(app, "worktrees")) ? workingFolder : undefined;
 
   return (path) => {
-    const full = resolve(workingFolder, path.replace(/^~(?=\/|$)/, homedir()));
+    const full = fullPath(workingFolder, path);
     // No file has such a path, so this is some other text.
     if (full.length > MAX_PATH_LENGTH) return undefined;
     const target = writeTarget(full);
