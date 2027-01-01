@@ -37,6 +37,7 @@ import {
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import { redact } from "../platform/run-log";
+import { NO_ANSWER } from "../screen-driver/extension";
 import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./captures";
 import { needsOwnReply, RETURN_UNCONFIRMED, screenReply } from "./return-guard";
 import type { fastScreenTools } from "./screen-fast-tools";
@@ -75,6 +76,7 @@ interface Work {
 interface Count {
   readonly outcomes: Map<ScreenOutcome, number>;
   steps: number;
+  unanswered: boolean;
   freefallStopped: boolean;
 }
 
@@ -97,6 +99,9 @@ const NO_DRIVER =
 const OTHER_CHOICES =
   'No picture went to another model. Tell the person this, and that under Settings > Models they can connect it again, pick another screen model, or choose "Same as chat". Do not use the screen another way.';
 
+const MAY_BE_DONE =
+  "Mahoraga got no answer to a step that acts, so some of the job may have been done. Have the screen checked before you hand the job over again.";
+
 const textPart = (text: string) => ({ type: "text" as const, text });
 
 function sameModel(
@@ -104,6 +109,10 @@ function sameModel(
   other: SessionModelSelection | undefined,
 ): boolean {
   return one?.provider === other?.provider && one?.modelId === other?.modelId;
+}
+
+function gotNoAnswer(content: AgentToolResult["content"]): boolean {
+  return content.some((part) => part.type === "text" && NO_ANSWER.test(part.text));
 }
 
 /** How the built-in driver's replies start when it did the step. Its refusals may carry no error. */
@@ -148,6 +157,7 @@ function builtInOutcome(
   const kind = builtInScreenStepKind(tool, input);
   if (kind === "observe" || kind === "capture") return undefined;
   if (isError && wasHeldBack(result)) return "stopped";
+  if (isError && gotNoAnswer(result.content)) return "unclear";
   const text = result.content.find((part) => part.type === "text")?.text ?? "";
   // A batch that stops says how many steps ran before the one that failed, and those stay done.
   const [, ranBefore] =
@@ -181,9 +191,9 @@ function countWords({ outcomes, steps }: Count): string {
 }
 
 /** How the work ended. The model's word counts only as far as the steps bear it out. */
-function claimedOutcome(report: string, { outcomes, steps }: Count): ScreenOutcome {
+function claimedOutcome(report: string, { outcomes, steps, unanswered }: Count): ScreenOutcome {
   const claim = /^\W*(done|partly done|not done)\b/i.exec(report)?.[1]?.toLowerCase();
-  if (claim === "not done") return "stopped";
+  if (claim === "not done") return unanswered ? "unclear" : "stopped";
   if (claim === "partly done") return "partly";
   if (claim === undefined || steps === 0 || outcomes.has("unclear")) return "unclear";
   if (outcomes.size === 0) return "ran"; // Only looked.
@@ -193,7 +203,8 @@ function claimedOutcome(report: string, { outcomes, steps }: Count): ScreenOutco
 }
 
 function cutOutcome({ outcomes }: Count): ScreenOutcome {
-  return outcomes.has("ran") || outcomes.has("partly") ? "partly" : "stopped";
+  if (outcomes.has("ran") || outcomes.has("partly")) return "partly";
+  return outcomes.has("unclear") ? "unclear" : "stopped";
 }
 
 function lastReply(session: AgentSession): { readonly text: string; readonly error?: string } {
@@ -311,7 +322,12 @@ export function createScreenWork(
         session?.abort().catch(() => undefined);
       },
     };
-    const count: Count = { outcomes: new Map(), steps: 0, freefallStopped: false };
+    const count: Count = {
+      outcomes: new Map(),
+      steps: 0,
+      unanswered: false,
+      freefallStopped: false,
+    };
 
     /** Also catches an end that came before the model's session had begun, where Pi stops nothing. */
     const checkGoesOn = () => {
@@ -366,7 +382,10 @@ export function createScreenWork(
       // Keep explicit refusals and partial results as the controller reported them.
       const held = ids.some(options.heldReturn);
       unconfirmedReturn ||= held;
-      const outcome = held && reported === "ran" ? "unclear" : reported;
+      const { status } = done.details.step;
+      const unanswered = params.lines.length > 0 && status === "error" && gotNoAnswer(done.content);
+      count.unanswered ||= unanswered;
+      const outcome = unanswered || (held && reported === "ran") ? "unclear" : reported;
       countOutcome(outcome);
       // A look or a wait works in a stopped Freefall too, so it does not tell.
       count.freefallStopped = foundFreefallStopped(freefallStepOf(made)) ?? count.freefallStopped;
@@ -396,7 +415,9 @@ export function createScreenWork(
                 params,
                 stepSignal ? { signal: stepSignal } : {},
               );
-              countOutcome(builtInOutcome(tool, params, call));
+              const outcome = builtInOutcome(tool, params, call);
+              countOutcome(outcome);
+              count.unanswered ||= call.isError && outcome === "unclear";
               await keepPictures(call.result.content);
               return { ...call.result, isError: call.isError };
             },
@@ -462,6 +483,7 @@ export function createScreenWork(
       const usage = usageOf(session);
       const seen = [
         countWords(count),
+        ...(count.unanswered ? [MAY_BE_DONE] : []),
         ...(unconfirmedReturn ? [RETURN_UNCONFIRMED] : []),
         ...(count.freefallStopped ? [FREEFALL_STOPPED_NOTE] : []),
       ];

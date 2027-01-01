@@ -29,7 +29,7 @@ const START_TOOL = builtInScreenToolName("start_session");
 const ANSWER_LIMIT_SECONDS = 120;
 
 /** What Pi says when no answer came. The words for a driver that could not start are others. */
-const NO_ANSWER = /^MCP (?:request aborted|request timed out|connection closed)/;
+export const NO_ANSWER = /^MCP (?:request aborted|request timed out|connection closed)/;
 
 const MAY_HAVE_ACTED =
   "This screen step was ended before it was done, and it may have acted. Nobody knows how far it got. The screen driver starts again with the next step. Read the window again before you go on, and do not repeat the step unseen.";
