@@ -125,9 +125,11 @@ export function ResourceEmptyState({
   readonly body: string;
 }) {
   return (
-    <div className="settings-group resource-empty">
-      <div className="resource-empty__title">{title}</div>
-      <p className="resource-empty__body">{body}</p>
+    <div className="settings-group">
+      <div className="resource-empty">
+        <div className="resource-empty__title">{title}</div>
+        <p className="resource-empty__body">{body}</p>
+      </div>
     </div>
   );
 }
