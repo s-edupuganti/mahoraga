@@ -84,7 +84,7 @@ function shortened(tools: readonly Tool[]): readonly Tool[] {
   return message?.role === "system" ? (message.toolsAdded ?? []) : [];
 }
 
-/** One message in a real Pi session whose screen driver is the peer above. */
+/** One message in a real Pi session whose screen driver is the peer above, once the thread uses it. */
 async function ask(call?: { readonly tool: string; readonly args: Record<string, unknown> }) {
   const pi = await import("@earendil-works/pi-coding-agent");
   const { createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall, getCurrentTools } =
@@ -94,7 +94,10 @@ async function ask(call?: { readonly tool: string; readonly args: Record<string,
   await mkdir(agentDir, { recursive: true });
   await mkdir(cwd);
   const requests: (readonly Tool[])[] = [];
-  const replies = call ? [fauxToolCall(builtInScreenToolName(call.tool), call.args)] : [];
+  const replies = [
+    fauxToolCall(builtInScreenToolName("start_session"), {}),
+    ...(call ? [fauxToolCall(builtInScreenToolName(call.tool), call.args)] : []),
+  ];
   const settingsManager = pi.SettingsManager.inMemory({
     packages: [],
     cacheWarming: "off",
@@ -186,9 +189,9 @@ async function ask(call?: { readonly tool: string; readonly args: Record<string,
       .poll(() => session.getActiveToolNames().filter((name) => builtInScreenTool(name)).length)
       .toBeGreaterThan(0);
     await session.prompt("Look.");
-    const result = session.messages.find((message) => message.role === "toolResult");
+    const result = session.messages.findLast((message) => message.role === "toolResult");
     const text = result?.content.find((part) => part.type === "text")?.text ?? "";
-    return { offered: requests[0] ?? [], text, isError: result?.isError };
+    return { offered: requests.at(-1) ?? [], text, isError: result?.isError };
   } finally {
     session.dispose();
   }
