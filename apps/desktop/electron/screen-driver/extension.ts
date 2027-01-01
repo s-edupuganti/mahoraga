@@ -168,9 +168,10 @@ export function createBuiltInScreenExtension(
       // Pi goes on connecting after Stop, and then sends nothing. So the connection is a new one, and
       // was not there yet at Stop.
       const neverSent = step?.waiting === true && connection() !== step.before;
+      // Without Pi's words, which count as a step that got no answer.
+      if (neverSent) return { content: [{ type: "text", text: NEVER_SENT }] };
       // First, because a row has place for the start only.
-      const text = neverSent ? NEVER_SENT : MAY_HAVE_ACTED;
-      return { content: [{ type: "text", text }, ...content] };
+      return { content: [{ type: "text", text: MAY_HAVE_ACTED }, ...content] };
     });
     // A step that was refused has no result.
     pi.on("turn_end", () => {

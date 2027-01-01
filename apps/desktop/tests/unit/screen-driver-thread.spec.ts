@@ -146,7 +146,10 @@ test("a step that Stop kept from being sent has not acted, and the next one that
   await stopInAStep();
   await stopInAStep();
 
-  for (const tool of ["click", "list_windows"]) {
+  for (const [tool, answer] of [
+    ["click", /^Stopped .+ this step was never sent\. Nothing was done on the screen\.$/],
+    ["list_windows", /^MCP request aborted/],
+  ] as const) {
     const started = driversStarted(folder).length;
     file("slow");
     const waiting = thread.use(tool);
@@ -154,9 +157,7 @@ test("a step that Stop kept from being sent has not acted, and the next one that
     const stopped = thread.session.abort();
     rmSync(join(folder, "slow"));
     await Promise.all([stopped, waiting]);
-    expect(thread.results().at(-1)).toContain("MCP request aborted");
-    expect(thread.results().at(-1)).not.toContain(MAY_HAVE_ACTED);
-    if (tool === "click") expect(thread.results().at(-1)).toContain("this step was never sent");
+    expect(thread.results().at(-1)).toMatch(answer);
     // The driver that started meanwhile is used by the next step, and that one is sent.
     expect(await stopInAStep()).toBe(started + 1);
   }
