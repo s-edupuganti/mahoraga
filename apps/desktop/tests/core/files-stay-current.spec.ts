@@ -40,6 +40,8 @@ async function makeFolder(name: string, make: (name: string) => Promise<string>)
   const folder = await make(name);
   await mkdir(join(folder, "notes"));
   await writeFile(join(folder, "notes", "old.txt"), "old words\n");
+  await mkdir(join(folder, "plans"));
+  await writeFile(join(folder, "plans", "later.txt"), "later\n");
   return folder;
 }
 
@@ -105,6 +107,7 @@ test("a new list takes nothing away: no flicker, and what is open stays open", a
     const window = await harness.firstWindow();
     await createNamedThread(window, "Calm");
     await selectSidePanel(window, "Files");
+    await tree(window).getByRole("button", { name: "plans" }).click();
     await tree(window).getByRole("button", { name: "notes" }).click();
     await file(window, "notes/old.txt").click();
     const page = window.getByTestId("file-workbench-preview");
@@ -145,6 +148,7 @@ test("a new list takes nothing away: no flicker, and what is open stays open", a
     await window.getByTestId("toggle-side-panel").click();
     await expect(file(window, "notes/old.txt")).toHaveClass(/--selected/);
     await expect(file(window, "notes/another.txt")).toBeVisible();
+    await expect(file(window, "plans/later.txt")).toBeVisible();
   } finally {
     await harness.close();
     await server.close();
