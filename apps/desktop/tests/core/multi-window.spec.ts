@@ -458,7 +458,9 @@ test("keeps sender dialog actions scoped without blocking another window", async
       if (!app) {
         throw new Error("piApp IPC bridge is unavailable");
       }
-      await app.pickComposerAttachments();
+      const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+        await app.getState();
+      await app.pickComposerAttachments({ workspaceId, sessionId });
     });
     await waitForDelayedOpenDialog(harness);
 
