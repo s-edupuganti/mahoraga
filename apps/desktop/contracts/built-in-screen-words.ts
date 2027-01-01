@@ -14,6 +14,8 @@ import { truncate } from "./tool-labels";
 export interface ScreenElement {
   readonly role: string;
   readonly name: string | undefined;
+  /** Its name cannot be told from the line it stands on, as when it goes on in the next one. */
+  readonly unreadable?: true;
 }
 
 export interface ScreenWindow {
@@ -40,17 +42,22 @@ function screenName(name: string | undefined): string {
   return truncate((name ?? "").replace(/[“”]/g, '"'), NAME_LIMIT);
 }
 
+const ROW_NAME = /^ (?:"(.*?)"(?= = | \[| \(|$)|\((.*?)\)(?= = | \[|$))/;
+/** The driver writes a description after the value, so a value it may stand behind is not one. */
+const ROW_WITHOUT_NAME = /^(?: = "(?!.*" \().*")?(?: \[|$)/;
+
 export function readElementRow(
   line: string,
 ): (ScreenElement & { readonly row: number }) | undefined {
-  const [, row, role, name, description] =
-    /^\s*- \[(\d+)\] AX(\w+)(?: "(.*?)"(?= = | \[| \(|$)| \((.*?)\)(?= = | \[|$))?/.exec(line) ??
-    [];
+  const [, row, role, rest = ""] = /^\s*- \[(\d+)\] AX(\w+)([^]*)$/.exec(line) ?? [];
   if (row === undefined || role === undefined) return undefined;
+  const [, name, description] = ROW_NAME.exec(rest) ?? [];
+  const shown = screenName(name ?? description) || undefined;
   return {
     row: Number(row),
     role: roleWords(role),
-    name: screenName(name ?? description) || undefined,
+    name: shown,
+    ...(shown || name === "" || ROW_WITHOUT_NAME.test(rest) ? {} : { unreadable: true }),
   };
 }
 
@@ -325,8 +332,9 @@ function askedAim(input: Input, names: ScreenNames, limit: number): Aim {
       : undefined;
   const point = given(x) || given(y) ? pointWords(x, y) : undefined;
   const unnamed = `an element Mahoraga cannot name${point ? `, at ${point},` : ""}`;
+  const nameless = seen?.unreadable ? " Mahoraga cannot name" : " with no name";
   return {
-    element: seen ? elementWords(seen, " with no name") : given(token) ? unnamed : undefined,
+    element: seen ? elementWords(seen, nameless) : given(token) ? unnamed : undefined,
     point,
     window: windowWords(windowId ?? seen?.windowId, pid ?? seen?.pid, names),
     app: names.app(pid),
