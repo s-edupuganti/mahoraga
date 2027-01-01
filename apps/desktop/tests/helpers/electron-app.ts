@@ -859,7 +859,7 @@ export async function seedNamedTextSessionFixture(
       create(cwd: string): {
         appendMessage(message: {
           role: "user" | "assistant";
-          content: string;
+          content: string | readonly { readonly type: "text"; readonly text: string }[];
           timestamp: number;
           stopReason?: "stop";
           usage?: object;
@@ -884,9 +884,9 @@ export async function seedNamedTextSessionFixture(
     });
     sessionManager.appendMessage({
       role: "assistant",
-      content: session.assistantText,
+      // As Pi writes it. It reads all three before it goes on with the thread.
+      content: [{ type: "text", text: session.assistantText }],
       timestamp: nextTimestamp(),
-      // Pi reads both before it goes on with the thread.
       stopReason: "stop",
       usage: {
         input: 0,

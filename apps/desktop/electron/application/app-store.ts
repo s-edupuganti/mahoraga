@@ -3775,13 +3775,23 @@ export class DesktopAppStore {
 
       const status = statusForEvent(event);
       if (status) this.sessionState.statusBySession.set(key, status);
-      // What a thread held before it first worked here is no news, as in one from the terminal. What
-      // comes from then on is, also when no window has shown the thread yet.
-      if (status === "running" && !this.sessionState.lastViewedAtBySession.has(key)) {
-        this.sessionState.lastViewedAtBySession.set(
-          key,
-          knownSession?.updatedAt ?? event.timestamp,
-        );
+      const { lastViewedAtBySession, runningSinceBySession } = this.sessionState;
+      const viewedAt = lastViewedAtBySession.get(key);
+      const runningSince = runningSinceBySession.get(key);
+      if (status === "running" && !viewedAt) {
+        // What a thread held before it first worked here is no news, as in one from the terminal.
+        // What comes from then on is, also when no window has shown the thread yet.
+        lastViewedAtBySession.set(key, knownSession?.updatedAt ?? event.timestamp);
+      } else if (
+        (event.type === "runCompleted" || event.type === "runFailed") &&
+        viewedAt &&
+        runningSince &&
+        runningSince < viewedAt &&
+        !isSessionShownNow(this.state, event.sessionRef, this.isSessionShown)
+      ) {
+        // To have seen it begin is not to have seen it. After a restart the time of an answer is when
+        // it was asked for, so the view counts from before that.
+        lastViewedAtBySession.set(key, runningSince);
       }
       switch (event.type) {
         case "assistantDelta":

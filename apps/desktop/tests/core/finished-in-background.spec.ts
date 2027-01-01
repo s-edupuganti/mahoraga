@@ -74,6 +74,17 @@ test("a thread that nobody looks at gets its mark the first time it finishes, ho
     await expect(window.getByTestId("transcript")).toContainText("Finished.");
     await hasMark(window, OTHER, "none");
     const other = await openThread(window);
+    // The sidebar shows five threads of a folder and all that are pinned, so each of these has a row.
+    await window.evaluate(
+      async (titles) => {
+        const app = globalThis.window.piApp!;
+        for (const { id: workspaceId, sessions } of (await app.getState()).workspaces)
+          for (const { id: sessionId, title } of sessions)
+            if (titles.includes(title))
+              await app.setSessionPinned({ workspaceId, sessionId }, true);
+      },
+      [OTHER, "Terminal one", "Terminal two"],
+    );
 
     const at = new Date(Date.now() + 3_600_000).toISOString();
     const runTask = async (target: Parameters<typeof makeTask>[1]) => {
@@ -124,6 +135,11 @@ test("a thread that nobody looks at gets its mark the first time it finishes, ho
         await hasMark(window, title, "running");
         if ((await openThread(window)).sessionId !== other.sessionId)
           await selectSession(window, OTHER);
+        // To have seen the beginning of an answer is not to have seen it.
+        if (title === "From the page") {
+          await selectSession(window, title);
+          await selectSession(window, OTHER);
+        }
         answer();
         await hasMark(window, title, "unseen");
       });
