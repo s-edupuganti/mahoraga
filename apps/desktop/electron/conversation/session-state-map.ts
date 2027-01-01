@@ -71,6 +71,8 @@ export class SessionStateMap {
   readonly extensionFlagsBySession = new Map<string, ExtensionFlagValues>();
   pinnedSessionOrder: string[] = [];
   readonly sessionErrorsBySession = new Map<string, string>();
+  /** When the app itself noted the error of a thread last. */
+  readonly sessionErrorTimes = new Map<string, string>();
   readonly sessionSubscriptions = new Map<string, () => void>();
   readonly activeAssistantMessageBySession = new Map<string, string>();
   readonly pendingAssistantMessageBySession = new Map<string, string>();
@@ -119,6 +121,7 @@ export class SessionStateMap {
       this.pinnedAtBySession,
       this.extensionFlagsBySession,
       this.sessionErrorsBySession,
+      this.sessionErrorTimes,
       this.sessionSubscriptions,
       this.activeAssistantMessageBySession,
       this.pendingAssistantMessageBySession,
@@ -189,6 +192,7 @@ export class SessionStateMap {
     this.extensionFlagsBySession.delete(key);
     this.pinnedSessionOrder = this.pinnedSessionOrder.filter((entry) => entry !== key);
     this.sessionErrorsBySession.delete(key);
+    this.sessionErrorTimes.delete(key);
     this.sessionCommandsBySession.delete(key);
     this.sessionUsageBySession.delete(key);
     this.lastRunOutcomeBySession.delete(key);

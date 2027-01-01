@@ -1,16 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import {
-  appendFileSync,
-  existsSync,
-  linkSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statfsSync,
-} from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import {
@@ -26,65 +15,13 @@ import {
   type DesktopHarness,
 } from "./electron-app";
 import { startScriptedOpenAiServer } from "./scripted-openai-server";
+import { smallDisk } from "./small-disk";
 
 export const THREAD = "Full disk";
 /** Markdown shows nothing of it. */
 const unseen = (bytes: number) => `\n\n[unseen]: https://example.com/${"a".repeat(bytes)}`;
 /** More than is left in the last block of a file when the disk is full. */
 export const LONG = 6_000;
-
-/** A disk of its own that can really be full. It is not shown in Finder. */
-async function smallDisk(size: string) {
-  const folder = await mkdtemp(join(tmpdir(), "full-disk-"));
-  const image = join(folder, "small.dmg");
-  const at = join(folder, "disk");
-  const hdiutil = (...args: readonly string[]) => execFileSync("/usr/bin/hdiutil", args);
-  hdiutil("create", "-quiet", "-size", size, "-fs", "HFS+", "-volname", "small", image);
-  hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
-  const filler = join(at, "filler");
-  const taken = join(at, "taken");
-  let filling: NodeJS.Timeout | undefined;
-  const fill = () => {
-    const { bavail, bsize } = statfsSync(at);
-    for (let size = bavail * bsize; size > 0; size -= bsize) {
-      try {
-        appendFileSync(filler, Buffer.alloc(size));
-        return;
-      } catch {
-        // Not all of it can be used.
-      }
-    }
-  };
-  /** The app drops this file without a new one, and the room of it would be free. */
-  const keepRoomOfWaiting = () => {
-    const sessions = join(at, "app", "agent", "sessions");
-    if (!existsSync(sessions)) return;
-    const files = readdirSync(sessions, { recursive: true }).map(String);
-    mkdirSync(taken, { recursive: true });
-    for (const [index, file] of files.filter((name) => name.endsWith(".queue")).entries())
-      linkSync(join(sessions, file), join(taken, String(index)));
-  };
-  const free = () => {
-    clearInterval(filling);
-    rmSync(filler, { force: true });
-    rmSync(taken, { recursive: true, force: true });
-  };
-  return {
-    at,
-    /** It stays full: the app writes a new file before it drops the old one, which makes room. */
-    fill: () => {
-      keepRoomOfWaiting();
-      fill();
-      filling = setInterval(fill, 10);
-    },
-    free,
-    close: () => {
-      free();
-      hdiutil("detach", "-quiet", "-force", at);
-      rmSync(image, { force: true });
-    },
-  };
-}
 
 /** A thread in which one message was answered, with everything the app saves on a small disk. */
 export async function openThread({

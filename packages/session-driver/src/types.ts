@@ -316,7 +316,10 @@ export type HostUiRequest =
       readonly kind: "confirm";
       readonly requestId: string;
       readonly title: string;
+      /** The asker's own words. With a `step`, nothing of that is in here. */
       readonly message: string;
+      /** The exact command, text, keys or script that a yes is for, shown in a place of its own. */
+      readonly step?: string;
       readonly defaultValue?: boolean;
       readonly timeoutMs?: number;
     }

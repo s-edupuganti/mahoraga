@@ -3082,6 +3082,24 @@
   white-space: break-spaces;
 }
 
+/* The step stands apart from the words above it, so that no text in it can pass for them. The sides
+ * go all the way down, for when the top of a long one is out of view. It never scrolls by itself. */
+.extension-dialog__step {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--surface-muted);
+  color: var(--text-strong);
+}
+
+.extension-dialog__step > code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 /* A box of its own for each piece of a very long text. As part of a line it adds no line end to
  * what is copied. Out of view it costs next to nothing. */
 .extension-dialog__piece {
@@ -3218,6 +3236,11 @@
   .extension-dialog__content {
     margin-inline: -8px;
     padding-inline: 8px;
+  }
+
+  .extension-dialog__step {
+    margin-top: 6px;
+    padding: 6px;
   }
 
   .extension-dialog--bounded > .extension-dialog__actions,

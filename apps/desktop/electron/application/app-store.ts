@@ -3827,9 +3827,15 @@ export class DesktopAppStore {
         this.sessionState.sessionSubscriptions.delete(key);
       }
 
+      // That a turn ended well can be heard late, when it is known already that its end is not saved.
+      const isOlderThanError =
+        event.timestamp <= (this.sessionState.sessionErrorTimes.get(key) ?? "");
       if (event.type === "runFailed") {
         this.sessionState.sessionErrorsBySession.set(key, event.error.message);
-      } else if (event.type === "runCompleted" || event.type === "sessionClosed") {
+      } else if (
+        event.type === "sessionClosed" ||
+        (event.type === "runCompleted" && !isOlderThanError)
+      ) {
         this.sessionState.sessionErrorsBySession.delete(key);
       }
 
@@ -4646,6 +4652,7 @@ export class DesktopAppStore {
   async withSessionError(sessionRef: SessionRef, error: unknown): Promise<DesktopAppState> {
     const message = describeStoreError(error);
     this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), message);
+    this.sessionState.sessionErrorTimes.set(sessionKey(sessionRef), new Date().toISOString());
     this.state = {
       ...this.state,
       lastError: this.isSelectedSession(sessionRef) ? message : this.state.lastError,

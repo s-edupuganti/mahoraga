@@ -98,6 +98,7 @@ import { currentMachineId } from "./machine-id.js";
 import {
   applyHostUiRequestToExtensionUiState,
   createEmptyExtensionUiState,
+  type ConfirmDialogOptions,
   type ExtensionUiState,
 } from "./extension-ui-state.js";
 import {
@@ -1462,6 +1463,8 @@ export class SessionSupervisor {
     record.updatedAt = nowIso();
     // A prompt that failed before a run started has no turn end to run the reload.
     this.whenIdle(record);
+    // What pi told before is still on its way, and says that the thread is running or idle.
+    await record.eventQueue;
     await this.tryPersistSnapshot(record);
     if (ended)
       await this.emit(record, {
@@ -2625,8 +2628,12 @@ export class SessionSupervisor {
                 ? response.value
                 : undefined,
         ),
-      confirm: (title, message, opts) =>
-        createDialogPromise(
+      confirm: async (title, message, opts?: ConfirmDialogOptions) => {
+        const step: unknown = opts?.step;
+        // Without it the question would not say what a yes lets run.
+        if (step !== undefined && typeof step !== "string")
+          throw new TypeError("The step of a question has to be text.");
+        return createDialogPromise(
           opts,
           false,
           (requestId) => ({
@@ -2634,6 +2641,7 @@ export class SessionSupervisor {
             requestId,
             title,
             message,
+            ...(step === undefined ? {} : { step }),
             ...(opts?.timeout ? { timeoutMs: opts.timeout } : {}),
           }),
           (response) =>
@@ -2642,7 +2650,8 @@ export class SessionSupervisor {
               : "confirmed" in response
                 ? response.confirmed
                 : false,
-        ),
+        );
+      },
       input: (title, placeholder, opts) =>
         createDialogPromise(
           opts,

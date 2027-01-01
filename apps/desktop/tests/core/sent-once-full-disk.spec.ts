@@ -49,6 +49,53 @@ for (const [what, length, end] of [
     }
   });
 
+test("what could not be saved is still said once the end of the turn is told, however slow the disk is", async () => {
+  test.skip(process.platform !== "darwin", "Uses a small disk image");
+  const thread = await openThread();
+  /** Room for the threads themselves, and for nothing else. */
+  const takeRoom = () =>
+    thread.app().electronApp.evaluate(() => {
+      const { promises } = process.getBuiltinModule("node:fs");
+      const { syncBuiltinESMExports } = process.getBuiltinModule("node:module");
+      const { open } = promises;
+      promises.open = async (path, ...how) => {
+        const isList = String(path).includes("catalogs.json");
+        // The list of threads is saved before each part of a turn is told.
+        if (isList) await new Promise((resolve) => setTimeout(resolve, 100));
+        if (isList || String(path).includes("ui-state.json"))
+          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+        return open(path, ...how);
+      };
+      syncBuiltinESMExports();
+      const giveRoom = () => {
+        promises.open = open;
+        syncBuiltinESMExports();
+      };
+      Object.assign(globalThis, { giveRoom });
+    });
+  try {
+    await thread.askFirst();
+    thread.whenAsked(async () => {
+      await takeRoom();
+      return 0;
+    });
+    await thread.box().fill("Second");
+    await thread.box().press("Enter");
+    await expect(thread.window().getByTestId("transcript")).toContainText("Answer 2.");
+    // Time for what must not happen: the end of a turn that went well takes the words away.
+    await thread.window().waitForTimeout(1_000);
+    await idle(thread.window());
+    await expect(thread.window().getByTestId("composer-error-banner")).toContainText(
+      "There is no room left on the disk",
+    );
+    await thread
+      .app()
+      .electronApp.evaluate(() => (globalThis as unknown as { giveRoom(): void }).giveRoom());
+  } finally {
+    await thread.close();
+  }
+});
+
 test("the first message of a thread is sent once, and is there later, when its answer cannot be saved", async () => {
   test.skip(process.platform !== "darwin", "Uses a small disk image");
   const thread = await openThread();

@@ -179,6 +179,7 @@ test("a permission question and its answer are written without the command it qu
         requestId,
         title,
         message: "“rm plan.txt” needs the write level",
+        step: "rm plan.txt",
       },
     });
   ask("q1", "Allow this shell step?");
