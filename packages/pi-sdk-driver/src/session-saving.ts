@@ -219,9 +219,14 @@ export function closeOthers(file: string | undefined, but?: SessionManager): voi
   }
 }
 
+/** From now on a deleted file does not come back for this thread, whatever its last run still says. */
+export function markClosed(manager: SessionManager): void {
+  closed.add(manager);
+}
+
 /** The last try for a thread that is closed. What still cannot be saved is lost. */
 export function closeSaving(manager: SessionManager): void {
-  closed.add(manager);
+  markClosed(manager);
   saveLast(manager);
 }
 

@@ -70,6 +70,7 @@ import {
   closeSaving,
   hasUnsavedEntries,
   isFileDeleted,
+  markClosed,
   saveUnsavedEntries,
   type SessionHolder,
 } from "./session-saving.js";
@@ -2209,9 +2210,12 @@ export class SessionSupervisor {
   private async disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
     const runtime = record.runtime;
     const session = record.session;
-    // Pi saves how a run ended, also one that it ends because of this. Once the lease is given back,
-    // another writer can have the file.
-    await session?.abort().catch(() => undefined);
+    if (session) {
+      markClosed(session.sessionManager);
+      // Pi saves how a run ended, also one that it ends because of this. Once the lease is given
+      // back, another writer can have the file.
+      await session.abort().catch(() => undefined);
+    }
     // Before the last try for the thread itself: what is still not in its file then waits.
     this.keepOrTell(record);
     if (session) closeSaving(session.sessionManager);
