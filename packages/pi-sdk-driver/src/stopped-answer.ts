@@ -1,7 +1,7 @@
 import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { STOPPED_ANSWER, type SessionTranscriptCustomMessage } from "@pi-gui/session-driver";
 
-/** What Node says of a request that was stopped before it was sent. */
+/** How Pi 1.4 saved a reply that was stopped before the model was asked. Threads from then have it. */
 const NEVER_SENT = "This operation was aborted";
 
 interface Reply {
@@ -9,21 +9,23 @@ interface Reply {
   readonly errorMessage?: unknown;
 }
 
-/**
- * Whether Pi ended a reply because of a Stop. It calls the reply "aborted" if the model was already
- * asked for it. During a step the Stop comes before that, and the request that follows fails.
- */
+/** Whether Pi ended a reply because of a Stop. */
 export function wasStopped({ stopReason, errorMessage }: Reply): boolean {
   return stopReason === "aborted" || (stopReason === "error" && errorMessage === NEVER_SENT);
 }
 
+const AFTER_STOP = "piGuiEndedAfterStop";
+
 /**
- * Whether a reply that was stopped needs a line that says so. A step that the Stop ended tells it in
- * its own row, so `stepFailed` is about the steps right before the reply. One that failed by itself
- * did so before the model was asked again, and then the reply is "aborted".
+ * To be called right before Pi saves the result of a step that ended after a Stop. If it failed, the
+ * step tells of the Stop in its own row. What Pi and the providers say is the same for any failure.
  */
-export const needsLine = (reply: Reply, stepFailed: boolean) =>
-  wasStopped(reply) && (reply.stopReason === "aborted" || !stepFailed);
+export function markEndedAfterStop(result: object): void {
+  Object.assign(result, { [AFTER_STOP]: true });
+}
+
+export const endedAfterStop = (result: Readonly<Record<string, unknown>>): boolean =>
+  result[AFTER_STOP] === true;
 
 /** Of the row below a reply. The reply has one of its own only if anything had been written. */
 export const stoppedRowId = (replyId: string) => `${replyId}:stopped`;

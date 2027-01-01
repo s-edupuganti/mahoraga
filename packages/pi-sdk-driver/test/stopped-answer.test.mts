@@ -15,6 +15,7 @@ import {
 import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
 import { transcriptFromMessages } from "../dist/session-supervisor-utils.js";
+import { markEndedAfterStop } from "../dist/stopped-answer.js";
 
 const LINE = "stopped here";
 
@@ -358,32 +359,44 @@ await test("an answer that ended by itself has no such line", async (t) => {
   assert.deepEqual(rowsOf(await thread.afterRestart()), ["quick success", "All of it"]);
 });
 
-await test("a step whose own steps were stopped tells it too", () => {
-  const reply = (stopReason: string, content: readonly object[], errorMessage?: string) => ({
-    role: "assistant",
-    content,
-    stopReason,
-    errorMessage,
-  });
-  const rows = (isError: boolean) =>
-    rowsOf(
+await test("what a saved step and reply say of a Stop", () => {
+  const ABORTED = "This operation was aborted";
+  const rows = (
+    step: { readonly isError?: boolean; readonly inner?: string; readonly afterStop?: boolean },
+    stopReason = "aborted",
+  ) => {
+    const result = {
+      role: "toolResult",
+      toolCallId: "outer",
+      isError: step.isError ?? false,
+      content: [],
+      ...(step.inner
+        ? {
+            nestedCalls: {
+              calls: [{ id: "outer/1", name: "inner", arguments: {}, status: step.inner }],
+            },
+          }
+        : {}),
+    };
+    if (step.afterStop) markEndedAfterStop(result);
+    const call = { type: "toolCall", id: "outer", name: "screen_do", arguments: {} };
+    return rowsOf(
       transcriptFromMessages([
         { role: "user", content: "Begin" },
-        reply("toolUse", [{ type: "toolCall", id: "outer", name: "screen_do", arguments: {} }]),
-        {
-          role: "toolResult",
-          toolCallId: "outer",
-          isError: false,
-          content: [],
-          nestedCalls: {
-            calls: [
-              { id: "outer/1", name: "inner", arguments: {}, status: isError ? "error" : "ok" },
-            ],
-          },
-        },
-        reply("error", [], "This operation was aborted"),
+        { role: "assistant", content: [call], stopReason: "toolUse" },
+        result,
+        // Providers say this too when they were already asked.
+        { role: "assistant", content: [], stopReason, errorMessage: ABORTED },
       ]),
     );
-  assert.deepEqual(rows(true), ["screen_do success", "inner error"]);
-  assert.deepEqual(rows(false), ["screen_do success", "inner success", LINE]);
+  };
+  assert.deepEqual(rows({ isError: true, afterStop: true }), ["screen_do error"]);
+  assert.deepEqual(rows({ isError: true }), ["screen_do error", LINE]);
+  assert.deepEqual(rows({ afterStop: true }), ["screen_do success", LINE]);
+  // One whose own steps were stopped tells it too.
+  const inner = (status: string) => rows({ inner: status, afterStop: true });
+  assert.deepEqual(inner("error"), ["screen_do success", "inner error"]);
+  assert.deepEqual(inner("ok"), ["screen_do success", "inner success", LINE]);
+  // A thread from Pi 1.4 is not said to have failed for a reason that nobody knows.
+  assert.deepEqual(rows({ isError: true }, "error"), ["screen_do error", LINE]);
 });

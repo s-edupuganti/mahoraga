@@ -42,9 +42,9 @@ import {
 } from "./model-failure.js";
 import { NOT_SAVED, resultInText } from "./session-history.js";
 import {
+  endedAfterStop,
   failedBeforeStop,
   isStoppedEntry,
-  needsLine,
   stoppedRow,
   stoppedRowId,
   wasStopped,
@@ -431,8 +431,8 @@ function transcriptFromSources(
   // Pi can reuse a tool ID on a later turn. The completed row, unlike its ID,
   // belongs to exactly one result and its own set of nested calls.
   const nestedCallsByParent = new Map<SessionTranscriptToolCall, readonly NestedCall[]>();
-  /** Whether one of the steps since the last message did. */
-  let stepFailed = false;
+  /** Whether a step since the last message tells of a Stop, so that the reply need not. */
+  let stepTellsOfStop = false;
 
   // Pi can use an ID again, and only the newest reply has steps that still run.
   const newestReply = sources
@@ -471,7 +471,8 @@ function transcriptFromSources(
       if (parent) {
         const calls = nestedCallsOf(message, parent.callId);
         if (calls.length) nestedCallsByParent.set(parent, calls);
-        stepFailed ||= parent.status === "error" || calls.some(({ status }) => status === "error");
+        stepTellsOfStop ||=
+          endedAfterStop(message) && [parent, ...calls].some(({ status }) => status === "error");
       }
       continue;
     }
@@ -517,10 +518,10 @@ function transcriptFromSources(
       const failure = source.leftBehind ? undefined : failureInThread(message, createdAt);
       if (failure) transcript.push(failure);
     }
-    if (role === "assistant" && needsLine(message, stepFailed)) {
+    if (role === "assistant" && wasStopped(message) && !stepTellsOfStop) {
       transcript.push(stoppedRow(stoppedRowId(id), createdAt));
     }
-    stepFailed = false;
+    stepTellsOfStop = false;
   }
 
   return transcript.flatMap((item): SessionTranscriptItem[] =>

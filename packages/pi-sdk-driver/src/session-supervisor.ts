@@ -158,7 +158,7 @@ import {
   type PiModelInfo,
 } from "./npm-package-fallback.js";
 import { sendOnce, sentMessageExtension, unansweredMessage } from "./sent-message.js";
-import { noteStop, stoppedRowIdOf } from "./stopped-answer.js";
+import { markEndedAfterStop, noteStop, stoppedRowIdOf } from "./stopped-answer.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 
@@ -3188,6 +3188,13 @@ export class SessionSupervisor {
           // Pi saves it once this returns.
           const own = oursIn(event.message);
           if (own) nameInThread(event.message, own.id);
+        }
+        if (
+          event.type === "message_end" &&
+          event.message.role === "toolResult" &&
+          record.session?.agent.signal?.aborted
+        ) {
+          markEndedAfterStop(event.message);
         }
         if (event.type === "message_start" && event.message.role === "user") {
           // The first one of a turn that a message of ours starts is that message. Until pi has that
