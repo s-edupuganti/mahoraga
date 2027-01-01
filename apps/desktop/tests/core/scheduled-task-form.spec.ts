@@ -349,6 +349,53 @@ test("what was written for another folder is gone once it is saved for a thread"
   await expect(field("title")).toHaveValue("");
 });
 
+test("saving an open task changes only the fields edited here", async () => {
+  await open();
+  await createNamedThread(window, "Destination");
+  const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+    await getDesktopState(window);
+  await makeTask("Report");
+  const { id } = (await tasks())[0]!;
+  await openTask("Report");
+  await field("title").fill("Renamed");
+
+  // Stand in for the agent editing the same task while the form stays open.
+  const elsewhere = {
+    instruction: "Read the new notes",
+    target: { kind: "existing-thread", workspaceId, sessionId },
+    schedule: { kind: "interval", everyMs: 90_000 },
+    status: "paused",
+  } as const;
+  await window.evaluate(
+    ({ id, elsewhere }) => globalThis.window.piApp!.updateScheduledTask(id, elsewhere),
+    { id, elsewhere },
+  );
+  expect((await tasks())[0]).toMatchObject(elsewhere);
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks())[0]).toMatchObject({ ...elsewhere, title: "Renamed" });
+
+  // A successful rename must not come back as an unsaved edit over a later title.
+  await window.evaluate(
+    (id) => globalThis.window.piApp!.updateScheduledTask(id, { title: "Later" }),
+    id,
+  );
+  await openTask("Later");
+  await expect(field("title")).toHaveValue("Later");
+  await field("instruction").fill("Read both sets of notes");
+  await field("interval").fill("15");
+  await form().getByRole("radio", { name: "New thread for this task" }).check();
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks())[0]).toMatchObject({
+    title: "Later",
+    instruction: "Read both sets of notes",
+    target: { kind: "new-thread", workspaceId },
+    schedule: { kind: "interval", everyMs: 900_000 },
+    status: "paused",
+  });
+});
+
 test("changes that are saved as they are on a changed task do not come back", async () => {
   await open();
   await makeTask("First");
