@@ -7,6 +7,7 @@ import type {
   SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import { MessageSentError } from "@pi-gui/session-driver";
+import { plainSendError } from "./model-failure.js";
 import { takeNameBack } from "./session-queue-file.js";
 
 /** Where a thread ended when its model was asked last, if that was since a message was started. */
@@ -29,13 +30,14 @@ export const sentMessageExtension: ExtensionFactory = (pi) => {
 export async function sendOnce(
   session: AgentSession,
   text: string,
-  options: PromptOptions,
+  { again, ...options }: PromptOptions & { readonly again?: true | undefined },
   onStarted: () => void,
   onTakenBack: (message: object) => void = () => undefined,
 ): Promise<void> {
   const { sessionManager } = session;
   let started: { readonly after: string | null } | undefined;
   let failure: { readonly error: unknown } | undefined;
+  const before = again ? await leaveUnanswered(session) : undefined;
   try {
     await session.prompt(text, {
       ...options,
@@ -72,7 +74,48 @@ export async function sendOnce(
         error: new Error(errorMessage ?? "The message could not be saved, so it was not sent."),
       };
   }
-  if (failure) throw isSent ? new MessageSentError(failure.error) : failure.error;
+  const isBack = before !== undefined && !isSent;
+  if (isBack) returnTo(session, before);
+  if (lost || isBack) endHere(sessionManager);
+  if (failure) {
+    throw isSent
+      ? new MessageSentError(failure.error)
+      : plainSendError(failure.error, session.modelRuntime);
+  }
+}
+
+/**
+ * Goes back to right before the thread's last message, so that the same one can take its place, and
+ * answers where the thread ended. Throws if more came after that message than failed replies: no
+ * answer and no step is left behind, and the model never gets the message twice. What is left stays
+ * in the file, as with any other branch.
+ */
+async function leaveUnanswered(session: AgentSession): Promise<string> {
+  const { sessionManager } = session;
+  const end = sessionManager.getLeafId();
+  const branch = sessionManager.getBranch();
+  const at = branch
+    .map((entry) => entry.type === "message" && entry.message.role === "user")
+    .lastIndexOf(true);
+  const message = branch[at];
+  const isUnanswered = branch
+    .slice(at + 1)
+    .every(
+      (entry) =>
+        entry.type !== "compaction" &&
+        (entry.type !== "message" ||
+          (entry.message.role === "assistant" && entry.message.stopReason === "error") ||
+          entry.message.role === "system"),
+    );
+  if (!end || !message || !isUnanswered || (await session.navigateTree(message.id)).cancelled) {
+    throw new Error("This message cannot be sent again in its place. Write it once more.");
+  }
+  return end;
+}
+
+function returnTo(session: AgentSession, entry: string | null): void {
+  goTo(session.sessionManager, entry);
+  session.agent.state.messages = session.sessionManager.buildSessionProjection().messages;
 }
 
 /** Pi keeps a message that it could not save, and would send it along with the next one. */
@@ -84,10 +127,8 @@ async function takeBack(session: AgentSession, message: string): Promise<void> {
   });
   // An extension can forbid that, but this is no choice of a person that it could be about.
   if (sessionManager.getBranch().some(({ id }) => id === message)) {
-    goTo(sessionManager, parent);
-    session.agent.state.messages = sessionManager.buildSessionProjection().messages;
+    returnTo(session, parent);
   }
-  endHere(sessionManager);
 }
 
 function goTo(manager: SessionManager, entry: string | null): void {
