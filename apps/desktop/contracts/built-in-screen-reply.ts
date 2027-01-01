@@ -67,6 +67,7 @@ function readStep(tool: string, said: string, isError: boolean): BuiltInStep {
     if (REFUSED.test(said)) return "refused";
     if (isError) {
       if (REFUSED_BY_ERROR.test(said)) return "refused";
+      if (builtInScreenLooks(tool)) return "failed";
       const error = said.replace(FOREGROUND_RETRY, "");
       return MAY_HAVE_ACTED.some((sentence) => sentence.test(error)) ? "unclear" : "failed";
     }

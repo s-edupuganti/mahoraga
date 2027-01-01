@@ -218,6 +218,16 @@ test("a look inside a batch went through when its line says ok, and the batch is
   expect(batch(lost, steps, true)?.came).toBe("partly");
 });
 
+test("a look that broke off did not act, whatever its error says", () => {
+  for (const sentence of Object.values(MAY_HAVE_ACTED).flat()) {
+    const text = broken(1, 2, `1. get_window_state ERROR (action): ${sentence}`);
+    expect(batch(text, [look, key], true), sentence).toEqual({
+      came: "failed",
+      steps: [{ came: "failed", said: sentence }],
+    });
+  }
+});
+
 test("the look a batch ends with is not one of its steps, and a failed one undoes nothing", () => {
   const one = `run_steps: 1/1 steps ok\n1. press_key ok: ${FIRST_KEY}`;
   const seen = `${one}\nobservation: no change since s0000002a (below)`;
