@@ -48,6 +48,7 @@ import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
+import { screenHelperServers } from "./screen-helper-servers";
 import { createScreenNames } from "./screen-names";
 import type { StoppedScreen } from "./stopped-screen";
 import {
@@ -172,6 +173,8 @@ export function createMahoragaExtension(options: {
   readonly answerLimitMs?: (sessionId: string) => number | undefined;
   /** Lets the person give the screen to another model than the chat's. */
   readonly screenModel?: ScreenModel;
+  /** Mahoraga's own screen helper, which no server in `mcp.json` may start. */
+  readonly screenHelper?: string;
 }): ExtensionFactory {
   // Unknown from the moment it may have changed until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
@@ -187,6 +190,7 @@ export function createMahoragaExtension(options: {
   return (pi) => {
     const fast = fastScreenTools(pi);
     const seenNames = createScreenNames();
+    const helperServers = screenHelperServers(options.screenHelper);
     let returns = returnGuard();
     const screenWork =
       options.screenModel &&
@@ -221,6 +225,7 @@ export function createMahoragaExtension(options: {
     // takes up the new message. Keep the hold local to this thread and request.
     let screenRequest = new AbortController();
     let pendingSteers = 0;
+    pi.on("session_start", (_event, ctx) => helperServers.read(options.ownFolders.agent, ctx));
     pi.on("input", ({ streamingBehavior }, ctx) => {
       // The desktop serializes inputs and clears Pi's queue before rebuilding
       // it after edits. This event precedes insertion, including for follow-ups.
@@ -359,7 +364,9 @@ export function createMahoragaExtension(options: {
       innerOutputs.clear();
     });
     pi.on("tool_call", async (event, ctx) => {
-      const refusal = screenWork?.refusal(event, ctx);
+      const refusal =
+        helperServers.refusal(event.toolName, () => pi.getAllTools()) ??
+        screenWork?.refusal(event, ctx);
       if (refusal) return { block: true, reason: refusal };
       const work = screenWork?.of(event);
       const { surface, kind } = classifyToolCall(event.toolName, event.input, screenMode);
