@@ -41,7 +41,8 @@ export function useScreenControl(wanted: boolean): boolean {
       const finish = (answer: boolean | undefined) => {
         looking = false;
         if (!live) return;
-        setWorks(answer === true);
+        // A yes from before the last change is none. What is shown stays until the next answer.
+        if (answer !== true || !lookAgain) setWorks(answer === true);
         if (lookAgain) {
           lookAgain = false;
           look();
@@ -62,6 +63,8 @@ export function useScreenControl(wanted: boolean): boolean {
     look();
     return () => {
       live = false;
+      // Nobody looks from here on, so it is not known any more.
+      setWorks(false);
       window.clearTimeout(timer);
       for (const stop of stopListening) stop?.();
     };

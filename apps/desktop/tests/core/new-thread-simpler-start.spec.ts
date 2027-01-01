@@ -279,6 +279,18 @@ test("a chosen Worktree asks for a new choice when its folder has lost its Git",
       await expect(parts.chosen).toHaveText("Worktree");
     });
 
+    await test.step("while the page stays open and the app reads its folders again", async () => {
+      const readFolders = () =>
+        window.evaluate(async () => void (await globalThis.window.piApp!.syncCurrentWorkspace()));
+      await loseGit();
+      await readFolders();
+      await expectQuestion();
+      await getGitBack();
+      await readFolders();
+      await expectNoQuestion();
+      await expect(parts.chosen).toHaveText("Worktree");
+    });
+
     await test.step("another folder without Git is a plain start, and this one asks again", async () => {
       await parts.folder.selectOption({ label: "papers" });
       await expectNoQuestion();
@@ -557,6 +569,90 @@ test("with the driver inside Mahoraga the screen is an example once macOS allows
     await answer({ appControl: "none", screenRecording: "on" });
     await comeBack(harness);
     await expect(examples).toHaveText([ASK, FILES, COMMAND]);
+  } finally {
+    await harness.close();
+  }
+});
+
+const ALLOWED: BuiltInPermissions = { appControl: "all_apps", screenRecording: "on" };
+const FORBIDDEN: BuiltInPermissions = { appControl: "none", screenRecording: "on" };
+
+/** From now on what macOS allows is known only when the test says it, one question at a time. */
+async function holdPermissions({ electronApp }: DesktopHarness) {
+  const held = await electronApp.evaluateHandle(({ ipcMain }, channel) => {
+    const questions: ((answer: BuiltInPermissions) => void)[] = [];
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, () => new Promise((resolve) => questions.push(resolve)));
+    return questions;
+  }, desktopIpc.readBuiltInPermissions);
+  return {
+    asked: () => held.evaluate((questions) => questions.length),
+    answer: (at: number, said: BuiltInPermissions) =>
+      held.evaluate((questions, [at, said]) => questions[at]!(said), [at, said] as const),
+  };
+}
+
+/** Until the page has shown whatever it had been told before. */
+const drawn = (window: Page) =>
+  window.evaluate(async () => {
+    await globalThis.window.piApp!.getState();
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+
+test("the screen is no example again before it is known that it still works", async () => {
+  test.setTimeout(90_000);
+  const open = await mac([await makeWorkspace("papers")], {
+    MAHORAGA_SCREEN_DRIVER: "builtin",
+    MAHORAGA_SCREEN_HELPER_PATH: process.execPath,
+  });
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    const { examples, box } = partsOf(window);
+    const { asked, answer } = await holdPermissions(harness);
+    await openNewThread(window);
+    await expect.poll(asked).toBe(1);
+    await answer(0, ALLOWED);
+    await expect(examples).toHaveText([ASK, FILES, COMMAND, SCREEN]);
+
+    await test.step("not when the box is empty again", async () => {
+      await box.fill("x");
+      await expect(examples).toHaveCount(0);
+      await box.fill("");
+      await expect.poll(asked).toBe(2);
+      await drawn(window);
+      await expect(examples).toHaveText([ASK, FILES, COMMAND]);
+      await answer(1, FORBIDDEN);
+      await drawn(window);
+      await expect(examples).toHaveText([ASK, FILES, COMMAND]);
+    });
+
+    await test.step("not by an answer from before something changed", async () => {
+      await comeBack(harness);
+      await expect.poll(asked).toBe(3);
+      await comeBack(harness);
+      await drawn(window);
+      await answer(2, ALLOWED);
+      await expect.poll(asked).toBe(4);
+      await drawn(window);
+      await expect(examples).toHaveText([ASK, FILES, COMMAND]);
+      await answer(3, ALLOWED);
+      await expect(examples).toHaveText([ASK, FILES, COMMAND, SCREEN]);
+    });
+
+    await test.step("and an old answer that says no counts at once", async () => {
+      await comeBack(harness);
+      await expect.poll(asked).toBe(5);
+      // It does not blink each time that the person comes back.
+      await drawn(window);
+      await expect(examples).toHaveCount(4);
+      await comeBack(harness);
+      await drawn(window);
+      await answer(4, FORBIDDEN);
+      await expect.poll(asked).toBe(6);
+      await expect(examples).toHaveText([ASK, FILES, COMMAND]);
+      await answer(5, FORBIDDEN);
+    });
   } finally {
     await harness.close();
   }
