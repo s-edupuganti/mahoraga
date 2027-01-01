@@ -563,7 +563,6 @@ test("a tool that starts the driver itself, as screen_work does, has the others 
   });
 });
 
-/** A thread with Mahoraga's own part too, and the guide that the model had with each reply. */
 async function openGuidedThread() {
   const { getCurrentSystemMessage } = await import("@earendil-works/pi-ai");
   const guides: (string | undefined)[] = [];
