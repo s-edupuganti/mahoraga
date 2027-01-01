@@ -37,6 +37,7 @@ const filesOf = (sessionId: string) => ({
 });
 
 test.beforeAll(() => {
+  const loadedBefore = new Set(Object.keys(require.cache));
   const stubs = {
     electron: {
       ipcMain: {
@@ -47,14 +48,14 @@ test.beforeAll(() => {
     // It can only be imported, and none of these actions use it.
     "@pi-gui/extension-ui/browser": {},
   };
-  const paths = Object.entries(stubs).map(([name, exports]) => {
-    const path = require.resolve(name);
-    require.cache[path] = { exports } as NodeJS.Module;
-    return path;
-  });
+  for (const [name, exports] of Object.entries(stubs)) {
+    require.cache[require.resolve(name)] = { exports } as NodeJS.Module;
+  }
   const { registerDesktopIpc } =
     require("../../electron/ipc/register-desktop-ipc") as typeof import("../../electron/ipc/register-desktop-ipc");
-  for (const path of paths) delete require.cache[path];
+  for (const path of Object.keys(require.cache)) {
+    if (!loadedBefore.has(path)) delete require.cache[path];
+  }
 
   const act = (_window: unknown, action: () => Promise<unknown>) => action();
   registerDesktopIpc({
@@ -111,6 +112,13 @@ for (const [what, action, args] of [
     expect(await press(desktopIpc[action], shown, ...args)).toEqual([[action, shown, ...args]]);
   });
 }
+
+test("nothing that was loaded over the stand-ins stays for a later test file", () => {
+  const left = Object.keys(require.cache).filter(
+    (path) => path.includes("/electron/ipc/") || path.includes("extension-ui"),
+  );
+  expect(left).toEqual([]);
+});
 
 test("a picked file is for the thread that the page showed, and counts with the files there", async () => {
   expect(await press(desktopIpc.pickComposerAttachments, shown)).toEqual([
