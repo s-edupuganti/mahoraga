@@ -74,6 +74,7 @@ function box(on: {
       loadedTranscriptKeys: new Set(),
       boxChangesBySession: changes,
       messagesOnTheirWay: new Set(),
+      rowsOnTheirWay: new Set(),
       sessionCommandsBySession: new Map([
         [key, ["terminal", "broken"].map((name) => ({ name, source: "extension" }))],
       ]),
@@ -107,6 +108,7 @@ function box(on: {
     runtimeForWorkspace: () => undefined,
     sessionFromState: () => ({ status: on.status ?? "idle", title: "", updatedAt: "" }),
     ensureSessionReady: async () => on.opening?.(),
+    newsShown: async () => undefined,
     persistComposerAttachments: async (_key: string, all: readonly ComposerAttachment[]) => {
       saved.push(ids(all));
       kept.push(drafts.get(key) || ids(all).length > 0 ? "box saved" : "empty box saved");

@@ -1087,7 +1087,8 @@ async function sendShown(
   try {
     await store.driver.sendUserMessage(sessionRef, message);
   } finally {
-    void store.newsShown(sessionRef).then(() => rowsOnTheirWay.delete(row));
+    const forget = () => rowsOnTheirWay.delete(row);
+    store.newsShown(sessionRef).then(forget, forget);
   }
 }
 

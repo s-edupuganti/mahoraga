@@ -370,7 +370,12 @@ await test("an open question of an extension is not thrown away", async (t) => {
   const answers: unknown[] = [];
   const thread = await openThread(t, (pi) => {
     pi.on("session_start", (_event, { ui }) => {
-      ask = () => void ui.confirm("Really?", "").then((answer) => answers.push(answer));
+      ask = () => {
+        ui.confirm("Really?", "").then(
+          (answer) => answers.push(answer),
+          () => undefined,
+        );
+      };
     });
   });
   const question = new Promise<HostUiRequest>((resolve) =>
@@ -486,7 +491,12 @@ await test("a question that comes while the thread is opened again can be answer
   const answers: unknown[] = [];
   const thread = await openThread(t, (pi) => {
     pi.on("session_start", (_event, { ui }) => {
-      ask = () => void ui.confirm("Really?", "").then((answer) => answers.push(answer));
+      ask = () => {
+        ui.confirm("Really?", "").then(
+          (answer) => answers.push(answer),
+          () => undefined,
+        );
+      };
     });
   });
   const question = new Promise<HostUiRequest>((resolve) =>
