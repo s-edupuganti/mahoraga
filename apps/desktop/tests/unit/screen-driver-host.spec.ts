@@ -1,35 +1,148 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  NOTHING_KNOWN,
+  type BuiltInPermissions,
+  type BuiltInPermissionsSource,
+} from "../../contracts/built-in-permissions";
+import {
   builtInScreenHelperPath,
   createBuiltInScreenDriver,
+  permissionsForSetup,
 } from "../../electron/screen-driver/host";
 
-function withHelper(run: (helperPath: string) => void): void {
+const ALLOWED: BuiltInPermissions = { appControl: "all_apps", screenRecording: "on" };
+
+/** A driver on a Mac whose permissions the test decides. Each read is counted. */
+function driverOf(helperPath: string | undefined, macOS = "26.0") {
+  const mac = { says: (): Promise<BuiltInPermissions> => Promise.resolve(ALLOWED), reads: 0 };
+  const source: BuiltInPermissionsSource = {
+    readScreenPermissions: () => {
+      mac.reads += 1;
+      return mac.says();
+    },
+    askFor: () => Promise.reject(new Error("not in this test")),
+    openSettingsFor: () => Promise.reject(new Error("not in this test")),
+  };
+  const driver = createBuiltInScreenDriver({ helperPath, macOS, permissions: source });
+  return { driver, mac, setup: permissionsForSetup(driver, source) };
+}
+
+async function withHelper(run: (helperPath: string) => void | Promise<void>): Promise<void> {
   const folder = mkdtempSync(join(tmpdir(), "screen-helper-"));
   const helperPath = join(folder, "mahoraga-screen");
   writeFileSync(helperPath, "");
   try {
-    run(helperPath);
+    await run(helperPath);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
 }
 
-test("without a path, or with no file there, the driver is not installed", () => {
+test("without a path, or with no file there, the driver is not installed, and setup says so", async () => {
   for (const helperPath of [undefined, "", join(tmpdir(), "nowhere", "mahoraga-screen")]) {
-    const driver = createBuiltInScreenDriver({ helperPath });
+    const { driver, mac, setup } = driverOf(helperPath);
     expect(driver.state()).toEqual({ status: "stopped" });
     driver.start();
     expect(driver.state()).toEqual({ status: "not-installed" });
+    await expect(setup.readScreenPermissions()).rejects.toThrow(
+      /^The screen driver is missing from this copy of Mahoraga\. Install Mahoraga again\.$/,
+    );
+    expect(mac.reads).toBe(0);
   }
 });
 
-test("a helper on disk is ready to be started with mcp and nothing else", () => {
-  withHelper((helperPath) => {
-    const driver = createBuiltInScreenDriver({ helperPath });
+test("on a macOS older than the one in the helper's Info.plist it says so, and starts nothing", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "screen-helper-"));
+  const helperPath = join(folder, "MacOS", "mahoraga-screen");
+  mkdirSync(join(folder, "MacOS"));
+  writeFileSync(helperPath, "");
+  writeFileSync(
+    join(folder, "Info.plist"),
+    "<dict>\n  <key>LSMinimumSystemVersion</key>\n  <string>15.4</string>\n</dict>\n",
+  );
+  try {
+    for (const old of ["14.7.1", "15.3.2"]) {
+      const { driver, mac, setup } = driverOf(helperPath, old);
+      driver.start();
+      expect(driver.state(), old).toEqual({ status: "macos-too-old", needs: "15.4" });
+      await expect(setup.readScreenPermissions()).rejects.toThrow(
+        /^The screen driver needs macOS 15\.4 or later\. Update macOS in System Settings\.$/,
+      );
+      // The helper would refuse there, for a reason that leads nowhere.
+      expect(mac.reads).toBe(0);
+    }
+    for (const enough of ["15.4", "15.4.1", "15.10", "26.0"]) {
+      const { driver, setup } = driverOf(helperPath, enough);
+      driver.start();
+      expect(driver.state().status, enough).toBe("ready");
+      expect(await setup.readScreenPermissions()).toEqual(ALLOWED);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("a check decides the state, and no answer takes nothing away", async () => {
+  await withHelper(async (helperPath) => {
+    const { driver, mac, setup } = driverOf(helperPath);
+    const after = async (says: BuiltInPermissions) => {
+      mac.says = () => Promise.resolve(says);
+      // What Setup reads is the same check.
+      expect(await setup.readScreenPermissions()).toEqual(says);
+      return driver.state();
+    };
+    expect(await driver.check()).toEqual(NOTHING_KNOWN);
+    expect(mac.reads).toBe(0);
+    driver.start();
+    const first = { status: "ready", generation: 1 };
+    expect(await after(NOTHING_KNOWN)).toMatchObject(first);
+    expect(await after(ALLOWED)).toMatchObject(first);
+    expect(await after(NOTHING_KNOWN)).toMatchObject(first);
+    expect(await after(ALLOWED)).toMatchObject(first);
+    expect(await after({ ...NOTHING_KNOWN, refused: "a reason" })).toEqual({ status: "refused" });
+    expect(await after(ALLOWED)).toMatchObject({ status: "ready", generation: 2 });
+    expect(await after({ appControl: "none", screenRecording: "off" })).toEqual({
+      status: "needs-permission",
+      missing: ["screenRecording", "appControl"],
+    });
+    expect(await after({ appControl: "per_app", screenRecording: "on" })).toMatchObject({
+      status: "ready",
+      generation: 3,
+    });
+    expect(await after(ALLOWED)).toMatchObject({ status: "ready", generation: 4 });
+    mac.says = () => Promise.reject(new Error("The helper is gone."));
+    expect(await driver.check()).toEqual(NOTHING_KNOWN);
+    expect(driver.state()).toMatchObject({ status: "ready", generation: 4 });
+  });
+});
+
+test("an answer that a newer one overtook, or that comes after the end, changes nothing", async () => {
+  await withHelper(async (helperPath) => {
+    const { driver, mac } = driverOf(helperPath);
+    const answers: ((says: BuiltInPermissions) => void)[] = [];
+    mac.says = () => new Promise((resolve) => answers.push(resolve));
+    driver.start();
+    const [older, newer] = [driver.check(), driver.check()];
+    answers[1]!(ALLOWED);
+    await newer;
+    answers[0]!({ appControl: "none", screenRecording: "off" });
+    await older;
+    expect(driver.state()).toMatchObject({ status: "ready", generation: 1 });
+
+    const last = driver.check();
+    driver.stop();
+    answers[2]!(ALLOWED);
+    await last;
+    expect(driver.state()).toEqual({ status: "stopped" });
+  });
+});
+
+test("a helper on disk is ready to be started with mcp and nothing else", async () => {
+  await withHelper((helperPath) => {
+    const { driver } = driverOf(helperPath);
     driver.start();
     expect(driver.state()).toEqual({
       status: "ready",
@@ -39,9 +152,9 @@ test("a helper on disk is ready to be started with mcp and nothing else", () => 
   });
 });
 
-test("each start is a new generation, and listeners hear every change until they leave", () => {
-  withHelper((helperPath) => {
-    const driver = createBuiltInScreenDriver({ helperPath });
+test("each start is a new generation, and listeners hear every change until they leave", async () => {
+  await withHelper((helperPath) => {
+    const { driver } = driverOf(helperPath);
     const seen: string[] = [];
     const leave = driver.subscribe((state) => seen.push(state.status));
     driver.start();

@@ -61,11 +61,16 @@ for (;;) {
 }
 `;
 
+export const REFUSED_BECAUSE = "a stand-in for the helper's own reason";
+
 /** Does what the real helper does for the driver: it goes on reading, and ends both on a cancel. */
 const HELPER = `#!${process.execPath}
 const { spawn } = require("node:child_process");
 const { existsSync } = require("node:fs");
-if (existsSync(FOLDER + "/refuse") || process.argv[2] !== "mcp") process.exit(77);
+if (existsSync(FOLDER + "/refuse") || process.argv[2] !== "mcp") {
+  console.error("mahoraga-screen: refused, because ${REFUSED_BECAUSE}");
+  process.exit(77);
+}
 const driver = spawn(FOLDER + "/driver", [], { stdio: ["pipe", "inherit", "inherit"] });
 driver.on("exit", (code) => process.exit(code ?? 1));
 require("node:readline")

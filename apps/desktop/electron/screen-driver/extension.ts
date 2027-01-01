@@ -1,4 +1,9 @@
-import type { ExtensionFactory, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionFactory,
+  ExtensionUIContext,
+  ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import type { BuiltInPermissions } from "../../contracts/built-in-permissions";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
   BUILT_IN_SCREEN_SERVER_NAME,
@@ -8,7 +13,7 @@ import {
 } from "../../contracts/screen-driver-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import { shortenScreenTools } from "../mahoraga/screen-tool-fields";
-import type { BuiltInScreenDriver, BuiltInScreenState } from "./host";
+import { whyNotReady, type BuiltInScreenDriver, type BuiltInScreenState } from "./host";
 
 const HIDDEN_TOOLS = [
   "set_config",
@@ -38,11 +43,43 @@ const ANSWER_LIMIT_SECONDS = 120;
 /** What Pi says when no answer came. The words for a driver that could not start are others. */
 export const NO_ANSWER = /^MCP (?:request aborted|request timed out|connection closed)/;
 
+/** What Pi says when it could not start the helper again for a step. Then it sent nothing. */
+const NOT_CONNECTED = `MCP server "${BUILT_IN_SCREEN_SERVER_NAME}" failed to connect`;
+
+/** A driver that went away or got stuck, for example while the Mac slept. */
+const LOST_DRIVER = [
+  { said: "MCP connection closed", means: "The screen driver stopped in the middle of this step" },
+  {
+    said: "MCP request timed out",
+    means: "The screen driver did not answer, so this step was ended",
+  },
+];
+const ENDED = "This screen step was ended before it was done";
+
 const MAY_HAVE_ACTED =
-  "This screen step was ended before it was done, and it may have acted. Nobody knows how far it got. The screen driver starts again with the next step. Read the window again before you go on, and do not repeat the step unseen.";
+  ", and it may have acted. Nobody knows how far it got. The screen driver starts again with the next step. Read the window again before you go on, and do not repeat the step unseen.";
+
+const ONLY_LOOKED =
+  ". It only looked, so nothing was done on the screen. The screen driver starts again with the next step.";
+
+const MAY_BE_HELD =
+  "A mouse button or a key may still be held down, because macOS no longer lets Mahoraga control apps. Click once, and press ⌘, ⌥, ⌃ and ⇧ once.";
 
 const NEVER_SENT =
   "Stopped while the screen driver was starting again, so this step was never sent. Nothing was done on the screen.";
+
+const notStarted = (state: BuiltInScreenState) =>
+  `${whyNotReady(state) ?? "The screen driver did not start. Try again, or quit Mahoraga and open it again."} Nothing was done on the screen. Tell the person, and do not replace the tools with scripts or commands.`;
+
+const orStopped = (done: Promise<unknown>, signal: AbortSignal | undefined) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) resolve();
+    signal?.addEventListener("abort", () => resolve(), { once: true });
+    done.then(
+      () => resolve(),
+      () => resolve(),
+    );
+  });
 
 /** Numbers the starts of a thread. Pi keeps a server whose settings are the same. */
 const START_NUMBER = "MAHORAGA_SCREEN_START";
@@ -54,7 +91,7 @@ const START_NUMBER = "MAHORAGA_SCREEN_START";
  * for the next step.
  */
 export function createBuiltInScreenExtension(
-  driver: Pick<BuiltInScreenDriver, "state" | "subscribe">,
+  driver: Pick<BuiltInScreenDriver, "state" | "subscribe" | "check">,
   level: () => PermissionLevel,
 ): ExtensionFactory {
   return (pi) => {
@@ -62,19 +99,26 @@ export function createBuiltInScreenExtension(
     let used = false;
     let registered: number | undefined;
     let starts = 0;
+    /** Until Pi has connected after the latest start, or could not. */
+    let connecting = Promise.resolve();
     let settled: (() => void) | undefined;
     /** Pi's servers right after the latest start, in the words in which Pi tells of that change. */
     let change = "";
     const apply = (state: BuiltInScreenState) => {
-      const ready = state.status === "ready";
-      if (ready !== offered) {
-        offered = ready;
-        pi.registerTool({ ...startTool, exposure: ready ? "direct" : "hidden" });
+      // Also while it cannot start: calling it is how the thread learns why.
+      const offer = state.status !== "stopped";
+      if (offer !== offered) {
+        offered = offer;
+        pi.registerTool({ ...startTool, exposure: offer ? "direct" : "hidden" });
       }
-      if (ready && used) {
-        if (state.generation === registered) return;
+      if (!offer || !used) {
+        if (registered === undefined) return;
+        registered = undefined;
+        pi.unregisterMcpServer(BUILT_IN_SCREEN_SERVER_NAME);
+      } else if (state.status === "ready" && state.generation !== registered) {
         registered = state.generation;
         starts += 1;
+        if (!settled) connecting = new Promise((resolve) => (settled = resolve));
         pi.registerMcpServer(BUILT_IN_SCREEN_SERVER_NAME, {
           command: state.mcp.command,
           args: [...state.mcp.args],
@@ -85,10 +129,8 @@ export function createBuiltInScreenExtension(
           timeout: ANSWER_LIMIT_SECONDS,
         });
         change = JSON.stringify(pi.getMcpServers());
-      } else if (registered !== undefined) {
-        registered = undefined;
-        pi.unregisterMcpServer(BUILT_IN_SCREEN_SERVER_NAME);
       }
+      // A thread that has the driver's tools keeps them while it cannot work. Each step says why then.
     };
     const hasDriverTools = () =>
       pi
@@ -98,21 +140,17 @@ export function createBuiltInScreenExtension(
             name !== START_TOOL && exposure === "direct" && builtInScreenTool(name) !== undefined,
         );
     const start = async (signal: AbortSignal | undefined): Promise<void> => {
-      const over = new Promise<void>((resolve) => {
-        settled = resolve;
-        signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
-      used = true;
+      await orStopped(driver.check(), signal);
+      used = !signal?.aborted;
       apply(driver.state());
-      if (registered !== undefined && !signal?.aborted) await over;
-      settled = undefined;
+      await orStopped(connecting, signal);
       if (!signal?.aborted && hasDriverTools()) return;
       used = false;
       apply(driver.state());
       throw new Error(
         signal?.aborted
           ? "Stopped before the screen tools were there. Nothing was done on the screen."
-          : "The screen driver did not start, so there are no screen tools. Nothing was done on the screen. Tell the person, and do not replace the tools with scripts or commands.",
+          : notStarted(driver.state()),
       );
     };
     let starting: Promise<void> | undefined;
@@ -141,37 +179,70 @@ export function createBuiltInScreenExtension(
     // Pi connects in its own handler, which comes first. After that the tools are there, or never.
     // A change of another server is told while ours still connects.
     pi.on("mcp_servers_change", ({ servers }) => {
-      if (JSON.stringify(servers) === change) settled?.();
+      if (JSON.stringify(servers) !== change) return;
+      settled?.();
+      settled = undefined;
     });
+    // The helper lets go of what the driver pressed, and cannot while macOS keeps it from apps.
+    const tellIfHeld = (ui: ExtensionUIContext) => {
+      const tell = ({ appControl }: BuiltInPermissions) => {
+        if (appControl === "none") ui.notify(MAY_BE_HELD, "error");
+      };
+      // The thread may be closed by then.
+      driver
+        .check()
+        .then(tell)
+        .catch(() => undefined);
+    };
     // Pi registers the driver's tools anew each time it has connected, and sends a step only then.
     const connection = () => pi.getAllTools().find(({ name }) => name === START_TOOL)?.parameters;
     const steps = new Map<string, { before: unknown; waiting: boolean; done(): void }>();
-    pi.on("tool_call", ({ toolCallId, toolName }, { signal }) => {
-      if (builtInScreenTool(toolName) === undefined) return;
+    pi.on("tool_call", async ({ toolCallId, toolName }, { signal }) => {
+      if (builtInScreenTool(toolName) === undefined) return undefined;
+      if (registered !== undefined && driver.state().status !== "ready") {
+        await driver.check();
+        const state = driver.state();
+        if (state.status !== "ready") return { block: true, reason: notStarted(state) };
+      }
+      // Pi sends no step to a server that is registered anew and has not connected yet.
+      await orStopped(connecting, signal);
+      if (signal?.aborted) return { block: true, reason: NEVER_SENT };
       const before = connection();
       const stop = () => (step.waiting = connection() === before);
       const done = () => signal?.removeEventListener("abort", stop);
       const step = { before, waiting: false, done };
       steps.set(toolCallId, step);
       signal?.addEventListener("abort", stop, { once: true });
+      return undefined;
     });
-    pi.on("tool_result", ({ toolCallId, toolName, input, isError, content }) => {
+    pi.on("tool_result", async ({ toolCallId, toolName, input, isError, content }, ctx) => {
       const step = steps.get(toolCallId);
       steps.delete(toolCallId);
       step?.done();
       const tool = builtInScreenTool(toolName);
-      if (tool === undefined || !isError || builtInScreenStepKind(tool, input) === "observe") {
-        return undefined;
+      if (tool === undefined || !isError) return undefined;
+      const says = (words: RegExp | string) =>
+        content.some((part) => part.type === "text" && part.text.search(words) === 0);
+      const part = (text: string) => ({ type: "text" as const, text });
+      // Without Pi's words, which count as a step that got no answer.
+      const only = (text: string) => ({ content: [part(text)] });
+      // First, because a row has place for the start only.
+      const first = (text: string) => ({ content: [part(text), ...content] });
+      if (says(NOT_CONNECTED)) {
+        await driver.check();
+        return only(notStarted(driver.state()));
       }
-      const unanswered = content.some((part) => part.type === "text" && NO_ANSWER.test(part.text));
-      if (!unanswered) return undefined;
+      if (!says(NO_ANSWER)) return undefined;
+      const lost = LOST_DRIVER.find(({ said }) => says(said))?.means;
+      if (builtInScreenStepKind(tool, input) === "observe") {
+        return lost ? first(lost + ONLY_LOOKED) : undefined;
+      }
       // Pi goes on connecting after Stop, and then sends nothing. So the connection is a new one, and
       // was not there yet at Stop.
       const neverSent = step?.waiting === true && connection() !== step.before;
-      // Without Pi's words, which count as a step that got no answer.
-      if (neverSent) return { content: [{ type: "text", text: NEVER_SENT }] };
-      // First, because a row has place for the start only.
-      return { content: [{ type: "text", text: MAY_HAVE_ACTED }, ...content] };
+      if (neverSent) return only(NEVER_SENT);
+      tellIfHeld(ctx.ui);
+      return first((lost ?? ENDED) + MAY_HAVE_ACTED);
     });
     // A step that was refused has no result.
     pi.on("turn_end", () => {
@@ -206,7 +277,12 @@ export function createBuiltInScreenExtension(
     };
     pi.on("context_with_system", ({ messages }) => ({ messages: shortenScreenTools(messages) }));
     pi.on("before_agent_start", offer);
-    pi.on("turn_end", offer);
+    pi.on("turn_end", (_event, ctx) => {
+      // The tools are away while a new driver takes the place of one, and the next reply needs them.
+      if (settled) return orStopped(connecting, ctx.signal).then(offer);
+      offer();
+      return undefined;
+    });
     pi.on("session_tree", () => {
       taken = undefined;
     });
