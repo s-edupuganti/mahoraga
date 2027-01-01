@@ -96,13 +96,6 @@ export function SettingsCustomEndpointsSection({
             <span className="settings-row__description settings-warning">{loadError}</span>
           </div>
         ) : null}
-        <div role="status">
-          {isNotSaved ? (
-            <div className="settings-row">
-              <span className="settings-row__description">{t("endpointWindow.notDone")}</span>
-            </div>
-          ) : null}
-        </div>
         {entries.length === 0 ? (
           <div className="settings-row">
             <span className="settings-row__description">{t("ui.noCustomEndpointsYet")}</span>
@@ -144,6 +137,9 @@ export function SettingsCustomEndpointsSection({
             <div className="settings-row__title">{t("ui.addEndpoint")}</div>
             <div className="settings-row__description">
               {t("ui.registerALocalOrCustomOpenAICompatibleServer")}
+            </div>
+            <div className="settings-row__description" role="status">
+              {isNotSaved ? t("endpointWindow.notDone") : null}
             </div>
           </div>
           <div className="settings-row__control">

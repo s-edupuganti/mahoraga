@@ -173,16 +173,27 @@ const whenDone = (page: Page) =>
     await globalThis.window.piApp?.setSidebarCollapsed(false);
   });
 
-/** What `channel` is asked for goes on until the returned function is called, as if it had begun. */
-async function holdRequest(channel: string) {
-  await harness.electronApp.evaluate(({ ipcMain }, name) => {
-    const { _invokeHandlers: handlers } = ipcMain as unknown as {
-      _invokeHandlers: Map<string, (...args: unknown[]) => unknown>;
-    };
-    const handle = handlers.get(name)!;
-    const held = new Promise<void>((resolve) => Object.assign(globalThis, { goOn: resolve }));
-    handlers.set(name, (...args) => held.then(() => handle(...args)));
-  }, channel);
+/**
+ * What `channel` is asked for goes on until the returned function is called, as if it had begun. Or
+ * only its `answer` comes that late.
+ */
+async function holdRequest(channel: string, answer?: "answer") {
+  await harness.electronApp.evaluate(
+    ({ ipcMain }, { name, isAnswer }) => {
+      const { _invokeHandlers: handlers } = ipcMain as unknown as {
+        _invokeHandlers: Map<string, (...args: unknown[]) => unknown>;
+      };
+      const handle = handlers.get(name)!;
+      const held = new Promise<void>((resolve) => Object.assign(globalThis, { goOn: resolve }));
+      handlers.set(name, async (...args) => {
+        if (!isAnswer) await held;
+        const answer = await handle(...args);
+        await held;
+        return answer;
+      });
+    },
+    { name: channel, isAnswer: answer !== undefined },
+  );
   return () =>
     harness.electronApp.evaluate(() =>
       (globalThis as typeof globalThis & { goOn: () => void }).goOn(),
@@ -505,6 +516,21 @@ test("of two windows that wait, each close takes back what the one in front wait
   expect(await threads()).toBe(1);
 });
 
+test("an answer that comes late does not close the editor that was opened since", async () => {
+  const goOn = await holdRequest("pi-gui:create-scheduled-task", "answer");
+  await start("/work");
+  await saveTask("Not this one");
+  await window.keyboard.press("Escape");
+  await expect(notice()).toHaveText("The task was not saved.");
+  await window.getByTestId("thread-header-menu").click();
+  await window.locator('[data-thread-action="scheduled-task"]').click();
+  await window.getByTestId("scheduled-task-title").fill("Still being written");
+  await goOn();
+  await finish();
+  await whenDone(window);
+  await expect(window.getByTestId("scheduled-task-title")).toHaveValue("Still being written");
+});
+
 /** Another window, in which an endpoint is saved. */
 async function saveEndpoint(settings: Page) {
   await settings.getByRole("button", { name: "Add endpoint", exact: true }).click();
@@ -546,6 +572,22 @@ test("closing the window of an endpoint while it waits saves nothing and says so
   await expect(endpointWindow(settings)).toHaveCount(0);
   await expect(settings.getByText("The endpoint was not saved.")).toHaveCount(0);
   expect(await endpoints(settings)).toEqual(["local"]);
+});
+
+test("an answer that comes late does not close the endpoint that was opened since", async () => {
+  const settings = await openEndpoints();
+  const goOn = await holdRequest("pi-gui:set-custom-provider", "answer");
+  await start("/work");
+  await saveEndpoint(settings);
+  await settings.keyboard.press("Escape");
+  await expect(settings.getByText("The endpoint was not saved.")).toBeVisible();
+  await settings.getByRole("button", { name: "Add endpoint", exact: true }).click();
+  const id = endpointWindow(settings).getByRole("textbox", { name: "Provider ID" });
+  await id.fill("still-typing");
+  await goOn();
+  await finish();
+  await whenDone(settings);
+  await expect(id).toHaveValue("still-typing");
 });
 
 test("an endpoint that is already being saved is not taken back, and its window says so", async () => {
@@ -594,10 +636,12 @@ for (const goesOn of [false, true])
     await finish();
     await expect.poll(threads).toBe(2);
     await expect(window.getByTestId("transcript")).not.toContainText("Third fork answer");
-    await rm(file("more-work.txt"), { force: true });
+    // It still waits, so it stays until somebody closes it or its turn comes.
+    if (goesOn) await window.keyboard.press("Escape");
 
     await expect(historyWindow()).toHaveCount(0);
     await expect(notice()).toHaveText("The branch was not switched.");
+    await rm(file("more-work.txt"), { force: true });
     await whenDone(window);
     await expect(window.getByTestId("transcript")).not.toContainText("fork answer");
     await window.evaluate(
