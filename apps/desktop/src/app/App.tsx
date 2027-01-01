@@ -21,6 +21,7 @@ import { restoreTopmostDialogFocus } from "../ui/dialog-focus";
 import { ComposerPanel } from "../features/conversation/composer-panel";
 import { DiffPanel } from "../features/workbench/diff-panel";
 import type { DiffPanelFileRequest } from "../features/workbench/diff-panel-types";
+import { SchemaSkewNotice } from "../features/conversation/schema-skew-notice";
 import { FileWorkbench } from "../features/workbench/file-workbench";
 import { useWorkbench } from "../features/workbench/use-workbench";
 import {
@@ -907,7 +908,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               }
             : undefined
         }
-        onOpenThread={handleSelectSession}
+        onOpenThread={sidebarDrawer.thenDismiss(handleSelectSession)}
         onOpenWorkspace={wsMenu.selectWorkspace}
         onOpenFile={(path) => {
           if (!selectedWorkspace) return;
@@ -981,6 +982,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               { onlyThere: workspaceId !== undefined },
             ),
           )}
+          onOpenSearch={() => commands.setPaletteMode("commands")}
           onSetActiveView={setActiveView}
           onOpenSkills={openSkills}
           onOpenExtensions={openExtensions}
@@ -1129,24 +1131,9 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               <section className="canvas canvas--thread">
                 <div className="conversation conversation--thread">
                   {showSchemaSkewNotice ? (
-                    <div
-                      className="schema-skew-notice"
-                      role="status"
-                      data-testid="schema-skew-notice"
-                    >
-                      <span className="schema-skew-notice__text">
-                        This session was written by a newer version of pi — some content may not
-                        display. Update Mahoraga (or open it with the pi CLI) to see everything.
-                      </span>
-                      <button
-                        type="button"
-                        className="schema-skew-notice__dismiss"
-                        aria-label="Dismiss notice"
-                        onClick={() => dismissSchemaSkewNotice(selectedSessionKey)}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
+                    <SchemaSkewNotice
+                      onDismiss={() => dismissSchemaSkewNotice(selectedSessionKey)}
+                    />
                   ) : null}
 
                   <ConversationTimeline

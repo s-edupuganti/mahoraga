@@ -423,6 +423,8 @@ export const zhCN: Partial<Messages> = {
   "composer.diskFull":
     "磁盘空间已满，此会话的最后部分可能尚未保存。请先腾出空间，再发送下一条消息。",
   "timeline.unreportedStep": "此步骤没有保存结果，因此不知道它是否已执行。再次执行前请先检查。",
+  "palette.placeholder": "搜索会话标题、工作区和操作",
+  "sidebar.search": "搜索",
   "timeline.held.said-no": "你已拒绝",
   "timeline.held.level": "{level}级别不允许",
   "timeline.held.nobody-to-ask": "无人可询问",
