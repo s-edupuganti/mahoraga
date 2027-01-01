@@ -665,6 +665,18 @@
   animation: session-row-spin 900ms linear infinite;
 }
 
+.session-row__status--waiting {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--warning) 22%, transparent);
+  color: var(--warning-ink-strong);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 12px;
+  text-align: center;
+}
+
 .session-row__status--failed {
   width: 8px;
   height: 8px;

@@ -196,7 +196,6 @@ export interface DesktopAppStoreOptions {
   readonly initialWorkspacePaths: readonly string[];
   readonly permissionLevelOverride?: PermissionLevel;
   readonly getWindow?: () => BrowserWindow | null;
-  readonly shouldKeepSessionDialogs?: (sessionRef: SessionRef) => boolean;
   /** More than one is open. */
   readonly hasOtherWindows?: () => boolean;
   readonly activity?: Pick<ActivityLog, "sessionEvent" | "questionAnswered">;
@@ -302,7 +301,6 @@ export class DesktopAppStore {
   private readonly reportedCompatibilityIssuesBySession = new Map<string, Set<string>>();
   private readonly initialWorkspacePaths: readonly string[];
   private readonly getWindow: () => BrowserWindow | null;
-  private readonly shouldKeepSessionDialogs: (sessionRef: SessionRef) => boolean;
   private readonly activity: DesktopAppStoreOptions["activity"];
   private composerDraftSyncTarget: SessionRef | undefined;
   private composerDraftProjectionNonce = 0;
@@ -372,7 +370,6 @@ export class DesktopAppStore {
     this.initialWorkspacePaths = options.initialWorkspacePaths;
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
     this.getWindow = options.getWindow ?? (() => null);
-    this.shouldKeepSessionDialogs = options.shouldKeepSessionDialogs ?? (() => false);
     this.activity = options.activity;
 
     this.conversationOwner = createConversationOwner({
@@ -528,8 +525,6 @@ export class DesktopAppStore {
       selectedSessionRef: () => this.selectedSessionRef(),
       sessionFromState: (sessionRef) => this.sessionFromState(sessionRef),
       ensureSessionReady: (sessionRef) => this.ensureSessionReady(sessionRef),
-      cancelPendingDialogsForSession: (sessionRef) =>
-        this.cancelPendingDialogsForSession(sessionRef),
       clearPendingAutoTitle: (sessionRef) => this.clearPendingAutoTitle(sessionRef),
       updateSessionConfig: (sessionRef, config) => this.updateSessionConfig(sessionRef, config),
       buildCreateSessionOptions: (workspaceId) => this.buildCreateSessionOptions(workspaceId),
@@ -1493,12 +1488,6 @@ export class DesktopAppStore {
 
   async setActiveView(activeView: AppView): Promise<DesktopAppState> {
     await this.initialize();
-    if (this.state.activeView === "threads" && activeView !== "threads") {
-      const sessionRef = this.selectedSessionRef();
-      if (sessionRef) {
-        await this.cancelPendingDialogsForSession(sessionRef);
-      }
-    }
     this.state = {
       ...this.state,
       activeView,
@@ -3361,67 +3350,6 @@ export class DesktopAppStore {
 
     this.sessionState.sessionSubscriptions.delete(sourceKey);
     this.sessionState.sessionSubscriptions.set(targetKey, unsubscribe);
-  }
-
-  async cancelPendingDialogsForSession(
-    sessionRef: SessionRef,
-    options: { readonly force?: boolean } = {},
-  ): Promise<void> {
-    if (!options.force && this.shouldKeepSessionDialogs(sessionRef)) {
-      return;
-    }
-    const key = sessionKey(sessionRef);
-    const uiState = this.sessionState.extensionUiBySession.get(key);
-    if (!uiState || uiState.pendingDialogs.length === 0) {
-      return;
-    }
-
-    const pendingDialogs = [...uiState.pendingDialogs];
-    uiState.pendingDialogs = [];
-    for (const dialog of pendingDialogs) {
-      this.activity?.questionAnswered(sessionRef, {
-        requestId: dialog.requestId,
-        cancelled: true,
-      });
-    }
-    this.state = this.syncDerivedSessionState(
-      {
-        ...this.state,
-        revision: this.state.revision + 1,
-      },
-      sessionRef,
-    );
-    this.emit();
-    await Promise.all(
-      pendingDialogs.map((dialog) =>
-        this.driver.respondToHostUiRequest(sessionRef, {
-          requestId: dialog.requestId,
-          cancelled: true,
-        } satisfies HostUiResponse),
-      ),
-    );
-  }
-
-  async cancelPendingDialogsWithoutVisibleWindow(
-    isSessionVisible: (sessionRef: SessionRef) => boolean,
-  ): Promise<void> {
-    await this.initialize();
-    const pendingSessionRefs: SessionRef[] = [];
-    for (const workspace of this.state.workspaces) {
-      for (const session of workspace.sessions) {
-        const sessionRef = { workspaceId: workspace.id, sessionId: session.id };
-        const uiState = this.sessionState.extensionUiBySession.get(sessionKey(sessionRef));
-        if (uiState && uiState.pendingDialogs.length > 0 && !isSessionVisible(sessionRef)) {
-          pendingSessionRefs.push(sessionRef);
-        }
-      }
-    }
-
-    await Promise.all(
-      pendingSessionRefs.map((sessionRef) =>
-        this.cancelPendingDialogsForSession(sessionRef, { force: true }),
-      ),
-    );
   }
 
   async respondToHostUiRequest(

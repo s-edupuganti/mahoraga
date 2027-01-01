@@ -733,23 +733,12 @@ function createAppWindow(sourceView?: DesktopAppViewState, takesFocus = true): B
     isLeaving: () => quitFlush !== "idle",
   });
   windowOwner.add(window, page, sourceView);
-  page.onChange((state) => {
-    if (state !== "nothing") return;
-    // Only the question that was here, and a minimized window can still show it.
-    const { selectedSessionId } = windowOwner.viewForWindow(window);
-    closeQuestionsUnless(
-      (sessionRef) =>
-        sessionRef.sessionId !== selectedSessionId ||
-        windowOwner.windowsShowing(sessionRef).length > 0,
-    );
-  });
   themeManager.trackWindow(window);
 
   window.once("closed", () => {
     windowOwner.remove(window);
     surfaceCloseShortcutIds.delete(webContentsId);
     terminalService?.disposeWebContents(webContentsId);
-    closeQuestionsUnless((sessionRef) => windowOwner.isSessionVisibleInAnotherWindow(sessionRef));
     if (windowOwner.size() === 0) {
       terminalService?.dispose();
       terminalService = undefined;
@@ -757,13 +746,6 @@ function createAppWindow(sourceView?: DesktopAppViewState, takesFocus = true): B
   });
 
   return window;
-}
-
-/** A question that no window shows any more could be answered by nobody. */
-function closeQuestionsUnless(isShown: (sessionRef: SessionRef) => boolean): void {
-  void store.cancelPendingDialogsWithoutVisibleWindow(isShown).catch((error: unknown) => {
-    console.error("[main] cancelPendingDialogsWithoutVisibleWindow failed", error);
-  });
 }
 
 function bringForward(window: BrowserWindow): void {
@@ -1261,8 +1243,6 @@ app
       initialWorkspacePaths: resolveInitialWorkspacePaths(),
       permissionLevelOverride: permissionLevelFromEnv(process.env),
       getWindow: () => windowOwner?.viewed() ?? null,
-      shouldKeepSessionDialogs: (sessionRef) =>
-        windowOwner?.isSessionVisibleInAnotherWindow(sessionRef) ?? false,
       hasOtherWindows: () => (windowOwner?.allWindows().length ?? 0) > 1,
       activity: {
         questionAnswered: activity.questionAnswered,

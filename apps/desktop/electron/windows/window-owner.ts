@@ -230,16 +230,6 @@ export class WindowOwner {
     return this.stateOwner.getState();
   }
 
-  isSessionVisibleInAnotherWindow(sessionRef: SessionRef): boolean {
-    return [...this.windows].some(
-      (window) =>
-        this.showsSession(window, sessionRef) &&
-        !window.isMinimized() &&
-        window.isVisible() &&
-        window.webContents.id !== this.activeActionWebContentsId,
-    );
-  }
-
   /** The windows that have this thread open, the active one first. */
   windowsShowing(sessionRef: SessionRef): readonly BrowserWindow[] {
     const isActive = (window: BrowserWindow) => Number(window === this.activeWindow);

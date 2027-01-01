@@ -370,7 +370,7 @@ test("a crash neither closes a question nor loses an answer, and does not hold u
   }
 });
 
-test("a question stays open while a window can still show it, and no longer", async () => {
+test("a question stays open, also when no window can show it for a while", async () => {
   test.setTimeout(120_000);
   const { harness, asked, count, close } = await openApp("last-window");
   try {
@@ -425,17 +425,6 @@ test("a question stays open while a window can still show it, and no longer", as
       expect
         .poll(() => window.text("shell-status-card"), { timeout: 20_000 })
         .toContain("keeps crashing");
-    /** The agent goes on without the command. */
-    const questionIsClosed = async (requests: number) => {
-      await expect.poll(asked).toBe(requests);
-      expect(await count()).toBe(0);
-    };
-    const threadIsBack = async () => {
-      await expect
-        .poll(() => window.text("transcript"), { timeout: 20_000 })
-        .toContain("All counted.");
-      expect(await window.text("extension-dialog")).toBe("");
-    };
 
     await test.step("an ordinary reload keeps it", async () => {
       await withOther(reload);
@@ -465,16 +454,6 @@ test("a question stays open while a window can still show it, and no longer", as
       await questionIsOpen();
     });
 
-    await test.step("if that page crashes too, closing the other window closes the question", async () => {
-      await withOther(async () => {
-        await window.crash();
-        await saysItKeepsCrashing();
-        await window.crash();
-        expect(asked()).toBe(1);
-      });
-      await questionIsClosed(2);
-    });
-
     /** Nothing can be loaded until this is called again. */
     const blockLoads = (blocked: boolean) =>
       harness.electronApp.evaluate(({ BrowserWindow }, cancel) => {
@@ -499,28 +478,29 @@ test("a question stays open while a window can still show it, and no longer", as
       await reload();
       await saysItKeepsCrashing();
       await window.click("hydrate-retry");
-      await threadIsBack();
+      await questionIsOpen();
     };
 
-    await test.step("it is the same if the page cannot be loaded", async () => {
-      await reload();
-      await threadIsBack();
-      await withOther(async (other) => {
-        await ask(other);
-        await crashWithoutReturn();
-        await expect(other.getByTestId("extension-dialog")).toContainText(COMMAND);
-        expect(asked()).toBe(3);
+    await test.step("so does closing the other window after that page crashed too", async () => {
+      await withOther(async () => {
+        await window.crash();
+        await saysItKeepsCrashing();
+        await window.crash();
       });
-      await questionIsClosed(4);
+      expect([await count(), asked()]).toEqual([0, 1]);
+      await reload();
+      await questionIsOpen();
     });
 
-    await test.step("without another window the question is closed at once", async () => {
+    await test.step("and so does a page that cannot be loaded, with and without another window", async () => {
+      await withOther(async (other) => {
+        await crashWithoutReturn();
+        await expect(other.getByTestId("extension-dialog")).toContainText(COMMAND);
+      });
+      expect([await count(), asked()]).toEqual([0, 1]);
       await openAgain();
-      await withOther(ask);
-      await expect.poll(() => window.text("extension-dialog")).toContain(COMMAND);
-      expect(asked()).toBe(5);
       await crashWithoutReturn();
-      await questionIsClosed(6);
+      expect([await count(), asked()]).toEqual([0, 1]);
       await openAgain();
     });
   } finally {

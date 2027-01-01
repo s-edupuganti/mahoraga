@@ -82,7 +82,6 @@ export interface WorkspaceOwnerHost {
     | { archivedAt?: string; updatedAt: string; title: string; status: string; preview?: string }
     | undefined;
   ensureSessionReady(sessionRef: SessionRef): Promise<SessionSnapshot | undefined>;
-  cancelPendingDialogsForSession(sessionRef: SessionRef): Promise<void>;
   clearPendingAutoTitle(sessionRef: SessionRef): void;
   updateSessionConfig(sessionRef: SessionRef, config: SessionConfig | undefined): void;
   buildCreateSessionOptions(workspaceId: string): Promise<CreateSessionOptions | undefined>;
@@ -265,11 +264,6 @@ async function selectWorkspace(
     return store.emit();
   }
 
-  const currentSessionRef = store.selectedSessionRef();
-  if (currentSessionRef && currentSessionRef.workspaceId !== workspaceId) {
-    await store.cancelPendingDialogsForSession(currentSessionRef);
-  }
-
   return syncWorkspace(store, workspaceId, {
     selectedWorkspaceId: workspaceId,
     selectedSessionId: state.selectedWorkspaceId === workspaceId ? state.selectedSessionId : "",
@@ -284,15 +278,6 @@ async function selectSession(
   target: WorkspaceSessionTarget,
 ): Promise<DesktopAppState> {
   await store.initialize();
-  const currentSessionRef = store.selectedSessionRef();
-  if (
-    currentSessionRef &&
-    (currentSessionRef.workspaceId !== target.workspaceId ||
-      currentSessionRef.sessionId !== target.sessionId)
-  ) {
-    await store.cancelPendingDialogsForSession(currentSessionRef);
-  }
-
   return store.selectSessionFast(target);
 }
 
