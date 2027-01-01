@@ -199,10 +199,12 @@ test.describe("signing in with ChatGPT", () => {
     const { harness, window } = await launch("sign-in-cancel", true, {});
     try {
       const setup = window.getByTestId("setup");
+      // The step for the screen can have something to say of its own.
+      const said = setup.locator("form").getByRole("alert");
       await setup.getByLabel("Provider").selectOption("openai");
       const signIn = () => setup.getByRole("button", { name: /^Sign in to/ }).click();
       await cancelSignIn(await openSignIn(harness, signIn));
-      await expect(setup.getByRole("alert")).toHaveText("Login cancelled");
+      await expect(said).toHaveText("Login cancelled");
       await expect.poll(portIsFree).toBe(true);
 
       const waiting = await openSignIn(harness, signIn);
@@ -217,7 +219,7 @@ test.describe("signing in with ChatGPT", () => {
           if (!waiting.isClosed()) throw error;
         });
       await closed;
-      await expect(setup.getByRole("alert")).toHaveText("OAuth state mismatch");
+      await expect(said).toHaveText("OAuth state mismatch");
     } finally {
       await harness.close();
     }
