@@ -26,7 +26,7 @@ export const ownStepIdsExtension: ExtensionFactory = (pi) => {
 type AgentMessage = ContextEvent["messages"][number];
 type Content = Extract<AgentMessage, { role: "assistant" }>["content"];
 
-/** OpenAI's older API takes no longer ID. The others take 64 signs or more. */
+/** Pi cuts an ID at 40 signs for OpenAI's older API, and at 64 for most others. */
 const LONGEST = 40;
 
 /**
