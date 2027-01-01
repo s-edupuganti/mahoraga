@@ -53,6 +53,9 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
+const NOT_ASKED =
+  /^Mahoraga could not ask macOS for this\. Press the button again to open System Settings, and allow it there\.$/;
+
 function helper(mode: string, timeoutMs = 30_000) {
   const folder = mkdtempSync(join(tmpdir(), "screen-permissions-"));
   const script = join(folder, "stand-in.cjs");
@@ -144,7 +147,8 @@ test("a helper that refuses, stays silent or is missing reads as not known, with
   });
   expect(await missing.readScreenPermissions()).toEqual(NOTHING_KNOWN);
   expect(problems.join()).toContain("not part of this build");
-  await expect(missing.askFor("appControl")).rejects.toThrow("not part of this build");
+  await expect(missing.askFor("appControl")).rejects.toThrow(NOT_ASKED);
+  expect(problems).toHaveLength(2);
 });
 
 test("asking goes through the helper and opens the page too, since macOS may show nothing", async () => {
@@ -164,9 +168,9 @@ test("asking goes through the helper and opens the page too, since macOS may sho
   }
   const refuses = helper("refuses");
   try {
-    await expect(refuses.source.askFor("appControl")).rejects.toThrow(
-      "refused, because the program",
-    );
+    // The person gets plain words, and the log the helper's own.
+    await expect(refuses.source.askFor("appControl")).rejects.toThrow(NOT_ASKED);
+    expect(refuses.problems.join()).toContain("refused, because the program");
     expect(refuses.opened).toEqual([]);
   } finally {
     refuses.remove();

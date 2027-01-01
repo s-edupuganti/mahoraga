@@ -1115,6 +1115,19 @@ export class SessionSupervisor {
     return new Set([...this.records].flatMap(([key, record]) => (record.startedPrompt ? key : [])));
   }
 
+  /**
+   * For quitting, after stopSending: every run ends as its Stop ends it, but what waits is kept.
+   * Answers once their last steps were told.
+   */
+  async stopRuns(): Promise<void> {
+    await Promise.allSettled(
+      [...this.records.values()].map(async (record) => {
+        if (record.session?.isStreaming) await this.cancelCurrentRun(record.ref);
+        await record.eventQueue;
+      }),
+    );
+  }
+
   /** Synchronous until the session counts as busy (promptStarting, or a command running). */
   private async sendReadyMessage(record: ManagedSessionRecord, input: SendInput): Promise<void> {
     const session = this.requireSession(record);
@@ -1477,6 +1490,7 @@ export class SessionSupervisor {
       (message) => !message.held && !isLeaving(record, session, message),
     );
     session.clearQueue();
+    if (this.sendsNoMore) return;
     for (const message of messages) {
       await queueInPi(session, message).catch((error: unknown) => {
         // It still waits in the list, for a turn of its own.
@@ -1542,7 +1556,7 @@ export class SessionSupervisor {
         let first: SessionQueuedMessage | undefined;
         let sent: Promise<void> | undefined;
         await this.queueStep(record, async (session) => {
-          if (record.queuedStartFailed || isRecordBusy(record)) return;
+          if (this.sendsNoMore || record.queuedStartFailed || isRecordBusy(record)) return;
           if (record.reloadPending || record.reloadInFlight) {
             record.queuedStartRecheck = true;
             return;
@@ -1615,11 +1629,11 @@ export class SessionSupervisor {
       record.queuedMessages = record.queuedMessages.filter(({ held }) => held);
       record.queuedStartFailed = true;
     };
-    drop();
+    if (!this.sendsNoMore) drop();
     record.session.clearQueue();
     // Again after queue changes already on their way, so none of them refills it.
     this.queueStep(record, (session) => {
-      drop();
+      if (!this.sendsNoMore) drop();
       return this.fillPiQueue(record, session);
     }).catch(() => undefined);
     try {

@@ -16,6 +16,7 @@ const COMMANDS_ID = "setup-built-in-commands";
 /** Read when setup opens, when the person comes back to the window, and when `read` is called. */
 function useBuiltInPermissions(api: PiDesktopApi) {
   const [permissions, setPermissions] = useState<BuiltInPermissions>(NOTHING_KNOWN);
+  const [readError, setReadError] = useState<string>();
   const latest = useRef(0);
   const read = useCallback(() => {
     const request = ++latest.current;
@@ -24,14 +25,18 @@ function useBuiltInPermissions(api: PiDesktopApi) {
     };
     // Without an answer, what is shown is from before and may not be true any more.
     const timer = window.setTimeout(() => show(NOTHING_KNOWN), READ_TIMEOUT_MS);
-    const answered = (next: BuiltInPermissions) => {
+    const answered = (next: BuiltInPermissions, error?: string) => {
       window.clearTimeout(timer);
       show(next);
+      if (request === latest.current) setReadError(error);
     };
-    api.readBuiltInPermissions().then(answered, (error: unknown) => {
-      console.error("[setup] readBuiltInPermissions failed", error);
-      answered(NOTHING_KNOWN);
-    });
+    api.readBuiltInPermissions().then(
+      (next) => answered(next),
+      (error: unknown) => {
+        console.error("[setup] readBuiltInPermissions failed", error);
+        answered(NOTHING_KNOWN, ipcErrorText(error));
+      },
+    );
   }, [api]);
   useEffect(() => {
     const stop = api.onWindowFocused(read);
@@ -41,13 +46,13 @@ function useBuiltInPermissions(api: PiDesktopApi) {
       stop();
     };
   }, [api, read]);
-  return { permissions, read };
+  return { permissions, readError, read };
 }
 
 /** The macOS permissions of the driver inside Mahoraga, in place of Freefall's step. */
 export function BuiltInScreenStep({ api }: { readonly api: PiDesktopApi }) {
   const { t } = useTranslation();
-  const { permissions, read } = useBuiltInPermissions(api);
+  const { permissions, readError, read } = useBuiltInPermissions(api);
   const [asked, setAsked] = useState<readonly BuiltInPermission[]>([]);
   const [error, setError] = useState<string>();
 
@@ -56,9 +61,7 @@ export function BuiltInScreenStep({ api }: { readonly api: PiDesktopApi }) {
     permissions[which] === "on" || permissions[which] === "all_apps";
   const done = ROWS.every(isAllowed);
   // A press fails for the same reason, so it is said once.
-  const problem = permissions.refused
-    ? t("setup.builtIn.refused", { reason: permissions.refused })
-    : error;
+  const problem = permissions.refused ? t("setup.builtIn.refused") : (readError ?? error);
   return (
     <Step
       number={3}

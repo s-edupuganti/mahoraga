@@ -246,11 +246,12 @@ test("of two messages with the same words at once, one is sent and the other sta
       await answered;
       return LONG;
     });
-    await thread.window().evaluate(() => {
-      const { piApp } = window as unknown as {
-        piApp: { submitComposer(text: string): Promise<unknown> };
-      };
-      for (const text of ["Second", "Second"]) piApp.submitComposer(text).catch(console.error);
+    await thread.window().evaluate(async () => {
+      const piApp = globalThis.window.piApp!;
+      const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+        await piApp.getState();
+      for (const text of ["Second", "Second"])
+        piApp.submitComposer({ workspaceId, sessionId }, text).catch(console.error);
     });
     await expect
       .poll(async () => (await getDesktopState(thread.window())).composerDraft)

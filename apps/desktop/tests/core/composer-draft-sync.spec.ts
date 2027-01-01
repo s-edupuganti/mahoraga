@@ -313,11 +313,10 @@ for (const operation of ["draft", "command"] as const) {
           if (!select || !act || !sender) throw new Error("Expected desktop IPC handlers");
           const event = { sender };
           const selection = select(event, payload.target);
-          // A draft write names the task it was typed in; a command uses the window's view.
-          const action =
-            payload.draftTarget === undefined
-              ? act(event, payload.text)
-              : act(event, payload.text, payload.draftTarget);
+          // Both name the thread that was displayed: a draft write after its text, a command before it.
+          const action = payload.isDraft
+            ? act(event, payload.text, payload.shown)
+            : act(event, payload.shown, payload.text);
           await Promise.all([selection, action]);
         },
         {
@@ -325,10 +324,8 @@ for (const operation of ["draft", "command"] as const) {
           actionChannel:
             operation === "draft" ? desktopIpc.updateComposerDraft : desktopIpc.submitComposer,
           target: { workspaceId: workspace.id, sessionId: bravo.id },
-          draftTarget:
-            operation === "draft"
-              ? { workspaceId: workspace.id, sessionId: state.selectedSessionId }
-              : undefined,
+          shown: { workspaceId: workspace.id, sessionId: state.selectedSessionId },
+          isDraft: operation === "draft",
           text: operation === "draft" ? "Alpha owns this queued draft" : "/status",
         },
       );

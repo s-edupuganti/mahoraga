@@ -313,7 +313,7 @@ async function addComposerAttachments(
   const accepted = assertComposerAttachmentsAccepted(existing, attachments);
   const next = [...existing, ...accepted];
   store.conversationState.composerAttachmentsBySession.set(key, next);
-  store.clearConversationError();
+  if (store.isSelectedSession(sessionRef)) store.clearConversationError();
   store.publishComposerAttachments(sessionRef);
   await store.persistComposerAttachments(key, next);
   return store.emit();
@@ -353,7 +353,7 @@ async function showInBox(
     cloneComposerAttachments(attachments),
   );
   store.conversationState.sessionErrorsBySession.delete(key);
-  store.clearConversationError();
+  if (store.isSelectedSession(sessionRef)) store.clearConversationError();
   // Before it is saved, which can fail: Enter sends what the page shows.
   store.emit();
   store.schedulePersistUiState();

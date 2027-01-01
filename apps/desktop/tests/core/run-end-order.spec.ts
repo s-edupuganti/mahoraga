@@ -63,7 +63,12 @@ async function ask(window: Page) {
     });
   }, THREAD);
   return {
-    afterSend: window.evaluate(() => globalThis.window.piApp!.submitComposer("Say hello")),
+    afterSend: window.evaluate(async () => {
+      const app = globalThis.window.piApp!;
+      const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+        await app.getState();
+      return app.submitComposer({ workspaceId, sessionId }, "Say hello");
+    }),
     told: () => window.evaluate(() => (globalThis as unknown as { told: readonly string[] }).told),
   };
 }

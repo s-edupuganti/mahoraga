@@ -84,7 +84,7 @@ async function forceQuit(harness: DesktopHarness) {
   await gone;
 }
 
-test("a command that was running at a normal quit is unclear, for the person and the model", async () => {
+test("a command that was running at a force quit is unclear, for the person and the model", async () => {
   test.skip(process.platform === "win32", "Uses a POSIX shell command");
   // It runs until the test lets it go, whether the app is still there or not.
   const wait = "for i in $(seq 300); do [ -e go.txt ] && break; sleep 0.1; done";
@@ -105,7 +105,7 @@ test("a command that was running at a normal quit is unclear, for the person and
     await window.getByTestId("composer").press("Enter");
     const effect = join(workspace, "effect.txt");
     await expect.poll(() => existsSync(effect), { timeout: 20_000 }).toBe(true);
-    await harness.close();
+    await forceQuit(harness);
     await writeFile(join(workspace, "go.txt"), "");
 
     harness = await launch();

@@ -15,7 +15,11 @@ export interface ScriptedChatRequest {
 
 /** One model reply: plain text, or a single tool call that pi runs before asking again. */
 export type ScriptedReply =
-  | { readonly text: string }
+  | {
+      readonly text: string;
+      /** The answer stays unfinished, as while a model is still writing it. */
+      readonly goesOn?: boolean;
+    }
   | {
       readonly tool: string;
       readonly args: Readonly<Record<string, unknown>>;
@@ -100,6 +104,7 @@ export async function startScriptedOpenAiServer(
         chunk({}, "tool_calls");
       } else {
         chunk({ role: "assistant", content: next.text }, null);
+        if (next.goesOn) return;
         chunk({}, "stop");
       }
       response.end("data: [DONE]\n\n");

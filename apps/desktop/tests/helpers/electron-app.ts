@@ -184,7 +184,8 @@ export async function spawnDesktopProcess(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  return spawn(electronExecutablePath, electronCliArgs(desktopDir), {
+  const preload = normalized.preload ? ["-r", normalized.preload] : [];
+  return spawn(electronExecutablePath, [...preload, ...electronCliArgs(desktopDir)], {
     cwd: desktopDir,
     env,
     stdio: "ignore",

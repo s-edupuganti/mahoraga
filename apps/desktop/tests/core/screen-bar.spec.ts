@@ -459,7 +459,7 @@ async function startHidden(steps: readonly ScriptedReply[]) {
   return app;
 }
 
-test("a thread that no window shows has a small bar of its own, and each Stop stops one thread", async () => {
+test("a thread that no window shows has a small bar of its own, and no other thread acts meanwhile", async () => {
   test.setTimeout(120_000);
   const app = await startHidden([LOOK, LIVE, ACT, ACT]);
   try {
@@ -474,23 +474,18 @@ test("a thread that no window shows has a small bar of its own, and each Stop st
     expect(await placeOf(app.harness)).toEqual(app.before);
     await expect(app.bar).toHaveCount(0);
 
-    // A second thread acts, in the window. Both have a bar and neither covers the other.
+    // A second thread tries to act, in the window. The screen is the hidden thread's, so nothing of it
+    // is sent: its window stays as it is, and its run says so and ends.
     await app.send("Open Calculator.");
-    await app.expectBar();
-    await expect(app.bar).toContainText("Screen thread");
-    const windowBar = (await placeOf(app.harness)).bounds;
-    expect(windowBar.y).toBeGreaterThanOrEqual(ownPlace.bounds.y + ownPlace.bounds.height);
+    await expect(app.page.getByTestId("transcript")).toContainText(DONE);
+    await app.page.screenshot({ path: picture("screen-used-by-another-thread") });
+    await expect(app.bar).toHaveCount(0);
+    expect(await placeOf(app.harness)).toEqual(app.before);
     expect(await placeOf(app.harness, own.id)).toEqual(ownPlace);
-
-    await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
-    await app.expectBack();
-    await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("idle");
     expect(await statusOf(app.page, "Hidden thread")).toBe("running");
-    expect(await placeOf(app.harness, own.id)).toEqual(ownPlace);
+    expect(await app.actions()).toBe(1);
 
-    // Pressed twice, it still stops that thread only.
-    await app.send("Open Calculator.");
-    await app.expectBar();
+    // Pressed twice, Stop on the bar stops its thread, and the screen is free for the other one.
     await own.page
       .getByRole("button", { name: "Stop", exact: true })
       .evaluate((button: HTMLElement) => {
@@ -499,13 +494,13 @@ test("a thread that no window shows has a small bar of its own, and each Stop st
       });
     await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
     await expect.poll(() => ownBars(app.harness).length).toBe(0);
-    expect(await statusOf(app.page, "Screen thread")).toBe("running");
+    await app.send("Open Calculator.");
     await app.expectBar();
+    await expect(app.bar).toContainText("Screen thread");
     await app.release();
     await app.expectBack();
-    await expect(app.page.getByTestId("transcript")).toContainText(DONE);
-    // One of the stopped hidden thread, one of the stopped run and two of the finished one.
-    expect(await app.actions()).toBe(4);
+    // One of the stopped hidden thread and two of the run that had the screen to itself.
+    await expect.poll(() => app.actions()).toBe(3);
     await selectSession(app.page, "Hidden thread");
     await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
   } finally {
@@ -516,14 +511,26 @@ test("a thread that no window shows has a small bar of its own, and each Stop st
 
 test("Stop from a page that still shows an earlier bar stops no other thread, and says so", async () => {
   test.setTimeout(120_000);
-  const app = await startHidden([LOOK, LIVE, ACT]);
+  const app = await startHidden([LOOK, LIVE, ACT, commandUntil("go")]);
   const { electronApp } = app.harness;
   try {
     await ownBar(app.harness, "Hidden thread");
+    // The thread in the window may not act meanwhile, and goes on with work in the terminal.
     await app.send("Open Calculator.");
+    await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("running");
+    const threads = (await getDesktopState(app.page)).workspaces.flatMap(({ id, sessions }) =>
+      sessions.map((session) => ({ workspaceId: id, sessionId: session.id, title: session.title })),
+    );
+    const open = (title: string) =>
+      app.page.evaluate(
+        (target) => globalThis.window.piApp?.selectSession(target),
+        threads.find((thread) => thread.title === title)!,
+      );
+    await open("Hidden thread");
     await app.expectBar();
-    await expect(app.bar).toContainText("Screen thread");
-    // The window goes to the other thread, and its page hears of the new bar only later.
+    await expect(app.bar).toContainText("Hidden thread");
+    await expect.poll(() => ownBars(app.harness).length).toBe(0);
+    // The window goes back to the other thread, and its page hears only later that it is no bar.
     const windowId = await electronApp.evaluate(({ BrowserWindow }, channel) => {
       const window = BrowserWindow.getAllWindows().find(
         ({ webContents }) => !webContents.getURL().includes("screen-bar.html"),
@@ -543,16 +550,10 @@ test("Stop from a page that still shows an earlier bar stops no other thread, an
       });
       return window.id;
     }, desktopIpc.screenBarChanged);
-    const hidden = (await getDesktopState(app.page)).workspaces
-      .flatMap(({ id, sessions }) => sessions.map((session) => ({ ...session, workspaceId: id })))
-      .find(({ title }) => title === "Hidden thread")!;
-    await app.page.evaluate((target) => globalThis.window.piApp?.selectSession(target), {
-      workspaceId: hidden.workspaceId,
-      sessionId: hidden.id,
-    });
-    // Now the window is the hidden thread's bar, and the first thread has one of its own.
-    const own = await ownBar(app.harness, "Screen thread");
-    await expect(app.bar).toContainText("Screen thread");
+    await open("Screen thread");
+    // Now the hidden thread has a bar of its own again, and the window's page still shows its old one.
+    const own = await ownBar(app.harness, "Hidden thread");
+    await expect(app.bar).toContainText("Hidden thread");
 
     await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
     const missed = own.page.getByRole("alert");
@@ -561,25 +562,24 @@ test("Stop from a page that still shows an earlier bar stops no other thread, an
     expect(await statusOf(app.page, "Screen thread")).toBe("running");
     await own.page.screenshot({ path: picture("screen-bar-not-stopped") });
 
-    // A late click on the name does not open the other thread's bar either.
-    await app.bar.locator(".screen-bar__open").click();
-    // Nor does a press that began on the old bar and ends on the new one.
+    // Nor does a press that began on the old bar and ends when it is gone.
     await app.bar.getByRole("button", { name: "Stop", exact: true }).hover();
     await app.page.mouse.down();
     await electronApp.evaluate(() =>
       (globalThis as unknown as { __sendLateBars: () => void }).__sendLateBars(),
     );
-    await expect(app.bar).toContainText("Hidden thread");
+    await expect(app.bar).toHaveCount(0);
     await app.page.mouse.up();
-    expect(await placeOf(app.harness, windowId)).toMatchObject({ onTop: true });
-
-    // Each Stop that shows the bar it belongs to works at once.
-    await own.page.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("idle");
+    expect(await placeOf(app.harness, windowId)).toMatchObject({ onTop: false });
     expect(await statusOf(app.page, "Hidden thread")).toBe("running");
-    await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
+    expect(await statusOf(app.page, "Screen thread")).toBe("running");
+
+    // The Stop on the bar it belongs to works at once, and stops that thread only.
+    await own.page.getByRole("button", { name: "Stop", exact: true }).click();
     await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
-    await app.expectBack();
+    expect(await statusOf(app.page, "Screen thread")).toBe("running");
+    await app.finishCommand("go");
+    await expect(app.page.getByTestId("transcript")).toContainText(DONE);
   } finally {
     app.letReply();
     await app.close();

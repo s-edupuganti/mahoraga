@@ -148,12 +148,14 @@ test("a waiting message is not sent while it is changed, and then once, with the
 test("two messages at once both wait, and an agent's message leaves the box alone", async () => {
   const thread = await working();
   try {
-    await thread.window().evaluate(() => {
-      const { piApp } = window as unknown as {
-        piApp: { submitComposer(text: string, options: object): Promise<unknown> };
-      };
+    await thread.window().evaluate(async () => {
+      const piApp = globalThis.window.piApp!;
+      const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+        await piApp.getState();
       for (const text of ["Third", "Fourth"])
-        piApp.submitComposer(text, { deliverAs: "followUp" }).catch(console.error);
+        piApp
+          .submitComposer({ workspaceId, sessionId }, text, { deliverAs: "followUp" })
+          .catch(console.error);
     });
     await expect(thread.waiting()).toHaveText([/^Third/, /^Fourth/]);
 

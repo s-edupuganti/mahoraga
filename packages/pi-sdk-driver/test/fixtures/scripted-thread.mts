@@ -237,6 +237,7 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
       quits = true;
       return driver.stopSending().size;
     },
+    stopRuns: () => driver.stopRuns(),
     compact: () => driver.compactSession(ref),
     session: () => session,
     file: async () => (await driver.getSessionFilePath(ref))!,
