@@ -9,6 +9,12 @@ import type { TimelineActivity, TimelineTranscriptItem } from "../../../contract
 import { useTranslation, type Translate } from "../../i18n";
 import { findRefusedModel, refusedSentence, type RefusedModel } from "./model-refused-notice";
 
+/** The account cannot use the model, so the row offers another one. */
+export const MODEL_REFUSED: ReadonlySet<ModelFailureReason> = new Set([
+  "modelMissing",
+  "needsRetention",
+]);
+
 const KEY_REASONS: ReadonlySet<ModelFailureReason> = new Set([
   "noKey",
   "keyRefused",
@@ -17,12 +23,6 @@ const KEY_REASONS: ReadonlySet<ModelFailureReason> = new Set([
 
 /** Writing the same once more does not help with these, and their sentence says what does. */
 const SAME_AGAIN_FAILS: ReadonlySet<ModelFailureReason> = new Set(["declined", "tooLarge"]);
-
-/** The account cannot use the model, so the row offers another one. */
-export const MODEL_REFUSED: ReadonlySet<ModelFailureReason> = new Set([
-  "modelMissing",
-  "needsRetention",
-]);
 
 /** The turn that ended without an answer, as the last thing in the thread. */
 export interface FailedTurn {
