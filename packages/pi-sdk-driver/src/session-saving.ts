@@ -230,7 +230,7 @@ export function closeSaving(manager: SessionManager): void {
   saveLast(manager);
 }
 
-/** The same for a thread whose run may still go on. What that says later is not saved any more. */
+/** The same, and nothing of this session is saved any more, whatever still goes on in it. */
 export function stopSaving(manager: SessionManager): void {
   closeSaving(manager);
   manager._persist = () => undefined;

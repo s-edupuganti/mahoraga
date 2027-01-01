@@ -3,7 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import {
+  SessionManager,
+  type ExtensionAPI,
+  type ExtensionFactory,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { fullDisk } from "./fixtures/full-disk.mts";
 import { pause, setUp } from "./fixtures/scripted-thread.mts";
@@ -17,7 +21,10 @@ async function stuck(
   {
     by = "model",
     atEnd = async () => {},
-  }: { readonly by?: (typeof HOLDERS)[number]; readonly atEnd?: () => Promise<void> } = {},
+  }: {
+    readonly by?: (typeof HOLDERS)[number];
+    readonly atEnd?: (pi: ExtensionAPI) => Promise<void>;
+  } = {},
 ) {
   const held = pause(t);
   const ends: string[] = [];
@@ -25,7 +32,7 @@ async function stuck(
   const extension: ExtensionFactory = (pi) => {
     pi.on("session_shutdown", async () => {
       ends.push("told");
-      await atEnd();
+      await atEnd(pi);
     });
     pi.on("message_end", async ({ message }) => {
       if (isSecond && by === "extension" && message.role === "assistant") await held.here();
@@ -170,4 +177,68 @@ await test("an extension that does not end holds nobody, and its late failure is
   ending.release();
   await setTimeout(200);
   assert.equal(told(), true);
+});
+
+/** A thread that is done, with an extension that saves something before and after `ending`. */
+async function slowToEnd(t: TestContext) {
+  const ending = pause(t);
+  const over = pause(t);
+  const thread = await stuck(t, {
+    atEnd: async (pi) => {
+      pi.appendEntry("in-time", {});
+      await ending.here();
+      try {
+        pi.appendEntry("late", {});
+      } finally {
+        void over.here();
+      }
+    },
+  });
+  thread.held.release();
+  await thread.second;
+  return { ...thread, ending, over };
+}
+
+await test("what an extension saves as it ends is kept in time, and is not added to another writer's late", async (t) => {
+  const thread = await slowToEnd(t);
+  const removed = thread.driver().removeWorkspace("sent-workspace");
+  await thread.ending.arrived;
+  assert.equal(existsSync(thread.lease), true);
+  assert.equal(await isOver(removed), true);
+  assert.equal(existsSync(thread.lease), false);
+  assert.match(thread.read(), /"in-time"/);
+  const next = SessionManager.open(thread.file);
+  const last = next.appendMessage({ role: "user", content: "From elsewhere", timestamp: 1 });
+  const before = thread.read();
+  thread.ending.release();
+  await thread.over.arrived;
+  assert.equal(thread.read(), before);
+  assert.equal(SessionManager.open(thread.file).getLeafId(), last);
+});
+
+await test("a thread that is opened again while it still ends is held, and goes on", async (t) => {
+  const thread = await slowToEnd(t);
+  const closed = thread.close();
+  await thread.ending.arrived;
+  const opened = thread.open();
+  assert.equal(await isOver(Promise.all([closed, opened])), true);
+  assert.equal(existsSync(thread.lease), true);
+  assert.equal(await thread.send("Third"), "sent");
+  const before = thread.read();
+  assert.match(before, /Third/);
+  thread.ending.release();
+  await thread.over.arrived;
+  assert.equal(thread.read(), before);
+});
+
+await test("a session that fails to end gives its thread back", async (t) => {
+  const thread = await stuck(t);
+  thread.held.release();
+  await thread.second;
+  t.mock.method(console, "warn", () => undefined);
+  thread.session().dispose = () => {
+    throw new Error("failed at once");
+  };
+  await thread.close();
+  assert.equal(existsSync(thread.lease), false);
 });
