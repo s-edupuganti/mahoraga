@@ -1,168 +1,102 @@
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { ScheduledTaskRecord, WorkspaceRecord } from "../../../contracts/desktop-state";
 import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
-import type {
-  CreateScheduledTaskInput,
-  ScheduledTaskRecord,
-  ScheduledTaskSchedule,
-  ScheduledTaskTarget,
-  WorkspaceRecord,
-} from "../../../contracts/desktop-state";
-import {
-  hostTimeZone,
-  MIN_SCHEDULE_INTERVAL_MS,
   MAX_SCHEDULE_INTERVAL_MS,
-  WEEKDAY_NAMES,
+  type ScheduledTaskTarget,
   type Weekday,
 } from "../../../contracts/scheduled-tasks";
 import { useTranslation } from "../../i18n";
 import { trapDialogFocus } from "../../ui/dialog-focus";
 import { useWaits } from "../../ui/waiting-window";
+import { isKeptOnlyHere, keepForm } from "./kept-task-forms";
+import {
+  isChanged,
+  problemsOf,
+  type OpenTaskForm,
+  type TaskForm,
+  type TaskFormProblems,
+} from "./scheduled-task-form";
 
 export type ScheduledEditorState =
-  | { readonly mode: "create"; readonly prefill?: Partial<CreateScheduledTaskInput> }
+  | { readonly mode: "create"; readonly prefill?: { readonly target: ScheduledTaskTarget } }
   | { readonly mode: "edit"; readonly taskId: string };
-
-type FrequencyKind = ScheduledTaskSchedule["kind"];
 
 interface ScheduledTaskEditorProps {
   readonly editor: ScheduledEditorState;
+  readonly opened: OpenTaskForm;
   readonly tasks: readonly ScheduledTaskRecord[];
   readonly workspaces: readonly WorkspaceRecord[];
-  readonly selectedWorkspaceId: string;
+  /** Nothing can be changed then: the save would not have it. The text can still be copied. */
   readonly submitting?: boolean;
   /** Whether somebody tried to close it when the save could no longer be taken back. */
   readonly hasBegun?: boolean;
   readonly error?: string;
   readonly onClose: () => void;
-  readonly onSubmit: (input: CreateScheduledTaskInput) => void;
+  readonly onStartOver: (form: TaskForm) => void;
+  readonly onSubmit: (form: TaskForm) => void;
   readonly onOpenChat?: (target: { workspaceId: string; sessionId: string }) => void;
 }
 
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
+const WEEKDAYS: readonly Weekday[] = [0, 1, 2, 3, 4, 5, 6];
+
+/** The first of January 2023 was a Sunday, like day 0 here. */
+function weekdayNames(locale: string): readonly string[] {
+  const format = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+  return WEEKDAYS.map((day) => format.format(Date.UTC(2023, 0, 1 + day)));
 }
 
-function toDatetimeLocalValue(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return "";
-  }
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function fromDatetimeLocalValue(value: string): string {
-  const date = new Date(value);
-  return date.toISOString();
-}
-
-function defaultOnceValue(): string {
-  return toDatetimeLocalValue(new Date(Date.now() + 60 * 60 * 1000).toISOString());
-}
-
-function timeFromSchedule(schedule: ScheduledTaskSchedule | undefined): string {
-  if (schedule && (schedule.kind === "daily" || schedule.kind === "weekly")) {
-    return `${pad(schedule.hour)}:${pad(schedule.minute)}`;
-  }
-  const now = new Date();
-  return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-}
-
-function parseTime(value: string): { hour: number; minute: number } {
-  const [hourText, minuteText] = value.split(":");
-  return { hour: Number(hourText), minute: Number(minuteText) };
-}
+const problemId = (field: keyof TaskForm) => `scheduled-task-problem-${field}`;
 
 export function ScheduledTaskEditor({
   editor,
+  opened,
   tasks,
   workspaces,
-  selectedWorkspaceId,
   submitting = false,
   hasBegun = false,
   error,
   onClose,
+  onStartOver,
   onSubmit,
   onOpenChat,
 }: ScheduledTaskEditorProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const waits = useWaits(submitting, dialogRef);
-  const source =
-    editor.mode === "edit" ? tasks.find((task) => task.id === editor.taskId) : undefined;
-  const prefill = editor.mode === "create" ? editor.prefill : undefined;
-  const [title, setTitle] = useState(source?.title ?? prefill?.title ?? "");
-  const [instruction, setInstruction] = useState(source?.instruction ?? prefill?.instruction ?? "");
-  const [frequency, setFrequency] = useState<FrequencyKind>(
-    source?.schedule.kind ?? prefill?.schedule?.kind ?? "daily",
-  );
-  const [onceAt, setOnceAt] = useState(
-    source?.schedule.kind === "once"
-      ? toDatetimeLocalValue(source.schedule.at)
-      : prefill?.schedule?.kind === "once"
-        ? toDatetimeLocalValue(prefill.schedule.at)
-        : defaultOnceValue(),
-  );
-  const [clock, setClock] = useState(timeFromSchedule(source?.schedule ?? prefill?.schedule));
-  const [days, setDays] = useState<Weekday[]>(
-    source?.schedule.kind === "weekly"
-      ? [...source.schedule.days]
-      : prefill?.schedule?.kind === "weekly"
-        ? [...prefill.schedule.days]
-        : [1],
-  );
-  const [timeZone] = useState(
-    source?.schedule.kind === "daily" || source?.schedule.kind === "weekly"
-      ? source.schedule.timeZone
-      : prefill?.schedule &&
-          (prefill.schedule.kind === "daily" || prefill.schedule.kind === "weekly")
-        ? prefill.schedule.timeZone
-        : hostTimeZone(),
-  );
-  const [intervalMinutes, setIntervalMinutes] = useState(
-    source?.schedule.kind === "interval"
-      ? Math.round(source.schedule.everyMs / 60_000)
-      : prefill?.schedule?.kind === "interval"
-        ? Math.round(prefill.schedule.everyMs / 60_000)
-        : 10,
-  );
-  const initialTarget = source?.target ?? prefill?.target;
-  const [workspaceId, setWorkspaceId] = useState(
-    initialTarget?.workspaceId ?? selectedWorkspaceId ?? workspaces[0]?.id ?? "",
-  );
-  const [targetKind, setTargetKind] = useState<"new-thread" | "existing-thread">(
-    initialTarget?.kind ?? "new-thread",
-  );
-  const [sessionId, setSessionId] = useState(
-    initialTarget?.kind === "existing-thread" ? initialTarget.sessionId : "",
-  );
-
-  const workspace = workspaces.find((entry) => entry.id === workspaceId) ?? workspaces[0];
-  const sessions = useMemo(
-    () => (workspace?.sessions ?? []).filter((session) => !session.archivedAt),
-    [workspace],
-  );
-  const canSubmit =
-    title.trim().length > 0 &&
-    instruction.trim().length > 0 &&
-    Boolean(workspace) &&
-    (targetKind !== "existing-thread" || Boolean(sessionId));
-  const openChatTarget =
-    source?.target.kind === "existing-thread"
-      ? { workspaceId: source.target.workspaceId, sessionId: source.target.sessionId }
-      : source?.runs.at(-1)
-        ? { workspaceId: source.runs.at(-1)!.workspaceId, sessionId: source.runs.at(-1)!.sessionId }
-        : undefined;
+  const [form, setForm] = useState(opened.form);
+  const [problems, setProblems] = useState<TaskFormProblems>({});
+  const taskId = editor.mode === "edit" ? editor.taskId : undefined;
+  const [isOnlyHere, setIsOnlyHere] = useState(() => isKeptOnlyHere(taskId));
+  const task = tasks.find(({ id }) => id === taskId);
+  const isFromLastTime = isChanged(opened) && isChanged({ start: opened.start, form });
+  const workspace = workspaces.find(({ id }) => id === form.workspaceId);
+  const threads = (workspace?.sessions ?? []).filter((session) => !session.archivedAt);
+  const lastRun = task?.runs.at(-1);
+  const chat = task?.target.kind === "existing-thread" ? task.target : lastRun;
 
   useEffect(() => {
     dialogRef.current?.querySelector<HTMLInputElement>("input")?.focus();
   }, []);
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+  const change = (fields: Partial<TaskForm>) => {
+    const next = { ...form, ...fields };
+    setForm(next);
+    setProblems((current) =>
+      Object.fromEntries(Object.entries(current).filter(([field]) => !(field in fields))),
+    );
+    keepForm(taskId, { start: opened.start, form: next });
+    setIsOnlyHere(isKeptOnlyHere(taskId));
+  };
+
+  const submit = () => {
+    const found = problemsOf(form, { task, tasks, workspaces, now: Date.now() });
+    setProblems(found);
+    const [first] = Object.keys(found);
+    if (first) dialogRef.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
+    else onSubmit(form);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Tab") {
       trapDialogFocus(event, dialogRef.current);
       return;
@@ -173,50 +107,39 @@ export function ScheduledTaskEditor({
     }
   };
 
-  const buildSchedule = (): ScheduledTaskSchedule | undefined => {
-    if (frequency === "once") {
-      if (!onceAt) {
-        return undefined;
-      }
-      return { kind: "once", at: fromDatetimeLocalValue(onceAt) };
-    }
-    const parsed = parseTime(clock);
-    if (frequency === "daily") {
-      return {
-        kind: "daily",
-        hour: parsed.hour,
-        minute: parsed.minute,
-        timeZone,
-      };
-    }
-    if (frequency === "weekly") {
-      return {
-        kind: "weekly",
-        days: days.length > 0 ? days : [1],
-        hour: parsed.hour,
-        minute: parsed.minute,
-        timeZone,
-      };
-    }
-    const everyMs = Math.round(intervalMinutes) * 60_000;
-    if (everyMs < MIN_SCHEDULE_INTERVAL_MS || everyMs > MAX_SCHEDULE_INTERVAL_MS) {
-      return undefined;
-    }
-    return { kind: "interval", everyMs };
-  };
-
-  const buildTarget = (): ScheduledTaskTarget | undefined => {
-    if (!workspaceId) {
-      return undefined;
-    }
-    if (targetKind === "existing-thread") {
-      if (!sessionId) {
-        return undefined;
-      }
-      return { kind: "existing-thread", workspaceId, sessionId };
-    }
-    return { kind: "new-thread", workspaceId };
-  };
+  const describedBy = (field: keyof TaskForm) => problems[field] && problemId(field);
+  const control = (field: keyof TaskForm) => ({
+    "data-field": field,
+    "aria-invalid": problems[field] !== undefined,
+    "aria-describedby": describedBy(field),
+  });
+  const problem = (field: keyof TaskForm) =>
+    problems[field] ? (
+      <p className="scheduled-editor__problem" id={problemId(field)}>
+        {t(problems[field], { max: MAX_SCHEDULE_INTERVAL_MS / 60_000 })}
+      </p>
+    ) : null;
+  const labelled = (label: string, field: keyof TaskForm, children: ReactNode) => (
+    <div className="scheduled-editor__field">
+      <label>
+        <span>{label}</span>
+        {children}
+      </label>
+      {problem(field)}
+    </div>
+  );
+  const choice = (kind: TaskForm["targetKind"], label: string) => (
+    <label className="scheduled-editor__choice">
+      <input
+        type="radio"
+        name="scheduled-target"
+        disabled={submitting}
+        checked={form.targetKind === kind}
+        onChange={() => change({ targetKind: kind })}
+      />
+      {label}
+    </label>
+  );
 
   return (
     <div className="scheduled-editor-backdrop" onClick={onClose}>
@@ -234,201 +157,226 @@ export function ScheduledTaskEditor({
       >
         <header className="scheduled-editor__header">
           <h2 id="scheduled-editor-title">
-            {editor.mode === "edit" ? "Edit scheduled task" : "Set up scheduled task"}
+            {editor.mode === "edit" ? t("taskEditor.edit") : t("taskEditor.create")}
           </h2>
-          <button className="icon-button" type="button" aria-label="Close" onClick={onClose}>
+          <button
+            className="icon-button"
+            type="button"
+            aria-label={t("taskEditor.close")}
+            onClick={onClose}
+          >
             ×
           </button>
         </header>
 
-        <label className="scheduled-editor__field">
-          <span>Title</span>
-          <input
-            data-testid="scheduled-task-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="Weekly status"
-          />
-        </label>
-        <label className="scheduled-editor__field">
-          <span>Instructions</span>
-          <textarea
-            data-testid="scheduled-task-instruction"
-            value={instruction}
-            onChange={(event) => setInstruction(event.target.value)}
-            placeholder="What should Mahoraga do when this runs?"
-            rows={5}
-          />
-        </label>
+        {isFromLastTime ? (
+          <div className="scheduled-editor__kept">
+            <p>{task ? t("taskEditor.keptChanges") : t("taskEditor.kept")}</p>
+            <button
+              className="button button--secondary"
+              type="button"
+              disabled={submitting}
+              onClick={() => onStartOver(form)}
+            >
+              {task ? t("taskEditor.undoChanges") : t("taskEditor.startOver")}
+            </button>
+          </div>
+        ) : null}
 
-        <label className="scheduled-editor__field">
-          <span>Workspace</span>
+        {isOnlyHere ? (
+          <p className="scheduled-editor__error" role="alert">
+            {t("taskEditor.notStored")}
+          </p>
+        ) : null}
+
+        {labelled(
+          t("taskEditor.title"),
+          "title",
+          <input
+            {...control("title")}
+            readOnly={submitting}
+            data-testid="scheduled-task-title"
+            value={form.title}
+            onChange={(event) => change({ title: event.target.value })}
+            placeholder={t("taskEditor.titleExample")}
+          />,
+        )}
+        {labelled(
+          t("taskEditor.instruction"),
+          "instruction",
+          <textarea
+            {...control("instruction")}
+            readOnly={submitting}
+            data-testid="scheduled-task-instruction"
+            value={form.instruction}
+            onChange={(event) => change({ instruction: event.target.value })}
+            placeholder={t("taskEditor.instructionExample")}
+            rows={5}
+          />,
+        )}
+        {labelled(
+          t("taskEditor.workspace"),
+          "workspaceId",
           <select
+            disabled={submitting}
+            {...control("workspaceId")}
             data-testid="scheduled-task-workspace"
-            value={workspaceId}
-            onChange={(event) => {
-              setWorkspaceId(event.target.value);
-              setSessionId("");
-            }}
+            value={workspace?.id ?? ""}
+            onChange={(event) => change({ workspaceId: event.target.value, sessionId: "" })}
           >
+            {workspace ? null : <option value="">{t("taskEditor.selectWorkspace")}</option>}
             {workspaces.map((entry) => (
               <option key={entry.id} value={entry.id}>
                 {entry.name}
               </option>
             ))}
-          </select>
-        </label>
+          </select>,
+        )}
 
         <fieldset className="scheduled-editor__field">
-          <legend>Runs in</legend>
-          <label className="scheduled-editor__choice">
-            <input
-              type="radio"
-              name="scheduled-target"
-              checked={targetKind === "new-thread"}
-              onChange={() => setTargetKind("new-thread")}
-            />
-            New thread for this task
-          </label>
-          <label className="scheduled-editor__choice">
-            <input
-              type="radio"
-              name="scheduled-target"
-              checked={targetKind === "existing-thread"}
-              onChange={() => setTargetKind("existing-thread")}
-            />
-            Existing thread
-          </label>
-          {targetKind === "existing-thread" ? (
+          <legend>{t("taskEditor.runsIn")}</legend>
+          {choice("new-thread", t("taskEditor.newThread"))}
+          {choice("existing-thread", t("taskEditor.existingThread"))}
+          {form.targetKind === "existing-thread" ? (
             <select
+              disabled={submitting}
+              {...control("sessionId")}
+              aria-label={t("taskEditor.existingThread")}
               data-testid="scheduled-task-session"
-              value={sessionId}
-              onChange={(event) => setSessionId(event.target.value)}
+              value={threads.some(({ id }) => id === form.sessionId) ? form.sessionId : ""}
+              onChange={(event) => change({ sessionId: event.target.value })}
             >
-              <option value="">Select a thread</option>
-              {sessions.map((session) => (
+              <option value="">{t("taskEditor.selectThread")}</option>
+              {threads.map((session) => (
                 <option key={session.id} value={session.id}>
                   {session.title}
                 </option>
               ))}
             </select>
           ) : null}
+          {form.targetKind === "existing-thread" ? problem("sessionId") : null}
         </fieldset>
 
-        <label className="scheduled-editor__field">
-          <span>Frequency</span>
+        {labelled(
+          t("taskEditor.frequency"),
+          "frequency",
           <select
+            disabled={submitting}
             data-testid="scheduled-task-frequency"
-            value={frequency}
-            onChange={(event) => setFrequency(event.target.value as FrequencyKind)}
+            value={form.frequency}
+            onChange={(event) => change({ frequency: event.target.value as TaskForm["frequency"] })}
           >
-            <option value="daily">Daily</option>
-            <option value="weekly">Weekly</option>
-            <option value="interval">Interval</option>
-            <option value="once">Once</option>
-          </select>
-        </label>
+            <option value="daily">{t("taskEditor.daily")}</option>
+            <option value="weekly">{t("taskEditor.weekly")}</option>
+            <option value="interval">{t("taskEditor.interval")}</option>
+            <option value="once">{t("taskEditor.once")}</option>
+          </select>,
+        )}
 
-        {frequency === "once" ? (
-          <label className="scheduled-editor__field">
-            <span>Run at</span>
-            <input
-              data-testid="scheduled-task-once-at"
-              type="datetime-local"
-              value={onceAt}
-              onChange={(event) => setOnceAt(event.target.value)}
-            />
-          </label>
-        ) : null}
-        {frequency === "daily" || frequency === "weekly" ? (
-          <label className="scheduled-editor__field">
-            <span>Time</span>
-            <input
-              data-testid="scheduled-task-time"
-              type="time"
-              value={clock}
-              onChange={(event) => setClock(event.target.value)}
-            />
-          </label>
-        ) : null}
-        {frequency === "weekly" ? (
-          <fieldset className="scheduled-editor__field">
-            <legend>Days</legend>
+        {form.frequency === "once"
+          ? labelled(
+              t("taskEditor.onceAt"),
+              "onceAt",
+              <input
+                {...control("onceAt")}
+                readOnly={submitting}
+                data-testid="scheduled-task-once-at"
+                type="datetime-local"
+                value={form.onceAt}
+                onChange={(event) => change({ onceAt: event.target.value })}
+              />,
+            )
+          : null}
+        {form.frequency === "daily" || form.frequency === "weekly"
+          ? labelled(
+              t("taskEditor.time"),
+              "clock",
+              <input
+                {...control("clock")}
+                readOnly={submitting}
+                data-testid="scheduled-task-time"
+                type="time"
+                value={form.clock}
+                onChange={(event) => change({ clock: event.target.value })}
+              />,
+            )
+          : null}
+        {form.frequency === "weekly" ? (
+          <fieldset className="scheduled-editor__field" aria-describedby={describedBy("days")}>
+            <legend>{t("taskEditor.days")}</legend>
             <div className="scheduled-editor__days">
-              {WEEKDAY_NAMES.map((name, index) => {
-                const day = index as Weekday;
-                const selected = days.includes(day);
+              {weekdayNames(locale).map((name, index) => {
+                const day = WEEKDAYS[index]!;
+                const selected = form.days.includes(day);
                 return (
                   <button
                     className={`scheduled-editor__day${selected ? " scheduled-editor__day--active" : ""}`}
-                    key={name}
+                    data-field={index === 0 ? "days" : undefined}
+                    key={day}
                     type="button"
                     aria-pressed={selected}
+                    disabled={submitting}
                     onClick={() =>
-                      setDays((current) =>
-                        current.includes(day)
-                          ? current.filter((entry) => entry !== day)
-                          : [...current, day].sort((left, right) => left - right),
-                      )
+                      change({
+                        days: WEEKDAYS.filter((other) =>
+                          other === day ? !selected : form.days.includes(other),
+                        ),
+                      })
                     }
                   >
-                    {name.slice(0, 3)}
+                    {name}
                   </button>
                 );
               })}
             </div>
+            {problem("days")}
           </fieldset>
         ) : null}
-        {frequency === "interval" ? (
-          <label className="scheduled-editor__field">
-            <span>Every (minutes)</span>
-            <input
-              data-testid="scheduled-task-interval"
-              type="number"
-              min={1}
-              max={7 * 24 * 60}
-              value={intervalMinutes}
-              onChange={(event) => setIntervalMinutes(Number(event.target.value))}
-            />
-          </label>
-        ) : null}
+        {form.frequency === "interval"
+          ? labelled(
+              t("taskEditor.minutes"),
+              "minutes",
+              <input
+                {...control("minutes")}
+                readOnly={submitting}
+                data-testid="scheduled-task-interval"
+                type="number"
+                min={1}
+                max={MAX_SCHEDULE_INTERVAL_MS / 60_000}
+                value={form.minutes}
+                onChange={(event) => change({ minutes: event.target.value })}
+              />,
+            )
+          : null}
+
+        <p className="scheduled-editor__hint">{t("scheduledTasks.whenTheyRun")}</p>
 
         {error ? <p className="scheduled-editor__error">{error}</p> : null}
 
         <div className="scheduled-editor__actions">
           <span role="status">{submitting && hasBegun ? t("taskEditor.begun") : null}</span>
-          {openChatTarget && onOpenChat ? (
+          {chat && onOpenChat ? (
             <button
               className="button button--secondary"
               type="button"
-              onClick={() => onOpenChat(openChatTarget)}
+              onClick={() =>
+                onOpenChat({ workspaceId: chat.workspaceId, sessionId: chat.sessionId })
+              }
             >
-              Open chat
+              {t("taskEditor.openChat")}
             </button>
           ) : null}
           <button className="button button--secondary" type="button" onClick={onClose}>
-            Cancel
+            {t("taskEditor.cancel")}
           </button>
           <button
             className="button button--primary"
             data-testid="scheduled-task-save"
             type="button"
-            disabled={!canSubmit || submitting}
-            onClick={() => {
-              const schedule = buildSchedule();
-              const target = buildTarget();
-              if (!schedule || !target) {
-                return;
-              }
-              onSubmit({
-                title: title.trim(),
-                instruction: instruction.trim(),
-                schedule,
-                target,
-              });
-            }}
+            disabled={submitting}
+            onClick={submit}
           >
-            {editor.mode === "edit" ? "Save" : "Create"}
+            {editor.mode === "edit" ? t("taskEditor.save") : t("taskEditor.createIt")}
           </button>
         </div>
       </div>
