@@ -312,7 +312,7 @@ const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonl
   );
 });
 
-/** A question has a title, and a message or choices, which are numbered from 0. */
+/** A question has a title, and a message and its step, or choices, which are numbered from 0. */
 type TextName = "title" | number;
 
 /** The texts of one question that are on the page to their end. */
@@ -362,10 +362,23 @@ function scrollsOf(
   return below ? (above ? "between" : "at-start") : above ? "at-end" : "no";
 }
 
-function MoreSign({ scrolls, words }: { readonly scrolls: Scrolls; readonly words: string }) {
+function MoreSign({
+  scrolls,
+  words,
+  id,
+}: {
+  readonly scrolls: Scrolls;
+  readonly words: string;
+  readonly id?: string;
+}) {
   if (scrolls === "no") return null;
   return (
-    <span aria-hidden="true" className="extension-dialog__more" data-shown={scrolls !== "at-end"}>
+    <span
+      aria-hidden="true"
+      className="extension-dialog__more"
+      data-shown={scrolls !== "at-end"}
+      id={id}
+    >
       <ChevronDownIcon />
       {words}
     </span>
@@ -472,7 +485,7 @@ const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Fn", "
 export function useOwnPresses(
   dialogRef: RefObject<HTMLElement | null>,
   requestId: string,
-  /** Whether all of the question is on the page. A very long one takes a while. */
+  /** Whether all of the question is on the page, and a step was seen to its end. */
   isThere: boolean,
   isInFront: boolean,
 ) {
@@ -667,6 +680,8 @@ function ExtensionDialog({
   const [typed, setTyped] = useState<{ readonly id: string; readonly text: string }>();
   const titleId = useId();
   const bodyId = useId();
+  const stepId = useId();
+  const moreId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const yesButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -678,8 +693,14 @@ function ExtensionDialog({
   const [scrolls, setScrolls] = useState<Scrolls>("no");
   const { requestId } = dialog;
   const isText = dialog.kind === "confirm";
+  const stepText = isText ? dialog.step : undefined;
+  const hasStep = stepText !== undefined;
   /** How many texts it has beside its title. */
-  const textCount = isText ? 1 : dialog.kind === "select" ? dialog.options.length : 0;
+  const textCount = isText
+    ? 1 + Number(hasStep)
+    : dialog.kind === "select"
+      ? dialog.options.length
+      : 0;
   const drawn = useRef<DrawnTexts>({ requestId, names: new Set() });
   const [there, setThere] = useState({ requestId, count: 0 });
   const noteDrawn = useCallback(
@@ -777,7 +798,15 @@ function ExtensionDialog({
   // A yes, or a choice, is one to all that was asked. So all of it has to be on the page. And
   // nothing is asked any more once the question has ended.
   const isThere = there.requestId === requestId && there.count > textCount && !hasEnded;
-  const { ready, counts } = useOwnPresses(dialogRef, requestId, isThere, isInFront);
+  // A step stands below the words, where a small window does not show it at first. So its end has to
+  // stay in view for the pause before a yes, once. Then somebody can go back and read it again.
+  const [readTo, setReadTo] = useState<string>();
+  const isAtEnd = scrolls === "no" || scrolls === "at-end";
+  const isRead = !hasStep || isAtEnd || readTo === requestId;
+  const { ready, counts } = useOwnPresses(dialogRef, requestId, isThere && isRead, isInFront);
+  useEffect(() => {
+    if (ready) setReadTo(requestId);
+  }, [ready, requestId]);
   const no: HostUiResponse = { requestId, cancelled: true };
   const yes: HostUiResponse = isText ? { requestId, confirmed: true } : { requestId, value: draft };
   /** The way to every answer but Escape, which presses no button and can only say no. */
@@ -863,7 +892,10 @@ function ExtensionDialog({
   return (
     <div className="extension-dialog-backdrop">
       <div
-        aria-describedby={dialog.kind === "confirm" ? bodyId : undefined}
+        aria-describedby={
+          // The box stands for its name here, "The step", and the text in it comes after that.
+          hasStep ? `${bodyId} ${stepId} ${stepId}-text` : isText ? bodyId : undefined
+        }
         aria-labelledby={titleId}
         aria-modal="true"
         className="extension-dialog extension-dialog--bounded"
@@ -903,6 +935,18 @@ function ExtensionDialog({
                 onDrawn={noteDrawn}
               />
             </p>
+          ) : null}
+          {hasStep ? (
+            <div aria-label="The step" className="extension-dialog__step" id={stepId} role="group">
+              <code className="extension-dialog__asked" id={`${stepId}-text`}>
+                <AskedText key={dialog.requestId} text={stepText} name={1} onDrawn={noteDrawn} />
+                {stepText === "" ? (
+                  <span className="extension-dialog__code-mark" data-mark="empty" />
+                ) : null}
+                {/* Or else a line break at the very end would not be copied. This one never is. */}
+                <br />
+              </code>
+            </div>
           ) : null}
 
           {dialog.kind === "select" ? (
@@ -953,7 +997,7 @@ function ExtensionDialog({
               {isNextWaiting ? " Another question is waiting." : null}
             </p>
           ) : null}
-          <MoreSign scrolls={scrolls} words="More below" />
+          <MoreSign id={moreId} scrolls={scrolls} words="More below" />
           <div className="extension-dialog__buttons" ref={buttonsRef}>
             <button
               ref={cancelButtonRef}
@@ -970,6 +1014,7 @@ function ExtensionDialog({
                 className="button button--primary"
                 data-testid={isText ? "extension-dialog-confirm" : "extension-dialog-submit"}
                 type="button"
+                aria-describedby={isRead ? undefined : moreId}
                 aria-disabled={!ready}
                 onClick={(event) => press(event.currentTarget, event, yes)}
               >

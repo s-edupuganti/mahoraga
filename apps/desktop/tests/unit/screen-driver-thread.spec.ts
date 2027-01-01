@@ -2,8 +2,9 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "@playwright/test";
-import { BUILT_IN_SCREEN_TOOLS } from "../../contracts/screen-driver-tools";
+import { BUILT_IN_SCREEN_TOOLS, builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { openScreenThread, type ScreenThread } from "../helpers/screen-thread";
 import {
   driversStarted,
@@ -204,4 +205,53 @@ test("a driver that is started anew replaces the one of a thread that uses the s
   thread.driver.start();
   await noneRuns();
   expect(driversStarted(folder)).toHaveLength(2);
+});
+
+test("at Talk nothing of the driver is offered, before its first use and after it", async () => {
+  thread.now.level = "talk";
+  await thread.use();
+  expect(thread.offered.at(-1)).toEqual([]);
+  thread.now.level = "look";
+  await thread.use("start_session", "list_windows");
+  expect(thread.results().at(-1)).toBe("list_windows is done");
+  const all = [...(thread.offered.at(-1) ?? [])].sort();
+  expect(all.length).toBeGreaterThan(20);
+  thread.now.level = "talk";
+  await thread.use();
+  expect(thread.offered.at(-1)).toEqual([]);
+  thread.now.level = "drive";
+  await thread.use("click");
+  expect([...(thread.offered.at(-1) ?? [])].sort()).toEqual(all);
+  expect(driversStarted(folder)).toHaveLength(1);
+});
+
+test("a tool that starts the driver itself, as screen_work does, has the others right after", async () => {
+  await thread.close();
+  const start = builtInScreenToolName("start_session");
+  const has = (ctx: ExtensionToolContext, tool: string) =>
+    ctx.tools.some(({ name }) => name === builtInScreenToolName(tool));
+  thread = await openScreenThread(folder, join(folder, "helper"), (pi) => {
+    pi.registerTool({
+      name: "hand_over",
+      label: "Hand over",
+      description: "Starts the driver and uses it",
+      parameters: { type: "object", properties: {} },
+      async execute(_callId, _params, _signal, _onUpdate, ctx) {
+        const before = has(ctx, "click");
+        const { isError } = await ctx.executeTool(start, {});
+        const text = JSON.stringify({
+          before,
+          isError: isError === true,
+          after: has(ctx, "click"),
+        });
+        return { content: [{ type: "text", text }], details: {} };
+      },
+    });
+  });
+  await thread.use("hand_over");
+  expect(JSON.parse(thread.results().at(-1) ?? "")).toEqual({
+    before: false,
+    isError: false,
+    after: true,
+  });
 });

@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -14,40 +12,12 @@ import {
   selectSession,
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+import { smallDisk } from "../helpers/small-disk";
 
 const THREAD = "Full disk";
 const NOT_SAVED = "Something here could not be saved";
 /** More than the room left in a full disk's last block. Markdown shows nothing of it. */
 const UNSEEN = `\n\n[unseen]: https://example.com/${"a".repeat(6_000)}`;
-
-/** A disk of its own that can really be full. It is not shown in Finder. */
-async function smallDisk() {
-  const folder = await mkdtemp(join(tmpdir(), "full-disk-"));
-  const image = join(folder, "small.dmg");
-  const at = join(folder, "disk");
-  const hdiutil = (...args: readonly string[]) => execFileSync("/usr/bin/hdiutil", args);
-  hdiutil("create", "-quiet", "-size", "80m", "-fs", "HFS+", "-volname", "small", image);
-  hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
-  const filler = join(at, "filler");
-  return {
-    at,
-    fill: () => {
-      const { bavail, bsize } = statfsSync(at);
-      for (let size = bavail * bsize; size > 0; size -= bsize) {
-        try {
-          return writeFileSync(filler, Buffer.alloc(size));
-        } catch {
-          rmSync(filler, { force: true });
-        }
-      }
-    },
-    free: () => rmSync(filler, { force: true }),
-    close: () => {
-      hdiutil("detach", "-quiet", "-force", at);
-      rmSync(image, { force: true });
-    },
-  };
-}
 
 async function setUp(userDataDir: string, onAsked: (message: string) => void = () => undefined) {
   const agentDir = join(userDataDir, "agent");

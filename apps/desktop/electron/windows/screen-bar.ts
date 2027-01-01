@@ -8,6 +8,7 @@ import {
 } from "@pi-gui/session-driver";
 import type { DesktopAppState } from "../../contracts/desktop-state";
 import { desktopIpc, type RunTarget, type ScreenBarState } from "../../contracts/ipc";
+import { builtInScreenStepKind, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   foundFreefallStopped,
   freefallStepOf,
@@ -62,7 +63,7 @@ interface ScreenRun {
   readonly runId: string | undefined;
   readonly unsettled: Set<string>;
   /** Screen steps still running, by call. */
-  readonly onScreen: Map<string, { readonly toolName: string; readonly input: unknown }>;
+  readonly onScreen: Map<string, Step>;
   /** Other steps still running, without the scripts that make screen steps. */
   readonly offScreen: Set<string>;
   acted: boolean;
@@ -104,8 +105,21 @@ const NOT_DONE: ReadonlySet<ScreenOutcome | undefined> = new Set<ScreenOutcome>(
   "partly",
 ]);
 
-const looks = (step: { readonly toolName: string; readonly input: unknown }) =>
-  SCREEN_LOOK_TOOLS.has(screenToolName(freefallStepOf(step).toolName) ?? "");
+type Step = { readonly toolName: string; readonly input: unknown };
+
+/** Whether a step of the built-in driver only looks; undefined for any other step. */
+function builtInLooks({ toolName, input }: Step): boolean | undefined {
+  const tool = builtInScreenTool(toolName);
+  if (tool === undefined) return undefined;
+  const kind = builtInScreenStepKind(tool, input);
+  return kind === "observe" || kind === "capture";
+}
+
+const looks = (step: Step) =>
+  builtInLooks(step) ?? SCREEN_LOOK_TOOLS.has(screenToolName(freefallStepOf(step).toolName) ?? "");
+
+const mayAct = (step: Step) =>
+  builtInLooks(step) === false || SCREEN_ACT_TOOLS.has(screenToolName(step.toolName) ?? "");
 
 export class ScreenRuns {
   private readonly runs = new Map<string, ScreenRun>();
@@ -201,7 +215,7 @@ export class ScreenRuns {
           run.namedCall = callId;
           run.words = screenRowWords({ ...step, status: "running" });
         }
-        if (SCREEN_ACT_TOOLS.has(screenToolName(toolName) ?? "")) run.unsettled.add(callId);
+        if (mayAct(step)) run.unsettled.add(callId);
         break;
       }
       case "toolFinished": {

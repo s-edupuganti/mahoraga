@@ -1,10 +1,12 @@
 import type { ExtensionFactory, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
   BUILT_IN_SCREEN_SERVER_NAME,
   builtInScreenStepKind,
   builtInScreenTool,
   builtInScreenToolName,
 } from "../../contracts/screen-driver-tools";
+import { surfaceOf } from "../../contracts/tool-surface";
 import type { BuiltInScreenDriver, BuiltInScreenState } from "./host";
 
 const HIDDEN_TOOLS = [
@@ -43,6 +45,7 @@ const START_NUMBER = "MAHORAGA_SCREEN_START";
  */
 export function createBuiltInScreenExtension(
   driver: Pick<BuiltInScreenDriver, "state" | "subscribe">,
+  level: () => PermissionLevel,
 ): ExtensionFactory {
   return (pi) => {
     let offered = false;
@@ -137,6 +140,37 @@ export function createBuiltInScreenExtension(
       return unanswered
         ? { content: [{ type: "text", text: MAY_HAVE_ACTED }, ...content] }
         : undefined;
+    });
+    // The tools this took from the model. Unknown when Pi has just restored a thread's own list,
+    // which lacks what an earlier run took.
+    let taken: Set<string> | undefined;
+    const offer = () => {
+      const tools = pi
+        .getAllTools()
+        .filter(
+          ({ name, exposure }) =>
+            surfaceOf(name) === "screen" && (exposure === "direct" || exposure === "model-only"),
+        )
+        .map(({ name }) => name);
+      const active = new Set(pi.getActiveTools());
+      taken ??= new Set(tools.filter((name) => !active.has(name)));
+      let changed = false;
+      for (const name of tools) {
+        if (level() === "talk") {
+          if (!active.delete(name)) continue;
+          taken.add(name);
+        } else {
+          if (!taken.delete(name) || active.has(name)) continue;
+          active.add(name);
+        }
+        changed = true;
+      }
+      if (changed) pi.setActiveTools([...active]);
+    };
+    pi.on("before_agent_start", offer);
+    pi.on("turn_end", offer);
+    pi.on("session_tree", () => {
+      taken = undefined;
     });
     pi.on("session_shutdown", () => {
       unsubscribe?.();

@@ -1,13 +1,19 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { builtInScreenTool, builtInScreenToolName } from "../../contracts/screen-driver-tools";
+import type { AgentSession, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { PermissionLevel } from "../../contracts/mahoraga";
+import {
+  BUILT_IN_SCREEN_TOOLS,
+  builtInScreenTool,
+  builtInScreenToolName,
+} from "../../contracts/screen-driver-tools";
 import { createBuiltInScreenExtension } from "../../electron/screen-driver/extension";
 import { createBuiltInScreenDriver } from "../../electron/screen-driver/host";
 
 export interface ScreenThread {
   readonly session: AgentSession;
   readonly driver: ReturnType<typeof createBuiltInScreenDriver>;
+  readonly now: { level: PermissionLevel };
   /** Sends a message. The model answers it with these tools of the driver, one in each reply. */
   use(...tools: readonly string[]): Promise<void>;
   /** The screen tools that the model was offered with each of its replies. */
@@ -19,12 +25,17 @@ export interface ScreenThread {
 
 /** The installed Pi with its own loop and its own MCP client. Only the model's answers are scripted.
  * Opened again in the same folder it goes on with the thread that is there. */
-export async function openScreenThread(folder: string, helperPath: string): Promise<ScreenThread> {
+export async function openScreenThread(
+  folder: string,
+  helperPath: string,
+  also: ExtensionFactory = () => undefined,
+): Promise<ScreenThread> {
   const pi = await import("@earendil-works/pi-coding-agent");
   const [cwd, agentDir] = [join(folder, "project"), join(folder, "agent")];
   for (const made of [cwd, agentDir]) mkdirSync(made, { recursive: true });
   const driver = createBuiltInScreenDriver({ helperPath });
   driver.start();
+  const now: ScreenThread["now"] = { level: "drive" };
   const settingsManager = pi.SettingsManager.inMemory();
   const resourceLoader = new pi.DefaultResourceLoader({
     cwd,
@@ -33,7 +44,8 @@ export async function openScreenThread(folder: string, helperPath: string): Prom
     extensionFactories: [
       // As the desktop hands it over: Pi loads its own part before the others.
       { name: "mcp", factory: pi.createMcpExtension(), builtin: true, replaceable: true },
-      createBuiltInScreenExtension(driver),
+      createBuiltInScreenExtension(driver, () => now.level),
+      also,
       (api) =>
         api.registerProvider("scripted", {
           baseUrl: "http://127.0.0.1:9/never-contacted",
@@ -85,7 +97,7 @@ export async function openScreenThread(folder: string, helperPath: string): Prom
             {
               type: "toolCall",
               id: `call-${(calls += 1)}`,
-              name: builtInScreenToolName(tool),
+              name: BUILT_IN_SCREEN_TOOLS.includes(tool) ? builtInScreenToolName(tool) : tool,
               arguments: {},
             },
           ]
@@ -115,6 +127,7 @@ export async function openScreenThread(folder: string, helperPath: string): Prom
   return {
     session,
     driver,
+    now,
     offered,
     use: (...tools) => {
       next.splice(0, next.length, ...tools);
