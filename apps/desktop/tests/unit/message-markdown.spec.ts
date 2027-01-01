@@ -83,9 +83,11 @@ test("blocks markdown images across remote, local, data, reference, linked, and 
     "[![build badge](https://attacker.invalid/badge.svg)](https://example.com/build)",
     "![](https://attacker.invalid/empty-alt.png)",
     "![   ](https://attacker.invalid/blank-alt.png)",
+    "![workspace chart](docs/chart.png)",
     "![local file](file:///etc/hosts)",
     "![inline data](data:image/png;base64,iVBORw0KGgo=)",
     "![tool image](pi-gui-image://ws/sess/msg/0)",
+    "![bad scheme](javascript:alert(1))",
     '<img src="https://attacker.invalid/raw.png" alt="raw" />',
     "",
     "[r]: https://attacker.invalid/ref.png",
@@ -94,22 +96,47 @@ test("blocks markdown images across remote, local, data, reference, linked, and 
   for (const withFileOpener of [false, true]) {
     const html = renderMarkdown(payload, { workspacePath: "/repo", withFileOpener });
     expect(html).not.toMatch(/<img\b/i);
-    expect(html).not.toContain("attacker.invalid/leak");
-    expect(html).not.toContain("127.0.0.1:9999");
-    expect(html).not.toContain("attacker.invalid/ref.png");
+    // Standalone http/https images become explicit-click external links.
+    expect(html).toContain(
+      '<a href="https://attacker.invalid/leak?token=abc" rel="noreferrer" target="_blank" title="https://attacker.invalid/leak?token=abc">[image: tracking pixel]</a>',
+    );
+    expect(html).toContain(
+      '<a href="http://127.0.0.1:9999/pixel.png" rel="noreferrer" target="_blank" title="http://127.0.0.1:9999/pixel.png">[image: local beacon]</a>',
+    );
+    expect(html).toContain(
+      '<a href="https://attacker.invalid/ref.png" rel="noreferrer" target="_blank" title="https://attacker.invalid/ref.png">[image: ref alt]</a>',
+    );
+    expect(html).toContain(
+      '<a href="https://attacker.invalid/empty-alt.png" rel="noreferrer" target="_blank" title="https://attacker.invalid/empty-alt.png">[image]</a>',
+    );
+    expect(html).toContain(
+      '<a href="https://attacker.invalid/blank-alt.png" rel="noreferrer" target="_blank" title="https://attacker.invalid/blank-alt.png">[image]</a>',
+    );
+    // Linked image keeps the outer link with a plain span inside (no nested interactive elements).
+    expect(html).toContain(
+      '<a href="https://example.com/build" rel="noreferrer" target="_blank"><span class="file-editor__blocked-image">[image: build badge]</span></a>',
+    );
     expect(html).not.toContain("attacker.invalid/badge.svg");
+    // Workspace image becomes a workspace file button only when a file opener is wired.
+    if (withFileOpener) {
+      expect(html).toContain('data-path="docs/chart.png"');
+      expect(html).toContain('title="docs/chart.png"');
+      expect(html).toContain(">[image: workspace chart]</button>");
+    } else {
+      expect(html).toContain(
+        '<span class="file-editor__blocked-image">[image: workspace chart]</span>',
+      );
+      expect(html).not.toContain('data-path="docs/chart.png"');
+    }
+    // Outside-workspace, data, custom-scheme, and javascript images stay non-interactive spans.
     expect(html).not.toContain("file:///etc/hosts");
     expect(html).not.toContain("data:image/png;base64");
     expect(html).not.toContain("pi-gui-image://");
-    expect(html).toContain("[image: tracking pixel]");
-    expect(html).toContain("[image: local beacon]");
-    expect(html).toContain("[image: ref alt]");
-    expect(html).toContain("[image: build badge]");
-    expect(html).toContain('href="https://example.com/build"');
-    expect(html).toContain("[image: local file]");
-    expect(html).toContain("[image: inline data]");
-    expect(html).toContain("[image: tool image]");
-    expect(html).toContain('class="file-editor__blocked-image">[image]</span>');
+    expect(html).not.toContain("javascript:alert");
+    expect(html).toContain('<span class="file-editor__blocked-image">[image: local file]</span>');
+    expect(html).toContain('<span class="file-editor__blocked-image">[image: inline data]</span>');
+    expect(html).toContain('<span class="file-editor__blocked-image">[image: tool image]</span>');
+    expect(html).toContain('<span class="file-editor__blocked-image">[image: bad scheme]</span>');
     expect(html).not.toContain("[image:    ]");
   }
 });
