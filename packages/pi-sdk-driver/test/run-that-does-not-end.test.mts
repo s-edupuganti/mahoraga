@@ -190,7 +190,7 @@ async function slowToEnd(t: TestContext) {
       try {
         pi.appendEntry("late", {});
       } finally {
-        void over.here();
+        over.release();
       }
     },
   });
@@ -211,7 +211,7 @@ await test("what an extension saves as it ends is kept in time, and is not added
   const last = next.appendMessage({ role: "user", content: "From elsewhere", timestamp: 1 });
   const before = thread.read();
   thread.ending.release();
-  await thread.over.arrived;
+  await thread.over.here();
   assert.equal(thread.read(), before);
   assert.equal(SessionManager.open(thread.file).getLeafId(), last);
 });
@@ -227,7 +227,7 @@ await test("a thread that is opened again while it still ends is held, and goes 
   const before = thread.read();
   assert.match(before, /Third/);
   thread.ending.release();
-  await thread.over.arrived;
+  await thread.over.here();
   assert.equal(thread.read(), before);
 });
 
