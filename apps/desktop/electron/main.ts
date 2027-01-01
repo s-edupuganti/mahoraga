@@ -1205,6 +1205,7 @@ app
             answerLimitMs: (sessionId) =>
               store.scheduledTaskBehind(sessionId) === undefined ? undefined : scheduledAnswerMs,
             screenModel: { choice: () => store.screenModel(), start: startSideSession },
+            screenHelper: helperPath,
           }),
         },
         builtInScreen
