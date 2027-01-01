@@ -176,3 +176,63 @@ Use this skill for complex or high-risk implementation work that needs plan-firs
     await harness.close();
   }
 });
+
+test("skills and extensions empty states have no divider border between title and body", async () => {
+  test.setTimeout(60_000);
+
+  const noFolderUserData = await makeUserDataDir();
+  const noFolderHarness = await launchDesktop(noFolderUserData, {
+    initialWorkspaces: [],
+    testMode: "background",
+  });
+  try {
+    const window = await noFolderHarness.firstWindow();
+    await window.getByRole("button", { name: "Skills", exact: true }).click();
+    const surface = window.getByTestId("skills-surface");
+    await expect(surface.locator(".resource-empty__title")).toHaveText("Open a folder first");
+    const bodyBorder = await surface.locator(".resource-empty__body").evaluate((element) => {
+      const style = window.getComputedStyle(element);
+      return { style: style.borderTopStyle, width: style.borderTopWidth };
+    });
+    expect(bodyBorder).toEqual({ style: "none", width: "0px" });
+  } finally {
+    await noFolderHarness.close();
+  }
+
+  const emptyUserData = await makeUserDataDir();
+  const emptyWorkspace = await makeWorkspace("skills-empty-card-workspace");
+  const emptyHarness = await launchDesktop(emptyUserData, {
+    initialWorkspaces: [emptyWorkspace],
+    testMode: "background",
+  });
+  try {
+    const window = await emptyHarness.firstWindow();
+    await window.getByRole("button", { name: "Skills", exact: true }).click();
+    const skillsSurface = window.getByTestId("skills-surface");
+    await skillsSurface.getByLabel("Search skills").fill("zzzz-no-match");
+    await expect(skillsSurface.locator(".resource-empty__title")).toHaveText("No skills match");
+    const skillsBorder = await skillsSurface
+      .locator(".resource-empty__body")
+      .evaluate((element) => {
+        const style = window.getComputedStyle(element);
+        return { style: style.borderTopStyle, width: style.borderTopWidth };
+      });
+    expect(skillsBorder).toEqual({ style: "none", width: "0px" });
+
+    await skillsSurface.getByRole("tab", { name: /Extensions/ }).click();
+    const extensionsSurface = window.getByTestId("extensions-surface");
+    await extensionsSurface.getByLabel("Search extensions").fill("zzzz-no-match");
+    await expect(extensionsSurface.locator(".resource-empty__title")).toHaveText(
+      "No extensions match",
+    );
+    const extensionsBorder = await extensionsSurface
+      .locator(".resource-empty__body")
+      .evaluate((element) => {
+        const style = window.getComputedStyle(element);
+        return { style: style.borderTopStyle, width: style.borderTopWidth };
+      });
+    expect(extensionsBorder).toEqual({ style: "none", width: "0px" });
+  } finally {
+    await emptyHarness.close();
+  }
+});
