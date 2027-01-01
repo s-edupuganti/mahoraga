@@ -50,6 +50,10 @@ test("opens task terminals with persistent output and independent shell tabs", a
 
     await window.keyboard.press(desktopShortcut("J"));
     await expect(terminal).toHaveCount(0);
+    // What is typed next is a message.
+    await expect(window.getByTestId("composer")).toBeFocused();
+    await window.keyboard.type("It works");
+    await expect(window.getByTestId("composer")).toHaveValue("It works");
     await window.keyboard.press(desktopShortcut("J"));
     await expect(window.getByTestId("integrated-terminal").locator(".xterm-rows")).toContainText(
       "PI_TERMINAL_OK",

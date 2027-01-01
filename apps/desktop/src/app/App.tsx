@@ -17,7 +17,7 @@ import { useDesktopCommands } from "./use-desktop-commands";
 import { useTimelineViewport } from "../features/conversation/hooks/use-timeline-viewport";
 import { useTimelineRows } from "../features/conversation/hooks/use-timeline-rows";
 import { useTurnChanges } from "../features/conversation/hooks/use-turn-changes";
-import { restoreTopmostDialogFocus } from "../ui/dialog-focus";
+import { focusUnderWindows, restoreTopmostDialogFocus } from "../ui/dialog-focus";
 import { ComposerPanel } from "../features/conversation/composer-panel";
 import { DiffPanel } from "../features/workbench/diff-panel";
 import type { DiffPanelFileRequest } from "../features/workbench/diff-panel-types";
@@ -378,14 +378,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
       selectThreadRef.current({ workspaceId: entry.workspaceId, sessionId: entry.session.id }),
   });
   const threadShortcutOrderRef = useRef<readonly ThreadListEntry[] | null>(null);
-  const focusComposer = () => {
-    window.requestAnimationFrame(() => {
-      if (restoreTopmostDialogFocus()) {
-        return;
-      }
-      composerRef.current?.focus();
-    });
-  };
+  const focusComposer = () => focusUnderWindows(composerRef);
   const handleViewFileInDiff = useCallback((path: string) => {
     const workspace = selectedWorkspaceRef.current;
     if (!workspace) return;
@@ -725,6 +718,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     selectedToolId,
     extensionViews: extensionViews.views,
     openNewThread: newThread.openSurface,
+    focusComposer,
     openSettings,
     openSkills,
     openExtensions,
