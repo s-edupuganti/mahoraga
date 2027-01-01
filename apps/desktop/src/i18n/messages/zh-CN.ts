@@ -409,6 +409,11 @@ export const zhCN: Partial<Messages> = {
   "composer.diskFull":
     "磁盘空间已满，此会话的最后部分可能尚未保存。请先腾出空间，再发送下一条消息。",
   "timeline.unreportedStep": "此步骤没有保存结果，因此不知道它是否已执行。再次执行前请先检查。",
+  "timeline.held.said-no": "你已拒绝",
+  "timeline.held.level": "{level}级别不允许",
+  "timeline.held.nobody-to-ask": "无人可询问",
+  "timeline.held.nobody-answered": "无人回答",
+  "timeline.held.not-run": "未执行",
   "timeline.unanswered": "此消息没有保存回答。",
   "queued.notSent": "未发送，因为 Mahoraga 在此之前已关闭。",
   "queued.unsure": "Mahoraga 在发送此消息时关闭，因此不知道它是否已发送。再次发送前请先检查。",

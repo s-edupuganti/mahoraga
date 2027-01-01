@@ -1,4 +1,4 @@
-import type { PermissionLevel, Surface } from "./mahoraga";
+import { PERMISSION_LEVELS, type PermissionLevel, type Surface } from "./mahoraga";
 
 /** How long a question waits in a run that a schedule started. */
 export const SCHEDULED_ANSWER_MINUTES = 10;
@@ -33,25 +33,65 @@ export function notRunReason(surface: Surface, because: string): string {
   return `This ${surface} step was not run, because ${because}`;
 }
 
-const NOT_RUN_REASON = /^This \w+ step was not run, because [^\n]*$/;
-const HELD_REASON =
-  /^(?:This \w+ step needs the \w+ level and the current level is \w+|This \w+ step (?:deletes, publishes or sends something|may change Mahoraga's or Pi's own settings), so the user is asked every time, and nobody can be asked here|This \w+ step needs the user's yes, but a schedule started this run and nobody answered within \d+ minutes|The user said no to this \w+ step)\. Do not try another way to do it; [^\n]*$/;
+/** What held a step back, as the person is told it. */
+export type HeldStep =
+  | { readonly kind: "said-no" | "nobody-to-ask" | "nobody-answered" }
+  | { readonly kind: "level"; readonly level: PermissionLevel }
+  | { readonly kind: "not-run"; readonly because: string };
 
-/** Whether a failed tool result is one of the reasons above, so the step never ran. */
-export function wasHeldBack(output: unknown): boolean {
+const HELD_REASONS: readonly (readonly [HeldStep["kind"], RegExp])[] = [
+  ["said-no", /^The user said no to this \w+ step\. Do not try another way to do it; [^\n]*$/],
+  [
+    "level",
+    /^This \w+ step needs the \w+ level and the current level is (\w+)\. Do not try another way to do it; [^\n]*$/,
+  ],
+  [
+    "nobody-to-ask",
+    /^This \w+ step (?:deletes, publishes or sends something|may change Mahoraga's or Pi's own settings), so the user is asked every time, and nobody can be asked here\. Do not try another way to do it; [^\n]*$/,
+  ],
+  [
+    "nobody-answered",
+    /^This \w+ step needs the user's yes, but a schedule started this run and nobody answered within \d+ minutes\. Do not try another way to do it; [^\n]*$/,
+  ],
+  // Only the first sentence is the cause. The model is told what to do in those after it.
+  ["not-run", /^This \w+ step was not run, because ([^\n]*?)(?:(?<=\.) [^\n]*)?$/],
+];
+
+function readReason(output: unknown): readonly [HeldStep["kind"], string] | undefined {
   if (typeof output !== "object" || output === null || !("content" in output)) {
-    return false;
+    return undefined;
   }
   const { content } = output;
   if (!Array.isArray(content) || content.length !== 1) {
-    return false;
+    return undefined;
   }
   const part: unknown = content[0];
-  return (
-    typeof part === "object" &&
-    part !== null &&
-    "text" in part &&
-    typeof part.text === "string" &&
-    (HELD_REASON.test(part.text) || NOT_RUN_REASON.test(part.text))
-  );
+  if (
+    typeof part !== "object" ||
+    part === null ||
+    !("text" in part) ||
+    typeof part.text !== "string"
+  ) {
+    return undefined;
+  }
+  for (const [kind, pattern] of HELD_REASONS) {
+    const match = pattern.exec(part.text);
+    if (match) return [kind, match[1] ?? ""];
+  }
+  return undefined;
+}
+
+/** Whether a failed tool result is one of the reasons above, so the step never ran. */
+export function wasHeldBack(output: unknown): boolean {
+  return readReason(output) !== undefined;
+}
+
+/** Which of the reasons above a failed tool result is; undefined for any other result. */
+export function heldStepOf(output: unknown): HeldStep | undefined {
+  const [kind, words] = readReason(output) ?? [];
+  if (kind === undefined || words === undefined) return undefined;
+  if (kind === "not-run") return { kind, because: words };
+  if (kind !== "level") return { kind };
+  const level = PERMISSION_LEVELS.find((name) => name === words);
+  return level && { kind, level };
 }
