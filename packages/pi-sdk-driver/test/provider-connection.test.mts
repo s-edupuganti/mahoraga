@@ -106,3 +106,17 @@ await test("Claude plan sign-in and plan tokens are refused, as Anthropic requir
   assert.equal(offered("anthropic"), false);
   assert.equal(offered("openrouter"), true);
 });
+
+await test("signing in to Google's AI Ultra plan is left to Pi, for which Google approved it", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-google-plan-"));
+  const supervisor = new RuntimeSupervisor({ agentDir });
+  const workspace = { workspaceId: "w", path: agentDir };
+  const callbacks = {
+    onAuth: () => assert.fail("no sign-in page may open"),
+    onPrompt: () => assert.fail("no code may be asked for"),
+  };
+  await assert.rejects(supervisor.login(workspace, "google-ai-ultra", callbacks), /not allowed/);
+  const { providers } = await supervisor.getRuntimeSnapshot(workspace);
+  const plan = providers.find((provider) => provider.id === "google-ai-ultra");
+  assert.equal(plan?.oauthSupported, false);
+});
