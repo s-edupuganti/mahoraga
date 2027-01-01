@@ -695,6 +695,7 @@ for (const [words, tool, answer, counted, steps = [key, key]] of [
     "The native window mutation was attempted, but its resulting frame could not be read back.",
     "1 unclear",
   ],
+  ["the tab", "select_browser_tab", '{"pid":7,"tab_ref":"tab_9f","window_id":9}', "1 done"],
   ["cursor updated", "set_agent_cursor", "Updated cursor for session 'work'.", "1 done"],
   ["every step sent", "run_steps", batchOf(SENT, SENT), "1 done"],
   ["one step probably had no effect", "run_steps", batchOf(SENT, NO_EFFECT), "1 unclear"],
@@ -713,6 +714,7 @@ for (const [words, tool, answer, counted, steps = [key, key]] of [
   ["no line for a step", "run_steps", "run_steps: 2/2 steps ok", "1 unclear"],
   ["it stopped at its second step", "run_steps", stopped(1), "1 partly done"],
   ["it stopped at its first step", "run_steps", stopped(0), "1 failed"],
+  ["fewer steps than it was given", "run_steps", batchOf(SENT), "1 unclear"],
 ] as [string, string, string | Error, string, object[]?][]) {
   test(`a built-in ${tool} that answers ${words} counts as ${counted}`, async () => {
     const pi = await startPi({

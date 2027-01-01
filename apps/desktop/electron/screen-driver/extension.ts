@@ -5,6 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { BuiltInPermissions } from "../../contracts/built-in-permissions";
 import type { PermissionLevel } from "../../contracts/mahoraga";
+import { NO_ANSWER } from "../../contracts/built-in-screen-reply";
 import {
   BUILT_IN_SCREEN_SERVER_NAME,
   builtInScreenStepKind,
@@ -39,9 +40,6 @@ const START_TOOL = builtInScreenToolName("start_session");
 
 /** A batch may take 60 seconds. Its last step and the look at the end can go on after that. */
 const ANSWER_LIMIT_SECONDS = 120;
-
-/** What Pi says when no answer came. The words for a driver that could not start are others. */
-export const NO_ANSWER = /^MCP (?:request aborted|request timed out|connection closed)/;
 
 /** What Pi says when it could not start the helper again for a step. Then it sent nothing. */
 const NOT_CONNECTED = `MCP server "${BUILT_IN_SCREEN_SERVER_NAME}" failed to connect`;
