@@ -131,6 +131,10 @@ export function createBuiltInScreenExtension(
     /** Until Pi has connected after the latest start, or could not. */
     let connecting = Promise.resolve();
     let settled: (() => void) | undefined;
+    const finishConnection = () => {
+      settled?.();
+      settled = undefined;
+    };
     /** Pi's servers right after the latest start, in the words in which Pi tells of that change. */
     let change = "";
     const apply = (state: BuiltInScreenState) => {
@@ -148,15 +152,23 @@ export function createBuiltInScreenExtension(
         registered = state.generation;
         starts += 1;
         if (!settled) connecting = new Promise((resolve) => (settled = resolve));
-        pi.registerMcpServer(BUILT_IN_SCREEN_SERVER_NAME, {
-          command: state.mcp.command,
-          args: [...state.mcp.args],
-          env: { [START_NUMBER]: String(starts) },
-          description: "See and act on this Mac's screen",
-          exposure: "direct",
-          toolExposure: Object.fromEntries(HIDDEN_TOOLS.map((tool) => [tool, "hidden"])),
-          timeout: ANSWER_LIMIT_SECONDS,
-        });
+        try {
+          pi.registerMcpServer(BUILT_IN_SCREEN_SERVER_NAME, {
+            command: state.mcp.command,
+            args: [...state.mcp.args],
+            env: { [START_NUMBER]: String(starts) },
+            description: "See and act on this Mac's screen",
+            exposure: "direct",
+            toolExposure: Object.fromEntries(HIDDEN_TOOLS.map((tool) => [tool, "hidden"])),
+            timeout: ANSWER_LIMIT_SECONDS,
+          });
+        } catch (error) {
+          // Pi refused the registration. No change will come to release this turn.
+          used = false;
+          registered = undefined;
+          finishConnection();
+          throw error;
+        }
         change = JSON.stringify(pi.getMcpServers());
       }
       // A thread that has the driver's tools keeps them while it cannot work. Each step says why then.
@@ -208,9 +220,7 @@ export function createBuiltInScreenExtension(
     // Pi connects in its own handler, which comes first. After that the tools are there, or never.
     // A change of another server is told while ours still connects.
     pi.on("mcp_servers_change", ({ servers }) => {
-      if (JSON.stringify(servers) !== change) return;
-      settled?.();
-      settled = undefined;
+      if (JSON.stringify(servers) === change) finishConnection();
     });
     // The helper lets go of what the driver pressed, and cannot while macOS keeps it from apps.
     const tellIfHeld = (ui: ExtensionUIContext) => {
