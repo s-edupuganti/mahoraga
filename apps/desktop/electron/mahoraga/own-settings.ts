@@ -47,7 +47,7 @@ function isInside(path: string, folder: string): boolean {
 }
 
 /** Reads a path argument the way Pi's file tools do. */
-function toolPath(path: string): string {
+export function toolPath(path: string): string {
   const plain = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
   if (!plain.startsWith("file://")) return plain;
   try {
@@ -55,6 +55,10 @@ function toolPath(path: string): string {
   } catch {
     return plain;
   }
+}
+
+export function fullPath(cwd: string, path: string): string {
+  return resolve(cwd, path.replace(/^~(?=\/|$)/, homedir()));
 }
 
 const SHELL_WORD = /(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\;|&<>(),`]+)+/g;
@@ -99,7 +103,7 @@ function ownFolderHits(
   const worktree = isInside(workingFolder, join(app, "worktrees")) ? workingFolder : undefined;
 
   return (path) => {
-    const full = resolve(workingFolder, path.replace(/^~(?=\/|$)/, homedir()));
+    const full = fullPath(workingFolder, path);
     // No file has such a path, so this is some other text.
     if (full.length > MAX_PATH_LENGTH) return undefined;
     const target = writeTarget(full);
