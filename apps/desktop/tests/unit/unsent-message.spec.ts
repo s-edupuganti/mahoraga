@@ -153,6 +153,7 @@ function box(on: {
     /** What waits, and a star for one that is not sent before the person is done with it. */
     waiting: () => waiting.map(({ text, held }) => (held ? `${text}*` : text)),
     modes: () => waiting.map(({ mode }) => mode),
+    pictures: () => waiting.map(({ attachments }) => (attachments ?? []).map(({ name }) => name)),
     /** As when the app closed before this one was sent. */
     leaveOver: (id: string) => {
       waiting = waiting.map((each) => (each.id === id ? { ...each, leftOver: "notSent" } : each));
@@ -520,4 +521,85 @@ test("one that was left over is sent as it is, and any other that waits steers",
   expect(thread.modes()).toEqual(["followUp", "steer"]);
   expect(thread.leftOver()).toEqual([]);
   expect(thread.rows()).toEqual(["Other"]);
+});
+
+/** A first message is on its way, and the app does not know yet that the thread works on it. */
+async function starting() {
+  const on: { status: "idle" | "running"; sending: () => Promise<void> } = {
+    status: "idle",
+    sending: async () => undefined,
+  };
+  let end = (_failed?: boolean) => {};
+  const ended = new Promise<void>((resolve, reject) => {
+    end = (failed) => (failed ? reject(new Error("no room")) : resolve());
+  });
+  on.sending = () => ended;
+  const thread = box(on);
+  const first = thread.owner.submitComposer(sessionRef, "First");
+  await expect.poll(thread.rows).toEqual(["First"]);
+  const began = () => {
+    on.status = "running";
+    thread.owner.noteRunning(sessionRef);
+  };
+  return { ...thread, on, first, began, end };
+}
+
+test("what is sent before the app knows that the thread works waits, with its own pictures", async () => {
+  const thread = await starting();
+  thread.drafts.set(key, "Second");
+  thread.attachments.set(key, [picture("a")]);
+  const second = thread.owner.submitComposer(sessionRef, "Second");
+  await Promise.resolve();
+  thread.attachments.set(key, [...thread.attachments.get(key)!, picture("b")]);
+  const third = thread.owner.submitComposer(sessionRef, "Third");
+  await Promise.resolve();
+  thread.drafts.set(key, "Later");
+  thread.attachments.set(key, [...thread.attachments.get(key)!, picture("c")]);
+  expect(thread.waiting()).toEqual([]);
+  thread.began();
+  await Promise.all([second, third]);
+  expect(thread.waiting()).toEqual(["Second", "Third"]);
+  expect(thread.pictures()).toEqual([["a.png"], ["b.png"]]);
+  expect(thread.rows()).toEqual(["First"]);
+  expect(thread.drafts.get(key)).toBe("Later");
+  expect(ids(thread.attachments.get(key)!)).toEqual(["c"]);
+  thread.end();
+  await thread.first;
+});
+
+test("when the first message is not sent after all, the next ones are sent one after the other", async () => {
+  const thread = await starting();
+  const second = thread.owner.submitComposer(sessionRef, "Second");
+  const third = thread.owner.submitComposer(sessionRef, "Third");
+  await Promise.resolve();
+  const secondEnds = new Promise<void>(
+    (resolve) =>
+      (thread.on.sending = () => {
+        setTimeout(() => {
+          thread.began();
+          resolve();
+        });
+        return secondEnds;
+      }),
+  );
+  thread.end(true);
+  expect(await thread.first).toMatchObject({ notSent: true });
+  await Promise.all([second, third]);
+  expect(thread.rows()).toEqual(["Second"]);
+  expect(thread.waiting()).toEqual(["Third"]);
+});
+
+test("quitting before the app knows that the thread works keeps what is sent then, once", async () => {
+  const thread = await starting();
+  thread.attachments.set(key, [picture("a")]);
+  const second = thread.owner.submitComposer(sessionRef, "Second");
+  await Promise.resolve();
+  await thread.owner.stopSending();
+  thread.began();
+  expect(await second).toMatchObject({ notSent: true });
+  expect(thread.waiting()).toEqual([]);
+  expect(thread.drafts.get(key)).toContain("Second");
+  expect(ids(thread.attachments.get(key)!)).toEqual(["a"]);
+  thread.end();
+  await thread.first;
 });

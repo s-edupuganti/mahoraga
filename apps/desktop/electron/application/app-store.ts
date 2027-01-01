@@ -3867,6 +3867,7 @@ export class DesktopAppStore {
         this.sessionState.runningSinceBySession,
         this.sessionState.lastViewedAtBySession,
       );
+      if (status === "running") this.conversationOwner.noteRunning(event.sessionRef);
       if (event.type === "toolFinished") {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
       }
