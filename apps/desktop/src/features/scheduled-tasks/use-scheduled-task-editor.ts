@@ -122,10 +122,9 @@ export function useScheduledTaskEditor({
     );
   };
 
-  const submit = (form: TaskForm) => {
+  const submit = ({ start, form }: OpenTaskForm) => {
     if (!api || !open) return;
     const { editor } = open;
-    const { start } = open.opened;
     const taskId = taskIdOf(editor);
     const sent = { start, form, tasksBefore: tasks.map(({ id }) => id) };
     const edits = editor.mode === "edit" ? editsOf(sent, taskOf(editor)) : {};
