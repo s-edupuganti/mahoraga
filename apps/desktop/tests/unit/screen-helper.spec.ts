@@ -553,42 +553,42 @@ test("what the driver pressed is let go of once it was ended in the middle of a 
 
 for (const way of ["is ended", "crashes"]) {
   test(`when the driver ${way}, a browser that it opened for itself ends too, and the person's own does not`, async () => {
-  await whileItWorks({ detached: true }, async ({ at, say, heard }) => {
-    const pids = () => browsers(at).map((line) => line.split(" ").map(Number));
-    // Not the driver's, in everything else the same on purpose. An app that the driver has macOS
-    // open is not its child either.
-    const own = browser(at, OTHER_THROWAWAY);
-    spawn("/bin/sh", own.args, { cwd: at, stdio: "ignore", detached: true });
-    await expect.poll(pids).toHaveLength(1);
-    const [persons = []] = pids();
-    try {
-      const opened = [
-        browser(at, THROWAWAY),
-        browser(at, "for-later"),
-        browser(at, "isolated-by-name"),
-        browser(at, "no-group-of-its-own", false),
-      ];
-      say(call(1, "browser_prepare", "", opened));
-      await expect.poll(pids, { timeout: 20_000 }).toHaveLength(5);
-      await expect.poll(heard, { timeout: 20_000 }).toContain("browser_prepare is done");
-      const drivers = pids().slice(1).flat();
-      expect(drivers.every(runs)).toBe(true);
+    await whileItWorks({ detached: true }, async ({ at, say, heard }) => {
+      const pids = () => browsers(at).map((line) => line.split(" ").map(Number));
+      // Not the driver's, in everything else the same on purpose. An app that the driver has macOS
+      // open is not its child either.
+      const own = browser(at, OTHER_THROWAWAY);
+      spawn("/bin/sh", own.args, { cwd: at, stdio: "ignore", detached: true });
+      await expect.poll(pids).toHaveLength(1);
+      const [persons = []] = pids();
+      try {
+        const opened = [
+          browser(at, THROWAWAY),
+          browser(at, "for-later"),
+          browser(at, "isolated-by-name"),
+          browser(at, "no-group-of-its-own", false),
+        ];
+        say(call(1, "browser_prepare", "", opened));
+        await expect.poll(pids, { timeout: 20_000 }).toHaveLength(5);
+        await expect.poll(heard, { timeout: 20_000 }).toContain("browser_prepare is done");
+        const drivers = pids().slice(1).flat();
+        expect(drivers.every(runs)).toBe(true);
 
-      const [driver = 0, helperPid = 0] = driversStarted(at)[0] ?? [];
-      expect(Math.min(driver, helperPid)).toBeGreaterThan(1);
-      if (way === "crashes") process.kill(driver, "SIGKILL");
-      // As Pi ends a helper that takes its time: everything in its group.
-      else process.kill(-helperPid, "SIGTERM");
-      await bothEnd(at);
-      await expect.poll(() => drivers.filter(runs), { timeout: 20_000 }).toEqual([]);
-      expect(persons.map(runs)).toEqual([true, true]);
-      expect(readdirSync(profiles(at)).sort()).toEqual(
-        ["for-later", "isolated-by-name", "no-group-of-its-own", OTHER_THROWAWAY].sort(),
-      );
-    } finally {
-      for (const pid of pids().flat().filter(runs)) process.kill(pid, "SIGKILL");
-    }
-  });
+        const [driver = 0, helperPid = 0] = driversStarted(at)[0] ?? [];
+        expect(Math.min(driver, helperPid)).toBeGreaterThan(1);
+        if (way === "crashes") process.kill(driver, "SIGKILL");
+        // As Pi ends a helper that takes its time: everything in its group.
+        else process.kill(-helperPid, "SIGTERM");
+        await bothEnd(at);
+        await expect.poll(() => drivers.filter(runs), { timeout: 20_000 }).toEqual([]);
+        expect(persons.map(runs)).toEqual([true, true]);
+        expect(readdirSync(profiles(at)).sort()).toEqual(
+          ["for-later", "isolated-by-name", "no-group-of-its-own", OTHER_THROWAWAY].sort(),
+        );
+      } finally {
+        for (const pid of pids().flat().filter(runs)) process.kill(pid, "SIGKILL");
+      }
+    });
   });
 }
 
