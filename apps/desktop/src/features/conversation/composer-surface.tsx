@@ -29,6 +29,7 @@ import {
   StatusIcon,
 } from "../../ui/icons";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
+import { sentenceInBox } from "./model-failure";
 import { QueuedComposerMessages } from "./queued-composer-messages";
 
 /** Node's own words for a full disk. They can name a file. */
@@ -265,7 +266,7 @@ export function ComposerSurface({
       ) : null}
       {lastError ? (
         <div className="composer__error error-banner" data-testid="composer-error-banner">
-          {DISK_FULL.test(lastError) ? t("composer.diskFull") : lastError}
+          {DISK_FULL.test(lastError) ? t("composer.diskFull") : sentenceInBox(t, lastError)}
         </div>
       ) : null}
       <div className="composer__editor">

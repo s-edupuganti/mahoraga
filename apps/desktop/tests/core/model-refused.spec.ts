@@ -9,6 +9,7 @@ import {
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
+  selectSession,
 } from "../helpers/electron-app";
 import { startChatGptAccountServer } from "../helpers/chatgpt-account-server";
 
@@ -64,6 +65,7 @@ test("a model OpenAI refuses is explained, replaced as the default, and one clic
   let harness = await launch();
   try {
     let window = await harness.firstWindow();
+    await createNamedThread(window, "Another thread");
     await createNamedThread(window, "First message");
     const badge = window.locator(".composer__bar .model-selector__badge").first();
     await expect(badge).toHaveText("OpenAI · GPT-5.5");
@@ -72,25 +74,35 @@ test("a model OpenAI refuses is explained, replaced as the default, and one clic
     await composer.press("Enter");
 
     const sentence = "OpenAI says your ChatGPT sign-in cannot use GPT-5.5.";
+    const failure = window.getByTestId("model-failure");
     const notice = window.getByTestId("model-refused-notice");
     const transcript = window.getByTestId("transcript");
-    await expect(notice).toContainText(sentence);
-    await expect(transcript).toContainText(sentence);
+    await expect(failure).toContainText(sentence);
+    await expect(window.getByText(sentence)).toHaveCount(1);
     await expect(window.locator("body")).not.toContainText("invalid_request_error");
     await expect(window.getByTestId("composer-error-banner")).toHaveCount(0);
     const settings = async () => (await getDesktopState(window)).globalModelSettings;
     await expect.poll(async () => (await settings()).defaultModelId).toBe("gpt-6-astra");
 
+    // A thread with this model that was not answered yet says it above the message box.
+    await selectSession(window, "Another thread");
+    await expect(notice).toContainText(sentence);
+    await notice.getByRole("button", { name: "Switch to GPT-6 Astra", exact: true }).click();
+    await expect(badge).toHaveText("OpenAI · GPT-6 Astra");
+    await expect(notice).toHaveCount(0);
+    await selectSession(window, "First message");
+
     await composer.fill("My next question");
     await expect
       .poll(async () => (await getDesktopState(window)).composerDraft)
       .toBe("My next question");
-    const resend = notice.getByRole("button", { name: "Switch to GPT-6 Astra and send again" });
+    const resend = failure.getByRole("button", { name: "Switch to GPT-6 Astra and send again" });
     await expect(resend).toBeVisible();
     await window.screenshot({ path: SCREENSHOT });
     await resend.click();
 
     await expect(transcript).toContainText("Answer from gpt-6-astra");
+    await expect(failure).toHaveCount(0);
     await expect(notice).toHaveCount(0);
     await expect(badge).toHaveText("OpenAI · GPT-6 Astra");
     await expect(composer).toHaveValue("My next question");

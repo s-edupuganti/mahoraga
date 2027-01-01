@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
+import { isMessageSent, isModelFailureReason, sessionKey } from "@pi-gui/session-driver";
 import type { SessionConfig, SessionQueuedMessage, SessionRef } from "@pi-gui/session-driver";
 import type { PiSdkDriver } from "@pi-gui/pi-sdk-driver";
 import type { RuntimeCommandRecord, RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
@@ -10,6 +10,7 @@ import type {
   QueuedComposerMessage,
   SubmitOptions,
   SubmittedState,
+  TranscriptMessage,
   WorkspaceSessionTarget,
 } from "../../contracts/desktop-state";
 import { toSessionRef } from "../application/app-store-utils";
@@ -883,34 +884,62 @@ async function setSessionModel(
   });
 }
 
+/** The threads whose last message is about to be sent again. */
+const resending = new Set<string>();
+
+/**
+ * The thread's last message, if all that came after it is that no answer did. Once the agent did a
+ * step, sending the message again could have it done twice.
+ */
+function unansweredMessage(transcript: readonly TranscriptMessage[]) {
+  const at = transcript
+    .map((item) => item.kind === "message" && item.role === "user")
+    .lastIndexOf(true);
+  const message = transcript[at];
+  const since = transcript.slice(at + 1);
+  const isUnanswered =
+    since.some((item) => item.kind === "activity" && isModelFailureReason(item.detail)) &&
+    !since.some((item) => item.kind === "tool");
+  return message?.kind === "message" && isUnanswered ? message : undefined;
+}
+
 async function resendWithModel(
   store: ComposerStore,
   target: WorkspaceSessionTarget,
   provider: string,
   modelId: string,
 ): Promise<DesktopAppState> {
-  await store.initialize();
   const sessionRef = toSessionRef(target);
   const key = sessionKey(sessionRef);
+  // Two presses, or those of two windows, mean the same.
+  if (resending.has(key)) return store.emit();
+  resending.add(key);
   try {
-    await store.driver.setSessionModel(sessionRef, { provider, modelId });
-    syncSessionConfig(store, key, { provider, modelId });
-    const state = await finishSessionChange(
-      store,
-      sessionRef,
-      key,
-      `Model set to ${provider}:${modelId}`,
-    );
-    const message = [...(store.conversationState.transcriptCache.get(key) ?? [])]
-      .reverse()
-      .find((item) => item.kind === "message" && item.role === "user");
-    if (message?.kind !== "message") return state;
+    await store.initialize();
+    await store.ensureSessionReady(sessionRef);
+    const config = store.conversationState.sessionConfigBySession.get(key);
+    if (config?.provider !== provider || config.modelId !== modelId) {
+      await store.driver.setSessionModel(sessionRef, { provider, modelId });
+      syncSessionConfig(store, key, { provider, modelId });
+      await finishSessionChange(store, sessionRef, key, `Model set to ${provider}:${modelId}`);
+    }
+  } catch (error) {
+    return store.withSessionError(sessionRef, error);
+  } finally {
+    resending.delete(key);
+  }
+  const message = unansweredMessage(store.conversationState.transcriptCache.get(key) ?? []);
+  if (!message) return store.emit();
+  try {
     const attachments = (message.attachments ?? []).map((attachment) => ({
       ...attachment,
       id: randomUUID(),
       name: attachment.name ?? "image",
     }));
-    await sendMessageToSession(store, sessionRef, message.text, attachments, { keepDraft: true });
+    await sendMessageToSession(store, sessionRef, message.text, attachments, {
+      keepDraft: true,
+      again: message.id,
+    });
     return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
   } catch (error) {
     return store.withSessionError(sessionRef, error);
@@ -1035,6 +1064,8 @@ async function sendMessageToSession(
     readonly keepDraft?: boolean | undefined;
     /** It comes from the box, and is kept beside its thread until that has it. */
     readonly onItsWay?: MessageOnItsWay | undefined;
+    /** The row of the thread's last message, which got no answer and is sent again in its place. */
+    readonly again?: string | undefined;
   } = {},
 ): Promise<void> {
   const key = sessionKey(sessionRef);
@@ -1046,6 +1077,9 @@ async function sendMessageToSession(
     await store.driver.unarchiveSession(sessionRef);
   }
   store.recordUserMessageRecency(sessionRef);
+  const rows = store.conversationState.transcriptCache.get(key) ?? [];
+  const again = rows.findIndex(({ id }) => id === options.again);
+  if (again >= 0) store.conversationState.transcriptCache.set(key, rows.slice(0, again));
   const optimisticMessageId = appendUserMessage(
     store.conversationState.transcriptCache,
     sessionRef,
@@ -1068,6 +1102,7 @@ async function sendMessageToSession(
     await store.driver.sendUserMessage(sessionRef, {
       text,
       attachments: toSessionAttachments(attachments),
+      ...(again >= 0 ? { again: true } : {}),
       ...(onItsWay
         ? {
             onKept: (forget) => {
@@ -1082,7 +1117,9 @@ async function sendMessageToSession(
       const transcript = store.conversationState.transcriptCache.get(key) ?? [];
       store.conversationState.transcriptCache.set(
         key,
-        transcript.filter((message) => message.id !== optimisticMessageId),
+        transcript.flatMap((message) =>
+          message.id === optimisticMessageId ? (again >= 0 ? rows.slice(again) : []) : [message],
+        ),
       );
       store.publishSelectedTranscriptFor(sessionRef);
     }

@@ -563,7 +563,7 @@ export function makeActivityItem(
     Extract<TranscriptMessage, { kind: "activity" }>,
     "detail" | "metadata" | "tone"
   > = {},
-): TranscriptMessage {
+): Extract<TranscriptMessage, { kind: "activity" }> {
   return {
     kind: "activity",
     id: randomUUID(),

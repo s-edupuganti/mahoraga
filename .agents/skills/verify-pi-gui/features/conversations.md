@@ -35,7 +35,8 @@ Preconditions: a built app, an explicitly selected working provider/model, and t
 - Missing/expired authentication is BLOCKED; do not replace the run with mocked responses or silently pass a skip.
 - A final answer alone does not prove streaming. Require observed growth while running.
 - The initial scratch folder is a fixture; native folder selection is a separate proof.
-- A run error with a huge unbroken token wraps inside the error banner and the failed-run row, and the banner scrolls past a capped height, so the composer stays on screen (core `timeline-overflow.spec.ts`; no `prove.sh` checkpoint).
+- A turn without an answer ends in one row (`data-testid="model-failure"`) that says why in a plain sentence, with Send again, Open Providers for a key or a sign-in, and what came back under Details, without keys. It is not in the error banner as well. Send again puts the same message in its own place, also after a restart, and is not offered once the agent did a step for it. While Pi tries again by itself, `data-testid="model-retrying"` says so (core `model-failure.spec.ts`, with a scripted model; no `prove.sh` checkpoint).
+- Any other run error with a huge unbroken token wraps inside the error banner and the failed-run row, and the banner scrolls past a capped height, so the composer stays on screen (core `timeline-overflow.spec.ts`; no `prove.sh` checkpoint).
 
 ## Streaming scroll diagnostic
 

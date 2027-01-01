@@ -49,6 +49,8 @@ interface ComposerPanelProps {
   readonly preparingTaskDraft?: boolean;
   readonly selectedSession: SessionRecord;
   readonly lastError?: string;
+  /** The thread says that the model was refused, and what to do about it. */
+  readonly refusalTold?: boolean;
   readonly runtime?: RuntimeSnapshot;
   readonly usage?: SessionUsageSnapshot;
   /** Flag values this thread's pi session started with. */
@@ -84,7 +86,7 @@ interface ComposerPanelProps {
   readonly onSteerQueuedMessage: (messageId: string) => void;
   readonly onSelectSlashCommand: (command: ComposerSlashCommand) => void;
   readonly onSelectSlashOption: (option: ComposerSlashOption) => void;
-  readonly onSetModel: (provider: string, modelId: string, resend?: boolean) => void;
+  readonly onSetModel: (provider: string, modelId: string) => void;
   readonly onSetThinking: (level: string) => void;
   readonly modelOnboarding: ModelOnboardingState;
   readonly levelState: PermissionLevelState;
@@ -114,6 +116,7 @@ export function ComposerPanel({
   preparingTaskDraft = false,
   selectedSession,
   lastError,
+  refusalTold = false,
   runtime,
   usage,
   extensionFlags,
@@ -176,15 +179,16 @@ export function ComposerPanel({
   useShownStop(onStopShown, primaryActionIsStop || preparingTaskDraft ? stopTarget : null);
 
   const refusedModel =
-    selectedSession.status === "running" ? undefined : findRefusedModel(runtime, provider, modelId);
-  const canResend = selectedSession.status === "failed";
+    selectedSession.status === "running" || refusalTold
+      ? undefined
+      : findRefusedModel(runtime, provider, modelId);
 
   return (
     <footer className="composer" aria-busy={preparingTaskDraft}>
       <div className="conversation conversation--composer" inert={preparingTaskDraft}>
         <ExtensionNotices notices={extensionNotices} />
         <ComposerSurface
-          lastError={refusedModel && lastError === selectedSession.preview ? undefined : lastError}
+          lastError={lastError}
           activeSlashCommand={activeSlashCommand}
           activeSlashCommandMeta={activeSlashCommandMeta}
           topNotice={
@@ -192,13 +196,7 @@ export function ComposerPanel({
               <WaitingAttachments attachments={waitingAttachments} onRemove={onRemoveAttachment} />
               <LostScreenNotice session={selectedSession} levelState={levelState} />
               {refusedModel ? (
-                <ModelRefusedNotice
-                  refused={refusedModel}
-                  canResend={canResend}
-                  onSwitch={(nextProvider, nextModelId) =>
-                    onSetModel(nextProvider, nextModelId, canResend)
-                  }
-                />
+                <ModelRefusedNotice refused={refusedModel} onSwitch={onSetModel} />
               ) : (
                 <ModelOnboardingNoticeBanner
                   notice={modelOnboarding.notice}
