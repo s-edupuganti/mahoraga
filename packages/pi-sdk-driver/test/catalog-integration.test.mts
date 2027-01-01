@@ -267,6 +267,30 @@ await test("reconcile does not register a workspace that was already removed", a
   });
 });
 
+await test("a folder that is added is not listed before its threads are", async () => {
+  await withTempDir(async (dir) => {
+    const workspacePath = join(dir, "workspace");
+    await mkdir(workspacePath);
+    const store = new JsonCatalogStore({ catalogFilePath: join(dir, "catalogs.json") });
+    const controlled = withBlockingWorkspaceUpserts(store);
+    const supervisor = new SessionSupervisor({ catalogStorage: controlled.catalog });
+
+    const block = controlled.blockNextSessionReplacement();
+    const sync = supervisor.syncWorkspace(workspacePath);
+    await block.entered.promise;
+    const whileItIsRead = await supervisor.listWorkspaces();
+    block.release.resolve();
+    const { workspace } = await sync;
+
+    assert.deepEqual(whileItIsRead.workspaces, []);
+    const { workspaces } = await supervisor.listWorkspaces();
+    assert.deepEqual(
+      workspaces.map(({ workspaceId }) => workspaceId),
+      [workspace.workspaceId],
+    );
+  });
+});
+
 await test("workspace removal waits for an older full sync transaction", async () => {
   await withTempDir(async (dir) => {
     const workspacePath = join(dir, "workspace");
