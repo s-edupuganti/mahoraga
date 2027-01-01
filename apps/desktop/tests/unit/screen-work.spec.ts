@@ -20,6 +20,7 @@ import { undoMarkOf } from "../../contracts/undo-mark";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { screenGuide } from "../../electron/mahoraga/screen-guide";
+import { createBuiltInScreenExtension } from "../../electron/screen-driver/extension";
 import { calculation, display, keypad } from "../helpers/scripted-keypad";
 
 interface Asked {
@@ -362,6 +363,11 @@ async function startPi(options: {
           },
         },
       }),
+      // Not ready, so it offers nothing: here it only words the replies of the driver's steps.
+      createBuiltInScreenExtension(
+        { state: () => ({ status: "stopped" }), subscribe: () => () => undefined },
+        () => state.level,
+      ),
     ],
   });
   await resourceLoader.reload();
@@ -650,6 +656,10 @@ const stopped = (ran: number) =>
 const key = { tool: "press_key", args: { key: "return" } };
 for (const [words, tool, answer, counted, steps = [key, key]] of [
   ["with an error", "click", new Error("window not found"), "1 failed"],
+  ["not in time", "click", new Error("MCP request timed out after 120000ms"), "1 unclear"],
+  ["not in time", "run_steps", new Error("MCP request timed out after 120000ms"), "1 unclear"],
+  ["that its driver ended", "click", new Error("MCP connection closed"), "1 unclear"],
+  ["that it never started", "click", new Error("Operation aborted"), "1 failed"],
   ["a confirmed effect", "click", CONFIRMED, "1 done"],
   ["sent", "press_key", SENT, "1 done"],
   ["Partly done", "click", PARTLY, "1 partly done"],
@@ -800,6 +810,123 @@ test("a message that steers while the driver starts ends the work before the mod
   await running;
   expect(pi.requests.eyes).toEqual([]);
   expect(pi.result()).toContain("new message");
+});
+
+const MAY_BE_DONE = "some of the job may have been done";
+/** Like a step that Pi ends: it has an answer only once it is cancelled. */
+const noAnswer = (signal: AbortSignal | undefined) =>
+  new Promise<Error>((done) =>
+    signal?.addEventListener("abort", () => done(new Error("MCP request aborted"))),
+  );
+
+for (const [before, outcome, counted] of [
+  [[], "unclear", "1 unclear"],
+  [[press], "partly done", "1 done, 1 unclear"],
+] as const) {
+  test(`a batch that Stop ends after ${before.length} done steps may have done something`, async () => {
+    const pi = await startPi({
+      driver: (tool, signal) => (tool === "run_steps" ? noAnswer(signal) : answers(tool)),
+      choice: EYES,
+      chat: [handOver, { text: "All right." }],
+      eyes: [...before, builtIn("run_steps", { steps: [key, key] })],
+    });
+    const running = pi.session.prompt("Work.");
+    await until(() => pi.steps.includes("run_steps"));
+    await pi.session.abort();
+    await running;
+    await pi.session.prompt("And now?");
+    const read = pi.requests.chat.at(-1)?.text;
+    expect(read).toContain(`Mahoraga's result for Eyes One (Eyes Co): ${outcome}.`);
+    expect(read).toContain("The person stopped it before it was finished.");
+    expect(read).toContain(`counted the steps that act: ${counted}.`);
+    expect(read).toContain(MAY_BE_DONE);
+    expect(pi.rows().at(-1)?.[1]).not.toContain("not done");
+  });
+}
+
+test("a look that Stop ends leaves the work not done", async () => {
+  const pi = await startPi({
+    driver: (_tool, signal) => noAnswer(signal),
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read],
+  });
+  const running = pi.session.prompt("Look.");
+  await until(() => pi.steps.length === 1);
+  await pi.session.abort();
+  await running;
+  expect(pi.result()).toContain("Eyes Co): not done.");
+  expect(pi.result()).not.toContain(MAY_BE_DONE);
+});
+
+test("a worker's Not done cannot hide a step that got no answer", async () => {
+  const late = new Error("MCP request timed out after 120000ms");
+  const cases = [
+    { driver: () => late, step: press },
+    { freefall: () => Promise.reject(late), step: act("click 1 2") },
+  ];
+  for (const { step, ...options } of cases) {
+    const pi = await startPi({
+      ...options,
+      choice: EYES,
+      chat: [handOver],
+      eyes: [step, { text: "Not done: no answer came." }],
+    });
+    await pi.session.prompt("Click it.");
+    expect(pi.result()).toContain("Eyes Co): unclear.");
+    expect(pi.result()).toContain("counted the steps that act: 1 unclear.");
+    expect(pi.result()).toContain(MAY_BE_DONE);
+  }
+});
+
+test("a Freefall step that Stop ends may have done something", async () => {
+  const pi = await startPi({
+    choice: EYES,
+    chat: [handOver],
+    eyes: [act("click 1 2")],
+    freefall: async (_lines, signal) => {
+      throw await noAnswer(signal);
+    },
+  });
+  const running = pi.session.prompt("Work.");
+  await until(() => pi.steps.length === 1);
+  await pi.session.abort();
+  await running;
+  expect(pi.result()).toContain("Eyes Co): unclear.");
+  expect(pi.result()).toContain("1 unclear");
+  expect(pi.result()).toContain(MAY_BE_DONE);
+});
+
+test("the screen model cannot save a picture to a file, where the chat's model could read it", async () => {
+  const path = join(await mkdtemp(join(tmpdir(), "screen-file-")), "screen.png");
+  const file = { screenshot_out_file: path };
+  for (const step of [
+    builtIn("get_desktop_state", file),
+    builtIn("run_steps", { steps: [key], observe: file }),
+    builtIn("parse_visual_regions", { debug_image_out: path }),
+  ]) {
+    const pi = await startPi({
+      driver: async (tool) => {
+        if (tool !== "get_window_state") await writeFile(path, display(1));
+        return answers(tool);
+      },
+      choice: EYES,
+      chat: [handOver, { tool: "read", args: { path } }],
+      eyes: [step, read, { text: "Done: I saw it." }],
+    });
+    await pi.session.prompt("Look.");
+    expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0, 0]);
+    expect(pi.steps).toEqual(["get_window_state"]);
+    expect(pi.requests.eyes[1]?.text).toContain("would save a picture of the screen in a file");
+    expect(pi.requests.eyes[2]?.pictures).toBe(1);
+  }
+});
+
+test("with the chat's own model a step may still save a picture to a file", async () => {
+  const save = builtIn("get_window_state", { pid: 7, screenshot_out_file: "/tmp/screen.png" });
+  const pi = await startPi({ driver: answers, chat: [save] });
+  await pi.session.prompt("Look.");
+  expect(pi.steps).toEqual(["get_window_state"]);
 });
 
 test("ending the work cancels the built-in step it is in", async () => {
