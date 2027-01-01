@@ -1,14 +1,28 @@
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import type { NestedOutput, NestedOutputs } from "@pi-gui/session-driver";
+import type { ScreenElementsDetails } from "../../contracts/built-in-screen-words";
+import {
+  BUILT_IN_SCREEN_BATCH_TOOL,
+  builtInScreenLooks,
+  builtInScreenTool,
+} from "../../contracts/screen-driver-tools";
 import { SCREEN_ACT_TOOLS, screenToolName, withScreenMode } from "../../contracts/screen-tools";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import type { ScreenMode } from "./surface";
 
 const MAX_SAVED_BYTES = 32 * 1024;
 
+function asTexts(content: ToolResultEvent["content"]) {
+  return content.map((part) => ({
+    type: "text",
+    text: part.type === "text" ? part.text : "[image]",
+  }));
+}
+
 export function innerStepOutput(
   { toolName, input, content, isError }: ToolResultEvent,
   mode: ScreenMode | undefined,
+  elements: ScreenElementsDetails | undefined,
 ): NestedOutput | undefined {
   if (toolName === "bash") {
     // Pi can omit even short inputs after 32 KiB across the script (8 KiB for one step).
@@ -21,19 +35,22 @@ export function innerStepOutput(
     });
     return shellUndoMark ? { details: { shellUndoMark } } : undefined;
   }
+  const builtIn = builtInScreenTool(toolName);
+  if (builtIn !== undefined) {
+    if (builtInScreenLooks(builtIn) || (isError && !elements)) return undefined;
+    const texts = content.filter((part) => part.type === "text");
+    const said = builtIn === BUILT_IN_SCREEN_BATCH_TOOL ? texts.slice(0, 1) : texts;
+    return {
+      ...(isError ? {} : { content: asTexts(said) }),
+      ...(elements ? { details: { ...elements } } : {}),
+    };
+  }
   const tool = screenToolName(toolName);
   if (tool === undefined || !SCREEN_ACT_TOOLS.has(tool)) return undefined;
   const replies = !isError && tool !== "run_task";
   if (!replies && mode === undefined) return undefined;
   return {
-    ...(replies
-      ? {
-          content: content.map((part) => ({
-            type: "text",
-            text: part.type === "text" ? part.text : "[image]",
-          })),
-        }
-      : {}),
+    ...(replies ? { content: asTexts(content) } : {}),
     ...(mode ? { details: withScreenMode(undefined, mode) } : {}),
   };
 }

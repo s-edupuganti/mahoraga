@@ -1,9 +1,11 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { userSaidNoReason } from "../../contracts/held-step";
+import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import { CALCULATOR, CALCULATOR_CLEARED, CALCULATOR_READ } from "./screen-driver-results";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -13,6 +15,7 @@ interface InnerStep {
   readonly reply?: readonly string[];
   readonly isError?: boolean;
   readonly omitInput?: boolean;
+  readonly picture?: boolean;
 }
 
 const MAYBE = "May have acted in a live app";
@@ -62,17 +65,20 @@ async function runScript(steps: readonly InnerStep[], scriptId = "script") {
   const calls: unknown[] = [];
   for (const [
     index,
-    { tool, input = {}, reply = [], isError = false, omitInput },
+    { tool, input = {}, reply = [], isError = false, omitInput, picture },
   ] of steps.entries()) {
     const step = {
       toolCallId: `${scriptId}/${index + 1}`,
       parentToolCallId: scriptId,
-      toolName: tool === "bash" ? "bash" : screen(tool),
+      toolName: tool === "bash" || tool.startsWith("mcp__") ? tool : screen(tool),
       input,
     };
     await emit("tool_call", step);
     const result = {
-      content: reply.map((text) => ({ type: "text", text })),
+      content: [
+        ...(picture ? [{ type: "image", data: "", mimeType: "image/png" }] : []),
+        ...reply.map((text) => ({ type: "text", text })),
+      ],
       details: { server: "freefall" },
     };
     const changed = await emit("tool_result", { ...step, ...result, isError });
@@ -179,6 +185,43 @@ test("a reply too long to save leaves its step unclaimed and the others whole", 
     ["Clicked: click 30 40", ACTS],
   ]);
   expect(JSON.stringify(details).length).toBeLessThan(33 * 1024);
+});
+
+test("a built-in step keeps what its row reads, and one too long to save is left out whole", async () => {
+  const builtIn = (tool: string, input: object, reply: readonly string[]): InnerStep => ({
+    tool: builtInScreenToolName(tool),
+    input: { ...CALCULATOR, ...input },
+    reply,
+  });
+  const click = (more = "") =>
+    builtIn("click", { element_token: "s00000001:15" }, [
+      `Sent, effect not verified: performed AXPress on element [15] AXButton "" in window 102987 of pid 64873, in the background.${more}`,
+    ]);
+  const { steps, reply } = CALCULATOR_CLEARED;
+  const { live, reopened, details } = await runScript([
+    builtIn("get_window_state", {}, [CALCULATOR_READ]),
+    click(),
+    click("x".repeat(40_000)),
+    { ...click(), reply: ["AXUIElementPerformAction(AXPress) returned -25202."], isError: true },
+    { ...click(), picture: true },
+    builtIn("run_steps", { steps, observe: {} }, reply),
+  ]);
+  const one = { screenElements: { "s00000001:15": { role: "button", name: "1" } } };
+  expect(details).toEqual({
+    calls: [],
+    nestedOutputs: {
+      "2": { content: [{ type: "text", text: click().reply?.[0] }], details: one },
+      "4": { details: one },
+      "5": { content: [{ type: "text", text: click().reply?.[0] }], details: one },
+      "6": {
+        content: [{ type: "text", text: reply[0] }],
+        details: { screenElements: { "s00000001:4": { role: "button", name: "All Clear" } } },
+      },
+    },
+  });
+  expect(live[2]?.[0]).toBe("Clicked the button “1”");
+  expect(reopened[2]?.[0]).toBe("Screen step: click an element");
+  for (const index of [1, 3, 4, 5]) expect(reopened[index]).toEqual(live[index]);
 });
 
 test("two scripts running together keep their own steps", async () => {
