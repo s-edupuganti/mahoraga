@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
 import { editorProof } from "../helpers/editor-proof";
-import { INTERRUPTED } from "./screen-driver-results";
+import { INTERRUPTED, NO_FOREGROUND } from "./screen-driver-results";
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -884,6 +884,40 @@ test("a worker's Not done cannot hide a step that got no answer", async () => {
     expect(pi.result()).toContain(MAY_BE_DONE);
   }
 });
+
+const LOOK_AGAIN =
+  "This step ended with an error but may have acted, so read the window again before you repeat it.";
+const batch = builtIn("run_steps", { steps: [key, key] });
+for (const [name, step, error, outcome] of [
+  ["a click that was interrupted", press, new Error(INTERRUPTED), "unclear"],
+  ["a batch interrupted at its first step", batch, stopped(0, INTERRUPTED), "unclear"],
+  ["a batch interrupted at its second step", batch, stopped(1, INTERRUPTED), "unclear"],
+  ["a click that failed before it was sent", press, new Error("the window is gone"), "not done"],
+  ["a click that says nothing was done", press, new Error(NO_FOREGROUND), "not done"],
+  ["a batch whose second step was not sent", batch, stopped(1), "not done"],
+  ["a look that was interrupted", read, new Error(INTERRUPTED), "not done"],
+] as const) {
+  const told = outcome === "unclear";
+  test(`${name} ${told ? "tells" : "does not tell"} the model to look again`, async () => {
+    for (const choice of [undefined, EYES]) {
+      const replies = [step, { text: "Not done: it broke off." }];
+      const pi = await startPi({
+        driver: () => error,
+        ...(choice ? { choice, chat: [handOver], eyes: replies } : { chat: replies }),
+      });
+      await pi.session.prompt("Click it.");
+      const seen = (choice ? pi.requests.eyes : pi.requests.chat)[1]?.text ?? "";
+      expect(seen).toContain(error.message);
+      expect(seen.includes(`${error.message}\n${LOOK_AGAIN}`)).toBe(told);
+      expect(seen.includes("may have acted")).toBe(told);
+      if (!choice) continue;
+      expect(pi.result()).toContain(`Eyes Co): ${outcome}.`);
+      expect(pi.result().includes(MAY_BE_DONE)).toBe(told);
+      expect(pi.result().includes("Have the screen checked")).toBe(told);
+      expect(pi.result()).not.toContain("got no answer");
+    }
+  });
+}
 
 test("a Freefall step that Stop ends may have done something", async () => {
   const pi = await startPi({
