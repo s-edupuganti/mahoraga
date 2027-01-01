@@ -267,6 +267,25 @@ test("a Stop and a restart keep the message that is being changed, and the draft
   }
 });
 
+test("a force quit while a waiting message is changed keeps the draft before it", async () => {
+  const thread = await working();
+  try {
+    await thread.add("Third");
+    await thread.attach();
+    await thread.box().fill("Draft");
+    await thread.boxIsSaved("Draft");
+    await thread.edit("Third");
+    await thread.boxIsSaved("Third\n\nDraft");
+    await thread.forceQuit();
+    await thread.start();
+    await expect(thread.box()).toHaveValue("Third\n\nDraft");
+    await expect(thread.attached()).toHaveCount(2);
+  } finally {
+    thread.answer();
+    await thread.close();
+  }
+});
+
 test("what is sent right after a changed message is a message of its own", async () => {
   const thread = await working();
   try {
