@@ -53,6 +53,27 @@ test("the marker sits directly above the turn's final assistant reply", () => {
   expect(markers.map((marker) => marker.durationMs)).toEqual([12_000, 10_000]);
 });
 
+test("a turn in which nothing was done before it failed has no worked time", () => {
+  const activity = (id: string, seconds: number, detail?: string): TranscriptMessage => ({
+    kind: "activity",
+    id,
+    label: id,
+    ...(detail ? { detail } : {}),
+    createdAt: at(seconds),
+  });
+  const failed = activity("failure", 14, "serverFailed");
+  // Choosing another model later is no work either.
+  const chosen = activity("model set", 60);
+  expect(ids([message("u1", "user", 0), failed])).toEqual(["u1", "failure"]);
+  expect(ids([message("u1", "user", 0), failed, chosen])).toEqual(["u1", "failure", "model set"]);
+  expect(ids([message("u1", "user", 0), tool("t1", 4), failed])).toEqual([
+    "u1",
+    "t1",
+    "failure",
+    "turn-marker:u1",
+  ]);
+});
+
 test("a turn without an assistant reply gets its marker at the end of the turn", () => {
   expect(ids([message("u1", "user", 0), tool("t1", 4), message("u2", "user", 10)])).toEqual([
     "u1",

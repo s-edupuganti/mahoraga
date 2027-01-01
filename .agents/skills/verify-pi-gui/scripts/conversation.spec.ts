@@ -160,7 +160,7 @@ test("real conversation: stream, switch, tool, stop, archive, restart", async ()
       .click();
     await page.getByLabel("New thread prompt", { exact: true }).fill(prompt);
     await page.getByRole("button", { name: "Start thread", exact: true }).click();
-    await expect(page.getByTestId("send")).toHaveAttribute("aria-label", "Stop run", {
+    await expect(page.getByTestId("stop")).toBeVisible({
       timeout: 30_000,
     });
     const id = await page.locator(".session-row--active").getAttribute("data-session-id");
@@ -202,7 +202,7 @@ test("real conversation: stream, switch, tool, stop, archive, restart", async ()
         await expect
           .poll(() => pane.evaluate((el) => el.scrollHeight - el.clientHeight), { timeout: 60000 })
           .toBeGreaterThan(300);
-        await expect(page.getByTestId("send")).toHaveAttribute("aria-label", "Stop run");
+        await expect(page.getByTestId("stop")).toBeVisible();
         const composer = page.getByTestId("composer");
         const draftPrefix =
           "First line\nSecond line\nThird line\nFourth line\nFifth line\nTyping: ";
@@ -320,7 +320,7 @@ test("real conversation: stream, switch, tool, stop, archive, restart", async ()
           'Use the bash tool once to run exactly: `printf "CANCEL_TOOL_STARTED\\n" > verification-cancel-started.txt; cat verification-cancel-started.txt; sleep 25; printf "CANCEL_TOOL_COMPLETED\\n" > verification-cancel-completed.txt; cat verification-cancel-completed.txt` . Do not shorten the sleep or run the command in the background. After it finishes, reply with only CANCEL_TOOL_DONE.',
         );
       await page.getByTestId("send").click();
-      await expect(page.getByTestId("send")).toHaveAttribute("aria-label", "Stop run", {
+      await expect(page.getByTestId("stop")).toBeVisible({
         timeout: 30_000,
       });
       const tool = page.locator(".timeline-tool").last();
@@ -340,7 +340,7 @@ test("real conversation: stream, switch, tool, stop, archive, restart", async ()
         timeout: 10_000,
       });
       await idle(bravo);
-      await expect(page.getByTestId("send")).toHaveAttribute("aria-label", "Send message");
+      await expect(page.getByTestId("stop")).toHaveCount(0);
       await expect(tool.locator(".timeline-tool__body")).toContainText("Command aborted");
       const stoppedAfterMs = Date.now() - observedStartedAt;
       expect(stoppedAfterMs).toBeLessThan(20_000);

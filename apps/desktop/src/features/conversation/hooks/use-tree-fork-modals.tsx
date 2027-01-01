@@ -33,7 +33,8 @@ interface ForkModalState {
   readonly submitting: boolean;
   /** Whether it was closed too late to take the fork back. */
   readonly hasBegun?: boolean;
-  readonly sourceMessageIndex: number;
+  /** What was chosen, by its ID: its place can be another message's once the chat has changed. */
+  readonly sourceMessageId?: string;
   readonly messagePreview?: string;
   readonly error?: string;
 }
@@ -73,7 +74,6 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
   const [forkModalState, setForkModalState] = useState<ForkModalState>({
     open: false,
     submitting: false,
-    sourceMessageIndex: -1,
   });
 
   const { t } = useTranslation();
@@ -202,29 +202,34 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
       takeBackRequest(api, () => setForkModalState((current) => ({ ...current, hasBegun: true })));
       return;
     }
-    setForkModalState({ open: false, submitting: false, sourceMessageIndex: -1 });
+    setForkModalState({ open: false, submitting: false });
   }, [api, forkModalState.submitting]);
 
   const openForkModal = useCallback(
-    (sourceMessageIndex: number, preview?: string) => {
+    (sourceMessageId: string | undefined, preview: string) => {
       if (!api || !selectedWorkspace || !selectedSession) {
         return;
       }
+      if (sourceMessageId === undefined) {
+        sayNotDone(t("forkWindow.unsure"));
+        return;
+      }
       setNotDone(undefined);
-      const trimmed = preview?.trim();
+      const trimmed = preview.trim();
       setForkModalState({
         open: true,
         submitting: false,
-        sourceMessageIndex,
+        sourceMessageId,
         messagePreview: trimmed ? trimmed.slice(0, 280) : undefined,
       });
     },
-    [api, selectedSession, selectedWorkspace],
+    [api, selectedSession, selectedWorkspace, sayNotDone, t],
   );
 
   const handleForkSubmit = useCallback(
     (environment: NewThreadEnvironment) => {
-      if (!api || !selectedWorkspace || !selectedSession) {
+      const { sourceMessageId } = forkModalState;
+      if (!api || !selectedWorkspace || !selectedSession || !sourceMessageId) {
         return;
       }
       const rootWorkspaceId =
@@ -236,7 +241,7 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
         sourceSessionId: selectedSession.id,
         rootWorkspaceId,
         environment,
-        sourceMessageIndex: forkModalState.sourceMessageIndex,
+        sourceMessageId,
         position: "after",
       };
       setForkModalState((current) => ({
@@ -253,7 +258,6 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
           setForkModalState({
             open: false,
             submitting: false,
-            sourceMessageIndex: -1,
           });
           focusComposer();
         })
@@ -267,7 +271,7 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
     },
     [
       api,
-      forkModalState.sourceMessageIndex,
+      forkModalState.sourceMessageId,
       selectedSession,
       selectedWorkspace,
       snapshot,
@@ -288,6 +292,10 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
             submitting: false,
           }
         : current,
+    );
+    // What was chosen belongs to the thread that it was chosen in.
+    setForkModalState((current) =>
+      current.open && !current.submitting ? { open: false, submitting: false } : current,
     );
   }, [selectedSessionKey, activeView]);
 

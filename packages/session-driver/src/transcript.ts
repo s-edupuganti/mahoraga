@@ -1,4 +1,5 @@
 import type { ExtensionAction } from "./extension-actions.js";
+import type { ModelFailure } from "./model-failure.js";
 
 export interface SessionTranscriptImageAttachment {
   readonly kind: "image";
@@ -132,8 +133,19 @@ export interface SessionTranscriptPin {
   readonly card: ExtensionCard | null;
 }
 
+/** A reply that ended without an answer, once nothing tries it again by itself. */
+export interface SessionTranscriptFailure extends ModelFailure {
+  readonly kind: "failure";
+  /** Made of the pi session entry id of the failed reply. */
+  readonly id: string;
+  readonly createdAt: string;
+  /** What came back, without keys. */
+  readonly message: string;
+}
+
 export type SessionTranscriptItem =
   | SessionTranscriptMessage
+  | SessionTranscriptFailure
   | SessionTranscriptToolCall
   | SessionTranscriptCustomMessage
   | SessionTranscriptCard

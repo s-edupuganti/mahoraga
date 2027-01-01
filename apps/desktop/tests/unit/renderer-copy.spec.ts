@@ -40,6 +40,7 @@ const sourceRoot = resolve(__dirname, "../../src");
 const translatedSurfaces = [
   "features/settings",
   "features/setup",
+  "features/scheduled-tasks/scheduled-task-editor.tsx",
   "app/secondary-surface.tsx",
   "app/secondary-surfaces.tsx",
 ];

@@ -1,3 +1,4 @@
+import type { ModelFailure } from "./model-failure.js";
 import type { SessionUsageSnapshot } from "./usage.js";
 import type {
   SessionTranscriptCard,
@@ -155,6 +156,12 @@ export interface SessionMessageInput {
    * sent, it stays kept until `forget` is called, which is for when it is somewhere else again.
    */
   readonly onKept?: (forget: () => void) => void | Promise<void>;
+  /**
+   * The failure that this message got instead of an answer, by its ID in the transcript. The message
+   * takes its own place, so the model gets it once. It is refused if the thread no longer ends with
+   * that failure. When it could not be sent, the thread is as it was before.
+   */
+  readonly again?: string;
 }
 
 export interface CreateSessionOptions {
@@ -282,6 +289,8 @@ export interface SessionErrorInfo {
   readonly code?: string;
   readonly details?: unknown;
   readonly refusedModel?: { readonly providerId: string; readonly modelId: string };
+  /** Only for an error of the model or the way to it, and not of this app. */
+  readonly modelFailure?: ModelFailure;
 }
 
 export interface ExtensionCompatibilityIssue {
@@ -294,6 +303,14 @@ export interface ExtensionCompatibilityIssue {
 
 export interface RunFailedEvent extends SessionEventBase {
   readonly type: "runFailed";
+  readonly error: SessionErrorInfo;
+  /** The failure's ID in the transcript, if it is one of the model. */
+  readonly failureId?: string;
+}
+
+/** The model gave no answer, and pi asks it again in a moment. */
+export interface RunRetryingEvent extends SessionEventBase {
+  readonly type: "runRetrying";
   readonly error: SessionErrorInfo;
 }
 
@@ -415,6 +432,7 @@ export type SessionDriverEvent =
   | ToolFinishedEvent
   | RunCompletedEvent
   | RunFailedEvent
+  | RunRetryingEvent
   | HostUiRequestEvent
   | ExtensionCompatibilityIssueEvent
   | SessionClosedEvent;

@@ -130,7 +130,7 @@ test("a real provider records PR findings through the installed extension and pr
       /^(none|unseen)$/,
       { timeout: 30_000 },
     );
-    await expect(window.getByTestId("send")).not.toHaveAttribute("aria-label", "Stop run");
+    await expect(window.getByTestId("stop")).toHaveCount(0);
     await expect(window.getByTestId("composer-error-banner")).toHaveCount(0);
     const reviewScreenshot = testInfo.outputPath("real-provider-pr-findings.png");
     await window.screenshot({ path: reviewScreenshot, fullPage: true });

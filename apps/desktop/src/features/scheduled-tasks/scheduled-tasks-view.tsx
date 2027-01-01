@@ -10,6 +10,8 @@ import {
 } from "../../../contracts/scheduled-tasks";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import type { Dispatch, SetStateAction } from "react";
+import { useTranslation } from "../../i18n";
+import { forgetForm } from "./kept-task-forms";
 import type { ScheduledEditorState } from "./scheduled-task-editor";
 
 interface ScheduledTasksViewProps {
@@ -41,6 +43,7 @@ export function ScheduledTasksView({
   onCreateWithPi,
   onOpenEditor,
 }: ScheduledTasksViewProps) {
+  const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ScheduledTaskFilter>("all");
   const [createOpen, setCreateOpen] = useState(false);
@@ -55,6 +58,7 @@ export function ScheduledTasksView({
           <p className="view-header__body">
             Ask Mahoraga to schedule tasks, set reminders, or monitor for updates.
           </p>
+          <p className="view-header__body">{t("scheduledTasks.whenTheyRun")}</p>
         </div>
         <div className="view-header__actions">
           <div className="scheduled-create">
@@ -129,11 +133,7 @@ export function ScheduledTasksView({
       {visible.length === 0 ? (
         <div className="empty-panel" data-testid="scheduled-tasks-empty">
           <h2>{filter === "active" ? "No active scheduled tasks" : "No scheduled tasks"}</h2>
-          <p>
-            {filter === "active"
-              ? "Scheduled tasks run on this device while Mahoraga is open. They do not run in the cloud or after you quit."
-              : "Create a task manually or ask Mahoraga to set one up."}
-          </p>
+          <p>Create a task manually or ask Mahoraga to set one up.</p>
         </div>
       ) : (
         <div className="scheduled-task-list">
@@ -214,11 +214,14 @@ export function ScheduledTasksView({
                       type="button"
                       onClick={() => {
                         setMenuTaskId(undefined);
-                        void updateSnapshot(setSnapshot, () =>
-                          api.deleteScheduledTask(task.id),
-                        ).catch((error: unknown) => {
-                          console.error("[renderer] deleteScheduledTask failed", error);
-                        });
+                        void updateSnapshot(setSnapshot, () => api.deleteScheduledTask(task.id))
+                          .then(({ scheduledTasks }) => {
+                            if (!scheduledTasks.some(({ id }) => id === task.id))
+                              forgetForm(task.id);
+                          })
+                          .catch((error: unknown) => {
+                            console.error("[renderer] deleteScheduledTask failed", error);
+                          });
                       }}
                     >
                       Delete

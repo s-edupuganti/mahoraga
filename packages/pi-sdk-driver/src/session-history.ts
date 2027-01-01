@@ -45,6 +45,8 @@ const STEP_RESULT = "Step result";
 const LOST = "Something here could not be saved, so a message or a step may be missing.";
 const DAMAGED_START =
   "This chat cannot go on, because the start of its file is damaged. The file was left as it is.";
+export const ANOTHER_THREAD =
+  "This chat cannot go on, because its file belongs to another chat now. The file was left as it is.";
 const WRITTEN_MEANWHILE =
   "This chat was not opened, because another program was writing to it. Try again.";
 const LOST_UNSURE = `${LOST} It is not certain that what follows belongs right after what comes before.`;
@@ -76,9 +78,16 @@ const ENTRY_PLACE = /^\{"type":"\w+","id":"([^"\\]+)","parentId":(?:"([^"\\]+)"|
 const TEXT_FIELD = /"(?:type|id|parentId|timestamp)":$/;
 const NEWLINE = 10;
 
-/** The thread in this file for reading only. It is in memory, and the file is never written to. */
-export function viewSession(file: string): SessionManager {
-  return sessionInMemory(file);
+/**
+ * The thread in this file for reading only. It is in memory, and the file is never written to. With
+ * an ID, it refuses the file of another thread. A damaged start tells no ID, and the rest is shown.
+ */
+export function viewSession(file: string, sessionId?: string): SessionManager {
+  const { manager, savedAs } = sessionInMemory(file);
+  if (sessionId !== undefined && savedAs !== undefined && savedAs !== sessionId) {
+    throw new Error(ANOTHER_THREAD);
+  }
+  return manager;
 }
 
 /**
@@ -103,9 +112,14 @@ export async function openSession(file: string, check: () => void): Promise<Sess
   return manager;
 }
 
-function sessionInMemory(file: string, cwd?: string): SessionManager {
+/** The thread in this file, and the ID that its own start tells. Both are of the same reading. */
+function sessionInMemory(file: string, cwd?: string) {
   try {
-    return SessionManager.inMemory(cwd, undefined, historyIn(readFileSync(file)).entries);
+    const { entries } = historyIn(readFileSync(file));
+    return {
+      manager: SessionManager.inMemory(cwd, undefined, entries),
+      savedAs: entries.find((entry) => entry.type === "session")?.id,
+    };
   } catch (error) {
     throw cannotGoOn(error);
   }
@@ -113,15 +127,18 @@ function sessionInMemory(file: string, cwd?: string): SessionManager {
 
 /**
  * Copies the thread up to this entry into a new file. The thread's own file is only read, whoever
- * holds it.
+ * holds it. Nothing is copied unless what was read is certainly that thread.
  */
 export function copySession(
   file: string,
+  sessionId: string,
   upTo: string,
   cwd: string,
   folder: string,
 ): SessionManager {
-  const manager = sessionInMemory(file, cwd);
+  const { manager, savedAs } = sessionInMemory(file, cwd);
+  if (savedAs === undefined) throw new Error(DAMAGED_START);
+  if (savedAs !== sessionId) throw new Error(ANOTHER_THREAD);
   branchPiSessionFrom(manager, file, folder);
   try {
     manager.createBranchedSession(upTo);

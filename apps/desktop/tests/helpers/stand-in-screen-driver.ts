@@ -7,16 +7,19 @@ import { BUILT_IN_SCREEN_TOOLS } from "../../contracts/screen-driver-tools";
  * a look at a window go on until there is a file `finish` in its folder, and for a minute at most. It
  * writes down its process in `drivers` and every step in `steps`. While there is a file `slow` it
  * does not begin. It writes down its environment too, and as `browser_prepare` it starts the
- * programs it is given, in the way the real one starts a browser.
+ * programs it is given, in the way the real one starts a browser. While there is a file `error`,
+ * every step fails with the words in it. While there is a file `replies`, each step gets the next
+ * list of texts in it.
  */
 const DRIVER = `#!${process.execPath}
-const { appendFileSync, existsSync, readSync, writeSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync, readSync, writeSync } = require("node:fs");
 const { join } = require("node:path");
 const { spawn } = require("node:child_process");
 const folder = FOLDER;
 const note = (file, line) => appendFileSync(join(folder, file), line + "\\n");
 const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 const latest = Date.now() + 60_000;
+let replied = 0;
 const goOn = () => { if (Date.now() > latest) process.exit(3); wait(); };
 note("drivers", process.pid + " " + process.ppid);
 note("environment", JSON.stringify(process.env));
@@ -34,6 +37,14 @@ const answers = {
   "tools/call": ({ name, arguments: given }) => {
     for (const { args, detached } of given?.programs ?? []) {
       spawn("/bin/sh", args, { stdio: "ignore", detached }).unref();
+    }
+    if (existsSync(join(folder, "error"))) {
+      const text = readFileSync(join(folder, "error"), "utf8");
+      return { content: [{ type: "text", text }], isError: true };
+    }
+    if (existsSync(join(folder, "replies"))) {
+      const texts = JSON.parse(readFileSync(join(folder, "replies"), "utf8"))[replied++];
+      return { content: texts.map((text) => ({ type: "text", text })) };
     }
     if (name === "run_steps" || name === "get_window_state") {
       for (let step = 1; !existsSync(join(folder, "finish")); step++) {

@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import type { CatalogStorage, WorktreeCatalogEntry } from "@pi-gui/catalogs";
 import type { WorkspaceRef } from "@pi-gui/session-driver";
+import { listWorktreesWhereGitIs } from "../../electron/application/app-store-utils";
 import { appWorktreeRootMatcher } from "../../electron/platform/worktrees/app-worktree-roots";
-import { GitWorktreeManager } from "../../electron/platform/worktrees/worktree-manager";
+import { GitWorktreeManager, lookForGit } from "../../electron/platform/worktrees/worktree-manager";
 
 const execFileAsync = promisify(execFile);
 
@@ -349,4 +350,50 @@ test("the folder that creates a worktree keeps it even if another folder listed 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a folder counts as one without Git only when that is certain", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wt-no-git-"));
+  const locked = join(root, "locked");
+  try {
+    const repo = await makeRepo(root);
+    const linked = join(root, "linked");
+    await git(repo, "worktree", "add", "-b", "feature/linked", linked, "HEAD");
+    for (const name of ["plain", "locked/inner", "repo/docs"])
+      await mkdir(join(root, name), { recursive: true });
+    await symlink(join(repo, "docs"), join(root, "link-to-docs"));
+    await chmod(locked, 0o000);
+    const names = ["plain", "repo", "repo/docs", "link-to-docs", "linked", "locked/inner", "gone"];
+    const folders = names.map((name) => ({ id: name, path: join(root, name) }));
+
+    const withoutGit = new Set<string>(["removed from the app"]);
+    await lookForGit(withoutGit, folders);
+    // Nobody is kept out of a folder that is locked on Windows or for root.
+    const expected = ["removed from the app", "plain"];
+    expect([...withoutGit].filter((id) => id !== "locked/inner")).toEqual(expected);
+    if (process.platform !== "win32" && process.getuid?.() !== 0)
+      expect([...withoutGit]).toEqual(expected);
+
+    await git(join(root, "plain"), "init", "-q");
+    await lookForGit(withoutGit, folders.slice(0, 1));
+    expect([...withoutGit]).not.toContain("plain");
+  } finally {
+    await chmod(locked, 0o700).catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("every folder but one without Git has a list of worktrees, be it empty", () => {
+  const worktree = { id: "w", rootWorkspaceId: "site", name: "w", path: "/w", updatedAt: "" };
+  const listed = {
+    site: [{ ...worktree, status: "ready" as const }],
+    "not open": [{ ...worktree, status: "ready" as const }],
+  };
+  const lists = listWorktreesWhereGitIs(listed, ["site", "app", "papers"], new Set(["papers"]));
+  expect(lists).toEqual({ site: listed.site, app: [], "not open": listed["not open"] });
+  // The same again, once the last worktree is gone and with it the folder's Git.
+  expect(listWorktreesWhereGitIs({ ...lists, app: [] }, ["app"], new Set(["app"]))).toEqual({
+    site: listed.site,
+    "not open": listed["not open"],
+  });
 });

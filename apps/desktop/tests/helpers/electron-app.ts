@@ -1886,10 +1886,12 @@ export async function startThreadFromSurface(
   if (workspaceName) {
     await window.locator(".new-thread__workspace").selectOption({ label: workspaceName });
   }
+  const local = window.getByRole("button", { name: "Local", exact: true });
   if (environment === "worktree") {
     await window.getByRole("button", { name: "Worktree", exact: true }).click();
-  } else {
-    await window.getByRole("button", { name: "Local", exact: true }).click();
+  } else if (await local.isVisible()) {
+    // A folder without Git has no such choice.
+    await local.click();
   }
   const startButton = window.getByRole("button", { name: "Start thread" });
   if (prompt) {

@@ -253,10 +253,21 @@ export async function forkThread(
       ...(input.userMessageIndex !== undefined ? { userMessageIndex: input.userMessageIndex } : {}),
       ...(input.position ? { position: input.position } : {}),
     };
-    await store.driver.validateForkSession(sourceRef, {
-      targetWorkspace: sourceWorkspace,
-      ...forkOptions,
-    });
+    try {
+      await store.driver.validateForkSession(sourceRef, {
+        targetWorkspace: sourceWorkspace,
+        ...forkOptions,
+      });
+    } catch (error) {
+      // The window can still show the chat as it was before another program changed it. It is read
+      // anew, so that a person can choose again. A run that began meanwhile shows what it does itself.
+      if (store.sessionFromState(sourceRef)?.status !== "running") {
+        await store.reloadTranscriptFromDriver(sourceRef).catch((reloadError: unknown) => {
+          console.error("[app-store-worktree] the chat could not be read anew", reloadError);
+        });
+      }
+      throw error;
+    }
 
     let targetWorkspace = sourceWorkspace;
     let rollbackWorktree: (() => Promise<void>) | undefined;

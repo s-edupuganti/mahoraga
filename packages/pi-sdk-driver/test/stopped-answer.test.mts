@@ -30,7 +30,9 @@ type Reply =
   | { readonly text: string; readonly ends?: boolean }
   | { readonly tool: string; readonly args?: object; readonly ends?: boolean }
   | "nothing"
-  | "an error";
+  | "an error"
+  /** Pi does not ask again after this one. */
+  | "a refusal";
 
 /** Pi as it is, with a model on this computer that gives these replies, one for each request. */
 async function setUp(t: TestContext, replies: readonly Reply[], extension?: ExtensionFactory) {
@@ -38,9 +40,10 @@ async function setUp(t: TestContext, replies: readonly Reply[], extension?: Exte
   const answer = (response: ServerResponse) => {
     const reply = replies[asked++] ?? "nothing";
     if (reply === "nothing") return;
-    if (reply === "an error") {
-      response.writeHead(503, { "Content-Type": "application/json" });
-      response.end('{"error":{"message":"Overloaded"}}');
+    if (reply === "an error" || reply === "a refusal") {
+      const [status, message] = reply === "an error" ? [503, "Overloaded"] : [401, "Wrong key"];
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { message } }));
       return;
     }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -272,8 +275,10 @@ for (const [moment, replies, shows] of [
   ["before_agent_start", [], [LINE]],
   // The answer is all there.
   ["agent_before_settle", [{ text: "All of it" }], ["All of it"]],
+  // One line under a message is enough, and the Stop came last.
+  ["agent_before_settle", ["a refusal"], [LINE]],
 ] as const) {
-  await test(`a Stop while an extension is asked at ${moment}`, async (t) => {
+  await test(`a Stop while an extension is asked at ${moment}, after ${replies.length ? JSON.stringify(replies) : "nothing"}`, async (t) => {
     begun = new Set();
     const thread = await setUp(t, replies, steps);
     holdsIn = moment;
@@ -303,6 +308,23 @@ await test("an app that is just gone leaves nothing that says it was stopped", a
     await thread.stop();
     await sent;
   }
+});
+
+await test("a Stop says nothing of the failed answer to an earlier message", async (t) => {
+  begun = new Set();
+  const thread = await setUp(t, ["a refusal"], steps);
+  await thread.send("Begin");
+  await has("runFailed")(thread);
+  assert.deepEqual(rowsOf(await thread.shown()), ["failure"]);
+  holdsIn = "input";
+  const sent = thread.send("Again");
+  await until(() => begun.has("input"));
+  const stopped = thread.stop();
+  goOn();
+  await Promise.all([sent, stopped]);
+  const shows = ["failure", "Again", LINE];
+  assert.deepEqual(rowsOf(await thread.shown()), shows);
+  assert.deepEqual(rowsOf(await thread.afterRestart()), shows);
 });
 
 await test("an answer that ended by itself has no such line", async (t) => {

@@ -13,6 +13,7 @@ import type {
 } from "@pi-gui/session-driver";
 import type {
   ComposerAttachment,
+  DesktopAppState,
   QueuedComposerMessage,
   SessionRecord,
   TranscriptMessage,
@@ -205,6 +206,21 @@ export function buildWorktreeRecords(
   }
 
   return mapToRecord(groups);
+}
+
+/**
+ * Gives each folder a list of worktrees, be it an empty one. Only a folder without Git gets none: no
+ * worktree can be made there, and New thread does not offer one.
+ */
+export function listWorktreesWhereGitIs(
+  worktreesByWorkspace: DesktopAppState["worktreesByWorkspace"],
+  workspaceIds: readonly string[],
+  withoutGit: ReadonlySet<string>,
+): DesktopAppState["worktreesByWorkspace"] {
+  return Object.fromEntries([
+    ...workspaceIds.filter((id) => !withoutGit.has(id)).map((id) => [id, []] as const),
+    ...Object.entries(worktreesByWorkspace).filter(([, worktrees]) => worktrees.length > 0),
+  ]);
 }
 
 /**
@@ -563,7 +579,7 @@ export function makeActivityItem(
     Extract<TranscriptMessage, { kind: "activity" }>,
     "detail" | "metadata" | "tone"
   > = {},
-): TranscriptMessage {
+): Extract<TranscriptMessage, { kind: "activity" }> {
   return {
     kind: "activity",
     id: randomUUID(),

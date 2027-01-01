@@ -50,17 +50,26 @@ export function stoppedRowIdOf(entry: SessionEntry | undefined): string | undefi
 }
 
 /**
- * While Pi waits to ask again after an error, a Stop leaves nothing in the thread: it ends with the
- * failed reply, as it would if the app were just gone. So this notes it there, and gives the note's ID.
+ * After an error, and while Pi waits to ask again, a Stop leaves nothing in the thread: it ends with
+ * the failed reply, as it would if the app were just gone. So this notes it there, with that reply,
+ * and gives the note's ID.
  */
 export function noteStop(manager: SessionManager): string | undefined {
   const newest = manager
     .getBranch()
-    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []))
+    .filter((entry) => entry.type === "message")
     .reverse()
-    .find(({ role }) => role === "user" || role === "assistant" || role === "toolResult");
-  const hasNoEnd =
-    newest?.role === "user" ||
-    (newest?.role === "assistant" && newest.stopReason === "error" && !wasStopped(newest));
-  return hasNoEnd ? manager.appendCustomEntry(STOPPED_ANSWER) : undefined;
+    .find(({ message: { role } }) => ["user", "assistant", "toolResult"].includes(role));
+  if (newest?.message.role === "user") return manager.appendCustomEntry(STOPPED_ANSWER);
+  const hasFailed =
+    newest?.message.role === "assistant" &&
+    newest.message.stopReason === "error" &&
+    !wasStopped(newest.message);
+  return hasFailed ? manager.appendCustomEntry(STOPPED_ANSWER, newest.id) : undefined;
 }
+
+/** The failed reply that a note is about. The note is all that a person is told of it. */
+export const failedBeforeStop = (entry: SessionEntry): string | undefined =>
+  entry.type === "custom" && isStoppedEntry(entry) && typeof entry.data === "string"
+    ? entry.data
+    : undefined;

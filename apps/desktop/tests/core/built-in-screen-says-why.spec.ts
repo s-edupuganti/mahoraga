@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -17,6 +17,12 @@ import {
   stepsDone,
   stillRunning,
 } from "../helpers/stand-in-screen-driver";
+import {
+  CALCULATOR,
+  CALCULATOR_ADDED,
+  CALCULATOR_CLEARED,
+  CALCULATOR_READ,
+} from "../unit/screen-driver-results";
 
 test.skip(process.platform === "win32", "the screen driver is a macOS program");
 
@@ -182,5 +188,38 @@ test("when the driver cannot work, the thread and setup say why in the same word
       );
       await window.screenshot({ path: join(ARTIFACTS, "held-thread.png") });
     });
+  });
+});
+
+test("a row says which buttons were clicked, also where the driver gives them no name", async () => {
+  test.setTimeout(120_000);
+  await withApp("built-in-named-rows", async ({ window, folder, ask }) => {
+    const batches = [CALCULATOR_CLEARED, CALCULATOR_ADDED];
+    await writeFile(
+      join(folder, "replies"),
+      JSON.stringify([[CALCULATOR_READ], ...batches.map(({ reply }) => reply)]),
+    );
+    await ask(
+      tool("start_session"),
+      { tool: builtInScreenToolName("get_window_state"), args: CALCULATOR },
+      ...batches.map(({ steps }) => ({
+        tool: builtInScreenToolName("run_steps"),
+        args: { ...CALCULATOR, steps, observe: {} },
+      })),
+    );
+    const transcript = window.getByTestId("transcript");
+    await expect(transcript).toContainText("Answer 1.");
+    const named = async () => {
+      await expect(transcript).toContainText("Clicked the button “All Clear”");
+      await expect(transcript).toContainText(
+        "Clicked the button “1”; clicked the button “0”; clicked the button “Add”; clicked the button “2”",
+      );
+      await expect(transcript).not.toContainText("licked a button");
+    };
+    await named();
+    await window.screenshot({ path: join(ARTIFACTS, "named-rows.png") });
+    await createNamedThread(window, "Another thread");
+    await selectSession(window, "Screen thread");
+    await named();
   });
 });

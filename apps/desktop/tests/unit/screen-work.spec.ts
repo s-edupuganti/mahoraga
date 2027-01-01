@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
 import { editorProof } from "../helpers/editor-proof";
-import { INTERRUPTED } from "./screen-driver-results";
+import { INTERRUPTED, NO_FOREGROUND } from "./screen-driver-results";
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -13,7 +13,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
-import { wasHeldBack } from "../../contracts/held-step";
+import { heldStepOf, userSaidNoReason, wasHeldBack } from "../../contracts/held-step";
 import { builtInScreenTool, builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { screenRowWords } from "../../contracts/screen-words";
@@ -885,6 +885,40 @@ test("a worker's Not done cannot hide a step that got no answer", async () => {
   }
 });
 
+const LOOK_AGAIN =
+  "This step ended with an error but may have acted, so read the window again before you repeat it.";
+const batch = builtIn("run_steps", { steps: [key, key] });
+for (const [name, step, error, outcome] of [
+  ["a click that was interrupted", press, new Error(INTERRUPTED), "unclear"],
+  ["a batch interrupted at its first step", batch, stopped(0, INTERRUPTED), "unclear"],
+  ["a batch interrupted at its second step", batch, stopped(1, INTERRUPTED), "unclear"],
+  ["a click that failed before it was sent", press, new Error("the window is gone"), "not done"],
+  ["a click that says nothing was done", press, new Error(NO_FOREGROUND), "not done"],
+  ["a batch whose second step was not sent", batch, stopped(1), "not done"],
+  ["a look that was interrupted", read, new Error(INTERRUPTED), "not done"],
+] as const) {
+  const told = outcome === "unclear";
+  test(`${name} ${told ? "tells" : "does not tell"} the model to look again`, async () => {
+    for (const choice of [undefined, EYES]) {
+      const replies = [step, { text: "Not done: it broke off." }];
+      const pi = await startPi({
+        driver: () => error,
+        ...(choice ? { choice, chat: [handOver], eyes: replies } : { chat: replies }),
+      });
+      await pi.session.prompt("Click it.");
+      const seen = (choice ? pi.requests.eyes : pi.requests.chat)[1]?.text ?? "";
+      expect(seen).toContain(error.message);
+      expect(seen.includes(`${error.message}\n${LOOK_AGAIN}`)).toBe(told);
+      expect(seen.includes("may have acted")).toBe(told);
+      if (!choice) continue;
+      expect(pi.result()).toContain(`Eyes Co): ${outcome}.`);
+      expect(pi.result().includes(MAY_BE_DONE)).toBe(told);
+      expect(pi.result().includes("Have the screen checked")).toBe(told);
+      expect(pi.result()).not.toContain("got no answer");
+    }
+  });
+}
+
 test("a Freefall step that Stop ends may have done something", async () => {
   const pi = await startPi({
     choice: EYES,
@@ -1433,6 +1467,93 @@ test("a message that steers ends the work at once, also under an open question",
   expect(pi.result()).toContain("new message");
   expect(pi.requests.chat.at(-1)?.text).toContain("Do something else.");
   expect(pi.requests.chat.at(-1)?.text).not.toContain("said no");
+});
+
+test("work that ends by itself under an open question is not a no", async () => {
+  let worker: AgentSession | undefined;
+  const pi = await startPi({
+    choice: EYES,
+    level: "look",
+    answer: (_message, signal) =>
+      new Promise((done) => signal?.addEventListener("abort", () => done(false))),
+    chat: [handOver, { text: "All right." }],
+    eyes: [look, act("click 1 2")],
+    whenStarted: (session) => (worker = session),
+  });
+  const runner = pi.session.extensionRunner;
+  const check = runner.emitToolCall.bind(runner);
+  const answers: unknown[] = [];
+  runner.emitToolCall = async (event) => {
+    const answer = await check(event);
+    if (answer) answers.push(answer);
+    return answer;
+  };
+  const running = pi.session.prompt("Work.");
+  await until(() => pi.asked.length === 1);
+  pi.state.choice = undefined;
+  await worker?.agent.transformContext?.([]);
+  await running;
+  expect(pi.steps).toEqual(["look"]);
+  expect(pi.result()).toContain("changed the screen model");
+  expect(answers).toEqual([
+    {
+      block: true,
+      reason:
+        "This screen step was not run, because the run ended before the question was answered.",
+    },
+  ]);
+});
+
+test("Stop under an open question is saved as a step that was not run, a no as a no", async () => {
+  const notRun =
+    "This shell step was not run, because the run ended before the question was answered.";
+  for (const [stops, text, held] of [
+    [true, notRun, { kind: "not-run", because: "the run ended before the question was answered." }],
+    [false, userSaidNoReason("shell"), { kind: "said-no" }],
+  ] as const) {
+    const pi = await startPi({
+      level: "look",
+      answer: async (_message, signal) => {
+        if (stops)
+          await new Promise<void>((done) => signal?.addEventListener("abort", () => done()));
+        return false;
+      },
+      chat: [{ tool: "bash", args: { command: "mkdir made" } }],
+    });
+    const running = pi.session.prompt("Make a folder.");
+    await until(() => pi.asked.length === 1);
+    if (stops) await pi.session.abort();
+    await running;
+    const result = pi.session.messages.find(({ role }) => role === "toolResult");
+    expect(result).toMatchObject({ isError: true, content: [{ type: "text", text }] });
+    expect(heldStepOf(result)).toEqual(held);
+    expect(wasHeldBack(result)).toBe(true);
+    expect(await readFile(pi.file, "utf8")).toContain(text);
+    await pi.session.prompt("Go on.");
+    expect(pi.requests.chat.at(-1)?.text).toContain(text);
+  }
+});
+
+test("a step that had begun when Stop came keeps its own words", async () => {
+  const pi = await startPi({
+    level: "look",
+    freefall: (_lines, signal) =>
+      new Promise((_done, fail) =>
+        signal?.addEventListener("abort", () => fail(new Error("Operation aborted"))),
+      ),
+    chat: [{ tool: screen("act"), args: { lines: ["click 1 2"] } }],
+  });
+  const running = pi.session.prompt("Click.");
+  await until(() => pi.steps.length === 1);
+  await pi.session.abort();
+  await running;
+  expect(pi.asked).toHaveLength(1);
+  const result = pi.session.messages.find(({ role }) => role === "toolResult");
+  expect(result).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "Operation aborted" }],
+  });
+  expect(wasHeldBack(result)).toBe(false);
 });
 
 const oldName = 'type "old.rtf"';
