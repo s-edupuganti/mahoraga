@@ -38,10 +38,8 @@ export function innerStepOutput(
   const builtIn = builtInScreenTool(toolName);
   if (builtIn !== undefined) {
     if (builtInScreenLooks(builtIn) || (isError && !elements)) return undefined;
-    const said =
-      builtIn === BUILT_IN_SCREEN_BATCH_TOOL
-        ? content.filter((part) => part.type === "text").slice(0, 1)
-        : content;
+    const texts = content.filter((part) => part.type === "text");
+    const said = builtIn === BUILT_IN_SCREEN_BATCH_TOOL ? texts.slice(0, 1) : texts;
     return {
       ...(isError ? {} : { content: asTexts(said) }),
       ...(elements ? { details: { ...elements } } : {}),
