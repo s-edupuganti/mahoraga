@@ -612,7 +612,9 @@ test("a completed one-time task runs once more when given a new time", async () 
 
 for (const frequency of ["daily", "weekly", "interval"] as const) {
   test(`a completed one-time task can become a repeating task (${frequency})`, async () => {
-    const { launch, server } = await scriptedApp(`reschedule-${frequency}`, () => ({ text: "Done." }));
+    const { launch, server } = await scriptedApp(`reschedule-${frequency}`, () => ({
+      text: "Done.",
+    }));
     try {
       harness = await launch();
       window = await harness.firstWindow();

@@ -15,6 +15,7 @@ import {
   openNewTask,
   openTask,
   saysTheSame,
+  whenOf,
   type OpenTaskForm,
   type TaskForm,
 } from "./scheduled-task-form";
@@ -128,12 +129,8 @@ export function useScheduledTaskEditor({
     const taskId = taskIdOf(editor);
     const task = taskOf(editor);
     const input = inputOf(form, task);
-    // Only a new time chosen in this form asks for another run.
-    const runAgain =
-      task?.status === "completed" &&
-      task.schedule.kind === "once" &&
-      form.frequency === "once" &&
-      form.onceAt !== start.onceAt;
+    // Only a schedule change made in this form asks for another run.
+    const runAgain = task?.status === "completed" && whenOf(form) !== whenOf(start);
     const sent = { start, form, tasksBefore: tasks.map(({ id }) => id) };
     if (isOwn(open, form)) keepForm(taskId, sent);
     /** What another window wrote, before or since, stays as it is. */
