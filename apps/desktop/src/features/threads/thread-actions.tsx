@@ -116,7 +116,7 @@ export function buildThreadActions(
     },
     {
       id: "copy-session-id",
-      title: "Copy session ID",
+      title: "Copy thread ID",
       icon: <CopyIcon />,
       run: () => handlers.copySessionId(subject),
     },
