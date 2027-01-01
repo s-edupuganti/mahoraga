@@ -91,11 +91,12 @@ function readBatch(
     const broke = index + 1 === Number(brokeAt);
     const line = fits ? (lines[index] ?? "") : "";
     const start = `${index + 1}. ${tool} `;
+    const rest = line.startsWith(start) ? line.slice(start.length) : undefined;
     const [, said = ""] =
-      (line.startsWith(start) &&
-        (broke ? /^ERROR \(\w+\): (.*)$/ : /^ok: (.*)$/).exec(line.slice(start.length))) ||
-      [];
-    return readStep(tool, said, broke);
+      (rest !== undefined && (broke ? /^ERROR \(\w+\): (.*)$/ : /^ok: (.*)$/).exec(rest)) || [];
+    const looked =
+      !broke && builtInScreenLooks(tool) && (rest === "ok" || rest?.startsWith("ok: "));
+    return looked ? { came: "done", said } : readStep(tool, said, broke);
   });
   return { came: together(steps), steps };
 }

@@ -359,6 +359,17 @@ test("a batch row reads as done only when the driver says every step asked went 
     "\n2. press_key ok: Sent, effect not verified: pressed return in window 240 of pid 1663, in the background.\nobservation:",
   );
   expect(row("run_steps", two, bothDone)).toBe("Clicked the button “Count up”; pressed “return”");
+  const look = { tool: "get_window_state", args: { pid: 1663, window_id: 240 } };
+  const withLook = { steps: [step, look, two.steps[1]], observe: {} };
+  const lookedBetween = bothDone
+    .replace("2/2", "3/3")
+    .replace(
+      "\n2. press_key ok:",
+      "\n2. get_window_state ok: window_id=240 pid=1663 size=1172x976 elements=15\n3. press_key ok:",
+    );
+  expect(row("run_steps", withLook, lookedBetween)).toBe(
+    "Clicked the button “Count up”; looked at a window; pressed “return”",
+  );
   const notDone = "Screen steps: click an element; press “return”";
   for (const text of [
     BATCH_DONE,

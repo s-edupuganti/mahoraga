@@ -15,7 +15,6 @@ import { Type } from "typebox";
 import { notRunReason, wasHeldBack } from "../../contracts/held-step";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
-  builtInScreenLooks,
   builtInScreenPictures,
   builtInScreenStepKind,
   builtInScreenTool,
@@ -362,7 +361,9 @@ export function createScreenWork(
                 stepSignal ? { signal: stepSignal } : {},
               );
               const { isError, result: output } = call;
-              const held = isError && !builtInScreenLooks(tool) && wasHeldBack(output);
+              const kind = builtInScreenStepKind(tool, params);
+              const held =
+                isError && kind !== "observe" && kind !== "capture" && wasHeldBack(output);
               const status = isError ? "error" : "success";
               const outcome = held
                 ? "stopped"

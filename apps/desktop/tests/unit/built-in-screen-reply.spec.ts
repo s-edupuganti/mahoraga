@@ -166,6 +166,32 @@ test("a batch whose reply does not fit its steps is unclear", () => {
   expect(batch(spoofed, [key, key])?.came).toBe("unclear");
 });
 
+test("a look inside a batch went through when its line says ok, and the batch is read by the steps that act", () => {
+  const seen = "window_id=1464 pid=19040 size=1312x844 elements=15";
+  const three = `run_steps: 3/3 steps ok\n1. press_key ok: ${FIRST_KEY}\n2. get_window_state ok: ${seen}\n3. press_key ok: ${SECOND_KEY}`;
+  const steps = [key, look, key];
+  expect(batch(three, steps)).toEqual({
+    came: "done",
+    steps: [
+      { came: "done", said: FIRST_KEY },
+      { came: "done", said: seen },
+      { came: "done", said: SECOND_KEY },
+    ],
+  });
+  expect(batch(three.replace(`: ${seen}`, ""), steps)?.came).toBe("done");
+  expect(batch(three.replace("2. get_window_state ok", "2. get_window_state"), steps)?.came).toBe(
+    "unclear",
+  );
+  expect(batch(three.replace(SECOND_KEY, NO_EFFECT), steps)?.came).toBe("unclear");
+  const lost = broken(
+    2,
+    3,
+    `1. press_key ok: ${FIRST_KEY}`,
+    "2. get_window_state ERROR (action): the window is gone",
+  );
+  expect(batch(lost, steps, true)?.came).toBe("partly");
+});
+
 test("the look a batch ends with is not one of its steps, and a failed one undoes nothing", () => {
   const one = `run_steps: 1/1 steps ok\n1. press_key ok: ${FIRST_KEY}`;
   const seen = `${one}\nobservation: no change since s0000002a (below)`;
