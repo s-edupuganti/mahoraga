@@ -34,6 +34,11 @@ export interface SessionQueuedMessage {
   readonly updatedAt: Timestamp;
   /** A person is changing it. It keeps its place, and is not sent before they are done. */
   readonly held?: true;
+  /**
+   * The app closed before it was sent, so it waits for a person to send it. "unsure" when it was on
+   * its way then, and nothing tells whether the model got it.
+   */
+  readonly leftOver?: "notSent" | "unsure";
 }
 
 /**
@@ -144,6 +149,12 @@ export interface SessionMessageInput {
    * that come from an extension's button, so a button can never start a model turn.
    */
   readonly extensionCommandOnly?: boolean;
+  /**
+   * Keeps the message until its thread has it: when the app is killed before, it is among those that
+   * wait. Called once it is kept, before pi gets it, and not sent if this throws. When it was not
+   * sent, it stays kept until `forget` is called, which is for when it is somewhere else again.
+   */
+  readonly onKept?: (forget: () => void) => void | Promise<void>;
 }
 
 export interface CreateSessionOptions {

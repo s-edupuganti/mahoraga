@@ -1,3 +1,5 @@
+import { existsSync, rmSync } from "node:fs";
+
 /**
  * Compatibility boundary for Pi 0.99 session persistence.
  *
@@ -9,6 +11,7 @@
 interface PersistablePiSessionManager {
   _rewriteFile?: () => void;
   flushed?: boolean;
+  sessionFile?: string;
 }
 
 export function forcePersistPiSession(sessionManager: object): void {
@@ -23,7 +26,15 @@ export function forcePersistPiSession(sessionManager: object): void {
     return;
   }
 
-  rewriteFile.call(sessionManager);
+  const { sessionFile } = compatibleManager;
+  const isNew = sessionFile !== undefined && !existsSync(sessionFile);
+  try {
+    rewriteFile.call(sessionManager);
+  } catch (error) {
+    // Pi makes the file with the next message, and refuses if half a one is there.
+    if (isNew) rmSync(sessionFile, { force: true });
+    throw error;
+  }
   // Pi switches from create to append after its first write. Keep that
   // private state aligned when pi-gui forces the write early.
   compatibleManager.flushed = true;

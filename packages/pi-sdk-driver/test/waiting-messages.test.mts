@@ -193,10 +193,11 @@ for (const reopens of [false, true])
     assert.deepEqual(thread.said(), before);
     assert.deepEqual(await thread.saved(), before);
     if (reopens) {
-      // What waits is gone then, and must not be in the thread either.
+      // It is not in the thread then, and is not sent with the next one.
       await close();
       assert.equal(await send("Third"), "sent");
       assert.deepEqual(thread.asked.at(-1), ["First", "Second", "Third"]);
+      assert.equal(thread.snapshot()?.queuedMessages?.[0]?.leftOver, "notSent");
       return;
     }
     await queue("A, changed", { id: "a" });
