@@ -1566,7 +1566,11 @@ function SortablePinnedThreadRow({
 
 function sessionIndicatorVariant(
   thread: ThreadListEntry,
-): "running" | "failed" | "unseen" | "none" {
+  isAsking: boolean,
+): "waiting" | "running" | "failed" | "unseen" | "none" {
+  if (isAsking) {
+    return "waiting";
+  }
   if (thread.session.status === "running") {
     return "running";
   }
@@ -1614,9 +1618,10 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
     },
     ref,
   ) {
-    const indicatorVariant = sessionIndicatorVariant(thread);
     const tree = useContext(ThreadListContext);
     const threadKey = sessionThreadKey(thread);
+    const isAsking = Boolean(tree?.props.threadSidebarModel.askingThreadKeys.has(threadKey));
+    const indicatorVariant = sessionIndicatorVariant(thread, isAsking);
     const children = thread.children ?? [];
     const childrenOpen = !tree?.collapsed.has(threadKey);
     const pinned = Boolean(thread.session.pinnedAt);
@@ -1687,6 +1692,9 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
             {...dragListeners}
           >
             <span className="session-row__leading" aria-hidden="true">
+              {indicatorVariant === "waiting" ? (
+                <span className="session-row__status session-row__status--waiting">?</span>
+              ) : null}
               {indicatorVariant === "running" ? (
                 <span className="session-row__status session-row__status--running" />
               ) : null}
@@ -1700,6 +1708,7 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
             <span className="session-row__body">
               <span className="session-row__title-line">
                 <span className="session-row__title">{thread.session.title}</span>
+                {isAsking ? <span className="sr-only">, waiting for your answer</span> : null}
               </span>
               {showContext ? (
                 <span className="session-row__context">{thread.contextLabel}</span>
