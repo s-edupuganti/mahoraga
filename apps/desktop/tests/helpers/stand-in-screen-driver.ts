@@ -123,7 +123,16 @@ export function runs(pid: number): boolean {
 export const stillRunning = (folder: string): readonly number[] =>
   driversStarted(folder).flat().filter(runs);
 
-/** For the end of a test, whatever became of it. */
-export function endAll(folder: string): void {
-  for (const pid of stillRunning(folder)) process.kill(pid, "SIGKILL");
+/** For the end of a test. A process that ended by itself meanwhile is no error. */
+export function end(pids: readonly number[]): void {
+  for (const pid of pids.filter(runs)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
 }
+
+/** For the end of a test, whatever became of it. */
+export const endAll = (folder: string): void => end(driversStarted(folder).flat());

@@ -21,6 +21,7 @@ import { NOTHING_KNOWN } from "../../contracts/built-in-permissions";
 import {
   driverEnvironment,
   driversStarted,
+  end,
   endAll,
   runs,
   standInDriver,
@@ -586,7 +587,7 @@ for (const way of ["is ended", "crashes"]) {
           ["for-later", "isolated-by-name", "no-group-of-its-own", OTHER_THROWAWAY].sort(),
         );
       } finally {
-        for (const pid of pids().flat().filter(runs)) process.kill(pid, "SIGKILL");
+        end(pids().flat());
       }
     });
   });
@@ -604,7 +605,7 @@ test("a driver that ends in order has seen to its browser itself, and the helper
       expect(left.every(runs)).toBe(true);
       expect(readdirSync(profiles(at))).toEqual([THROWAWAY]);
     } finally {
-      for (const pid of left.filter(runs)) process.kill(pid, "SIGKILL");
+      end(left);
     }
   });
 });
