@@ -901,9 +901,8 @@ async function sendExtensionCommand(
   sessionRef: SessionRef,
   text: string,
 ): Promise<void> {
-  if (!store.conversationState.loadedTranscriptKeys.has(sessionKey(sessionRef))) {
-    await store.ensureSessionReady(sessionRef);
-  }
+  // Also while the thread is still opening: what the command does is only heard by who listens.
+  await store.ensureSessionReady(sessionRef);
   await store.driver.sendUserMessage(sessionRef, { text, extensionCommandOnly: true });
 }
 
@@ -1145,9 +1144,8 @@ async function startTurn(
 ): Promise<void> {
   const key = sessionKey(sessionRef);
   const draftBefore = store.conversationState.composerDraftsBySession.get(key);
-  if (!store.conversationState.loadedTranscriptKeys.has(key)) {
-    await store.ensureSessionReady(sessionRef);
-  }
+  const isLoaded = store.conversationState.loadedTranscriptKeys.has(key);
+  if (!isLoaded) await store.ensureSessionReady(sessionRef);
   if (store.sessionFromState(sessionRef)?.archivedAt) {
     await store.driver.unarchiveSession(sessionRef);
   }
@@ -1174,6 +1172,8 @@ async function startTurn(
         takeDraft(store, key);
       takeAttachments(store, key, attachments);
     }
+    // Its history can be shown while it is still opening. The answer is only heard by who listens.
+    if (isLoaded) await store.ensureSessionReady(sessionRef);
     const { keepDraft, onItsWay } = options;
     // Saved before the model has the message, so that it never comes back into the box.
     if (!keepDraft && !onItsWay) await saveAttachments(store, key);

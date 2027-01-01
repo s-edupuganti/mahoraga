@@ -1025,13 +1025,7 @@ export class SessionSupervisor {
   async openSession(sessionRef: SessionRef): Promise<SessionSnapshot> {
     const record = await this.ensureRecord(sessionRef);
     await this.touchWorkspace(record.workspace.workspaceId);
-    const snapshot = buildSnapshot(record);
-    await this.emit(record, {
-      type: "sessionOpened",
-      sessionRef: record.ref,
-      timestamp: nowIso(),
-      snapshot,
-    });
+    // No news: whoever listens by now began while it was opening, and was told then what it does.
     return buildSnapshot(asTold(record));
   }
 
