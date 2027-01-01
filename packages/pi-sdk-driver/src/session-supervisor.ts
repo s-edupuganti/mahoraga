@@ -273,6 +273,10 @@ interface ManagedSessionRecord {
   closed: boolean;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
+  /** How much of that is not told yet. */
+  eventsWaiting: number;
+  /** What the thread did by the newest news that was told (see asTold). */
+  told: Pick<ManagedSessionRecord, "status" | "runningRunId"> | undefined;
   unsubscribeAgent: (() => void) | undefined;
   pendingHostUiRequests: Map<
     string,
@@ -495,13 +499,13 @@ export class SessionSupervisor {
     return this.catalogs.workspaces.listWorkspaces();
   }
 
-  /** With what an open thread does now, which can be more than could be saved. */
+  /** With what an open thread was told to do, which can be more than could be saved. */
   async listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
     const { sessions } = await this.catalogs.sessions.listSessions(workspaceId);
     return {
       sessions: sessions.map((entry) => {
-        const status = this.records.get(sessionKey(entry.sessionRef))?.status;
-        return status ? { ...entry, status } : entry;
+        const record = this.records.get(sessionKey(entry.sessionRef));
+        return record ? { ...entry, status: asTold(record).status } : entry;
       }),
     };
   }
@@ -1003,7 +1007,7 @@ export class SessionSupervisor {
       timestamp: nowIso(),
       snapshot,
     });
-    return snapshot;
+    return buildSnapshot(asTold(record));
   }
 
   async archiveSession(sessionRef: SessionRef): Promise<void> {
@@ -1020,6 +1024,8 @@ export class SessionSupervisor {
     expect: { readonly lastRunOutcome?: SessionRunOutcome } = {},
   ): Promise<void> {
     const record = await this.ensureRecord(sessionRef);
+    // A run is over once its last steps were told.
+    await record.eventQueue;
     // Every Stop mark write on its way, including one queued while waiting, must land (or
     // fail) before the checks below; nothing awaits between the last one and the checks.
     for (let write; (write = this.stopMarkWrites.get(sessionKey(record.ref)));) await write;
@@ -1028,6 +1034,7 @@ export class SessionSupervisor {
       isRecordBusy(record) ||
       record.runAwaitingSettle ||
       record.status !== "idle" ||
+      record.eventsWaiting > 0 ||
       record.queuedMessages.length > 0 ||
       record.queuedStartScheduled ||
       record.sendsSettling > 0 ||
@@ -1589,7 +1596,10 @@ export class SessionSupervisor {
     const record = this.records.get(sessionKey(sessionRef));
     // Asked here, as nothing can come between this and the abort below.
     const running = record?.runningRunId;
-    if (runId !== undefined && runId !== running) return false;
+    if (runId !== undefined && runId !== running) {
+      // One that is over already, and only its last steps are still to be told, needs no Stop.
+      return record !== undefined && asTold(record).runningRunId === runId;
+    }
     if (!record?.session) {
       return true;
     }
@@ -1816,7 +1826,7 @@ export class SessionSupervisor {
     }
 
     record.listeners.add(listener);
-    void Promise.resolve(listener(sessionUpdatedEvent(record))).catch(() => {});
+    void Promise.resolve(listener(sessionUpdatedEvent(asTold(record)))).catch(() => {});
     this.replayExtensionUiState(record, listener);
     for (const request of record.undeliveredLoadNotices.splice(0)) {
       void Promise.resolve(
@@ -1856,13 +1866,18 @@ export class SessionSupervisor {
       await this.disposeRecordRuntimeSafely(record);
     }
 
-    await this.persistSnapshot(record);
-    await this.emit(record, {
-      type: "sessionClosed",
-      sessionRef: record.ref,
-      timestamp: nowIso(),
-      reason: "manual",
-    });
+    // Whoever listens stops with that, so what came before has to be told first.
+    await record.eventQueue;
+    try {
+      await this.persistSnapshot(record);
+    } finally {
+      await this.emit(record, {
+        type: "sessionClosed",
+        sessionRef: record.ref,
+        timestamp: nowIso(),
+        reason: "manual",
+      });
+    }
   }
 
   private async ensureRecord(sessionRef: SessionRef): Promise<ManagedSessionRecord> {
@@ -1991,6 +2006,8 @@ export class SessionSupervisor {
       closed: false,
       listeners: new Set<SessionEventListener>(),
       eventQueue: Promise.resolve(),
+      eventsWaiting: 0,
+      told: undefined,
       unsubscribeAgent: undefined,
       pendingHostUiRequests: new Map(),
       extensionUiState: createEmptyExtensionUiState(),
@@ -2886,14 +2903,19 @@ export class SessionSupervisor {
       return;
     }
 
+    record.eventsWaiting += 1;
     record.eventQueue = chainRecoveringEventQueue(
       record.eventQueue,
       async () => {
-        if (options?.persistSnapshot !== false) {
-          await this.tryPersistSnapshot(record);
-        }
-        for (const event of events) {
-          await this.emit(record, event);
+        try {
+          if (options?.persistSnapshot !== false) {
+            await this.tryPersistSnapshot(record);
+          }
+          for (const event of events) {
+            await this.deliver(record, event);
+          }
+        } finally {
+          record.eventsWaiting -= 1;
         }
       },
       (error) => {
@@ -3262,7 +3284,24 @@ export class SessionSupervisor {
     }
   }
 
+  /**
+   * Tells news from outside the event queue at once. But for the end of a run while its last steps
+   * still wait there: that is told after them.
+   */
   private async emit(record: ManagedSessionRecord, event: SessionDriverEvent): Promise<void> {
+    if ("snapshot" in event && isAheadOfNews(record)) {
+      this.queueDriverEvents(record, [event], { persistSnapshot: false });
+      await this.deliver(record, { ...event, snapshot: buildSnapshot(asTold(record)) });
+    } else {
+      await this.deliver(record, event);
+    }
+  }
+
+  private async deliver(record: ManagedSessionRecord, event: SessionDriverEvent): Promise<void> {
+    if ("snapshot" in event) {
+      const { status, runningRunId } = event.snapshot;
+      record.told = { status, runningRunId };
+    }
     for (const listener of [...record.listeners]) {
       try {
         await listener(event);
@@ -4040,6 +4079,18 @@ function toDriverEvents(
   const id = runId ?? record.runningRunId;
   const event = id ? { ...base, runId: id } : base;
   return [event, sessionUpdatedEvent(record)];
+}
+
+/** Its run is over, and the news of its last steps still waits. */
+function isAheadOfNews(record: ManagedSessionRecord): boolean {
+  return (
+    record.status !== "running" && record.eventsWaiting > 0 && record.told?.status === "running"
+  );
+}
+
+/** The thread as it is for everybody else. Its run goes on until the last steps were told. */
+function asTold(record: ManagedSessionRecord): ManagedSessionRecord {
+  return isAheadOfNews(record) ? { ...record, ...record.told } : record;
 }
 
 /** Whether something is on its way into the thread's file. */
