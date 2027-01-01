@@ -36,6 +36,7 @@ async function session(first: BuiltInScreenState) {
       did.push(`registered ${String(config.command)}`);
       servers.set(name, config);
     },
+    getMcpServers: () => [...servers].map(([name, config]) => ({ name, config })),
     unregisterMcpServer: (name: string) => {
       did.push("unregistered");
       servers.delete(name);
