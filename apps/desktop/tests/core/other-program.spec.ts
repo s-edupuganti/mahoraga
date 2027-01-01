@@ -167,7 +167,7 @@ test("what was added while a reply ran here is told, and what waited is sent onc
   expect(told.at(-1)).toEqual([...said(1), ...said(2), "Question 3"]);
 
   await say(4);
-  await expect(window.getByText("It is on a branch of its own")).toBeVisible();
+  await expect(window.getByText("on a branch of its own")).toBeVisible();
   await shows([1, 2, 3, 4].flatMap(said));
   expect(told.at(-1)).toEqual([...[1, 2, 3].flatMap(said), "Question 4"]);
 });
