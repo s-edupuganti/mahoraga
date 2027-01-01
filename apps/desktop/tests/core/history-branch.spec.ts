@@ -1,0 +1,213 @@
+import { expect, test, type Page } from "@playwright/test";
+import {
+  createNamedThread,
+  selectSession,
+  triggerApplicationMenuItem,
+  type DesktopHarness,
+} from "../helpers/electron-app";
+import { scriptedApp } from "../helpers/scripted-app";
+import type { ScriptedChatRequest } from "../helpers/scripted-openai-server";
+
+/**
+ * The history window puts a thread back to an earlier place. From then on the window shows exactly
+ * what the model knows, and the other branch can still be reached. The window opens where the thread
+ * is now, and choosing nothing there changes nothing.
+ */
+
+const said = (number: number) => [`Question ${number}`, `Answer to ${number}`];
+const upTo = (number: number) => Array.from({ length: number }, (_, at) => said(at + 1)).flat();
+
+let app: Awaited<ReturnType<typeof scriptedApp>>;
+let harness: DesktopHarness;
+let window: Page;
+/** What the model was told of the conversation, each time it was asked. */
+const told: string[][] = [];
+
+function reply({ messages, toolNames }: ScriptedChatRequest) {
+  // The app also asks for a title.
+  if (toolNames.length === 0) return { text: "Garden" };
+  const conversation = messages.filter(({ role }) => role === "user" || role === "assistant");
+  told.push(conversation.map(({ content }) => content));
+  const number = /\d+/.exec(conversation.at(-1)?.content ?? "")?.[0];
+  return { text: number === undefined ? "" : `Answer to ${number}` };
+}
+
+test.beforeEach(async () => {
+  test.setTimeout(120_000);
+  told.length = 0;
+  app = await scriptedApp("history-branch", reply);
+  harness = await app.launch();
+  window = await harness.firstWindow();
+  await createNamedThread(window, "Garden");
+  for (const number of [1, 2, 3]) await say(number);
+});
+
+test.afterEach(async () => {
+  await harness.close();
+  await app.server.close();
+});
+
+const composer = () => window.getByTestId("composer");
+const historyWindow = () => window.getByTestId("tree-modal");
+const rows = () => historyWindow().locator(".tree-row__content");
+const chosen = () => historyWindow().locator("[data-tree-selected='true']");
+const button = (name: string) => historyWindow().getByRole("button", { name });
+const transcript = (page = window) => page.getByTestId("transcript");
+
+/** All that a person and the model said, as a window shows it. */
+const shows = (texts: readonly string[], page = window) =>
+  expect(
+    transcript(page).locator(
+      ":is(.timeline-item--user, .timeline-item--assistant) .message__content",
+    ),
+  ).toHaveText([...texts]);
+
+async function say(number: number) {
+  await composer().fill(`Question ${number}`);
+  await composer().press("Enter");
+  await expect(transcript()).toContainText(`Answer to ${number}`);
+  await expect(window.getByTestId("send")).toHaveAccessibleName("Send message");
+}
+
+async function openHistory() {
+  await composer().fill("/tree");
+  await composer().press("Enter");
+  await expect(window.getByTestId("tree-modal-list")).toBeVisible();
+}
+
+async function switchTo(text: string) {
+  await openHistory();
+  await rows().filter({ hasText: text }).click();
+  await button("Continue").click();
+  await button("Switch branch").click();
+  await expect(historyWindow()).toHaveCount(0);
+}
+
+async function restart() {
+  await harness.close();
+  harness = await app.launch();
+  window = await harness.firstWindow();
+  await selectSession(window, "Garden");
+}
+
+test("after a switch, both windows show what the model knows: then, later and after a restart", async () => {
+  const opened = harness.electronApp.waitForEvent("window");
+  await triggerApplicationMenuItem(harness, "file.new-window");
+  const second = await opened;
+  await selectSession(second, "Garden");
+  await shows(upTo(3), second);
+
+  await switchTo("Answer to 1");
+  await shows(upTo(1));
+  await shows(upTo(1), second);
+  await say(4);
+  expect(told.at(-1)).toEqual([...upTo(1), "Question 4"]);
+  const now = [...upTo(1), ...said(4)];
+  await shows(now);
+  await shows(now, second);
+
+  await createNamedThread(window, "Another");
+  await selectSession(window, "Garden");
+  await shows(now);
+  await restart();
+  await shows(now);
+
+  // The other branch is not lost, and where the thread was put counts without a word said there.
+  await switchTo("Answer to 3");
+  await shows(upTo(3));
+  await restart();
+  await shows(upTo(3));
+  await say(5);
+  expect(told.at(-1)).toEqual([...upTo(3), "Question 5"]);
+  await shows([...upTo(3), ...said(5)]);
+});
+
+test("a fork right after a switch has what was said up to there", async () => {
+  await switchTo("Answer to 2");
+  await shows(upTo(2));
+  await fork("Answer to 2");
+  await shows(upTo(2));
+  await say(6);
+  expect(told.at(-1)).toEqual([...upTo(2), "Question 6"]);
+});
+
+test("a message on the new branch can be forked from", async () => {
+  await switchTo("Answer to 1");
+  await say(4);
+  await fork("Answer to 4");
+  await shows([...upTo(1), ...said(4)]);
+  await say(6);
+  expect(told.at(-1)).toEqual([...upTo(1), ...said(4), "Question 6"]);
+});
+
+async function fork(text: string) {
+  const answer = transcript().locator(".timeline-item--assistant", { hasText: text });
+  await answer.hover();
+  await answer.getByTestId("fork-from-message").click();
+  await window.getByTestId("fork-modal-confirm").click();
+  await expect(window.getByTestId("fork-modal")).toHaveCount(0);
+}
+
+test("the history window opens where the thread is, and choosing nothing changes nothing", async () => {
+  const isAt = async (text: string) => {
+    await openHistory();
+    await expect(chosen()).toContainText(`${text}  ← current`);
+    await expect(chosen()).toHaveCount(1);
+    await expect(button("Already here")).toBeDisabled();
+    await window.getByTestId("tree-modal-search").press("Enter");
+    await expect(button("Already here")).toBeVisible();
+  };
+  await isAt("assistant: Answer to 3");
+
+  // What is searched for is chosen, not the start of the thread, which leads there.
+  const search = window.getByTestId("tree-modal-search");
+  await search.fill("answer to 2");
+  await expect(rows().first()).not.toContainText("Answer to 2");
+  await expect(chosen()).toContainText("assistant: Answer to 2");
+  await search.fill("");
+  await expect(chosen()).toContainText("Answer to 3");
+  await button("Cancel").click();
+  await shows(upTo(3));
+
+  await restart();
+  await isAt("assistant: Answer to 3");
+  await button("Cancel").click();
+  await switchTo("Answer to 1");
+  await isAt("assistant: Answer to 1");
+  await expect(rows().filter({ hasText: "Answer to 3" })).toBeVisible();
+  await button("Cancel").click();
+  await say(4);
+  expect(told.at(-1)).toEqual([...upTo(1), "Question 4"]);
+  await isAt("assistant: Answer to 4");
+});
+
+test("an answer without a word is where the thread is, and its question can be asked anew", async () => {
+  await composer().fill("No number");
+  await composer().press("Enter");
+  await expect.poll(() => told.at(-1)?.at(-1)).toBe("No number");
+  await expect(window.getByTestId("send")).toHaveAccessibleName("Send message");
+  await openHistory();
+  await expect(chosen()).toContainText("assistant: (no content)  ← current");
+  await rows().filter({ hasText: "No number" }).click();
+  await button("Continue").click();
+  await button("Switch branch").click();
+  await expect(historyWindow()).toHaveCount(0);
+  await shows(upTo(3));
+  await expect(composer()).toHaveValue("No number");
+});
+
+test("back at the very start, the model knows nothing and the rest can still be reached", async () => {
+  await switchTo("user: Question 1");
+  await shows([]);
+  await expect(composer()).toHaveValue("Question 1");
+  await openHistory();
+  await expect(chosen()).toContainText("[system]  ← current");
+  await expect(button("Already here")).toBeDisabled();
+  await expect(rows().filter({ hasText: "Answer to 3" })).toBeVisible();
+  await button("Cancel").click();
+  await say(7);
+  expect(told.at(-1)).toEqual(["Question 7"]);
+  await shows(said(7));
+  await restart();
+  await shows(said(7));
+});
