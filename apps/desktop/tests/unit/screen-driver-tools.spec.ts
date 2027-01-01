@@ -16,6 +16,8 @@ import { decide, requiredLevel } from "../../electron/mahoraga/levels";
 import { classifyToolCall } from "../../electron/mahoraga/surface";
 import {
   BATCH_DONE,
+  CALCULATOR_ADDED,
+  CALCULATOR_CLEARED,
   CHROME_READ,
   CHROME_WINDOWS,
   CLICKED,
@@ -249,12 +251,13 @@ function row(
   input: unknown = {},
   text?: string,
   status: TimelineToolStatus = "success",
+  details?: unknown,
 ) {
   return screenRowWords({
     toolName: builtInScreenToolName(tool),
     input,
     status,
-    output: text === undefined ? undefined : { content: [{ type: "text", text }] },
+    output: text === undefined ? undefined : { content: [{ type: "text", text }], details },
   });
 }
 
@@ -408,6 +411,45 @@ test("a batch row reads as done only when the driver says every step asked went 
     ).toBe(alone);
   }
   expect(row("run_steps", two, bothDone.replace(/(2\. press_key ok): [^\n]*/, "$1"))).toBe(notDone);
+});
+
+test("a row names a button by what the step's details say where the driver gives no name", () => {
+  const named = (name?: string, role = "button") => ({
+    screenElements: { [CLICK.element_token]: { role, name } },
+  });
+  const unnamed = CLICKED.replace("Count up", "");
+  const say = (text: string, details?: unknown, status?: TimelineToolStatus) =>
+    row("click", CLICK, text, status, details);
+  expect(say(unnamed)).toBe("Clicked a button");
+  expect(say(unnamed, named("Equals"))).toBe("Clicked the button “Equals”");
+  expect(say(unnamed, named())).toBe("Clicked a button");
+  expect(say(unnamed, named("Equals", "link"))).toBe("Clicked a button");
+  expect(say(unnamed, { screenElements: { "s00000001:12": { role: "button", name: "No" } } })).toBe(
+    "Clicked a button",
+  );
+  expect(say(CLICKED, named("Equals"))).toBe("Clicked the button “Count up”");
+  expect(say("gone", named("Equals"), "error")).toBe("Failed: click the button “Equals”");
+  expect(say(unnamed, named("OK” x “y"))).toBe('Clicked the button “OK" x "y”');
+});
+
+test("a batch row names its buttons by the step's details", () => {
+  const button = (name: string) => ({ role: "button", name });
+  const say = ({ steps, reply }: typeof CALCULATOR_CLEARED, details?: unknown) =>
+    row("run_steps", { steps, observe: {} }, reply[0], "success", details);
+  expect(say(CALCULATOR_CLEARED)).toBe("Clicked a button");
+  expect(say(CALCULATOR_CLEARED, { screenElements: { "s00000001:4": button("All Clear") } })).toBe(
+    "Clicked the button “All Clear”",
+  );
+  const screenElements = {
+    "s00000002:14": button("1"),
+    "s00000002:19": button("0"),
+    "s00000002:17": button("Add"),
+    "s00000002:15": button("2"),
+    "s00000002:21": button("Equals"),
+  };
+  expect(say(CALCULATOR_ADDED, { screenElements })).toBe(
+    "Clicked the button “1”; clicked the button “0”; clicked the button “Add”; clicked the button “2”; c…",
+  );
 });
 
 test("a name from the screen cannot end its own quotation in a row", () => {
