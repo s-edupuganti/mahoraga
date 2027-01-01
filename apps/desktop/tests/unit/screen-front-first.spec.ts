@@ -35,4 +35,5 @@ test("with the added sentence the step still reads as refused, so nothing counts
   const content = said(NOT_KEY, FRONT_FIRST);
   expect(builtInReply("invoke_menu", IN_FRONT, { content }, true)?.came).toBe("refused");
   expect(FRONT_FIRST).toContain("bring_to_front");
+  expect(FRONT_FIRST).toContain("do not go round again");
 });

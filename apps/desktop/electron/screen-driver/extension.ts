@@ -74,7 +74,7 @@ const NEVER_SENT =
 const FOREGROUND_ADVISED = /delivery_mode:\s*"foreground"/;
 
 export const FRONT_FIRST =
-  'This step already asked for delivery_mode "foreground", so the same request gets the same answer. Call bring_to_front for the window and read it again. Then send the step once more, if that read shows it is still needed.';
+  'This step already asked for delivery_mode "foreground", so the same request gets the same answer. Call bring_to_front for the window and read it again. Then send the step once more, if that read shows it is still needed. If you have already done that for this step, do not go round again: say what was refused and stop.';
 
 export function frontFirst(
   tool: string,
