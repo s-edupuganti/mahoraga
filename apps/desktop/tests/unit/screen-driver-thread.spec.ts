@@ -100,8 +100,11 @@ test("a driver that ends by itself in the middle of a step leaves the same words
   await thread.use("start_session");
   const batch = thread.use("run_steps");
   await inAStep();
-  endAll(folder);
+  // Only the driver. The helper has to notice, and to go with it.
+  const [driver] = driversStarted(folder)[0]!;
+  process.kill(driver!, "SIGKILL");
   await batch;
+  await noneRuns();
   expect(thread.results().at(-1)).toContain("MCP connection closed");
   expect(thread.results().at(-1)).toContain(MAY_HAVE_ACTED);
 });
