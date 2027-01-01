@@ -152,10 +152,14 @@ test("the choice is there or not from the first picture of the page on", async (
     [await makeGitWorkspace("site"), "choice"],
   ] as const) {
     const open = await mac([folder]);
-    const harness = await open();
+    let harness = await open();
     try {
+      await openNewThread(await harness.firstWindow());
+      await harness.close();
+      // The app starts on this page now, so nothing opens it and looks at the folder then.
+      harness = await open();
       const window = await harness.firstWindow();
-      await openNewThread(window);
+      await expect(partsOf(window).box).toBeVisible();
       const seen = await watchFromTheStart(window);
       await window.reload();
       await expect(partsOf(window).box).toBeVisible();
