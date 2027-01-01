@@ -157,6 +157,7 @@ import {
   type PiModelInfo,
 } from "./npm-package-fallback.js";
 import { sendOnce, sentMessageExtension } from "./sent-message.js";
+import { noteStop, stoppedRowIdOf } from "./stopped-answer.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 
@@ -471,6 +472,7 @@ export class SessionSupervisor {
                   ],
                   { persistSnapshot: false },
                 );
+                this.showStop(record, sourceMessageId);
               },
             }),
           },
@@ -3125,6 +3127,28 @@ export class SessionSupervisor {
     this.stopMarkWrites.set(key, write);
   }
 
+  /** Tells of the row that says where an answer was stopped, if this entry has one. */
+  private showStop(record: ManagedSessionRecord, entryId: string): void {
+    const manager = record.session?.sessionManager;
+    const rowId = stoppedRowIdOf(manager?.getEntry(entryId));
+    if (!manager || !rowId) return;
+    // The very row that a later start reads, which there is not if a step has said it.
+    const row = transcriptFromSession(manager).find(({ id }) => id === rowId);
+    if (row?.kind === "custom")
+      this.queueDriverEvents(record, this.customMessageItemEvents(record, row), {
+        persistSnapshot: false,
+      });
+  }
+
+  private noteStop(record: ManagedSessionRecord): void {
+    try {
+      const noted = record.session && noteStop(record.session.sessionManager);
+      if (noted) this.showStop(record, noted);
+    } catch (error) {
+      console.warn(`[pi-sdk-driver] noting the stop of ${sessionKey(record.ref)} failed:`, error);
+    }
+  }
+
   private handleAgentEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
     if (record.session) followSteps(record.session, event);
     const mapped = this.mapAgentEvent(record, event);
@@ -3344,6 +3368,7 @@ export class SessionSupervisor {
             ? newestReplyEntryId(record.session.sessionManager.getBranch())
             : undefined,
         );
+        if (stopped) this.noteStop(record);
         const runId = record.runningRunId;
         record.runningRunId = undefined;
         record.status = outcome?.status === "failed" ? "failed" : "idle";

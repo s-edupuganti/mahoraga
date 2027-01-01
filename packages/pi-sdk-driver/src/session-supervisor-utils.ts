@@ -35,6 +35,7 @@ import {
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
 
 import { NOT_SAVED, resultInText } from "./session-history.js";
+import { isStoppedEntry, needsLine, stoppedRow, stoppedRowId, wasStopped } from "./stopped-answer.js";
 import { repeatedStepIds } from "./step-ids.js";
 import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
 
@@ -410,6 +411,8 @@ function transcriptFromSources(
   // Pi can reuse a tool ID on a later turn. The completed row, unlike its ID,
   // belongs to exactly one result and its own set of nested calls.
   const nestedCallsByParent = new Map<SessionTranscriptToolCall, readonly NestedCall[]>();
+  /** Whether one of the steps since the last message did. */
+  let stepFailed = false;
 
   // Pi can use an ID again, and only the newest reply has steps that still run.
   const newestReply = sources
@@ -448,6 +451,7 @@ function transcriptFromSources(
       if (parent) {
         const calls = nestedCallsOf(message, parent.callId);
         if (calls.length) nestedCallsByParent.set(parent, calls);
+        stepFailed ||= parent.status === "error" || calls.some(({ status }) => status === "error");
       }
       continue;
     }
@@ -473,10 +477,11 @@ function transcriptFromSources(
 
     const text = messageText(message);
     const attachments = messageAttachments(message);
+    const id = typeof message.id === "string" ? message.id : `${role}-${index}`;
     if (text || attachments.length > 0) {
       transcript.push({
         kind: "message",
-        id: typeof message.id === "string" ? message.id : `${role}-${index}`,
+        id,
         ...(typeof message.id === "string" ? { sourceMessageId: message.id } : {}),
         role,
         text,
@@ -485,10 +490,15 @@ function transcriptFromSources(
       });
     }
 
-    if (role === "assistant") {
+    // Pi runs no step of a reply that was stopped.
+    if (role === "assistant" && !wasStopped(message)) {
       const underWay = index === newestReply ? stepsNow : undefined;
       appendToolCalls(transcript, toolIndexByCallId, message, createdAt, rowIdOf, underWay);
     }
+    if (role === "assistant" && needsLine(message, stepFailed)) {
+      transcript.push(stoppedRow(stoppedRowId(id), createdAt));
+    }
+    stepFailed = false;
   }
 
   return transcript.flatMap((item): SessionTranscriptItem[] =>
@@ -608,6 +618,9 @@ function displaySourcesFromSession(
     if (isExtensionPinEntry(entry)) {
       const item = transcriptItemFromPinEntry(entry);
       return item.kind === "custom" ? [{ kind: "card", item }] : [];
+    }
+    if (isStoppedEntry(entry)) {
+      return [{ kind: "card", item: stoppedRow(entry.id, entry.timestamp) }];
     }
     const result = resultInText(entry);
     if (result) return [{ kind: "message", message: { ...result, id: entry.id } }];

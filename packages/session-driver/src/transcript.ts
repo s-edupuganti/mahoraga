@@ -70,6 +70,9 @@ export interface SessionTranscriptCustomMessage {
   readonly text: string;
 }
 
+/** The `customType` of the row that says where an answer was stopped. The app has its own words for it. */
+export const STOPPED_ANSWER = "pi-gui-answer-stopped";
+
 /** The custom entry type an extension writes with `pi.appendEntry` to show a card in pi-gui. */
 export const EXTENSION_CARD_CUSTOM_TYPE = "pi-gui.card";
 
