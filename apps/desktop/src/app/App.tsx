@@ -491,7 +491,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     setComposerDraft,
     focusComposer,
   });
-  const taskEditor = useScheduledTaskEditor({ api, setSnapshot, sayNotDone });
+  const taskEditor = useScheduledTaskEditor({ api, snapshot, setSnapshot, sayNotDone });
 
   const slashMenu = useSlashMenu({
     composerDraft,
@@ -1412,11 +1412,11 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
       {taskEditor.open ? (
         <ScheduledTaskEditor
           {...taskEditor.open}
+          key={taskEditor.open.id}
           tasks={snapshot.scheduledTasks}
           workspaces={snapshot.workspaces}
-          selectedWorkspaceId={snapshot.selectedWorkspaceId}
-          error={snapshot.lastError}
           onClose={taskEditor.close}
+          onStartOver={taskEditor.startOver}
           onSubmit={taskEditor.submit}
           onOpenChat={handleOpenScheduledChat}
         />
