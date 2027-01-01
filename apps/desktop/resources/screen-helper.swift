@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import Darwin.bsm.libbsm
 import Foundation
+import ScreenCaptureKit
 import Security
 
 @_silgen_name("responsibility_spawnattrs_setdisclaim")
@@ -345,11 +346,22 @@ func letGo() {
     }
 }
 
-func childrenInTheirOwnGroup(of parent: pid_t) -> [pid_t] {
-    var children = [pid_t](repeating: 0, count: 1_024)
-    let size = Int32(children.count * MemoryLayout<pid_t>.size)
-    let count = Int(proc_listchildpids(parent, &children, size))
-    return children.prefix(max(0, count)).filter { $0 > 1 && getpgid($0) == $0 }
+func identifiers(of process: pid_t) -> ProcessIdentifiers? {
+    var found = ProcessIdentifiers()
+    let size = Int32(MemoryLayout<ProcessIdentifiers>.size)
+    let got = proc_pidinfo(process, processIdentifiersFlavor, 0, &found, size)
+    return got == size ? found : nil
+}
+
+/// The children of a process that lead a group, also when it is gone: macOS keeps the number of the
+/// one that started them, and never gives it to another.
+func childrenInTheirOwnGroup(of parent: UInt64) -> [pid_t] {
+    var all = [pid_t](repeating: 0, count: 16_384)
+    let size = Int32(all.count * MemoryLayout<pid_t>.size)
+    let count = Int(proc_listallpids(&all, size))
+    return all.prefix(max(0, count)).filter {
+        $0 > 1 && getpgid($0) == $0 && identifiers(of: $0)?.parentUniqueID == parent
+    }
 }
 
 func arguments(of process: pid_t) -> [String] {
@@ -391,13 +403,17 @@ func remove(_ folder: String) {
 /// Mahoraga is gone. The helper hears it, ends the driver, and does what the driver then cannot.
 final class Driver {
     let pid: pid_t
+    private let uniqueID: UInt64?
     private let lock = NSLock()
     private var isOver = false
     private var profiles: [String] = []
     /// What it was asked and has not answered, and whether that is a step. It takes one at a time.
     private var open: [Bool] = []
 
-    init(pid: pid_t) { self.pid = pid }
+    init(pid: pid_t) {
+        self.pid = pid
+        uniqueID = identifiers(of: pid)?.uniqueID
+    }
 
     func asked(isStep: Bool) { lock.withLock { open.append(isStep) } }
 
@@ -413,18 +429,30 @@ final class Driver {
             if isOver { return }
             isOver = true
             kill(pid, SIGSTOP)
-            for _ in 0..<100 where !has(WSTOPPED | WEXITED | WNOHANG) { usleep(1_000) }
-            let browsers = childrenInTheirOwnGroup(of: pid)
-            profiles = browsers.compactMap(throwawayProfile)
-            for group in browsers + [pid] { kill(-group, SIGKILL) }
+            for _ in 0..<100 where itIs(WSTOPPED | WEXITED | WNOHANG) == nil { usleep(1_000) }
+            endAll()
         }
+    }
+
+    private func endAll() {
+        let browsers = uniqueID.map(childrenInTheirOwnGroup) ?? []
+        profiles = browsers.compactMap(throwawayProfile)
+        for group in browsers + [pid] { kill(-group, SIGKILL) }
     }
 
     /// Waits for its end, whatever the reason, and gives its status.
     func waitForEnd() -> Int32 {
-        while !has(WEXITED) { if errno != EINTR { fail("lost the driver", 71) } }
-        // From here on its number can become that of another program.
-        lock.withLock { isOver = true }
+        var end: siginfo_t?
+        while end == nil {
+            end = itIs(WEXITED)
+            if end == nil && errno != EINTR { fail("lost the driver", 71) }
+        }
+        lock.withLock {
+            // A driver that crashed could not end its browser. One that ended in order has seen to it.
+            if !isOver && (end?.si_code != CLD_EXITED || end?.si_status != 0) { endAll() }
+            // From here on its number can become that of another program.
+            isOver = true
+        }
         var status = Int32(0)
         while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
         return status
@@ -435,10 +463,11 @@ final class Driver {
         profiles.forEach(remove)
     }
 
-    /// Whether its state is one of these. It stays to be asked for.
-    private func has(_ states: Int32) -> Bool {
+    /// Its state, if it is one of these. It stays to be asked for.
+    private func itIs(_ states: Int32) -> siginfo_t? {
         var found = siginfo_t()
-        return waitid(P_PID, id_t(pid), &found, states | WNOWAIT) == 0 && found.si_pid == pid
+        let got = waitid(P_PID, id_t(pid), &found, states | WNOWAIT) == 0 && found.si_pid == pid
+        return got ? found : nil
     }
 }
 
@@ -543,6 +572,32 @@ func runDriver(_ own: String, _ identity: String, for mahoraga: pid_t) -> Never 
     exit(killedBy == 0 ? (status >> 8) & 0xff : 128 + killedBy)
 }
 
+#if STAND_IN_INPUT
+/// For the tests, which must not make macOS ask. The file `asked` in the home folder says that it
+/// would have, and macOS has listed Mahoraga once there is a file `listed`.
+let listingLimit = exists("never-listed") ? 0.1 : 60.0
+
+func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: home + "/" + name) }
+
+func askForScreenRecording(_ listed: @escaping @Sendable () -> Void) {
+    FileManager.default.createFile(atPath: home + "/asked", contents: nil)
+    Thread.detachNewThread {
+        while !exists("listed") { usleep(10_000) }
+        listed()
+    }
+}
+#else
+let listingLimit = 3.0
+
+/// macOS takes note of the request only after the call, and lists the app then. The question for what
+/// could be captured goes through the same check, so its answer comes after that. It captures nothing.
+/// The driver's own source does the same.
+func askForScreenRecording(_ listed: @escaping @Sendable () -> Void) {
+    if CGRequestScreenCaptureAccess() { return listed() }
+    SCShareableContent.getWithCompletionHandler { _, _ in listed() }
+}
+#endif
+
 let own = ownPath()
 if responsibility_get_pid_responsible_for_pid(getpid()) != getpid() {
     if getenv(setApartMarker) != nil {
@@ -572,7 +627,10 @@ case ["request"]:
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
     case "screen":
-        _ = CGRequestScreenCaptureAccess()
+        // Mahoraga opens the page with the list next.
+        let listed = DispatchSemaphore(value: 0)
+        askForScreenRecording { listed.signal() }
+        _ = listed.wait(timeout: .now() + listingLimit)
     default:
         usage()
     }

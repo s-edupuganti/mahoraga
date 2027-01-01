@@ -57,6 +57,7 @@ import { createBuiltInScreenExtension } from "./screen-driver/extension";
 import {
   builtInScreenHelperPath,
   createBuiltInScreenDriver,
+  permissionsForSetup,
   type BuiltInScreenDriver,
 } from "./screen-driver/host";
 import { createHelperPermissions } from "./screen-driver/permissions";
@@ -1134,7 +1135,22 @@ app
       resourcesPath: process.resourcesPath,
       env: process.env,
     });
-    const builtInScreen = usesBuiltInScreen ? createBuiltInScreenDriver({ helperPath }) : undefined;
+    const builtInPermissions = builtInPermissionsFor({
+      env: process.env,
+      debugged,
+      helper: createHelperPermissions({
+        helperPath,
+        openExternal: (url) => shell.openExternal(url),
+        onProblem: (message) => writeLog("screen-driver.permissions", { problem: message }),
+      }),
+    });
+    const builtInScreen = usesBuiltInScreen
+      ? createBuiltInScreenDriver({
+          helperPath,
+          macOS: process.getSystemVersion(),
+          permissions: builtInPermissions,
+        })
+      : undefined;
     builtInScreenDriver = builtInScreen;
     builtInScreen?.subscribe((state) => writeLog("screen-driver.state", { status: state.status }));
     builtInScreen?.start();
@@ -1169,15 +1185,6 @@ app
       onPageEnded(contents, screenBar.pageEnded),
     );
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
-    const builtInPermissions = builtInPermissionsFor({
-      env: process.env,
-      debugged,
-      helper: createHelperPermissions({
-        helperPath,
-        openExternal: (url) => shell.openExternal(url),
-        onProblem: (message) => writeLog("screen-driver.permissions", { problem: message }),
-      }),
-    });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
@@ -1432,7 +1439,9 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
-        builtInPermissions,
+        builtInPermissions: builtInScreen
+          ? permissionsForSetup(builtInScreen, builtInPermissions)
+          : builtInPermissions,
         screenBar,
         stoppedScreen,
         lostScreen,

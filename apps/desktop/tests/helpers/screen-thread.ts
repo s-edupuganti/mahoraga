@@ -1,6 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentSession, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentSession,
+  ExtensionFactory,
+  ExtensionUIContext,
+} from "@earendil-works/pi-coding-agent";
+import type { BuiltInPermissions } from "../../contracts/built-in-permissions";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
   BUILT_IN_SCREEN_TOOLS,
@@ -13,7 +18,10 @@ import { createBuiltInScreenDriver } from "../../electron/screen-driver/host";
 export interface ScreenThread {
   readonly session: AgentSession;
   readonly driver: ReturnType<typeof createBuiltInScreenDriver>;
-  readonly now: { level: PermissionLevel };
+  /** The level, and what the helper would say of macOS's permissions. Nothing here asks macOS. */
+  readonly now: { level: PermissionLevel; permissions: BuiltInPermissions };
+  /** What the thread was told outside of its steps. */
+  readonly notices: readonly string[];
   /** Sends a message. The model answers it with these tools of the driver, one in each reply. */
   use(...tools: readonly string[]): Promise<void>;
   /** The screen tools that the model was offered with each of its replies. */
@@ -33,9 +41,16 @@ export async function openScreenThread(
   const pi = await import("@earendil-works/pi-coding-agent");
   const [cwd, agentDir] = [join(folder, "project"), join(folder, "agent")];
   for (const made of [cwd, agentDir]) mkdirSync(made, { recursive: true });
-  const driver = createBuiltInScreenDriver({ helperPath });
+  const now: ScreenThread["now"] = {
+    level: "drive",
+    permissions: { appControl: "all_apps", screenRecording: "on" },
+  };
+  const driver = createBuiltInScreenDriver({
+    helperPath,
+    macOS: "26.0",
+    permissions: { readScreenPermissions: () => Promise.resolve(now.permissions) },
+  });
   driver.start();
-  const now: ScreenThread["now"] = { level: "drive" };
   const settingsManager = pi.SettingsManager.inMemory();
   const resourceLoader = new pi.DefaultResourceLoader({
     cwd,
@@ -79,7 +94,12 @@ export async function openScreenThread(
     }),
     sessionManager: pi.SessionManager.continueRecent(cwd, join(folder, "threads")),
   });
-  await session.bindExtensions({ mode: "rpc" });
+  const notices: string[] = [];
+  const uiContext = { notify: (message: string) => notices.push(message) };
+  await session.bindExtensions({
+    mode: "rpc",
+    uiContext: uiContext as unknown as ExtensionUIContext,
+  });
   const model = session.modelRuntime.getModel("scripted", "scripted");
   if (!model) throw new Error("The scripted model is missing");
   await session.setModel(model);
@@ -128,6 +148,7 @@ export async function openScreenThread(
     session,
     driver,
     now,
+    notices,
     offered,
     use: (...tools) => {
       next.splice(0, next.length, ...tools);
