@@ -9,11 +9,11 @@ import {
   makeUserDataDir,
   makeWorkspace,
   openNewThread,
+  pasteTinyPng,
   seedAgentDir,
   selectSession,
   waitForTimelineLayout,
 } from "../helpers/electron-app";
-import { pasteTinyPng } from "../helpers/native-input";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
 const LONG = Array.from({ length: 80 }, (_, line) => `Line ${line} of a long answer.`).join("\n\n");
@@ -451,6 +451,17 @@ test("undo brings nothing that was deleted into the next message, also when the 
     await openNewThread(app.page);
     const other = basename(otherFolder);
     const folder = app.page.locator(".new-thread__workspace option:checked");
+    // At once, before the rest of the app can have answered.
+    await press(app.fresh, typeAndDelete);
+    const atOnce = await app.fresh.evaluate(async (box: HTMLTextAreaElement) => {
+      const buttons = document.querySelectorAll<HTMLElement>(".sidebar button");
+      [...buttons].find(({ textContent }) => textContent?.trim() === "New thread")!.click();
+      await Promise.resolve();
+      box.focus();
+      document.execCommand("undo");
+      return box.value;
+    });
+    expect(atOnce).toBe("");
     for (const [button, name] of [
       ["New thread", app.folder],
       [`New thread in ${other}`, other],
