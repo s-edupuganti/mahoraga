@@ -7,7 +7,7 @@ import fs, {
   readFileSync,
   rmSync,
 } from "node:fs";
-import { stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, stat, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -565,6 +565,47 @@ function noRoomForQueue(t: TestContext, start = '{"version"') {
   t.after(free);
   return free;
 }
+
+await test("a message that cannot be kept is not sent, and why is said in plain words", async (t) => {
+  const thread = await working(t);
+  thread.answer.release();
+  await thread.second;
+  await thread.idle();
+  const file = await thread.file();
+  const why = async (text: string) => {
+    const { sent, forget } = fromBox(thread, text);
+    const message = await sent.then(
+      () => "sent",
+      (error: unknown) => String((error as Error).message),
+    );
+    forget();
+    return message;
+  };
+  const free = noRoomForQueue(t);
+  assert.equal(
+    await why("Third"),
+    "There is no room left on the disk, so this chat cannot go on. Make some room and try again. Nothing in it was lost.",
+  );
+  free();
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const folder = dirname(file);
+  t.after(() => chmod(folder, 0o700));
+  await chmod(folder, 0o500);
+  assert.equal(
+    await why("Third"),
+    "This chat cannot go on, because its file may not be changed. Nothing in it was lost.",
+  );
+  await chmod(folder, 0o700);
+  rmSync(file);
+  await chmod(folder, 0o500);
+  assert.match(
+    await why("Third"),
+    /^The file of this chat was deleted, and no new one can be made/,
+  );
+  assert.equal(thread.asked.length, 2);
+  await chmod(folder, 0o700);
+  assert.equal(await why("Third"), "sent");
+});
 
 await test("what waits stays with the thread before when an extension's new one finds no room", async (t) => {
   const thread = await working(t, (pi) => {
