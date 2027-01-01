@@ -36,6 +36,7 @@ import {
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import { redact } from "../platform/run-log";
+import { failedMidway } from "../screen-driver/extension";
 import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./captures";
 import { needsOwnReply, RETURN_UNCONFIRMED, screenReply } from "./return-guard";
 import type { fastScreenTools } from "./screen-fast-tools";
@@ -76,6 +77,7 @@ interface Count {
   readonly outcomes: Map<ScreenOutcome, number>;
   steps: number;
   unanswered: boolean;
+  failedMidway: boolean;
   freefallStopped: boolean;
 }
 
@@ -100,6 +102,9 @@ const OTHER_CHOICES =
 
 const MAY_BE_DONE =
   "Mahoraga got no answer to a step that acts, so some of the job may have been done. Have the screen checked before you hand the job over again.";
+
+const MAY_BE_DONE_DESPITE_ERROR =
+  "A step that acts ended with an error but may have acted, so some of the job may have been done. Have the screen checked before you hand the job over again.";
 
 const textPart = (text: string) => ({ type: "text" as const, text });
 
@@ -135,9 +140,10 @@ function countWords({ outcomes, steps }: Count): string {
 }
 
 /** How the work ended. The model's word counts only as far as the steps bear it out. */
-function claimedOutcome(report: string, { outcomes, steps, unanswered }: Count): ScreenOutcome {
+function claimedOutcome(report: string, count: Count): ScreenOutcome {
+  const { outcomes, steps } = count;
   const claim = /^\W*(done|partly done|not done)\b/i.exec(report)?.[1]?.toLowerCase();
-  if (claim === "not done") return unanswered ? "unclear" : "stopped";
+  if (claim === "not done") return count.unanswered || count.failedMidway ? "unclear" : "stopped";
   if (claim === "partly done") return "partly";
   if (claim === undefined || steps === 0 || outcomes.has("unclear")) return "unclear";
   if (outcomes.size === 0) return "ran"; // Only looked.
@@ -271,6 +277,7 @@ export function createScreenWork(
       outcomes: new Map(),
       steps: 0,
       unanswered: false,
+      failedMidway: false,
       freefallStopped: false,
     };
 
@@ -369,7 +376,9 @@ export function createScreenWork(
                 ? "stopped"
                 : screenOutcomeOf({ toolName, input: params, output, status });
               countOutcome(outcome);
-              count.unanswered ||= isError && outcome === "unclear" && gotNoAnswer(output);
+              const unanswered = gotNoAnswer(output);
+              count.unanswered ||= isError && outcome === "unclear" && unanswered;
+              count.failedMidway ||= isError && !unanswered && failedMidway(tool, params, output);
               await keepPictures(call.result.content);
               return { ...call.result, isError: call.isError };
             },
@@ -436,6 +445,7 @@ export function createScreenWork(
       const seen = [
         countWords(count),
         ...(count.unanswered ? [MAY_BE_DONE] : []),
+        ...(count.failedMidway ? [MAY_BE_DONE_DESPITE_ERROR] : []),
         ...(unconfirmedReturn ? [RETURN_UNCONFIRMED] : []),
         ...(count.freefallStopped ? [FREEFALL_STOPPED_NOTE] : []),
       ];
