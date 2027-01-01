@@ -96,16 +96,15 @@ export function formOfTask(task: ScheduledTaskRecord, now: number): TaskForm {
   };
 }
 
-function changedFields({ start, form }: OpenTaskForm): Partial<TaskForm> {
-  return Object.fromEntries(
-    Object.entries(form).filter(
-      ([field, value]) => String(value) !== String(start[field as keyof TaskForm]),
-    ),
+export function isChanged({ start, form }: OpenTaskForm): boolean {
+  return Object.entries(form).some(
+    ([field, value]) => String(value) !== String(start[field as keyof TaskForm]),
   );
 }
 
-export function isChanged(open: OpenTaskForm): boolean {
-  return Object.keys(changedFields(open)).length > 0;
+/** The fields that say where it runs. A thread that is not used is left out. */
+function whereOf({ workspaceId, targetKind, sessionId }: TaskForm): string {
+  return JSON.stringify([workspaceId, targetKind === "existing-thread" && sessionId]);
 }
 
 /** The fields that say when it runs. Those that the frequency does not use are left out. */
@@ -128,6 +127,11 @@ export function isSavedAs(form: TaskForm, task: ScheduledTaskRecord): boolean {
   return whatOf(form) === whatOf(saved);
 }
 
+/** The hour that was proposed for a task that runs once is over later, and nobody chose it. */
+function proposalOf({ start, form }: OpenTaskForm, now: TaskForm): Partial<TaskForm> {
+  return form.frequency !== "once" && form.onceAt === start.onceAt ? { onceAt: now.onceAt } : {};
+}
+
 /** The form of a new task, with what was written in it before and is not saved yet. */
 export function openNewTask(
   fresh: TaskForm,
@@ -139,19 +143,35 @@ export function openNewTask(
     const start = { ...fresh, ...chosen };
     return { start, form: start };
   }
-  // The hour that was proposed then is over, and nobody chose it.
-  const { start, form } = kept;
-  const proposed = form.frequency !== "once" &&
-    form.onceAt === start.onceAt && { onceAt: fresh.onceAt };
+  const proposed = proposalOf(kept, fresh);
   return {
-    start: { ...start, ...chosen, ...proposed },
-    form: { ...form, ...chosen, ...proposed },
+    start: { ...kept.start, ...chosen, ...proposed },
+    form: { ...kept.form, ...chosen, ...proposed },
   };
 }
 
-/** The form of a task, with what was changed in it before and is not saved yet. */
+/**
+ * The form of a task, with what was changed in it before and is not saved yet. The task can be
+ * another one by now, so when it runs is taken over as a whole, as it was shown, and so is where.
+ */
 export function openTask(saved: TaskForm, kept: OpenTaskForm | undefined): OpenTaskForm {
-  return { start: saved, form: { ...saved, ...(kept && changedFields(kept)) } };
+  if (!kept) return { start: saved, form: saved };
+  const { start, form } = kept;
+  const { title, instruction, workspaceId, targetKind, sessionId } = form;
+  const { frequency, onceAt, clock, days, minutes } = form;
+  return {
+    start: saved,
+    form: {
+      ...saved,
+      ...(title !== start.title && { title }),
+      ...(instruction !== start.instruction && { instruction }),
+      ...(whereOf(form) !== whereOf(start) && { workspaceId, targetKind, sessionId }),
+      ...(whenOf(form) !== whenOf(start) && {
+        ...{ frequency, onceAt, clock, days, minutes },
+        ...proposalOf(kept, saved),
+      }),
+    },
+  };
 }
 
 export function problemsOf(

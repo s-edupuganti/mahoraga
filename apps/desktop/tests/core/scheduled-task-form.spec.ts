@@ -220,6 +220,29 @@ test("each task keeps its own changes, and says that they are not saved", async 
   await expect.poll(kept).toEqual([]);
 });
 
+test("a schedule that was chosen for a task is there again as it was shown", async () => {
+  await open();
+  await makeTask("Every day");
+  await openTask("Every day");
+  await field("frequency").selectOption("once");
+  const shown = await field("once-at").inputValue();
+  await leave();
+  await window.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 24 * 60 * 60 * 1000;
+  });
+  await openTask("Every day");
+  await expect(form()).toContainText(KEPT_CHANGES);
+  await expect(field("frequency")).toHaveValue("once");
+  await expect(field("once-at")).toHaveValue(shown);
+  // It is over by now, and can be corrected.
+  await save().click();
+  await expect(window.locator("#scheduled-task-problem-onceAt")).toHaveText(
+    "This time has passed. Choose a later one.",
+  );
+  await expect(field("once-at")).toBeFocused();
+});
+
 test("a task of a thread starts with what was written, and with that thread", async () => {
   await open();
   await createNamedThread(window, "The thread");

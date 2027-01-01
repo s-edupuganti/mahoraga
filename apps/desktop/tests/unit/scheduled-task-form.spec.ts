@@ -165,6 +165,35 @@ test("changes that are not saved are put on the task as it is now", () => {
   expect(isChanged(openTask({ ...now, title: "My title" }, kept))).toBe(false);
 });
 
+test("a schedule or a place that was chosen for a task is put on it as a whole", () => {
+  const start = formOfTask(task(daily), NOW);
+  const later = NOW + 30 * HOUR;
+  const byAgent = task(
+    { kind: "interval", everyMs: 5 * 60_000 },
+    { target: { kind: "new-thread", workspaceId: "another" } },
+  );
+  const now = formOfTask(byAgent, later);
+  const reopened = (changes: Partial<TaskForm>, saved = now) =>
+    openTask(saved, { start, form: { ...start, ...changes } }).form;
+
+  // The time that was proposed with it is what the person saw and left there.
+  expect(reopened({ frequency: "once" }, formOfTask(task(daily), later))).toEqual({
+    ...start,
+    frequency: "once",
+  });
+  const { onceAt } = now;
+  expect(reopened({ frequency: "weekly" })).toMatchObject({ clock: "09:05", days: [1], onceAt });
+  expect(reopened({ clock: "10:00" })).toMatchObject({ frequency: "daily", clock: "10:00" });
+  expect(reopened({ targetKind: "existing-thread", sessionId: "thread" })).toEqual({
+    ...now,
+    workspaceId: "folder",
+    targetKind: "existing-thread",
+    sessionId: "thread",
+  });
+  // What the frequency does not use was not chosen.
+  expect(reopened({ onceAt: "2027-01-05T09:00", minutes: "99", sessionId: "thread" })).toEqual(now);
+});
+
 test("a form is saved once a task has all that it says", () => {
   const saved = task({ ...daily, hour: 10, minute: 30 });
   expect(isSavedAs({ ...written, title: " Summary " }, saved)).toBe(true);
