@@ -228,7 +228,6 @@ const surfaceCloseShortcutIds = new Set<number>();
 let quitFlush: "idle" | "flushing" | "done" = "idle";
 let endQuitSoon: ((isSaved: boolean) => void) | undefined;
 let isEverythingSaved = false;
-let closingForError = false;
 
 const SUPPORTED_IMAGE_TYPES = SUPPORTED_COMPOSER_IMAGE_TYPES;
 const SUPPORTED_IMAGE_MIME_TYPES = new Set<string>(
@@ -1032,40 +1031,71 @@ if (!hasSingleInstanceLock) {
 const { file: logFile, write: writeLog } = openRunLog({ dir: logFolder });
 const quitSteps = createQuitSteps(writeLog);
 
-// A monitor alone leaves Electron's blocking error box in charge. Once an unknown error
-// escaped, we cannot tell which part of the app was interrupted. Save and end just once.
-function mainFailed(error: unknown, origin: string): void {
-  const quitting = endQuitSoon !== undefined;
-  endQuitSoon ??= guardQuit();
-  const description = describeError(error);
+function logMainError(error: unknown, origin: string): void {
   try {
+    const description = describeError(error);
     writeLog("app.error", { from: "main", origin, error: description });
-    if (!quitting && origin !== "stderr") console.error("[main]", origin, redact(description));
+    // The test harness reports uncaught errors during shutdown even when quitting succeeds.
+    if (origin === "uncaughtException") {
+      const what = endQuitSoon ? "uncaught error while quitting" : "uncaught exception";
+      console.error("[main]", what, redact(description));
+    } else if (origin === "promise") {
+      console.error("[main] unhandled rejection", redact(description));
+    }
   } catch {
-    // Even the log's fallback to stderr can fail. Still give the drafts their chance.
-  }
-  if (quitting) return;
-
-  closingForError = true;
-  try {
-    if (!app.isReady()) app.exit(1);
-    else app.quit();
-  } catch (failure) {
-    writeLog("app.error", { from: "main", origin: "quit", error: describeError(failure) });
-    app.exit(1);
+    // The log's own fallback to stderr can fail too. Do not report that through itself.
   }
 }
 
-process.on("uncaughtException", mainFailed);
-process.on("unhandledRejection", (reason) => mainFailed(reason, "promise"));
+async function saveDraftsAfterError(): Promise<void> {
+  if (!store) return;
+  const saved = await composerDraftFlusher.flush(windowOwner.allWindows());
+  if (!saved) logMainError("A window did not confirm its draft", "drafts");
+  await store.persistUiState();
+}
 
-// Losing the reader of our own diagnostic output does not interrupt any app operation.
-// Never infer that from an EPIPE elsewhere (a child process, for example).
-for (const origin of ["stdout", "stderr"] as const) {
-  process[origin].on("error", (error: NodeJS.ErrnoException) => {
-    if (error.code !== "EPIPE") return mainFailed(error, origin);
-    writeLog("app.error", { from: "main", origin, error: describeError(error) });
+async function offerToClose(): Promise<void> {
+  const window = windowOwner.foreground();
+  if (!window?.isVisible()) return;
+  const { response } = await dialog.showMessageBox(window, {
+    type: "error",
+    message: "Mahoraga ran into a problem and may need to close.",
+    buttons: ["Close Mahoraga", "Keep it open"],
+    defaultId: 1,
+    cancelId: 1,
   });
+  if (response === 0 && !endQuitSoon) app.quit();
+}
+
+// A monitor alone leaves Electron's blocking error box in charge. An extension's timer
+// can throw on every launch, so leave a way to get to Settings and turn it off.
+let handledException = false;
+process.on("uncaughtException", (error, origin) => {
+  logMainError(error, origin);
+  if (endQuitSoon || handledException) return;
+  handledException = true;
+  if (!app.isReady()) {
+    try {
+      if (appTestMode !== "background") {
+        dialog.showErrorBox(
+          "Mahoraga",
+          "Mahoraga could not start, so please try opening it again.",
+        );
+      }
+    } finally {
+      app.exit(1);
+    }
+    return;
+  }
+
+  // Neither a failed sheet nor a missing answer may delay the draft save.
+  void saveDraftsAfterError().catch((failure: unknown) => logMainError(failure, "drafts"));
+  void offerToClose().catch((failure: unknown) => logMainError(failure, "notice"));
+});
+
+process.on("unhandledRejection", (reason) => logMainError(reason, "promise"));
+for (const origin of ["stdout", "stderr"] as const) {
+  process[origin].on("error", (error) => logMainError(error, origin));
 }
 
 app.on("web-contents-created", (_event, contents) => {
@@ -1628,10 +1658,7 @@ app.on("before-quit", (event) => {
   if (quitFlush === "flushing") return;
   quitFlush = "flushing";
   writeLog("app.quit-asked");
-  void Promise.all([
-    saveBeforeQuit(store),
-    closingForError && showClosingNotice().catch((error: unknown) => mainFailed(error, "notice")),
-  ])
+  void saveBeforeQuit(store)
     .finally(() => {
       quitFlush = "done";
       app.quit();
@@ -1640,26 +1667,6 @@ app.on("before-quit", (event) => {
       console.error("[main] Saving before the quit failed", error);
     });
 });
-
-/** A sheet on the person's window, never a blocking, unparented macOS dialog.
- * Saving is already under way. Neither a missing answer nor a broken sheet can hold it. */
-async function showClosingNotice(): Promise<void> {
-  const window = windowOwner.foreground();
-  if (!window?.isVisible()) return;
-  const signal = AbortSignal.timeout(2_000);
-  const expired = new Promise<void>((resolve) => {
-    signal.addEventListener("abort", () => resolve(), { once: true });
-  });
-  await Promise.race([
-    dialog.showMessageBox(window, {
-      type: "error",
-      message: "Mahoraga ran into a problem and needs to close.",
-      buttons: ["Close"],
-      signal,
-    }),
-    expired,
-  ]);
-}
 
 /** The steps that save what a person would miss. The others only end what runs. */
 const SAVING_STEPS = ["drafts", "messages", "runs", "state"];

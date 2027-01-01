@@ -386,6 +386,10 @@ for (const choice of ["keep", "close", "fail"] as const) {
       await window.getByTestId("composer").fill("Keep this draft");
       expect((await getDesktopState(window)).composerDraft).toBe("");
       const child = app.electronApp.process();
+      let output = "";
+      child.stderr?.on("data", (chunk: Buffer) => {
+        output += chunk.toString();
+      });
       const fail = (message: string) =>
         app.electronApp.evaluate(({ BrowserWindow }, text) => {
           // Both dialog methods are stubbed. The window itself stays hidden.
@@ -403,6 +407,9 @@ for (const choice of ["keep", "close", "fail"] as const) {
       await expect
         .poll(async () => (await getDesktopState(window)).composerDraft)
         .toBe("Keep this draft");
+      await expect
+        .poll(() => readFile(join(userDataDir, "ui-state.json"), "utf8").catch(() => ""))
+        .toContain("Keep this draft");
       await fail("while waiting");
       await expect.poll(() => logOf(userDataDir)).toContain("while waiting");
       if (choice === "fail") {
@@ -417,7 +424,7 @@ for (const choice of ["keep", "close", "fail"] as const) {
           .poll(() => child.exitCode ?? child.signalCode, { timeout: 15000 })
           .not.toBeNull();
         const log = await logOf(userDataDir);
-        expect(log.match(/app\\.quit-asked/g)).toHaveLength(1);
+        expect(log.match(/app\.quit-asked/g)).toHaveLength(1);
         expect(log).toMatch(new RegExp(ENDED));
         app = await launchDesktop(userDataDir, options);
         await expect((await app.firstWindow()).getByTestId("composer")).toHaveValue(
@@ -432,6 +439,8 @@ for (const choice of ["keep", "close", "fail"] as const) {
       }
       const log = await logOf(userDataDir);
       expect(log).toContain("failInMain");
+      expect(output).toContain("test failure token=[removed]");
+      expect(output).not.toContain("abc-secret");
       expect(log).not.toContain("abc-secret");
       expect(await readFile(notices, "utf8")).toBe(expected);
     } finally {
