@@ -12,9 +12,11 @@ import {
   BATCH_DONE,
   CHROME_READ,
   CLICKED,
+  DID_NOT_ACT,
   DONE_SENTENCES,
   INTERRUPTED,
   KEYS_SENT,
+  MAY_HAVE_ACTED,
   NO_FOREGROUND,
   SENTENCES_VERSION,
 } from "./screen-driver-results";
@@ -92,8 +94,32 @@ test("a reply that does not say done is partly done, unclear, refused or failed"
   ).toBe("unclear");
   expect(came("browser_cdp", NO_TAB)).toBe("refused");
   expect(came("press_key", NO_FOREGROUND, true)).toBe("refused");
-  expect(came("press_key", INTERRUPTED, true)).toBe("failed");
   expect(came("press_key", FIRST_KEY, true)).toBe("failed");
+});
+
+const RETRIED = "background delivery was refused, and the foreground retry failed: ";
+for (const [file, sentences] of Object.entries(MAY_HAVE_ACTED)) {
+  for (const sentence of sentences) {
+    test(`an error after the step had begun is unclear: ${sentence} (${file})`, () => {
+      expect(came("click", sentence, true)).toBe("unclear");
+      expect(came("run_steps", sentence, true, { steps: [key] })).toBe("unclear");
+      for (const line of [sentence, `${RETRIED}${sentence}`, `${sentence} (reason: gone)`]) {
+        const text = broken(1, 2, `1. press_key ERROR (action): ${line}`);
+        expect(batch(text, [key, key], true), line).toEqual({
+          came: "unclear",
+          steps: [{ came: "unclear", said: line }],
+        });
+      }
+    });
+  }
+}
+
+test("an error before anything was sent is still failed, and refused when it says so", () => {
+  for (const sentence of DID_NOT_ACT) {
+    expect(came("click", sentence, true), sentence).toBe("failed");
+  }
+  expect(came("click", `${INTERRUPTED} Nothing was done.`, true)).toBe("refused");
+  expect(came("click", `the window "${INTERRUPTED}" is gone`, true)).toBe("failed");
 });
 
 test("a step that got no answer is unclear, also below Mahoraga's own words", () => {
@@ -212,10 +238,14 @@ test("a batch that broke off is partly done once a step went through", () => {
     came: "partly",
     steps: [
       { came: "done", said: FIRST_KEY },
-      { came: "failed", said: "input interrupted: borrowed focus expired" },
+      { came: "unclear", said: "input interrupted: borrowed focus expired" },
     ],
   });
-  expect(batch(broken(1, 30, `1. ${error}`), steps, true)?.came).toBe("failed");
+  expect(batch(broken(1, 30, `1. ${error}`), steps, true)?.came).toBe("unclear");
+  expect(batch(broken(2, 2, ok, `2. ${error}`), [key, key], true)?.came).toBe("partly");
+  const gone = "press_key ERROR (action): the window is gone";
+  expect(batch(broken(2, 30, ok, `2. ${gone}`), steps, true)?.came).toBe("partly");
+  expect(batch(broken(1, 30, `1. ${gone}`), steps, true)?.came).toBe("failed");
   expect(
     batch(broken(1, 2, `1. press_key ERROR (action): ${NO_FOREGROUND}`), [key, key], true)?.came,
   ).toBe("refused");
