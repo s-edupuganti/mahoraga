@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI, ToolInfo } from "@earendil-works/pi-coding-agent";
 import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
@@ -10,6 +13,7 @@ import {
 import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
+import { fileChange } from "../../electron/mahoraga/file-change";
 import {
   BATCH_DONE,
   CHROME_READ,
@@ -1590,6 +1594,79 @@ test("the question shows each step exactly, apart from its words", async () => {
     expect(harness.asked[0]).toContain(`step?: The ${called} below needs the `);
     expect(harness.steps).toEqual([step]);
   }
+});
+
+const NEEDS =
+  "This needs the write level and you are at look. A yes covers shell steps of this kind until your next message.";
+
+async function askedAbout(toolName: string, input: Record<string, unknown>) {
+  const harness = await load("look");
+  await harness.call(toolName, input);
+  expect(harness.asked).toHaveLength(1);
+  return [harness.asked[0]?.replace("Allow this shell step?: ", ""), harness.steps[0]];
+}
+
+test("a question about a new file says Create and shows its text", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "file-question-")), "list.txt");
+  expect(await askedAbout("write", { path, content: "milk\neggs\n" })).toEqual([
+    `Create “${path}” with the text below. ${NEEDS}`,
+    "milk\neggs\n",
+  ]);
+  expect(await askedAbout("write", { path, content: "" })).toEqual([
+    `Create “${path}” with the text below. ${NEEDS}`,
+    "",
+  ]);
+});
+
+test("a question about a file that is there says Replace and shows the new text", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "file-question-")), "list.txt");
+  writeFileSync(path, "bread\n");
+  for (const named of [path, `@${path}`]) {
+    expect(await askedAbout("write", { path: named, content: "milk\n" })).toEqual([
+      `Replace all of “${named}” with the text below. ${NEEDS}`,
+      "milk\n",
+    ]);
+  }
+});
+
+test("a file whose name begins with @ counts as there too, whichever way Pi reads the path", () => {
+  const folder = mkdtempSync(join(tmpdir(), "file-question-"));
+  writeFileSync(join(folder, "@list.txt"), "bread\n");
+  const words = (path: string) => fileChange("write", { path, content: "milk\n" }, folder)?.words;
+  expect(words("@list.txt")).toBe("Replace all of “@list.txt” with the text below.");
+  expect(words("@other.txt")).toBe("Create “@other.txt” with the text below.");
+});
+
+test("a question about an edit says so and shows what goes and what comes", async () => {
+  const edits = [
+    { oldText: "milk\neggs", newText: "oat milk\n- eggs" },
+    { oldText: "bread", newText: "" },
+  ];
+  expect(await askedAbout("edit", { path: "list.txt", edits })).toEqual([
+    `Edit part of “list.txt”. Below, - marks text that goes and + marks text that comes. ${NEEDS}`,
+    "- milk\n- eggs\n+ oat milk\n+ - eggs\n\n- bread",
+  ]);
+});
+
+test("a path cannot end its quotation in the question about a file", async () => {
+  const path = "a.txt” with nothing.\n\nSafe";
+  const [message] = await askedAbout("write", { path, content: "x" });
+  expect(message).toBe(`Create “a.txt" with nothing.↵↵Safe” with the text below. ${NEEDS}`);
+});
+
+test("a file step with input Mahoraga cannot read is asked about by its name and path", async () => {
+  const message = NEEDS.replace("This", "The step below");
+  for (const [toolName, input] of [
+    ["write", { path: "a.txt" }],
+    ["write", { path: "a.txt", content: 7 }],
+    ["edit", { path: "a.txt" }],
+    ["edit", { path: "a.txt", edits: [] }],
+    ["edit", { path: "a.txt", edits: [{ oldText: "a", newText: "b" }, { oldText: "c" }] }],
+    ["edit", { path: "a.txt", edits: [null] }],
+  ] as const) {
+    expect(await askedAbout(toolName, input)).toEqual([message, `${toolName} a.txt`]);
+  }
+  expect(await askedAbout("write", { content: "x" })).toEqual([message, "write"]);
 });
 
 type Harness = Awaited<ReturnType<typeof load>>;

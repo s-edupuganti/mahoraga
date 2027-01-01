@@ -6,6 +6,9 @@ export default defineConfig({
   testDir: resolve(__dirname, "tests"),
   // Demo specs record marketing videos on demand; keep them out of default/CI discovery.
   testIgnore: "**/demo/**",
+  // The built packages are plain JavaScript. Compiled again, workers that import one at the same
+  // moment can read a cache file that another has only begun to write, and then miss an export.
+  build: { external: ["**/packages/*/dist/**"] },
   timeout: 60_000,
   // CI runners are routinely 2-3x slower than dev machines; the default 5s
   // expect timeout flakes on UI convergence that is sub-second locally.

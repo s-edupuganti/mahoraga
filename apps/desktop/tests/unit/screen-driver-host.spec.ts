@@ -212,6 +212,36 @@ test("each start is a new generation, and listeners hear every change until they
   });
 });
 
+test("one thread failing to register the driver cannot hide its return from the others", async () => {
+  await withHelper(async (helperPath) => {
+    const { driver } = driverOf(helperPath);
+    driver.start();
+    driver.subscribe((state) => {
+      if (state.status === "ready") throw new Error("Server name taken by a private extension");
+    });
+    const seen: string[] = [];
+    driver.subscribe((state) => seen.push(state.status));
+    const logged: unknown[][] = [];
+    const report = console.error;
+    console.error = (...words: unknown[]) => logged.push(words);
+    try {
+      rmSync(helperPath);
+      await driver.check();
+      writeFileSync(helperPath, "");
+      expect(await driver.check()).toEqual(ALLOWED);
+      expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
+      await driver.check();
+      driver.stop();
+      driver.start();
+      expect(seen).toEqual(["not-installed", "ready", "stopped", "ready"]);
+      expect(logged).toHaveLength(2);
+      expect(logged.flat().map(String).join(" ")).not.toContain("private extension");
+    } finally {
+      console.error = report;
+    }
+  });
+});
+
 test("a packaged app uses only the helper inside itself, whatever the variable says", () => {
   const resourcesPath = join("/Applications", "Mahoraga.app", "Contents", "Resources");
   const inside = join(
