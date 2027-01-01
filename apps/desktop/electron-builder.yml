@@ -26,6 +26,11 @@ files:
 extraResources:
   - from: resources/icon.png
     to: icon.png
+  # "normal" or "test", for scripts. Only a test build can be worked from outside (#513).
+  - from: out/main/build-kind.txt
+    to: build-kind.txt
+
+beforePack: ./scripts/build-kind.mjs
 
 asar: true
 asarUnpack:

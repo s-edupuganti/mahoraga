@@ -1,34 +1,16 @@
-import { test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
   extractPackagedReleaseZipAppBundle,
-  launchDesktopByExecutable,
-  makeUserDataDir,
-  makeWorkspace,
   resolveAppBundleExecutable,
 } from "../helpers/electron-app";
-import { assertPackagedAppCanStartThread } from "./packaged-smoke-assertions";
+import { assertPackageWorksUntouched, endPackages } from "../helpers/finished-package";
 
-test("launches the packaged release zip app bundle from an extracted download path and starts a thread", async () => {
+test.afterEach(endPackages);
+
+test("the app from the release zip is the normal build, and Pi works in it", async () => {
   test.setTimeout(120_000);
-
-  const userDataDir = await makeUserDataDir("pi-gui-release-zip-user-data-");
-  const workspacePath = await makeWorkspace("release-zip-smoke-workspace");
-  const promptText = "Release zip smoke thread";
-  const appBundlePath = await extractPackagedReleaseZipAppBundle();
-  const expectedExecutablePath = await resolveAppBundleExecutable(appBundlePath);
-  const harness = await launchDesktopByExecutable(expectedExecutablePath, userDataDir, {
-    initialWorkspaces: [workspacePath],
-    testMode: "background",
-  });
-
-  try {
-    const window = await harness.firstWindow();
-    await assertPackagedAppCanStartThread(harness, window, {
-      expectedExecutablePath,
-      promptText,
-      workspacePath,
-    });
-  } finally {
-    await harness.close();
-  }
+  const { readBuildKind } = await import("../../scripts/build-kind.mjs");
+  const executable = await resolveAppBundleExecutable(await extractPackagedReleaseZipAppBundle());
+  expect(await readBuildKind(executable)).toBe("normal");
+  await assertPackageWorksUntouched(executable);
 });
