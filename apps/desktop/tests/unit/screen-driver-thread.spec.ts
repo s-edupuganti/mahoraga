@@ -7,6 +7,7 @@ import { expect, test } from "@playwright/test";
 import { NOTHING_KNOWN, type BuiltInPermissions } from "../../contracts/built-in-permissions";
 import { BUILT_IN_SCREEN_TOOLS, builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { screenRowWords } from "../../contracts/screen-words";
+import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { screenGuide } from "../../electron/mahoraga/screen-guide";
 import { FRONT_FIRST } from "../../electron/screen-driver/extension";
@@ -591,6 +592,19 @@ async function openGuidedThread() {
         return { content: [{ type: "text", text: "Started." }], details: {} };
       },
     });
+    pi.registerTool({
+      name: "script",
+      label: "Script",
+      description: "Runs steps",
+      parameters: { type: "object", properties: {} },
+      async execute(_callId, params, _signal, _onUpdate, ctx) {
+        const { steps } = params as { steps: readonly (readonly [string, object])[] };
+        for (const [tool, given] of steps) {
+          await ctx.executeTool(builtInScreenToolName(tool), { ...CALCULATOR, ...given });
+        }
+        return { content: [{ type: "text", text: "Script completed" }], details: {} };
+      },
+    });
     pi.on("context_with_system", ({ messages }) => {
       guides.push(getCurrentSystemMessage(messages)?.sections?.screen ?? undefined);
     });
@@ -655,4 +669,65 @@ test("the rows of a thread name the buttons that the driver left without a name"
   } finally {
     await opened.close();
   }
+});
+
+test("the steps of a script read the same after the thread is opened again", async () => {
+  const { transcriptFromMessages } =
+    await import("../../../../packages/pi-sdk-driver/dist/session-supervisor-utils.js");
+  const batch = ({ steps }: typeof CALCULATOR_CLEARED) =>
+    ["run_steps", { steps, observe: {} }] as const;
+  const script = (...steps: readonly (readonly [string, object])[]) =>
+    ["script", { steps }] as const;
+  writeFileSync(
+    join(folder, "replies"),
+    JSON.stringify([
+      [CALCULATOR_READ],
+      [
+        'Sent, effect not verified: performed AXPress on element [15] AXButton "" in window 102987 of pid 64873, in the background.',
+      ],
+      CALCULATOR_CLEARED.reply,
+      CALCULATOR_ADDED.reply,
+    ]),
+  );
+  await thread.close();
+  ({ opened: thread } = await openGuidedThread());
+  const live: (readonly [string | undefined, string | undefined])[] = [];
+  const inputs = new Map<string, unknown>();
+  thread.session.subscribe((event) => {
+    if (event.type === "tool_execution_start") inputs.set(event.toolCallId, event.args);
+    if (event.type !== "tool_execution_end" || event.parentToolCallId === undefined) return;
+    const row = {
+      toolName: event.toolName,
+      input: inputs.get(event.toolCallId),
+      status: event.isError ? ("error" as const) : ("success" as const),
+      output: event.result as unknown,
+    };
+    live.push([screenRowWords(row), undoMarkOf(row)]);
+  });
+  await thread.use(
+    "start_session",
+    ["get_window_state", CALCULATOR],
+    script(
+      ["click", { element_token: "s00000001:15" }],
+      batch(CALCULATOR_CLEARED),
+      batch(CALCULATOR_ADDED),
+    ),
+  );
+  writeFileSync(join(folder, "error"), "AXUIElementPerformAction(AXPress) returned -25202.");
+  await thread.use(script(["click", { element_token: "s00000003:15" }]));
+  expect(live.map(([words]) => words)).toEqual([
+    "Clicked the button “1”",
+    "Clicked the button “All Clear”",
+    "Clicked the button “1”; clicked the button “0”; clicked the button “Add”; clicked the button “2”; c…",
+    "Failed: click the button “1”",
+  ]);
+
+  await thread.close();
+  ({ opened: thread } = await openGuidedThread());
+  const reopened = transcriptFromMessages(thread.session.messages).flatMap((item) =>
+    item.kind === "tool" && item.parentCallId !== undefined
+      ? [[screenRowWords(item), undoMarkOf(item)]]
+      : [],
+  );
+  expect(reopened).toEqual(live);
 });

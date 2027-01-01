@@ -350,8 +350,10 @@ export function createMahoragaExtension(options: {
         ? [...said, ...notes.map((text) => ({ type: "text" as const, text }))]
         : event.content;
       let details = stepMode ? withScreenMode(event.details, stepMode) : undefined;
+      const elements = elementsOf.get(event.toolCallId);
+      elementsOf.delete(event.toolCallId);
       if (event.parentToolCallId !== undefined) {
-        const output = innerStepOutput({ ...event, content }, stepMode);
+        const output = innerStepOutput({ ...event, content }, stepMode, elements);
         if (output) innerOutputs.set(event.toolCallId, output);
       } else {
         const nestedOutputs = takeNestedOutputs(event.toolCallId, innerOutputs);
@@ -359,8 +361,6 @@ export function createMahoragaExtension(options: {
           details = { ...(details ?? (event.details as object | undefined)), nestedOutputs };
         }
       }
-      const elements = elementsOf.get(event.toolCallId);
-      elementsOf.delete(event.toolCallId);
       if (elements) {
         details = { ...(details ?? (event.details as object | undefined)), ...elements };
       }
