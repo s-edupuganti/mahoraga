@@ -279,6 +279,7 @@ export class DesktopAppStore {
   private readonly uiStateFilePath: string;
   private readonly scheduledTasksFilePath: string;
   private scheduledTasksWritable = false;
+  private runsAreStopped = false;
   private readonly attachmentStore: AttachmentStore;
   readonly newThreadDrafts: NewThreadDrafts;
   private readonly sessionState = new SessionStateMap();
@@ -619,6 +620,7 @@ export class DesktopAppStore {
       persistScheduledTasks: () => this.persistScheduledTasks(),
       rescheduleScheduledTasks: () => this.scheduleScheduledTasks(),
       canWriteScheduledTasks: () => this.scheduledTasksWritable,
+      runsAreStopped: () => this.runsAreStopped,
       emit: () => this.emit(),
       refreshState: (refreshOptions) => this.refreshState(refreshOptions),
       withError: (error) => this.withError(error),
@@ -840,6 +842,12 @@ export class DesktopAppStore {
   /** For quitting: what is on its way either reached its thread by now or is in its box again. */
   stopSending(): Promise<void> {
     return this.conversationOwner.stopSending();
+  }
+
+  /** For quitting, after that: ends every run as its Stop does, and keeps what was written. */
+  stopRuns(): Promise<void> {
+    this.runsAreStopped = true;
+    return this.driver.stopRuns();
   }
 
   async flushPersistence(): Promise<void> {

@@ -46,7 +46,7 @@ async function chooseWorker(window: Page) {
 
 for (const [scenario, handoff, parent, parentStatus, child, childStatus] of [
   ["refusal", "partly done", "Screen work not finished", "stopped", "Not done", "stopped"],
-  ["lost", "partly done", "Screen work not finished", "stopped", "Screen step", "failed"],
+  ["lost", "unclear", "Screen work", "unclear", "Screen step", "failed"],
   ["contradiction", "unclear", "Screen work", "unclear", "Screen step", "unclear"],
   ["acknowledged", "done", "Worked on the screen", "done", "Acted", "done"],
 ] as const) {

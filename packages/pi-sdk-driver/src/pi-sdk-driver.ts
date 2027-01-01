@@ -94,6 +94,10 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.stopSending();
   }
 
+  stopRuns(): Promise<void> {
+    return this.supervisor.stopRuns();
+  }
+
   holdQueuedMessage(
     sessionRef: SessionRef,
     messageId: string,
