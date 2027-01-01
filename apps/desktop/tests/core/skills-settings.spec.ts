@@ -190,11 +190,9 @@ test("skills and extensions empty states have no divider border between title an
     await window.getByRole("button", { name: "Skills", exact: true }).click();
     const surface = window.getByTestId("skills-surface");
     await expect(surface.locator(".resource-empty__title")).toHaveText("Open a folder first");
-    const bodyBorder = await surface.locator(".resource-empty__body").evaluate((element) => {
-      const style = window.getComputedStyle(element);
-      return { style: style.borderTopStyle, width: style.borderTopWidth };
-    });
-    expect(bodyBorder).toEqual({ style: "none", width: "0px" });
+    const body = surface.locator(".resource-empty__body");
+    await expect(body).toHaveCSS("border-top-style", "none");
+    await expect(body).toHaveCSS("border-top-width", "0px");
   } finally {
     await noFolderHarness.close();
   }
@@ -211,13 +209,9 @@ test("skills and extensions empty states have no divider border between title an
     const skillsSurface = window.getByTestId("skills-surface");
     await skillsSurface.getByLabel("Search skills").fill("zzzz-no-match");
     await expect(skillsSurface.locator(".resource-empty__title")).toHaveText("No skills match");
-    const skillsBorder = await skillsSurface
-      .locator(".resource-empty__body")
-      .evaluate((element) => {
-        const style = window.getComputedStyle(element);
-        return { style: style.borderTopStyle, width: style.borderTopWidth };
-      });
-    expect(skillsBorder).toEqual({ style: "none", width: "0px" });
+    const skillsBody = skillsSurface.locator(".resource-empty__body");
+    await expect(skillsBody).toHaveCSS("border-top-style", "none");
+    await expect(skillsBody).toHaveCSS("border-top-width", "0px");
 
     await skillsSurface.getByRole("tab", { name: /Extensions/ }).click();
     const extensionsSurface = window.getByTestId("extensions-surface");
@@ -225,13 +219,9 @@ test("skills and extensions empty states have no divider border between title an
     await expect(extensionsSurface.locator(".resource-empty__title")).toHaveText(
       "No extensions match",
     );
-    const extensionsBorder = await extensionsSurface
-      .locator(".resource-empty__body")
-      .evaluate((element) => {
-        const style = window.getComputedStyle(element);
-        return { style: style.borderTopStyle, width: style.borderTopWidth };
-      });
-    expect(extensionsBorder).toEqual({ style: "none", width: "0px" });
+    const extensionsBody = extensionsSurface.locator(".resource-empty__body");
+    await expect(extensionsBody).toHaveCSS("border-top-style", "none");
+    await expect(extensionsBody).toHaveCSS("border-top-width", "0px");
   } finally {
     await emptyHarness.close();
   }
