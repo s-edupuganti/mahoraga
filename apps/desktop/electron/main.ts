@@ -1,3 +1,4 @@
+import { isRemotelyControlled } from "./platform/remote-control";
 import {
   app,
   BrowserWindow,
@@ -1130,7 +1131,7 @@ app
           pushToWindows(desktopIpc.lostScreenChanged, lost),
         );
     if (!usesBuiltInScreen) screenCompanion.start();
-    const debugged = app.commandLine.hasSwitch("remote-debugging-port");
+    const debugged = isRemotelyControlled;
     const helperPath = builtInScreenHelperPath({
       packaged: app.isPackaged,
       automated: isAutomatedRun(process.env, debugged),

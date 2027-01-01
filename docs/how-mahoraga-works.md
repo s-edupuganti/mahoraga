@@ -40,6 +40,14 @@ Two rules keep this on the safe side:
 - **Unknown means more permission, not less.** A bash command counts as a read only if every part of it is on a short list of reading commands. An unknown tool counts as a write, and an unknown screen tool as Drive.
 - **Freefall's mode decides what a screen action is.** The same tool points in guide mode (where Freefall refuses clicks), acts in background mode, or drives the real mouse in drive mode. When a step may have changed the mode, it counts as unknown, so as Drive, until Freefall reports it again.
 
+### What the levels do not stop
+
+The levels keep an agent honest: every step it takes with its tools goes through this check. They are no wall against a program that runs as the same person. Such a program can change any file that person can, Mahoraga's own included.
+
+- **Mahoraga's own folder**, where the level is saved, is asked about every time. A step that names it asks at every level from Look to Drive, unless it is known to only read, and at Talk it is blocked. The check goes by the path in the step. It does not see one that a script puts together by itself.
+- **The level is saved in one place, on purpose.** Whatever can change that place can change a second one too. And after a crash or a restored backup the two could differ, and then lower someone's level for no reason they can see.
+- **The packaged app does not start while another program can control its window** (`electron/platform/remote-control.ts`). Started that way, its questions could be answered and its level changed from outside. Only a run from source and a [test build](../apps/desktop/README.md#test-builds) allow it.
+
 ## Freefall
 
 `freefall mcp` passes calls on to the running Freefall app. Without that app it would capture the screen itself, under Mahoraga's macOS permissions. So the tools are offered only while Freefall is connected. Some are left out when they could not work: see [which screen tools the agent is offered](chat-shell-and-screen.md#which-screen-tools-the-agent-is-offered).
