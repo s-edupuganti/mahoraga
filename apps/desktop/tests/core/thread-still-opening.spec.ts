@@ -29,8 +29,11 @@ export default async function slow(pi) {
 }
 `;
 
-/** The app after a restart, with a thread in view that is still opening. */
-async function opening(moment: "loading" | "starting") {
+/**
+ * The app after a restart, with a thread in view that is still opening. It was in view before the
+ * restart too, and has a picture in its box. Or it is clicked now.
+ */
+async function opening(moment: "loading" | "starting", how: "shown" | "clicked") {
   const asked = () => server.requests.filter(({ toolNames }) => toolNames.includes("bash")).length;
   const { launch, server, workspace } = await scriptedApp("still-opening", ({ toolNames }) =>
     toolNames.includes("bash") ? { text: `Answer ${asked()}.` } : { text: "Title" },
@@ -51,11 +54,12 @@ async function opening(moment: "loading" | "starting") {
   await send("First");
   await expect(transcript()).toContainText("Answer 1.");
   await expect(window.getByTestId("stop")).toHaveCount(0);
-  // The app has no window before the extensions of its first thread are loaded.
-  const isFirst = moment === "starting";
-  if (!isFirst) await selectSession(window, OTHER);
+  if (how === "clicked") await selectSession(window, OTHER);
+  else await pasteTinyPng(window, "sent.png", "composer");
+  const pictures = how === "clicked" ? 0 : 1;
+  await expect(window.locator(".composer-attachment")).toHaveCount(pictures);
   await app.close();
-  if (isFirst) await writeFile(file("hold.txt"), "");
+  if (how === "shown") await writeFile(file("hold.txt"), "");
   app = await start();
   window = await app.firstWindow();
   await expect(box()).toBeVisible();
@@ -63,7 +67,9 @@ async function opening(moment: "loading" | "starting") {
   await selectSession(window, SLOW);
   await expect.poll(() => existsSync(file("opening.txt"))).toBe(true);
   await expect(transcript()).toContainText("Answer 1.");
+  await expect(window.locator(".composer-attachment")).toHaveCount(pictures);
   return {
+    pictures,
     asked,
     send,
     box,
@@ -98,13 +104,11 @@ async function opening(moment: "loading" | "starting") {
 
 const ALL = ["First", "Answer 1", "Second", "Answer 2"];
 
-for (const isLeft of [false, true])
-  test(`an answer shows while its thread is still opening${isLeft ? ", also after going to another thread and back" : ""}`, async () => {
-    const thread = await opening("starting");
+for (const how of ["clicked", "shown"] as const)
+  test(`an answer shows while its thread is still opening${how === "shown" ? ", also after going to another thread and back" : ""}`, async () => {
+    const thread = await opening("starting", how);
     try {
-      await pasteTinyPng(thread.window(), "sent.png", "composer");
-      await expect(thread.window().locator(".composer-attachment")).toHaveCount(1);
-      if (isLeft) {
+      if (how === "shown") {
         await selectSession(thread.window(), OTHER);
         await selectSession(thread.window(), SLOW);
       }
@@ -126,7 +130,7 @@ for (const isLeft of [false, true])
       await thread.restart();
       await thread.shows(...ALL);
       const sent = thread.transcript().locator(".timeline-item--user").last();
-      await expect(sent.locator(".timeline-item__attachment")).toHaveCount(1);
+      await expect(sent.locator(".timeline-item__attachment")).toHaveCount(thread.pictures);
       await expect(thread.window().locator(".composer-attachment")).toHaveCount(0);
       expect(thread.asked()).toBe(2);
     } finally {
@@ -135,7 +139,7 @@ for (const isLeft of [false, true])
   });
 
 test("a message stands in a thread whose extensions are still loading, and is answered once", async () => {
-  const thread = await opening("loading");
+  const thread = await opening("loading", "clicked");
   try {
     await thread.send("Second");
     await thread.shows("First", "Answer 1", "Second");

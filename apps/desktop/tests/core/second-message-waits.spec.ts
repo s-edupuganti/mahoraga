@@ -1,3 +1,5 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
@@ -22,11 +24,14 @@ const holdsNews = `export default function (pi) {
 async function working() {
   let answer = () => {};
   const answered = new Promise<void>((resolve) => (answer = resolve));
-  const { launch, server, workspace } = await scriptedApp("second-waits", async ({ toolNames }) => {
-    if (!toolNames.includes("bash")) return { text: "Title" };
-    await answered;
-    return { text: "Hello." };
-  });
+  const { launch, server, workspace, userDataDir } = await scriptedApp(
+    "second-waits",
+    async ({ toolNames }) => {
+      if (!toolNames.includes("bash")) return { text: "Title" };
+      await answered;
+      return { text: "Hello." };
+    },
+  );
   await writeProjectExtension(workspace, "holds-news.ts", holdsNews);
   const app = await launch();
   const window = await app.firstWindow();
@@ -45,6 +50,17 @@ async function working() {
       (server.requests.filter(({ toolNames }) => toolNames.includes("bash")).at(-1)?.messages ?? [])
         .filter(({ role }) => role === "user")
         .map(({ content }) => content),
+    /** What is kept beside the threads. */
+    keeps: async () => {
+      const sessions = join(userDataDir, "agent", "sessions");
+      const files = await readdir(sessions, { recursive: true, withFileTypes: true });
+      const kept = files.filter((file) => file.isFile() && !file.name.endsWith(".jsonl"));
+      return (
+        await Promise.all(
+          kept.map(({ parentPath, name }) => readFile(join(parentPath, name), "utf8")),
+        )
+      ).join();
+    },
     asked: () => server.requests.filter(({ toolNames }) => toolNames.includes("bash")).length,
     /** Changes one of two that wait and deletes the other, and both is done. */
     changeAndDelete: async () => {
@@ -71,7 +87,7 @@ async function working() {
   };
 }
 
-/** Lets the list of threads be saved only once `letGo` is called, which each news waits for. */
+/** Lets the list of threads be read only once `letGo` is called, which each news waits for. */
 async function slowDisk({ electronApp }: DesktopHarness, isHeld: boolean) {
   await electronApp.evaluate((_, isHeld) => {
     const { promises } = process.getBuiltinModule("node:fs");
@@ -79,11 +95,11 @@ async function slowDisk({ electronApp }: DesktopHarness, isHeld: boolean) {
     const hooks = globalThis as Hooks;
     hooks.isHeld = isHeld;
     const released = new Promise<void>((resolve) => (hooks.letGo = resolve));
-    const { open } = promises;
-    promises.open = async (path, ...how) => {
-      if (hooks.isHeld && String(path).includes("catalogs.json")) await released;
-      return open(path, ...how);
-    };
+    const { readFile } = promises;
+    promises.readFile = (async (...args: Parameters<typeof readFile>) => {
+      if (hooks.isHeld && String(args[0]).endsWith("catalogs.json")) await released;
+      return readFile(...args);
+    }) as typeof readFile;
     syncBuiltinESMExports();
   }, isHeld);
   return () => electronApp.evaluate(() => (globalThis as Hooks).letGo?.());
@@ -149,6 +165,8 @@ test("a waiting message stays in sight when the start of the run is told late", 
     await expect(thread.window.getByTestId("stop")).toBeVisible();
     const told = await queues(thread.window);
     await thread.send("Second");
+    // It waits already, and the window was not told of that yet.
+    await expect.poll(thread.keeps).toContain("Second");
     await letGo();
     await thread.changeAndDelete();
     thread.answer();
