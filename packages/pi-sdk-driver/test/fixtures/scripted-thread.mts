@@ -184,7 +184,7 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
       if (event.type === "hostUiRequest" && event.request.kind === "notify")
         notices.push(event.request.message);
     });
-  listen();
+  let stopListening = listen();
   return {
     asked,
     send,
@@ -201,10 +201,12 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
         // Nobody holds the thread for a process that is gone.
         await rm(`${await driver.getSessionFilePath(ref)}.lease`);
       }
+      // An app that is gone tells nothing any more, but here it goes on beside the new one.
+      stopListening();
       snapshot = undefined;
       driver = start();
       await driver.openSession(ref);
-      listen();
+      stopListening = listen();
     },
     /** Lets nobody save the next message of a person, once. */
     refuseNextMessage: () => {
