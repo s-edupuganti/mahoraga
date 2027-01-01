@@ -82,6 +82,7 @@ interface DesktopCommandsInput {
   readonly selectedToolId: string | null;
   readonly extensionViews: readonly DesktopExtensionViewInfo[];
   readonly openNewThread: (rootWorkspaceId?: string) => void;
+  readonly focusComposer: () => void;
   readonly openSettings: (workspaceId?: string, section?: SettingsSection) => void;
   readonly openSkills: (workspaceId?: string) => void;
   readonly openExtensions: (workspaceId?: string) => void;
@@ -135,8 +136,11 @@ export function useDesktopCommands(input: DesktopCommandsInput) {
   const openNewThread = () => input.openNewThread(selectedRootWorkspaceId);
   const toggleWorkbenchTool = (kind: BuiltinToolKind) => {
     if (!sidePanelAvailable) return;
-    if (sidePanelVisible && selectedToolId === kind) workbench.setVisibility("hidden");
-    else workbench.openTool({ kind });
+    if (sidePanelVisible && selectedToolId === kind) {
+      workbench.setVisibility("hidden");
+      // The keyboard was in the tool, and what is typed next is a message.
+      input.focusComposer();
+    } else workbench.openTool({ kind });
   };
   const toggleSidePanel = () => {
     if (sidePanelAvailable) workbench.toggleVisibility();

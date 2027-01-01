@@ -1,5 +1,5 @@
 import type { RuntimeModelRecord, RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
-import { useTranslation } from "../../i18n";
+import { useTranslation, type Translate } from "../../i18n";
 import { buildModelOptions } from "./composer-commands";
 
 export interface RefusedModel {
@@ -23,29 +23,31 @@ export function findRefusedModel(
   return { model, replacement: usable ? find(defaultProvider, defaultModelId) : undefined };
 }
 
-export function ModelRefusedNotice({
-  refused: { model, replacement },
-  canResend,
-  onSwitch,
-}: {
-  readonly refused: RefusedModel;
-  readonly canResend: boolean;
-  readonly onSwitch: (provider: string, modelId: string) => void;
-}) {
-  const { t } = useTranslation();
+/** Which model the provider does not let this key or sign-in use. */
+export function refusedSentence(t: Translate, { model, replacement }: RefusedModel): string {
   const sentence =
     model.authType !== "oauth"
       ? "modelRefused.apiKey"
       : model.providerId === "openai"
         ? "modelRefused.chatGptSignIn"
         : "modelRefused.signIn";
+  const words = t(sentence, { provider: model.providerName, model: model.label });
+  return replacement ? words : `${words} ${t("modelRefused.pickAnother")}`;
+}
+
+export function ModelRefusedNotice({
+  refused,
+  onSwitch,
+}: {
+  readonly refused: RefusedModel;
+  readonly onSwitch: (provider: string, modelId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { replacement } = refused;
   return (
     <div className="model-onboarding-notice" data-testid="model-refused-notice" role="alert">
       <div className="model-onboarding-notice__body">
-        <span className="model-onboarding-notice__description">
-          {t(sentence, { provider: model.providerName, model: model.label })}
-          {replacement ? null : ` ${t("modelRefused.pickAnother")}`}
-        </span>
+        <span className="model-onboarding-notice__description">{refusedSentence(t, refused)}</span>
       </div>
       {replacement ? (
         <button
@@ -53,9 +55,7 @@ export function ModelRefusedNotice({
           type="button"
           onClick={() => onSwitch(replacement.providerId, replacement.modelId)}
         >
-          {t(canResend ? "modelRefused.switchAndResend" : "modelRefused.switch", {
-            model: replacement.label,
-          })}
+          {t("modelRefused.switch", { model: replacement.label })}
         </button>
       ) : null}
     </div>

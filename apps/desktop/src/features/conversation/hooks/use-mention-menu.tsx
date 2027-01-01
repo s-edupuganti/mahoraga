@@ -159,16 +159,16 @@ export function useMentionMenu({
       const before = draft.slice(0, match.atIndex);
       const afterCursor = draft.slice(match.atIndex + 1 + match.query.length);
       const inserted = `@${option.insertText} `;
-      const newDraft = `${before}${inserted}${afterCursor}`;
-      setComposerDraft(newDraft);
+      const textarea = composerRef.current;
+      if (textarea?.value === draft) {
+        // As if it were typed, so undo takes it back and still reaches what was typed before it.
+        textarea.focus();
+        textarea.setSelectionRange(before.length, draft.length - afterCursor.length);
+        document.execCommand("insertText", false, inserted);
+      } else {
+        setComposerDraft(`${before}${inserted}${afterCursor}`);
+      }
       setSuppressed(true);
-      requestAnimationFrame(() => {
-        const textarea = composerRef.current;
-        if (textarea) {
-          const newPos = before.length + inserted.length;
-          textarea.setSelectionRange(newPos, newPos);
-        }
-      });
     },
     [composerRef, setComposerDraft],
   );

@@ -44,6 +44,7 @@ interface UseSessionComposerParams {
   readonly flushComposerDraft: () => void;
   readonly composerRef: MutableRefObject<HTMLTextAreaElement | null>;
   readonly requiresModelSelection: boolean;
+  readonly jumpToLatest: () => void;
   readonly openTreeModal: () => void;
   readonly handleMentionKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly handleSlashKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
@@ -69,6 +70,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     flushComposerDraft,
     composerRef,
     requiresModelSelection,
+    jumpToLatest,
     openTreeModal,
     handleMentionKeyDown,
     handleSlashKeyDown,
@@ -114,6 +116,10 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     );
   };
 
+  // Counted, as a picture can be sent without a word: then the text in the box stays the same.
+  const [sentCount, setSentCount] = useState(0);
+  const boxMessage = `${snapshot?.editingQueuedMessageId ?? ""}:${sentCount}`;
+
   // The waiting message whose change was just sent. What is sent before the answer is a new one.
   const changedMessageIdRef = useRef<string | undefined>(undefined);
 
@@ -126,11 +132,6 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       composerDraft.trim().length > 0 ||
       composerAttachments.length > 0 ||
       annotations.list.length > 0;
-    if (selectedSession.status === "running" && !hasComposerInput) {
-      stopCurrentRun();
-      return;
-    }
-
     if (!hasComposerInput) {
       return;
     }
@@ -162,6 +163,9 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       ? formatAnnotatedPrompt(sentAnnotations.taken, previousDraft)
       : previousDraft;
     setComposerDraft("");
+    setSentCount((count) => count + 1);
+    // Who sends wants to see it arrive, also when they have read further up.
+    jumpToLatest();
     if (text !== previousDraft) {
       // If it comes back, its annotations do so as such, and not as a part of the text.
       sentAsRef.current.set(text, () => {
@@ -430,6 +434,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   return {
+    boxMessage,
     composerAttachments,
     submitComposerDraft,
     stopTarget,

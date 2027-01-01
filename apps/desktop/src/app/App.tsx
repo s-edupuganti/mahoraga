@@ -13,12 +13,14 @@ import { updateSnapshot, useDesktopAppState } from "./desktop-app-state";
 import { CrashNotice, DesktopStartupSurface, toStartupSurfaceState } from "./desktop-recovery";
 import { buildFileWorkbenchContexts } from "./file-workbench-contexts";
 import { canTogglePrimarySidebar } from "./app-shell-utils";
+import { sessionModelCommands } from "./session-model-commands";
 import { useDesktopCommands } from "./use-desktop-commands";
 import { useTimelineViewport } from "../features/conversation/hooks/use-timeline-viewport";
 import { useTimelineRows } from "../features/conversation/hooks/use-timeline-rows";
 import { useTurnChanges } from "../features/conversation/hooks/use-turn-changes";
-import { restoreTopmostDialogFocus } from "../ui/dialog-focus";
+import { focusUnderWindows, restoreTopmostDialogFocus } from "../ui/dialog-focus";
 import { ComposerPanel } from "../features/conversation/composer-panel";
+import { failedTurn, ModelFailureHelp } from "../features/conversation/model-failure";
 import { DiffPanel } from "../features/workbench/diff-panel";
 import type { DiffPanelFileRequest } from "../features/workbench/diff-panel-types";
 import { SchemaSkewNotice } from "../features/conversation/schema-skew-notice";
@@ -41,7 +43,10 @@ import type { WorkspaceFileLine } from "../features/conversation/workspace-file-
 import { buildModelOptions } from "../features/conversation/composer-commands";
 import { getDesktopShortcutLabel } from "../../contracts/ipc";
 import { CommandPaletteSurface } from "../features/command-palette/command-palette-surface";
-import { deriveModelOnboardingState } from "../features/settings/model-onboarding";
+import {
+  deriveModelOnboardingState,
+  type ModelOnboardingSettingsSection,
+} from "../features/settings/model-onboarding";
 import type { SettingsSection } from "../features/settings/settings-view";
 import { useSecondaryView } from "./use-secondary-view";
 import { SecondarySurfaces } from "./secondary-surfaces";
@@ -208,7 +213,6 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     modelId: resolvedSessionModelId,
   });
   const queuedComposerMessages = snapshot?.queuedComposerMessages ?? [];
-  const editingQueuedMessageId = snapshot?.editingQueuedMessageId;
   const selectedSessionKey =
     selectedWorkspace && selectedSession ? `${selectedWorkspace.id}:${selectedSession.id}` : "";
   const workbenchTarget = useMemo(
@@ -382,14 +386,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
       selectThreadRef.current({ workspaceId: entry.workspaceId, sessionId: entry.session.id }),
   });
   const threadShortcutOrderRef = useRef<readonly ThreadListEntry[] | null>(null);
-  const focusComposer = () => {
-    window.requestAnimationFrame(() => {
-      if (restoreTopmostDialogFocus()) {
-        return;
-      }
-      composerRef.current?.focus();
-    });
-  };
+  const focusComposer = () => focusUnderWindows(composerRef);
   const handleViewFileInDiff = useCallback((path: string) => {
     const workspace = selectedWorkspaceRef.current;
     if (!workspace) return;
@@ -584,6 +581,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
   const {
     composerAttachments,
     submitComposerDraft,
+    boxMessage,
     stopTarget,
     stopCurrentRun,
     handlePickAttachments,
@@ -609,6 +607,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     flushComposerDraft,
     composerRef,
     requiresModelSelection: selectedSessionModelOnboarding.requiresModelSelection,
+    jumpToLatest: viewport.jumpToLatest,
     openTreeModal,
     handleMentionKeyDown: mentionMenu.handleMentionKeyDown,
     handleSlashKeyDown: slashMenu.handleSlashKeyDown,
@@ -730,6 +729,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     selectedToolId,
     extensionViews: extensionViews.views,
     openNewThread: newThread.openSurface,
+    focusComposer,
     openSettings,
     openSkills,
     openExtensions,
@@ -784,36 +784,15 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
   ]
     .filter(Boolean)
     .join(" ");
-  const handleSetSessionModel = (provider: string, modelId: string, resend = false) => {
-    if (!selectedWorkspace || !selectedSession) {
-      return;
-    }
-    void updateSnapshot(setSnapshot, () =>
-      api[resend ? "resendWithModel" : "setSessionModel"](
-        selectedWorkspace.id,
-        selectedSession.id,
-        provider,
-        modelId,
-      ),
-    ).catch((error: unknown) => {
-      console.error("[renderer] updateSnapshot failed", error);
-    });
-  };
-
-  const handleSetSessionThinking = (level: string) => {
-    if (!selectedWorkspace || !selectedSession) {
-      return;
-    }
-    void updateSnapshot(setSnapshot, () =>
-      api.setSessionThinkingLevel(
-        selectedWorkspace.id,
-        selectedSession.id,
-        level as NonNullable<RuntimeSnapshot["settings"]["defaultThinkingLevel"]>,
-      ),
-    ).catch((error: unknown) => {
-      console.error("[renderer] updateSnapshot failed", error);
-    });
-  };
+  const sessionModel = sessionModelCommands(
+    api,
+    setSnapshot,
+    selectedWorkspace?.id,
+    selectedSession?.id,
+  );
+  const failed = selectedSessionRunning ? undefined : failedTurn(pins.timeline);
+  const openSessionSettings = (section: ModelOnboardingSettingsSection) =>
+    openSettings(selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id, section);
 
   const handleTrySkill = (command: string) => {
     void updateSnapshot(setSnapshot, () => api.setActiveView("threads")).catch((error: unknown) => {
@@ -922,7 +901,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               console.error("[renderer] open file from palette failed", error);
             });
         }}
-        onSelectModel={handleSetSessionModel}
+        onSelectModel={sessionModel.setModel}
       />
     ) : null;
 
@@ -1071,6 +1050,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 runtime={newThread.runtime}
                 environment={newThread.environment}
                 prompt={newThread.prompt}
+                boxMessage={newThread.message}
                 attachments={newThread.attachments}
                 lastError={newThread.composerError}
                 provider={newThread.resolvedProvider}
@@ -1133,7 +1113,15 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
           ) : selectedWorkspace && selectedSession ? (
             <>
               <section className="canvas canvas--thread">
-                <div className="conversation conversation--thread">
+                <ModelFailureHelp
+                  className="conversation conversation--thread"
+                  turn={failed}
+                  runtime={selectedModelRuntime}
+                  provider={resolvedSessionProvider}
+                  modelId={resolvedSessionModelId}
+                  onSetModel={sessionModel.setModel}
+                  onOpenProviders={() => openSessionSettings("providers")}
+                >
                   {showSchemaSkewNotice ? (
                     <SchemaSkewNotice
                       onDismiss={() => dismissSchemaSkewNotice(selectedSessionKey)}
@@ -1162,7 +1150,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                     annotations={transcriptAnnotations}
                     platform={api?.platform ?? "linux"}
                   />
-                </div>
+                </ModelFailureHelp>
               </section>
               {scheduledBinding ? (
                 <ScheduledTaskChip
@@ -1180,8 +1168,9 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 attachments={composerAttachments}
                 waitingAttachments={snapshot.waitingAttachments}
                 queuedMessages={queuedComposerMessages}
-                editingQueuedMessageId={editingQueuedMessageId}
+                editingQueuedMessageId={snapshot.editingQueuedMessageId}
                 composerDraft={composerDraft}
+                boxMessage={boxMessage}
                 composerRef={composerRef}
                 runtime={selectedModelRuntime}
                 usage={
@@ -1209,19 +1198,18 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 onSelectSlashOption={(option) => {
                   slashMenu.applySlashOptionSelection(option);
                 }}
-                onSetModel={handleSetSessionModel}
-                onSetThinking={handleSetSessionThinking}
+                onSetModel={sessionModel.setModel}
+                onSetThinking={sessionModel.setThinking}
                 modelOnboarding={selectedSessionModelOnboarding}
                 levelState={snapshot}
-                onOpenSettings={(section) =>
-                  openSettings(selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id, section)
-                }
+                onOpenSettings={openSessionSettings}
                 onSubmit={submitComposerDraft}
                 onStop={stopCurrentRun}
                 stopTarget={stopTarget}
                 onStopShown={api?.setShownStop}
                 selectedSession={selectedSession}
                 lastError={snapshot.lastError}
+                refusalTold={failed?.reason === "modelMissing"}
                 selectedSlashCommand={
                   slashMenu.activeSlashOptionCommand ?? slashMenu.selectedSlashCommand
                 }

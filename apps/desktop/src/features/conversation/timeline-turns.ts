@@ -1,3 +1,4 @@
+import { isModelFailureReason } from "@pi-gui/session-driver";
 import type { TurnChangeSummary } from "../../../contracts/review";
 import type {
   DisplayTimelineItem,
@@ -66,6 +67,8 @@ export function buildDisplayTimelineItems(
 
     let endMs: number | null = null;
     let finalReplyIndex: number | null = null;
+    let hasWork = false;
+    let hasFailed = false;
     for (let index = start + 1; index < end; index += 1) {
       const item = transcript[index];
       if (!item) {
@@ -74,6 +77,8 @@ export function buildDisplayTimelineItems(
       if (item.kind === "message" && item.role === "assistant") {
         finalReplyIndex = index;
       }
+      hasWork ||= item.kind === "message" || item.kind === "tool";
+      hasFailed ||= item.kind === "activity" && isModelFailureReason(item.detail);
       // An extension can post into the thread long after the run settled, and a keyed card
       // carries its latest write's time; a message steered into the run is already covered
       // by the reply that follows it.
@@ -86,6 +91,10 @@ export function buildDisplayTimelineItems(
       }
     }
 
+    // Waiting for an answer that never came is no work.
+    if (hasFailed && !hasWork) {
+      continue;
+    }
     if (endMs == null || endMs - startMs < MIN_WORKED_DURATION_MS) {
       continue;
     }

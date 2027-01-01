@@ -556,6 +556,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     ],
   );
 
+  const message = draft.message();
   const blank = isBlank(page);
   useEffect(() => {
     // What is written stays with its folder, also when that one is gone. A kept message may have
@@ -623,6 +624,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       folderGone,
       environment: offeredEnvironment,
       prompt,
+      message,
       attachments,
       composerError,
       resolvedProvider,
@@ -657,6 +659,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       folderGone,
       offeredEnvironment,
       prompt,
+      message,
       attachments,
       composerError,
       resolvedProvider,

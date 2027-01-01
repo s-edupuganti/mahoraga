@@ -1095,6 +1095,20 @@
   gap: 8px;
 }
 
+/* Above the button: below it the window ends. */
+.composer__stop .composer__stop-tooltip {
+  top: auto;
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: auto;
+  transform: translateY(2px);
+}
+
+.composer__stop:hover .composer__stop-tooltip,
+.composer__stop:focus-within .composer__stop-tooltip {
+  transform: none;
+}
+
 .composer__attach {
   width: 32px;
   height: 32px;

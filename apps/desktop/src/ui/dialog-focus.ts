@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, RefObject } from "react";
 
 export const APP_WINDOW = "[aria-modal='true']";
 /** The windows of the app that a question waits under, such as the command window: see `useWaits`. */
@@ -39,6 +39,13 @@ export function trapDialogFocus(
     event.preventDefault();
     first?.focus();
   }
+}
+
+/** Gives `box` the keyboard with the next frame, unless a window of the app lies over it. */
+export function focusUnderWindows(box: RefObject<HTMLElement | null>): void {
+  requestAnimationFrame(() => {
+    if (!restoreTopmostDialogFocus()) box.current?.focus();
+  });
 }
 
 export function restoreTopmostDialogFocus(): boolean {

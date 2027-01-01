@@ -9,6 +9,8 @@ import type {
 import { MessageSentError } from "@pi-gui/session-driver";
 import { endHere, goTo } from "./session-place.js";
 import { takeNameBack } from "./session-queue-file.js";
+import { failureId, plainSendError } from "./model-failure.js";
+import { newestReplyEntryId } from "./session-supervisor-utils.js";
 
 /** Where a thread ended when its model was asked last, if that was since a message was started. */
 const asked = new WeakMap<object, string | null>();
@@ -30,13 +32,14 @@ export const sentMessageExtension: ExtensionFactory = (pi) => {
 export async function sendOnce(
   session: AgentSession,
   text: string,
-  options: PromptOptions,
+  { again, ...options }: PromptOptions & { readonly again?: string | undefined },
   onStarted: () => void,
   onTakenBack: (message: object) => void = () => undefined,
 ): Promise<void> {
   const { sessionManager } = session;
   let started: { readonly after: string | null } | undefined;
   let failure: { readonly error: unknown } | undefined;
+  const before = again === undefined ? undefined : await leaveUnanswered(session, again);
   try {
     await session.prompt(text, {
       ...options,
@@ -73,7 +76,55 @@ export async function sendOnce(
         error: new Error(errorMessage ?? "The message could not be saved, so it was not sent."),
       };
   }
-  if (failure) throw isSent ? new MessageSentError(failure.error) : failure.error;
+  if (before !== undefined && !isSent) {
+    goTo(sessionManager, before);
+    session.agent.state.messages = sessionManager.buildSessionProjection().messages;
+    endHere(sessionManager);
+  }
+  if (failure) {
+    throw isSent
+      ? new MessageSentError(failure.error)
+      : plainSendError(failure.error, session.modelRuntime);
+  }
+}
+
+/**
+ * The message that got this failure, if the thread as Pi has it still ends with that. It does not
+ * with a newer message, on another branch, or once more than failed replies came after the message.
+ */
+export function unansweredMessage(manager: SessionManager, failure: string): string | undefined {
+  const branch = manager.getBranch();
+  const at = branch
+    .map((entry) => entry.type === "message" && entry.message.role === "user")
+    .lastIndexOf(true);
+  const since = branch.slice(at + 1);
+  const reply = newestReplyEntryId(since);
+  const isUnanswered =
+    reply !== undefined &&
+    failureId(reply) === failure &&
+    since.every(
+      (entry) =>
+        entry.type !== "compaction" &&
+        (entry.type !== "message" ||
+          (entry.message.role === "assistant" && entry.message.stopReason === "error") ||
+          entry.message.role === "system"),
+    );
+  return isUnanswered ? branch[at]?.id : undefined;
+}
+
+/**
+ * Goes back to right before the message that got this failure, so that the same one can take its
+ * place, and answers where the thread ended. Throws if the thread ends in any other way: no answer
+ * and no step is left behind, and the model never gets the message twice. What is left stays in the
+ * file, as with any other branch.
+ */
+async function leaveUnanswered(session: AgentSession, failure: string): Promise<string> {
+  const end = session.sessionManager.getLeafId();
+  const message = unansweredMessage(session.sessionManager, failure);
+  if (!end || !message || (await session.navigateTree(message)).cancelled) {
+    throw new Error("This message cannot be sent again in its place. Write it once more.");
+  }
+  return end;
 }
 
 /** Pi keeps a message that it could not save, and would send it along with the next one. */
