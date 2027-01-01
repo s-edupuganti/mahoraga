@@ -189,7 +189,7 @@ async function ask(call?: { readonly tool: string; readonly args: Record<string,
       .poll(() => session.getActiveToolNames().filter((name) => builtInScreenTool(name)).length)
       .toBeGreaterThan(0);
     await session.prompt("Look.");
-    const result = session.messages.findLast((message) => message.role === "toolResult");
+    const result = session.messages.filter((message) => message.role === "toolResult").at(-1);
     const text = result?.content.find((part) => part.type === "text")?.text ?? "";
     return { offered: requests.at(-1) ?? [], text, isError: result?.isError };
   } finally {
