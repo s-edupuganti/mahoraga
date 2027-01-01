@@ -129,6 +129,31 @@ await test("the next message does not wait until everything before it was told",
   assert.deepEqual(await thread.listed(), ["idle"]);
 });
 
+await test("a message that waits is not told to be gone by news from before it was added", async (t) => {
+  const thread = await setUp(t);
+  const [working, telling] = [pause(t), pause(t)];
+  const told: string[] = [];
+  let news = 0;
+  thread.hear(async (event) => {
+    if (event.type !== "sessionUpdated") return;
+    told.push((event.snapshot.queuedMessages ?? []).map(({ text }) => text).join());
+    // The first is from before the run, the second from the driver itself, and then Pi begins.
+    if (++news === 3) await telling.here();
+  });
+  thread.whenAsked(working.here);
+  const sent = thread.send("one");
+  await Promise.all([working.arrived, telling.arrived]);
+  await thread.queue("two", { id: "a" });
+  await thread.queue("three", { id: "b" });
+  assert.equal(await thread.remove("b"), true);
+  telling.release();
+  working.release();
+  await sent;
+  await until(() => thread.asked.length === 2 && thread.snapshot()?.status === "idle");
+  const changes = told.filter((each, index) => each !== told[index - 1]);
+  assert.deepEqual(changes, ["", "two", "two,three", "two", ""]);
+});
+
 await test("a thread that is closed while its last steps wait is told of them first", async (t) => {
   const thread = await slowToTell(t);
   await thread.send("one");
