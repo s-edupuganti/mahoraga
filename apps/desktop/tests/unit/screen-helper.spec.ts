@@ -31,9 +31,9 @@ import {
 /**
  * The real helper beside a stand-in for the driver, started by a stand-in for Mahoraga: Electron's
  * main program as `Mahoraga.app`, running as plain Node and signed ad hoc, as `package:dir` signs.
- * Nothing here may send the words `control` or `screen`: taken, they make macOS ask the person. The
- * helper is built with a stand-in for the mouse and the keyboard: it reads `held` in the home folder
- * and writes `let-go` there. Every home folder is the test's own, and nothing runs in a folder of the
+ * Nothing here may send the word `control`: taken, it makes macOS ask the person. The helper is built
+ * with a stand-in for the mouse, the keyboard and the question for screen recording: it reads `held`
+ * and `listed` in the home folder and writes `let-go` and `asked` there. Every home folder is the test's own, and nothing runs in a folder of the
  * person's: the helper answers for itself, so macOS would ask whether it may look into Documents.
  */
 test.skip(process.platform !== "darwin", "the screen helper is a macOS program");
@@ -366,6 +366,50 @@ test("setup reads the permissions through the same check, and learns why it is r
   });
 });
 
+test("the page with the list opens once macOS has listed Mahoraga, or after a limit", () => {
+  const asker = bundle(
+    "ask.cjs",
+    `
+      import { existsSync, rmSync, writeFileSync } from "node:fs";
+      import { createHelperPermissions } from "./electron/screen-driver/permissions";
+      const at = (name) => process.env.HOME + "/" + name;
+      const until = async (reached) => {
+        while (!reached()) await new Promise((resolve) => setTimeout(resolve, 10));
+      };
+      const ask = async (name) => {
+        const order = [];
+        const asking = createHelperPermissions({
+          helperPath: ${JSON.stringify(helper)},
+          openExternal: async () => void order.push("opened"),
+          onProblem: (problem) => order.push(problem),
+          timeoutMs: 90_000,
+        }).askFor("screenRecording");
+        await until(() => existsSync(at("asked")));
+        order.push("asked");
+        if (name === "listed") {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          order.push("listed");
+          writeFileSync(at("listed"), "");
+        }
+        await asking;
+        for (const file of ["asked", "listed"]) rmSync(at(file), { force: true });
+        return order;
+      };
+      const run = async () => {
+        const listed = await ask("listed");
+        writeFileSync(at("never-listed"), "");
+        console.log(JSON.stringify({ listed, never: await ask("never") }));
+      };
+      run().then(() => process.exit(0));
+    `,
+  );
+  const at = realpathSync(mkdtempSync(join(folder, "ask-")));
+  expect(JSON.parse(runAsNode(program(app, "Mahoraga"), [asker], { HOME: at }))).toEqual({
+    listed: ["asked", "listed", "opened"],
+    never: ["asked", "opened"],
+  });
+});
+
 test("a cancelled step ends driver and helper in the middle of it, however much waits for them", async () => {
   await whileItWorks({ detached: true }, async ({ at, mahoraga, say, heard }) => {
     // The same word in what is typed is no cancel.
@@ -507,7 +551,8 @@ test("what the driver pressed is let go of once it was ended in the middle of a 
   }
 });
 
-test("a browser that the driver opened for itself ends with it, and the person's own does not", async () => {
+for (const way of ["is ended", "crashes"]) {
+  test(`when the driver ${way}, a browser that it opened for itself ends too, and the person's own does not`, async () => {
   await whileItWorks({ detached: true }, async ({ at, say, heard }) => {
     const pids = () => browsers(at).map((line) => line.split(" ").map(Number));
     // Not the driver's, in everything else the same on purpose. An app that the driver has macOS
@@ -529,8 +574,11 @@ test("a browser that the driver opened for itself ends with it, and the person's
       const drivers = pids().slice(1).flat();
       expect(drivers.every(runs)).toBe(true);
 
+      const [driver = 0, helperPid = 0] = driversStarted(at)[0] ?? [];
+      expect(Math.min(driver, helperPid)).toBeGreaterThan(1);
+      if (way === "crashes") process.kill(driver, "SIGKILL");
       // As Pi ends a helper that takes its time: everything in its group.
-      process.kill(-driversStarted(at)[0]![1]!, "SIGTERM");
+      else process.kill(-helperPid, "SIGTERM");
       await bothEnd(at);
       await expect.poll(() => drivers.filter(runs), { timeout: 20_000 }).toEqual([]);
       expect(persons.map(runs)).toEqual([true, true]);
@@ -539,6 +587,24 @@ test("a browser that the driver opened for itself ends with it, and the person's
       );
     } finally {
       for (const pid of pids().flat().filter(runs)) process.kill(pid, "SIGKILL");
+    }
+  });
+  });
+}
+
+test("a driver that ends in order has seen to its browser itself, and the helper leaves that alone", async () => {
+  await whileItWorks({ detached: true }, async ({ at, mahoraga, say, heard }) => {
+    say(call(1, "browser_prepare", "", [browser(at, THROWAWAY)]));
+    await expect.poll(() => browsers(at), { timeout: 20_000 }).toHaveLength(1);
+    await expect.poll(heard, { timeout: 20_000 }).toContain("browser_prepare is done");
+    const left = browsers(at).join(" ").split(" ").map(Number);
+    try {
+      mahoraga.stdin?.end();
+      await bothEnd(at);
+      expect(left.every(runs)).toBe(true);
+      expect(readdirSync(profiles(at))).toEqual([THROWAWAY]);
+    } finally {
+      for (const pid of left.filter(runs)) process.kill(pid, "SIGKILL");
     }
   });
 });
