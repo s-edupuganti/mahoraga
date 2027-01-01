@@ -108,6 +108,11 @@
   backdrop-filter: blur(8px);
 }
 
+/* As for the other windows that wait: a question comes in front of it. */
+.scheduled-editor-backdrop:has(> [data-waits="true"]) {
+  z-index: 41;
+}
+
 .scheduled-editor {
   width: min(420px, 100%);
   height: 100%;

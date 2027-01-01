@@ -4,7 +4,6 @@ import {
   getSelectedSession,
   getSelectedWorkspace,
   type AppView,
-  type CreateScheduledTaskInput,
 } from "../../contracts/desktop-state";
 import {
   nonCompletedBindingForSession,
@@ -66,10 +65,9 @@ import { Topbar } from "./topbar";
 import { TerminalPanel } from "../features/workbench/terminal-panel";
 import { ConversationTimeline } from "../features/conversation/conversation-timeline";
 import { ScheduledTasksView } from "../features/scheduled-tasks/scheduled-tasks-view";
-import {
-  ScheduledTaskEditor,
-  type ScheduledEditorState,
-} from "../features/scheduled-tasks/scheduled-task-editor";
+import { ScheduledTaskEditor } from "../features/scheduled-tasks/scheduled-task-editor";
+import { useScheduledTaskEditor } from "../features/scheduled-tasks/use-scheduled-task-editor";
+import { ExtensionNotices } from "../features/extensions/extension-notices";
 import { ScheduledTaskChip } from "../features/scheduled-tasks/scheduled-task-chip";
 import { useSlashMenu } from "../features/conversation/hooks/use-slash-menu";
 import { useMentionMenu } from "../features/conversation/hooks/use-mention-menu";
@@ -120,7 +118,6 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     readonly sessionKey: string;
     readonly request: DiffPanelFileRequest;
   } | null>(null);
-  const [scheduledEditor, setScheduledEditor] = useState<ScheduledEditorState | null>(null);
   const api = window.piApp;
 
   useEffect(() => {
@@ -473,6 +470,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
   const {
     treeModalState,
     forkModalState,
+    sayNotDone,
     withNotDone,
     closeTreeModal,
     openTreeModal,
@@ -493,6 +491,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     setComposerDraft,
     focusComposer,
   });
+  const taskEditor = useScheduledTaskEditor({ api, setSnapshot, sayNotDone });
 
   const slashMenu = useSlashMenu({
     composerDraft,
@@ -560,7 +559,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     updateSnapshot,
     scheduledTasks: snapshot?.scheduledTasks ?? [],
     sidebarCollapsed: snapshot?.sidebarCollapsed ?? false,
-    openScheduledEditor: setScheduledEditor,
+    openScheduledEditor: taskEditor.openEditor,
     flushComposerDraft,
   });
 
@@ -870,24 +869,8 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     );
   };
 
-  const handleSubmitScheduledTask = (input: CreateScheduledTaskInput) => {
-    const action =
-      scheduledEditor?.mode === "edit"
-        ? () => api.updateScheduledTask(scheduledEditor.taskId, input)
-        : () => api.createScheduledTask(input);
-    void updateSnapshot(setSnapshot, action)
-      .then((state) => {
-        if (!state.lastError) {
-          setScheduledEditor(null);
-        }
-      })
-      .catch((error: unknown) => {
-        console.error("[renderer] save scheduled task failed", error);
-      });
-  };
-
   const handleOpenScheduledChat = (target: { workspaceId: string; sessionId: string }) => {
-    setScheduledEditor(null);
+    taskEditor.close();
     handleSelectSession(target);
   };
 
@@ -1071,7 +1054,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               setSnapshot={setSnapshot}
               updateSnapshot={updateSnapshot}
               onCreateWithPi={handleCreateScheduledTaskWithPi}
-              onOpenEditor={setScheduledEditor}
+              onOpenEditor={taskEditor.openEditor}
             />
           ) : snapshot.activeView === "new-thread" ? (
             rootWorkspaceOptions.length > 0 ? (
@@ -1193,7 +1176,9 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               {scheduledBinding ? (
                 <ScheduledTaskChip
                   task={scheduledBinding}
-                  onOpen={() => setScheduledEditor({ mode: "edit", taskId: scheduledBinding.id })}
+                  onOpen={() =>
+                    taskEditor.openEditor({ mode: "edit", taskId: scheduledBinding.id })
+                  }
                 />
               ) : null}
               <ComposerPanel
@@ -1341,6 +1326,9 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
             </section>
           )}
         </>
+        {snapshot.activeView === "threads" ? null : (
+          <ExtensionNotices notices={withNotDone(undefined)} />
+        )}
         {sidePanelVisible && selectedWorkspace && selectedSession ? (
           <Workbench
             view={workbench.view}
@@ -1421,20 +1409,15 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
         ) : null}
       </main>
       <SidebarDrawerBackdrop drawer={sidebarDrawer} />
-      {scheduledEditor ? (
+      {taskEditor.open ? (
         <ScheduledTaskEditor
-          editor={scheduledEditor}
-          task={
-            scheduledEditor.mode === "edit"
-              ? snapshot.scheduledTasks.find((task) => task.id === scheduledEditor.taskId)
-              : undefined
-          }
+          {...taskEditor.open}
+          tasks={snapshot.scheduledTasks}
           workspaces={snapshot.workspaces}
           selectedWorkspaceId={snapshot.selectedWorkspaceId}
-          busy={false}
           error={snapshot.lastError}
-          onClose={() => setScheduledEditor(null)}
-          onSubmit={handleSubmitScheduledTask}
+          onClose={taskEditor.close}
+          onSubmit={taskEditor.submit}
           onOpenChat={handleOpenScheduledChat}
         />
       ) : null}

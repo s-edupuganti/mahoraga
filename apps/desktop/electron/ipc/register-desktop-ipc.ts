@@ -298,6 +298,31 @@ export function registerDesktopIpc({
   );
   const run = (event: IpcMainInvokeEvent, action: () => Promise<DesktopAppState>) =>
     windows.runStateAction(senderWindow(windows, event), action);
+  const waiting = new WaitingRequests();
+  /** For a window of the page that can be closed while it waits. Null if it was, or its page. */
+  const runUnlessClosed = (
+    event: IpcMainInvokeEvent,
+    action: () => Promise<DesktopAppState>,
+    isStillThere = () => !event.sender.isDestroyed(),
+  ) =>
+    waiting.add(event.sender.id, isStillThere, (begin) =>
+      run(event, async () => {
+        begin();
+        return action();
+      }),
+    );
+  /**
+   * For what somebody wrote and saves. When the whole window of the app is closed meanwhile, it is
+   * saved all the same: nobody could be told that it was not.
+   */
+  const saveUnlessClosed = async (
+    event: IpcMainInvokeEvent,
+    action: () => Promise<DesktopAppState>,
+  ) => {
+    const window = senderWindow(windows, event);
+    const done = await runUnlessClosed(event, action, () => true);
+    return done ?? windows.stateForWindow(window);
+  };
   const immediate = (event: IpcMainInvokeEvent, action: () => Promise<DesktopAppState>) =>
     windows.runImmediateStateAction(senderWindow(windows, event), action);
   const requireWorkspacePath = (event: IpcMainInvokeEvent, rawWorkspaceId: unknown): string => {
@@ -692,7 +717,7 @@ export function registerDesktopIpc({
   ipcMain.handle(
     desktopIpc.setCustomProvider,
     (event, rawWorkspaceId: unknown, rawConfig: unknown) =>
-      run(event, () =>
+      saveUnlessClosed(event, async () =>
         owners.settings.setCustomProvider(
           expectNonEmptyString(rawWorkspaceId, "workspaceId"),
           expectCustomProviderConfig(rawConfig),
@@ -856,18 +881,14 @@ export function registerDesktopIpc({
       run(event, () => owners.conversation.startThread(input)),
     );
   });
-  const waiting = new WaitingRequests();
   handleMainFrame(
     desktopIpc.takeBackRequest,
     () => undefined,
     (_nothing, { contents }) => waiting.takeBack(contents.id),
   );
   ipcMain.handle(desktopIpc.forkThread, (event, rawInput: unknown) =>
-    waiting.add(event.sender.id, (begin) =>
-      run(event, async () => {
-        begin();
-        return owners.conversation.forkThread(expectForkThreadInput(rawInput));
-      }),
+    runUnlessClosed(event, async () =>
+      owners.conversation.forkThread(expectForkThreadInput(rawInput)),
     ),
   );
   ipcMain.handle(desktopIpc.sendChildThreadFollowUp, (event, rawInput: unknown) =>
@@ -881,18 +902,17 @@ export function registerDesktopIpc({
     ),
   );
   ipcMain.handle(desktopIpc.createScheduledTask, (event, rawInput: unknown) =>
-    run(event, () =>
+    saveUnlessClosed(event, async () =>
       owners.scheduledTasks.createScheduledTask(expectCreateScheduledTaskInput(rawInput)),
     ),
   );
-  ipcMain.handle(desktopIpc.updateScheduledTask, (event, rawId: unknown, rawPatch: unknown) =>
-    run(event, () =>
-      owners.scheduledTasks.updateScheduledTask(
-        expectNonEmptyString(rawId, "id"),
-        expectUpdateScheduledTaskInput(rawPatch),
-      ),
-    ),
-  );
+  ipcMain.handle(desktopIpc.updateScheduledTask, (event, rawId: unknown, rawPatch: unknown) => {
+    const id = expectNonEmptyString(rawId, "id");
+    const patch = expectUpdateScheduledTaskInput(rawPatch);
+    // To pause or resume a task is a choice in its menu, which no window waits for.
+    const save = patch.status ? run : saveUnlessClosed;
+    return save(event, () => owners.scheduledTasks.updateScheduledTask(id, patch));
+  });
   ipcMain.handle(desktopIpc.deleteScheduledTask, (event, rawId: unknown) =>
     run(event, () => owners.scheduledTasks.deleteScheduledTask(expectNonEmptyString(rawId, "id"))),
   );
@@ -1165,11 +1185,15 @@ export function registerDesktopIpc({
       const target = expectSessionTarget(rawTarget);
       const targetId = expectNonEmptyString(rawTargetId, "targetId");
       const options = expectNavigateSessionTreeOptions(rawOptions);
-      return waiting.add(event.sender.id, (begin) =>
-        windows.runStateResultAction(window, async () => {
-          begin();
-          return owners.conversation.navigateSessionTree(target, targetId, options);
-        }),
+      return waiting.add(
+        event.sender.id,
+        // What it waited for can have brought the window to another thread.
+        () => windows.windowsShowing(target).includes(window),
+        (begin) =>
+          windows.runStateResultAction(window, async () => {
+            begin();
+            return owners.conversation.navigateSessionTree(target, targetId, options);
+          }),
       );
     },
   );
