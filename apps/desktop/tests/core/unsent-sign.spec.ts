@@ -1,8 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import type { SessionQueuedMessage } from "@pi-gui/session-driver";
 import {
   createNamedThread,
+  emitTestSessionEvent,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
@@ -11,7 +13,7 @@ import {
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
-import { LONG, openThread, THREAD } from "../helpers/small-disk-thread";
+import { idle, LONG, openThread, THREAD } from "../helpers/small-disk-thread";
 
 test.skip(process.platform !== "darwin", "Uses a small disk image");
 test.setTimeout(120_000);
@@ -85,6 +87,39 @@ test("the list shows which thread has messages that were not sent, before it is 
     await thread.messages().getByRole("button", { name: "Send" }).click();
     await expect(sign(page)).toHaveCount(0);
     await expect.poll(thread.asked).toBe(3);
+    await idle(page);
+
+    await test.step("the news of a thread is enough, without reading the list again", async () => {
+      const { workspaces } = await getDesktopState(page);
+      const workspace = workspaces[0]!;
+      const other = workspace.sessions.find(({ title }) => title === "Other")!;
+      const sessionRef = { workspaceId: workspace.id, sessionId: other.id };
+      const timestamp = new Date().toISOString();
+      const tell = (queuedMessages: readonly SessionQueuedMessage[]) =>
+        emitTestSessionEvent(thread.app(), {
+          type: "sessionUpdated",
+          sessionRef,
+          timestamp,
+          snapshot: {
+            ref: sessionRef,
+            workspace: { workspaceId: workspace.id, path: workspace.path },
+            title: other.title,
+            status: "idle",
+            updatedAt: timestamp,
+            ...(queuedMessages.length > 0 ? { queuedMessages } : {}),
+          },
+        });
+      const message = { id: "a", mode: "followUp", text: "A" } as const;
+      const times = { createdAt: timestamp, updatedAt: timestamp };
+      await tell([{ ...message, ...times, leftOver: "unsure" }]);
+      await expect(sign(page, "Other")).toBeVisible();
+      await tell([{ ...message, ...times }]);
+      await expect(sign(page, "Other")).toHaveCount(0);
+      await tell([{ ...message, ...times, leftOver: "notSent" }]);
+      await expect(sign(page, "Other")).toBeVisible();
+      await tell([]);
+      await expect(sign(page, "Other")).toHaveCount(0);
+    });
   } finally {
     await thread.close();
   }
