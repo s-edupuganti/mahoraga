@@ -498,6 +498,7 @@ test("also over the list of tasks it says that a task was not saved", async () =
 test("of two windows that wait, each close takes back what the one in front waits for", async () => {
   await start("/work");
   await fork();
+  await expect(forkWindow()).toHaveAttribute("data-waits", "true");
   await window.keyboard.press("ControlOrMeta+K");
   await window.getByTestId("command-palette-input").fill("Add scheduled task");
   await window.keyboard.press("Enter");
@@ -507,6 +508,7 @@ test("of two windows that wait, each close takes back what the one in front wait
   await expect(editor()).toHaveCount(0);
   await expect(notice()).toHaveText("The task was not saved.");
   await expect(forkWindow()).toContainText("Forking…");
+  await expect(forkWindow()).toBeFocused();
   await window.keyboard.press("Escape");
   await expect(forkWindow()).toHaveCount(0);
   await expect(notice()).toHaveText("Nothing was forked.");
@@ -669,7 +671,10 @@ for (const goesOn of [false, true])
     await expect.poll(threads).toBe(2);
     await expect(window.getByTestId("transcript")).not.toContainText("Third fork answer");
     // It still waits, so it stays until somebody closes it or its turn comes.
-    if (goesOn) await window.keyboard.press("Escape");
+    if (goesOn) {
+      await expect(historyWindow()).toBeFocused();
+      await window.keyboard.press("Escape");
+    }
 
     await expect(historyWindow()).toHaveCount(0);
     await expect(notice()).toHaveText("The branch was not switched.");
