@@ -9,6 +9,7 @@ import type { TranscriptMessage } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
 import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import { isFastScreenTool, SCREEN_TASK, screenToolName } from "../../contracts/screen-tools";
+import { surfaceOf } from "../../contracts/tool-surface";
 import type { TimelineActivity, TimelineToolCall } from "../../contracts/timeline-types";
 import {
   extensionToolRowLabel,
@@ -39,6 +40,7 @@ export interface RunMetrics {
   /** The run these counts belong to; a Stop settles a run without runCompleted. */
   readonly runId?: string;
   toolCount: number;
+  screenCount?: number;
   searchCount: number;
   fileCount: number;
 }
@@ -291,9 +293,11 @@ export function applyTimelineEvent(
       };
       metrics.toolCount += 1;
       const extensionLabel = state.extensionToolLabels(event.sessionRef).get(event.toolName);
-      // Extension and thread tools count as tools: their names say nothing about files or searches.
+      const screen = surfaceOf(event.toolName) === "screen";
+      if (screen) metrics.screenCount = (metrics.screenCount ?? 0) + 1;
+      // Screen, extension and thread tools can have names like "list_windows" and "read_thread".
       const nameHeuristics =
-        extensionLabel === undefined && !orchestrationToolNames.has(event.toolName);
+        !screen && extensionLabel === undefined && !orchestrationToolNames.has(event.toolName);
       if (nameHeuristics && looksLikeSearch(event.toolName, event.input)) {
         metrics.searchCount += 1;
       }
@@ -666,6 +670,9 @@ function looksLikeFileExplore(toolName: string, input: unknown): boolean {
 }
 
 function summaryLabel(metrics: RunMetrics): string | undefined {
+  if (metrics.screenCount && metrics.screenCount === metrics.toolCount) {
+    return `${metrics.screenCount} screen step${metrics.screenCount === 1 ? "" : "s"}`;
+  }
   const parts: string[] = [];
   if (metrics.fileCount > 0) {
     parts.push(`Explored ${metrics.fileCount} file${metrics.fileCount === 1 ? "" : "s"}`);
