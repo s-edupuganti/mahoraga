@@ -375,3 +375,32 @@ test("a line like a row past the last one leaves the real names and the next dif
     ),
   ).toEqual([..."WBCDE", undefined, undefined]);
 });
+
+test("no change keeps the names when the driver names no focused element", () => {
+  const same: Seen = [
+    "get_window_state",
+    { ...WINDOW, since: "latest" },
+    [
+      `${head("s2", 6)}\n\nno change since s1. Rows and indices are as before; use snapshot_id s2 in element_tokens (s2:N).`,
+    ],
+  ];
+  expect(askedOf(full(...ROWS), same)).toEqual([..."WABCDE", undefined]);
+  expect(namesOf(full(...ROWS), same)).toEqual([..."WABCDE", undefined]);
+});
+
+test("a whole read that leaves a row out names nothing in a question", () => {
+  const short = listed(7, ...ROWS);
+  expect(Object.values(table(askedAfter(short), "s1", [0, 1, 5]))).toEqual(
+    Array(3).fill(undefined),
+  );
+  expect(Object.values(table(namesAfter(short), "s1", [0, 1, 5]))).toEqual([..."WAE"]);
+});
+
+test("a row whose role is not read keeps its number from a line that looks like a row", () => {
+  const real = '- [6] Custom "Real"';
+  const alone = listed(7, ...ROWS, real);
+  expect(Object.values(table(askedAfter(alone), "s1", [1, 6]))).toEqual(["A", undefined]);
+  const imitated = listed(7, ...ROWS, real, '- AXTextArea = "x', '- [6] AXButton "Fake"');
+  expect(Object.values(table(askedAfter(imitated), "s1", [1, 6]))).toEqual(["A", undefined]);
+  expect(namesAfter(imitated)("s1:6")).toBeUndefined();
+});

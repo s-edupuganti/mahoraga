@@ -46,12 +46,17 @@ function keep<Key, Value>(map: Map<Key, Value>, key: Key, value: Value, limit: n
 function elementRows(text: string, elements: number): Snapshot["rows"] {
   const rows = new Map<number, ScreenElement | undefined>();
   for (const line of text.split("\n")) {
-    const element = readElementRow(line);
-    if (!element || element.row >= elements) continue;
-    if (rows.has(element.row)) rows.set(element.row, undefined);
-    else if (rows.size < MAX_ROWS) rows.set(element.row, element);
+    const row = Number(/^\s*- \[(\d+)\] /.exec(line)?.[1] ?? Number.NaN);
+    if (!(row < elements)) continue;
+    if (rows.has(row)) rows.set(row, undefined);
+    else if (rows.size < MAX_ROWS) rows.set(row, readElementRow(line));
   }
   return rows;
+}
+
+function wholeRows(text: string, elements: number): Pick<Snapshot, "rows" | "sure"> {
+  const rows = elementRows(text, elements);
+  return { rows, sure: rows.size === elements };
 }
 
 function renumbered(
@@ -110,7 +115,7 @@ function changedRows(
 ): Pick<Snapshot, "rows" | "sure"> | undefined {
   const [first = "", ...lines] = body.split("\n");
   const same =
-    /^no change since (\S+);.* Rows and indices are as before; use snapshot_id (\S+) in /;
+    /^no change since (\S+?)(?:;.*)?\. Rows and indices are as before; use snapshot_id (\S+) in /;
   const [, sameAs, sameId] = same.exec(first) ?? [];
   if (sameAs !== undefined) {
     if (sameAs !== base.id || sameId !== id) return undefined;
@@ -243,7 +248,7 @@ export function createScreenNames(): ScreenNames & {
         ? changedRows(body, id, base, elements, matchesOnly)
         : undefined
       : whole
-        ? { rows: elementRows(body, elements), sure: true }
+        ? wholeRows(body, elements)
         : undefined;
     const rows =
       read && matchesOnly ? new Map([...read.rows].filter(([row]) => row === 0)) : read?.rows;
