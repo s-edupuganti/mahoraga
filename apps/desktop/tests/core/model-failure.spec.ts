@@ -7,6 +7,7 @@ import {
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  pasteTinyPng,
   seedAgentDir,
   selectSession,
 } from "../helpers/electron-app";
@@ -20,7 +21,6 @@ import { setSessionVisibilityOverride } from "../helpers/session-event-test-help
 
 const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/model-failure");
 const THREAD = "No answer";
-const WRITE_AGAIN = "To try again, write your message once more.";
 const BAD_KEY: ScriptedReply = {
   status: 401,
   error: {
@@ -97,11 +97,22 @@ async function openThread(env: Readonly<Record<string, string>> = {}) {
     box,
     send,
     asked,
+    /** What the model got of the person's messages the last time, and how many pictures. */
+    told: () => {
+      const messages = (asked().at(-1)?.messages ?? []).filter(({ role }) => role === "user");
+      return {
+        texts: messages.map(({ content }) => /Hello|Look at this/.exec(content)?.[0] ?? content),
+        pictures: messages.flatMap(({ images }) => images).length,
+      };
+    },
     replyWith: (next: typeof reply) => {
       reply = next;
     },
     failure: () => window.getByTestId("model-failure"),
     banner: () => window.getByTestId("composer-error-banner"),
+    rows: () => window.getByTestId("transcript").locator(".timeline-item--user"),
+    sendAgain: () =>
+      window.getByTestId("model-failure").getByRole("button", { name: "Send again" }),
     notifications: () => readOptionalLog(notificationLogPath),
     restart: async () => {
       await app.close();
@@ -125,7 +136,7 @@ test("each failure is said once, in plain words, with its next step, and what ca
         BAD_KEY,
         "Acme AI did not accept your key or sign-in. Check it in Providers.",
         "Incorrect API key provided: •••.",
-        ["Open Providers", "Details"],
+        ["Open Providers", "Send again", "Details"],
       ],
       [
         {
@@ -137,25 +148,25 @@ test("each failure is said once, in plain words, with its next step, and what ca
         },
         "Acme AI says your credit or spending limit is used up. Check your account there.",
         "insufficient_quota",
-        ["Details"],
+        ["Send again", "Details"],
       ],
       [
         SERVER_FAILED,
         "Acme AI has a problem right now and could not answer.",
         "The server had an error",
-        ["Details"],
+        ["Send again", "Details"],
       ],
       [
         { breaksOff: true },
         "Acme AI could not be reached. Check your internet connection.",
         "Connection error.",
-        ["Details"],
+        ["Send again", "Details"],
       ],
       [
         { status: 400, error: { message: "Invalid value: 'x'." } },
         "No answer came, for a reason that Mahoraga does not recognize.",
         "Invalid value",
-        ["Details"],
+        ["Send again", "Details"],
       ],
     ];
     for (const [index, [reply, sentence, raw, buttons]] of failures.entries()) {
@@ -163,7 +174,7 @@ test("each failure is said once, in plain words, with its next step, and what ca
       await thread.send(`Try ${index + 1}`);
       await expect(thread.failure()).toHaveCount(index + 1);
       const row = thread.failure().last();
-      await expect(row.locator("p")).toHaveText(`${sentence} ${WRITE_AGAIN}`);
+      await expect(row.locator("p")).toHaveText(sentence);
       await expect(row.getByRole("button")).toHaveText(buttons);
       await expect(thread.window().locator("body")).not.toContainText(raw);
       await expect(thread.banner()).toHaveCount(0);
@@ -176,7 +187,6 @@ test("each failure is said once, in plain words, with its next step, and what ca
             .nth(index - 1)
             .getByRole("button"),
         ).toHaveText(["Details"]);
-      await expect(thread.window().getByText(WRITE_AGAIN)).toHaveCount(1);
 
       const details = row.getByRole("button", { name: "Details" });
       await details.click();
@@ -202,7 +212,57 @@ test("Open Providers opens the providers", async () => {
   }
 });
 
-test("after another model was chosen the row still names the first one, and what is written next asks the new one", async () => {
+test("Send again sends the message with its picture once, also after a restart, and keeps the draft", async () => {
+  test.setTimeout(120_000);
+  const thread = await openThread();
+  try {
+    thread.replyWith(() => BAD_KEY);
+    await pasteTinyPng(thread.window(), "dot.png");
+    await expect(thread.window().locator(".composer-attachment")).toHaveCount(1);
+    await thread.send("Look at this");
+    await expect(thread.failure()).toHaveCount(1);
+    await expect(thread.rows()).toHaveText([/Hello/, /Look at this/]);
+    expect(thread.told()).toEqual({ texts: ["Hello", "Look at this"], pictures: 1 });
+
+    // It fails again, and is still there once.
+    await thread.box().fill("My next question");
+    const asked = thread.asked().length;
+    await thread.sendAgain().click();
+    await expect.poll(() => thread.asked().length).toBe(asked + 1);
+    await expect(thread.failure()).toHaveCount(1);
+    await expect(thread.rows()).toHaveText([/Hello/, /Look at this/]);
+    expect(thread.told()).toEqual({ texts: ["Hello", "Look at this"], pictures: 1 });
+    await expect(thread.box()).toHaveValue("My next question");
+
+    await thread.restart();
+    await expect(thread.failure().locator("p")).toHaveText(
+      "Acme AI did not accept your key or sign-in. Check it in Providers.",
+    );
+    await expect(thread.window().getByTestId("timeline-unanswered")).toHaveCount(0);
+    await expect(thread.rows().last().locator(".timeline-item__attachment")).toHaveCount(1);
+    thread.replyWith(() => ({ text: "The second answer." }));
+    // Two presses mean the same as one.
+    await thread.sendAgain().dblclick();
+    await expect(thread.window().getByTestId("transcript")).toContainText("The second answer.");
+    await expect(thread.failure()).toHaveCount(0);
+    await expect(thread.rows()).toHaveText([/Hello/, /Look at this/]);
+    await expect(thread.rows().last().locator(".timeline-item__attachment")).toHaveCount(1);
+    await expect(thread.banner()).toHaveCount(0);
+    await expect(thread.box()).toHaveValue("My next question");
+    expect(thread.asked().length).toBe(asked + 2);
+    expect(thread.told()).toEqual({ texts: ["Hello", "Look at this"], pictures: 1 });
+
+    // The same once more from the file.
+    await thread.restart();
+    await expect(thread.window().getByTestId("transcript")).toContainText("The second answer.");
+    await expect(thread.rows()).toHaveText([/Hello/, /Look at this/]);
+    await expect(thread.failure()).toHaveCount(0);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("after another model was chosen, Send again asks that one", async () => {
   const thread = await openThread();
   try {
     thread.replyWith(() => BAD_KEY);
@@ -224,8 +284,9 @@ test("after another model was chosen the row still names the first one, and what
       .toBe("other-test");
     // It still names the one that did not accept the key.
     await expect(thread.failure().locator("p")).toContainText("Acme AI did not accept");
-    await thread.send("Look at this");
-    await expect(thread.failure().last().locator("p")).toContainText("Other AI did not accept");
+    await thread.sendAgain().click();
+    await expect(thread.failure().locator("p")).toContainText("Other AI did not accept");
+    expect(thread.told().texts).toEqual(["Hello", "Look at this"]);
   } finally {
     await thread.close();
   }
@@ -239,14 +300,13 @@ test("after a step was done the message is not offered again", async () => {
     );
     await thread.send("Look at this");
     const row = () => thread.failure().locator("p");
-    const buttons = () => thread.failure().getByRole("button");
     const words =
       "Acme AI did not accept your key or sign-in. Check it in Providers. The agent had already begun steps for your message, so it is not sent again. Write what should happen next.";
     await expect(row()).toHaveText(words);
-    await expect(buttons()).toHaveText(["Open Providers", "Details"]);
+    await expect(thread.sendAgain()).toHaveCount(0);
     await thread.restart();
     await expect(row()).toHaveText(words);
-    await expect(buttons()).toHaveText(["Open Providers", "Details"]);
+    await expect(thread.sendAgain()).toHaveCount(0);
   } finally {
     await thread.close();
   }
@@ -282,7 +342,7 @@ test("waiting for an answer that never came is not called work", async () => {
       return BAD_KEY;
     });
     await thread.send("Look at this");
-    await expect(thread.failure()).toBeVisible();
+    await expect(thread.sendAgain()).toBeVisible();
     await expect(thread.window().getByTestId("transcript")).not.toContainText("Worked for");
   } finally {
     await thread.close();
@@ -338,9 +398,13 @@ test("it is said in Chinese as well", async () => {
     await thread.restart();
     await thread.send("Look at this");
     await expect(thread.failure().locator("p")).toHaveText(
-      "Acme AI 未接受你的密钥或登录。请在“提供方”中检查。 要重试，请再写一次你的消息。",
+      "Acme AI 未接受你的密钥或登录。请在“提供方”中检查。",
     );
-    await expect(thread.failure().getByRole("button")).toHaveText(["打开“提供方”", "详细信息"]);
+    await expect(thread.failure().getByRole("button")).toHaveText([
+      "打开“提供方”",
+      "重新发送",
+      "详细信息",
+    ]);
   } finally {
     await thread.close();
   }
