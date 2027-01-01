@@ -20,6 +20,19 @@ export async function lastLogs(userDataDir: string | undefined): Promise<string>
   return `Its own logs:\n${(await Promise.all(parts)).join("\n")}`;
 }
 
+/** Whether the app itself wrote down that it had saved everything before it ended. */
+export async function saidAllIsSaved(
+  userDataDir: string | undefined,
+  pid: number | undefined,
+): Promise<boolean> {
+  if (!userDataDir) return false;
+  const folder = join(userDataDir, "logs");
+  const names = await readdir(folder).catch(() => []);
+  const logs = names.filter((name) => name.endsWith(`-${pid}.log`));
+  const texts = await Promise.all(logs.map((name) => readFile(join(folder, name), "utf8")));
+  return texts.some((text) => text.includes(" app.quit-saved "));
+}
+
 /** The stacks of an app that does not end: the only thing that says what it waits for. */
 export async function whereItStands(pid: number | undefined): Promise<string> {
   if (!pid || process.platform !== "darwin") return "(only on a Mac)";
