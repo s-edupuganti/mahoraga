@@ -24,6 +24,8 @@ function fixture() {
     reloadInFlight: undefined as Promise<void> | undefined,
     reloadPending: false,
     queuedMessages: [] as unknown[],
+    leavingMessages: [],
+    keptMessages: { leaving: [], waiting: [] },
     startingQueuedMessage: undefined as unknown,
     pendingHostUiRequests: new Map(),
     closed: false,

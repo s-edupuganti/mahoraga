@@ -39,6 +39,8 @@ export interface MessageOnItsWay {
   readonly sessionRef: SessionRef;
   readonly text: string;
   readonly attachments: readonly ComposerAttachment[];
+  /** There once it is kept beside its thread. Drops it there, for when it is in the box again. */
+  forget?: () => void;
 }
 
 export interface QueuedComposerEditState {

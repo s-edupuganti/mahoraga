@@ -892,7 +892,7 @@ async function sendMessageToThreadToolResult(
     await store.persistUiState();
   }
 
-  const queuedMessages = store.getQueuedComposerMessages(target.sessionRef);
+  const queuedMessages = messagesThatGoOn(store, target.sessionRef);
   const status = queuedMessages.length > 0 ? "queued" : "sent";
   const details: SendMessageToThreadToolDetails = {
     action: sendMessageToThreadAction,
@@ -2367,12 +2367,17 @@ function isTimelineToolCall(value: TranscriptMessage): value is TimelineToolCall
   );
 }
 
+/** What waits and is sent by itself. For the rest a thread waits for nothing but a person. */
+function messagesThatGoOn(store: OrchestrationOwnerHost, sessionRef: SessionRef) {
+  return store.getQueuedComposerMessages(sessionRef).filter(({ leftOver }) => !leftOver);
+}
+
 function toOrchestrationStatus(
   status: string,
   sessionRef: SessionRef,
   store: OrchestrationOwnerHost,
 ): OrchestrationChildThreadStatus {
-  if (store.getQueuedComposerMessages(sessionRef).length > 0) {
+  if (messagesThatGoOn(store, sessionRef).length > 0) {
     return "waiting";
   }
   if (status === "failed") {

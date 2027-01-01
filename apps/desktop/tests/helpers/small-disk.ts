@@ -1,5 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, closeSync, ftruncateSync, openSync, rmSync, statfsSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  ftruncateSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  statfsSync,
+} from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,15 +79,28 @@ export async function smallDisk(size = "80m") {
       }
     }
   };
+  const taken = join(at, "taken");
+  /** The app drops the file of what waits without a new one, and the room of it would be free. */
+  const keepRoomOfWaiting = () => {
+    const sessions = join(at, "app", "agent", "sessions");
+    if (!existsSync(sessions)) return;
+    const files = readdirSync(sessions, { recursive: true }).map(String);
+    mkdirSync(taken, { recursive: true });
+    for (const [index, file] of files.filter((name) => name.endsWith(".queue")).entries())
+      linkSync(join(sessions, file), join(taken, String(index)));
+  };
   const free = () => {
     clearInterval(filling);
-    if (filler !== undefined) ftruncateSync(filler);
+    if (filler === undefined) return;
+    ftruncateSync(filler);
+    rmSync(taken, { recursive: true, force: true });
   };
   return {
     at,
     /** It stays full: the app writes a new file before it drops the old one, which makes room. */
     fill: () => {
       clearInterval(filling);
+      keepRoomOfWaiting();
       fillUp();
       filling = setInterval(fillUp, 10);
     },

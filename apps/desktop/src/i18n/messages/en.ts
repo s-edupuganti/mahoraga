@@ -151,6 +151,10 @@ export const en = {
   "timeline.unreportedStep":
     "No result was saved for this step, so it is not known whether it ran. Check before doing it again.",
   "timeline.unanswered": "No answer was saved for this message.",
+  "queued.notSent": "Not sent, because Mahoraga closed before.",
+  "queued.unsure":
+    "Mahoraga closed while this was being sent, so it is not known whether it was. Check before you send it again.",
+  "queued.send": "Send",
   "forkWindow.notDone": "Nothing was forked.",
   "forkWindow.begun": "The new thread is already being made. It opens when it is ready.",
   "historyWindow.notDone": "The branch was not switched.",

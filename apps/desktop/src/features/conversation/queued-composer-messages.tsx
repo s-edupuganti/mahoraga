@@ -3,6 +3,7 @@ import { FileIcon } from "../../ui/icons";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
 import { parseAnnotatedPrompt } from "./annotations/annotation-prompt";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
+import { useTranslation } from "../../i18n";
 
 function queuedPreview(text: string): string {
   const crossProject = parseCrossProjectMessage(text);
@@ -31,6 +32,7 @@ export function QueuedComposerMessages({
   onSteerMessage,
   onCancelEdit,
 }: QueuedComposerMessagesProps) {
+  const { t } = useTranslation();
   if (messages.length === 0 && !editingQueuedMessageId) {
     return null;
   }
@@ -59,7 +61,7 @@ export function QueuedComposerMessages({
               {/* The one that is being changed is in the box, which can send it as a steer too. */}
               {message.mode !== "steer" && message.id !== editingQueuedMessageId ? (
                 <button type="button" onClick={() => onSteerMessage(message.id)}>
-                  Steer
+                  {message.leftOver ? t("queued.send") : "Steer"}
                 </button>
               ) : null}
               {/* Annotations cannot be reattached, and an origin header must stay intact. */}
@@ -79,6 +81,11 @@ export function QueuedComposerMessages({
               </button>
             </div>
           </div>
+          {message.leftOver ? (
+            <p className="queued-composer-message__left-over">
+              {t(message.leftOver === "unsure" ? "queued.unsure" : "queued.notSent")}
+            </p>
+          ) : null}
           {message.attachments.length > 0 ? (
             <div className="queued-composer-message__attachments">
               {message.attachments.map((attachment, index) => (
