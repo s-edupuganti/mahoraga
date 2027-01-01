@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { fullDisk } from "./fixtures/full-disk.mts";
 import { pause, setUp, until } from "./fixtures/scripted-thread.mts";
 
 /** A thread whose model works on "Second" until `answer` is released, while "Third" waits. */
@@ -90,4 +91,14 @@ await test("a thread whose folder is removed while it works is written to only w
   await thread.second;
   assert.deepEqual(held, [true]);
   assert.equal(existsSync(lease), false);
+});
+
+await test("quitting is told when a thread could not be saved, and not once it is", async (t) => {
+  const thread = await working(t);
+  const disk = fullDisk(t);
+  thread.stopSending();
+  const stopped = thread.stopRuns();
+  thread.answer.release();
+  await assert.rejects(stopped, /1 threads are not saved/);
+  disk.free();
 });

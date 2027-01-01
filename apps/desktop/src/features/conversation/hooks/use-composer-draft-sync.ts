@@ -61,7 +61,8 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
   const localEditGenerationRef = useRef(0);
   const acknowledgedLocalEditGenerationRef = useRef(0);
   const inFlightComposerDraftWritesRef = useRef(
-    new Map<PendingComposerDraftWrite, Promise<void>>(),
+    /** With whether main has it now. */
+    new Map<PendingComposerDraftWrite, Promise<boolean>>(),
   );
   const pendingComposerDraftRef = useRef<PendingComposerDraftWrite | null>(null);
   const composerDraftWriteTimerRef = useRef<number | null>(null);
@@ -177,9 +178,11 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
         ) {
           acknowledgedLocalEditGenerationRef.current = write.generation;
         }
+        return true;
       },
       () => {
         inFlightComposerDraftWritesRef.current.delete(write);
+        return false;
       },
     );
     inFlightComposerDraftWritesRef.current.set(write, completion);
@@ -259,6 +262,7 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
   useEffect(
     () =>
       api?.onPendingComposerDraftFlush(async () => {
+        let isSaved = true;
         flushComposerDraftRef.current();
         // An edit React has not committed yet has no pending write, so also save the latest
         // text for the open task, after that task's earlier writes.
@@ -270,9 +274,12 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
             .catch(() => undefined);
           await flushComposerDraftAsyncRef.current(target).catch((error: unknown) => {
             console.error("[renderer] saving the draft before shutdown failed", error);
+            isSaved = false;
           });
         }
-        await Promise.allSettled(inFlightComposerDraftWritesRef.current.values());
+        const others = await Promise.allSettled(inFlightComposerDraftWritesRef.current.values());
+        if (!isSaved || others.some((write) => write.status === "rejected" || !write.value))
+          throw new Error("The draft could not be saved.");
       }),
     [api],
   );
@@ -323,7 +330,9 @@ export function useComposerDraftSync(params: UseComposerDraftSyncParams) {
           target: { ...target, seen: seenBoxChangeRef.current },
         };
         pendingComposerDraftRef.current = pendingWrite;
-        const completion = api.persistComposerDraft({ target: pendingWrite.target, draft });
+        const completion = api
+          .persistComposerDraft({ target: pendingWrite.target, draft })
+          .then(() => true);
         inFlightComposerDraftWritesRef.current.set(pendingWrite, completion);
         try {
           await completion;

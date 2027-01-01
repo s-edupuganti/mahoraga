@@ -81,7 +81,6 @@ import {
   expectThemePresetId,
   expectThreadGrouping,
   expectThinkingLevel,
-  expectWorkspaceFileListOptions,
   expectDraftTarget,
   expectExtensionActionRequest,
 } from "./request-validation";
@@ -238,10 +237,7 @@ export interface DesktopIpcCapabilities {
   readonly validateComposerAttachments: (
     attachments: readonly ComposerAttachment[],
   ) => readonly ComposerAttachment[];
-  readonly listWorkspaceFiles: (
-    workspacePath: string,
-    options?: { readonly force?: boolean },
-  ) => Promise<readonly unknown[]>;
+  readonly listWorkspaceFiles: (workspacePath: string) => Promise<readonly unknown[]>;
   readonly readWorkspaceFile: (workspacePath: string, filePath: string) => Promise<unknown>;
   readonly revealWorkspaceFile: (workspacePath: string, filePath: string) => Promise<void>;
   readonly getChangedFiles: (workspacePath: string) => Promise<ChangedFilesResult>;
@@ -1089,11 +1085,13 @@ export function registerDesktopIpc({
   handleMainFrame(
     desktopIpc.pendingComposerDraftFlushed,
     (raw) => {
-      if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 1)
+      const { requestId, isSaved } = expectRecord(raw, "flushed draft");
+      if (typeof requestId !== "number" || !Number.isSafeInteger(requestId) || requestId < 1)
         throw new TypeError("requestId must be a positive integer");
-      return raw;
+      return { requestId, isSaved: expectBoolean(isSaved, "isSaved") };
     },
-    (requestId, { contents }) => owners.composerDraftFlush.acknowledge(contents, requestId),
+    ({ requestId, isSaved }, { contents }) =>
+      owners.composerDraftFlush.acknowledge(contents, requestId, isSaved),
   );
   ipcMain.handle(desktopIpc.updateComposerDraft, (event, rawDraft: unknown, rawTarget: unknown) => {
     // A debounced write can arrive after the window selected another task, so it names its own.
@@ -1345,20 +1343,13 @@ function registerWorkspaceFileIpc(
   workspace: WorkspaceOwner,
   capabilities: DesktopIpcCapabilities,
 ): void {
-  ipcMain.handle(
-    desktopIpc.listWorkspaceFiles,
-    async (event, rawWorkspaceId: unknown, rawOptions: unknown) => {
-      windows.windowForSender(event.sender);
-      const workspacePath = workspace.getWorkspacePath(
-        expectNonEmptyString(rawWorkspaceId, "workspaceId"),
-      );
-      if (!workspacePath) {
-        return [];
-      }
-      const options = expectWorkspaceFileListOptions(rawOptions);
-      return capabilities.listWorkspaceFiles(workspacePath, options);
-    },
-  );
+  ipcMain.handle(desktopIpc.listWorkspaceFiles, async (event, rawWorkspaceId: unknown) => {
+    windows.windowForSender(event.sender);
+    const workspacePath = workspace.getWorkspacePath(
+      expectNonEmptyString(rawWorkspaceId, "workspaceId"),
+    );
+    return workspacePath ? capabilities.listWorkspaceFiles(workspacePath) : [];
+  });
   ipcMain.handle(
     desktopIpc.readWorkspaceFile,
     async (event, rawWorkspaceId: unknown, rawFilePath: unknown) => {

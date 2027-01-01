@@ -1171,19 +1171,22 @@ export class SessionSupervisor {
     this.keepOrTell(record);
   }
 
-  private keepOrTell(record: ManagedSessionRecord): void {
+  /** Answers whether it is kept. */
+  private keepOrTell(record: ManagedSessionRecord): boolean {
     try {
       this.keepMessages(record);
       record.toldNotKept = false;
+      return true;
     } catch (error) {
       console.warn(
         `[pi-sdk-driver] could not save what waits in ${sessionKey(record.ref)}:`,
         error,
       );
       // Whoever sends one that does not wait is told when that fails.
-      if (record.toldNotKept || record.queuedMessages.length === 0) return;
+      if (record.toldNotKept || record.queuedMessages.length === 0) return false;
       record.toldNotKept = true;
       this.notify(record, "error", cannotKeep(error));
+      return false;
     }
   }
 
@@ -1244,7 +1247,7 @@ export class SessionSupervisor {
 
   /**
    * For quitting, after stopSending: every run ends as its Stop ends it, but what waits is kept.
-   * Answers once their last steps were told.
+   * Answers once their last steps were told. Rejects when a thread has more than its files then.
    */
   async stopRuns(): Promise<void> {
     await Promise.allSettled(
@@ -1253,6 +1256,11 @@ export class SessionSupervisor {
         await record.eventQueue;
       }),
     );
+    const unsaved = [...this.records.values()].filter((record) => {
+      const manager = record.session?.sessionManager;
+      return !this.keepOrTell(record) || (manager !== undefined && hasUnsavedEntries(manager));
+    });
+    if (unsaved.length > 0) throw new Error(`${unsaved.length} threads are not saved as they are`);
   }
 
   /** Synchronous until the session counts as busy (promptStarting, or a command running). */

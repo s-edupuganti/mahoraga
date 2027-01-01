@@ -8,6 +8,7 @@ Users review what changed in a thread's checkout, by turn, by working-tree state
 - `review-scopes`: switch between Last Turn, Uncommitted, Unstaged, Staged and Branch, and see the matching files and diff.
 - `review-files`: filter the changed-file tree, stage or unstage a file, and mark a file reviewed.
 - `review-refresh`: pick up outside edits when the window regains focus, without blanking the panel.
+- `review-without-git`: in a folder without Git, say that changes can be compared only with Git; the side panel opens with Files there.
 
 ## How to get to it (user POV)
 
@@ -23,6 +24,7 @@ Preconditions: isolated profile and a disposable Git repository. No provider is 
 
 - **Core regression:** `pnpm --filter @pi-gui/desktop run test:e2e:runner -- apps/desktop/tests/core/review-layout.spec.ts apps/desktop/tests/core/review-scopes.spec.ts apps/desktop/tests/core/review-auto-refresh.spec.ts apps/desktop/tests/core/review-turns.spec.ts apps/desktop/tests/core/review-ux.spec.ts`. Layout covers the tree beside the diff, filtering and Staged/Unstaged; scopes covers Uncommitted, Branch with a missing base, stale comparisons, incomplete coverage and another checkout; auto-refresh covers focus refresh without blanking; turns covers Last Turn capturing real tool edits; ux covers reviewed marks across relaunch and the write-row button.
 - **Related:** `changed-files.spec.ts`, `turn-changes-card.spec.ts` and `workbench-tabs.spec.ts` cover the changes card and side panel tabs that lead into Review.
+- **Without Git:** `side-panel-without-git.spec.ts` covers the first tab, the words, the card under a turn and that Git's own text goes to the log only.
 - No `prove.sh` lane opens Review. A conversation or maintenance pass says nothing about it.
 
 ## Gotchas

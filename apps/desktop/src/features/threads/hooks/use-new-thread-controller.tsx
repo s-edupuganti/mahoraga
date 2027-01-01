@@ -35,6 +35,7 @@ import type { SettingsSection } from "../../settings/settings-view";
 import { useMentionMenu } from "../../conversation/hooks/use-mention-menu";
 import { useSlashMenu } from "../../conversation/hooks/use-slash-menu";
 import { resolveRepoWorkspaceId } from "../../../../contracts/workspace-roots";
+import { isWithoutGit } from "../../../lib/without-git";
 import type { OfferedEnvironment } from "../new-thread-view";
 import {
   isBlank,
@@ -123,14 +124,6 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     rootWorkspaceId !== "" &&
     rootWorkspaceOptions.length > 0 &&
     !rootWorkspaceOptions.some((entry) => entry.id === rootWorkspaceId);
-  /** Main lists worktrees, be it none, for every open folder but these. */
-  const isWithoutGit = useCallback(
-    (id: string) =>
-      snapshot !== null &&
-      snapshot.worktreesByWorkspace[id] === undefined &&
-      snapshot.workspaces.some((entry) => entry.id === id),
-    [snapshot],
-  );
   const runtime = snapshot ? getEffectiveModelRuntime(snapshot, workspace) : undefined;
   const defaultEnabled = buildModelOptions(runtime).some(
     (m) =>
@@ -332,7 +325,8 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       // In another folder without Git there is only the folder itself. One where Worktree was chosen
       // keeps that, whatever became of its Git.
       const isWorktree =
-        worktreeIn.length > 0 && (worktreeIn.includes(workspaceId) || !isWithoutGit(workspaceId));
+        worktreeIn.length > 0 &&
+        (worktreeIn.includes(workspaceId) || !isWithoutGit(snapshot, workspaceId));
       choose({
         rootWorkspaceId: workspaceId,
         environment: isWorktree ? "worktree" : "local",
@@ -341,7 +335,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
         ...(folderGone ? {} : { provider, modelId, thinkingLevel, extensionFlags }),
       });
     },
-    [choose, folderGone, isWithoutGit],
+    [choose, folderGone, snapshot],
   );
 
   const slashMenu = useSlashMenu({
@@ -423,7 +417,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
       return;
     }
     // Only the person may let it work in the folder itself. The page asks.
-    if (environment === "worktree" && isWithoutGit(rootWorkspaceId)) return;
+    if (environment === "worktree" && isWithoutGit(snapshot, rootWorkspaceId)) return;
     if (modelOnboarding.requiresModelSelection) {
       return;
     }
@@ -482,13 +476,13 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     draft,
     extensionFlags,
     folderGone,
-    isWithoutGit,
     modelOnboarding.requiresModelSelection,
     resolvedModelId,
     resolvedProvider,
     resolvedThinkingLevel,
     setPage,
     setSnapshot,
+    snapshot,
   ]);
 
   const handleComposerPaste = useCallback(
@@ -613,6 +607,7 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
   }, [bringBackDraft, selectedWorkspace?.id, setPage, snapshot]);
 
   const offeredEnvironment: OfferedEnvironment = !isWithoutGit(
+    snapshot,
     rootWorkspaceId || (workspace?.id ?? ""),
   )
     ? environment

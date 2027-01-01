@@ -24,12 +24,18 @@ export type WorkbenchAction =
   | { readonly type: "set-changes"; readonly changes: TaskWorkbenchTemplate["changes"] }
   | { readonly type: "open-file"; readonly file: WorkspaceFileReference };
 
-/** A task without a saved layout keeps the side workspace closed until the user opens it. */
-export function initialWorkbenchView(workspaceId: string): TaskWorkbenchTemplate {
+/**
+ * A task without a saved layout keeps the side workspace closed until the user opens it. Changes
+ * need Git to compare with, so a folder without it opens with Files.
+ */
+export function initialWorkbenchView(
+  workspaceId: string,
+  withoutGit = false,
+): TaskWorkbenchTemplate {
   return {
     visibility: "hidden",
-    tools: [{ kind: "changes" }],
-    selection: { kind: "tool", toolId: "changes" },
+    tools: withoutGit ? [{ kind: "files" }, { kind: "changes" }] : [{ kind: "changes" }],
+    selection: { kind: "tool", toolId: withoutGit ? "files" : "changes" },
     files: { workspaceId, tabs: EMPTY_FILE_TABS },
     changes: { workspaceId, selectedPath: null, scope: { kind: "uncommitted" } },
   };

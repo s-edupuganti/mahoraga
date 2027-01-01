@@ -2,6 +2,7 @@ import type { WebContents } from "electron";
 import { createRequire } from "node:module";
 import { accessSync, chmodSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   TerminalPanelSnapshot,
   TerminalSessionSnapshot,
@@ -17,6 +18,27 @@ type IDisposable = import("node-pty").IDisposable;
 
 const require = createRequire(__filename);
 let nodePty: NodePty | undefined;
+
+// Shells that were told to go and have not gone yet. node-pty waits for each when the app ends.
+const leaving = new Set<IPty>();
+
+/** For quitting: ends the shells that did not go when they were told to. */
+export async function endShellsThatStay(graceMs: number): Promise<void> {
+  const until = performance.now() + graceMs;
+  while (someStay() && performance.now() < until) await delay(10);
+  for (const pty of leaving) signalUnixProcessGroup(pty.pid, "SIGKILL");
+}
+
+function someStay(): boolean {
+  for (const pty of leaving) {
+    try {
+      process.kill(pty.pid, 0);
+    } catch {
+      leaving.delete(pty);
+    }
+  }
+  return leaving.size > 0;
+}
 
 const DEFAULT_TERMINAL_SIZE: TerminalSize = { cols: 80, rows: 24 };
 const MAX_WRITE_LENGTH = 128 * 1024;
@@ -426,7 +448,9 @@ export class TerminalService {
     session.dataSubscription = undefined;
     session.exitSubscription = undefined;
     if (pty && process.platform !== "win32") {
-      killUnixProcessGroup(pty.pid);
+      leaving.add(pty);
+      pty.onExit(() => leaving.delete(pty));
+      signalUnixProcessGroup(pty.pid, "SIGHUP");
     }
     try {
       pty?.kill();
@@ -539,18 +563,18 @@ function loadNodePty(): NodePty {
   return nodePty;
 }
 
-function killUnixProcessGroup(pid: number): void {
+function signalUnixProcessGroup(pid: number, signal: NodeJS.Signals): void {
   if (!Number.isInteger(pid) || pid <= 0) {
     return;
   }
   try {
-    process.kill(-pid, "SIGHUP");
+    process.kill(-pid, signal);
     return;
   } catch {
     // Fall back to the direct child when the process is not a group leader.
   }
   try {
-    process.kill(pid, "SIGHUP");
+    process.kill(pid, signal);
   } catch {
     // Best-effort cleanup; the process may already be gone.
   }

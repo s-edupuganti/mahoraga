@@ -26,6 +26,8 @@ interface DiffPanelProps {
   readonly sessionId: string;
   readonly api: PiDesktopApi;
   readonly sessionStatus: string | undefined;
+  /** What is known of the chosen folder before the first comparison, which looks again itself. */
+  readonly isWithoutGit: boolean;
   readonly fileRequest?: DiffPanelFileRequest | null;
   readonly contexts: readonly FileWorkbenchContext[];
   readonly selection: DiffPanelSelection;
@@ -41,6 +43,7 @@ export function DiffPanel({
   sessionId,
   api,
   sessionStatus,
+  isWithoutGit,
   fileRequest,
   contexts,
   selection,
@@ -75,6 +78,8 @@ export function DiffPanel({
   const checkoutAvailable = selectedCheckout !== undefined;
   const result = loaded?.queryKey === queryKey ? loaded.result : null;
   const review = result?.state === "available" ? result : null;
+  // Without Git there is nothing to choose between, and it is no problem either.
+  const hasGit = result ? !("code" in result && result.code === "without-git") : !isWithoutGit;
   const reviewRef = useRef(review);
   reviewRef.current = review;
   // Without a chosen file in this comparison (none yet, or it was staged away or reverted),
@@ -427,17 +432,19 @@ export function DiffPanel({
   return (
     <section className="side-panel diff-panel review-panel" aria-label="Review">
       <div className="review-panel__toolbar">
-        <ReviewMenu
-          label="Review scope"
-          value={SCOPE_LABELS[selectedScope]}
-          buttonClassName="review-panel__scope"
-          buttonContent={<ChevronDownIcon />}
-          align="start"
-          options={SCOPE_OPTIONS.filter(
-            (option) => option.id !== "selected-turn" || selectedScope === "selected-turn",
-          ).map((option) => ({ ...option, checked: option.id === selectedScope }))}
-          onSelect={chooseScope}
-        />
+        {hasGit ? (
+          <ReviewMenu
+            label="Review scope"
+            value={SCOPE_LABELS[selectedScope]}
+            buttonClassName="review-panel__scope"
+            buttonContent={<ChevronDownIcon />}
+            align="start"
+            options={SCOPE_OPTIONS.filter(
+              (option) => option.id !== "selected-turn" || selectedScope === "selected-turn",
+            ).map((option) => ({ ...option, checked: option.id === selectedScope }))}
+            onSelect={chooseScope}
+          />
+        ) : null}
         {totals ? (
           <span className="review-panel__totals" data-testid="review-line-totals">
             <span className="review-panel__added">+{totals.added}</span>
@@ -484,18 +491,20 @@ export function DiffPanel({
             });
           }}
         />
-        <button
-          className={`icon-button review-panel__tool${treeVisible ? " review-panel__tool--active" : ""}`}
-          type="button"
-          onClick={() => setTreeVisible(!treeVisible)}
-          aria-label={treeVisible ? "Hide file tree" : "Show file tree"}
-          aria-pressed={treeVisible}
-          title={treeVisible ? "Hide file tree" : "Show file tree"}
-        >
-          <SidePanelIcon />
-        </button>
+        {hasGit ? (
+          <button
+            className={`icon-button review-panel__tool${treeVisible ? " review-panel__tool--active" : ""}`}
+            type="button"
+            onClick={() => setTreeVisible(!treeVisible)}
+            aria-label={treeVisible ? "Hide file tree" : "Show file tree"}
+            aria-pressed={treeVisible}
+            title={treeVisible ? "Hide file tree" : "Show file tree"}
+          >
+            <SidePanelIcon />
+          </button>
+        ) : null}
       </div>
-      {requestedScope.kind === "branch" ? (
+      {hasGit && requestedScope.kind === "branch" ? (
         <form
           className="review-panel__base"
           onSubmit={(event) => {
@@ -529,7 +538,9 @@ export function DiffPanel({
       ) : null}
       {actionIssue ? <ReviewIssueBanner issue={actionIssue} onRefresh={refresh} /> : null}
       {review && !loading ? <CoverageNotice coverage={review.coverage} /> : null}
-      <div className={`review-panel__body${treeVisible ? "" : " review-panel__body--no-tree"}`}>
+      <div
+        className={`review-panel__body${treeVisible && hasGit ? "" : " review-panel__body--no-tree"}`}
+      >
         <div className="diff-panel__viewer review-panel__viewer">
           {loading || !result ? (
             <div className="diff-panel__empty" role="status">
@@ -537,14 +548,16 @@ export function DiffPanel({
             </div>
           ) : result.state !== "available" ? (
             <div
-              className="diff-panel__empty diff-panel__unavailable"
+              className={`diff-panel__empty${hasGit ? " diff-panel__unavailable" : ""}`}
               data-testid="changed-files-unavailable"
               role="status"
             >
               <p>{result.message}</p>
-              <button className="button" type="button" onClick={refresh}>
-                Retry
-              </button>
+              {hasGit ? (
+                <button className="button" type="button" onClick={refresh}>
+                  Retry
+                </button>
+              ) : null}
             </div>
           ) : result.files.length === 0 ? (
             <div className="diff-panel__empty">
