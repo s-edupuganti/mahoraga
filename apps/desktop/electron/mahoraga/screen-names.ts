@@ -112,7 +112,10 @@ function changedRows(
   const same =
     /^no change since (\S+);.* Rows and indices are as before; use snapshot_id (\S+) in /;
   const [, sameAs, sameId] = same.exec(first) ?? [];
-  if (sameAs !== undefined) return sameAs === base.id && sameId === id ? base : undefined;
+  if (sameAs !== undefined) {
+    if (sameAs !== base.id || sameId !== id) return undefined;
+    return { rows: base.rows, sure: base.sure && elements === base.elements };
+  }
   const [, since, ...counts] =
     /^since (\S+): (\d+) added, (\d+) changed, (\d+) removed\./.exec(first) ?? [];
   if (since !== base.id) return undefined;

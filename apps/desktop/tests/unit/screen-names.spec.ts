@@ -264,6 +264,18 @@ test("names the question lost come back with the next whole read, not before", (
   expect(askedAfter(...seen, full(...ROWS))("s1:1")).toBe("A");
 });
 
+test("no change with another number of rows leaves the question without names", () => {
+  const same = (elements: number): Seen => [
+    "get_window_state",
+    { ...WINDOW, since: "latest" },
+    [
+      `${head("s2", elements)}\n\nno change since s1; focused element is [1] AXButton "A". Rows and indices are as before; use snapshot_id s2 in element_tokens (s2:N).`,
+    ],
+  ];
+  expect(askedOf(full(...ROWS), same(6))).toEqual([..."WABCDE", undefined]);
+  expect(askedOf(full(...ROWS), same(7))).toEqual(UNKNOWN);
+});
+
 const LISTED: Seen = ["list_windows", {}, ['- App (pid 9) "Listed" [window_id: 7] 1x1+0+0']];
 
 test("a changed first row gives the window its new title", () => {
