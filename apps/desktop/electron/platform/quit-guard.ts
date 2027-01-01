@@ -22,6 +22,7 @@ export interface QuitGuardOptions {
 /**
  * $1 to $4: savingSeconds, endingSeconds, logFile, stackFile.
  * It ends only the process it was started by: once that is gone, its own parent is another one.
+ * Chromium's helpers of that app go with it. They would go by themselves, but as late as it would.
  */
 const GUARD = `
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -49,21 +50,27 @@ if [ "$saved" = false ] && [ -x /usr/bin/sample ]; then
 fi
 runs || exit 0
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) app.did-not-end saved=$saved" >>"$3"
-kill -KILL "$PPID"
+helpers=$(ps -axo pid=,ppid=,comm= | awk -v app="$PPID" '$2 == app && / Helper/ { print $1 }')
+kill -KILL "$PPID" $helpers
 `;
 
 /** Starts to count. Call what it returns once everything is saved. */
 export function startQuitGuard(options: QuitGuardOptions): () => void {
   if (process.platform === "win32") return () => undefined;
   const { savingSeconds, endingSeconds, logFile, stackFile, onError } = options;
-  const guard = spawn(
-    "/bin/bash",
-    ["-c", GUARD, "quit-guard", String(savingSeconds), String(endingSeconds), logFile, stackFile],
-    { stdio: ["pipe", "ignore", "ignore"] },
-  );
-  guard.on("error", onError);
-  // It may have ended already.
-  guard.stdin.on("error", () => undefined);
-  guard.unref();
-  return () => guard.stdin.end("saved\n");
+  const limits = [savingSeconds, endingSeconds].map(String);
+  try {
+    const guard = spawn("/bin/bash", ["-c", GUARD, "quit-guard", ...limits, logFile, stackFile], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    guard.on("error", onError);
+    // It may have ended already.
+    guard.stdin.on("error", () => undefined);
+    guard.unref();
+    return () => guard.stdin.end("saved\n");
+  } catch (error) {
+    // Without it the app still saves and quits, as long as nothing holds it.
+    onError(error instanceof Error ? error : new Error(String(error)));
+    return () => undefined;
+  }
 }

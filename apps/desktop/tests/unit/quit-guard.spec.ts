@@ -20,7 +20,12 @@ interface Stand {
 }
 
 /** A process that stands for the app: it starts the guard, writes down its number, and goes on. */
-async function standIn(saving: number, ending: number, then: string): Promise<Stand> {
+async function standIn(
+  saving: number,
+  ending: number,
+  then: string,
+  start = "spawn(...args)",
+): Promise<Stand> {
   const folder = await mkdtemp(join(tmpdir(), "quit-guard-"));
   const log = join(folder, "log");
   const stack = join(folder, "stack");
@@ -36,14 +41,14 @@ async function standIn(saving: number, ending: number, then: string): Promise<St
     const processes = require("node:child_process");
     const { spawn } = processes;
     processes.spawn = (...args) => {
-      const guard = spawn(...args);
+      const guard = ${start};
       require("node:fs").writeFileSync(${JSON.stringify(guardFile)}, String(guard.pid));
       return guard;
     };
     const saved = require(${JSON.stringify(join(folder, "quit-guard.cjs"))}).startQuitGuard({
       savingSeconds: ${saving}, endingSeconds: ${ending},
       logFile: ${JSON.stringify(log)}, stackFile: ${JSON.stringify(stack)},
-      onError: (error) => { throw error; },
+      onError: (error) => require("node:fs").appendFileSync(${JSON.stringify(log)}, error.message),
     });
     ${then}`;
   const app = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
@@ -98,4 +103,12 @@ test("the guard goes when the app is gone, and ends nothing else", async () => {
     await expect.poll(() => isRunning(guard), { timeout: 30_000 }).toBe(false);
     expect(existsSync(stand.log)).toBe(false);
   }
+});
+
+test("an app whose guard cannot be started goes on to save and to quit", async () => {
+  // In this way Node answers when the app has no more files to open: no error, and no pipes.
+  const noPipes = `Object.assign(new (require("node:events"))(), { pid: 0 })`;
+  const stand = await standIn(1, 1, "saved(); setTimeout(() => process.exit(9), 50);", noPipes);
+  expect(await end(stand)).toBe(9);
+  expect(await readFile(stand.log, "utf8")).not.toBe("");
 });

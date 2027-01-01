@@ -1601,7 +1601,7 @@ app.on("before-quit", (event) => {
     });
 });
 
-/** Ends what runs and saves everything, within limits. One step that fails or hangs skips no other. */
+/** Ends what runs and saves everything, within limits. A step that fails skips no other. */
 async function saveBeforeQuit(quittingStore: DesktopAppStore): Promise<void> {
   const from = performance.now();
   // What the app is at, for the log: it names what took too long.
