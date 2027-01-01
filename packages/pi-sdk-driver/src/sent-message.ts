@@ -7,6 +7,7 @@ import type {
   SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import { MessageSentError } from "@pi-gui/session-driver";
+import { takeNameBack } from "./session-queue-file.js";
 
 /** Where a thread ended when its model was asked last, if that was since a message was started. */
 const asked = new WeakMap<object, string | null>();
@@ -62,6 +63,7 @@ export async function sendOnce(
   const isSent = own ? own.id !== lost?.id : started !== undefined && asked.has(sessionManager);
   if (lost) {
     const { errorMessage } = session.agent.state;
+    takeNameBack(lost.message);
     await takeBack(session, lost.id);
     if (isSent) onTakenBack(lost.message);
     // If it could still save its own note about the failure, Pi ends the run without an error.

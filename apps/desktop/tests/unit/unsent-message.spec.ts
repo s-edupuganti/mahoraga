@@ -1,12 +1,16 @@
 import { expect, test } from "@playwright/test";
-import type { SessionQueuedMessage } from "@pi-gui/session-driver";
+import type { SessionMessageInput, SessionQueuedMessage } from "@pi-gui/session-driver";
 import {
   acceptComposerAttachments,
   attachmentsWithRoom,
   COMPOSER_IMAGE_MAX_BYTES,
 } from "../../contracts/composer-attachments";
 import { withBoxChange, withReturnedText } from "../../contracts/composer-commands";
-import type { BoxChange, ComposerAttachment } from "../../contracts/desktop-state";
+import type {
+  BoxChange,
+  ComposerAttachment,
+  TranscriptMessage,
+} from "../../contracts/desktop-state";
 import { createConversationOwner } from "../../electron/conversation/app-store-composer";
 import type { QueuedComposerEditState } from "../../electron/conversation/session-state-map";
 
@@ -48,7 +52,9 @@ function box(on: {
   const drafts = new Map<string, string>();
   const attachments = new Map<string, ComposerAttachment[]>();
   const changes = new Map<string, readonly BoxChange[]>();
+  const transcripts = new Map<string, readonly TranscriptMessage[]>();
   const saved: string[][] = [];
+  const kept: string[] = [];
   let waiting: readonly SessionQueuedMessage[] = (on.waiting ?? []).map((text) => ({
     id: text,
     text,
@@ -73,11 +79,16 @@ function box(on: {
       ]),
       sessionConfigBySession: new Map(),
       sessionErrorsBySession: new Map(),
-      transcriptCache: new Map(),
+      transcriptCache: transcripts,
     },
     driver: {
       stopSending: () => new Set(on.begun ? [key] : []),
-      sendUserMessage: async () => on.sending?.(),
+      sendUserMessage: async (_ref: unknown, { onKept }: SessionMessageInput) => {
+        kept.push("kept");
+        await onKept?.(() => kept.push("forgotten"));
+        kept.push("sent");
+        await on.sending?.();
+      },
       holdQueuedMessage: async (_ref: unknown, messageId: string, held: boolean) => {
         if (on.holding) await on.holding();
         waiting = waiting.map(({ held: before, ...message }) =>
@@ -98,6 +109,7 @@ function box(on: {
     ensureSessionReady: async () => on.opening?.(),
     persistComposerAttachments: async (_key: string, all: readonly ComposerAttachment[]) => {
       saved.push(ids(all));
+      kept.push(drafts.get(key) || ids(all).length > 0 ? "box saved" : "empty box saved");
       await on.saving?.();
     },
     withSessionError: async () => {
@@ -134,11 +146,19 @@ function box(on: {
     drafts,
     attachments,
     saved,
+    /** What was done for a message from the box, in order. */
+    kept,
     /** What every page of the thread puts in front of what its box shows. */
     returned: () => (changes.get(key) ?? []).flatMap(({ text, taken }) => (taken ? [] : [text])),
     /** What waits, and a star for one that is not sent before the person is done with it. */
     waiting: () => waiting.map(({ text, held }) => (held ? `${text}*` : text)),
     modes: () => waiting.map(({ mode }) => mode),
+    /** As when the app closed before this one was sent. */
+    leaveOver: (id: string) => {
+      waiting = waiting.map((each) => (each.id === id ? { ...each, leftOver: "notSent" } : each));
+    },
+    leftOver: () => waiting.flatMap(({ text, leftOver }) => (leftOver ? [text] : [])),
+    rows: () => (transcripts.get(key) ?? []).map((row) => ("text" in row ? row.text : "")),
     /** What a page was told to show in its box instead of what it shows. */
     shown,
     editing: () => editing?.messageId,
@@ -460,4 +480,44 @@ for (const begun of [false, true])
     await thread.owner.stopSending();
     expect(thread.drafts.get(key)).toBe(begun ? "Later" : "Second\n\nLater");
     expect(thread.saved.at(-1)).toEqual(begun ? [] : ["a"]);
+    // At no moment nobody has it: neither its box nor the file beside its thread.
+    const sending = ["kept", "empty box saved", "sent"];
+    expect(thread.kept).toEqual(begun ? sending : [...sending, "box saved", "forgotten"]);
   });
+
+test("a message stays kept beside its thread when its box cannot be saved as the app quits", async () => {
+  let full = false;
+  let refuse: (error: Error) => void = () => {};
+  const thread = box({
+    sending: () => new Promise((_resolve, reject) => (refuse = reject)),
+    saving: () => (full ? fail() : undefined),
+  });
+  const sending = thread.owner.submitComposer(sessionRef, "Second");
+  await expect.poll(() => thread.kept).toContain("sent");
+  full = true;
+  await thread.owner.stopSending();
+  expect(thread.kept).not.toContain("forgotten");
+  expect(thread.drafts.get(key)).toBe("Second");
+  // The driver refuses it a moment later.
+  refuse(new Error("Mahoraga is quitting, so this was not sent."));
+  await sending;
+  expect(thread.kept).not.toContain("forgotten");
+});
+
+test("a message that was refused stays kept beside its thread until its box is saved with it", async () => {
+  const thread = box({ sending: fail });
+  thread.attachments.set(key, [picture("a")]);
+  await thread.owner.submitComposer(sessionRef, "Second");
+  expect(thread.drafts.get(key)).toBe("Second");
+  expect(thread.kept).toEqual(["kept", "empty box saved", "sent", "box saved", "forgotten"]);
+});
+
+test("one that was left over is sent as it is, and any other that waits steers", async () => {
+  const thread = box({ waiting: ["Left", "Other"] });
+  thread.leaveOver("Left");
+  await thread.owner.steerQueuedComposerMessage(sessionRef, "Left");
+  await thread.owner.steerQueuedComposerMessage(sessionRef, "Other");
+  expect(thread.modes()).toEqual(["followUp", "steer"]);
+  expect(thread.leftOver()).toEqual([]);
+  expect(thread.rows()).toEqual(["Other"]);
+});

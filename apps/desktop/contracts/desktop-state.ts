@@ -117,6 +117,8 @@ export interface QueuedComposerMessage {
   readonly attachments: readonly ComposerAttachment[];
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** Mahoraga closed before it was sent, or before that was certain. Only a person sends it. */
+  readonly leftOver?: "notSent" | "unsure";
 }
 
 export interface SessionRecord {

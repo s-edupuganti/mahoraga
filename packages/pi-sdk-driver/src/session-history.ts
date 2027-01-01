@@ -152,6 +152,11 @@ export function fillGaps(manager: SessionManager): void {
 /** The entries of an open thread that Pi would not find in its file. */
 const unreadableIn = new WeakMap<SessionManager, Map<string, SessionEntry>>();
 
+/** Whether the file of this thread did not hold all of it when it was opened. */
+export function isDamaged(manager: SessionManager): boolean {
+  return unreadableIn.has(manager);
+}
+
 /** Those a new entry refers to, each once, to be saved before it. So no saved entry lacks another. */
 export function takeUnreadable(manager: SessionManager, entry: SessionEntry): SessionEntry[] {
   const unreadable = unreadableIn.get(manager);
