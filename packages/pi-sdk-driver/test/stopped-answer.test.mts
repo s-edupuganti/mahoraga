@@ -327,6 +327,27 @@ await test("a Stop says nothing of the failed answer to an earlier message", asy
   assert.deepEqual(rowsOf(await thread.afterRestart()), shows);
 });
 
+for (const does of ["goes to another thread", "makes the thread shorter"]) {
+  await test(`an answer that ends because an extension ${does} is told as a failed run alone`, async (t) => {
+    const thread = await setUp(t, [{ text: "Half of", ends: false }], (pi) =>
+      pi.registerCommand("leave", {
+        description: "leave",
+        handler: async (_args, context) => {
+          if (does === "makes the thread shorter") context.compact();
+          else await context.newSession();
+        },
+      }),
+    );
+    const sent = thread.send("Begin").catch(() => undefined);
+    await has("assistantDelta")(thread);
+    await thread.send("/leave");
+    await has("runFailed")(thread);
+    await sent;
+    assert.ok(!thread.events.some(({ type }) => type === "transcriptItemAppended"));
+    assert.deepEqual(rowsOf(await thread.afterRestart()), ["Half of", LINE]);
+  });
+}
+
 await test("an answer that ended by itself has no such line", async (t) => {
   const thread = await setUp(t, [{ tool: "quick" }, { text: "All of it" }], steps);
   await thread.send("Begin");
