@@ -60,6 +60,8 @@ export function useScheduledTaskEditor({
     setOpen((current) => (current?.editor === editor ? next && { ...current, ...next } : current));
 
   const openEditor = (editor: ScheduledEditorState) => {
+    // The form that is being saved stays in front: it takes no changes, and can take the save back.
+    if (open?.submitting) return;
     const now = Date.now();
     const taskId = taskIdOf(editor);
     const task = taskOf(editor);

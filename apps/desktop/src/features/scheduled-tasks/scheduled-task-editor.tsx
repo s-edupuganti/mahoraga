@@ -26,6 +26,7 @@ interface ScheduledTaskEditorProps {
   readonly opened: OpenTaskForm;
   readonly tasks: readonly ScheduledTaskRecord[];
   readonly workspaces: readonly WorkspaceRecord[];
+  /** Nothing can be changed then: the save would not have it. The text can still be copied. */
   readonly submitting?: boolean;
   /** Whether somebody tried to close it when the save could no longer be taken back. */
   readonly hasBegun?: boolean;
@@ -132,6 +133,7 @@ export function ScheduledTaskEditor({
       <input
         type="radio"
         name="scheduled-target"
+        disabled={submitting}
         checked={form.targetKind === kind}
         onChange={() => change({ targetKind: kind })}
       />
@@ -192,6 +194,7 @@ export function ScheduledTaskEditor({
           "title",
           <input
             {...control("title")}
+            readOnly={submitting}
             data-testid="scheduled-task-title"
             value={form.title}
             onChange={(event) => change({ title: event.target.value })}
@@ -203,6 +206,7 @@ export function ScheduledTaskEditor({
           "instruction",
           <textarea
             {...control("instruction")}
+            readOnly={submitting}
             data-testid="scheduled-task-instruction"
             value={form.instruction}
             onChange={(event) => change({ instruction: event.target.value })}
@@ -214,6 +218,7 @@ export function ScheduledTaskEditor({
           t("taskEditor.workspace"),
           "workspaceId",
           <select
+            disabled={submitting}
             {...control("workspaceId")}
             data-testid="scheduled-task-workspace"
             value={workspace?.id ?? ""}
@@ -234,6 +239,7 @@ export function ScheduledTaskEditor({
           {choice("existing-thread", t("taskEditor.existingThread"))}
           {form.targetKind === "existing-thread" ? (
             <select
+              disabled={submitting}
               {...control("sessionId")}
               aria-label={t("taskEditor.existingThread")}
               data-testid="scheduled-task-session"
@@ -255,6 +261,7 @@ export function ScheduledTaskEditor({
           t("taskEditor.frequency"),
           "frequency",
           <select
+            disabled={submitting}
             data-testid="scheduled-task-frequency"
             value={form.frequency}
             onChange={(event) => change({ frequency: event.target.value as TaskForm["frequency"] })}
@@ -272,6 +279,7 @@ export function ScheduledTaskEditor({
               "onceAt",
               <input
                 {...control("onceAt")}
+                readOnly={submitting}
                 data-testid="scheduled-task-once-at"
                 type="datetime-local"
                 value={form.onceAt}
@@ -285,6 +293,7 @@ export function ScheduledTaskEditor({
               "clock",
               <input
                 {...control("clock")}
+                readOnly={submitting}
                 data-testid="scheduled-task-time"
                 type="time"
                 value={form.clock}
@@ -306,6 +315,7 @@ export function ScheduledTaskEditor({
                     key={day}
                     type="button"
                     aria-pressed={selected}
+                    disabled={submitting}
                     onClick={() =>
                       change({
                         days: WEEKDAYS.filter((other) =>
@@ -328,6 +338,7 @@ export function ScheduledTaskEditor({
               "minutes",
               <input
                 {...control("minutes")}
+                readOnly={submitting}
                 data-testid="scheduled-task-interval"
                 type="number"
                 min={1}

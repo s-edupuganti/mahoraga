@@ -628,6 +628,60 @@ test("starting over, or saving a change, leaves what another window wrote since"
   await expect(taskTitle()).toHaveValue("Of the second again");
 });
 
+test("the form of a task takes no changes while it is saved, and then again", async () => {
+  await saveTask("The task");
+  await expect(editor()).toHaveCount(0);
+  await start("/work");
+  await openTask();
+  const frequency = window.getByTestId("scheduled-task-frequency");
+  await frequency.selectOption("weekly");
+  await save("Another title");
+  await expect(editor()).toBeFocused();
+
+  // What is written can still be read and copied.
+  await taskTitle().click();
+  await window.keyboard.press("ControlOrMeta+A");
+  await window.keyboard.type("The task");
+  await expect(taskTitle()).toHaveValue("Another title");
+  expect(await window.evaluate(() => getSelection()?.toString())).toBe("Another title");
+  const texts = ["title", "instruction", "time"].map((name) =>
+    window.getByTestId(`scheduled-task-${name}`),
+  );
+  const choices = [
+    frequency,
+    window.getByTestId("scheduled-task-workspace"),
+    editor().getByRole("radio").first(),
+    editor().getByRole("button", { name: "Mon", exact: true }),
+  ];
+  for (const text of texts) await expect(text).not.toBeEditable();
+  for (const choice of choices) await expect(choice).toBeDisabled();
+  for (const name of ["Cancel", "Close"])
+    await expect(editor().getByRole("button", { name })).toBeEnabled();
+
+  await window.keyboard.press("Escape");
+  await expect(editor()).toHaveCount(0);
+  await finish();
+  await whenDone(window);
+  await openTask();
+  await expect(taskTitle()).toHaveValue("Another title");
+  await expect(frequency).toHaveValue("weekly");
+  for (const text of texts) await expect(text).toBeEditable();
+  for (const choice of choices) await expect(choice).toBeEnabled();
+});
+
+test("no second form is opened over the one of a task that is being saved", async () => {
+  await start("/work");
+  await saveTask("The task");
+  await window.keyboard.press("ControlOrMeta+K");
+  await window.getByTestId("command-palette-input").fill("Add scheduled task");
+  await window.keyboard.press("Enter");
+  await expect(window.getByTestId("command-palette-input")).toHaveCount(0);
+  await expect(window.getByTestId("scheduled-task-save")).toBeDisabled();
+  await finish();
+  await expect(editor()).toHaveCount(0);
+  expect(await tasks()).toEqual(["The task"]);
+});
+
 test("also over the list of tasks it says that a task was not saved", async () => {
   const second = await openWindow();
   await second.getByTestId("sidebar-scheduled").click();
@@ -778,6 +832,11 @@ for (const [name, channel] of [
     await page.keyboard.press("Escape");
     const open = isTask ? editor() : endpointWindow(page);
     await expect(open).toContainText("No room");
+    if (isTask) {
+      await expect(taskTitle()).toHaveValue("No room for this");
+      await expect(taskTitle()).toBeEditable();
+      await expect(page.getByTestId("scheduled-task-frequency")).toBeEnabled();
+    }
     await whenDone(page);
     await expect(open).not.toContainText("already being saved");
     await page.keyboard.press("Escape");
