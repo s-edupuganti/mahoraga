@@ -177,7 +177,7 @@ test("Stop has a key of its own in the message box, which Esc is not, and it is 
   }
 });
 
-test("the key of Stop leaves a question and the terminal what is theirs", async () => {
+test("the key of Stop does nothing under a question", async () => {
   const app = await start("look");
   try {
     await app.say("Ask.");
@@ -185,21 +185,22 @@ test("the key of Stop leaves a question and the terminal what is theirs", async 
     await expect(question).toBeVisible();
     await app.page.keyboard.press(STOP);
     await expect(question).toBeVisible();
-    expect(await app.status()).toBe("running");
     await app.page.keyboard.press("Escape");
-    await expect(question).toHaveCount(0);
-    await expect.poll(app.status).toBe("idle");
+    await expect(app.page.getByTestId("transcript")).toContainText("Line 79 of a long answer.");
+  } finally {
+    await app.close();
+  }
+});
 
-    await app.say("Run first.");
-    await question.getByTestId("extension-dialog-confirm").click();
-    await expect(question).toHaveCount(0);
+test("the key of Stop does nothing in the terminal", async () => {
+  const app = await start();
+  try {
+    await app.run("first");
     await app.page.keyboard.press(desktopShortcut("J"));
     await app.page.getByTestId("integrated-terminal").locator(".xterm").click();
     await app.page.keyboard.press(STOP);
-    await app.box.click();
-    expect(await app.status()).toBe("running");
-    await app.page.keyboard.press(STOP);
-    await expect.poll(app.status).toBe("idle");
+    await app.finish("first");
+    await expect(app.page.getByTestId("transcript")).toContainText("Line 79 of a long answer.");
   } finally {
     await app.close();
   }
@@ -368,9 +369,20 @@ test("undo brings nothing into the box that the app took out or put in, least of
     await expect(app.box).toHaveValue("First secret");
     await without(app.box, /Second/, [...many, ...back]);
     await expect(app.box).toHaveValue("First secret");
+    // From there on it goes step by step, in both directions.
+    expect(await press(app.box, ['" one', "ArrowLeft", '"!', ...many, REDO, UNDO])).toEqual([
+      "First secret one",
+      "First secret one",
+      "First secret on!e",
+      "First secret one",
+      ...["First secret", "First secret", "First secret"],
+      "First secret one",
+      "First secret",
+    ]);
 
     // What was sent stays sent.
     await app.run("first");
+    await expect(app.box).toBeFocused();
     await without(app.box, /secret|Run/, [...many, ...back, '"Later', ...many, ...back]);
     await expect(app.box).toHaveValue("Later");
 
