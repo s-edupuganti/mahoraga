@@ -1,5 +1,5 @@
 /** What the app does while it quits: each step for itself, and the log names what failed or was late. */
-import { within as waitWithin } from "@pi-gui/pi-sdk-driver";
+import { within as waitWithin } from "@pi-gui/pi-sdk-driver/within";
 import { redact, type WriteLog } from "./run-log";
 
 export interface QuitSteps {

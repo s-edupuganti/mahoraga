@@ -13,6 +13,10 @@
     "./custom-provider-types": {
       "types": "./dist/custom-provider-types.d.ts",
       "default": "./dist/custom-provider-types.js"
+    },
+    "./within": {
+      "types": "./dist/within.d.ts",
+      "default": "./dist/within.js"
     }
   },
   "files": [
