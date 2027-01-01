@@ -9,6 +9,7 @@ import {
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  pasteTinyPng,
   seedAgentDir,
   selectSession,
   triggerWindowActivation,
@@ -21,7 +22,8 @@ const THREAD = "Deleted";
 async function openThread() {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
-  const workspace = await makeWorkspace("deleted-thread-file");
+  const stateFile = join(userDataDir, "ui-state.json");
+  const workspace = await makeWorkspace("thread-file");
   let held: Promise<void> | undefined;
   const server = await startScriptedOpenAiServer(async ({ toolNames, messages }) => {
     if (!toolNames.includes("bash")) return { text: "Thread title" };
@@ -70,6 +72,12 @@ async function openThread() {
   for (const message of ["First", "Second"]) await ask(window, message);
   return {
     file: join(agentDir, "sessions", (await threads())[0] ?? ""),
+    stateFile,
+    saved: async () =>
+      JSON.parse(await readFile(stateFile, "utf8")) as {
+        readonly composerDraft?: string;
+        readonly composerDraftsBySession?: Readonly<Record<string, string>>;
+      },
     threads,
     window: () => window,
     /** The next answers wait until the returned function is called. */
@@ -230,6 +238,78 @@ test("a thread that was deleted on purpose does not come back", async () => {
     await expect(thread.window().getByRole("heading", { level: 1 })).toBeVisible();
     await expect(row()).toHaveCount(0);
     expect(await thread.threads()).toEqual([]);
+  } finally {
+    await thread.close();
+  }
+});
+
+const box = (window: Page) => window.getByTestId("composer");
+const pictures = (window: Page) => window.locator(".composer-attachment");
+
+for (const text of ["Written in the deleted one", ""])
+  test(`what is written in a thread stays when the one that was open last is deleted ${text ? "with its text" : "with an empty box"}`, async () => {
+    test.setTimeout(120_000);
+    const thread = await openThread();
+    try {
+      await createNamedThread(thread.window(), "Kept");
+      await ask(thread.window(), "Third");
+      await box(thread.window()).fill("Written in the kept one");
+      await pasteTinyPng(thread.window());
+      await expect(pictures(thread.window())).toHaveCount(1);
+
+      await selectSession(thread.window(), THREAD);
+      await expect(box(thread.window())).toHaveValue("");
+      await box(thread.window()).fill(text);
+      if (text) {
+        await pasteTinyPng(thread.window(), "one.png");
+        await expect(pictures(thread.window())).toHaveCount(1);
+        await pasteTinyPng(thread.window(), "two.png");
+        await expect(pictures(thread.window())).toHaveCount(2);
+      }
+      await thread.restart(() => rm(thread.file));
+
+      const window = thread.window();
+      await expect(window.locator(".chat-header__title")).toHaveText("Kept");
+      await expect(box(window)).toHaveValue("Written in the kept one");
+      await expect(pictures(window)).toHaveCount(1);
+      await window.screenshot({ path: test.info().outputPath("kept.png") });
+      const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(window);
+      const saved = await thread.saved();
+      expect(saved.composerDraft).toBe("Written in the kept one");
+      expect(saved.composerDraftsBySession).toEqual({
+        [`${selectedWorkspaceId}:${selectedSessionId}`]: "Written in the kept one",
+      });
+    } finally {
+      await thread.close();
+    }
+  });
+
+test("text that an older version saved without its thread is in the one that was open", async () => {
+  test.setTimeout(120_000);
+  const thread = await openThread();
+  const asBefore = async () => {
+    const saved = await thread.saved();
+    expect(saved.composerDraft).toBe("Written");
+    await writeFile(
+      thread.stateFile,
+      JSON.stringify({ ...saved, composerDraftsBySession: undefined }),
+    );
+  };
+  try {
+    await createNamedThread(thread.window(), "Other");
+    await ask(thread.window(), "Third");
+    await selectSession(thread.window(), THREAD);
+    await box(thread.window()).fill("Written");
+    await thread.restart(asBefore);
+    await expect(thread.window().locator(".chat-header__title")).toHaveText(THREAD);
+    await expect(box(thread.window())).toHaveValue("Written");
+
+    await thread.restart(async () => {
+      await asBefore();
+      await rm(thread.file);
+    });
+    await expect(thread.window().locator(".chat-header__title")).toHaveText("Other");
+    await expect(box(thread.window())).toHaveValue("");
   } finally {
     await thread.close();
   }
