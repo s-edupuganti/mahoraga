@@ -19,7 +19,6 @@ import {
   makeWorkspace,
   seedAgentDir,
   selectSession,
-  triggerWindowActivation,
   writeProjectExtension,
   type DesktopHarness,
 } from "../helpers/electron-app";
@@ -842,8 +841,8 @@ test("clicking a bar of its own opens its thread in the full window for the rest
 });
 
 /**
- * Tells the app of a run step by step, while the driver knows of none. So what the app reads there
- * is that the thread is idle, as when a run is over and its last steps are still to be told.
+ * Tells the app of a run step by step, while the driver knows of none. So by the list of threads
+ * the run is over, as when its last steps are still to be told.
  */
 async function tellRun({ harness, page }: ActingApp) {
   const { selectedWorkspaceId, selectedSessionId, workspaces } = await getDesktopState(page);
@@ -876,7 +875,7 @@ async function tellRun({ harness, page }: ActingApp) {
   };
 }
 
-test("a click on the bar holds for the last steps of the run, though the app knows of its end first", async () => {
+test("a run and a click on its bar hold for its last steps, though the list of threads is ahead", async () => {
   test.setTimeout(120_000);
   const app = await start("drive", []);
   try {
@@ -890,10 +889,10 @@ test("a click on the bar holds for the last steps of the run, though the app kno
     await expect(button).toHaveAttribute("aria-label", "Stop run");
     const before = await app.sizes();
 
-    // With the focus the app reads all threads again, and tells the page and the bar at once.
-    await triggerWindowActivation(app.harness);
-    await expect(button).toHaveAttribute("aria-label", "Send message");
-    await run.goesOn("run-1");
+    // The app reads all threads again.
+    await app.page.evaluate(() => globalThis.window.piApp!.syncCurrentWorkspace());
+    expect(await statusOf(app.page, "Screen thread")).toBe("running");
+    await expect(button).toHaveAttribute("aria-label", "Stop run");
     await run.acts("run-1", "c2");
     expect(await app.sizes()).toEqual(before);
     await run.ends("run-1");
