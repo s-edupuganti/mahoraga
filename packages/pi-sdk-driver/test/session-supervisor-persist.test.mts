@@ -51,7 +51,6 @@ function makeRecord() {
     bindingExtensions: false,
     sessionCommands: [],
     leasePath: undefined,
-    transcriptDiskMtimeMs: undefined,
   };
   return { record, emitted };
 }

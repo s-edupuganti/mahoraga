@@ -46,15 +46,26 @@ function isInside(path: string, folder: string): boolean {
   return rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
 }
 
-/** Reads a path argument the way Pi's file tools do. */
-export function toolPath(path: string): string {
-  const plain = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-  if (!plain.startsWith("file://")) return plain;
+function fromUrl(path: string): string {
+  if (!path.startsWith("file://")) return path;
   try {
-    return fileURLToPath(plain);
+    return fileURLToPath(path);
   } catch {
-    return plain;
+    return path;
   }
+}
+
+/**
+ * The files that a path argument can name. Pi's file tools take it as it is written, and then look for
+ * a file with plain spaces. Before version 1.12 they left out an `@` at its start, as other tools may.
+ */
+export function toolPaths(path: string): readonly string[] {
+  return [path, path.replace(/^@/, "")]
+    .map(fromUrl)
+    .flatMap((written) => [
+      written,
+      written.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " "),
+    ]);
 }
 
 export function fullPath(cwd: string, path: string): string {
@@ -139,8 +150,10 @@ export function ownSettingsHit(
     }
   }
   for (const value of PATH_KEYS.flatMap((key) => input[key])) {
-    const found = typeof value === "string" ? hit(toolPath(value)) : undefined;
-    if (found) return found;
+    for (const path of typeof value === "string" ? new Set(toolPaths(value)) : []) {
+      const found = hit(path);
+      if (found) return found;
+    }
   }
   return undefined;
 }

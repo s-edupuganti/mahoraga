@@ -48,7 +48,7 @@ interface ConversationTimelineProps {
   readonly threadSearch: ThreadSearchModel;
   readonly onViewFileInDiff?: (path: string) => void;
   readonly onOpenTurnChange?: OpenTurnChange;
-  readonly onForkFromMessage?: (messageIndex: number, preview?: string) => void;
+  readonly onForkFromMessage?: (messageId: string | undefined, preview: string) => void;
   readonly onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void;
   readonly onExtensionAction?: RunExtensionAction;
   readonly extensionToolLabels: ExtensionToolLabels;
@@ -127,12 +127,6 @@ export function ConversationTimeline({
       return new Set([...current].filter((id) => available.has(id)));
     });
   }, [transcript]);
-  const renderedMessageIndexById = useMemo(() => {
-    const indices = new Map<string, number>();
-    let index = 0;
-    for (const item of transcript) if (item.kind === "message") indices.set(item.id, index++);
-    return indices;
-  }, [transcript]);
   return (
     <ExtensionToolLabelsContext.Provider value={extensionToolLabels}>
       <div className="timeline-surface" ref={surfaceRef}>
@@ -189,7 +183,6 @@ export function ConversationTimeline({
                     onToggleToolCall={toggleToolCall}
                     onViewFileInDiff={onViewFileInDiff}
                     onOpenTurnChange={onOpenTurnChange}
-                    sourceMessageIndex={renderedMessageIndexById.get(item.id)}
                     onForkFromMessage={onForkFromMessage}
                     onOpenWorkspaceFileLine={onOpenWorkspaceFileLine}
                     onExtensionAction={onExtensionAction}
@@ -305,8 +298,7 @@ interface MeasuredTimelineItemProps {
   readonly onToggleToolCall: (callId: string) => void;
   readonly onViewFileInDiff?: (path: string) => void;
   readonly onOpenTurnChange?: OpenTurnChange;
-  readonly sourceMessageIndex?: number;
-  readonly onForkFromMessage?: (messageIndex: number, preview?: string) => void;
+  readonly onForkFromMessage?: (messageId: string | undefined, preview: string) => void;
   readonly onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void;
   readonly onExtensionAction?: RunExtensionAction;
   readonly scheduledOrigin?: ScheduledTaskOrigin;
@@ -326,7 +318,6 @@ function MeasuredTimelineItemBase({
   onToggleToolCall,
   onViewFileInDiff,
   onOpenTurnChange,
-  sourceMessageIndex,
   onForkFromMessage,
   onOpenWorkspaceFileLine,
   onExtensionAction,
@@ -374,7 +365,6 @@ function MeasuredTimelineItemBase({
           onToggleToolCall={onToggleToolCall}
           onViewFileInDiff={onViewFileInDiff}
           onOpenTurnChange={onOpenTurnChange}
-          sourceMessageIndex={sourceMessageIndex}
           onForkFromMessage={onForkFromMessage}
           onOpenWorkspaceFileLine={onOpenWorkspaceFileLine}
           onExtensionAction={onExtensionAction}
@@ -465,7 +455,6 @@ function areMeasuredTimelineItemPropsEqual(
     prev.onToggleToolCall === next.onToggleToolCall &&
     prev.onViewFileInDiff === next.onViewFileInDiff &&
     prev.onOpenTurnChange === next.onOpenTurnChange &&
-    prev.sourceMessageIndex === next.sourceMessageIndex &&
     prev.onForkFromMessage === next.onForkFromMessage &&
     prev.onOpenWorkspaceFileLine === next.onOpenWorkspaceFileLine &&
     prev.onExtensionAction === next.onExtensionAction &&

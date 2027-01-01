@@ -23,7 +23,13 @@ import { PermissionLevelPicker } from "../settings/permission-level-picker";
 import { ScreenModelRow } from "../settings/screen-model-row";
 
 /** The providers most people have a key for; every other one is in full settings. */
-const PROVIDER_IDS = ["openai", "google", "openrouter", "anthropic"];
+const KEY_PAGES: Readonly<Record<string, string>> = {
+  openai: "https://platform.openai.com/api-keys",
+  google: "https://aistudio.google.com/apikey",
+  openrouter: "https://openrouter.ai/settings/keys",
+  anthropic: "https://platform.claude.com/keys/api-keys",
+};
+const PROVIDER_IDS = Object.keys(KEY_PAGES);
 
 /** What a person reads for each mode in which Freefall does more than practise. */
 const MODES: Readonly<Record<string, { readonly name: MessageKey; readonly why: MessageKey }>> = {
@@ -130,7 +136,7 @@ export function SetupView({ api, state, screen, builtInStep, onState, onClose }:
             number={2}
             required
             title={t("setup.model.title")}
-            body={t("setup.model.body")}
+            body={connected ? undefined : t("setup.model.body")}
             done={connected}
           >
             {connected ? (
@@ -264,6 +270,31 @@ export function Tick() {
   );
 }
 
+function KeyLink({ api, name, url }: { api: PiDesktopApi; name: string; url: string }) {
+  const { t } = useTranslation();
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      <a
+        className="setup__link"
+        href={url}
+        onClick={(event) => {
+          event.preventDefault();
+          setFailed(false);
+          api.openExternal(url).catch(() => setFailed(true));
+        }}
+      >
+        {t("setup.model.getKey", { name })}
+      </a>
+      {failed ? (
+        <p className="setup__error" role="alert">
+          {t("setup.model.openKeyPageFailed", { url })}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function ConnectModel(props: {
   readonly api: PiDesktopApi;
   readonly providers: readonly {
@@ -285,6 +316,7 @@ function ConnectModel(props: {
   );
   const provider = providers.find((entry) => entry.id === providerId);
   const name = provider?.name ?? "";
+  const keyPage = provider && KEY_PAGES[provider.id];
   const keyLabel = provider ? t("setup.model.key", { name }) : t("setup.model.anyKey");
 
   const run = (kind: "key" | "sign-in", action: () => Promise<DesktopAppState>) => {
@@ -353,6 +385,7 @@ function ConnectModel(props: {
       >
         {pending === "key" ? t("setup.model.connecting") : t("setup.model.connect")}
       </button>
+      {keyPage ? <KeyLink key={keyPage} api={api} name={name} url={keyPage} /> : null}
       {provider?.oauthSupported ? (
         <button className="setup__link" disabled={disabled} type="button" onClick={signIn}>
           {pending === "sign-in" ? t("setup.model.signingIn") : t("setup.model.signIn", { name })}

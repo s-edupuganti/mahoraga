@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { type AskedStep, quoted } from "../../contracts/built-in-screen-words";
 import { isRecord } from "../../contracts/screen-driver-tools";
-import { fullPath, toolPath } from "./own-settings";
+import { fullPath, toolPaths } from "./own-settings";
 
 function marked(sign: "-" | "+", text: string): string[] {
   return text === "" ? [] : text.split("\n").map((line) => `${sign} ${line}`);
@@ -26,7 +26,8 @@ export function fileChange(
 ): Required<AskedStep> | undefined {
   if (typeof path !== "string") return undefined;
   if (toolName === "write" && typeof content === "string") {
-    const verb = existsSync(fullPath(cwd, toolPath(path))) ? "Replace all of" : "Create";
+    const there = toolPaths(path).some((written) => existsSync(fullPath(cwd, written)));
+    const verb = there ? "Replace all of" : "Create";
     return { words: `${verb} ${quoted(path)} with the text below.`, step: content };
   }
   const step = toolName === "edit" ? editedText(edits) : undefined;

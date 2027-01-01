@@ -147,3 +147,59 @@ test("Cmd/Ctrl+K finds chats and actions, Cmd/Ctrl+P opens files", async () => {
     await harness.close();
   }
 });
+
+test("the sidebar has a search button with its shortcut, also in the drawer and in Chinese", async () => {
+  const harness = await launchDesktop(await makeUserDataDir(), {
+    initialWorkspaces: [await makeWorkspace("sidebar-search")],
+    testMode: "background",
+  });
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Garden");
+    await createNamedThread(window, "Kitchen");
+    const button = window.getByTestId("sidebar-search");
+    const field = window.getByTestId("command-palette-input");
+    const tooltip = window.getByRole("tooltip", { name: /^Search/ });
+
+    await expect(button).toHaveAccessibleName("Search");
+    await expect(tooltip).toHaveCSS("opacity", "0");
+    await button.hover();
+    await expect(tooltip).toHaveCSS("opacity", "1");
+    await expect(tooltip).toHaveText(`Search${process.platform === "darwin" ? "⌘K" : "Ctrl+K"}`);
+
+    await button.click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAccessibleName("Search chat titles, workspaces and actions");
+    await window.keyboard.press("Escape");
+    await expect(palette(window)).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await window.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    await window.keyboard.press("Escape");
+
+    // In a narrow window the sidebar lies over the thread, and goes once a thread is chosen.
+    await harness.electronApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]?.setSize(560, 700),
+    );
+    await expect.poll(() => window.evaluate(() => innerWidth)).toBe(560);
+    if ((await button.count()) === 0) await window.getByTestId("sidebar-toggle").click();
+    await expect(window.getByTestId("sidebar-drawer-backdrop")).toBeVisible();
+    await button.click();
+    await window.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+    await window.keyboard.press("Enter");
+    // The thread that is shown already counts too.
+    await field.fill("Kitchen");
+    await window.keyboard.press("Enter");
+    await expect(window.getByTestId("sidebar-drawer-backdrop")).toHaveCount(0);
+
+    await window.evaluate(() => localStorage.setItem("pi-gui:locale", "zh-CN"));
+    await window.reload();
+    await window.getByTestId("sidebar-toggle").click();
+    await expect(button).toHaveAccessibleName("搜索");
+    await button.click();
+    await expect(field).toHaveAccessibleName("搜索会话标题、工作区和操作");
+  } finally {
+    await harness.close();
+  }
+});

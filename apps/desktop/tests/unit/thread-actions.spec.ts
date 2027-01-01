@@ -50,7 +50,7 @@ test("an open thread lists rename, pin, archive, scheduled task and copy with sh
     "Pin thread",
     "Archive thread",
     "Add scheduled task…",
-    "Copy session ID",
+    "Copy thread ID",
   ]);
   expect(actions.find((action) => action.id === "rename-thread")?.hint).toBe("⇧⌘R");
   expect(actions.find((action) => action.id === "archive-thread")?.hint).toBe("⇧⌘A");
@@ -70,7 +70,7 @@ test("state changes the list: pinned, unseen, scheduled and archived threads", (
     "Archive thread",
     "Mark as read",
     "Edit scheduled task…",
-    "Copy session ID",
+    "Copy thread ID",
   ]);
   actions.find((action) => action.id === "pin-thread")?.run();
   expect(recorder.calls).toEqual(["pin:false"]);
@@ -83,7 +83,7 @@ test("state changes the list: pinned, unseen, scheduled and archived threads", (
     "Rename thread",
     "Restore thread",
     "Add scheduled task…",
-    "Copy session ID",
+    "Copy thread ID",
   ]);
   expect(archived.some((action) => action.id === "archive-thread")).toBe(false);
 });

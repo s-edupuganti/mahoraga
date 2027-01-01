@@ -60,7 +60,6 @@ export function TimelineItem({
   expandedToolCallIds,
   onToggleToolCall,
   onViewFileInDiff,
-  sourceMessageIndex,
   onForkFromMessage,
   onOpenTurnChange,
   scheduledOrigin,
@@ -74,8 +73,7 @@ export function TimelineItem({
   readonly expandedToolCallIds?: ReadonlySet<string>;
   readonly onToggleToolCall?: (callId: string) => void;
   readonly onViewFileInDiff?: (path: string) => void;
-  readonly sourceMessageIndex?: number;
-  readonly onForkFromMessage?: (messageIndex: number, preview?: string) => void;
+  readonly onForkFromMessage?: (messageId: string | undefined, preview: string) => void;
   readonly onOpenTurnChange?: OpenTurnChange;
   readonly scheduledOrigin?: ScheduledTaskOrigin;
   readonly workspacePath?: string;
@@ -95,7 +93,6 @@ export function TimelineItem({
       return (
         <TimelineMessage
           item={item}
-          sourceMessageIndex={sourceMessageIndex}
           onForkFromMessage={onForkFromMessage}
           onOpenWorkspaceFileLine={onOpenWorkspaceFileLine}
           scheduledOrigin={scheduledOrigin}
@@ -149,7 +146,6 @@ function TimelineCustomMessage({ item }: { readonly item: SessionTranscriptCusto
 
 function TimelineMessage({
   item,
-  sourceMessageIndex,
   onForkFromMessage,
   scheduledOrigin,
   workspacePath,
@@ -158,8 +154,7 @@ function TimelineMessage({
   onOpenAnnotation,
 }: {
   readonly item: SessionTranscriptMessage;
-  readonly sourceMessageIndex?: number;
-  readonly onForkFromMessage?: (messageIndex: number, preview?: string) => void;
+  readonly onForkFromMessage?: (messageId: string | undefined, preview: string) => void;
   readonly scheduledOrigin?: ScheduledTaskOrigin;
   readonly workspacePath?: string;
   readonly onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void;
@@ -248,7 +243,6 @@ function TimelineMessage({
 
   // The row stays while a run streams (Fork is disabled then), so the transcript never
   // shifts by the row's height when a run starts or ends.
-  const forkable = sourceMessageIndex !== undefined;
   return (
     <article className="timeline-item timeline-item--assistant" ref={articleRef}>
       <MessageMarkdown
@@ -257,26 +251,24 @@ function TimelineMessage({
         text={item.text}
         workspacePath={workspacePath}
       />
-      {forkable ? (
-        <div className="timeline-item__actions">
-          <button
-            type="button"
-            className="timeline-item__action"
-            title={
-              onForkFromMessage
-                ? "Fork conversation from this point"
-                : "Fork is available when the run finishes"
-            }
-            aria-label="Fork conversation from this point"
-            data-testid="fork-from-message"
-            disabled={!onForkFromMessage}
-            onClick={() => onForkFromMessage?.(sourceMessageIndex, item.text)}
-          >
-            <ForkIcon />
-            <span className="timeline-item__action-label">Fork</span>
-          </button>
-        </div>
-      ) : null}
+      <div className="timeline-item__actions">
+        <button
+          type="button"
+          className="timeline-item__action"
+          title={
+            onForkFromMessage
+              ? "Fork conversation from this point"
+              : "Fork is available when the run finishes"
+          }
+          aria-label="Fork conversation from this point"
+          data-testid="fork-from-message"
+          disabled={!onForkFromMessage}
+          onClick={() => onForkFromMessage?.(item.sourceMessageId, item.text)}
+        >
+          <ForkIcon />
+          <span className="timeline-item__action-label">Fork</span>
+        </button>
+      </div>
       {markers}
     </article>
   );

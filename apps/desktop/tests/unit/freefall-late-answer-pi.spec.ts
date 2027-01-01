@@ -113,7 +113,7 @@ async function launch(name: string, folder: string, line: () => Line, got: strin
 
 /** With `own` the person has a server of the same name in mcp.json, which wins over Mahoraga's. */
 async function start(mcp = "", halfWay = () => {}, own = false) {
-  const { PiSdkDriver } = await import("@pi-gui/pi-sdk-driver");
+  const { PiSdkDriver } = await import("../../../../packages/pi-sdk-driver/dist/index.js");
   const { createAgentSessionRuntimeWithNpmFallback: createRuntime } = (await import(
     join(PACKAGES, "dist/npm-package-fallback.js")
   )) as {

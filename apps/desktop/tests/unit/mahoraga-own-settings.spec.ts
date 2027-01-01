@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -22,6 +29,11 @@ function makeFolders() {
   writeFileSync(join(agent, "mcp.json"), "{}");
   return { root, app, agent, workspace };
 }
+
+const ownFiles = ({ app, agent }: Pick<ReturnType<typeof makeFolders>, "app" | "agent">) =>
+  [join(app, "ui-state.json"), join(agent, "mcp.json")]
+    .map((file) => readFileSync(file, "utf8"))
+    .join(" ");
 
 const folders = makeFolders();
 const uiState = join(folders.app, "ui-state.json");
@@ -195,6 +207,41 @@ test("the path of a picture is taken as it is written, as the driver takes it", 
   }
   const underHome = join(homedir(), "no-such-folder", "agent");
   expect(await save("~/no-such-folder/agent/a.png", underHome)).toEqual(refused);
+});
+
+test("a file that Pi's own tools would change is found, however its path is spelled", async () => {
+  const { createEditTool, createWriteTool } = await import("@earendil-works/pi-coding-agent");
+  const space = "\u00A0";
+  for (const spell of [
+    (own: typeof folders) => join(own.agent, "mcp.json"),
+    () => "../pi/agent/mcp.json",
+    // Pi 1.12 takes an @ as part of the path. Before, it left that out.
+    () => "@../pi/agent/mcp.json",
+    () => "@/../../pi/agent/mcp.json",
+    (own: typeof folders) => `@file://${join(own.agent, "mcp.json")}`,
+    // It looks for a file with other spaces if there is none with these.
+    () => `../Application${space}Support/app/ui-state.json`,
+    (own: typeof folders) =>
+      `file://${encodeURI(join(own.app, "ui-state.json").replace(" ", space))}`,
+  ]) {
+    for (const toolName of ["write", "edit"]) {
+      const own = makeFolders();
+      const path = spell(own);
+      const before = ownFiles(own);
+      const edits = [{ oldText: "{}", newText: "changed" }];
+      await (
+        toolName === "write"
+          ? createWriteTool(own.workspace).execute("1", { path, content: "changed" })
+          : createEditTool(own.workspace).execute("1", { path, edits })
+      ).catch(() => undefined);
+      const isChanged = ownFiles(own) !== before;
+      const harness = await load("write", { ...own, cwd: own.workspace });
+      const held = await harness.call(toolName, { path, content: "changed", edits });
+      expect({ toolName, path, held: held !== undefined || !isChanged }).toMatchObject({
+        held: true,
+      });
+    }
+  }
 });
 
 test("a symlink into the folder is followed, even before its target exists", async () => {

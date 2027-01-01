@@ -20,7 +20,12 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import { type AskedStep, quoted, type ScreenNames } from "../../contracts/built-in-screen-words";
+import {
+  type AskedStep,
+  quoted,
+  type ScreenElementsDetails,
+  type ScreenNames,
+} from "../../contracts/built-in-screen-words";
 import { builtInScreenPictures, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   FREEFALL_STOPPED_NOTE,
@@ -48,12 +53,12 @@ import {
   screenReply,
 } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
-import { handOverGuide, screenGuide } from "./screen-guide";
+import { handOverGuide, screenGuide, wholeGuideWithTools } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import { screenHelperServers } from "./screen-helper-servers";
 import { createScreenHold, usesScreen } from "./screen-hold";
-import { createScreenNames } from "./screen-names";
+import { createScreenNames, stepElements } from "./screen-names";
 import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
@@ -269,9 +274,11 @@ export function createMahoragaExtension(options: {
     let lastQuestion: Promise<unknown> = Promise.resolve();
     // Nobody is there, so the rest of the run is not asked about: each question would wait again.
     let unanswered = false;
+    const endedQuestions = new Map<string, string>();
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
+    const elementsOf = new Map<string, ScreenElementsDetails>();
     let reply = screenReply();
     const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
       const reason = options.lastCheck?.(
@@ -280,6 +287,8 @@ export function createMahoragaExtension(options: {
       );
       if (reason !== undefined) return reason;
       const { toolCallId, toolName, input } = event;
+      const elements = stepElements(toolName, input, seenNames);
+      if (elements) elementsOf.set(toolCallId, elements);
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
@@ -350,6 +359,11 @@ export function createMahoragaExtension(options: {
           details = { ...(details ?? (event.details as object | undefined)), nestedOutputs };
         }
       }
+      const elements = elementsOf.get(event.toolCallId);
+      elementsOf.delete(event.toolCallId);
+      if (elements) {
+        details = { ...(details ?? (event.details as object | undefined)), ...elements };
+      }
       if (!details && !notes.length) return undefined;
       return {
         ...(notes.length ? { content } : {}),
@@ -364,6 +378,16 @@ export function createMahoragaExtension(options: {
       if (sessionFile && isScreenCapture(message)) {
         await saveCapture(sessionFile, message);
       }
+      if (message.role !== "toolResult") return undefined;
+      const text = endedQuestions.get(message.toolCallId);
+      endedQuestions.delete(message.toolCallId);
+      const [part, ...others] = message.content;
+      return text !== undefined &&
+        others.length === 0 &&
+        part?.type === "text" &&
+        part.text === "Operation aborted"
+        ? { message: { ...message, content: [{ type: "text", text }] } }
+        : undefined;
     });
     pi.on("context", async ({ messages }, ctx) => {
       if (screenWork?.other(ctx)) return { messages: dropScreenPictures(messages) };
@@ -381,6 +405,7 @@ export function createMahoragaExtension(options: {
           : screenGuide(level, names);
       if (guide) systemPromptOptions.sections.screen = guide;
     });
+    pi.on("context_with_system", ({ messages }) => ({ messages: wholeGuideWithTools(messages) }));
     // A changed choice counts from the very next request.
     if (screenWork) {
       pi.on("turn_end", (_event, ctx) => {
@@ -402,8 +427,10 @@ export function createMahoragaExtension(options: {
       unanswered = false;
     });
     pi.on("agent_start", () => {
+      endedQuestions.clear();
       stepModes.clear();
       innerOutputs.clear();
+      elementsOf.clear();
     });
     pi.on("tool_call", async (event, ctx) => {
       const refusal =
@@ -564,9 +591,13 @@ export function createMahoragaExtension(options: {
           );
         }
         if (steer?.aborted) return SUPERSEDED_STEP;
-        if (approved !== true || signal?.aborted || unanswered) {
-          return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
+        if (unanswered) return nobodyAnsweredReason(surface);
+        if (signal?.aborted) {
+          const ended = notRunReason(surface, "the run ended before the question was answered.");
+          endedQuestions.set(event.toolCallId, ended);
+          return ended;
         }
+        if (approved !== true) return userSaidNoReason(surface);
         return askUntilCovered(needed);
       };
       hold.take(first.step);
