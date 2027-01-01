@@ -3,6 +3,7 @@ import { FileIcon } from "../../ui/icons";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
 import { parseAnnotatedPrompt } from "./annotations/annotation-prompt";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
+import { isHeldPress } from "../settings/drive-step";
 import { useTranslation } from "../../i18n";
 
 function queuedPreview(text: string): string {
@@ -38,7 +39,18 @@ export function QueuedComposerMessages({
   }
 
   return (
-    <div className="queued-composer-messages" data-testid="queued-composer-messages">
+    <div
+      className="queued-composer-messages"
+      data-testid="queued-composer-messages"
+      // One press does one thing. What it did can put another button in the same place: "Steer" for
+      // "Send", or those of the next message.
+      onClickCapture={(event) => {
+        if (event.detail > 1) event.stopPropagation();
+      }}
+      onKeyDownCapture={(event) => {
+        if (isHeldPress(event)) event.preventDefault();
+      }}
+    >
       {editingQueuedMessageId ? (
         <div className="queued-composer-messages__editing" data-testid="queued-composer-editing">
           <span>Editing queued message</span>

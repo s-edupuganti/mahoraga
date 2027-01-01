@@ -104,6 +104,72 @@ for (const end of ["quit", "forceQuit"] as const)
     }
   });
 
+test("the second click of a double click leaves alone what took the place of its button", async () => {
+  const thread = await working();
+  try {
+    // So many that the list scrolls. Then what is left of it moves up, and not down.
+    const messages = ["Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth"];
+    for (const message of messages) await thread.add(message);
+    await expect(thread.waiting()).toHaveCount(messages.length);
+    await thread.forceQuit();
+    await thread.start();
+    const notSent = thread.waiting().getByText(NOT_SENT);
+    await expect(notSent).toHaveCount(messages.length);
+    const { mouse, keyboard } = thread.window();
+    const doubleClick = async (text: string, name: string, next: readonly [string, string]) => {
+      const { x, y, width, height } = (await thread.button(text, name).boundingBox())!;
+      const at = [x + width / 2, y + height / 2] as const;
+      await mouse.move(...at);
+      await mouse.down();
+      await mouse.up();
+      const isThere = () =>
+        thread.window().evaluate(([x, y]) => {
+          const button = document.elementFromPoint(x, y)?.closest("button");
+          const message = button?.closest(".queued-composer-message");
+          return [
+            message?.querySelector(".queued-composer-message__text")?.textContent,
+            button?.textContent,
+          ];
+        }, at);
+      await expect.poll(isThere).toEqual(next);
+      await mouse.down({ clickCount: 2 });
+      await mouse.up({ clickCount: 2 });
+      // Time for what must not happen.
+      await thread.window().waitForTimeout(500);
+    };
+
+    // It is sent at once, and the next one comes up. That one still waits for the person.
+    await doubleClick("Third", "Send", ["Fourth", "Send"]);
+    await expect.poll(thread.asked).toBe(3);
+    await expect(notSent).toHaveCount(6);
+    await expect(thread.waiting()).toHaveCount(6);
+    // A turn goes on now, so this one waits. It does not go into that turn.
+    await doubleClick("Fourth", "Send", ["Fourth", "Steer"]);
+    await expect(notSent).toHaveCount(5);
+    await expect(thread.waiting()).toHaveCount(6);
+    await expect(thread.rows().last()).toHaveText(/Third$/);
+    await doubleClick("Fourth", "Delete", ["Fifth", "Delete"]);
+    await expect(thread.waiting()).toHaveText(messages.slice(2).map((text) => RegExp(`^${text}`)));
+
+    // A key that is held down presses once. A new press, and a click of its own, count.
+    await thread.button("Fifth", "Send").focus();
+    await keyboard.down("Enter");
+    await expect(thread.button("Fifth", "Steer")).toBeFocused();
+    await keyboard.down("Enter");
+    await thread.window().waitForTimeout(500);
+    await expect(thread.waiting()).toHaveCount(5);
+    await keyboard.up("Enter");
+    await keyboard.press("Enter");
+    await expect(thread.waiting()).toHaveCount(4);
+    await expect(thread.rows().last()).toHaveText(/Fifth$/);
+    await thread.button("Sixth", "Delete").click();
+    await expect(thread.waiting()).toHaveCount(3);
+  } finally {
+    thread.answer();
+    await thread.close();
+  }
+});
+
 test("a waiting message that was just sent does not come back when the app is killed in that moment", async () => {
   const thread = await working();
   try {
