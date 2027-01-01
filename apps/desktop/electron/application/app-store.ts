@@ -118,6 +118,7 @@ import {
   cloneComposerAttachment,
   cloneComposerAttachments,
   latestSessionActivityAt,
+  listWorktreesWhereGitIs,
   mergeQueuedComposerMessages,
   mapToRecord,
   previewFromTranscript,
@@ -158,7 +159,7 @@ import {
   removeExtensionNotice,
 } from "../extensions/extension-notices";
 import { appWorktreeRootMatcher } from "../platform/worktrees/app-worktree-roots";
-import { GitWorktreeManager } from "../platform/worktrees/worktree-manager";
+import { GitWorktreeManager, lookForGit } from "../platform/worktrees/worktree-manager";
 import { createWorkspaceOwner, type WorkspaceOwner } from "../workspace/app-store-workspace";
 import { resolveExtensionFlags, type ResolvedExtensionFlags } from "../workspace/extension-flags";
 import {
@@ -227,6 +228,8 @@ export class DesktopAppStore {
   private publishRevision = 1;
   /** Serialize full-state refreshes so stale async builders cannot publish over newer state. */
   private refreshStateQueue: Promise<void> = Promise.resolve();
+  /** The ids of the folders that were in no Git repository when last looked at. */
+  private readonly foldersWithoutGit = new Set<string>();
   private readonly selectedTranscriptListeners = new Set<SelectedTranscriptListener>();
   private readonly extensionUiListeners = new Set<(update: SessionExtensionUiUpdate) => void>();
   private readonly sessionEventListeners = new Set<SessionEventListener>();
@@ -1496,11 +1499,27 @@ export class DesktopAppStore {
     if (activeView === "threads") {
       this.markSelectedSessionViewedIfVisible();
     }
+    // Nothing waits for it: a folder can be on a disk that does not answer.
+    if (activeView === "new-thread") void this.lookForGitAgain();
     // A page opens also on a full disk. What is written there tells when it is not saved.
     await this.persistUiState().catch((error: unknown) => {
       console.error("[app-store] persistUiState failed", error);
     });
     return this.emit();
+  }
+
+  /** A folder can get its Git, or lose it, while the app is open. */
+  private async lookForGitAgain(): Promise<void> {
+    await lookForGit(this.foldersWithoutGit, this.state.workspaces);
+    const before = this.state.worktreesByWorkspace;
+    const worktreesByWorkspace = listWorktreesWhereGitIs(
+      before,
+      this.state.workspaces.map(({ id }) => id),
+      this.foldersWithoutGit,
+    );
+    if (Object.keys(worktreesByWorkspace).join("\0") === Object.keys(before).join("\0")) return;
+    this.state = { ...this.state, worktreesByWorkspace };
+    this.emit();
   }
 
   async setSidebarCollapsed(sidebarCollapsed: boolean): Promise<DesktopAppState> {
@@ -2712,6 +2731,12 @@ export class DesktopAppStore {
       const worktreeEntries = options.refreshWorktrees
         ? await this.workspaceOwner.syncAndListWorktrees(workspacesSnapshot.workspaces)
         : (await this.catalogStore.worktrees.listWorktrees()).worktrees;
+      if (options.refreshWorktrees) {
+        await lookForGit(
+          this.foldersWithoutGit,
+          workspacesSnapshot.workspaces.map(({ workspaceId, path }) => ({ id: workspaceId, path })),
+        );
+      }
 
       await this.pruneStaleSessionSubscriptions(
         sessionsSnapshot.sessions,
@@ -2870,7 +2895,11 @@ export class DesktopAppStore {
       this.state = {
         ...this.state,
         workspaces: currentWorkspaces(),
-        worktreesByWorkspace,
+        worktreesByWorkspace: listWorktreesWhereGitIs(
+          worktreesByWorkspace,
+          [...liveWorkspaceIds],
+          this.foldersWithoutGit,
+        ),
         selectedWorkspaceId: selection.workspaceId,
         selectedSessionId: selection.sessionId,
         activeView,
