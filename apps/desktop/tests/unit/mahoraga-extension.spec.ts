@@ -1575,6 +1575,7 @@ test("the question shows each step exactly, apart from its words", async () => {
     [screen("run_task"), { text: "Export the chart" }, "Export the chart", "job"],
     [screen("something_new"), {}, screen("something_new")],
     ["bash", { command: "npm install" }, "npm install", "command"],
+    ["bash", { command: " \n\tnpm  install \n\n" }, " \n\tnpm  install \n\n", "command"],
     ["write", { path: "a.txt" }, "write a.txt"],
   ];
   for (const [toolName, input, step, called = "step"] of asks) {
@@ -1855,6 +1856,7 @@ test("in a scheduled run a question nobody answers closes, and the step is held 
   expect(blocked).toEqual({ block: true, reason: NOBODY_ANSWERED });
   expect(isHeld(blocked)).toBe(true);
   expect(harness.asked).toHaveLength(1);
+  expect(harness.steps).toEqual(["npm install"]);
 });
 
 test("after one unanswered question the rest of a scheduled run is not asked about", async () => {
