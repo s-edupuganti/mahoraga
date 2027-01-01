@@ -409,6 +409,8 @@ export const zhCN: Partial<Messages> = {
   "composer.diskFull":
     "磁盘空间已满，此会话的最后部分可能尚未保存。请先腾出空间，再发送下一条消息。",
   "timeline.unreportedStep": "此步骤没有保存结果，因此不知道它是否已执行。再次执行前请先检查。",
+  "palette.placeholder": "搜索会话标题、工作区和操作",
+  "sidebar.search": "搜索",
   "timeline.unanswered": "此消息没有保存回答。",
   "queued.notSent": "未发送，因为 Mahoraga 在此之前已关闭。",
   "queued.unsure": "Mahoraga 在发送此消息时关闭，因此不知道它是否已发送。再次发送前请先检查。",

@@ -150,6 +150,8 @@ export const en = {
     "There is no room left on the disk, so the end of this chat may not be saved yet. Make some room, then send your next message.",
   "timeline.unreportedStep":
     "No result was saved for this step, so it is not known whether it ran. Check before doing it again.",
+  "palette.placeholder": "Search chat titles, workspaces and actions",
+  "sidebar.search": "Search",
   "timeline.unanswered": "No answer was saved for this message.",
   "queued.notSent": "Not sent, because Mahoraga closed before.",
   "queued.unsure":

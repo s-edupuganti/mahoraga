@@ -907,7 +907,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               }
             : undefined
         }
-        onOpenThread={handleSelectSession}
+        onOpenThread={sidebarDrawer.thenDismiss(handleSelectSession)}
         onOpenWorkspace={wsMenu.selectWorkspace}
         onOpenFile={(path) => {
           if (!selectedWorkspace) return;
@@ -981,6 +981,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
               { onlyThere: workspaceId !== undefined },
             ),
           )}
+          onOpenSearch={() => commands.setPaletteMode("commands")}
           onSetActiveView={setActiveView}
           onOpenSkills={openSkills}
           onOpenExtensions={openExtensions}
