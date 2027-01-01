@@ -128,6 +128,8 @@ PI_APP_TEST_RELEASE_DIR=release-test-build PI_APP_TEST_MODE=background pnpm exec
   apps/desktop/tests/production/packaged-smoke.spec.ts apps/desktop/tests/production/packaged-through-window.spec.ts
 ```
 
+`test:prod:applications-relaunch` still packs a dmg and a zip first, which a test build refuses. Until that script says `package:dir`, make a test build as above and run `applications-relaunch.spec.ts` directly.
+
 `build-kind.txt` in the package says `normal` or `test`. It is in `Mahoraga.app/Contents/Resources/` on macOS and in `resources/` beside the program elsewhere. A package without that file is older than this and can be worked from outside. Packaging stops when a test build is to become a dmg, a zip or an installer, so none is released by mistake.
 
 Linux CI also validates packaging via:
