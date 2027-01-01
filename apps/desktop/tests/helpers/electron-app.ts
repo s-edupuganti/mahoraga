@@ -213,6 +213,14 @@ export async function launchDesktopByExecutable(
   return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
+/**
+ * For every start of a packaged app. The end of a run makes it ask macOS for notifications, and
+ * only a package can: this answers in the place of macOS, so the person is never asked.
+ */
+export const MACOS_IS_NOT_ASKED = {
+  PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "denied",
+};
+
 async function launchDesktopExecutable(
   executablePath: string,
   env: NodeJS.ProcessEnv,
@@ -223,7 +231,7 @@ async function launchDesktopExecutable(
       executablePath,
       args: [...args, ...electronCliArgs()],
       cwd: dirname(executablePath),
-      env,
+      env: { ...MACOS_IS_NOT_ASKED, ...env },
     });
   const electronApp =
     preload === undefined

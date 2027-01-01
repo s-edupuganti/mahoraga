@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { expect } from "@playwright/test";
 import {
   buildDesktopLaunchEnv,
+  MACOS_IS_NOT_ASKED,
   makeUserDataDir,
   makeWorkspace,
   resolveAppBundleExecutable,
@@ -110,6 +111,7 @@ export async function preparePackageRun(name: string) {
     initialWorkspaces: [workspacePath],
     scrubProviderEnv: true,
     testMode: "background",
+    envOverrides: MACOS_IS_NOT_ASKED,
   });
   return { server, userDataDir, workspacePath, env };
 }
