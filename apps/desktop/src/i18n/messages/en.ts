@@ -151,6 +151,7 @@ export const en = {
   "timeline.unreportedStep":
     "No result was saved for this step, so it is not known whether it ran. Check before doing it again.",
   "timeline.unanswered": "No answer was saved for this message.",
+  "timeline.stoppedAnswer": "The answer was stopped here.",
   "queued.notSent": "Not sent, because Mahoraga closed before.",
   "queued.unsure":
     "Mahoraga closed while this was being sent, so it is not known whether it was. Check before you send it again.",

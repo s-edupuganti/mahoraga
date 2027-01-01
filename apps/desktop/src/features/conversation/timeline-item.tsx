@@ -1,7 +1,8 @@
 import { useMemo, useRef } from "react";
-import type {
-  SessionTranscriptCustomMessage,
-  SessionTranscriptMessage,
+import {
+  STOPPED_ANSWER,
+  type SessionTranscriptCustomMessage,
+  type SessionTranscriptMessage,
 } from "@pi-gui/session-driver";
 import type {
   DisplayTimelineItem,
@@ -112,7 +113,11 @@ export function TimelineItem({
     case "summary":
       return <TimelineSummaryItem item={item} />;
     case "custom":
-      return <TimelineCustomMessage item={item} />;
+      return item.customType === STOPPED_ANSWER ? (
+        <StoppedAnswer />
+      ) : (
+        <TimelineCustomMessage item={item} />
+      );
     case "card":
       return <ExtensionCardItem card={item.card} onAction={onExtensionAction} />;
     default:
@@ -123,6 +128,15 @@ export function TimelineItem({
 function unhandledTimelineItem(item: never): null {
   console.warn("[timeline] unhandled item kind", item);
   return null;
+}
+
+function StoppedAnswer() {
+  const { t } = useTranslation();
+  return (
+    <p className="timeline-stopped-answer" data-testid="timeline-stopped-answer">
+      {t("timeline.stoppedAnswer")}
+    </p>
+  );
 }
 
 /** An extension message, drawn like terminal pi: its customType labels the markdown. */
