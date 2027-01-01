@@ -1743,8 +1743,9 @@ export class DesktopAppStore {
     target: WorkspaceSessionTarget,
     provider: string,
     modelId: string,
+    failureId: string,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.resendWithModel(target, provider, modelId);
+    return this.conversationOwner.resendWithModel(target, provider, modelId, failureId);
   }
 
   async setDefaultModel(

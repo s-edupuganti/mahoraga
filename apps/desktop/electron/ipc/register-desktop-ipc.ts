@@ -536,6 +536,7 @@ export function registerDesktopIpc({
       rawSessionId: unknown,
       rawProvider: unknown,
       rawModel: unknown,
+      rawFailure: unknown,
     ) =>
       run(event, () =>
         owners.conversation.resendWithModel(
@@ -545,6 +546,7 @@ export function registerDesktopIpc({
           },
           expectNonEmptyString(rawProvider, "provider"),
           expectNonEmptyString(rawModel, "modelId"),
+          expectNonEmptyString(rawFailure, "failureId"),
         ),
       ),
   );

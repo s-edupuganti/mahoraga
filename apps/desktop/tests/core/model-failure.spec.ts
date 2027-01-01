@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import type { BrowserWindow } from "electron";
 import {
   createNamedThread,
   getDesktopState,
@@ -10,6 +11,7 @@ import {
   pasteTinyPng,
   seedAgentDir,
   selectSession,
+  type DesktopHarness,
 } from "../helpers/electron-app";
 import { readOptionalLog } from "../helpers/notification-events";
 import {
@@ -28,6 +30,10 @@ const BAD_KEY: ScriptedReply = {
     type: "invalid_request_error",
     code: "invalid_api_key",
   },
+};
+const RATE_LIMITED: ScriptedReply = {
+  status: 429,
+  error: { message: "Rate limit reached for requests.", code: "rate_limit_exceeded" },
 };
 const SERVER_FAILED: ScriptedReply = {
   status: 500,
@@ -262,31 +268,125 @@ test("Send again sends the message with its picture once, also after a restart, 
   }
 });
 
+async function chosenProvider(window: Page) {
+  const { workspaces, selectedSessionId } = await getDesktopState(window);
+  return workspaces.flatMap(({ sessions }) => sessions).find(({ id }) => id === selectedSessionId)
+    ?.config?.provider;
+}
+
+async function chooseOther(window: Page) {
+  await window.locator(".composer__bar .model-selector__badge").first().click();
+  await window
+    .locator(".composer__bar .model-selector__dropdown")
+    .getByRole("button", { name: /Other AI/ })
+    .click();
+  await expect.poll(() => chosenProvider(window)).toBe("other-test");
+}
+
 test("after another model was chosen, Send again asks that one", async () => {
   const thread = await openThread();
   try {
     thread.replyWith(() => BAD_KEY);
     await thread.send("Look at this");
     await expect(thread.failure()).toHaveCount(1);
-    const window = thread.window();
-    await window.locator(".composer__bar .model-selector__badge").first().click();
-    await window
-      .locator(".composer__bar .model-selector__dropdown")
-      .getByRole("button", { name: /Other AI/ })
-      .click();
-    await expect
-      .poll(async () => {
-        const { workspaces, selectedSessionId } = await getDesktopState(window);
-        return workspaces
-          .flatMap(({ sessions }) => sessions)
-          .find(({ id }) => id === selectedSessionId)?.config?.provider;
-      })
-      .toBe("other-test");
+    await chooseOther(thread.window());
     // It still names the one that did not accept the key.
     await expect(thread.failure().locator("p")).toContainText("Acme AI did not accept");
     await thread.sendAgain().click();
     await expect(thread.failure().locator("p")).toContainText("Other AI did not accept");
     expect(thread.told().texts).toEqual(["Hello", "Look at this"]);
+  } finally {
+    await thread.close();
+  }
+});
+
+/** A second window of the app, which shows the same thread. */
+async function openSecondWindow(app: DesktopHarness, first: Page): Promise<Page> {
+  const opened = app.electronApp.waitForEvent("window");
+  const own = await app.electronApp.browserWindow(first);
+  await own.evaluate(({ webContents }: BrowserWindow) =>
+    webContents.sendInputEvent({
+      type: "keyDown",
+      keyCode: "n",
+      modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"],
+    }),
+  );
+  const second = await opened;
+  await expect(second.getByTestId("composer")).toBeVisible();
+  return second;
+}
+
+/** The window hears of nothing new until the returned function is called, as when it is slow. */
+async function holdBack(app: DesktopHarness, page: Page): Promise<() => Promise<void>> {
+  const own = await app.electronApp.browserWindow(page);
+  const held = await own.evaluateHandle(({ webContents }: BrowserWindow) => {
+    const send = webContents.send.bind(webContents);
+    const waiting: Parameters<typeof send>[] = [];
+    webContents.send = (...message) => void waiting.push(message);
+    return {
+      letGo: () => {
+        webContents.send = send;
+        for (const message of waiting) send(...message);
+      },
+    };
+  });
+  return () => held.evaluate(({ letGo }) => letGo());
+}
+
+test("a window that still shows an older failure sends nothing of what came since, and says why", async () => {
+  test.setTimeout(90_000);
+  const thread = await openThread();
+  try {
+    const first = thread.window();
+    thread.replyWith(() => RATE_LIMITED);
+    await thread.send("Look at this");
+    await expect(thread.sendAgain()).toBeVisible();
+    const second = await openSecondWindow(thread.app(), first);
+    await expect(second.getByTestId("model-failure")).toContainText("Acme AI");
+    const letGo = await holdBack(thread.app(), first);
+
+    // The other window goes on with another provider, which does not answer either.
+    await chooseOther(second);
+    await pasteTinyPng(second, "dot.png");
+    await expect(second.locator(".composer-attachment")).toHaveCount(1);
+    await second.getByTestId("composer").fill("And at that");
+    await second.getByTestId("composer").press("Enter");
+    const failures = second.getByTestId("model-failure");
+    await expect(failures).toHaveCount(2);
+    await expect(failures.last()).toContainText("Other AI");
+    await expect(failures.last().getByRole("button", { name: "Send again" })).toBeVisible();
+    const asked = thread.asked().length;
+    expect(
+      thread
+        .asked()
+        .at(-1)
+        ?.messages.flatMap(({ images }) => images),
+    ).toHaveLength(1);
+
+    await expect(thread.failure()).toHaveCount(1);
+    await expect(thread.failure()).toContainText("Acme AI");
+    await expect(thread.rows()).toHaveText([/Hello/, /Look at this/]);
+    await thread.sendAgain().click();
+    await expect(thread.banner()).toContainText("so it was not sent again. Write it once more.");
+    await first.screenshot({ path: join(ARTIFACTS, "window-behind.png") });
+    await letGo();
+    for (const window of [first, second]) {
+      await expect(window.getByTestId("model-failure")).toHaveCount(2);
+      await expect(window.getByTestId("transcript").locator(".timeline-item--user")).toHaveText([
+        /Hello/,
+        /Look at this/,
+        /And at that/,
+      ]);
+      await expect.poll(() => chosenProvider(window)).toBe("other-test");
+    }
+    expect(thread.asked()).toHaveLength(asked);
+
+    // Now that it shows the newer failure, its button is about that one.
+    await thread.sendAgain().click();
+    await expect.poll(() => thread.asked().length).toBeGreaterThan(asked);
+    await expect(thread.failure().last()).toContainText("Other AI");
+    await expect(thread.banner()).toHaveCount(0);
+    await expect(thread.rows()).toHaveText([/Hello/, /Look at this/, /And at that/]);
   } finally {
     await thread.close();
   }

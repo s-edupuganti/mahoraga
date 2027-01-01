@@ -93,7 +93,8 @@ function thread(
     emit: () => ({}),
   } as never);
   return {
-    press: () => owner.resendWithModel(sessionRef, "acme", "one"),
+    press: (failure = "failure:a") => owner.resendWithModel(sessionRef, "acme", "one", failure),
+    goOn,
     models,
     sent,
     errors,
@@ -143,6 +144,29 @@ test("a newer message is never sent in its place, and the model stays", async ()
   expect(of.sent).toEqual([]);
   expect(of.errors).toEqual(GONE_ON);
   expect(of.rows()).toEqual(["A", "failure:a", "B", "failure:b"]);
+});
+
+test("a press in a window that still shows an older failure is about that one alone", async () => {
+  const of = thread();
+  of.goOn();
+  await of.press("failure:a");
+  expect(of.models).toEqual([]);
+  expect(of.sent).toEqual([]);
+  expect(of.errors).toEqual(GONE_ON);
+  expect(of.rows()).toEqual(["A", "failure:a", "B", "failure:b"]);
+
+  await of.press("failure:b");
+  expect(of.sent.map(({ text, again }) => [text, again])).toEqual([["B", "failure:b"]]);
+});
+
+test("once a message was sent again, a late press for its old failure does and says nothing", async () => {
+  const of = thread();
+  await of.press();
+  // It got no answer once more, and then the other window went on.
+  of.goOn();
+  await of.press();
+  expect(of.sent.map(({ text }) => text)).toEqual(["A"]);
+  expect(of.errors).toEqual([]);
 });
 
 test("one that came while the model was set or the thread left the archive is not sent either", async () => {

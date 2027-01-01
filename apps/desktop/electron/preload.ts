@@ -347,13 +347,20 @@ contextBridge.exposeInMainWorld("piApp", {
       provider,
       modelId,
     ) as Promise<DesktopAppState>,
-  resendWithModel: (workspaceId: string, sessionId: string, provider: string, modelId: string) =>
+  resendWithModel: (
+    workspaceId: string,
+    sessionId: string,
+    provider: string,
+    modelId: string,
+    failureId: string,
+  ) =>
     ipcRenderer.invoke(
       desktopIpc.resendWithModel,
       workspaceId,
       sessionId,
       provider,
       modelId,
+      failureId,
     ) as Promise<DesktopAppState>,
   setSessionThinkingLevel: (
     workspaceId: string,

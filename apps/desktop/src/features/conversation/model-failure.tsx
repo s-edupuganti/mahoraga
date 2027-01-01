@@ -48,7 +48,8 @@ interface FailureHelp {
   readonly nameOf: (providerId: string) => string;
   /** The chosen model is the one that was refused. */
   readonly refused: RefusedModel | undefined;
-  readonly onSetModel: (provider: string, modelId: string, resend: boolean) => void;
+  /** With the ID of the failure's row, the message that got it is sent again as well. */
+  readonly onSetModel: (provider: string, modelId: string, failureId?: string) => void;
   readonly onSendAgain: (() => void) | undefined;
   readonly onOpenProviders: () => void;
 }
@@ -86,7 +87,7 @@ export function ModelFailureHelp({
             ? findRefusedModel(runtime, provider, modelId)
             : undefined,
         onSetModel,
-        onSendAgain: canSendAgain ? () => onSetModel(provider, modelId, true) : undefined,
+        onSendAgain: canSendAgain ? () => onSetModel(provider, modelId, turn.rowId) : undefined,
         onOpenProviders,
       }}
     >
@@ -137,7 +138,7 @@ export function ModelFailureRow({
               last.onSetModel(
                 replacement.providerId,
                 replacement.modelId,
-                last.onSendAgain !== undefined,
+                last.onSendAgain ? item.id : undefined,
               )
             }
           >
