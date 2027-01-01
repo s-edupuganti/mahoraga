@@ -12,7 +12,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
 import { wasHeldBack } from "../../contracts/held-step";
-import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
+import { builtInScreenTool, builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
 import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
@@ -205,7 +205,11 @@ async function startPi(options: {
     });
   };
   const connectDriver = (api: Parameters<ExtensionFactory>[0]) => {
-    for (const tool of ["get_window_state", "click", "run_steps", "get_config"]) {
+    const listed = ["get_window_state", "click", "run_steps", "get_config"];
+    const called = (options.eyes ?? []).flatMap((reply) =>
+      typeof reply === "object" && "tool" in reply ? (builtInScreenTool(reply.tool) ?? []) : [],
+    );
+    for (const tool of new Set([...listed, ...called])) {
       api.registerTool({
         name: builtInScreenToolName(tool),
         label: tool,
@@ -529,7 +533,9 @@ test("another model works the screen, and the chat's model gets words, never a p
   expect(usage?.input).toBe(40);
 });
 
-const answers = (tool: string) => (tool === "click" ? "✅ Clicked." : "- [0] AXWindow");
+const CONFIRMED =
+  '✅ performed AXPress on element [3] AXButton "OK" in window 9 of pid 7, in the background. Seen: AXValue 0 -> 1.';
+const answers = (tool: string) => (tool === "click" ? CONFIRMED : "- [0] AXWindow");
 
 test("another model works the screen with the built-in tools, and the chat's gets words", async () => {
   const pi = await startPi({
@@ -600,10 +606,16 @@ test("a built-in action another model makes needs its own reply, as one of the c
 const SENT = "Sent, effect not verified: pressed return in window 9 of pid 7, in the background.";
 const NO_EFFECT = SENT.replace("Sent, effect not verified:", "Sent, but probably had no effect:");
 const PARTLY = SENT.replace("Sent, effect not verified:", "Partly done:");
+const REFUSED = SENT.replace("Sent, effect not verified:", "Refused:");
+const NO_TAB =
+  "refused (browser_tab_not_found): tab tab-1 is not known for target bt-1; call get_browser_state for the window's current tab_ids";
+const EXITED =
+  "Launched Notes (pid 7), but it has already exited. It may have failed to start, or handed over to a process that was already running: check list_apps before launching it again.";
+/** A batch's reply; an empty string is a step whose own reply had no text. */
 const batchOf = (...said: string[]) =>
   [
     `run_steps: ${said.length}/${said.length} steps ok`,
-    ...said.map((words, index) => `${index + 1}. press_key ok: ${words}`),
+    ...said.map((words, index) => `${index + 1}. press_key ok${words && `: ${words}`}`),
   ].join("\n");
 const stopped = (ran: number) =>
   new Error(
@@ -613,23 +625,69 @@ const stopped = (ran: number) =>
       `${ran + 1}. press_key ERROR (action): the window is gone`,
     ].join("\n"),
   );
-for (const [words, tool, answer, counted] of [
+const key = { tool: "press_key", args: { key: "return" } };
+for (const [words, tool, answer, counted, steps = [key, key]] of [
   ["with an error", "click", new Error("window not found"), "1 failed"],
+  ["a confirmed effect", "click", CONFIRMED, "1 done"],
+  ["sent", "press_key", SENT, "1 done"],
   ["Partly done", "click", PARTLY, "1 partly done"],
   ["probably had no effect", "click", NO_EFFECT, "1 unclear"],
+  ["Refused", "click", REFUSED, "1 failed"],
+  ["nothing", "click", "", "1 unclear"],
+  ["refused with a code", "browser_cdp", NO_TAB, "1 failed"],
+  ["ok", "browser_cdp", "ok", "1 done"],
+  [
+    "prepared",
+    "browser_prepare",
+    "browser_prepare: Attached to the running browser. Bind its window with get_browser_state.",
+    "1 done",
+  ],
+  ["launched", "launch_app", "✅ Launched Notes (pid 7) in the background.", "1 done"],
+  ["already exited", "launch_app", EXITED, "1 unclear"],
+  [
+    "written",
+    "clipboard_write",
+    "Clipboard write succeeded as text/plain; inspect structuredContent.types before paste.",
+    "1 done",
+  ],
+  ["frame verified", "set_window_frame", "Set and verified the requested window frame.", "1 done"],
+  [
+    "frame not settled",
+    "set_window_frame",
+    "The window frame did not settle at the requested geometry.",
+    "1 unclear",
+  ],
+  [
+    "frame not read back",
+    "set_window_frame",
+    "The native window mutation was attempted, but its resulting frame could not be read back.",
+    "1 unclear",
+  ],
+  ["cursor updated", "set_agent_cursor", "Updated cursor for session 'work'.", "1 done"],
   ["every step sent", "run_steps", batchOf(SENT, SENT), "1 done"],
   ["one step probably had no effect", "run_steps", batchOf(SENT, NO_EFFECT), "1 unclear"],
+  ["one step without words", "run_steps", batchOf(SENT, ""), "1 unclear"],
   ["one step partly done", "run_steps", batchOf(PARTLY, SENT), "1 partly done"],
+  ["one step refused", "run_steps", batchOf(SENT, REFUSED), "1 partly done"],
+  ["every step refused", "run_steps", batchOf(REFUSED, REFUSED), "1 failed"],
+  ["a refused and an unclear step", "run_steps", batchOf(REFUSED, NO_EFFECT), "1 unclear"],
+  [
+    "a look after its last step",
+    "run_steps",
+    `${batchOf(SENT)}\nobservation: no change since s0000002a (below)`,
+    "1 done",
+    [key, { tool: "get_window_state", args: {} }],
+  ],
+  ["no line for a step", "run_steps", "run_steps: 2/2 steps ok", "1 unclear"],
   ["it stopped at its second step", "run_steps", stopped(1), "1 partly done"],
   ["it stopped at its first step", "run_steps", stopped(0), "1 failed"],
-] as const) {
+] as [string, string, string | Error, string, object[]?][]) {
   test(`a built-in ${tool} that answers ${words} counts as ${counted}`, async () => {
-    const args = { steps: [{ tool: "click", args: {} }] };
     const pi = await startPi({
       driver: () => answer,
       choice: EYES,
       chat: [handOver],
-      eyes: [builtIn(tool, args), { text: "Done: clicked." }],
+      eyes: [builtIn(tool, { steps }), { text: "Done: clicked." }],
     });
     await pi.session.prompt("Click it.");
     expect(pi.result()).toContain(counted);

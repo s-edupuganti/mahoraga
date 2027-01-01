@@ -14,9 +14,11 @@ import { Type } from "typebox";
 import { notRunReason, wasHeldBack } from "../../contracts/held-step";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
+  batchStep,
   BUILT_IN_SCREEN_BATCH_TOOL,
   builtInScreenStepKind,
   builtInScreenTool,
+  isRecord,
 } from "../../contracts/screen-driver-tools";
 import {
   foundFreefallStopped,
@@ -100,6 +102,39 @@ function sameModel(
   return one?.provider === other?.provider && one?.modelId === other?.modelId;
 }
 
+/** How the built-in driver's replies start when it did the step. Its refusals may carry no error. */
+const DONE_STARTS = [
+  "✅ ",
+  "Sent, effect not verified: ",
+  "browser_prepare: ",
+  "Clipboard write succeeded ",
+  "Set and verified the requested window frame.",
+  "Updated cursor for session '",
+] as const;
+
+function replyOutcome(words: string): ScreenOutcome {
+  if (words.startsWith("Refused:") || words.startsWith("refused (")) return "failed";
+  if (words.startsWith("Partly done:")) return "partly";
+  return words === "ok" || DONE_STARTS.some((start) => words.startsWith(start)) ? "ran" : "unclear";
+}
+
+/** A batch's reply has a line for each step, with the first line of that step's own reply. */
+function batchOutcome(input: unknown, text: string): ScreenOutcome {
+  const steps: readonly unknown[] =
+    isRecord(input) && Array.isArray(input.steps) ? input.steps : [];
+  const outcomes = text.split("\n").flatMap((line) => {
+    const [, number, words = ""] = /^(\d+)\. \w+ ok(?:: (.*))?$/.exec(line) ?? [];
+    if (number === undefined) return [];
+    const step = batchStep(steps[Number(number) - 1]);
+    const kind = step && builtInScreenStepKind(...step);
+    return kind === "observe" || kind === "capture" ? [] : [replyOutcome(words)];
+  });
+  const some = (outcome: ScreenOutcome) => outcomes.includes(outcome);
+  if (some("partly") || (some("failed") && some("ran"))) return "partly";
+  if (outcomes.length === 0 || some("unclear")) return "unclear";
+  return some("failed") ? "failed" : "ran";
+}
+
 /** What a step of the built-in driver came to by its reply; undefined for one that only looks. */
 function builtInOutcome(
   tool: string,
@@ -114,14 +149,7 @@ function builtInOutcome(
   const [, ranBefore] =
     /^run_steps: step \d+ of \d+ failed; (\d+) step\(s\) ran before it/.exec(text) ?? [];
   if (isError) return Number(ranBefore) > 0 ? "partly" : "failed";
-  // In a batch each step has a line of its own, with the words a single step starts with.
-  const replies =
-    tool === BUILT_IN_SCREEN_BATCH_TOOL
-      ? [...text.matchAll(/^\d+\. \w+ ok: (.*)$/gm)].map(([, words = ""]) => words)
-      : [text];
-  const said = (lead: string) => replies.some((words) => words.startsWith(lead));
-  if (said("Partly done:")) return "partly";
-  return said("Sent, but probably had no effect:") ? "unclear" : "ran";
+  return tool === BUILT_IN_SCREEN_BATCH_TOOL ? batchOutcome(input, text) : replyOutcome(text);
 }
 
 /** Freefall hands these to a model of its own, which would get the picture too. */
