@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { STOPPED_ANSWER } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/timeline-types";
 import { buildDisplayTimelineItems } from "../../src/features/conversation/timeline-turns";
 
@@ -176,4 +177,21 @@ test("the working line follows the running turn's newest row and carries the run
   });
   expect(grown.map((item) => item.id)).toEqual(["u1", "a1", "t1", "t2", "working-indicator"]);
   expect(ids(transcript)).not.toContain("working-indicator");
+});
+
+test("the worked time stands above the line of a stopped answer, and is left out without work", () => {
+  const line: TranscriptMessage = {
+    kind: "custom",
+    id: "stopped",
+    customType: STOPPED_ANSWER,
+    text: "",
+    createdAt: at(9),
+  };
+  expect(ids([message("u1", "user", 0), tool("t1", 5), line])).toEqual([
+    "u1",
+    "t1",
+    "turn-marker:u1",
+    "stopped",
+  ]);
+  expect(ids([message("u1", "user", 0), line])).toEqual(["u1", "stopped"]);
 });

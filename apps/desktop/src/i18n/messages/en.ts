@@ -165,6 +165,7 @@ export const en = {
   "timeline.held.nobody-answered": "Nobody answered",
   "timeline.held.not-run": "Not run",
   "timeline.unanswered": "No answer was saved for this message.",
+  "timeline.stoppedAnswer": "The answer was stopped here.",
   "queued.notSent": "Not sent, because Mahoraga closed before.",
   "queued.unsure":
     "Mahoraga closed while this was being sent, so it is not known whether it was. Check before you send it again.",

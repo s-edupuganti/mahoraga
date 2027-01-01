@@ -41,6 +41,14 @@ import {
   withoutKeys,
 } from "./model-failure.js";
 import { NOT_SAVED, resultInText } from "./session-history.js";
+import {
+  endedAfterStop,
+  failedBeforeStop,
+  isStoppedEntry,
+  stoppedRow,
+  stoppedRowId,
+  wasStopped,
+} from "./stopped-answer.js";
 import { repeatedStepIds } from "./step-ids.js";
 import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
 
@@ -360,8 +368,8 @@ type DisplaySource =
   | {
       readonly kind: "message";
       readonly message: unknown;
-      /** Pi left this reply behind and asked again. */
-      readonly triedAgain?: boolean;
+      /** Pi left this reply behind and asked again, or a person stopped it there. */
+      readonly leftBehind?: boolean;
     }
   | {
       readonly kind: "card";
@@ -423,6 +431,8 @@ function transcriptFromSources(
   // Pi can reuse a tool ID on a later turn. The completed row, unlike its ID,
   // belongs to exactly one result and its own set of nested calls.
   const nestedCallsByParent = new Map<SessionTranscriptToolCall, readonly NestedCall[]>();
+  /** Whether a step since the last message tells of a Stop, so that the reply need not. */
+  let stepTellsOfStop = false;
 
   // Pi can use an ID again, and only the newest reply has steps that still run.
   const newestReply = sources
@@ -461,6 +471,8 @@ function transcriptFromSources(
       if (parent) {
         const calls = nestedCallsOf(message, parent.callId);
         if (calls.length) nestedCallsByParent.set(parent, calls);
+        stepTellsOfStop ||=
+          endedAfterStop(message) && [parent, ...calls].some(({ status }) => status === "error");
       }
       continue;
     }
@@ -486,10 +498,11 @@ function transcriptFromSources(
 
     const text = messageText(message);
     const attachments = messageAttachments(message);
+    const id = typeof message.id === "string" ? message.id : `${role}-${index}`;
     if (text || attachments.length > 0) {
       transcript.push({
         kind: "message",
-        id: typeof message.id === "string" ? message.id : `${role}-${index}`,
+        id,
         ...(typeof message.id === "string" ? { sourceMessageId: message.id } : {}),
         role,
         text,
@@ -498,12 +511,17 @@ function transcriptFromSources(
       });
     }
 
-    if (role === "assistant") {
+    // Pi runs no step of a reply that was stopped.
+    if (role === "assistant" && !wasStopped(message)) {
       const underWay = index === newestReply ? stepsNow : undefined;
       appendToolCalls(transcript, toolIndexByCallId, message, createdAt, rowIdOf, underWay);
-      const failure = source.triedAgain ? undefined : failureInThread(message, createdAt);
+      const failure = source.leftBehind ? undefined : failureInThread(message, createdAt);
       if (failure) transcript.push(failure);
     }
+    if (role === "assistant" && wasStopped(message) && !stepTellsOfStop) {
+      transcript.push(stoppedRow(stoppedRowId(id), createdAt));
+    }
+    stepTellsOfStop = false;
   }
 
   return transcript.flatMap((item): SessionTranscriptItem[] =>
@@ -617,8 +635,10 @@ function displaySourcesFromSession(
 ): DisplaySource[] {
   const entries = sessionManager.buildContextEntries();
   const leftBehind = new Set(
-    entries.flatMap((entry) =>
-      entry.type === "context_edit" && entry.replacement === null ? [entry.targetId] : [],
+    entries.map((entry) =>
+      entry.type === "context_edit" && entry.replacement === null
+        ? entry.targetId
+        : failedBeforeStop(entry),
     ),
   );
   return entries.flatMap((entry, index): DisplaySource[] => {
@@ -630,6 +650,9 @@ function displaySourcesFromSession(
       const item = transcriptItemFromPinEntry(entry);
       return item.kind === "custom" ? [{ kind: "card", item }] : [];
     }
+    if (isStoppedEntry(entry)) {
+      return [{ kind: "card", item: stoppedRow(entry.id, entry.timestamp) }];
+    }
     const result = resultInText(entry);
     if (result) return [{ kind: "message", message: { ...result, id: entry.id } }];
     // A retained range can contain older compactions. Only the latest one,
@@ -638,7 +661,7 @@ function displaySourcesFromSession(
     return sessionEntryToContextMessages(entry).map((message) => ({
       kind: "message",
       message: { ...message, id: entry.id },
-      triedAgain: leftBehind.has(entry.id),
+      leftBehind: leftBehind.has(entry.id),
     }));
   });
 }
