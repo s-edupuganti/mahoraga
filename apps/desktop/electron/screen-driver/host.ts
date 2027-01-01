@@ -155,6 +155,7 @@ export function createBuiltInScreenDriver(options: {
       const check = (asked += 1);
       const found = problem();
       if (found) {
+        answered = check;
         set(found);
         return NOTHING_KNOWN;
       }
