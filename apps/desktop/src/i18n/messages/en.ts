@@ -15,7 +15,7 @@ export const en = {
   "providers.replaceKey": "Replace or remove the saved API key for {name}.",
   "providers.saveKey": "Save an API key locally for {name}.",
   "providers.anthropicKeyBilling":
-    "An Anthropic API key is billed separately from a Claude plan. Using your Claude plan here is not available yet.",
+    "An Anthropic API key is billed separately from a Claude plan. Using your Claude plan here is not available yet. Anthropic keeps a conversation in memory for up to an hour after its last use, so that the next answer starts sooner.",
   "providers.bridgeUnavailable": "Desktop bridge is not available.",
   "providers.invalidUrl": "Base URL must start with http:// or https://",
   "providers.selectModel": "Select at least one model.",

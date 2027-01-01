@@ -69,12 +69,13 @@ test("a first launch goes from no model to a working chat", async () => {
       await expect(setup.getByText("Ready. Your chats can use the screen.")).toBeVisible();
     });
 
-    await test.step("Claude sign-in is not offered, and its key says how it is billed", async () => {
+    await test.step("Claude sign-in is not offered, and its key says how it is billed and what Anthropic keeps", async () => {
       const signIn = setup.getByRole("button", { name: /^Sign in to/ });
       await expect(signIn).toHaveCount(1);
       await setup.getByLabel("Provider").selectOption("anthropic");
       await expect(signIn).toHaveCount(0);
       await expect(setup.getByText("billed separately from a Claude plan")).toBeVisible();
+      await expect(setup.getByText("in memory for up to an hour after its last use")).toBeVisible();
     });
 
     await setup.getByLabel("Provider").selectOption("openrouter");

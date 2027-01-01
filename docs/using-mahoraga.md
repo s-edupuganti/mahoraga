@@ -13,6 +13,8 @@ Setup has four short parts. You can skip it, and open it again from **Settings >
 
 Mahoraga needs an Anthropic API key to use Claude. Keys are billed separately from a Claude plan. Anthropic does not let other apps offer Claude sign-in without its approval, so there is no such button.
 
+Anthropic keeps a conversation in memory for up to an hour after its last use, so that the next answer starts sooner. An agreement with Anthropic to keep no data does not cover this. To turn it off, set `compat.supportsMessageThreads` to `false` for `anthropic` in Pi's `models.json`.
+
 ## Permission levels
 
 Choose the level in setup or in **Settings > General**. A change applies from the agent's next step, in every chat. New installs start at **Drive**, which still asks every time before steps it recognises as deleting, publishing or sending something. The message box always shows the level, and pressing it lets you change it there. Wherever you change it, going up to **Drive** takes a second press.

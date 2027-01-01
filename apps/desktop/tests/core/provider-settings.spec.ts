@@ -342,6 +342,7 @@ test("settings takes an Anthropic key, says how it is billed, and offers no Clau
 
     const dialog = window.getByTestId("provider-api-key-dialog");
     await expect(dialog).toContainText("billed separately from a Claude plan");
+    await expect(dialog).toContainText("in memory for up to an hour after its last use");
     await dialog.getByLabel("Anthropic API key").fill("test-anthropic-key");
     await dialog.getByRole("button", { name: "Set API key" }).click();
     await expect(dialog).toHaveCount(0);
