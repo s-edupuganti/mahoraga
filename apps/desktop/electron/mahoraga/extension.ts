@@ -287,7 +287,7 @@ export function createMahoragaExtension(options: {
       );
       if (reason !== undefined) return reason;
       const { toolCallId, toolName, input } = event;
-      const elements = stepElements(toolName, input, seenNames);
+      const elements = stepElements(toolName, input, seenNames.followed);
       if (elements) elementsOf.set(toolCallId, elements);
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);

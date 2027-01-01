@@ -17,7 +17,7 @@ const batch = ({ steps, reply }: typeof CALCULATOR_CLEARED): Seen => [
   reply,
 ];
 
-function namesAfter(...seen: readonly Seen[]) {
+function tablesAfter(...seen: readonly Seen[]) {
   const names = createScreenNames();
   for (const [tool, input, texts] of seen) {
     names.received({
@@ -27,8 +27,17 @@ function namesAfter(...seen: readonly Seen[]) {
       isError: false,
     });
   }
-  return (token: string) => names.element(token)?.name;
+  return names;
 }
+
+const namesAfter = (...seen: readonly Seen[]) => {
+  const names = tablesAfter(...seen);
+  return (token: string) => names.followed(token)?.name;
+};
+const askedAfter = (...seen: readonly Seen[]) => {
+  const names = tablesAfter(...seen);
+  return (token: string) => names.element(token)?.name;
+};
 
 const table = (name: (token: string) => string | undefined, id: string, rows: readonly number[]) =>
   Object.fromEntries(rows.map((row) => [`${id}:${row}`, name(`${id}:${row}`)]));
@@ -56,6 +65,8 @@ test("the names of a real window follow its rows when they get other numbers", (
     "s00000002:21": "Equals",
   });
   expect(cleared("s00000001:15")).toBeUndefined();
+  expect(askedAfter(READ)("s00000001:15")).toBe("1");
+  expect(askedAfter(READ, batch(CALCULATOR_CLEARED))("s00000002:14")).toBeUndefined();
 
   const added = namesAfter(READ, batch(CALCULATOR_CLEARED), batch(CALCULATOR_ADDED));
   const last = table(added, "s00000003", rows);
@@ -81,6 +92,13 @@ const changes = (elements: number, counts: string, ...rows: readonly string[]): 
 const ROWS = ["W", "A", "B", "C", "D", "E"].map((name, row) => `- [${row}] AXButton "${name}"`);
 const namesOf = (...seen: readonly Seen[]) =>
   Object.values(table(namesAfter(...seen), "s2", [0, 1, 2, 3, 4, 5, 6]));
+const askedOf = (...seen: readonly Seen[]) =>
+  Object.values(table(askedAfter(...seen), "s2", [0, 1, 2, 3, 4, 5, 6]));
+const next = ([tool, input, texts]: Seen): Seen => [
+  tool,
+  input,
+  texts.map((text) => text.replaceAll("s2", "s3").replaceAll("s1", "s2")),
+];
 const UNKNOWN = Array(7).fill(undefined);
 
 test("rows that change, come and go between moved ones keep their own names", () => {
@@ -111,7 +129,7 @@ test("rows that change, come and go between moved ones keep their own names", ()
         "reindexed: [4-4] -> [5-5]",
       ),
     ),
-  ).toEqual(["W", "New", "A", "B", undefined, "D", undefined]);
+  ).toEqual(["W", "New", "A", "B", "Other", "D", undefined]);
 });
 
 test("a renumbering that does not add up leaves every name unknown", () => {
@@ -175,45 +193,115 @@ test("a text on the screen that looks like a renumbering or a row moves no name"
 
 const IMITATING = ['- AXTextArea = "x', '- AXButton "Cancel"', '- y"'];
 
-test("a text line that changes into a row does not name the real row", () => {
-  expect(
-    namesOf(
-      listed(6, ...ROWS, ...IMITATING),
-      changes(6, "0 added, 1 changed, 0 removed", '~ [2] AXButton "Cancel"'),
-    ),
-  ).toEqual(["W", "A", undefined, "C", "D", "E", undefined]);
-});
-
-test("a text line that has a number and changes its label does not name the real row", () => {
-  expect(
-    namesOf(
-      listed(6, ...ROWS, ...IMITATING),
-      changes(6, "1 added, 0 changed, 1 removed", '+ [2] AXButton "OK"', '- [2] AXButton "Cancel"'),
-    ),
-  ).toEqual(["W", "A", undefined, "C", "D", "E", undefined]);
-});
-
-test("a text line with a number that goes away and comes back names nothing", () => {
-  const gone = changes(6, "0 added, 0 changed, 1 removed", '- [2] AXButton "Cancel"');
-  const [tool, input, [back = ""]] = changes(
-    6,
-    "1 added, 0 changed, 0 removed",
-    '+ [2] AXButton "OK"',
-  );
-  const later: Seen = [tool, input, [back.replaceAll("s2", "s3").replaceAll("s1", "s2")]];
+test("the question never takes a name from a text line that looks like a row", () => {
   const read = listed(6, ...ROWS, ...IMITATING);
-  expect(namesOf(read, gone)).toEqual(UNKNOWN);
-  const rows = [0, 1, 2, 3, 4, 5, 6];
-  expect(Object.values(table(namesAfter(read, gone, later), "s3", rows))).toEqual(UNKNOWN);
+  const swapped = "1 added, 0 changed, 1 removed";
+  const gone = changes(6, "0 added, 0 changed, 1 removed", '- [2] AXButton "Cancel"');
+  const back = next(changes(6, "1 added, 0 changed, 0 removed", '+ [2] AXButton "OK"'));
+  const renamed = changes(6, "0 added, 1 changed, 0 removed", '~ [2] AXButton "Cancel"');
+  expect(askedOf(read, renamed)).toEqual(["W", "A", undefined, "C", "D", "E", undefined]);
+  for (const seen of [
+    [changes(6, swapped, '+ [2] AXButton "OK"', '- [2] AXButton "Cancel"')],
+    [gone],
+    [
+      changes(
+        6,
+        "1 added, 1 changed, 1 removed",
+        '+ [3] AXButton "Fake"',
+        '~ [2] AXButton "C"',
+        '- [2] AXButton "x"',
+      ),
+    ],
+    [
+      changes(
+        6,
+        swapped,
+        '+ [2] AXButton "Fake"',
+        '- [3] AXButton "x',
+        "reindexed: [2-2] -> [3-3]",
+      ),
+    ],
+  ]) {
+    expect(askedOf(read, ...seen), seen[0]?.[2][0]).toEqual(UNKNOWN);
+  }
+  const later = askedAfter(read, gone, back);
+  expect(Object.values(table(later, "s3", [0, 1, 2, 3, 4, 5, 6]))).toEqual(UNKNOWN);
 });
 
-test("a row whose value changes keeps its name", () => {
-  expect(
-    namesOf(
-      full('- [0] AXWindow "W"', '- [1] AXButton "A"', '- [2] AXTextField "Name" = "old"'),
-      changes(3, "0 added, 1 changed, 0 removed", '~ [2] AXTextField "Name" = "new"'),
-    ).slice(0, 3),
-  ).toEqual(["W", "A", "Name"]);
+const FORM = ["AXWindow", "AXButton", "AXTextField"].map(
+  (role, row) => `- [${row}] ${role} "${["Form", "Send", "Name"][row]}"`,
+);
+const TYPING = [
+  '+ AXStaticText = "3 left"',
+  '~ [2] AXTextField "Name" = "new"',
+  '~ AXStaticText = "new"',
+  '- AXStaticText = "4 left"',
+];
+
+test("the question keeps its names while no row can have moved, and only then", () => {
+  const form = ["Form", "Send", "Name", undefined];
+  const asked = (...seen: readonly Seen[]) => askedOf(full(...FORM), ...seen).slice(0, 4);
+  const typed = changes(3, "1 added, 2 changed, 1 removed", ...TYPING);
+  expect(asked(typed)).toEqual(form);
+  expect(namesOf(full(...FORM), typed).slice(0, 4)).toEqual(form);
+  for (const moving of [
+    changes(4, "1 added, 2 changed, 1 removed", ...TYPING),
+    changes(4, "1 added, 0 changed, 0 removed", '+ [3] AXButton "New"'),
+    changes(3, "1 added, 0 changed, 0 removed", '+ [3] AXButton "New"'),
+    changes(2, "0 added, 0 changed, 1 removed", '- [2] AXTextField "Name"'),
+    changes(3, "0 added, 1 changed, 0 removed", '~ AXStaticText = "x', "  reindexed: soon"),
+  ]) {
+    expect(asked(moving), moving[2][0]).toEqual(Array(4).fill(undefined));
+  }
+});
+
+test("names the question lost come back with the next whole read, not before", () => {
+  const grown = changes(7, "1 added, 0 changed, 0 removed", '+ [6] AXButton "New"');
+  const typed = next(changes(7, "0 added, 1 changed, 0 removed", '~ AXStaticText = "x"'));
+  const seen = [full(...ROWS), grown, typed] as const;
+  expect(namesAfter(...seen)("s3:1")).toBe("A");
+  expect(askedAfter(...seen)("s3:1")).toBeUndefined();
+  expect(askedAfter(...seen, full(...ROWS))("s1:1")).toBe("A");
+});
+
+const LISTED: Seen = ["list_windows", {}, ['- App (pid 9) "Listed" [window_id: 7] 1x1+0+0']];
+
+test("a changed first row gives the window its new title", () => {
+  const read = full(...FORM);
+  const one = "0 added, 1 changed, 0 removed";
+  const titled = changes(3, one, '~ [0] AXWindow "Next"');
+  expect(askedOf(read, titled).slice(0, 3)).toEqual(["Next", "Send", "Name"]);
+  expect(namesOf(read, titled).slice(0, 3)).toEqual(["Next", "Send", "Name"]);
+  expect(tablesAfter(LISTED, read, titled).window(7)?.title).toBe("Next");
+  for (const odd of [
+    changes(3, one, '~ [0] AXButton "Next"'),
+    changes(
+      3,
+      "0 added, 2 changed, 0 removed",
+      ...['"Next"', '"Fake"'].map((t) => `~ [0] AXWindow ${t}`),
+    ),
+  ]) {
+    expect(askedOf(read, odd)[0], odd[2][0]).toBeUndefined();
+    expect(tablesAfter(LISTED, read, odd).window(7), odd[2][0]).toBeUndefined();
+  }
+});
+
+test("a read with a query keeps the title through a difference", () => {
+  const query = ([tool, input, texts]: Seen): Seen => [tool, { ...input, query: "a" }, texts];
+  const read = query(listed(40, ...FORM));
+  const title = (counts: string, ...rows: readonly string[]) =>
+    tablesAfter(LISTED, read, query(changes(41, counts, ...rows))).window(7)?.title;
+  const moved = ['+ [9] AXButton "New"', '- [2] AXTextField "Name"', "reindexed: [3-8] -> [2-7]"];
+  expect(title("1 added, 0 changed, 1 removed", ...moved)).toBe("Form");
+  expect(title("0 added, 1 changed, 0 removed", '~ [2] AXTextField "Name" = "x"')).toBe("Form");
+  expect(title("0 added, 1 changed, 0 removed", '~ [0] AXWindow "Next"')).toBe("Next");
+  for (const [counts, row] of [
+    ["1 added, 0 changed, 0 removed", '+ [0] AXWindow "Next"'],
+    ["0 added, 0 changed, 1 removed", '- [0] AXWindow "Form"'],
+    ["0 added, 1 changed, 0 removed", '~ [0] AXButton "Next"'],
+  ] as const) {
+    expect(title(counts, row), row).toBeUndefined();
+  }
 });
 
 test("a changed row with another name or role is not named, and its neighbours are", () => {
@@ -225,18 +313,9 @@ test("a changed row with another name or role is not named, and its neighbours a
   }
 });
 
-test("a row in the place of a removed one is not named, an inserted or appended one is", () => {
+test("an inserted or appended row is named in the row of a step", () => {
   const added = "1 added, 0 changed, 0 removed";
-  const replaced = "1 added, 0 changed, 1 removed";
   for (const [later, names] of [
-    [
-      changes(6, replaced, '+ [3] AXButton "New"', '- [3] AXButton "C"'),
-      ["W", "A", "B", undefined, "D", "E", undefined],
-    ],
-    [
-      changes(6, replaced, '+ [5] AXButton "New"', '- [5] AXButton "E"'),
-      ["W", "A", "B", "C", "D", undefined, undefined],
-    ],
     [
       changes(7, added, '+ [3] AXButton "New"', "reindexed: [3-5] -> [4-6]"),
       ["W", "A", "B", "New", "C", "D", "E"],

@@ -600,12 +600,6 @@ test("an element is named only from the newest read of its window", async () => 
   expect(other.asked[0]).toContain("an element Mahoraga cannot name");
 });
 
-/** The recorded read ends in its row 22, and a difference only counts against all 34 rows. */
-const WHOLE_READ = [
-  CHROME_READ,
-  ...Array.from({ length: 11 }, (_, index) => `  - [${index + 23}] AXMenuBarItem "Menu ${index}"`),
-].join("\n");
-
 test("names survive a batch and a read of only the changes", async () => {
   const batch = {
     steps: [{ tool: "click", args: { ...CHROME, element_token: "s00000001:11" } }],
@@ -613,7 +607,7 @@ test("names survive a batch and a read of only the changes", async () => {
   };
   const since = { ...CHROME, since: "latest", include_screenshot: false };
   const windows = ["list_windows", {}, CHROME_WINDOWS] as const;
-  const full = ["get_window_state", CHROME, WHOLE_READ] as const;
+  const full = ["get_window_state", CHROME, CHROME_READ] as const;
   const done = ["run_steps", batch, BATCH_DONE] as const;
   const again = ["get_window_state", since, SINCE_READ] as const;
   const asked = (row: string, ...seen: (readonly [string, Record<string, unknown>, string])[]) =>
@@ -642,11 +636,11 @@ test("names survive a batch and a read of only the changes", async () => {
     ] as const;
   const moved = changed(
     "since s00000001: 1 added, 1 changed, 2 removed",
-    '~ [11] AXButton "Count down"\n+ [33] AXButton "Send"\n- [12] AXTextField "Lab text"\n- AXGroup "Old"\nreindexed: [13-33] -> [12-32]',
+    '~ [11] AXButton "Count down"\n+ [34] AXButton "Send"\n- [12] AXTextField "Lab text"\n- AXGroup "Old"',
   );
   expect(await asked("s00000002:11", full, moved)).toContain(cannot);
-  expect(await asked("s00000002:33", full, moved)).toContain("the button “Send”");
-  expect(await asked("s00000002:17", full, moved)).toContain("the button “New Tab”");
+  expect(await asked("s00000002:34", full, moved)).toContain(cannot);
+  expect(await asked("s00000002:12", full, moved)).toContain(cannot);
   for (const unsure of [
     changed("since s00000009: 0 added, 1 changed, 0 removed", '~ [10] AXStaticText = "x"'),
     changed("since s00000001: 0 added, 1 changed, 0 removed", '~ [10] AXText = "x\n~ [3] AXText"'),
@@ -665,13 +659,15 @@ test("names survive a batch and a read of only the changes", async () => {
   );
 });
 
-test("the question names a button after the rows of its window got other numbers", async () => {
+test("the question names no button after the rows of its window got other numbers", async () => {
   const h = await load("look");
   await h.result(builtIn("get_window_state"), CALCULATOR, CALCULATOR_READ);
   const { steps, reply } = CALCULATOR_CLEARED;
   await h.result(builtIn("run_steps"), { ...CALCULATOR, steps, observe: {} }, reply);
   await h.call(builtIn("click"), { ...CALCULATOR, element_token: "s00000002:14" });
-  expect(h.asked[0]).toContain("Click the button “1” in a window Mahoraga cannot name.");
+  expect(h.asked[0]).toContain(
+    "Click an element Mahoraga cannot name in a window Mahoraga cannot name.",
+  );
 });
 
 test("a finished built-in step carries what its elements were called when it ran", async () => {
@@ -1025,7 +1021,7 @@ test("a step of a batch that names no window is in the last window a step named"
 test("a window is called by the title of its newest read, or by its app alone", async () => {
   const click = { ...CHROME, x: 1, y: 2 };
   const windows = ["list_windows", {}, CHROME_WINDOWS] as const;
-  const full = ["get_window_state", CHROME, WHOLE_READ] as const;
+  const full = ["get_window_state", CHROME, CHROME_READ] as const;
   const root = '- [0] AXWindow "Freefall lab - Google Chrome" [actions=[raise]]\n';
   const elsewhere = [
     "get_window_state",
@@ -1043,6 +1039,9 @@ test("a window is called by the title of its newest read, or by its app alone", 
     "\nsince s00000001: 0 added, 1 changed",
     "\nsince s00000001: 0 added, 2 changed",
   ).replace("~ [10]", '~ [0] AXWindow "Example Domain - Google Chrome"\n~ [10]');
+  expect(
+    await questionFor("click", click, [windows, full, ["run_steps", batch, retitled]]),
+  ).toContain("in “Example Domain” (“Google Chrome”).");
   const app = "in a window of “Google Chrome” that Mahoraga cannot name.";
   for (const unread of [
     ["get_window_state", { ...CHROME, query: "Count" }, CHROME_READ.replace(root, "")],
@@ -1051,9 +1050,6 @@ test("a window is called by the title of its newest read, or by its app alone", 
   ] as const) {
     expect(await questionFor("click", click, [windows, unread]), unread[2]).toContain(app);
   }
-  expect(
-    await questionFor("click", click, [windows, full, ["run_steps", batch, retitled]]),
-  ).toContain(app);
   const untitled = CHROME_READ.replace(root, "- [0] AXWindow [actions=[raise]]\n");
   expect(
     await questionFor("click", click, [windows, ["get_window_state", CHROME, untitled]]),
@@ -1179,7 +1175,7 @@ test("a read with a query names nothing but the window, since a text can imitate
 
 test("a changed text that imitates a row does not rename the real one", async () => {
   const seen = [
-    ["get_window_state", CHROME, WHOLE_READ],
+    ["get_window_state", CHROME, CHROME_READ],
     [
       "get_window_state",
       { ...CHROME, since: "latest" },
