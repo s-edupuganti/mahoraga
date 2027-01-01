@@ -10,6 +10,7 @@ import type {
   AgentSessionEvent,
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
+import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
 import { wasHeldBack } from "../../contracts/held-step";
 import { FREEFALL_STOPPED_NOTE } from "../../contracts/screen-outcome";
@@ -335,9 +336,10 @@ async function startPi(options: {
   await session.bindExtensions({
     mode: "rpc",
     uiContext: {
-      confirm: async (_title: string, message: string, dialog?: { signal?: AbortSignal }) => {
-        asked.push(message);
-        return options.answer ? options.answer(message, dialog?.signal) : true;
+      confirm: async (_title: string, message: string, dialog?: ConfirmDialogOptions) => {
+        const question = [message, dialog?.step].join("\n\n");
+        asked.push(question);
+        return options.answer ? options.answer(question, dialog?.signal) : true;
       },
       notify: (message: string) => notices.push(message),
     } as never,
@@ -508,7 +510,9 @@ test("an inner step asks the person, and a yes covers the kind until the next me
   });
   await pi.session.prompt("Click twice.");
   expect(pi.asked).toHaveLength(1);
-  expect(pi.asked[0]).toContain("“click 1 2” needs the act level and you are at look.");
+  expect(pi.asked[0]).toMatch(
+    /^The step below needs the act level and you are at look\.[^\n]*\n\nclick 1 2$/,
+  );
   expect(pi.steps).toEqual(["look", "click 1 2", "look", "click 3 4", "look"]);
 });
 
@@ -1753,7 +1757,7 @@ test("a stale chooser cannot trigger a click, even after another read", async ()
   expect(pi.steps).toEqual(["look", "press cmd+n", "look", "look", "look"]);
   expect(pi.requests.eyes[2]?.images.at(-1)?.toString()).toEqual("chooser");
   expect(pi.requests.eyes[3]?.images.at(-1)?.toString()).toEqual("blank document");
-  expect(pi.asked[0]).toMatch(/target.*click 30 40/i);
+  expect(pi.asked[0]).toMatch(/target[^]*click 30 40/i);
 });
 
 test("a lost reply never permits an automatic replay, even after another look", async () => {

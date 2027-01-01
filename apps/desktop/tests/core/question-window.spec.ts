@@ -133,6 +133,7 @@ test.afterAll(async () => {
 
 const dialog = () => window.getByTestId("extension-dialog");
 const body = () => dialog().locator(".extension-dialog__body");
+const step = () => dialog().locator(".extension-dialog__step code");
 const no = () => window.getByTestId("extension-dialog-cancel");
 const yes = () => window.getByTestId("extension-dialog-confirm");
 const more = () => dialog().getByText("More below");
@@ -337,16 +338,18 @@ const drawn = (words: readonly string[], where = body()) =>
 test("a question shows the step exactly as it will run", async () => {
   await send("Go on.");
   await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
-  const message = `“${COMMAND}” needs the write level and you are at look. A yes covers shell steps of this kind until your next message.`;
-  expect(await body().evaluate((element) => element.textContent)).toBe(message);
+  expect(await body().evaluate((element) => element.textContent)).toBe(
+    "The command below needs the write level and you are at look. A yes covers shell steps of this kind until your next message.",
+  );
+  expect(await step().evaluate((element) => element.textContent)).toBe(COMMAND);
 
   await test.step("a second line is not part of the comment above it", async () => {
-    const [comment, second] = await drawn(["# only says", "touch made"]);
+    const [comment, second] = await drawn(["# only says", "touch made"], step());
     expect(second!.top).toBeGreaterThan(comment!.top);
   });
 
   await test.step("nothing hides, and nothing changes the order of what follows", async () => {
-    const marks = await body()
+    const marks = await step()
       .locator("[data-mark]")
       .evaluateAll((found) =>
         found.map((mark) => [mark.getAttribute("data-mark"), mark.textContent]),
@@ -358,7 +361,7 @@ test("a question shows the step exactly as it will run", async () => {
       ["U+202E", RIGHT_TO_LEFT],
       ["U+200B", ZERO_WIDTH],
     ]);
-    const [d, e, g] = await drawn(["def", "ef", "ghi"]);
+    const [d, e, g] = await drawn(["def", "ef", "ghi"], step());
     expect(e!.left).toBeGreaterThan(d!.left);
     expect(g!.left).toBeGreaterThan(e!.left);
   });
@@ -374,12 +377,12 @@ test("a question shows the step exactly as it will run", async () => {
   });
 
   await test.step("copied and run as it is, without the marks", async () => {
-    const copied = await body().evaluate((element) => {
+    const copied = await step().evaluate((element) => {
       const selection = getSelection();
       selection?.selectAllChildren(element);
       return selection?.toString();
     });
-    expect(copied).toBe(message);
+    expect(copied).toBe(COMMAND);
     await ready(true);
     await yes().click();
     await expect(window.getByTestId("transcript")).toContainText("Finished.");
@@ -1149,7 +1152,7 @@ test("the second click of a double-click says nothing to the next step", async (
   const left = () => ["one.txt", "two.txt"].filter((file) => existsSync(join(workspace, file)));
   for (const file of ["one.txt", "two.txt"]) await writeFile(join(workspace, file), "");
   await send("Delete both.");
-  await expect(body()).toContainText("rm one.txt");
+  await expect(step()).toHaveText("rm one.txt");
   await ready(true);
   const place = await middleOf(yes());
   await clickAt(place);

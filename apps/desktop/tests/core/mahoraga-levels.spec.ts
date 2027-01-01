@@ -122,8 +122,9 @@ test("at the look level a shell write asks first, and the yes ends with the next
       await composer.press("Enter");
       await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
       await expect(dialog).toContainText(
-        "“touch first.txt” needs the write level and you are at look. A yes covers shell steps of this kind until your next message.",
+        "The command below needs the write level and you are at look. A yes covers shell steps of this kind until your next message.",
       );
+      await expect(dialog.locator(".extension-dialog__step code")).toHaveText("touch first.txt");
       expect(existsSync(join(workspace, "first.txt"))).toBe(false);
       await dialog.getByTestId("extension-dialog-confirm").click();
       await expect(dialog).toHaveCount(0);
@@ -209,8 +210,9 @@ test("at the drive level each delete asks, and an ordinary command and click do 
       await composer.press("Enter");
       await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
       await expect(dialog).toContainText(
-        "This deletes files, and Mahoraga cannot undo it: “rm old-1.txt”. You are asked every time, and a yes covers this one step.",
+        "This deletes files, and Mahoraga cannot undo it. You are asked every time, and a yes covers this one step.",
       );
+      await expect(dialog.locator(".extension-dialog__step code")).toHaveText("rm old-1.txt");
       expect(existsSync(firstOld)).toBe(true);
       await window.screenshot({ path: join(ARTIFACTS, "delete-at-drive.png") });
       await dialog.getByTestId("extension-dialog-confirm").click();

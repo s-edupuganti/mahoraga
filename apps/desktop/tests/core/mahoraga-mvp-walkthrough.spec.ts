@@ -233,8 +233,9 @@ test("one thread chats, runs a command, uses the screen, and keeps it all after 
         await send(window, COMMAND);
         await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
         await expect(dialog).toContainText(
-          "“touch notes.txt” needs the write level and you are at point.",
+          "The command below needs the write level and you are at point.",
         );
+        await expect(dialog.locator(".extension-dialog__step code")).toHaveText("touch notes.txt");
         expect(existsSync(join(workspace, "notes.txt"))).toBe(false);
         await dialog.getByTestId("extension-dialog-confirm").click();
         await expect(transcript).toContainText(COMMAND.answer);
@@ -255,7 +256,10 @@ test("one thread chats, runs a command, uses the screen, and keeps it all after 
         await send(window, TAKE_OVER);
         await expect(question).toBeVisible();
         await expect(dialog).toContainText(
-          "“Switch the screen to drive mode” needs the drive level and you are at point.",
+          "The step below needs the drive level and you are at point.",
+        );
+        await expect(dialog.locator(".extension-dialog__step code")).toHaveText(
+          "Switch the screen to drive mode",
         );
         await dialog.getByTestId("extension-dialog-confirm").click();
         await expect(transcript).toContainText(TAKE_OVER.answer);
@@ -263,8 +267,9 @@ test("one thread chats, runs a command, uses the screen, and keeps it all after 
         await send(window, DRIVE);
         await expect(question).toBeVisible();
         await expect(dialog).toContainText(
-          "“click 10 20” needs the drive level and you are at point.",
+          "The step below needs the drive level and you are at point.",
         );
+        await expect(dialog.locator(".extension-dialog__step code")).toHaveText("click 10 20");
         await expect(transcript).not.toContainText(DRIVE.answer);
         await dialog.getByTestId("extension-dialog-confirm").click();
         await expect(transcript).toContainText(DRIVE.answer);

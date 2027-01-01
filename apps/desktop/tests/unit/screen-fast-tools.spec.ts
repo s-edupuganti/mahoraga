@@ -1,6 +1,7 @@
 import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import { FREEFALL_STOPPED_NOTE, screenOutcomeOf } from "../../contracts/screen-outcome";
 import { screenRefusalWords, screenRowWords } from "../../contracts/screen-words";
@@ -55,8 +56,8 @@ async function load(level: PermissionLevel, mode: string, freefall: Freefall) {
     cwd: "/project",
     hasUI: true,
     ui: {
-      confirm: (_title: string, message: string) => {
-        asked.push(message);
+      confirm: (_title: string, message: string, { step }: ConfirmDialogOptions = {}) => {
+        asked.push(step === undefined ? message : `${message}\n\n${step}`);
         return Promise.resolve(answer);
       },
     },
@@ -949,7 +950,7 @@ test("at the look level the inner step asks once, exactly as a direct call would
   const harness = await load("look", "background", acting("background", CLICKED));
   expect((await harness.run("screen_do", CLICKS)).outcome).toBe("ran");
   expect(harness.asked).toEqual([
-    '“open "Calculator"; click 10 20” needs the act level and you are at look. A yes covers screen steps up to the act level until your next message.',
+    'The step below needs the act level and you are at look. A yes covers screen steps up to the act level until your next message.\n\nopen "Calculator"\nclick 10 20',
   ]);
 });
 
@@ -957,7 +958,7 @@ test("the question for a handed-over task says one yes covers the whole job", as
   const harness = await load("look", "background", tasks(1, "completed", "background").freefall);
   await harness.run("screen_task", { text: "Export the chart" });
   expect(harness.asked).toEqual([
-    "“Export the chart” needs the act level and you are at look. One yes covers this whole job, and screen steps up to the act level until your next message.",
+    "The job below needs the act level and you are at look. One yes covers this whole job, and screen steps up to the act level until your next message.\n\nExport the chart",
   ]);
 });
 

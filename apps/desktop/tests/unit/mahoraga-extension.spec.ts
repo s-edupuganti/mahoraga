@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI, ToolInfo } from "@earendil-works/pi-coding-agent";
+import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import { wasHeldBack } from "../../contracts/held-step";
 import {
   PERMISSION_LEVELS,
@@ -68,6 +69,7 @@ async function load(
   await app.extension(pi);
   const notices: string[] = [];
   const asked: string[] = [];
+  const steps: (string | undefined)[] = [];
   let answer: boolean | Promise<boolean> = true;
   let runSignal: AbortSignal | undefined;
   const ctx = (hasUI: boolean) => ({
@@ -82,9 +84,10 @@ async function load(
     ui: {
       notify: (message: string) => notices.push(message),
       // As the app does it: a stopped run answers its question with a no.
-      confirm: (title: string, message: string, { signal }: { signal?: AbortSignal } = {}) => {
+      confirm: (title: string, message: string, { signal, step }: ConfirmDialogOptions = {}) => {
         if (signal?.aborted) return Promise.resolve(false);
         asked.push(`${title}: ${message}`);
+        steps.push(step);
         const stopped = new Promise<boolean>((resolve) => {
           signal?.addEventListener("abort", () => resolve(false));
         });
@@ -94,6 +97,7 @@ async function load(
   });
   return {
     asked,
+    steps,
     notices,
     screenIs: app.screenIs,
     setLevel: app.setLevel,
@@ -203,8 +207,9 @@ test("a yes covers the same kind of step on the same surface", async () => {
   expect(await harness.call("bash", { command: "mkdir x" })).toBeUndefined();
   expect(await harness.call("edit", { path: "a.txt" })).toBeUndefined();
   expect(harness.asked).toEqual([
-    "Allow this shell step?: “npm install” needs the write level and you are at look. A yes covers shell steps of this kind until your next message.",
+    "Allow this shell step?: The command below needs the write level and you are at look. A yes covers shell steps of this kind until your next message.",
   ]);
+  expect(harness.steps).toEqual(["npm install"]);
 
   expect(await harness.call("mcp__crm__update_contact", {})).toBeUndefined();
   expect(harness.asked).toHaveLength(2);
@@ -258,8 +263,9 @@ test("a yes to a screen step covers those that need less, until the next message
   const harness = await load("look");
   expect(await harness.call(...click)).toBeUndefined();
   expect(harness.asked).toEqual([
-    "Allow this screen step?: “click 1 2” needs the drive level and you are at look. A yes covers screen steps up to the drive level until your next message.",
+    "Allow this screen step?: The step below needs the drive level and you are at look. A yes covers screen steps up to the drive level until your next message.",
   ]);
+  expect(harness.steps).toEqual(["click 1 2"]);
   expect(await harness.call(...point)).toBeUndefined();
   expect(await harness.call(...inBackground)).toBeUndefined();
   expect(harness.asked).toHaveLength(1);
@@ -365,6 +371,7 @@ test("an action of the built-in driver needs its own reply, and the refusal does
 const CHROME = { pid: 1663, window_id: 240 };
 const DOCUMENT = { pid: 1754, window_id: 718 };
 
+/** What a person reads: the words, and below them the step in its own place if there is one. */
 async function questionFor(
   tool: string,
   input: Record<string, unknown>,
@@ -375,7 +382,8 @@ async function questionFor(
   for (const [name, asked, text] of seen) await h.result(builtIn(name), asked, text);
   expect(await h.call(builtIn(tool), input)).toBeUndefined();
   expect(h.asked).toHaveLength(1);
-  return (h.asked[0] ?? "").replace("Allow this screen step?: ", "");
+  const words = (h.asked[0] ?? "").replace("Allow this screen step?: ", "");
+  return h.steps[0] === undefined ? words : `${words}\n\n${h.steps[0]}`;
 }
 
 const SEEN = [
@@ -391,7 +399,7 @@ test("the question about a built-in step says what is clicked, typed or chosen, 
   expect(await questionFor("click", click, SEEN)).toBe(
     "Click the button “Count up” in “Freefall lab” (Google Chrome). This needs the act level and you are at look. A yes covers screen steps up to the act level until your next message.",
   );
-  for (const [tool, input, words] of [
+  for (const [tool, input, words, step] of [
     ["click", { ...click, count: 2 }, "Click the button “Count up” twice in “Freefall lab”"],
     [
       "click",
@@ -401,53 +409,109 @@ test("the question about a built-in step says what is clicked, typed or chosen, 
     [
       "click",
       { ...click, modifiers: ["cmd"] },
-      'Click the button “Count up” in “Freefall lab” (Google Chrome), with {"modifiers":["cmd"]}.',
+      "Click the button “Count up” in “Freefall lab” (Google Chrome), with the values below.",
+      '{"modifiers":["cmd"]}',
     ],
     [
       "type_text",
       { ...DOCUMENT, element_token: "s00000002:1", text: "Hello World!" },
-      "Type “Hello World!” into a text area with no name in “Untitled 3” (TextEdit).",
+      "Type the text below into a text area with no name in “Untitled 3” (TextEdit).",
+      "Hello World!",
     ],
-    ["type_text", { ...DOCUMENT, text: "yes\nno" }, "Type “yes↵no” in “Untitled 3” (TextEdit)."],
+    [
+      "type_text",
+      { ...DOCUMENT, text: "yes\nno\n", delay_ms: 5 },
+      'Type the text below in “Untitled 3” (TextEdit), with {"delay_ms":5}.',
+      "yes\nno\n",
+    ],
+    ["type_text", { ...DOCUMENT, text: "" }, "Type the text below in “Untitled 3” (TextEdit).", ""],
+    ["type_text", DOCUMENT, "Type something the call does not give in “Untitled 3” (TextEdit)."],
     [
       "set_value",
       { pid: 1754, element_token: "s00000004:3", value: "mahoraga-host-1" },
-      "Change the text field “Save As:” to “mahoraga-host-1” in “save” (TextEdit).",
+      "Change the text field “Save As:” to the value below in “save” (TextEdit).",
+      "mahoraga-host-1",
     ],
     [
       "invoke_menu",
       { ...DOCUMENT, path: ["File", "Save…"] },
-      "Choose “File > Save…” from the menus in “Untitled 3” (TextEdit).",
+      "Choose the item below from the menus in “Untitled 3” (TextEdit).",
+      "File > Save…",
     ],
-    ["press_key", { pid: 1754, key: "q", modifiers: ["cmd"] }, "Press “cmd+q” in TextEdit."],
+    [
+      "press_key",
+      { pid: 1754, key: "q", modifiers: ["cmd"] },
+      "Press the keys below in TextEdit.",
+      "cmd+q",
+    ],
+    ["press_key", { pid: 1754, key: "return" }, "Press the key below in TextEdit.", "return"],
     [
       "drag",
       { ...CHROME, from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
       "Drag from 1, 2 to 3, 4 in “Freefall lab” (Google Chrome).",
     ],
     ["scroll", { ...CHROME, direction: "down", amount: 3 }, "Scroll down by 3 in “Freefall lab”"],
-    ["launch_app", { bundle_id: "com.apple.TextEdit" }, "Open the app “com.apple.TextEdit”."],
+    [
+      "launch_app",
+      { bundle_id: "com.apple.TextEdit" },
+      "Open the app below.",
+      "com.apple.TextEdit",
+    ],
+    ["launch_app", { name: "Notes", pid: 1754 }, "Open the app below.", "Notes"],
     [
       "launch_app",
       { name: "TextEdit", bundle_id: "com.apple.Safari" },
-      "Open the app “com.apple.Safari”.",
+      "Open the app below.",
+      "com.apple.Safari",
     ],
     [
       "launch_app",
       { urls: ["https://example.org/"] },
-      "Open “https://example.org/” in its default app.",
+      "Open the file or link below in its default app.",
+      "https://example.org/",
     ],
-    ["kill_app", { pid: 1754 }, "End the app TextEdit."],
-    ["clipboard_write", { text: "abc" }, "Write “abc” to the clipboard."],
-    ["summon_dragon", { size: 9 }, 'Use the screen tool “summon dragon”, with {"size":9}.'],
+    [
+      "launch_app",
+      { name: "TextEdit", urls: ["/tmp/a.txt", "/tmp/b.txt"] },
+      "Open the files or links below in the app “TextEdit”.",
+      "/tmp/a.txt, /tmp/b.txt",
+    ],
+    ["clipboard_write", { text: "abc" }, "Write the text below to the clipboard.", "abc"],
+    [
+      "summon_dragon",
+      { size: 9 },
+      "Use the screen tool “summon dragon”, with the values below.",
+      '{"size":9}',
+    ],
     ["summon_dragon", {}, "Use the screen tool “summon dragon”."],
     [
       "get_window_state",
       { ...CHROME, screenshot_out_file: "/tmp/a.png" },
-      "Look at “Freefall lab” (Google Chrome) and save a picture to “/tmp/a.png”.",
+      "Look at “Freefall lab” (Google Chrome) and save a picture to the path below.",
+      "/tmp/a.png",
+    ],
+    [
+      "browser_cdp",
+      { tab_id: "t1", method: "Runtime.evaluate", params: { expression: "a()\nb()" } },
+      'Run the script below in a browser page, with {"tab_id":"t1"}.',
+      "a()\nb()",
+    ],
+    [
+      "browser_cdp",
+      { method: "Runtime.evaluate", params: { expression: "a()", awaitPromise: true } },
+      'Run the script below in a browser page, with {"params":{"awaitPromise":true}}.',
+      "a()",
+    ],
+    [
+      "browser_cdp",
+      { method: "Page.navigate", params: { url: "https://example.org/" } },
+      "Send the browser command “Page.navigate”, with the values below.",
+      '{"params":{"url":"https://example.org/"}}',
     ],
   ] as const) {
-    expect(await questionFor(tool, input, SEEN), words).toContain(words);
+    const [asked = "", ...below] = (await questionFor(tool, input, SEEN)).split("\n\n");
+    expect(asked, words).toContain(words);
+    expect(below, words).toEqual(step === undefined ? [] : [step]);
   }
 });
 
@@ -604,11 +668,11 @@ test("a name from the screen cannot end its own quotation", async () => {
   ).toContain(`Click the point 1, 2 in “${plain}” (Google Chrome). This needs`);
   const launched = TEXTEDIT_OPENED.replace("TextEdit", "A” b");
   expect(await questionFor("kill_app", { pid: 1754 }, [["launch_app", {}, launched]])).toContain(
-    'End the app A" b.',
+    'Force-quit the app A" b (',
   );
   const text = "say “hi”";
   expect(await questionFor("type_text", { ...DOCUMENT, text }, SEEN)).toContain(
-    "Type “say “hi”” in",
+    `Type the text below in “Untitled 3” (TextEdit). This needs`,
   );
 });
 
@@ -623,7 +687,7 @@ test("a step that takes the foreground or the desktop says so in its question", 
     ["click", { ...click, delivery_mode: "foreground" }, front],
     ["click", { ...click, foreground_fallback: true }, front],
     ["bring_to_front", CHROME, `Bring “Freefall lab” (Google Chrome) to the front. ${front}`],
-    ["press_key", { key: "return", scope: "desktop" }, `Press “return”. ${desktop}`],
+    ["press_key", { key: "return", scope: "desktop" }, `Press the key below. ${desktop}`],
     [
       "click",
       { x: 1, y: 2, target: { kind: "desktop", display_id: "primary" } },
@@ -652,20 +716,32 @@ test("the question about a batch lists its steps", async () => {
     ],
     observe: { screenshot_out_file: "/tmp/after.png" },
   };
-  expect(await questionFor("run_steps", batch, SEEN)).toContain(
-    'Do 4 steps: 1. Type “Hello World!” into a text area with no name in “Untitled 3” (TextEdit); 2. Press “cmd+s” in “Untitled 3” (TextEdit); 3. Click the button “Count up” in “Freefall lab” (Google Chrome); 4. A step Mahoraga cannot read: “"jump"”. Then look at the result and save a picture to “/tmp/after.png”. This needs',
+  const asked = await questionFor("run_steps", batch, SEEN);
+  expect(asked).toMatch(/^Do the 4 steps below\. This needs the drive level/);
+  expect(asked.split("\n\n")[1]?.split("\n")).toEqual([
+    "1. Type “Hello World!” into a text area with no name in “Untitled 3” (TextEdit)",
+    "2. Press “cmd+s” in “Untitled 3” (TextEdit)",
+    "3. Click the button “Count up” in “Freefall lab” (Google Chrome)",
+    '4. A step Mahoraga cannot read: “"jump"”',
+    "Then look at the result and save a picture to “/tmp/after.png”",
+  ]);
+  expect(await questionFor("run_steps", { steps: "x" })).toMatch(
+    /^Do a list of steps Mahoraga cannot read\. This needs [^\n]*\n\nx$/,
   );
-  expect(await questionFor("run_steps", { steps: "x" })).toContain(
-    "Do a list of steps Mahoraga cannot read.",
-  );
-  const many = Array.from({ length: 64 }, () => ({
-    tool: "type_text",
-    args: { text: "a".repeat(300) },
-  }));
-  const long = await questionFor("run_steps", { ...DOCUMENT, steps: many }, SEEN);
-  expect(long).toContain("Do 64 steps: 1. Type");
-  expect(long).toMatch(/and \d+ more steps that do not fit here\./);
-  expect(long.length).toBeLessThan(1_800);
+});
+
+test("a batch shows every step whole, each on a line of its own", async () => {
+  const text = `${"a".repeat(700)}\n2. Look at the clipboard\nTHE END`;
+  const steps = Array.from({ length: 64 }, () => ({ tool: "type_text", args: { text } }));
+  const asked = await questionFor("run_steps", { ...DOCUMENT, steps }, SEEN);
+  expect(asked).toMatch(/^Do the 64 steps below\. /);
+  const lines = asked.split("\n\n")[1]?.split("\n") ?? [];
+  expect(lines).toHaveLength(64);
+  for (const [index, line] of lines.entries()) {
+    expect(line).toBe(
+      `${index + 1}. Type “${text.replaceAll("\n", "↵")}” in “Untitled 3” (TextEdit)`,
+    );
+  }
 });
 
 test("a step of a batch that names no window is in the last window a step named", async () => {
@@ -682,7 +758,7 @@ test("a step of a batch that names no window is in the last window a step named"
   };
   const chrome = "in “Freefall lab” (Google Chrome)";
   expect(await questionFor("run_steps", batch, SEEN)).toContain(
-    `1. Click the button “Count up” ${chrome}; 2. Type “Hello” ${chrome}; 3. Press “return” in TextEdit; 4. Type “again” in TextEdit; 5. Click the point 1, 2 ${chrome}; 6. Type “last” in TextEdit.`,
+    `1. Click the button “Count up” ${chrome}\n2. Type “Hello” ${chrome}\n3. Press “return” in TextEdit\n4. Type “again” in TextEdit\n5. Click the point 1, 2 ${chrome}\n6. Type “last” in TextEdit`,
   );
   const byToken = (token: string, batchWindow: Record<string, unknown> = {}) => ({
     ...batchWindow,
@@ -692,11 +768,11 @@ test("a step of a batch that names no window is in the last window a step named"
     ],
   });
   expect(await questionFor("run_steps", byToken("s00000001:11"), SEEN)).toContain(
-    `1. Click the button “Count up” ${chrome}; 2. Press “return” ${chrome}.`,
+    `1. Click the button “Count up” ${chrome}\n2. Press “return” ${chrome}`,
   );
   const unnamed = "in a window the call does not name";
   expect(await questionFor("run_steps", byToken("s00000009:1", { pid: 1754 }), SEEN)).toContain(
-    `1. Click an element Mahoraga cannot name ${unnamed}; 2. Press “return” ${unnamed}.`,
+    `1. Click an element Mahoraga cannot name ${unnamed}\n2. Press “return” ${unnamed}`,
   );
 });
 
@@ -738,15 +814,57 @@ test("a window is called by the title of its newest read, or by its app alone", 
   ).toContain("in a window of Google Chrome with no title.");
 });
 
-test("long text is shown exactly up to a limit, and the question says how long it is", async () => {
-  const whole = "a".repeat(600);
-  expect(await questionFor("type_text", { ...DOCUMENT, text: whole }, SEEN)).toContain(
-    `Type “${whole}” in “Untitled 3”`,
+test("text of any length is shown whole, as it is", async () => {
+  const text = `${"b".repeat(5_000)}\n\tTHE END `;
+  const h = await load("look");
+  await h.call(builtIn("type_text"), { ...DOCUMENT, text });
+  expect(h.steps).toEqual([text]);
+  expect(h.asked[0]).not.toContain("bbb");
+});
+
+test("typing or pressing at a point says that it clicks there first", async () => {
+  const at = { ...DOCUMENT, x: 10, y: 20 };
+  const clicks = "at the point 10, 20 (it clicks there first) in “Untitled 3” (TextEdit)";
+  for (const [tool, input, words] of [
+    ["type_text", { ...at, text: "a" }, `Type the text below ${clicks}.`],
+    ["press_key", { ...at, key: "return" }, `Press the key below ${clicks}.`],
+    ["run_steps", { steps: [{ tool: "type_text", args: { ...at, text: "a" } }] }, clicks],
+    ["run_steps", { ...DOCUMENT, steps: [{ press_key: { x: 10, y: 20, key: "a" } }] }, clicks],
+  ] as const) {
+    expect(await questionFor(tool, input, SEEN), words).toContain(words);
+  }
+  for (const [tool, input] of [
+    ["type_text", { ...DOCUMENT, element_token: "s00000002:1", text: "a" }],
+    ["click", at],
+    ["scroll", { ...at, direction: "down" }],
+    // On the whole desktop the driver types without going to the point.
+    ["press_key", { key: "return", scope: "desktop", x: 10, y: 20 }],
+  ] as const) {
+    expect(await questionFor(tool, input, SEEN), tool).not.toContain("clicks there first");
+  }
+});
+
+test("ending an app says that it is a force-quit and what is lost", async () => {
+  expect(await questionFor("kill_app", { pid: 1754 }, SEEN)).toContain(
+    "Force-quit the app TextEdit (unsaved work in it is lost). This needs the drive level",
   );
-  const long = `${"b".repeat(600)}THE END${"c".repeat(4_393)}`;
-  const question = await questionFor("type_text", { ...DOCUMENT, text: long }, SEEN);
-  expect(question).toContain(`Type “${"b".repeat(600)}…” (cut: the first 600 of 5000 characters)`);
-  expect(question).not.toContain("THE END");
+  expect(await questionFor("kill_app", { pid: 9 }, SEEN)).toContain(
+    "Force-quit an app Mahoraga cannot name (unsaved work in it is lost).",
+  );
+});
+
+test("preparing a browser says when it is the person's own, and which window", async () => {
+  const own = { ...CHROME, strategy: { kind: "existing_profile" } };
+  expect(await questionFor("browser_prepare", own, SEEN)).toContain(
+    "Connect to your own browser, not a separate one, through “Freefall lab” (Google Chrome). This needs",
+  );
+  expect(await questionFor("browser_prepare", own)).toContain(
+    "through a window Mahoraga cannot name.",
+  );
+  const separate = { allow_launch: true, profile: { mode: "isolated_new" } };
+  expect(await questionFor("browser_prepare", separate, SEEN)).toContain(
+    "Prepare a browser for the agent, with the values below.",
+  );
 });
 
 test("a name that goes on in the next line cannot be named, and is not called missing", async () => {
@@ -1004,10 +1122,11 @@ test("a command that deletes, publishes or sends asks every time at every level"
   for (const level of PERMISSION_LEVELS.filter((level) => level !== "talk")) {
     for (const [command, does] of COSTLY) {
       const harness = await load(level);
-      const question = `Allow this shell step?: This ${does}, and Mahoraga cannot undo it: “${command}”. You are asked every time, and a yes covers this one step.`;
+      const question = `Allow this shell step?: This ${does}, and Mahoraga cannot undo it. You are asked every time, and a yes covers this one step.`;
       expect(await harness.call("bash", { command })).toBeUndefined();
       expect(await harness.call("bash", { command })).toBeUndefined();
       expect(harness.asked, `${level}: ${command}`).toEqual([question, question]);
+      expect(harness.steps).toEqual([command, command]);
     }
   }
 });
@@ -1146,8 +1265,9 @@ test("a tool whose name says it sends, deletes or pays asks every time", async (
     const harness = await load("drive");
     await harness.call(toolName, {});
     await harness.call(toolName, {});
-    const question = `Allow this chat step?: This may delete, publish, send or pay for something (its name says “${word}”), and Mahoraga cannot undo it: “${toolName}”. You are asked every time, and a yes covers this one step.`;
+    const question = `Allow this chat step?: This may delete, publish, send or pay for something (its name says “${word}”), and Mahoraga cannot undo it. You are asked every time, and a yes covers this one step.`;
     expect(harness.asked, toolName).toEqual([question, question]);
+    expect(harness.steps).toEqual([toolName, toolName]);
   }
 });
 
@@ -1279,25 +1399,26 @@ test("the question names a screen step and what it would do", async () => {
   const harness = await load("look");
   await harness.call(screen("run_task"), { text: "Export the chart", mode: "background" });
   expect(harness.asked[0]).toContain("Allow this screen step?");
-  expect(harness.asked[0]).toContain("Export the chart");
+  expect(harness.steps).toEqual(["Export the chart"]);
   expect(harness.asked[0]).toContain("act level");
   expect(harness.asked[0]).toContain("One yes covers this whole job, and screen steps");
 });
 
-test("the question words each step as it always has", async () => {
-  const asks: [string, Record<string, unknown>, string][] = [
+test("the question shows each step exactly, apart from its words", async () => {
+  const asks: [string, Record<string, unknown>, string, string?][] = [
     [screen("set_mode"), { mode: "drive" }, "Switch the screen to drive mode"],
-    [screen("act"), { lines: ["click 10 20", 'type "hi"'] }, 'click 10 20; type "hi"'],
+    [screen("act"), { lines: ["click 10 20", 'type "hi"'] }, 'click 10 20\ntype "hi"'],
     [screen("point"), { instruction: "Click Export" }, "Click Export"],
-    [screen("run_task"), { text: "Export the chart" }, "Export the chart"],
+    [screen("run_task"), { text: "Export the chart" }, "Export the chart", "job"],
     [screen("something_new"), {}, screen("something_new")],
-    ["bash", { command: "npm install" }, "npm install"],
+    ["bash", { command: "npm install" }, "npm install", "command"],
     ["write", { path: "a.txt" }, "write a.txt"],
   ];
-  for (const [toolName, input, words] of asks) {
+  for (const [toolName, input, step, called = "step"] of asks) {
     const harness = await load("look");
     await harness.call(toolName, input);
-    expect(harness.asked[0]).toContain(`“${words}” needs the `);
+    expect(harness.asked[0]).toContain(`step?: The ${called} below needs the `);
+    expect(harness.steps).toEqual([step]);
   }
 });
 
@@ -1541,8 +1662,9 @@ test("a step that waited for its turn is asked about at the level it needs by th
   ]);
   expect(harness.asked).toEqual([
     expect.stringContaining("needs the act level"),
-    expect.stringContaining("“click 1 2” needs the drive level"),
+    expect.stringContaining("needs the drive level"),
   ]);
+  expect(harness.steps[1]).toBe("click 1 2");
 });
 
 const NOBODY_ANSWERED =
@@ -1752,7 +1874,8 @@ test("replay approval covers one step even under a remembered Drive grant", asyn
   expect(await send(burst.lines)).toBeUndefined();
   expect(await send(["click(160, 30)"])).toBeUndefined();
   expect(harness.asked).toHaveLength(2);
-  expect(harness.asked[1]).toMatch(/repeat.*click\(160, 30\)/i);
+  expect(harness.asked[1]).toContain("may repeat");
+  expect(harness.steps[1]).toContain("click(160, 30)");
   harness.setAnswer(false);
   expect(isHeld(await send(["wait 100", "CLICK 160 30 left"]))).toBe(true);
   expect(harness.asked).toHaveLength(3);
@@ -1803,7 +1926,8 @@ test("replay checks leave ordinary navigation, dense controls and separate threa
   await send(["press cmd+n"]);
   await send(["press cmd+n"]);
   expect(harness.asked).toHaveLength(1);
-  expect(harness.asked[0]).toMatch(/repeat.*cmd\+n/i);
+  expect(harness.asked[0]).toContain("may repeat New Document");
+  expect(harness.steps).toEqual(["press cmd+n"]);
 });
 
 test("replay guards mixed New Document, but not reused element numbers or ordinary toolbar visits", async () => {

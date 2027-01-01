@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import { nobodyToAskReason, wasHeldBack } from "../../contracts/held-step";
 import { PERMISSION_LEVELS, type PermissionLevel } from "../../contracts/mahoraga";
 import { undoMarkOf } from "../../contracts/undo-mark";
@@ -43,9 +44,11 @@ async function load(
     getAllTools: () => [],
   } as unknown as ExtensionAPI);
   const asked: string[] = [];
+  const steps: (string | undefined)[] = [];
   let answer = false;
   return {
     asked,
+    steps,
     setAnswer: (next: boolean) => {
       answer = next;
     },
@@ -56,8 +59,9 @@ async function load(
           cwd,
           hasUI,
           ui: {
-            confirm: (title: string, message: string) => {
+            confirm: (title: string, message: string, { step }: ConfirmDialogOptions = {}) => {
               asked.push(`${title} ${message}`);
+              steps.push(step);
               return Promise.resolve(answer);
             },
           },
@@ -343,7 +347,10 @@ test("a yes to a drive step or to ordinary writing does not open the settings", 
 test("the question shows the command as well as the file", async () => {
   const harness = await load("write");
   await harness.call("bash", { command: `rm ${mcpJson}` });
-  expect(harness.asked[0]).toContain(`“rm ${mcpJson}”`);
+  expect(harness.asked[0]).toContain(`may change ${mcpJson}.`);
+  expect(harness.steps).toEqual([`rm ${mcpJson}`]);
+  await harness.call("write", { path: mcpJson });
+  expect(harness.steps[1]).toBeUndefined();
 });
 
 test("a refused step reads as held back and is not marked as beyond undo", async () => {

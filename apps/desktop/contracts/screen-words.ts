@@ -1,4 +1,9 @@
-import { builtInRequestWords, builtInRowWords, type ScreenNames } from "./built-in-screen-words";
+import {
+  type AskedStep,
+  builtInRequestWords,
+  builtInRowWords,
+  type ScreenNames,
+} from "./built-in-screen-words";
 import { parseScreenCommandLine } from "./screen-command";
 import { SCREEN_MCP_SERVER_NAME } from "./mahoraga";
 import { builtInScreenTool } from "./screen-driver-tools";
@@ -47,25 +52,33 @@ function screenCommands(tool: string | undefined, input: unknown): readonly stri
   return typeof instruction === "string" ? [instruction] : undefined;
 }
 
-/** What a screen step was asked to do, in the words the permission question quotes. */
+/**
+ * What the permission question says of a screen step: Mahoraga's own words for a built-in one, and
+ * the exact step, which the question shows apart from its words.
+ */
 export function screenRequestWords(
   toolName: string,
   input: unknown,
   names: ScreenNames,
-): string | undefined {
+): Partial<AskedStep> | undefined {
   const builtIn = builtInScreenTool(toolName);
   if (builtIn !== undefined) return builtInRequestWords(builtIn, input, names);
-  return freefallRequestWords(toolName, input);
+  const step = freefallRequestWords(toolName, input, "\n");
+  return step === undefined ? undefined : { step };
 }
 
-function freefallRequestWords(toolName: string, input: unknown): string | undefined {
+function freefallRequestWords(
+  toolName: string,
+  input: unknown,
+  between = "; ",
+): string | undefined {
   const tool = screenToolName(freefallStepOf({ toolName, input }).toolName);
   if (tool === "set_mode") return modeChange("Switch", input);
   if (tool === "run_task") {
     const text = field(input, "text");
     return typeof text === "string" ? text : undefined;
   }
-  return screenCommands(tool, input)?.join("; ");
+  return screenCommands(tool, input)?.join(between);
 }
 
 function readableName(toolName: string): string {
