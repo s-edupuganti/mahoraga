@@ -10,15 +10,19 @@ function behindSomething() {
   let finish = () => {};
   const isOver = new Promise<void>((resolve) => (finish = resolve));
   queue.run(() => isOver).catch(() => undefined);
+  const gone = new Set<string>();
   const ask = (page: number, name: string, action = () => Promise.resolve(name)) =>
-    waiting.add(page, (begin) =>
-      queue.run(() => {
-        begin();
-        done.push(name);
-        return action();
-      }),
+    waiting.add(
+      page,
+      () => !gone.has(name),
+      (begin) =>
+        queue.run(() => {
+          begin();
+          done.push(name);
+          return action();
+        }),
     );
-  return { waiting, done, ask, finish };
+  return { waiting, done, gone, ask, finish };
 }
 
 test("what is taken back ends at once and is never done, and the others go on", async () => {
@@ -55,4 +59,28 @@ test("a page can ask again after it took something back, and hears of a failure"
   expect(await first).toBeNull();
   await expect(again).rejects.toThrow("No room");
   expect(done).toEqual(["again"]);
+});
+
+test("the newest of a page is taken back first, and then the one before it", async () => {
+  const { waiting, done, ask, finish } = behindSomething();
+  const [first, second, third] = [ask(1, "first"), ask(1, "second"), ask(1, "third")];
+  expect(waiting.takeBack(1)).toBe(true);
+  expect(await third).toBeNull();
+  expect(waiting.takeBack(1)).toBe(true);
+  expect(await second).toBeNull();
+  finish();
+  expect(await first).toBe("first");
+  expect(waiting.takeBack(1)).toBe(false);
+  expect(done).toEqual(["first"]);
+});
+
+test("what asked and is gone when its turn comes is not done, and the next one is", async () => {
+  const { waiting, done, gone, ask, finish } = behindSomething();
+  const [first, second] = [ask(1, "first"), ask(1, "second")];
+  gone.add("first");
+  finish();
+  expect(await first).toBeNull();
+  expect(await second).toBe("second");
+  expect(waiting.takeBack(1)).toBe(false);
+  expect(done).toEqual(["second"]);
 });

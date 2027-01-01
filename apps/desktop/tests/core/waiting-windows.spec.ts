@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import type { BrowserWindow } from "electron";
 import {
   getDesktopState,
   launchDesktop,
@@ -17,7 +18,7 @@ import {
 
 /**
  * `/work` goes on until the test takes its file away. `/ask` asks after that, and can have more to
- * do then. Two other files make it ask before each change of the branch, and hold up the start of
+ * do then. `/move` opens a new thread instead. Two other files make it ask before each change of the branch, and hold up the start of
  * each new thread.
  */
 const busyExtension = String.raw`
@@ -44,6 +45,15 @@ export default function busy(pi) {
       await work(ctx);
       await ask(ctx, "Command. Go on?");
       await untilGone(join(ctx.cwd, "more-work.txt"));
+    },
+  });
+  pi.registerCommand("move", {
+    description: "Works, and then opens a new thread",
+    handler: async (_args, ctx) => {
+      const { cwd } = ctx;
+      await work(ctx);
+      await ctx.newSession();
+      await untilGone(join(cwd, "more-work.txt"));
     },
   });
   pi.on("session_before_tree", async (_event, ctx) => {
@@ -88,9 +98,11 @@ const yes = () => window.getByTestId("extension-dialog-confirm");
 const forkWindow = () => window.getByTestId("fork-modal");
 const historyWindow = () => window.getByTestId("tree-modal");
 const notice = () => window.getByTestId("extension-notice");
+const editor = (page = window) => page.getByTestId("scheduled-task-editor");
+const endpointWindow = (page: Page) => page.getByTestId("custom-endpoint-dialog");
 
 /** Starts a command of the extension, which then works until `finish`. */
-async function start(command: "/ask" | "/work") {
+async function start(command: "/ask" | "/move" | "/work") {
   const composer = window.getByTestId("composer");
   await composer.fill(`${command} `);
   await composer.press("Enter");
@@ -118,6 +130,65 @@ async function goBack() {
   await historyWindow().getByRole("button", { name: "Switch branch" }).click();
 }
 
+/** Writes a task into the open editor and saves it. */
+async function save(title: string, page = window) {
+  await page.getByTestId("scheduled-task-title").fill(title);
+  await page.getByTestId("scheduled-task-instruction").fill("Say hello");
+  await page.getByTestId("scheduled-task-save").click();
+}
+
+/** Opens the editor for the task of the thread, which is a new one at first, and saves it. */
+async function saveTask(title: string) {
+  await window.getByTestId("thread-header-menu").click();
+  await window.locator('[data-thread-action="scheduled-task"]').click();
+  await save(title);
+}
+
+/** A second window of the app, which shows the same thread. */
+async function openWindow(): Promise<Page> {
+  const opened = harness.electronApp.waitForEvent("window");
+  const first = await harness.electronApp.browserWindow(window);
+  await first.evaluate(({ webContents }: BrowserWindow) =>
+    webContents.sendInputEvent({
+      type: "keyDown",
+      keyCode: "n",
+      modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"],
+    }),
+  );
+  const page = await opened;
+  await expect(page.getByTestId("composer")).toBeVisible();
+  return page;
+}
+
+async function closeAppWindow(page: Page) {
+  const appWindow = await harness.electronApp.browserWindow(page);
+  const closed = page.waitForEvent("close");
+  await appWindow.evaluate((win: BrowserWindow) => win.close());
+  await closed;
+}
+
+/** Ends once the app has done all that was asked of it before. */
+const whenDone = (page: Page) =>
+  page.evaluate(async () => {
+    await globalThis.window.piApp?.setSidebarCollapsed(false);
+  });
+
+/** What `channel` is asked for goes on until the returned function is called, as if it had begun. */
+async function holdRequest(channel: string) {
+  await harness.electronApp.evaluate(({ ipcMain }, name) => {
+    const { _invokeHandlers: handlers } = ipcMain as unknown as {
+      _invokeHandlers: Map<string, (...args: unknown[]) => unknown>;
+    };
+    const handle = handlers.get(name)!;
+    const held = new Promise<void>((resolve) => Object.assign(globalThis, { goOn: resolve }));
+    handlers.set(name, (...args) => held.then(() => handle(...args)));
+  }, channel);
+  return () =>
+    harness.electronApp.evaluate(() =>
+      (globalThis as typeof globalThis & { goOn: () => void }).goOn(),
+    );
+}
+
 /**
  * Puts the moment from which a window at work counts as one that waits into the hands of the test.
  * Returns what brings it about.
@@ -138,6 +209,9 @@ async function holdWait() {
 
 const threads = async () =>
   (await getDesktopState(window)).workspaces.flatMap(({ sessions }) => sessions).length;
+
+const tasks = async (page = window) =>
+  (await getDesktopState(page)).scheduledTasks.map(({ title }) => title);
 
 async function answers(): Promise<readonly unknown[]> {
   if (!existsSync(file("answers.jsonl"))) return [];
@@ -339,3 +413,198 @@ test("a window that ends its wait with an error is in front again and has the ke
   await window.keyboard.press("Escape");
   await expect.poll(answers).toEqual([["Command. Go on?", false]]);
 });
+
+test("closing the editor of a task while its save waits saves nothing and says so", async () => {
+  await start("/work");
+  for (const close of [
+    () => window.keyboard.press("Escape"),
+    () => editor().getByRole("button", { name: "Cancel" }).click(),
+    () => editor().getByRole("button", { name: "Close" }).click(),
+    () => window.mouse.click(200, 300),
+  ]) {
+    await saveTask("Not this one");
+    await expect(window.getByTestId("scheduled-task-save")).toBeDisabled();
+    await close();
+    await expect(editor()).toHaveCount(0);
+    await expect(notice()).toHaveText("The task was not saved.");
+  }
+
+  // The next one goes through, and is the only one.
+  await saveTask("This one");
+  await finish();
+  await expect(editor()).toHaveCount(0);
+  expect(await tasks()).toEqual(["This one"]);
+
+  await start("/work");
+  await saveTask("Another title");
+  await window.keyboard.press("Escape");
+  await expect(editor()).toHaveCount(0);
+  await finish();
+  await whenDone(window);
+  expect(await tasks()).toEqual(["This one"]);
+});
+
+test("a command's question comes in front of the editor of a task that waits for it", async () => {
+  await start("/ask");
+  await saveTask("After the answer");
+  await finish();
+
+  await expect(question()).toBeFocused();
+  await expect(question()).toHaveAttribute("data-ready", "true");
+  await yes().click();
+  await expect.poll(answers).toEqual([["Command. Go on?", true]]);
+  await expect(editor()).toHaveCount(0);
+  await expect.poll(tasks).toEqual(["After the answer"]);
+});
+
+test("a task that is already being saved is not taken back, and its editor says so", async () => {
+  const goOn = await holdRequest("pi-gui:create-scheduled-task");
+  await saveTask("Too late");
+  await window.keyboard.press("Escape");
+  await expect(editor()).toContainText("The task is already being saved.");
+  await goOn();
+  await expect(editor()).toHaveCount(0);
+  expect(await tasks()).toEqual(["Too late"]);
+  await expect(notice()).toHaveCount(0);
+});
+
+test("also over the list of tasks it says that a task was not saved", async () => {
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  await second.getByTestId("scheduled-task-create").click();
+  await second.getByTestId("scheduled-task-setup-manually").click();
+  await start("/work");
+  await save("Not this one", second);
+  await second.keyboard.press("Escape");
+  await expect(editor(second)).toHaveCount(0);
+  await expect(second.getByTestId("extension-notice")).toBeInViewport();
+  await expect(second.getByTestId("extension-notice")).toHaveText("The task was not saved.");
+  await finish();
+  await whenDone(second);
+  await expect(second.getByTestId("scheduled-tasks-empty")).toBeVisible();
+});
+
+test("of two windows that wait, each close takes back what the one in front waits for", async () => {
+  await start("/work");
+  await fork();
+  await window.keyboard.press("ControlOrMeta+K");
+  await window.getByTestId("command-palette-input").fill("Add scheduled task");
+  await window.keyboard.press("Enter");
+  await save("Not this one");
+
+  await window.keyboard.press("Escape");
+  await expect(editor()).toHaveCount(0);
+  await expect(notice()).toHaveText("The task was not saved.");
+  await expect(forkWindow()).toContainText("Forking…");
+  await window.keyboard.press("Escape");
+  await expect(forkWindow()).toHaveCount(0);
+  await expect(notice()).toHaveText("Nothing was forked.");
+  await finish();
+  await whenDone(window);
+  expect(await tasks()).toEqual([]);
+  expect(await threads()).toBe(1);
+});
+
+/** Another window, in which an endpoint is saved. */
+async function saveEndpoint(settings: Page) {
+  await settings.getByRole("button", { name: "Add endpoint", exact: true }).click();
+  const field = (name: string) => endpointWindow(settings).getByRole("textbox", { name });
+  await field("Provider ID").fill("local");
+  await field("Base URL").fill("http://127.0.0.1:9/v1");
+  await field("Add model ID manually").fill("small");
+  await settings.keyboard.press("Enter");
+  await endpointWindow(settings).getByRole("button", { name: "Add endpoint" }).click();
+}
+async function openEndpoints(): Promise<Page> {
+  const settings = await openWindow();
+  await settings.keyboard.press("ControlOrMeta+,");
+  await settings.getByRole("button", { name: "Providers", exact: true }).click();
+  return settings;
+}
+const endpoints = (page: Page) =>
+  page.evaluate(async () =>
+    (await globalThis.window.piApp!.listCustomProviders()).map(({ providerId }) => providerId),
+  );
+
+test("closing the window of an endpoint while it waits saves nothing and says so", async () => {
+  const settings = await openEndpoints();
+  await start("/work");
+  for (const close of [
+    () => settings.keyboard.press("Escape"),
+    () => endpointWindow(settings).getByRole("button", { name: "Cancel" }).click(),
+  ]) {
+    await saveEndpoint(settings);
+    await close();
+    await expect(endpointWindow(settings)).toHaveCount(0);
+    await expect(settings.getByText("The endpoint was not saved.")).toBeVisible();
+  }
+  await finish();
+  await whenDone(settings);
+  expect(await endpoints(settings)).toEqual([]);
+
+  await saveEndpoint(settings);
+  await expect(endpointWindow(settings)).toHaveCount(0);
+  await expect(settings.getByText("The endpoint was not saved.")).toHaveCount(0);
+  expect(await endpoints(settings)).toEqual(["local"]);
+});
+
+test("an endpoint that is already being saved is not taken back, and its window says so", async () => {
+  const settings = await openEndpoints();
+  const goOn = await holdRequest("pi-gui:set-custom-provider");
+  await saveEndpoint(settings);
+  await settings.keyboard.press("Escape");
+  await expect(endpointWindow(settings)).toContainText("The endpoint is already being saved.");
+  await goOn();
+  await expect(endpointWindow(settings)).toHaveCount(0);
+  expect(await endpoints(settings)).toEqual(["local"]);
+});
+
+test("closing the whole window of the app takes back what it waits for", async () => {
+  const second = await openWindow();
+  await start("/work");
+  await fork();
+  await closeAppWindow(window);
+  await finish();
+  await whenDone(second);
+  const { workspaces } = await getDesktopState(second);
+  expect(workspaces.flatMap(({ sessions }) => sessions)).toHaveLength(1);
+});
+
+test("a task that is paused stays so when the window of the app is closed after that", async () => {
+  await saveTask("Paused");
+  await expect(editor()).toHaveCount(0);
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  await start("/work");
+  await second.getByRole("button", { name: "Actions for Paused" }).click();
+  await second.getByRole("button", { name: "Pause", exact: true }).click();
+  await closeAppWindow(second);
+  await finish();
+  await whenDone(window);
+  const { scheduledTasks } = await getDesktopState(window);
+  expect(scheduledTasks.map(({ status }) => status)).toEqual(["paused"]);
+});
+
+for (const goesOn of [false, true])
+  test(`a command that opens another thread${goesOn ? " and goes on" : ""} ends the switch that waits`, async () => {
+    if (goesOn) await writeFile(file("more-work.txt"), "");
+    const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(window);
+    await start("/move");
+    await goBack();
+    await finish();
+    await expect.poll(threads).toBe(2);
+    await expect(window.getByTestId("transcript")).not.toContainText("Third fork answer");
+    await rm(file("more-work.txt"), { force: true });
+
+    await expect(historyWindow()).toHaveCount(0);
+    await expect(notice()).toHaveText("The branch was not switched.");
+    await whenDone(window);
+    await expect(window.getByTestId("transcript")).not.toContainText("fork answer");
+    await window.evaluate(
+      async (target) => {
+        await globalThis.window.piApp?.selectSession(target);
+      },
+      { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId },
+    );
+    await expect(window.getByTestId("transcript")).toContainText("Third fork answer");
+  });

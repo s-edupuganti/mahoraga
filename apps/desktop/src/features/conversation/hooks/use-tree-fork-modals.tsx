@@ -13,6 +13,7 @@ import { applySnapshotIfNewer } from "../../../app/desktop-app-state";
 import type { PiDesktopApi } from "../../../../contracts/ipc";
 import { resolveRepoWorkspaceId } from "../../../../contracts/workspace-roots";
 import { useTranslation } from "../../../i18n";
+import { takeBackRequest } from "../../../ui/waiting-window";
 
 /** As long as the notices of extensions, which it stands among. */
 const NOTICE_MS = 6_000;
@@ -90,29 +91,14 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
     setNotDone({ id: `not-done:${createdAt}`, level: "info", message, createdAt });
   }, []);
 
-  /** What the window waits for ends with null if it can still be taken back. Otherwise it goes on. */
-  const takeBack = useCallback(
-    (onBegun: () => void) => {
-      api?.takeBackRequest().then(
-        (isTakenBack) => {
-          if (!isTakenBack) onBegun();
-        },
-        (error: unknown) => {
-          console.error("[renderer] takeBackRequest failed", error);
-        },
-      );
-    },
-    [api],
-  );
-
   const closeTreeModal = useCallback(() => {
     if (treeModalState.submitting) {
-      takeBack(() => setTreeModalState((current) => ({ ...current, hasBegun: true })));
+      takeBackRequest(api, () => setTreeModalState((current) => ({ ...current, hasBegun: true })));
       return;
     }
     setTreeModalState({ open: false, loading: false, submitting: false });
     focusComposer();
-  }, [focusComposer, takeBack, treeModalState.submitting]);
+  }, [api, focusComposer, treeModalState.submitting]);
 
   const openTreeModal = useCallback(() => {
     if (!api || !selectedWorkspace || !selectedSession) {
@@ -213,11 +199,11 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
 
   const closeForkModal = useCallback(() => {
     if (forkModalState.submitting) {
-      takeBack(() => setForkModalState((current) => ({ ...current, hasBegun: true })));
+      takeBackRequest(api, () => setForkModalState((current) => ({ ...current, hasBegun: true })));
       return;
     }
     setForkModalState({ open: false, submitting: false, sourceMessageIndex: -1 });
-  }, [forkModalState.submitting, takeBack]);
+  }, [api, forkModalState.submitting]);
 
   const openForkModal = useCallback(
     (sourceMessageIndex: number, preview?: string) => {
@@ -293,8 +279,9 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
   );
 
   useEffect(() => {
+    // While it waits, its answer closes it. Then it can also say that nothing was switched.
     setTreeModalState((current) =>
-      current.open
+      current.open && !current.submitting
         ? {
             open: false,
             loading: false,
@@ -307,6 +294,7 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
   return {
     treeModalState,
     forkModalState,
+    sayNotDone,
     /** The notices of the thread, and after them that a window was closed and nothing done. */
     withNotDone: (notices: readonly SessionExtensionNoticeRecord[] | undefined) =>
       notDone ? [...(notices ?? []), notDone] : notices,

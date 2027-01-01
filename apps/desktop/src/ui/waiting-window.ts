@@ -1,4 +1,5 @@
 import { useEffect, useState, type RefObject } from "react";
+import type { PiDesktopApi } from "../../contracts/ipc";
 import { restoreTopmostDialogFocus } from "./dialog-focus";
 
 /** Most of what a window is told to do is done sooner, and then nothing has to come in front of it. */
@@ -31,4 +32,21 @@ export function useWaits(isAtWork: boolean, windowRef: RefObject<HTMLElement | n
   }, [waits]);
 
   return waits;
+}
+
+/**
+ * For closing a window that waits. What it waits for is not done if it can still be taken back.
+ * Otherwise it goes on, and the window has to stay and say so.
+ */
+export function takeBackRequest(
+  api: PiDesktopApi | undefined,
+  onBegun: () => void,
+  onTakenBack?: () => void,
+): void {
+  api?.takeBackRequest().then(
+    (isTakenBack) => (isTakenBack ? onTakenBack?.() : onBegun()),
+    (error: unknown) => {
+      console.error("[renderer] takeBackRequest failed", error);
+    },
+  );
 }

@@ -2962,6 +2962,11 @@
   pointer-events: none;
 }
 
+/* A page without a composer, where a window can say that it was closed and nothing done. */
+.main > .extension-notices {
+  bottom: 24px;
+}
+
 .extension-notice {
   max-width: min(560px, 100%);
   padding: 8px 14px;

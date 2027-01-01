@@ -156,6 +156,11 @@ export const en = {
   "historyWindow.notDone": "The branch was not switched.",
   "historyWindow.begun":
     "The branch is already being switched. This window closes when that is done.",
+  "taskEditor.notDone": "The task was not saved.",
+  "taskEditor.begun": "The task is already being saved. This window closes when that is done.",
+  "endpointWindow.notDone": "The endpoint was not saved.",
+  "endpointWindow.begun":
+    "The endpoint is already being saved. This window closes when that is done.",
   "screenBar.working": "Using the screen…",
   "screenBar.open": "Show Mahoraga",
   "screenBar.stop": "Stop",

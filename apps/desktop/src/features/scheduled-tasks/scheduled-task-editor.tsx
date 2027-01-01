@@ -19,7 +19,9 @@ import {
   WEEKDAY_NAMES,
   type Weekday,
 } from "../../../contracts/scheduled-tasks";
+import { useTranslation } from "../../i18n";
 import { trapDialogFocus } from "../../ui/dialog-focus";
+import { useWaits } from "../../ui/waiting-window";
 
 export type ScheduledEditorState =
   | { readonly mode: "create"; readonly prefill?: Partial<CreateScheduledTaskInput> }
@@ -29,10 +31,12 @@ type FrequencyKind = ScheduledTaskSchedule["kind"];
 
 interface ScheduledTaskEditorProps {
   readonly editor: ScheduledEditorState;
-  readonly task?: ScheduledTaskRecord;
+  readonly tasks: readonly ScheduledTaskRecord[];
   readonly workspaces: readonly WorkspaceRecord[];
   readonly selectedWorkspaceId: string;
-  readonly busy: boolean;
+  readonly submitting?: boolean;
+  /** Whether somebody tried to close it when the save could no longer be taken back. */
+  readonly hasBegun?: boolean;
   readonly error?: string;
   readonly onClose: () => void;
   readonly onSubmit: (input: CreateScheduledTaskInput) => void;
@@ -75,17 +79,21 @@ function parseTime(value: string): { hour: number; minute: number } {
 
 export function ScheduledTaskEditor({
   editor,
-  task,
+  tasks,
   workspaces,
   selectedWorkspaceId,
-  busy,
+  submitting = false,
+  hasBegun = false,
   error,
   onClose,
   onSubmit,
   onOpenChat,
 }: ScheduledTaskEditorProps) {
+  const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const source = editor.mode === "edit" ? task : undefined;
+  const waits = useWaits(submitting, dialogRef);
+  const source =
+    editor.mode === "edit" ? tasks.find((task) => task.id === editor.taskId) : undefined;
   const prefill = editor.mode === "create" ? editor.prefill : undefined;
   const [title, setTitle] = useState(source?.title ?? prefill?.title ?? "");
   const [instruction, setInstruction] = useState(source?.instruction ?? prefill?.instruction ?? "");
@@ -159,7 +167,7 @@ export function ScheduledTaskEditor({
       trapDialogFocus(event, dialogRef.current);
       return;
     }
-    if (event.key === "Escape" && !busy) {
+    if (event.key === "Escape") {
       event.preventDefault();
       onClose();
     }
@@ -214,6 +222,7 @@ export function ScheduledTaskEditor({
     <div className="scheduled-editor-backdrop" onClick={onClose}>
       <div
         className="scheduled-editor"
+        data-waits={waits}
         data-testid="scheduled-task-editor"
         ref={dialogRef}
         role="dialog"
@@ -387,6 +396,7 @@ export function ScheduledTaskEditor({
         {error ? <p className="scheduled-editor__error">{error}</p> : null}
 
         <div className="scheduled-editor__actions">
+          <span role="status">{hasBegun ? t("taskEditor.begun") : null}</span>
           {openChatTarget && onOpenChat ? (
             <button
               className="button button--secondary"
@@ -403,7 +413,7 @@ export function ScheduledTaskEditor({
             className="button button--primary"
             data-testid="scheduled-task-save"
             type="button"
-            disabled={!canSubmit || busy}
+            disabled={!canSubmit || submitting}
             onClick={() => {
               const schedule = buildSchedule();
               const target = buildTarget();
