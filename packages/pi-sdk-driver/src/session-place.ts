@@ -1,4 +1,5 @@
-import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import type { AgentSession, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { viewSession } from "./session-history.js";
 import { hasUnsavedEntries } from "./session-saving.js";
 
@@ -47,23 +48,125 @@ export function endHere(manager: SessionManager): void {
 }
 
 /**
- * What is shown of an open thread: what its session has, for that is what the model knows. All that
- * this app adds or goes to ends the file. So if the file ends with an entry that the session does not
- * have, another program went on with the thread, and the file is shown. That holds only for a file
- * that says it is this thread's: another one can have been put in its place.
+ * The thread as its file has it, if another program added something to it that the open one does not
+ * have. That holds only for a file that says it is this thread's: another one can have been put in
+ * its place.
  */
-export function shownSession({ isStreaming, sessionManager }: AgentSession): SessionManager {
+export function addedElsewhere({
+  isStreaming,
+  sessionManager,
+}: AgentSession): SessionManager | undefined {
   const file = sessionManager.getSessionFile();
   // Until an answer is whole, and while something waits to be saved, the file tells less.
-  if (!file || isStreaming || hasUnsavedEntries(sessionManager)) return sessionManager;
+  if (!file || isStreaming || hasUnsavedEntries(sessionManager)) return undefined;
   let saved: SessionManager;
   try {
     saved = viewSession(file);
   } catch {
     // It is gone or cannot be read, and the session still has it all.
-    return sessionManager;
+    return undefined;
   }
-  if (saved.getSessionId() !== sessionManager.getSessionId()) return sessionManager;
+  if (saved.getSessionId() !== sessionManager.getSessionId()) return undefined;
+  return saved.getEntries().some(({ id }) => !sessionManager.getEntry(id)) ? saved : undefined;
+}
+
+/**
+ * What is shown of an open thread: what its session has, for that is what the model knows. All that
+ * this app adds or goes to ends the file. So if the file ends with an entry that the session does not
+ * have, another program went on with the thread, and the file is shown.
+ */
+export function shownSession(session: AgentSession): SessionManager {
+  const saved = addedElsewhere(session);
+  return saved && !isHere(session, saved) ? saved : session.sessionManager;
+}
+
+/** Whether the file still ends where this app left the thread, whatever else was added to it. */
+function isHere({ sessionManager }: AgentSession, saved: SessionManager): boolean {
   const last = saved.getLeafId();
-  return last === null || sessionManager.getEntry(last) ? sessionManager : saved;
+  return last === null || sessionManager.getEntry(last) !== undefined;
+}
+
+/** How long the file is, if it ends within a line: someone is writing it, or was stopped there. */
+export function halfWritten(file: string): number | undefined {
+  let handle: number;
+  try {
+    handle = openSync(file, "r");
+  } catch {
+    return undefined;
+  }
+  try {
+    const { size } = fstatSync(handle);
+    const last = Buffer.alloc(1);
+    return size > 0 && readSync(handle, last, 0, 1, size - 1) === 1 && last.toString() !== "\n"
+      ? size
+      : undefined;
+  } finally {
+    closeSync(handle);
+  }
+}
+
+const NO_ANSWER =
+  "Another program went on with this chat and has no answer yet, so nothing was sent. It may still be working. Wait until it is done, or send this again to go on anyway.";
+const ELSEWHERE =
+  "Another program went on with this chat from an earlier place, so nothing was sent. The chat is shown as it is now. What came last here is still in its history: type /tree to go back to it. Send this again to go on from what is shown.";
+const ASIDE =
+  "Another program added something to this chat while a reply was running here. It is on a branch of its own: type /tree to see it.";
+
+/**
+ * What a person has to know about what another program added. `first` before anything is sent from
+ * there. `seen` is the end of the thread as it was shown last.
+ */
+export function newsOf(
+  session: AgentSession,
+  saved: SessionManager,
+  seen: string | undefined,
+): { readonly first?: string; readonly aside?: string } {
+  if (isHere(session, saved)) return { aside: ASIDE };
+  const branch = saved.getBranch();
+  if (isUnanswered(branch)) return { first: NO_ANSWER };
+  const ids = new Set(branch.map(({ id }) => id));
+  const isLeft = session.sessionManager
+    .getBranch()
+    .some((entry) => isTold(entry) && !ids.has(entry.id));
+  return isLeft && !(seen && ids.has(seen)) ? { first: ELSEWHERE } : {};
+}
+
+/** Whether this is a part of the conversation, unlike a title or Pi's own instructions. */
+const isTold = (entry: SessionEntry) =>
+  entry.type === "message"
+    ? entry.message.role !== "system"
+    : entry.type === "custom_message" ||
+      entry.type === "compaction" ||
+      entry.type === "branch_summary";
+
+/** Whether a run goes on at this end of a thread, or was broken off. Nothing tells which. */
+function isUnanswered(branch: readonly SessionEntry[]): boolean {
+  const last = branch.filter((entry) => isTold(entry) && entry.type !== "custom_message").at(-1);
+  if (last?.type !== "message") return false;
+  const { message } = last;
+  return (
+    message.role === "user" ||
+    message.role === "toolResult" ||
+    (message.role === "assistant" && message.stopReason === "toolUse")
+  );
+}
+
+/**
+ * Ends a session whose thread is open once more, in `next`. What its extensions save as they end
+ * belongs to where the thread goes on. At its own place it would end the file there.
+ */
+export async function endFor(
+  next: SessionManager,
+  { sessionManager }: AgentSession,
+  end: () => Promise<void>,
+): Promise<void> {
+  const count = sessionManager.getEntryCount();
+  sessionManager._persist = () => undefined;
+  try {
+    await end();
+  } finally {
+    for (const entry of sessionManager.getEntries().slice(count)) {
+      if (entry.type === "custom") next.appendCustomEntry(entry.customType, entry.data);
+    }
+  }
 }

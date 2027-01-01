@@ -1,0 +1,426 @@
+import assert from "node:assert/strict";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import test, { type TestContext } from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { HostUiRequest, SessionDriverEvent } from "@pi-gui/session-driver";
+import { pause, setUp, until } from "./fixtures/scripted-thread.mts";
+
+/**
+ * Another program, such as Pi in a terminal, goes on with a thread that is open here. The next
+ * message goes on from there, and the model knows all of it. Where that is not safe, the person is
+ * told before anything is sent.
+ */
+
+const textOf = (content: unknown): string =>
+  typeof content === "string"
+    ? content
+    : (content as readonly { readonly text?: string }[]).map(({ text }) => text ?? "").join("");
+
+const answerOf = (text: string, stopReason: "stop" | "toolUse" = "stop") => ({
+  role: "assistant" as const,
+  content: [{ type: "text" as const, text }],
+  api: "openai-completions" as const,
+  provider: "elsewhere",
+  model: "other",
+  usage: {
+    input: 1,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 2,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  },
+  stopReason,
+  timestamp: Date.now(),
+});
+
+/** A thread with one answered message, and another program that has its file open too. */
+async function openThread(t: TestContext, extension?: Parameters<typeof setUp>[1]) {
+  const thread = await setUp(t, extension);
+  assert.equal(await thread.send("one"), "sent");
+  const { ref } = thread;
+  const file = await thread.file();
+  const heard: SessionDriverEvent[] = [];
+  thread.hear((event) => void heard.push(event));
+  const shown = async () =>
+    (await thread.driver().getTranscript(ref)).flatMap((item) =>
+      item.kind === "message" ? [item.text] : [],
+    );
+  return {
+    ...thread,
+    heard,
+    shown,
+    another: () => {
+      const manager = SessionManager.open(file);
+      const ask = (content: string) =>
+        manager.appendMessage({ role: "user", content, timestamp: Date.now() });
+      const answer = (text: string, stopReason?: "toolUse") =>
+        manager.appendMessage(answerOf(text, stopReason));
+      return {
+        manager,
+        ask,
+        answer,
+        says: (question: string, text: string) => {
+          ask(question);
+          answer(text);
+        },
+      };
+    },
+    /** Sends, and answers with the words of a failure. */
+    sending: (text: string) =>
+      thread
+        .driver()
+        .sendUserMessage(ref, { text })
+        .then(
+          () => "sent",
+          (error: unknown) => (error as Error).message,
+        ),
+    /** What is shown, after checking that the model knows exactly that. */
+    both: async () => {
+      const now = await shown();
+      const known = thread
+        .session()
+        .agent.state.messages.flatMap((message) =>
+          message.role === "user" || message.role === "assistant" ? [textOf(message.content)] : [],
+        );
+      assert.deepEqual(now, known);
+      return now;
+    },
+    /** Every message in the file, on whatever branch, each as often as it is there. */
+    inFile: () =>
+      SessionManager.open(file)
+        .getEntries()
+        .flatMap((entry) =>
+          entry.type === "message" &&
+          (entry.message.role === "user" || entry.message.role === "assistant")
+            ? [textOf(entry.message.content)]
+            : [],
+        ),
+    path: file,
+  };
+}
+
+const HERE = ["one", "Answer 1"];
+const NO_ANSWER = /Another program went on with this chat and has no answer yet/;
+const ELSEWHERE = /Another program went on with this chat from an earlier place/;
+const WRITING = /Another program is just writing to this chat/;
+const BUSY = /something in it is still running or waiting for an answer here/;
+
+await test("the next message goes on from what another program added, and its model knows it", async (t) => {
+  const thread = await openThread(t);
+  thread.another().says("two", "Answer there");
+  // No window has to have shown it.
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
+  const now = [...HERE, "two", "Answer there", "three", "Answer 2"];
+  assert.deepEqual(await thread.both(), now);
+  assert.deepEqual(thread.inFile(), now, "each is there once");
+  // And once more, in both directions.
+  thread.another().says("four", "Answer there again");
+  assert.equal(await thread.sending("five"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "three", "four", "five"]);
+  await thread.restart();
+  assert.deepEqual(await thread.both(), [...now, "four", "Answer there again", "five", "Answer 3"]);
+});
+
+await test("whoever shows the thread has all of it before the model is asked", async (t) => {
+  const thread = await openThread(t);
+  thread.another().says("two", "Answer there");
+  const replaced = () =>
+    thread.heard.flatMap((event) =>
+      event.type === "transcriptReplaced"
+        ? [event.transcript.flatMap((item) => (item.kind === "message" ? [item.text] : []))]
+        : [],
+    );
+  let whenAsked: readonly string[][] = [];
+  thread.whenAsked(async () => void (whenAsked = replaced()));
+  await thread.sending("three");
+  assert.deepEqual(whenAsked, [[...HERE, "two", "Answer there"]]);
+  assert.deepEqual(replaced(), whenAsked, "and no more than once");
+});
+
+await test("nothing is opened again while only this app goes on with the thread", async (t) => {
+  let starts = 0;
+  const thread = await openThread(t, (pi) => void pi.on("session_start", () => void (starts += 1)));
+  await thread.send("two");
+  await thread.rename("Another name");
+  await thread.compact();
+  await thread.send("three");
+  assert.equal(starts, 1);
+  assert.ok(!thread.heard.some(({ type }) => type === "transcriptReplaced"));
+});
+
+await test("a message without an answer is told first, and a second try goes on", async (t) => {
+  const thread = await openThread(t);
+  const other = thread.another();
+  other.ask("two");
+  assert.match(await thread.sending("three"), NO_ANSWER);
+  assert.equal(thread.asked.length, 1);
+  assert.deepEqual(thread.inFile(), [...HERE, "two"], "nothing was sent");
+  assert.deepEqual(await thread.both(), [...HERE, "two"]);
+  // It is still at work, in a step of its own, so that is told too.
+  other.answer("Looking", "toolUse");
+  assert.match(await thread.sending("three"), NO_ANSWER);
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
+});
+
+await test("once the other program has its answer, nothing is told", async (t) => {
+  const thread = await openThread(t);
+  const other = thread.another();
+  other.ask("two");
+  assert.match(await thread.sending("three"), NO_ANSWER);
+  other.answer("Answer there");
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there", "three", "Answer 2"]);
+});
+
+await test("another branch is told first, unless it was shown already", async (t) => {
+  for (const isShown of [false, true]) {
+    const thread = await openThread(t);
+    await thread.send("two");
+    const other = thread.another();
+    other.manager.branch(
+      other.manager
+        .getBranch()
+        .find((entry) => entry.type === "message" && entry.message.role === "assistant")!.id,
+    );
+    other.says("two, otherwise", "Answer there");
+    const there = [...HERE, "two, otherwise", "Answer there"];
+    if (isShown) assert.deepEqual(await thread.shown(), there);
+    else assert.match(await thread.sending("three"), ELSEWHERE);
+    assert.equal(thread.asked.length, 2);
+    assert.equal(await thread.sending("three"), "sent");
+    assert.deepEqual(thread.asked.at(-1), ["one", "two, otherwise", "three"]);
+    assert.deepEqual(await thread.both(), [...there, "three", "Answer 3"]);
+    // The branch of this app can still be reached.
+    const { nodes } = await thread.driver().getSessionTree(thread.ref);
+    await thread
+      .driver()
+      .navigateSessionTree(thread.ref, nodes.find(({ preview }) => preview === "Answer 2")!.id);
+    assert.deepEqual(await thread.both(), [...HERE, "two", "Answer 2"]);
+  }
+});
+
+await test("a compaction by the other program counts here", async (t) => {
+  const thread = await openThread(t);
+  const { manager } = thread.another();
+  manager.appendCompaction("All of it in short", manager.getLeafId()!, 10);
+  assert.equal(await thread.sending("two"), "sent");
+  assert.deepEqual(thread.asked.at(-1)?.slice(-1), ["two"]);
+  assert.ok(!thread.asked.at(-1)!.includes("one"), "the model gets the summary in its place");
+  assert.ok(
+    thread.session().agent.state.messages.some((message) => message.role === "compactionSummary"),
+  );
+});
+
+await test("half a line is left alone, and a second try goes on behind it", async (t) => {
+  const thread = await openThread(t);
+  appendFileSync(thread.path, '{"type":"message","id":"half","par');
+  const before = readFileSync(thread.path, "utf8");
+  assert.match(await thread.sending("two"), WRITING);
+  await assert.rejects(
+    (async () => {
+      appendFileSync(thread.path, "entId");
+      await thread.rename("Another name");
+    })(),
+    WRITING,
+    "it grew, so it is being written",
+  );
+  assert.equal(readFileSync(thread.path, "utf8"), `${before}entId`);
+  assert.equal(await thread.sending("two"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two"]);
+  await thread.restart();
+  assert.deepEqual((await thread.shown()).slice(-2), ["two", "Answer 2"]);
+});
+
+await test("a line that was completed since is part of the thread", async (t) => {
+  const thread = await openThread(t);
+  const { says } = thread.another();
+  const before = readFileSync(thread.path, "utf8");
+  says("two", "Answer there");
+  const added = readFileSync(thread.path, "utf8").slice(before.length);
+  writeFileSync(thread.path, before + added.slice(0, -30));
+  assert.match(await thread.sending("three"), WRITING);
+  appendFileSync(thread.path, added.slice(-30));
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there", "three", "Answer 2"]);
+});
+
+await test("what was added while a reply ran here is told, and is in the history", async (t) => {
+  const thread = await openThread(t);
+  const answering = pause(t);
+  thread.whenAsked(answering.here);
+  const running = thread.send("two");
+  await answering.arrived;
+  thread.another().says("from there", "Answer there");
+  answering.release();
+  assert.equal(await running, "sent");
+  const here = [...HERE, "two", "Answer 2"];
+  assert.deepEqual(await thread.both(), here);
+  const { nodes } = await thread.driver().getSessionTree(thread.ref);
+  assert.ok(nodes.some(({ preview }) => preview === "Answer there"));
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
+  assert.equal(thread.notices.filter((each) => /is on a branch of its own/.test(each)).length, 1);
+  await thread.send("four");
+  assert.equal(thread.notices.filter((each) => /is on a branch of its own/.test(each)).length, 1);
+});
+
+await test("waiting messages go on from what was added, each once", async (t) => {
+  const thread = await openThread(t);
+  await thread.queue("A", { id: "a" }).catch(() => undefined);
+  await until(() => thread.said().includes("Answer 2"));
+  const answering = pause(t);
+  thread.whenAsked(answering.here);
+  const running = thread.send("two");
+  await answering.arrived;
+  await thread.queue("B", { id: "b" });
+  await thread.hold("b");
+  answering.release();
+  await running;
+  thread.another().says("from there", "Answer there");
+  await thread.letGo("b");
+  await until(() => thread.said().includes("Answer 4"));
+  assert.deepEqual(thread.asked.at(-1), ["one", "A", "two", "from there", "B"]);
+  assert.deepEqual(
+    thread.inFile().filter((text) => text === "B"),
+    ["B"],
+  );
+  await until(() => thread.waiting().length === 0);
+});
+
+await test("a waiting message goes on waiting while the other program has no answer", async (t) => {
+  const thread = await openThread(t);
+  const answering = pause(t);
+  thread.whenAsked(answering.here);
+  const running = thread.send("two");
+  await answering.arrived;
+  await thread.queue("A", { id: "a" });
+  await thread.hold("a");
+  answering.release();
+  await running;
+  const other = thread.another();
+  other.ask("from there");
+  await thread.letGo("a");
+  await until(() => thread.notices.some((each) => NO_ANSWER.test(each)));
+  assert.deepEqual(thread.waiting(), ["A"]);
+  assert.equal(thread.asked.length, 2);
+  other.answer("Answer there");
+  // It is sent after what the person sends next.
+  assert.equal(await thread.sending("three"), "sent");
+  await until(() => thread.waiting().length === 0 && thread.snapshot()?.status === "idle");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "from there", "three", "A"]);
+});
+
+await test("an open question of an extension is not thrown away", async (t) => {
+  let ask: () => void = () => undefined;
+  const answers: unknown[] = [];
+  const thread = await openThread(t, (pi) => {
+    pi.on("session_start", (_event, { ui }) => {
+      ask = () => void ui.confirm("Really?", "").then((answer) => answers.push(answer));
+    });
+  });
+  const question = new Promise<HostUiRequest>((resolve) =>
+    thread.hear((event) => {
+      if (event.type === "hostUiRequest" && event.request.kind === "confirm")
+        resolve(event.request);
+    }),
+  );
+  ask();
+  const { requestId } = await question;
+  thread.another().says("two", "Answer there");
+  assert.match(await thread.sending("three"), BUSY);
+  assert.deepEqual(answers, []);
+  await thread.driver().respondToHostUiRequest(thread.ref, { requestId, confirmed: true });
+  await until(() => answers.length > 0);
+  assert.deepEqual(answers, [true]);
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
+});
+
+await test("an extension starts anew, with what it saved as it ended", async (t) => {
+  const events: string[] = [];
+  const thread = await openThread(t, (pi) => {
+    pi.on("session_start", ({ reason }, { sessionManager }) => {
+      const saved = sessionManager
+        .getBranch()
+        .flatMap((entry) =>
+          entry.type === "custom" && entry.customType === "count" ? [entry] : [],
+        );
+      events.push(`start ${reason} ${saved.length}`);
+    });
+    pi.on("session_shutdown", () => {
+      events.push("end");
+      pi.appendEntry("count", 1);
+    });
+  });
+  events.length = 0;
+  thread.another().says("two", "Answer there");
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(events, ["end", "start resume 1"]);
+  assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there", "three", "Answer 2"]);
+});
+
+await test("the model and level that were chosen here stay", async (t) => {
+  const thread = await openThread(t);
+  const choice = { provider: "sent-test", modelId: "second" };
+  await thread.driver().setSessionModel(thread.ref, choice);
+  const other = thread.another();
+  other.manager.appendModelChange("sent-test", "scripted");
+  other.says("two", "Answer there");
+  await thread.send("three");
+  const { model } = thread.session();
+  assert.deepEqual({ provider: model?.provider, modelId: model?.id }, choice);
+  await until(() => thread.snapshot()?.config?.modelId === "second");
+  await thread.restart();
+  assert.equal(thread.session().model?.id, "second");
+});
+
+await test("a new name, model or summary here does not hide what was added", async (t) => {
+  for (const change of ["name", "model", "level", "summary"] as const) {
+    const thread = await openThread(t);
+    thread.another().says("two", "Answer there");
+    const { ref, driver } = thread;
+    if (change === "name") await thread.rename("Another name");
+    if (change === "level") await driver().setSessionThinkingLevel(ref, "off");
+    if (change === "summary") await thread.compact();
+    if (change === "model")
+      await driver().setSessionModel(ref, { provider: "sent-test", modelId: "scripted" });
+    if (change === "summary") assert.ok((await thread.shown()).includes("Answer there"));
+    else assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there"], change);
+  }
+});
+
+await test("the history shows what was added, and a switch there works", async (t) => {
+  const thread = await openThread(t);
+  thread.another().says("two", "Answer there");
+  const { nodes, leafId } = await thread.driver().getSessionTree(thread.ref);
+  const added = nodes.find(({ preview }) => preview === "Answer there")!;
+  assert.equal(leafId, added.id);
+  const first = nodes.find(({ preview }) => preview === "Answer 1")!;
+  await thread.driver().navigateSessionTree(thread.ref, first.id);
+  assert.deepEqual(await thread.both(), HERE);
+  await thread.driver().navigateSessionTree(thread.ref, added.id);
+  assert.deepEqual(await thread.both(), [...HERE, "two", "Answer there"]);
+});
+
+await test("when it cannot be opened again, the thread stays as it was and nothing is sent", async (t) => {
+  let fails = false;
+  const thread = await openThread(t, () => undefined);
+  const driver = thread.driver() as unknown as {
+    supervisor: { createAgentSessionRuntimeImpl: (options: unknown) => Promise<unknown> };
+  };
+  const { supervisor } = driver;
+  const create = supervisor.createAgentSessionRuntimeImpl;
+  supervisor.createAgentSessionRuntimeImpl = (options) =>
+    fails ? Promise.reject(new Error("It cannot be opened.")) : create(options);
+  fails = true;
+  thread.another().says("two", "Answer there");
+  assert.equal(await thread.sending("three"), "It cannot be opened.");
+  assert.deepEqual(thread.inFile(), [...HERE, "two", "Answer there"]);
+  assert.deepEqual(await thread.shown(), [...HERE, "two", "Answer there"]);
+  fails = false;
+  assert.equal(await thread.sending("three"), "sent");
+  assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
+});

@@ -2,6 +2,7 @@ import type { SessionUsageSnapshot } from "./usage.js";
 import type {
   SessionTranscriptCard,
   SessionTranscriptCustomMessage,
+  SessionTranscriptItem,
   SessionTranscriptPin,
 } from "./transcript.js";
 
@@ -238,6 +239,12 @@ export interface TranscriptItemAppendedEvent extends SessionEventBase {
   readonly item: SessionTranscriptCustomMessage | SessionTranscriptCard | SessionTranscriptPin;
 }
 
+/** Another program went on with the thread. This is all of it now, and its model knows it. */
+export interface TranscriptReplacedEvent extends SessionEventBase {
+  readonly type: "transcriptReplaced";
+  readonly transcript: readonly SessionTranscriptItem[];
+}
+
 export interface QueuedMessageStartedEvent extends SessionEventBase {
   readonly type: "queuedMessageStarted";
   readonly message: SessionQueuedMessage;
@@ -408,6 +415,7 @@ export type SessionDriverEvent =
   | AssistantMessageEndedEvent
   | AssistantMessagePersistedEvent
   | TranscriptItemAppendedEvent
+  | TranscriptReplacedEvent
   | QueuedMessageStartedEvent
   | QueuedMessageReturnedEvent
   | ToolStartedEvent
