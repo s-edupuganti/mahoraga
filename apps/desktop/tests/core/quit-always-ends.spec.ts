@@ -22,7 +22,7 @@ const STAND_STILL = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
 /** A file that runs in the main process before the app's own code. */
 async function beforeApp(userDataDir: string, code: string): Promise<string> {
   const file = join(userDataDir, "hold.cjs");
-  await writeFile(file, `const { app, BrowserWindow } = require("electron");\n${code}`);
+  await writeFile(file, `const { app } = require("electron");\n${code}`);
   return file;
 }
 
@@ -58,8 +58,10 @@ const HOLDS: Readonly<Record<string, { readonly code: string; readonly log: RegE
     log: /app\.quit-asked\n[^\n]*app\.did-not-end saved=false\n$/,
   },
   "an error that nothing catches comes up while it saves": {
-    code: `app.once("before-quit", () =>
-      setTimeout(() => { throw new Error("late error of the test"); }, 0));`,
+    // Electron's box for it would stand on the person's screen, and holds the app in the same way.
+    code: `require("electron").dialog.showErrorBox = () => ${STAND_STILL};
+      app.once("before-quit", () =>
+        setTimeout(() => { throw new Error("late error of the test"); }, 0));`,
     log: new RegExp(`origin=uncaughtException .*late error[^]*app\\.quit-saved[^]*${ENDED}`),
   },
   "a page refuses to go": {

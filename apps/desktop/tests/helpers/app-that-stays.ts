@@ -11,11 +11,13 @@ export async function lastLogs(userDataDir: string | undefined): Promise<string>
   if (!userDataDir) return "(its log folder is not known)";
   const folder = join(userDataDir, "logs");
   const names = (await readdir(folder).catch(() => [])).sort().slice(-2);
-  const ends = names.map(async (name) => {
-    const text = await readFile(join(folder, name), "utf8");
-    return `${name}:\n${text.split("\nBinary Images:")[0]!.split("\n").slice(-200).join("\n")}`;
+  const parts = names.map(async (name) => {
+    const lines = (await readFile(join(folder, name), "utf8")).split("\n");
+    // Stacks begin with those of the main thread, and a log ends with what came last.
+    const part = name.endsWith("-stands-still.log") ? lines.slice(0, 200) : lines.slice(-200);
+    return `${name}:\n${part.join("\n")}`;
   });
-  return `Its own logs:\n${(await Promise.all(ends)).join("\n")}`;
+  return `Its own logs:\n${(await Promise.all(parts)).join("\n")}`;
 }
 
 /** The stacks of an app that does not end: the only thing that says what it waits for. */

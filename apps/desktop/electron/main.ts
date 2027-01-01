@@ -97,6 +97,7 @@ import { ThemeManager } from "./platform/theme-manager";
 import { EditorService } from "./platform/editors/editor-service";
 import { windowBackgroundFor } from "../contracts/theme";
 import { startQuitGuard } from "./platform/quit-guard";
+import { createQuitSteps } from "./platform/quit-steps";
 import { endShellsThatStay, TerminalService } from "./platform/terminal-service";
 import type { DesktopAppState, DesktopAppViewState } from "../contracts/desktop-state";
 import {
@@ -1604,29 +1605,7 @@ app.on("before-quit", (event) => {
 /** Ends what runs and saves everything, within limits. A step that fails skips no other. */
 async function saveBeforeQuit(quittingStore: DesktopAppStore): Promise<void> {
   const from = performance.now();
-  // What the app is at, for the log: it names what took too long.
-  const current = new Set<string>();
-  const step = async (name: string, work: () => unknown) => {
-    current.add(name);
-    try {
-      await work();
-    } catch (error) {
-      console.error(`[main] quitting: ${name} failed`, error);
-      writeLog("app.error", { from: "quit", step: name, error: describeError(error) });
-    }
-    current.delete(name);
-  };
-  const within = (limitMs: number, work: Promise<unknown>, isLate?: () => void) => {
-    let timer: NodeJS.Timeout | undefined;
-    const limit = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
-        writeLog("app.quit-late", { step: [...current].join(",") });
-        isLate?.();
-        resolve();
-      }, limitMs);
-    });
-    return Promise.race([work, limit]).finally(() => clearTimeout(timer));
-  };
+  const { step, within } = createQuitSteps(writeLog);
   const shellsEnd = endShellsThatStay(QUIT_STOP_TIMEOUT_MS);
   const save = async () => {
     // Renderers send their debounced drafts first so the store flush below includes them.
