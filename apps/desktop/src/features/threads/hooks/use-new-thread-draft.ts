@@ -76,7 +76,8 @@ export function useNewThreadDraft(
   const savedRef = useRef<NewThreadPage | undefined>(undefined);
   const unsavedSinceRef = useRef<number | undefined>(undefined);
   const timerRef = useRef<number | undefined>(undefined);
-  const savingRef = useRef(new Set<Promise<void>>());
+  /** With whether main has it now. */
+  const savingRef = useRef(new Set<Promise<boolean>>());
 
   /** From here on main has it, also when the disk does not take it. */
   const give = useCallback(
@@ -87,10 +88,12 @@ export function useNewThreadDraft(
       const same = !blank && draft.attachments === attachments;
       draft.kept = !blank;
       draft.attachments = attachments;
+      let hasArrived = true;
       const saving = api
         .saveNewThreadDraft({ ...rest, draftId: draft.id, ...(same ? {} : { attachments }) })
         .catch((error: unknown) => {
           // The next save has to bring everything, and to clear what may be there.
+          hasArrived = false;
           draft.kept = true;
           draft.attachments = undefined;
           if (draftRef.current === draft) savedRef.current = undefined;
@@ -100,6 +103,7 @@ export function useNewThreadDraft(
         .then((problem) => {
           // Also when the page has another message by now, for this is about losing one.
           if (problem) tell(problem);
+          return hasArrived;
         })
         .finally(() => savingRef.current.delete(saving));
       savingRef.current.add(saving);
@@ -150,7 +154,8 @@ export function useNewThreadDraft(
     () =>
       api?.onPendingComposerDraftFlush(async () => {
         save();
-        await Promise.allSettled(savingRef.current);
+        const saves = await Promise.all(savingRef.current);
+        if (saves.includes(false)) throw new Error("The first message could not be saved.");
       }),
     [api, save],
   );

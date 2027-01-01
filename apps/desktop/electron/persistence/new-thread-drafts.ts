@@ -253,8 +253,11 @@ export class NewThreadDrafts {
     });
   }
 
-  /** Writes what is not on disk yet, and then waits for threads that are being started. */
-  async settled(): Promise<void> {
+  /**
+   * Writes what is not on disk yet, and then waits for threads that are being started. Answers
+   * whether the disk has everything.
+   */
+  async settled(): Promise<boolean> {
     // What is given before that waits for it.
     await this.load();
     await this.storeFailed();
@@ -263,6 +266,7 @@ export class NewThreadDrafts {
     const saving = [...this.sending.values()].filter(({ isBeingSaved }) => isBeingSaved);
     await Promise.all(saving.map(({ looked }) => looked));
     await this.storeFailed();
+    return this.failed.size === 0;
   }
 
   load(): Promise<void> {
